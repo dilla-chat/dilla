@@ -1,63 +1,22 @@
 name: desktop-gpui
 run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}]
-# The native GPUI desktop client (clients/desktop). desktop-ci.yml (check desktop-ok) runs the shared web, UI and core
-# checks; this one builds, lints and tests only the GPUI crates and the parity harness.
-# Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:00 UTC on main, or a manual run) and release (a manual
-# run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps and the Linux Bot shard run outside pr.
+# The native GPUI desktop client (clients/desktop): builds, lints and tests the GPUI crates, the parity harness and the
+# media stack the desktop calls interoperate with. server.yml (check server-ok) runs the Go server and the shared core.
+# Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:17 UTC on main, or a manual run) and release (a manual
+# run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps run outside pr; the Linux Bot shard
+# runs on every main push and in nightly and release, never in a pull request.
+# Area gating: the workflow triggers on every pull request and main push, so its one check, desktop-gpui-ok, always reports.
+# The changes job (scripts/ci-areas.mjs) narrows a pull request: gpui and the two package jobs run when the desktop area
+# changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names: a Go change the test host builds from
+# (internal/, cmd/dilla-testhost, go.mod) runs only the client shard; a docs-only change, or one to deploy/ or another cmd/
+# binary, runs none. A push to main is narrowed the same way from its last green main push run, plus the Bot shard
+# (scripts/ci-push-base.mjs: no green run, or a failed lookup, turns every area on); the nightly and release tiers run all.
+# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard. That
+# shard shares the pr concurrency group of main, so the next main push can cancel it; the release tier runs Bot again.
 on:
   push:
     branches: [main]
-    paths:
-      - 'clients/desktop/**'
-      - 'core/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'deny.toml'
-      - 'packages/design-tokens/src/tokens.ts'
-      - 'packages/ui/src/Icon/icons.ts'
-      - 'packages/web/src/strings/**'
-      - 'packages/media/**'
-      - 'scripts/gen-gpui-*.mjs'
-      - 'scripts/check-glibc-max.sh'
-      - 'scripts/desktop-gpui-package-mac.sh'
-      - 'scripts/desktop-gpui-package-win.*'
-      - 'scripts/fetch-libwebrtc.sh'
-      - 'cmd/dilla-testhost/**'
-      - 'cmd/dilla-tlsproxy/**'
-      - 'scripts/desktop-gpui-mac-ui.sh'
-      - 'scripts/mac-*.swift'
-      - 'cmd/dillabot/**'
-      - 'internal/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/desktop-gpui.yml'
   pull_request:
-    paths:
-      - 'clients/desktop/**'
-      - 'core/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'deny.toml'
-      - 'packages/design-tokens/src/tokens.ts'
-      - 'packages/ui/src/Icon/icons.ts'
-      - 'packages/web/src/strings/**'
-      - 'packages/media/**'
-      - 'scripts/gen-gpui-*.mjs'
-      - 'scripts/check-glibc-max.sh'
-      - 'scripts/desktop-gpui-package-mac.sh'
-      - 'scripts/desktop-gpui-package-win.*'
-      - 'scripts/fetch-libwebrtc.sh'
-      - 'cmd/dilla-testhost/**'
-      - 'cmd/dilla-tlsproxy/**'
-      - 'scripts/desktop-gpui-mac-ui.sh'
-      - 'scripts/mac-*.swift'
-      - 'cmd/dillabot/**'
-      - 'internal/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/desktop-gpui.yml'
   # Not on the hour: GitHub drops top-of-hour scheduled runs under load.
   schedule:
     - cron: '17 3 * * *'
@@ -124,10 +83,45 @@ jobs:
         env:
           SKIP: ${{ needs.check-tree.outputs.skip }}
 
+  # Which areas the change touches (scripts/ci-areas.mjs, as in server.yml): one output per area this workflow reads, and
+  # linux_shards, the gpui-linux shards for the event (gpuiLinuxShards). A pull request is narrowed by its base; a push to
+  # main by the newest main commit whose desktop-gpui push run was green (scripts/ci-push-base.mjs), so a server-only
+  # merge runs no macOS or Windows job. The nightly, a manual run, a failed lookup and a diff that cannot be computed turn
+  # every area on. It needs nothing, so a broken same-tree check cannot hide the areas.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      desktop: ${{ steps.areas.outputs.desktop }}
+      shared: ${{ steps.areas.outputs.shared }}
+      server-contract: ${{ steps.areas.outputs.server-contract }}
+      code: ${{ steps.areas.outputs.code }}
+      linux_shards: ${{ steps.areas.outputs.linux_shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: base
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/ci-push-base.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: desktop-gpui.yml
+      - id: areas
+        run: node scripts/ci-areas.mjs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}
+
   gpui:
     name: gpui-${{ matrix.platform }}-${{ matrix.arch }}
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120  # Windows rebuilds every dependency with the static CRT (libwebrtc)
     strategy:
@@ -223,8 +217,12 @@ jobs:
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       # Token freshness: the generated Rust tokens match the design tokens they come from.
       - run: node --test scripts/gen-gpui-tokens.test.mjs
-      # Strings freshness: dilla-desktop's generated strings.rs matches packages/web/src/strings/*.ts.
+      # Strings freshness: dilla-desktop's generated strings.rs matches clients/desktop/strings/*.ts.
       - run: node --test scripts/gen-gpui-strings.test.mjs
+      # The desktop strings' flow tables and the design tokens' own tests (moved out of packages/ with the web client).
+      # Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.
+      - if: runner.os == 'Linux'
+        run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
       - name: sccache
@@ -246,6 +244,10 @@ jobs:
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
           } >> "$GITHUB_ENV"
+      # server.yml's rustfmt step runs only on a shared change; a desktop-only PR gets its format check here.
+      - name: rustfmt (Linux)
+        if: runner.os == 'Linux'
+        run: cargo fmt --check $GPUI_CRATES
       - run: cargo build $GPUI_CRATES --all-targets --locked
         shell: bash
       - run: cargo clippy $GPUI_CRATES --all-targets --locked --keep-going -- -D warnings  # every crate's lints in one run
@@ -333,16 +335,20 @@ jobs:
   # itself, compiling through sccache (the cargo registry is the only cache the shards share with the gpui job).
   gpui-linux:
     name: gpui-linux-x64-${{ matrix.shard }}
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    # A main push that same-tree skips still runs (the Bot shard alone, below); a pull request with no shard to run skips.
+    # If changes failed, linux_shards is empty: this job runs, errors on fromJSON(''), and desktop-gpui-ok goes red.
+    if: ${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       # Every shard runs to the end, so one red suite does not hide another's result.
       fail-fast: false
       matrix:
-        # The Bot shard is absent from the matrix in the PR tier: no build and no test host, not a skip step by step.
-        shard: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}
+        # The shards the changes job names (gpuiLinuxShards): a pull request never lists the Bot shard (no build and no
+        # test host, not a skip step by step), and a main push that same-tree skips runs the Bot shard alone, so a release
+        # tag never meets a Bot failure first.
+        shard: ${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}
     env:
       SCCACHE_GHA_ENABLED: 'true'
       RUSTC_WRAPPER: sccache
@@ -419,7 +425,7 @@ jobs:
           } >> "$GITHUB_ENV"
       # dilla-media's live and web-interop call tests: dilla-testhost's in-process LiveKit SFU (no separate server), the
       # WASI core built above, packages/media's wasm and Playwright's Chromium (the e2e media suite's prerequisites).
-      # The wasm C build (sqlite-wasm-rs) uses clang 23, as the browser jobs of desktop-ci.yml do.
+      # The wasm C build (sqlite-wasm-rs) uses clang 23, the dev box's LLVM line.
       - id: clang23-cache
         if: runner.os == 'Linux' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -447,6 +453,26 @@ jobs:
           bash scripts/install-ci-tool.sh binaryen
           export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"
           wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
+      # The wasm core and packages/media against the wasm built above: the core's wasm32 tests and lint (clippy alone never
+      # compiles the wasm-only modules), and the media worker's typecheck, unit, wasm-backed and LiveKit schema checks,
+      # and the e2e media fixtures' unit test.
+      - name: The wasm core's and packages/media's checks (Linux, media)
+        if: matrix.shard == 'media' && !cancelled()
+        env:
+          CC_wasm32_unknown_unknown: /usr/bin/clang-23
+          AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23
+        run: |
+          want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name=="wasm-bindgen") | .version')
+          have=$(wasm-bindgen --version | awk '{print $2}')
+          test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }
+          cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors
+          cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors
+          cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings
+          npm run typecheck -w @dilla/media
+          npm test -w @dilla/media
+          npm run test:wasm -w @dilla/media
+          npm run check:schema -w @dilla/media
+          npm test -w @dilla/e2e
       # The runner has no sound card, and a call's media opens the default speaker (dilla-media's Speaker): without one
       # the desktop's join fails (MediaFailed) and the call tests' peer never sees the other in the call. ALSA's null
       # device stands in, for the ignored-tests step only (its ALSA_CONFIG_PATH): it never paces, so a Chromium
@@ -563,6 +589,26 @@ jobs:
           cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session
           # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or a browser call.
           cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session
+      # The e2e media suite (e2e/media: packages/media's worker against dilla-testhost's in-process LiveKit SFU, which
+      # dilla-media's browser call path loads) and the AV1 fail-closed check, as the removed browser-media job ran them:
+      # Chromium only, after the PipeWire session above (its pulse server; Chromium uses its own fake devices). The
+      # suite's driver reads the release testkit and target/dilla-mediabot.
+      - name: The e2e media suite (Linux, media)
+        if: matrix.shard == 'media' && !cancelled()
+        shell: bash
+        run: |
+          cargo build -p dilla-testkit --bin dilla-testkit --release --locked
+          go build -o target/dilla-mediabot ./cmd/dilla-mediabot
+          node packages/media/scripts/extract-rnnoise-wasm.mjs
+          export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"
+          npm run test:e2e:media -w @dilla/e2e
+          DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.shard == 'media' && failure() && hashFiles('e2e/test-results/**') != ''
+        with:
+          name: gpui-media-e2e-results
+          path: e2e/test-results
+          if-no-files-found: error
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
@@ -571,8 +617,8 @@ jobs:
   # is desktop-gpui-sign.yml's (release plan, Tasks 12 and 14); this proves the bundle's shape on every PR.
   gpui-mac-package:
     name: gpui-mac-package
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: macos-15
     timeout-minutes: 120
     env:
@@ -702,8 +748,8 @@ jobs:
   # binary is the static-CRT build the plan names. Independent of the gpui jobs' results.
   gpui-win-package:
     name: gpui-win-package
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: windows-latest
     timeout-minutes: 120  # a cold release build with the static CRT
     env:
@@ -853,10 +899,20 @@ jobs:
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
+  # One check for the whole workflow (the required desktop-gpui-ok): red on any failure or cancellation, green for success
+  # or a skip by design (an area the change does not touch, or a main push same-tree proved). nightly-report runs after it.
+  desktop-gpui-ok:
+    needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo ok
   # A red nightly opens the one tracking issue (a second comments on it), a green one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   nightly-report:
-    needs: [check-tree, same-tree, gpui, gpui-linux, gpui-mac-package, gpui-win-package]
+    needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]
     if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))"
     runs-on: ubuntu-latest
     timeout-minutes: 5

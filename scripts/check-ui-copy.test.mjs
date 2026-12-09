@@ -51,13 +51,13 @@ function tree(files) {
 
 const PLANTED = "export const line = 'messages are encrypted';\n";
 
-test('scans the three roots of the web wave and allows one file', () => {
-  assert.deepEqual(ROOTS, ['packages/ui/src', 'packages/web/src', 'packages/client-core/src']);
-  assert.deepEqual(ALLOWED_FILES, ['packages/web/src/strings/privacy.ts']);
+test('scans the desktop strings root and allows one file', () => {
+  assert.deepEqual(ROOTS, ['clients/desktop/strings']);
+  assert.deepEqual(ALLOWED_FILES, ['clients/desktop/strings/privacy.ts']);
 });
 
-test('reports a planted word in every root', (t) => {
-  const files = ['packages/ui/src/A.tsx', 'packages/web/src/screens/B.tsx', 'packages/client-core/src/c.ts'];
+test('reports a planted word in the root', (t) => {
+  const files = ['clients/desktop/strings/a.ts', 'clients/desktop/strings/sub/b.ts', 'clients/desktop/strings/c.ts'];
   const root = tree(Object.fromEntries(files.map((f) => [f, PLANTED])));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const problems = checkUiCopy(root);
@@ -69,8 +69,8 @@ test('reports a planted word in every root', (t) => {
 
 test('scans test files and stories too', (t) => {
   const root = tree({
-    'packages/client-core/src/x.test.ts': "it('speaks MLS', () => {});\n",
-    'packages/ui/src/X/X.stories.tsx': "export default { title: 'E2EE badge' };\n",
+    'clients/desktop/strings/x.test.ts': "it('speaks MLS', () => {});\n",
+    'clients/desktop/strings/X.stories.tsx': "export default { title: 'E2EE badge' };\n",
   });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const problems = checkUiCopy(root);
@@ -81,17 +81,17 @@ test('scans test files and stories too', (t) => {
 
 test('exempts only the allow-listed privacy strings', (t) => {
   const root = tree({
-    'packages/web/src/strings/privacy.ts': PLANTED,
-    'packages/web/src/strings/en.ts': PLANTED,
+    'clients/desktop/strings/privacy.ts': PLANTED,
+    'clients/desktop/strings/en.ts': PLANTED,
   });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const problems = checkUiCopy(root);
   assert.equal(problems.length, 1);
-  assert.ok(problems[0].startsWith(join(root, 'packages', 'web', 'src', 'strings', 'en.ts') + ':'));
+  assert.ok(problems[0].startsWith(join(root, 'clients', 'desktop', 'strings', 'en.ts') + ':'));
 });
 
 test('skips a root that does not exist', (t) => {
-  const root = tree({ 'packages/ui/src/A.tsx': "export const ok = 'Message #loot';\n" });
+  const root = tree({ 'other/A.tsx': PLANTED });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.deepEqual(checkUiCopy(root), []);
 });

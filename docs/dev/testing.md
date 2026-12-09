@@ -11,7 +11,7 @@ in `docs/superpowers/specs/2026-11-18-ci-speed-design.md`; where that differs fr
 
 | Tier | When it runs | What it runs |
 |---|---|---|
-| `pr` | every pull request that touches the workflow's path filters (`clients/desktop/**`, `core/**`, the Cargo files and the other paths listed under `on:`); a push to `main` that touches them and that no green PR run already proved (see below) | all Linux legs except the Bot ignored tests; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
+| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, `packages/media/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
 | `nightly` | `schedule` at 03:00 UTC (`0 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the Linux Bot ignored tests (the Bot shard) and the macOS VideoToolbox decode |
 | `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as `nightly`, on the tagged commit |
 
@@ -26,8 +26,8 @@ What each tier proves:
 - `nightly` and `release`: the full set on one tree. Only these may release a desktop build. Because the nightly runs
   on `main`, it also keeps `main`'s sccache scope warm for the PR runs that read it.
 
-Server (`server.yml`) and `desktop-ci.yml` have no tiers. `server.yml` runs every area on every push to
-`main`, with no skip.
+`server.yml` has no tiers. It runs every area on every push to `main`, with no skip. The browser client and its
+`desktop-ci.yml` workflow are gone: the two required checks are `server-ok` and `desktop-gpui-ok`.
 
 ### A main push that repeats a PR run
 
@@ -35,11 +35,13 @@ A push to `main` runs the `pr` tier again unless a green PR run already proved t
 (`scripts/ci-same-tree.mjs`) decides, and the job `same-tree` that follows it is named `same-tree: skipped` (or
 `same-tree: ran`). The other jobs skip themselves only when it is the skipped one, which happens only when:
 
-- a `pull_request` run of this workflow into `main`, from this repository, concluded success;
+- a `pull_request` run of this workflow into `main`, from this repository, concluded success and ran every desktop
+  job (`COVERING_JOBS` in `scripts/ci-same-tree.mjs`; a run that skipped one by area proves nothing for the push);
 - that run's head contained `main`'s previous commit (so the PR was up to date); and
 - its tree equals the pushed commit's tree.
 
-Any error, missing field or unexpected answer means "not covered", and the push runs in full. A skipped run concludes
+Any error, missing field or unexpected answer means "not covered". An uncovered push is not run in full: it is narrowed from the last green main push run
+(`scripts/ci-push-base.mjs`), and every area runs only when no green base is found. A covered push skips everything except the Bot shard, which still runs. A skipped run concludes
 success but proves nothing: the release gate never counts a run with a `same-tree: skipped` job.
 
 ### Rust compile cache

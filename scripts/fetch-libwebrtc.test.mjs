@@ -42,6 +42,13 @@ test('each of the three release targets has its own 64-hex pin', () => {
   for (const pin of pins) assert.match(pin, /^[0-9a-f]{64}$/);
 });
 
+// alpha.26's Windows sign build failed on a runner image whose Git Bash has no unzip: the script must fall back to 7-Zip.
+test('the archive unpacks with 7-Zip where unzip is missing, with Windows paths for 7z.exe', () => {
+  assert.match(source, /if command -v unzip [^\n]*\n\s+unzip -q /);
+  assert.match(source, /elif command -v 7z [^]*cygpath -w [^]*7z x -bd -y -o"\$zout" "\$zin"/);
+  assert.match(source, /neither unzip nor 7z is installed/);
+});
+
 // The pins name the archive webrtc-sys-build fetches. A Cargo.lock bump of it may change WEBRTC_TAG (and so the
 // archive): this fails until the script's tag and digests are re-reviewed.
 test('the pinned webrtc-sys-build version is the one Cargo.lock resolves', () => {

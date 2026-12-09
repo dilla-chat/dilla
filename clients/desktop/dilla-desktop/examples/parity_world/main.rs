@@ -97,7 +97,7 @@ async fn main() {
     let web = world::repo_root().join("packages/web/dist-desktop-strings");
     assert!(
         web.join("index.html").exists(),
-        "build the web client with the desktop's wording first: npm run build:desktop-strings -w @dilla/web"
+        "the web references are frozen and cannot be re-shot: the web client was removed, so there is no desktop-wording web build"
     );
     // A fixture whose viewer joins a call in the browser needs the host's LiveKit (seed/calls.rs).
     let sfu = seed::needs_sfu(&f);

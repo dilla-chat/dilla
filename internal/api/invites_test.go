@@ -890,7 +890,7 @@ func TestLandingOpenGraph(t *testing.T) {
 // The template uses the single supported Signal palette. Read generated tokens
 // so a token change fails here until the public invite page follows.
 func TestLandingTokensMatchSignal(t *testing.T) {
-	raw, err := os.ReadFile("../../packages/design-tokens/dist/tokens.css")
+	raw, err := os.ReadFile("../../clients/desktop/design/tokens.css")
 	if err != nil {
 		t.Fatalf("read tokens.css: %v", err)
 	}

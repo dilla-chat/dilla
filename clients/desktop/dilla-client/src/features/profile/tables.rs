@@ -1,5 +1,6 @@
-//! Generated from packages/client-core/src/profile-tables.ts (Unicode 17.0.0): the tables the profile text rule needs.
-//! Do not edit: regenerate from that file. The server's copy is internal/auth/profile_tables.go.
+//! The tables the profile text rule needs (Unicode 17.0.0), generated from the retired web client's copy of
+//! scripts/gen-profile-text-tables.mjs's output. Do not edit by hand: the server's copy, internal/auth/profile_tables.go,
+//! is what that generator writes and checks.
 
 /// An inclusive range of code points.
 pub type Range = (u32, u32);

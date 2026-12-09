@@ -14,7 +14,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-/** The e2e directories read live; e2e/web, e2e/voice and packages/desktop/test/electron are read from FROZEN_TITLES. */
+/** The e2e directories read live; the retired web, voice and Electron suites are read from FROZEN_TITLES. */
 export const E2E_DIRS = ['e2e/media'];
 /** The titles of the retired suites, frozen at desktop-v0.1.0-beta.5: `file<TAB>title` per line. */
 export const FROZEN_TITLES = 'clients/desktop/behaviour-gates-titles.tsv';

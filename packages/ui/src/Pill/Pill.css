@@ -1,7 +1,0 @@
-/* The box is rem because the digits inside it are: a px pill around rem text
-   overflows as soon as the browser's text size goes up. Every fixed height,
-   width and line height in this library is rem for the same reason; only the
-   radii and the user-resizable pane widths stay px. */
-.d-pill { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 1rem /* 16px */; height: 1rem /* 16px */; padding: 0 4px; font-size: var(--text-chip); font-weight: 700; border-radius: var(--r-pill); }
-.d-pill[data-kind="unread"] { background: var(--accent); color: var(--accent-ink); }
-.d-pill[data-kind="mention"] { background: var(--mention); color: var(--mention-ink); box-shadow: 0 0 0 2.5px var(--bg-2); }

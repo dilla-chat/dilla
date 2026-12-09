@@ -18,8 +18,8 @@ import (
 	"github.com/dilla-chat/dilla/internal/web"
 )
 
-// webRootDir writes a built client and its manifest to a directory, as `npm run build -w
-// @dilla/web` leaves packages/web/dist.
+// webRootDir writes a built client and its manifest to a directory, as the retired web client's
+// build left it.
 func webRootDir(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AREAS, gateExpression, JOB_GATES, jobRuns, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, gateExpression, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 import { createRequire } from 'node:module';
@@ -50,29 +50,16 @@ export const REQUIRED_JOBS = {
     'go-postgres',
     'go-release',
   ],
-  desktop: [
-    'changes',
-    'ci-watchdog',
-    'desktop-work-complete',
-    'desktop-ok',
-    'node',
-    'ui',
-    'rust-native',
-    'rust-wasm-node',
-    'rust-wasi',
-    'browser-spike',
-    'browser-media',
-    // Build the core-worker harness once for the shared encrypted-core integration (BROWSER_WEB_JOBS below).
-    'core-harness',
-    // core-integration: BROWSER_WEB_JOBS.
-  ],
+  // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
+  // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
+  'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
 };
 
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
 export const NIGHTLY_CRON = '17 2 * * *';
 
-// The watcher runs for every trusted event; a scheduled run is one (GitHub starts it on main), so desktop-ok
-// keeps failing a skipped watcher there.
+// The watcher runs for every trusted event; a scheduled run is one (GitHub starts it on main), so a nightly
+// workflow's ok check keeps failing a skipped watcher there.
 const watchdogIf = (workflow) => `    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || ${WORKFLOWS[workflow].nightly ? "github.event_name == 'schedule' || " : ''}(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)`;
 
 /** A workflow's file name, for messages. */
@@ -109,13 +96,6 @@ const FORBIDDEN = [
 export const NON_RACE_STEP =
   "go test -timeout 5m ./cmd/dilla-loadrig ./cmd/dilla-mediabot ./internal/media ./internal/sfu -run 'TestALoopbackCellDecryptsEverything|TestTwoBotsDecryptEachOtherThroughTheSFU|TestGoPublisherToGoSubscriberDecryptsThroughTheSFU|TestTheSFUOfferCarriesOnlyTheDillaCodecs|TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'";
 
-/** Shared core-worker/OPFS integration runs in Chromium. */
-export const WEB_SHARDS = 6;
-export const BROWSER_WEB_JOBS = {
-  'core-integration': { engine: 'chromium', suite: 'core', shard: null, timeout: 20 },
-};
-export const MIN_BROWSER_WEB_TIMEOUT = 20;
-
 /**
  * The sharded Go jobs (GO_SHARD_SETS in scripts/go-shard.mjs): each is a matrix of its set's shard count whose one test
  * step hands its `go test` flags to the partitioner. The partitioner checks the union of the shards before it runs a
@@ -136,48 +116,6 @@ export function goShardMatrix(set) {
   return `    strategy:\n      fail-fast: true\n      matrix:\n        shard: [${shards}]\n`;
 }
 
-/** The testkit binary's env line, which every suite step that drives the native peer carries. */
-const TESTKIT_ENV = 'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit';
-
-/** The one suite command a browser job runs, a shard of the web suite carrying its `--shard=i/WEB_SHARDS` flag. */
-export function browserSuiteCommand({ engine, suite, shard }) {
-  return `npm run test:e2e:${suite}:${engine} -w @dilla/e2e${shard === null ? '' : ` -- --shard=${shard}/${WEB_SHARDS}`}`;
-}
-
-/** The steps every browser job must carry: the four downloads, its one engine, its one suite, its own artifact. */
-function browserWebSteps(job, spec) {
-  return [
-    `timeout-minutes: ${spec.timeout}`,
-    'name: dilla-core-wasi',
-    'path: internal/mlswasi/testdata',
-    'name: dilla-testkit',
-    'name: dilla-core-harness',
-    'path: packages/client-core/harness-dist',
-    `npx playwright install --with-deps ${spec.engine}`,
-    browserSuiteCommand(spec),
-    // The suite step's own env and (for Firefox) the audio server are checked as steps, not as substrings: checkSuiteSteps.
-    TESTKIT_ENV,
-    "if: failure() && hashFiles('e2e/test-results/**') != ''",
-    // upload-artifact v4+ refuses a duplicate name within a run: one artifact name per job.
-    `name: browser-web-results-${job}`,
-    'path: e2e/test-results',
-  ];
-}
-
-/** L-CI-22: the seven web-2c story families, shot at 1280×800 and at 360×740, each command a whole step of its own. */
-const UI_PREFIXES_2C = 'trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish--';
-export const UI_SHOTS_2C = [
-  `node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/desktop ${UI_PREFIXES_2C}`,
-  `node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/phone ${UI_PREFIXES_2C} --viewport=360x740`,
-];
-
-/** web-3 task 11: the voice, ring and media-player story families at both viewports, uploaded from target/ui-screens/web-3. */
-const UI_PREFIXES_3 = 'voice- media-mediaplayer-- screens-voice--';
-export const UI_SHOTS_3 = [
-  `node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/desktop ${UI_PREFIXES_3}`,
-  `node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/phone ${UI_PREFIXES_3} --viewport=360x740`,
-];
-
 /** One load-bearing command per job, so a silently gutted job is caught; a job carries them in either workflow. */
 const REQUIRED_STEPS = {
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
@@ -191,13 +129,22 @@ const REQUIRED_STEPS = {
   ],
   // The cheap docs gates, for every change.
   // Their unit tests and the real checks against the real files; check:ci reads the Go tree for the race and Postgres rules.
-  docs: ['npm run test:docs-check', 'npm run test:brief-check', 'npm run test:copy-check', 'npm run check:docs', 'npm run check:brief', 'npm run check:copy', 'npm run check:docs-shots', 'npm run check:private-refs', 'npm run check:ci'],
+  docs: ['npm run test:docs-check', 'npm run test:brief-check', 'npm run test:copy-check', 'npm run check:docs', 'npm run check:brief', 'npm run check:copy', 'npm run check:docs-shots', 'npm run check:private-refs', 'npm run check:ci', 'npm run test:ci-check'],
   // release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow runs their tests (and
   // shellcheck, which the runner image carries) and the Bot operation drift guard.
-  'server-scripts': ['npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh'],
+  // Desktop merge security review M2: internal/desktopauth/browser.js (go:embed) is generated from
+  // internal/desktopauth/browser/*.ts, and a stale copy would ship passkey code its sources no longer have.
+  // The profile-text tables step regenerates them against the pinned Unicode inputs; it and their cache need the text area.
+  'server-scripts': [
+    'npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:socket-routes-check', 'npm run check:socket-routes',
+    'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth',
+    'npm test -w @dilla/protocol-vectors',
+    'name: vectors are up to date\n        run: |\n          npm run vectors\n          git diff --exit-code -- protocol/vectors\n          test -z "$(git status --porcelain -- protocol/vectors)"',
+    "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",
+    "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\"",
+  ],
   // The final gate of each workflow runs regardless of dependency results, alongside its no-op completion barrier.
   'server-ok': ["contains(needs.*.result, 'failure')", "contains(needs.*.result, 'cancelled')"],
-  'desktop-ok': ["contains(needs.*.result, 'failure')", "contains(needs.*.result, 'cancelled')"],
   // The testkit artifact hand-off: rust-native builds and uploads it, go downloads it.
   'rust-native': [
     'cargo fmt --all --check',
@@ -208,28 +155,10 @@ const REQUIRED_STEPS = {
     'bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit',
     'name: dilla-testkit',
     'if-no-files-found: error',
-    // The lint and test steps need the core area; the build and upload run for any code (go-harness and the browser suites download it).
-    "if: needs.changes.outputs.core != 'false'\n        run: cargo fmt --all --check",
-    "if: needs.changes.outputs.core != 'false'\n        run: cargo clippy --workspace",
-    "if: needs.changes.outputs.core != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
-  ],
-  'rust-wasm-node': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors',
-    // Ruling 40/task 26: lint wasm-only modules and typecheck the browser wrapper.
-    'cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings',
-    '- run: rustup show active-toolchain',
-    // Task 17 (dilla-media): the media worker's wasm-backed tests, the BaseE2EEManager type contract and the
-    // JS half of the signalling-schema contract (DEV-66) run where the web wasm is built.
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    // web-1 task 2, C16: the browser core is built with the size profile and gated by L-CI-02.
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg',
-    'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm',
-    'npm run typecheck -w @dilla/media',
-    'npm run typecheck -w @dilla/core-wasm',
-    'npm run test:wasm -w @dilla/media',
-    'npm run check:schema -w @dilla/media',
+    // The lint and test steps need the shared area; the build and upload run for any server or shared change (the Go and shared suites download it).
+    "if: needs.changes.outputs.shared != 'false'\n        run: cargo fmt --all --check",
+    "if: needs.changes.outputs.shared != 'false'\n        run: cargo clippy --workspace",
+    "if: needs.changes.outputs.shared != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
   ],
   // Each entry must be a string the job carries and no other step of that job already contains.
   // `'dilla-core-wasi'` would be useless here: the cargo build line above already contains it, so the
@@ -243,73 +172,11 @@ const REQUIRED_STEPS = {
     'path: target/wasm32-wasip1/release/dilla_core_wasi.wasm',
     'if-no-files-found: error',
   ],
-  // The repository's pattern is that every scripts/check-*.mjs gate runs its own unit tests in the
-  // `node` job (test:docs-check, test:brief-check, test:copy-check). This gate enforces that for
-  // itself, so it cannot silently rot.
-  // Task 26: exercise the manifest writer beside the other script gates.
-  // Desktop merge security review M2: internal/desktopauth/browser.js (go:embed) is generated from the web client's
-  // webauthn.ts, and a stale copy would ship passkey code the web client no longer has.
-  node: ["- if: needs.changes.outputs.web != 'false'\n        run: npm test\n        env:\n          DILLA_UCD_DIR: ${{ runner.temp }}/ucd", "name: vectors are up to date\n        if: needs.changes.outputs.web != 'false'", 'npm run test:css-check', 'npm run check:css', 'npm run check:desktop-auth', 'npm run test:ci-check', 'npm run test:wasm-size-check', 'npm run test:manifest-writer', "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.web != 'false' || needs.changes.outputs.text != 'false'", "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\""],
-  // Task 26/F16 (web-1), task 23 (web-2a), task 11 (web-2b): capture the seven story groups and three web-2b-only prefixes in all three themes.
-  // Task 11 (web-2c, L-CI-22): the web-2c families at both viewports go up as a second artifact, both directories named.
-  ui: [
-    'node packages/ui/scripts/shoot-stories.mjs 6016 target/ui-screens/web-2b form- ceremony- shell- conversation- settings- screens- primitives-channelrow-- conversation-messagetoolbar-- conversation-attachmentcard-- screens-conversation--', 'name: ui-screens', 'path: target/ui-screens/web-2b',
-    'name: ui-screens-web-2c', 'target/ui-screens/web-2c/desktop/**', 'target/ui-screens/web-2c/phone/**',
-    // web-3 task 11: the voice families go up as a third artifact, from the web-3 directory.
-    'name: ui-screens-web-3', 'path: target/ui-screens/web-3/**',
-  ],
   vectors: [
     'npm run vectors',
     'git diff --exit-code -- protocol/vectors',
     'cargo run -p dilla-testkit --bin dilla-testkit --locked -- vectors',
   ],
-  // Only the matrix run: it already includes the chromium project, so also running `test:e2e` would
-  // execute the 10-hand-over test twice per CI run for no added signal.
-  'browser-spike': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg',
-    'npm run test:e2e:matrix -w @dilla/e2e',
-    'timeout-minutes: 20',
-  ],
-  'browser-media': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
-    "if: failure() && hashFiles('e2e/test-results/**') != ''",
-    'name: browser-media-results',
-    'path: e2e/test-results',
-    'if-no-files-found: error',
-    'timeout-minutes: 25',
-    'name: dilla-core-wasi',
-    'path: internal/mlswasi/testdata',
-    'name: dilla-testkit',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-    'node packages/media/scripts/extract-rnnoise-wasm.mjs',
-    'npx playwright install --with-deps chromium',
-    'sh scripts/ci-audio-server.sh',
-    'npm run test:e2e:media -w @dilla/e2e',
-    'unsupported-sfu-codec.spec.ts',
-    "DILLA_MEDIA_SFU_AV1: '1'",
-    'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit',
-  ],
-  // Task 26/C9: the core-worker browser suite consumes this build artifact.
-  'core-harness': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'timeout-minutes: 15',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg',
-    'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm',
-    'npm run typecheck -w @dilla/client-core',
-    'npm run typecheck -w @dilla/web',
-    'npm run typecheck:e2e',
-    'npm run build:harness -w @dilla/client-core',
-    'name: dilla-core-harness',
-    'path: packages/client-core/harness-dist/',
-  ],
-  // Task 26/C18: each engine and the native peer against the downloaded web and core builds, one job per engine.
-  ...Object.fromEntries(Object.entries(BROWSER_WEB_JOBS).map(([job, spec]) => [job, browserWebSteps(job, spec)])),
   deny: ['cargo deny --all-features check advisories bans licenses sources'],
   // Ruling M. The download lines are the hand-off from `rust-wasi`: without the download, or with it landing anywhere
   // but `internal/mlswasi/testdata`, the wazero tests skip themselves and the job is green having proved nothing. The
@@ -747,35 +614,6 @@ export function checkGoModuleDownloads(jobs, problems, file) {
   }
 }
 
-/**
- * Each browser job is a `run:` step of its own for its one suite, carrying the testkit binary in its own env, and it runs
- * no other `test:e2e` suite (a job folded back into several suites would hide a split job's budget). In Firefox an
- * audio-server `run:` step comes before the web and voice suites (headless Firefox's AudioContext stays suspended
- * without one, as in browser-media; web3.9 CI2: the web suite places calls too, and a suspended context reads no level, so
- * the fake microphone's tone counts as speech). Matched on steps, never on substrings, so a commented-out step or a
- * comment naming the command satisfies nothing.
- */
-function checkSuiteSteps(jobs, problems, file) {
-  for (const [job, spec] of Object.entries(BROWSER_WEB_JOBS)) {
-    if (!(job in jobs)) continue;
-    const steps = jobSteps(jobs[job]);
-    const command = browserSuiteCommand(spec);
-    const suiteAt = steps.findIndex((s) => s[0] === `run: ${command}`);
-    if (suiteAt < 0) problems.push(`${file}: job "${job}" is missing: ${command} (a run step of its own)`);
-    else if (!steps[suiteAt].includes(TESTKIT_ENV)) {
-      problems.push(`${file}: job "${job}" runs ${command} without its own env ${TESTKIT_ENV}`);
-    }
-    const suites = steps.filter((s) => /^run: .*test:e2e/.test(s[0]));
-    if (suites.length !== 1 || (suiteAt >= 0 && suites[0] !== steps[suiteAt])) {
-      problems.push(`${file}: job "${job}" must run exactly one Playwright suite, ${command}, and no other test:e2e step`);
-    }
-    if (spec.engine !== 'firefox' || spec.suite === 'core') continue;
-    const audioAt = steps.findIndex((s) => s[0] === 'run: sh scripts/ci-audio-server.sh');
-    if (audioAt < 0) problems.push(`${file}: job "${job}" is missing: sh scripts/ci-audio-server.sh (a run step of its own)`);
-    else if (suiteAt >= 0 && audioAt > suiteAt) problems.push(`${file}: ${job} audio server must start before the ${spec.suite} suite`);
-  }
-}
-
 /** Splits the `jobs:` mapping into `{ name: body }` by two-space job keys. */
 function splitJobs(text) {
   const lines = text.split('\n');
@@ -816,7 +654,7 @@ function checkActionReference(line, file, number, problems) {
 }
 
 /**
- * One CI workflow (server.yml or desktop-ci.yml) against its own job list, gates, watchdog barrier and ok
+ * The CI workflow (server.yml) against its own job list, gates, watchdog barrier and ok
  * check. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
  * reports.
  */
@@ -828,14 +666,14 @@ function checkCiWorkflow(root, workflow) {
   try { text = readFileSync(join(root, '.github', 'workflows', file), 'utf8'); } catch { return [`${file}: missing`]; }
   const problems = [];
   const gates = JOB_GATES[workflow];
-  const requiredJobs = [...REQUIRED_JOBS[workflow], ...(workflow === 'desktop' ? Object.keys(BROWSER_WEB_JOBS) : [])];
+  const requiredJobs = REQUIRED_JOBS[workflow];
 
   // The release gates and ci-rerun-starved.yml find this workflow by name; a paths filter would leave its required
   // check unreported on a pull request it skips.
   let doc = null;
   try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); }
   if (doc !== null && doc?.name !== workflowName) problems.push(`${file}: the workflow must be named "${workflowName}" (the release gates and ci-rerun-starved.yml read it)`);
-  // Only the nightly workflows (desktop) also run on a schedule (every area on, see scripts/ci-areas.mjs);
+  // A workflow WORKFLOWS marks `nightly` also runs on a schedule (every area on, see scripts/ci-areas.mjs);
   // server.yml has none.
   const { nightly } = WORKFLOWS[workflow];
   const triggers = { push: { branches: ['main'] }, pull_request: null, ...(nightly ? { schedule: [{ cron: NIGHTLY_CRON }] } : {}) };
@@ -966,17 +804,6 @@ function checkCiWorkflow(root, workflow) {
     }
   }
 
-  // The desktop command is a prefix of the phone one, so each must be a whole `- run:` line of the ui job.
-  if ('ui' in jobs) {
-    const runs = jobs.ui.split('\n').map((line) => line.trim());
-    for (const command of UI_SHOTS_2C) {
-      if (!runs.includes(`- run: ${command}`)) problems.push(`${file}: job "ui" is missing the web-2c screenshot step: ${command}`);
-    }
-    for (const command of UI_SHOTS_3) {
-      if (!runs.includes(`- run: ${command}`)) problems.push(`${file}: job "ui" is missing the web-3 screenshot step: ${command}`);
-    }
-  }
-
   // The Go shard sets and the Postgres filter are the server workflow's, so only it reports on them.
   if (workflow === 'server') {
     assertGoShards(jobs, problems, GO_SHARD_SETS, file);
@@ -986,6 +813,9 @@ function checkCiWorkflow(root, workflow) {
   assertWasmPackUsesTheSizeProfile(text, problems, file);
   assertWasmJobsUseClang23(text, jobs, problems, file);
 
+  // Ruling T4-b narrows desktop-gpui's main push only: server.yml's main push runs every area (Jonas, 2026-11-18), and
+  // the server release gate counts those runs as full ones.
+  if (/PUSH_BASE_SHA|ci-push-base/.test(text)) problems.push(`${file}: narrows its main push (PUSH_BASE_SHA, ci-push-base.mjs); only desktop-gpui.yml does, the server push runs every area`);
   // Jonas, 2026-10-21: no container image is built or published; deploy/install.sh is the one install.
   if (/docker\/|ghcr\.io|packages: write|build-ci-image|\bimage:\s*\$\{\{/.test(text)) problems.push(`${file}: builds or pushes a container image; the container image was dropped, deploy/install.sh is the one install`);
 
@@ -1035,48 +865,15 @@ function checkCiWorkflow(root, workflow) {
     }
   }
 
-  if ('browser-media' in jobs) {
-    const extractAt = jobs['browser-media'].indexOf('node packages/media/scripts/extract-rnnoise-wasm.mjs');
-    const suiteAt = jobs['browser-media'].indexOf('npm run test:e2e:media -w @dilla/e2e');
-    if (extractAt !== -1 && suiteAt !== -1 && extractAt > suiteAt) {
-      problems.push(`${file}: browser-media RNNoise extraction must run before the media suite`);
-    }
-    // Firefox's AudioContext stays suspended on a runner with no audio server (first run of PR #7).
-    const audioAt = jobs['browser-media'].indexOf('sh scripts/ci-audio-server.sh');
-    if (audioAt !== -1 && suiteAt !== -1 && audioAt > suiteAt) {
-      problems.push(`${file}: browser-media audio server must start before the media suite`);
-    }
-    for (const need of ['rust-wasi', 'rust-native']) {
-      if (!new RegExp(`^\\s*needs:.*(?<![\\w-])${need}(?![\\w-])`, 'm').test(jobs['browser-media'])) {
-        problems.push(`${file}: job "browser-media" downloads the ${need} artifact but has no "needs: ${need}"`);
-      }
-    }
-  }
-
-  checkSuiteSteps(jobs, problems, file);
-
-  // Task 26: every artifact consumer waits for the producer in the same workflow run.
-  for (const [job, needs] of [
-    ...Object.keys(BROWSER_WEB_JOBS).map((job) => [job, ['rust-native', 'rust-wasi', 'core-harness']]),
-  ]) {
-    if (!(job in jobs)) continue;
-    for (const need of needs) {
-      if (!new RegExp(`^\\s*needs:.*(?<![\\w-])${need}(?![\\w-])`, 'm').test(jobs[job])) {
-        problems.push(`${file}: job "${job}" downloads the ${need} artifact but has no "needs: ${need}"`);
-      }
-    }
-  }
-
   return problems;
 }
 
 export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
-export const checkDesktopCiWorkflow = (root) => checkCiWorkflow(root, 'desktop');
 
 /**
  * The release workflow (install-release, 2026-10-14): a v* tag builds the assets deploy/install.sh downloads and
  * checks. It builds what it ships, so it is held to the CI workflows' rules for the same jobs (fail-closed lines, the
- * clang 23 pin, the size profile), and it uses only actions server.yml or desktop-ci.yml uses at
+ * clang 23 pin, the size profile), and it uses only actions server.yml uses at
  * the same versions. It
  * builds and pushes no container image: the release is the native install's (Jonas, 2026-10-14).
  */
@@ -1167,7 +964,7 @@ const RELEASE_NEEDS = { 'rust-wasi': ['tag'], 'bot-release': ['tag', 'rust-wasi'
 export function checkReleaseWorkflow(root) {
   const file = 'release.yml';
   const text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
-  const ci = Object.values(WORKFLOWS).map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
+  const ci = [WORKFLOWS.server].map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
   const problems = [];
   const lines = text.split('\n');
   checkGoModuleDownloads(splitJobs(text), problems, file);
@@ -1183,7 +980,7 @@ export function checkReleaseWorkflow(root) {
     }
     const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
     if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(ci)) {
-      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml or desktop-ci.yml uses at that version; pin actions as they do`);
+      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses at that version; pin actions as it does`);
     }
   });
   if (!/^ {2}push:\n {4}tags: \['v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*'`);
@@ -1298,6 +1095,8 @@ const expressions = (text) => [...text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/** The desktop strings' and design tokens' node tests (release split, Task 1); the gpui job runs them on every OS. */
+export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts';
 /**
  * desktop-gpui.yml (the GPUI desktop client, on three OSes) is pinned where a silent edit would hide a gap: the token
  * freshness test, the step that builds the Go test host and the WASI core and exports them to every later step, and the
@@ -1309,9 +1108,14 @@ export const GPUI_PINNED_STEPS = {
   macParity: ['# The macOS CI plan, Task 3 (decision D-A): every parity screen and the video player through Metal, against the', '# Linux web references under the [macos] tolerances measured on macos-15 (parity/TOLERANCES.md). The plain', '# `cargo test $GPUI_CRATES` above already runs, on macOS too, every parity_ and native_ test built without the', '# automation interface (the voice shots, the diagnostics screens); this step adds the screens and the video player', '# shot that exist only with it.', '- name: Run the parity screens (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: |', '    cargo test -p dilla-desktop --features automation --locked --no-fail-fast parity_', '    cargo test -p dilla-desktop --features automation --locked --test video_player_shot'].join('\n'),
   // The macOS CI plan's addendum: the nightly and release VideoToolbox decode check (its decode bugs are fixed, core/vendor/README.md).
   macVideoToolbox: ['# VideoToolbox (webrtc-sys `dilla-video-toolbox`, off by default) lost the last pictures of a file and mis-converted', '# full-range NV12; both are fixed in the glue (cause and fix: core/vendor/README.md). Nightly and release tiers only.', '- name: Decode with VideoToolbox (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: cargo test -p dilla-desktop --features webrtc-sys/dilla-video-toolbox --locked --lib -- --exact screens::attachments::video::tests::every_inline_format_decodes_its_frames_in_presentation_order'].join('\n'),
+  // server.yml's `cargo fmt --all --check` runs only on a shared change, so a desktop-only PR is format-checked here.
+  rustfmt: ['# server.yml\'s rustfmt step runs only on a shared change; a desktop-only PR gets its format check here.', '- name: rustfmt (Linux)', "  if: runner.os == 'Linux'", '  run: cargo fmt --check $GPUI_CRATES'].join('\n'),
   tokens: '- run: node --test scripts/gen-gpui-tokens.test.mjs',
-  // The generated strings.rs matches packages/web/src/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
+  // The generated strings.rs matches clients/desktop/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
   strings: '- run: node --test scripts/gen-gpui-strings.test.mjs',
+  // The desktop strings' flow tables and the design tokens' own tests (release split, Task 1 moved them out of packages/).
+  // Linux only: they compare docs and generated CSS byte for byte, and a Windows checkout is CRLF (PR #249's first run).
+  desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // dilla-client's route-table test runs tests/support/dump-routes.mjs, which imports the typescript package.
@@ -1436,6 +1240,48 @@ export const GPUI_PINNED_STEPS = {
     '    export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"',
     '    wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
   ].join('\n'),
+  // The wasm core's wasm32 tests and clippy (Ruling 40: native clippy never compiles the wasm-only modules) and
+  // packages/media's own checks, which ran in the removed desktop-ci.yml's rust-wasm-node job: they run where the
+  // media shard builds packages/media's wasm.
+  mediaChecks: [
+    "- name: The wasm core's and packages/media's checks (Linux, media)",
+    "  if: matrix.shard == 'media' && !cancelled()",
+    '  env:',
+    '    CC_wasm32_unknown_unknown: /usr/bin/clang-23',
+    '    AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23',
+    '  run: |',
+    "    want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name==\"wasm-bindgen\") | .version')",
+    "    have=$(wasm-bindgen --version | awk '{print $2}')",
+    '    test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }',
+    '    cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors',
+    '    cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors',
+    '    cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings',
+    '    npm run typecheck -w @dilla/media',
+    '    npm test -w @dilla/media',
+    '    npm run test:wasm -w @dilla/media',
+    '    npm run check:schema -w @dilla/media',
+    '    npm test -w @dilla/e2e',
+  ].join('\n'),
+  // The e2e media suite and the AV1 fail-closed spec, which ran in the removed browser-media job: Chromium against
+  // dilla-testhost's in-process SFU, with the release testkit and the media bot the driver reads, and its evidence upload.
+  mediaE2e: [
+    '- name: The e2e media suite (Linux, media)',
+    "  if: matrix.shard == 'media' && !cancelled()",
+    '  shell: bash',
+    '  run: |',
+    '    cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
+    '    go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
+    '    node packages/media/scripts/extract-rnnoise-wasm.mjs',
+    '    export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
+    '    npm run test:e2e:media -w @dilla/e2e',
+    '    DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
+    '- uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
+    "  if: matrix.shard == 'media' && failure() && hashFiles('e2e/test-results/**') != ''",
+    '  with:',
+    '    name: gpui-media-e2e-results',
+    '    path: e2e/test-results',
+    '    if-no-files-found: error',
+  ].join('\n'),
   // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step. The
   // media tests' web peer reads the git-ignored WASI core from internal/mlswasi/testdata.
   callPrereqs: [
@@ -1521,7 +1367,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -1627,8 +1473,45 @@ function gpuiMacPackageProblems(text, file) {
 export const GPUI_TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr'";
 /** desktop-gpui's nightly tier: 03:17 UTC on main (the other workflows' NIGHTLY_CRON is their own). */
 const GPUI_NIGHTLY_CRON = '17 3 * * *';
-/** The Linux shard matrix: the Bot shard exists only outside the PR tier, so a PR builds nothing for it. */
-const GPUI_SHARDS = `\${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}`;
+/**
+ * The Linux shard matrix (release split, Task 4): the shards the changes job names for the event (gpuiLinuxShards in
+ * scripts/ci-areas.mjs: never the Bot shard in a pull request, all four on a push, the nightly and a release run), and
+ * the Bot shard alone on a main push that same-tree skips. The '["bot"]' literal is what keeps a covered main push from
+ * leaving the Bot suites to the release tag (the alpha.24 failure mode).
+ */
+export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`;
+/**
+ * gpui-linux runs unless the run was cancelled or the change needs no shard, and on a main push also when same-tree
+ * skipped the rest (the Bot shard, above). A failed changes job leaves linux_shards empty: the job runs and fails on it.
+ */
+export const GPUI_LINUX_IF = "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}";
+/** A desktop-gpui root's job-level `if:` (gpui, gpui-mac-package, gpui-win-package): SAME_TREE_IF and its areas (JOB_GATES). */
+export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', job)}) }}`;
+/** The changes job: scripts/ci-areas.mjs on the full history, with the outputs this workflow reads. It needs nothing. */
+const GPUI_CHANGES_JOB = {
+  'runs-on': 'ubuntu-latest',
+  'timeout-minutes': 5,
+  permissions: { actions: 'read', contents: 'read' },
+  outputs: {
+    desktop: '${{ steps.areas.outputs.desktop }}',
+    shared: '${{ steps.areas.outputs.shared }}',
+    'server-contract': '${{ steps.areas.outputs.server-contract }}',
+    code: '${{ steps.areas.outputs.code }}',
+    linux_shards: '${{ steps.areas.outputs.linux_shards }}',
+  },
+  steps: [
+    { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'fetch-depth': 0, 'persist-credentials': false } },
+    // The push base (ruling T4-b): on a push to main only, with the workflow token's actions: read.
+    { id: 'base', if: "github.event_name == 'push' && github.ref == 'refs/heads/main'", run: 'node scripts/ci-push-base.mjs', env: { GH_TOKEN: '${{ github.token }}', WORKFLOW_FILE: 'desktop-gpui.yml' } },
+    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}' } },
+  ],
+};
+/** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, red on a failure or a cancellation. */
+const GPUI_OK = 'desktop-gpui-ok';
+const GPUI_OK_STEPS = [
+  { if: "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')", run: 'exit 1' },
+  { run: 'echo ok' },
+];
 
 /** The problems with desktop-gpui.yml's tiers (pr, nightly, release): triggers, run-name, TIER, concurrency and the Bot shard. */
 function gpuiTierProblems(text, file) {
@@ -1636,13 +1519,19 @@ function gpuiTierProblems(text, file) {
   try { doc = yaml.load(text); } catch { return []; }
   const problems = [];
   const on = doc?.on ?? {};
+  // No paths or paths-ignore (release split, Task 4): the workflow runs for every change, so desktop-gpui-ok always reports;
+  // the changes job decides what runs.
+  if (!drSame(Object.keys(on).sort(), ['pull_request', 'push', 'schedule', 'workflow_dispatch']) || !drSame(on.push, { branches: ['main'] }) || on.pull_request !== null) {
+    problems.push(`${file}: must trigger on every pull_request and every push to main, with no paths, paths-ignore or other filter at the trigger (area skipping is the changes job's), plus the schedule and workflow_dispatch tiers`);
+  }
   if (JSON.stringify(on.schedule) !== JSON.stringify([{ cron: GPUI_NIGHTLY_CRON }])) problems.push(`${file}: must run nightly on schedule cron '${GPUI_NIGHTLY_CRON}' (the nightly tier), and no other schedule`);
   const tier = on.workflow_dispatch?.inputs?.tier;
   if (!tier || tier.type !== 'choice' || JSON.stringify(tier.options) !== JSON.stringify(['nightly', 'release']) || tier.default !== 'nightly') problems.push(`${file}: workflow_dispatch must take the input tier, a choice of nightly and release, default nightly`);
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
   if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}` || doc?.concurrency?.['cancel-in-progress'] !== true) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
-  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must list the Bot shard outside the PR tier only (${GPUI_SHARDS}), so the Bot shard does no work in a pull request`);
+  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the Bot shard alone on a main push same-tree skips (${GPUI_SHARDS})`);
+  if (doc?.jobs?.['gpui-linux']?.if !== GPUI_LINUX_IF) problems.push(`${file}: job "gpui-linux" must run with \`if: ${GPUI_LINUX_IF}\` (the Bot shard runs on a main push same-tree skips)`);
   return problems;
 }
 
@@ -1674,13 +1563,17 @@ function gpuiNightlyReportProblems(text, file) {
  * (Jonas, 2026-11-18), and its release gate takes only main-push or dispatch runs. `check-tree` runs scripts/ci-same-tree.mjs on a
  * push to main only (any other event leaves its output false without calling the API), with actions: read and contents: read and
  * nothing more. `same-tree` carries the decision in its name (`same-tree: skipped` or `same-tree: ran`, which the release gates
- * read) and its output. The roots need only same-tree and run with SAME_TREE_IF: unless the run was cancelled or same-tree said
- * skip, so a failed or skipped check runs everything. Every other job depends on same-tree, directly or through a root;
+ * read) and its output. The roots need only changes and same-tree and run with SAME_TREE_IF narrowed by their areas
+ * (gpuiRootIf): unless the run was cancelled, same-tree said skip or the change leaves their areas alone, so a failed or
+ * skipped check runs everything. gpui-linux is the one root a skip keeps: on a main push it runs the Bot shard alone
+ * (GPUI_LINUX_IF, GPUI_SHARDS). Every other job but changes depends on same-tree, directly or through a root;
  * nightly-report lists both, so a failed check makes the nightly red.
  */
 export const SAME_TREE_JOBS = ['check-tree', 'same-tree'];
 export const SAME_TREE_IF = "${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}";
 export const SAME_TREE_ROOTS = { 'desktop-gpui.yml': ['gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package'] };
+/** Each root's `if:`: SAME_TREE_IF narrowed by its areas (gpuiRootIf), or gpui-linux's own (GPUI_LINUX_IF). */
+const sameTreeRootIf = (root) => (root === 'gpui-linux' ? GPUI_LINUX_IF : gpuiRootIf(root));
 const ON_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const sameTreeCheckJob = (file) => ({
   'runs-on': 'ubuntu-latest',
@@ -1709,14 +1602,54 @@ function sameTreeProblems(text, file) {
   if (!drSame(jobs['same-tree'], SAME_TREE_JOB)) problems.push(`${file}: same-tree must be named "same-tree: skipped" or "same-tree: ran" by check-tree's output, need only check-tree and pass its skip on`);
   const needsOf = (name) => [jobs[name]?.needs ?? []].flat();
   for (const root of SAME_TREE_ROOTS[file]) {
-    if (!drSame(needsOf(root), ['same-tree']) || jobs[root]?.if !== SAME_TREE_IF) problems.push(`${file}: job "${root}" must need only same-tree and run with \`if: ${SAME_TREE_IF}\` (a failed check runs it; only skip=true skips it)`);
+    if (!drSame(needsOf(root), ['changes', 'same-tree']) || jobs[root]?.if !== sameTreeRootIf(root)) problems.push(`${file}: job "${root}" must need only changes and same-tree and run with \`if: ${sameTreeRootIf(root)}\` (a failed check runs it; only skip=true or its areas skip it)`);
   }
-  // Every job waits for same-tree, so none does work on a push that skips.
+  // Every job waits for same-tree, so none does work on a push that skips. changes only reads the diff.
   const reaches = (name, seen = new Set()) => name === 'same-tree' || (!seen.has(name) && (seen.add(name), needsOf(name).some((n) => reaches(n, seen))));
   for (const name of Object.keys(jobs)) {
-    if (['ci-watchdog', 'check-tree', 'same-tree'].includes(name)) continue;
+    if (['ci-watchdog', 'check-tree', 'same-tree', 'changes'].includes(name)) continue;
     if (!reaches(name)) problems.push(`${file}: job "${name}" must depend on same-tree, directly or through ${SAME_TREE_ROOTS[file].join(' or ')}`);
   }
+  return problems;
+}
+
+/**
+ * The area gating of desktop-gpui.yml (release split, Task 4): exactly REQUIRED_JOBS['desktop-gpui'], the changes job as
+ * pinned, and desktop-gpui-ok, the required check, shaped like server-ok: job-level `if: always()`, every job but
+ * nightly-report in its needs, red on a failed or cancelled need. A skipped job (an area the change does not touch) counts
+ * as passed, so the check always reports. No line may carry a fail-open escape hatch (FORBIDDEN), but for the ok job's
+ * `if: always()` and the sccache statistics step.
+ */
+function gpuiAreaProblems(text, file) {
+  let doc;
+  try { doc = yaml.load(text); } catch { return []; }
+  const jobs = doc?.jobs ?? {};
+  const problems = [];
+  const required = REQUIRED_JOBS['desktop-gpui'];
+  for (const name of required) if (!(name in jobs)) problems.push(`${file}: missing job "${name}"`);
+  for (const name of Object.keys(jobs)) if (!required.includes(name)) problems.push(`${file}: job "${name}" does not belong to the desktop-gpui workflow (REQUIRED_JOBS['desktop-gpui'])`);
+  if (!drSame(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-push-base.mjs (push to main) and scripts/ci-areas.mjs on the full history, needing nothing, with actions: read and the outputs desktop, shared, server-contract, code and linux_shards`);
+  const ok = jobs[GPUI_OK];
+  if (ok) {
+    const others = Object.keys(jobs).filter((name) => name !== GPUI_OK && name !== 'nightly-report');
+    const needs = [ok.needs ?? []].flat();
+    if (needs.length !== others.length || new Set(needs).size !== needs.length || others.some((name) => !needs.includes(name))) {
+      problems.push(`${file}: job "${GPUI_OK}" must list every other job but nightly-report exactly once in its needs: (missing: ${others.filter((name) => !needs.includes(name)).join(', ') || 'none'})`);
+    }
+    if (ok.if !== 'always()') problems.push(`${file}: job "${GPUI_OK}" must carry the job-level if: always(), or it is skipped when a job fails and the required check never reports`);
+    if (!drSame(ok.steps, GPUI_OK_STEPS)) problems.push(`${file}: job "${GPUI_OK}" must fail on a failed or cancelled need and otherwise echo ok, and do nothing else`);
+  }
+  const lines = text.split('\n');
+  let currentJob = null;
+  lines.forEach((line, i) => {
+    const jobKey = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (jobKey !== null) currentJob = jobKey[1];
+    for (const { re, what } of FORBIDDEN) {
+      if (what === 'if: always()' && currentJob === GPUI_OK && line === '    if: always()') continue;
+      if (what === 'if: always()' && line === '        if: always()' && lines[i + 1] === '        run: sccache --show-stats') continue;
+      if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — CI is fail-closed (R22)`);
+    }
+  });
   return problems;
 }
 
@@ -1761,6 +1694,7 @@ export function checkDesktopGpuiWorkflow(root) {
   problems.push(...gpuiTierProblems(text, file));
   problems.push(...gpuiNightlyReportProblems(text, file));
   problems.push(...sameTreeProblems(text, file));
+  problems.push(...gpuiAreaProblems(text, file));
   // The macOS CI plan, Task 6: DILLA_PARITY_MEASURE turns every parity comparison into a printed MEASURE line that always
   // passes (gpui-proofs.yml's manual mac-parity-measure job sets it). A CI gate must never set it.
   if (/DILLA_PARITY_MEASURE/.test(text)) problems.push(`${file}: DILLA_PARITY_MEASURE skips every parity comparison; it belongs to gpui-proofs.yml's measurement job only`);
@@ -1856,9 +1790,10 @@ function gpuiWinPackageProblems(text, file) {
   if (!job) return fail('job is missing');
   const problems = [];
   if (job['runs-on'] !== 'windows-latest') problems.push(...fail('runs on windows-latest'));
-  // Independent of the other build jobs: it needs only same-tree, and runs unless that skipped the run (sameTreeProblems).
-  if (job.if !== SAME_TREE_IF) problems.push(...fail(`runs independently of the other jobs (if: ${SAME_TREE_IF})`));
-  if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only same-tree'));
+  // Independent of the other build jobs: it needs only changes and same-tree, and runs unless that skipped the run or the
+  // change leaves the desktop alone (sameTreeProblems).
+  if (job.if !== gpuiRootIf('gpui-win-package')) problems.push(...fail(`runs independently of the other jobs (if: ${gpuiRootIf('gpui-win-package')})`));
+  if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['changes', 'same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only changes and same-tree'));
   if (/\bsecrets\b/.test(JSON.stringify(job))) problems.push(...fail('reads no secret'));
   if (job.env?.BETA5_WIN_SHA256 !== GPUI_WIN_PACKAGE_SHA256) problems.push(...fail(`pins beta.5's win-x64 installer to SHA-256 ${GPUI_WIN_PACKAGE_SHA256}`));
   if (job.env?.BETA5_UNINSTALL_GUID !== GPUI_WIN_PACKAGE_GUID) problems.push(...fail(`names beta.5's uninstall GUID ${GPUI_WIN_PACKAGE_GUID}`));
@@ -2338,7 +2273,7 @@ export function checkRerunStarvedWorkflow(root) {
     doc = yaml.load(text);
   } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
   // The CI workflows' own names, so renaming one cannot silently unhook this one.
-  const ciNames = [...Object.values(WORKFLOWS).map(({ file: ciFile, name }) => ({ ciFile, name })), { ciFile: 'desktop-gpui.yml', name: 'desktop-gpui' }].map(({ ciFile, name }) => {
+  const ciNames = Object.values(WORKFLOWS).map(({ file: ciFile, name }) => {
     try { return yaml.load(readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'))?.name ?? name; } catch { return name; /* checkCiWorkflow reports it missing */ }
   });
   if (!drSame(doc?.on, { workflow_run: { workflows: ciNames, types: ['completed'] } })) fail(`must trigger only on workflow_run of ${ciNames.map((n) => `"${n}"`).join(' and ')}, types [completed], no branches`);
@@ -2366,18 +2301,17 @@ export function checkRerunStarvedWorkflow(root) {
 }
 
 /**
- * `npm run ci:local` derives its jobs from server.yml and desktop-ci.yml (scripts/ci-local-plan.mjs): a job, step,
- * action, service, `if:` or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall
- * behind either workflow.
+ * `npm run ci:local` derives its jobs from server.yml (scripts/ci-local-plan.mjs): a job, step, action, service, `if:`
+ * or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall behind the workflow.
  */
 export function checkLocalMirror(root) {
-  return localMirrorProblems(Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => {
+  return localMirrorProblems(Object.fromEntries(Object.entries(MIRRORED_WORKFLOWS).map(([workflow, { file }]) => {
     try { return [workflow, readFileSync(join(root, '.github', 'workflows', file), 'utf8')]; } catch { return [workflow, null]; }
   })));
 }
 
 /**
- * CI speed plan, Task 3: sccache on every Rust job of the three CI workflows, and no `target/` cache anywhere. A cold
+ * CI speed plan, Task 3: sccache on every Rust job of the CI workflows, and no `target/` cache anywhere. A cold
  * macOS `cargo build` took 13 minutes and a Windows `target/` cache save 10; a compiler cache keyed per crate and flags
  * restores what a whole-directory cache never could. The release builds start clean (checkDesktopGpuiReleaseWorkflow,
  * checkDesktopGpuiSignWorkflow, checkReleaseWorkflow): none of them may mention sccache.
@@ -2393,7 +2327,7 @@ export const SCCACHE_JOB_ENV = {
 };
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
-const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml', 'desktop-ci.yml'];
+const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
 const SCCACHE_CLEAN_FILES = ['desktop-gpui-release.yml', 'desktop-gpui-sign.yml', 'release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
@@ -2436,7 +2370,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkDesktopCiWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

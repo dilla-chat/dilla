@@ -11,11 +11,11 @@ import (
 	botclient "github.com/dilla-chat/dilla/internal/bot/client"
 )
 
-// Bot v2: the app's socket route manifest (packages/client-core/src/http/socket-routes.ts) against the composed mux.
+// Bot v2: the app's socket route manifest (protocol/socket-routes.ts) against the composed mux.
 // scripts/check-socket-routes.mjs checks the same rules from source on the Node lane; this one reads the patterns the
 // composition root really registered, so a registration that script cannot read still fails here.
 func TestSocketRouteManifestMatchesTheMux(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "packages", "client-core", "src", "http", "socket-routes.ts"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "protocol", "socket-routes.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

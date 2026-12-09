@@ -2688,8 +2688,8 @@ fn once_seen_a_user_without_an_attestation_stays_pending() {
 /// A rotated user (A -> B): a contact who pinned A still goes through the key-change flow, and the
 /// same attestation (it binds no key) holds for B's leaves once B is approved. A new contact who
 /// never saw A trusting B's leaves with the attestation is pinned by
-/// `trust::tests::the_attestation_applies_to_every_key_of_the_user` and end to end by
-/// e2e/voice/blocked.spec.ts (a).
+/// `trust::tests::the_attestation_applies_to_every_key_of_the_user` and end to end by the desktop client's
+/// ring tests (clients/desktop/dilla-client/tests/ring.rs, ported from the retired browser voice suite's blocked spec).
 #[test]
 fn a_rotated_user_changes_key_for_an_old_contact_and_the_attestation_holds_for_the_new_key() {
     let (_, mut relay, mut alice, bob) = alice_and_bob();

@@ -15,7 +15,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/clock"
 )
 
-// messageIdem is the client's idempotency key for a message send (packages/client-core/src/http/routes.ts messageIdem):
+// messageIdem is the client's idempotency key for a message send (the clients' messageIdem):
 // the first 16 bytes of SHA-256("dilla/message-idem/v1\0" || msgId || body).
 func messageIdem(msgID, body []byte) []byte {
 	sum := sha256.Sum256(append(append([]byte("dilla/message-idem/v1\x00"), msgID...), body...))

@@ -356,7 +356,7 @@ var sealedAdapters = map[protocol.Operation]sealedAdapter{
 			}
 			return "Track added to the music queue."
 		}},
-	// The established client copy (packages/web/src/screens/commands/bot-handlers.ts; Task 17 fix round 2 ruling: every
+	// The established client copy (the retired web client's Bot command handlers; Task 17 fix round 2 ruling: every
 	// sealed music, poll and reminder answer reads as the v1 client said it).
 	protocol.OpMusicPause:  musicControl(protocol.OpMusicPause, "Music paused.", false),
 	protocol.OpMusicResume: musicControl(protocol.OpMusicResume, "Music resumed.", true),

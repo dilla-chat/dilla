@@ -1,5 +1,5 @@
 //! The microphone's noise suppression, the desktop's counterpart of the web client's Voice settings
-//! (experiments/noise/README.md, e2e/voice/enhanced-noise.spec.ts):
+//! (the retired web client's DeepFilterNet3 evaluation):
 //!
 //! - [`NoiseMode::Off`]: the samples pass unchanged.
 //! - [`NoiseMode::Standard`]: libwebrtc's own noise suppressor (the audio processing module LiveKit
@@ -21,7 +21,7 @@ pub const RATE: u32 = 48_000;
 /// 10 ms of mono audio at 48 kHz.
 pub const FRAME_SAMPLES: usize = (RATE / 100) as usize;
 /// The enhanced processor's per-frame budget the web client's evaluation enforces (p99 inference
-/// under 8 ms of the 10 ms frame, e2e/voice/enhanced-noise.spec.ts).
+/// under 8 ms of the 10 ms frame).
 pub const ENHANCED_P99_BUDGET_MS: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

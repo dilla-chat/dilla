@@ -55,7 +55,19 @@ printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status || {
 mkdir -p "$out"
 dir=$(cd "$out" && pwd -P)/$triple
 [ ! -e "$dir" ] || { echo "fetch-libwebrtc: $dir already exists" >&2; exit 1; }
-unzip -q "$archive" -d "$tmp/x"
+# GitHub's windows-2025 image 20261207 dropped unzip from Git Bash; every
+# Windows image ships 7-Zip, so fall back to it.
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$archive" -d "$tmp/x"
+elif command -v 7z >/dev/null 2>&1; then
+  # 7z.exe is a native Windows program: hand it Windows paths, not Git Bash's /tmp ones.
+  zin=$archive zout=$tmp/x
+  if command -v cygpath >/dev/null 2>&1; then zin=$(cygpath -w "$zin"); zout=$(cygpath -w "$zout"); fi
+  7z x -bd -y -o"$zout" "$zin" >/dev/null
+else
+  echo "fetch-libwebrtc: neither unzip nor 7z is installed" >&2
+  exit 1
+fi
 [ "$(ls -A "$tmp/x")" = "$triple" ] || { echo "fetch-libwebrtc: $archive_name does not hold exactly $triple/" >&2; exit 1; }
 for need in include lib webrtc.ninja; do
   [ -e "$tmp/x/$triple/$need" ] || { echo "fetch-libwebrtc: $archive_name has no $triple/$need" >&2; exit 1; }

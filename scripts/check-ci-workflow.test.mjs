@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -9,22 +9,19 @@ import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
-import { gateExpression, JOB_GATES, WORKFLOWS } from './ci-areas.mjs';
-import { checkDesktopGpuiSignWorkflow, GPUI_SIGN_STEPS, SAME_TREE_IF, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, BROWSER_WEB_JOBS, browserSuiteCommand, checkDesktopCiWorkflow, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NIGHTLY_CRON, MIN_BROWSER_WEB_TIMEOUT, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { checkDesktopGpuiSignWorkflow, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
-const NPM_TEST = "      - if: needs.changes.outputs.web != 'false'\n        run: npm test\n";
+// A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
+const NPM_TEST = '      - run: npm run test:bot-ops-check\n';
 const SCRIPT_PATH = fileURLToPath(new URL('./check-ci-workflow.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT_PATH), '..');
 const REAL_SERVER = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server.yml'), 'utf8');
-const REAL_DESKTOP_CI = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-ci.yml'), 'utf8');
-// A fixture holds both CI workflows in one text, server.yml first, split at this line (fixture() writes them apart): a
-// test edits either file with one replace. A job both carry is edited in server.yml, its first occurrence.
-const SPLIT = '\n# ---- desktop-ci.yml ----\n';
-const REAL_CI = REAL_SERVER + SPLIT + REAL_DESKTOP_CI;
-const checkWorkflow = (root) => [...checkServerWorkflow(root), ...checkDesktopCiWorkflow(root)];
-// The file that reports on a job a fixture edits (its first occurrence).
-const fileOfJob = (job) => (REQUIRED_JOBS.server.includes(job) ? 'server.yml' : 'desktop-ci.yml');
+// The one CI workflow the checker holds to REQUIRED_JOBS (desktop-gpui.yml has checks of its own).
+const REAL_CI = REAL_SERVER;
+const checkWorkflow = (root) => checkServerWorkflow(root);
+const fileOfJob = () => 'server.yml';
 
 const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
 
@@ -33,21 +30,14 @@ function addE2ePackage(root) {
   writeFileSync(join(root, 'e2e/package.json'), readFileSync(join(REPO_ROOT, 'e2e/package.json')));
 }
 
-test('desktop-only CI keeps shared core security and removes unsupported browser client lanes', () => {
-  assert.doesNotMatch(REAL_CI, /^  (?:firefox-[^:]+|webkit-[^:]+|chromium-(?:web-[123]|voice|core)):/m);
-  assert.match(REAL_CI, /^  core-integration:/m);
-  const scripts = JSON.parse(readFileSync(join(REPO_ROOT, 'e2e/package.json'), 'utf8')).scripts;
-  for (const name of ['test:e2e:matrix', 'test:e2e:media', 'test:e2e:spike', 'test:e2e:core']) assert.doesNotMatch(scripts[name], /firefox|webkit/);
-});
-
-test('CI refuses reinstalling an unsupported compatibility browser in shared harness jobs', () => {
-  const changed = GOOD.replace('npx playwright install --with-deps chromium', 'npx playwright install --with-deps chromium firefox');
+test('CI refuses installing an unsupported browser engine', () => {
+  const changed = GOOD.replace(NPM_TEST, `      - run: npx playwright install --with-deps chromium firefox\n${NPM_TEST}`);
   assert.notEqual(changed, GOOD);
   assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('unsupported browser engine')));
 });
 
 test('CI rejects removing the whole-run watcher or its completion barrier', () => {
-  for (const name of ['ci-watchdog', 'server-work-complete', 'desktop-work-complete']) {
+  for (const name of ['ci-watchdog', 'server-work-complete']) {
     const changed = REAL_CI.replace(new RegExp(`^  ${name}:\\n[\\s\\S]*?(?=^  [a-z][\\w-]*:|$(?![\\s\\S]))`, 'm'), '');
     assert.notEqual(changed, REAL_CI);
     const problems = checkWorkflow(fixture(changed));
@@ -67,10 +57,8 @@ test('CI rejects an unsafe, delayed or unbounded whole-run watcher', () => {
     ['GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}'],
     ['  ci-watchdog:\n', '  ci-watchdog:\n    needs: [changes]\n'],
     ['run: python3 scripts/ci-watchdog.py', 'run: echo done'],
-    // Each workflow's own barrier: server's without docs would finish before its docs job, desktop's has no docs.
+    // The workflow's own barrier: without docs it would finish before the docs job.
     ['CI_COMPLETION_JOBS: changes docs server-work-complete', 'CI_COMPLETION_JOBS: changes server-work-complete'],
-    ['CI_COMPLETION_JOBS: changes desktop-work-complete', 'CI_COMPLETION_JOBS: changes docs desktop-work-complete'],
-    ['CI_COMPLETION_JOBS: changes desktop-work-complete', 'CI_COMPLETION_JOBS: changes server-work-complete'],
     ['          CI_COMPLETION_JOBS: changes docs server-work-complete\n', ''],
   ]) {
     const changed = REAL_CI.replace(before, after);
@@ -84,9 +72,8 @@ test('CI rejects a completion barrier that misses jobs or waits for the watcher'
     REAL_CI.replace(/(  server-work-complete:\n    needs: \[)changes, /, '$1'),
     REAL_CI.replace(/(  server-work-complete:\n    needs: \[)/, '$1ci-watchdog, '),
     REAL_CI.replace(/(  server-work-complete:\n    needs: \[[^\]]*\]\n)    if: always\(\)\n/, '$1'),
-    REAL_CI.replace(/(  desktop-work-complete:\n    needs: \[)changes, /, '$1'),
-    // A job of the other workflow is no job of this run: waiting for it never ends.
-    REAL_CI.replace(/(  desktop-work-complete:\n    needs: \[)/, '$1go-lint, '),
+    // A job of another workflow is no job of this run: waiting for it never ends.
+    REAL_CI.replace(/(  server-work-complete:\n    needs: \[)/, '$1gpui-linux, '),
   ]) {
     assert.notEqual(changed, REAL_CI);
     assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('completion barrier')));
@@ -95,12 +82,9 @@ test('CI rejects a completion barrier that misses jobs or waits for the watcher'
 
 test('CI accepts a skipped watcher only for fork pull requests', () => {
   const step = "      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1\n";
-  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-ci.yml', checkDesktopCiWorkflow]]) {
-    const [server, desktop] = REAL_CI.split(SPLIT);
-    const changed = file === 'server.yml' ? server.replace(step, '') + SPLIT + desktop : server + SPLIT + desktop.replace(step, '');
-    assert.notEqual(changed, REAL_CI);
-    assert.ok(check(fixture(changed)).some(problem => problem.includes('skipped watcher') && problem.startsWith(file)), file);
-  }
+  const changed = REAL_CI.replace(step, '');
+  assert.notEqual(changed, REAL_CI);
+  assert.ok(checkServerWorkflow(fixture(changed)).some(problem => problem.includes('skipped watcher') && problem.startsWith('server.yml')));
 });
 
 
@@ -125,8 +109,8 @@ test('compiled helper recovery tests receive the same-commit helper and cannot s
   const steps = jobSteps(go);
   const fixtureBuild = steps.findIndex(step => step.some(line => line.includes('cargo test -p dilla-core --test native_bot_group_peer_fixture --no-run --locked')));
   const integration = steps.findIndex(step => step.some(line => line.includes('go test -race ./internal/bot/native ./cmd/dillabot')));
-  const npmInstall = steps.findIndex(step => step.some(line => line.includes('run: npm ci')));
-  assert.ok(npmInstall >= 0 && npmInstall < integration, 'install esbuild before opting into the real client control tests');
+  // No Go test of this job needs node_modules (the web client the control tests once bundled is gone).
+  assert.equal(steps.findIndex(step => step.some(line => line.includes('run: npm ci'))), -1);
   const botRelease = REAL_RELEASE.split('\n  bot-release:\n')[1].split(/^  \S/m)[0];
   assert.doesNotMatch(botRelease, /DILLA_CONTROL_E2E|run: npm ci/);
   assert.ok(fixtureBuild >= 0 && fixtureBuild < integration, 'compile the Rust peer before the integration test starts its bounded readiness wait');
@@ -141,10 +125,7 @@ test('workflow steps execute only commit-pinned GitHub actions', () => {
   }
 });
 
-test('clang 23 build jobs stay on the Ubuntu 24.04 image they install packages for', () => {
-  for (const job of ['rust-wasm-node', 'browser-spike', 'browser-media', 'core-harness']) {
-    assert.match(REAL_CI, new RegExp(`^  ${job}:\\n(?:    (?:name|needs|if):.*\\n)*    runs-on: ubuntu-24\\.04$`, 'm'));
-  }
+test('the release workflow builds no web client', () => {
   assert.doesNotMatch(REAL_RELEASE, /^  web-build:/m);
 });
 
@@ -184,38 +165,6 @@ test('Rust CI and release setup use the pinned rustup toolchain without third-pa
 // The go job's test step: a shard of every package but internal/ds and internal/api, which go-ds and go-api run.
 const GO_TEST = goShardCommand('go');
 
-/** The browser jobs of GOOD, generated from BROWSER_WEB_JOBS: one job per engine, suite and web shard. */
-function browserJobsFixture() {
-  return Object.entries(BROWSER_WEB_JOBS).map(([job, spec]) => `  ${job}:
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${spec.timeout}
-    needs: [rust-native, rust-wasi, core-harness]
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dilla-core-wasi
-          path: internal/mlswasi/testdata
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dilla-testkit
-          path: artifacts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dilla-core-harness
-          path: packages/client-core/harness-dist
-      - run: npx playwright install --with-deps ${spec.engine}
-${spec.engine === 'firefox' && spec.suite !== 'core' ? '      - run: sh scripts/ci-audio-server.sh\n' : ''}      - run: ${browserSuiteCommand(spec)}
-        env:
-          DILLA_TESTKIT: \${{ github.workspace }}/artifacts/dilla-testkit
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure() && hashFiles('e2e/test-results/**') != ''
-        with:
-          name: browser-web-results-${job}
-          path: e2e/test-results
-          if-no-files-found: error
-`).join('\n');
-}
-
 const GOOD_BASE = `name: ci-fixture
 on:
   push:
@@ -229,72 +178,39 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 jobs:
-  node:
-    runs-on: ubuntu-latest
-    steps:
-      - if: needs.changes.outputs.web != 'false'
-        run: npm test
-        env:
-          DILLA_UCD_DIR: \${{ runner.temp }}/ucd
-      - name: vectors are up to date
-        if: needs.changes.outputs.web != 'false'
-        run: npm run vectors
-      - run: npm run test:css-check
-      - run: npm run check:css
-      - run: npm run check:desktop-auth
-      - run: npm run test:ci-check
-      - run: npm run test:wasm-size-check
-      - run: npm run test:manifest-writer
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: needs.changes.outputs.web != 'false' || needs.changes.outputs.text != 'false'
-        with:
-          path: \${{ runner.temp }}/ucd
-          key: ucd-\${{ hashFiles('scripts/gen-profile-text-tables.mjs') }}
-      - name: profile-text tables are current
-        if: needs.changes.outputs.text != 'false'
-        run: node scripts/gen-profile-text-tables.mjs --download --check "$RUNNER_TEMP/ucd"
   server-scripts:
     runs-on: ubuntu-latest
     steps:
       - run: npm ci
       - run: npm run test:bot-ops-check
       - run: npm run check:bot-ops
+      - run: npm run test:socket-routes-check
+      - run: npm run check:socket-routes
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
-  ui:
-    runs-on: ubuntu-latest
-    steps:
-      - run: npm test -w packages/ui
-      - run: node packages/ui/scripts/shoot-stories.mjs 6016 target/ui-screens/web-2b form- ceremony- shell- conversation- settings- screens- primitives-channelrow-- conversation-messagetoolbar-- conversation-attachmentcard-- screens-conversation--
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - run: npm run check:desktop-auth
+      - run: npm test -w @dilla/protocol-vectors
+      - name: vectors are up to date
+        run: |
+          npm run vectors
+          git diff --exit-code -- protocol/vectors
+          test -z "$(git status --porcelain -- protocol/vectors)"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.changes.outputs.text != 'false'
         with:
-          name: ui-screens
-          path: target/ui-screens/web-2b
-          if-no-files-found: error
-      - run: node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/desktop trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish--
-      - run: node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/phone trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish-- --viewport=360x740
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ui-screens-web-2c
-          path: |
-            target/ui-screens/web-2c/desktop/**
-            target/ui-screens/web-2c/phone/**
-          if-no-files-found: error
-      - run: node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/desktop voice- media-mediaplayer-- screens-voice--
-      - run: node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/phone voice- media-mediaplayer-- screens-voice-- --viewport=360x740
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ui-screens-web-3
-          path: target/ui-screens/web-3/**
-          if-no-files-found: error
+          path: \${{ runner.temp }}/ucd
+          key: ucd-\${{ hashFiles('scripts/gen-profile-text-tables.mjs') }}
+      - name: profile-text tables are current
+        if: needs.changes.outputs.text != 'false'
+        run: node scripts/gen-profile-text-tables.mjs --download --check "$RUNNER_TEMP/ucd"
   rust-native:
     runs-on: ubuntu-latest
     steps:
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: cargo fmt --all --check
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: |
           sudo prlimit --pid "$$" --memlock=268435456:268435456
           cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
@@ -305,22 +221,6 @@ jobs:
           name: dilla-testkit
           path: target/release/dilla-testkit
           if-no-files-found: error
-  rust-wasm-node:
-    runs-on: ubuntu-latest
-    steps:
-      - run: rustup show active-toolchain
-      - run: bash scripts/install-ci-tool.sh wasm-bindgen
-      - run: bash scripts/install-ci-tool.sh wasm-pack
-      - run: cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors
-      - run: cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg
-      - run: node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm
-      - run: npm ci
-      - run: npm run typecheck -w @dilla/media
-      - run: npm run typecheck -w @dilla/core-wasm
-      - run: npm run test:wasm -w @dilla/media
-      - run: npm run check:schema -w @dilla/media
   rust-wasi:
     runs-on: ubuntu-latest
     steps:
@@ -336,14 +236,6 @@ jobs:
       - run: npm run vectors
       - run: git diff --exit-code -- protocol/vectors
       - run: cargo run -p dilla-testkit --bin dilla-testkit --locked -- vectors
-  browser-spike:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - run: bash scripts/install-ci-tool.sh wasm-bindgen
-      - run: bash scripts/install-ci-tool.sh wasm-pack
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg
-      - run: npm run test:e2e:matrix -w @dilla/e2e
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -380,59 +272,6 @@ ${goShardMatrix('go')}    steps:
       - run: ${NON_RACE_STEP}
       - run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
 
-  browser-media:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    needs: [rust-native, rust-wasi]
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dilla-core-wasi
-          path: internal/mlswasi/testdata
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: dilla-testkit
-          path: artifacts
-      - run: bash scripts/install-ci-tool.sh wasm-bindgen
-      - run: bash scripts/install-ci-tool.sh wasm-pack
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
-      - run: go build -o target/dilla-mediabot ./cmd/dilla-mediabot
-      - run: node packages/media/scripts/extract-rnnoise-wasm.mjs
-      - run: npx playwright install --with-deps chromium
-      - run: sh scripts/ci-audio-server.sh
-      - run: npm run test:e2e:media -w @dilla/e2e
-        env:
-          DILLA_TESTKIT: \${{ github.workspace }}/artifacts/dilla-testkit
-      - run: npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts
-        env:
-          DILLA_MEDIA_SFU_AV1: '1'
-          DILLA_TESTKIT: \${{ github.workspace }}/artifacts/dilla-testkit
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure() && hashFiles('e2e/test-results/**') != ''
-        with:
-          name: browser-media-results
-          path: e2e/test-results
-          if-no-files-found: error
-
-  core-harness:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - run: bash scripts/install-ci-tool.sh wasm-bindgen
-      - run: bash scripts/install-ci-tool.sh wasm-pack
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg
-      - run: node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm
-      - run: npm run typecheck -w @dilla/client-core
-      - run: npm run typecheck -w @dilla/web
-      - run: npm run typecheck:e2e
-      - run: npm run build:harness -w @dilla/client-core
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: dilla-core-harness
-          path: packages/client-core/harness-dist/
-          if-no-files-found: error
-
-${browserJobsFixture()}
   go-native:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -542,9 +381,15 @@ ${goShardMatrix('go-postgres')}    services:
 
 `;
 
-// The four jobs that build for wasm32-unknown-unknown, as the CI workflows write them: the canonical clang 23 job env and,
-// right after checkout, the canonical pinned install steps (ruling of 2026-10-13; hardened after the d3429ce lead).
-const WASM_JOBS = ['rust-wasm-node', 'browser-spike', 'browser-media', 'core-harness'];
+// server.yml builds nothing for wasm32-unknown-unknown, but a wasm job added tomorrow must still carry the canonical
+// clang 23 job env and, right after checkout, the canonical pinned install steps (ruling of 2026-10-13; hardened after
+// the d3429ce lead). The rules are tested on this one fixture-only job, which WASM_GOOD adds to GOOD.
+const WASM_JOBS = ['wasm-extra'];
+const WASM_JOB_FIXTURE = `  wasm-extra:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
+`;
 
 function withWasmClang(text) {
   const out = [];
@@ -566,10 +411,10 @@ function withWasmClang(text) {
 const CHANGES_JOB = `  changes:
     runs-on: ubuntu-latest
     outputs:
-      go: \${{ steps.areas.outputs.go }}
-      core: \${{ steps.areas.outputs.core }}
-      web: \${{ steps.areas.outputs.web }}
-      e2e: \${{ steps.areas.outputs.e2e }}
+      server: \${{ steps.areas.outputs.server }}
+      shared: \${{ steps.areas.outputs.shared }}
+      desktop: \${{ steps.areas.outputs.desktop }}
+      server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
       code: \${{ steps.areas.outputs.code }}
     steps:
@@ -594,6 +439,7 @@ const DOCS_JOB = `  docs:
       - run: npm run check:docs-shots
       - run: npm run check:private-refs
       - run: npm run check:ci
+      - run: npm run test:ci-check
 `;
 
 const OK_JOB = (workflow, jobs) => `  ${WORKFLOWS[workflow].ok}:
@@ -609,8 +455,8 @@ const OK_JOB = (workflow, jobs) => `  ${WORKFLOWS[workflow].ok}:
 `;
 
 /**
- * GOOD_BASE's jobs dealt into the two workflows as REQUIRED_JOBS says (a job both carry into both), each workflow with
- * its real watcher, the changes job (server also docs), its gates, its barrier and its ok job, joined at SPLIT.
+ * GOOD_BASE's jobs as server.yml carries them (REQUIRED_JOBS.server), with its real watcher, the changes and docs jobs,
+ * its gates, its barrier and its ok job.
  */
 function withChanges(text) {
   const header = text.slice(0, text.indexOf('jobs:\n') + 'jobs:\n'.length);
@@ -621,22 +467,22 @@ function withChanges(text) {
     if (key) { current = key[1]; blocks.set(current, []); }
     if (current !== null) blocks.get(current).push(line);
   }
-  const build = (workflow) => {
-    const own = [...REQUIRED_JOBS[workflow], ...(workflow === 'desktop' ? Object.keys(BROWSER_WEB_JOBS) : [])];
-    const watcher = /^  ci-watchdog:\n[\s\S]*?(?=^  changes:)/m.exec(workflow === 'server' ? REAL_SERVER : REAL_DESKTOP_CI)[0];
-    const out = [];
-    for (const [name, lines] of blocks) {
-      if (!own.includes(name)) continue;
-      const body = [...lines];
-      const needsAt = body.findIndex((line) => /^ {4}needs: \[.*\]$/.test(line));
-      const needs = needsAt < 0 ? [] : /^ {4}needs: \[(.*)\]$/.exec(body[needsAt])[1].split(',').map((s) => s.trim());
-      if (needsAt >= 0) body.splice(needsAt, 1);
-      if (name in JOB_GATES[workflow]) body.splice(1, 0, `    needs: [${['changes', ...needs].join(', ')}]`, `    if: ${gateExpression(workflow, name)}`);
-      else if (needs.length) body.splice(1, 0, `    needs: [${needs.join(', ')}]`);
-      out.push(...body);
-    }
-    const jobs = ['ci-watchdog', 'changes', ...(workflow === 'server' ? ['docs'] : []), ...[...blocks.keys()].filter((name) => own.includes(name))];
-    const barrier = `  ${workflow}-work-complete:
+  const workflow = 'server';
+  const own = REQUIRED_JOBS[workflow];
+  const watcher = /^  ci-watchdog:\n[\s\S]*?(?=^  changes:)/m.exec(REAL_SERVER)[0];
+  const out = [];
+  for (const [name, lines] of blocks) {
+    if (!own.includes(name)) continue;
+    const body = [...lines];
+    const needsAt = body.findIndex((line) => /^ {4}needs: \[.*\]$/.test(line));
+    const needs = needsAt < 0 ? [] : /^ {4}needs: \[(.*)\]$/.exec(body[needsAt])[1].split(',').map((s) => s.trim());
+    if (needsAt >= 0) body.splice(needsAt, 1);
+    if (name in JOB_GATES[workflow]) body.splice(1, 0, `    needs: [${['changes', ...needs].join(', ')}]`, `    if: ${gateExpression(workflow, name)}`);
+    else if (needs.length) body.splice(1, 0, `    needs: [${needs.join(', ')}]`);
+    out.push(...body);
+  }
+  const jobs = ['ci-watchdog', 'changes', 'docs', ...[...blocks.keys()].filter((name) => own.includes(name))];
+  const barrier = `  ${workflow}-work-complete:
     needs: [${jobs.filter(name => name !== 'ci-watchdog').join(', ')}]
     if: always()
     runs-on: ubuntu-latest
@@ -644,16 +490,13 @@ function withChanges(text) {
     steps:
       - run: echo "All CI work reached a terminal result"
 `;
-    const named = header.replace('name: ci-fixture', `name: ${WORKFLOWS[workflow].name}`);
-    const triggered = workflow === 'desktop' ? named.replace('  pull_request:\n', `  pull_request:\n  schedule:\n    - cron: '${NIGHTLY_CRON}'\n`) : named;
-    return `${triggered}${watcher}${CHANGES_JOB}${workflow === 'server' ? DOCS_JOB : ''}${out.join('\n')}\n${barrier}${OK_JOB(workflow, [...jobs, `${workflow}-work-complete`])}`;
-  };
-  return build('server') + SPLIT.slice(1) + build('desktop');
+  const named = header.replace('name: ci-fixture', `name: ${WORKFLOWS[workflow].name}`);
+  return `${named}${watcher}${CHANGES_JOB}${DOCS_JOB}${out.join('\n')}\n${barrier}${OK_JOB(workflow, [...jobs, `${workflow}-work-complete`])}`;
 }
 
-const GOOD = withChanges(withWasmClang(GOOD_BASE));
-
-const BUDGET = MIN_BROWSER_WEB_TIMEOUT;
+const GOOD = withChanges(GOOD_BASE);
+// GOOD with the fixture-only wasm job (WASM_JOB_FIXTURE) before deny: it reports only that the job is no server job.
+const WASM_GOOD = GOOD.replace('  deny:\n', () => `${withWasmClang(WASM_JOB_FIXTURE)}  deny:\n`);
 
 // The race-gated Go tests of the repository (ruling I8), as GOOD's non-race step names them.
 const GATED = [
@@ -668,16 +511,12 @@ function gatedTest(name) {
   return `package x\n\nimport "testing"\n\nfunc ${name}(t *testing.T) {\n\tif raceEnabled {\n\t\tt.Skip("upstream livekit-server data race in updateRidsFromSDP; runs in the non-race step")\n\t}\n}\n`;
 }
 
-// A repository root holding server.yml and desktop-ci.yml (body's two halves, split at SPLIT; desktop-ci.yml is left out
-// when an edit removed the split) and, as Go test files, the race-gated tests in `gated`.
+// A repository root holding server.yml (body) and, as Go test files, the race-gated tests in `gated`.
 function fixture(body, gated = GATED) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-ci-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   addE2ePackage(dir);
-  const [server, desktop, ...rest] = body.split(SPLIT);
-  assert.equal(rest.length, 0, 'fixture sanity: one split');
-  writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), desktop === undefined ? server : `${server}\n`);
-  if (desktop !== undefined) writeFileSync(join(dir, '.github', 'workflows', 'desktop-ci.yml'), desktop);
+  writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), body);
   // The CLI also checks release.yml.
   writeFileSync(join(dir, '.github', 'workflows', 'release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
@@ -708,7 +547,7 @@ test('a missing job is reported by name', () => {
 });
 
 test('|| true is reported with its line number', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('run: npm test\n', 'run: npm test || true\n')));
+  const problems = checkWorkflow(fixture(GOOD.replace('run: npm run test:bot-ops-check\n', 'run: npm run test:bot-ops-check || true\n')));
   assert.ok(problems.some((p) => /\|\| true/.test(p)), problems.join('\n'));
 });
 
@@ -718,7 +557,7 @@ test('continue-on-error is reported', () => {
 });
 
 test('if: always() is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(NPM_TEST, '      - if: always()\n        run: npm test\n')));
+  const problems = checkWorkflow(fixture(GOOD.replace(NPM_TEST, '      - if: always()\n        run: npm run test:bot-ops-check\n')));
   assert.ok(problems.some((p) => p.includes('always()')), problems.join('\n'));
 });
 
@@ -727,13 +566,13 @@ test('if: always() is reported', () => {
 // catch it too.
 test('if: ${{ always() }} is reported', () => {
   const problems = checkWorkflow(
-    fixture(GOOD.replace(NPM_TEST, '      - if: ${{ always() }}\n        run: npm test\n')),
+    fixture(GOOD.replace(NPM_TEST, '      - if: ${{ always() }}\n        run: npm run test:bot-ops-check\n')),
   );
   assert.ok(problems.some((p) => p.includes('always()')), problems.join('\n'));
 });
 
 test('a job that lost a required step is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("      - if: needs.changes.outputs.core != 'false'\n        run: cargo fmt --all --check\n", '')));
+  const problems = checkWorkflow(fixture(GOOD.replace("      - if: needs.changes.outputs.shared != 'false'\n        run: cargo fmt --all --check\n", '')));
   assert.ok(problems.some((p) => p.includes('cargo fmt')), problems.join('\n'));
 });
 
@@ -748,38 +587,18 @@ test('commit-specific concurrency groups cannot leave obsolete pull-request runs
 });
 
 test('a concurrency group without the event name lets a scheduled run and a push to main cancel each other', () => {
-  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-ci.yml', checkDesktopCiWorkflow]]) {
-    const [server, desktop] = GOOD.split(SPLIT);
-    const group = 'group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}';
-    const bare = 'group: ${{ github.workflow }}-${{ github.ref }}';
-    const changed = file === 'server.yml' ? server.replace(group, bare) + SPLIT + desktop : server + SPLIT + desktop.replace(group, bare);
-    assert.notEqual(changed, GOOD);
-    assert.ok(check(fixture(changed)).some((p) => p.startsWith(file) && p.includes('concurrency group')), file);
-  }
+  const group = 'group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}';
+  const bare = 'group: ${{ github.workflow }}-${{ github.ref }}';
+  const changed = GOOD.replace(group, bare);
+  assert.notEqual(changed, GOOD);
+  assert.ok(checkServerWorkflow(fixture(changed)).some((p) => p.startsWith('server.yml') && p.includes('concurrency group')));
 });
 
-test('only desktop-ci.yml runs nightly, on exactly the one cron', () => {
-  const [server, desktop] = GOOD.split(SPLIT);
-  const schedule = `  schedule:\n    - cron: '${NIGHTLY_CRON}'\n`;
-  assert.ok(desktop.includes(schedule));
-  const cases = [
-    ['desktop without the schedule', server + SPLIT + desktop.replace(schedule, ''), checkDesktopCiWorkflow, 'desktop-ci.yml'],
-    ['desktop on another cron', server + SPLIT + desktop.replace(NIGHTLY_CRON, '0 * * * *'), checkDesktopCiWorkflow, 'desktop-ci.yml'],
-    ['desktop on a second cron', server + SPLIT + desktop.replace(schedule, schedule + "    - cron: '5 5 * * *'\n"), checkDesktopCiWorkflow, 'desktop-ci.yml'],
-    ['server on the schedule', server.replace('  pull_request:\n', '  pull_request:\n' + schedule) + SPLIT + desktop, checkServerWorkflow, 'server.yml'],
-  ];
-  for (const [what, changed, check, file] of cases) {
-    assert.notEqual(changed, GOOD, what);
-    assert.ok(check(fixture(changed)).some((p) => p.startsWith(file) && p.includes('must trigger')), what);
-  }
-});
-
-test('the nightly run keeps its watcher: a scheduled desktop run without one is refused, server.yml takes no schedule clause', () => {
+test('server.yml runs on no schedule, and its watcher takes no schedule clause', () => {
   const clause = "github.event_name == 'schedule' || ";
-  const [server, desktop] = GOOD.split(SPLIT);
-  assert.ok(desktop.includes(clause));
-  assert.ok(checkDesktopCiWorkflow(fixture(server + SPLIT + desktop.replace(clause, ''))).some((p) => p.includes('unsafe watchdog')));
-  assert.ok(checkServerWorkflow(fixture(server.replace("|| (github.event_name == 'pull_request' && github.event.pull_request.head.repo", "|| " + clause + "(github.event_name == 'pull_request' && github.event.pull_request.head.repo") + SPLIT + desktop)).some((p) => p.includes('unsafe watchdog')));
+  const schedule = "  schedule:\n    - cron: '17 2 * * *'\n";
+  assert.ok(checkServerWorkflow(fixture(GOOD.replace('  pull_request:\n', '  pull_request:\n' + schedule))).some((p) => p.startsWith('server.yml') && p.includes('must trigger')));
+  assert.ok(checkServerWorkflow(fixture(GOOD.replace("|| (github.event_name == 'pull_request' && github.event.pull_request.head.repo", "|| " + clause + "(github.event_name == 'pull_request' && github.event.pull_request.head.repo"))).some((p) => p.includes('unsafe watchdog')));
 });
 
 test('a workflow token without read-only permissions is reported', () => {
@@ -843,9 +662,9 @@ test('a go-harness job that lost its own timeout is reported', () => {
   assert.ok(problems.some((p) => p.includes('"go-harness"') && p.includes('timeout-minutes: 35')), problems.join('\n'));
 });
 
-test('a node job that stopped running the checker\'s own tests is reported', () => {
+test('a docs job that stopped running the checker\'s own tests is reported', () => {
   const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run test:ci-check\n', '')));
-  assert.ok(problems.some((p) => p.includes('test:ci-check')), problems.join('\n'));
+  assert.ok(problems.some((p) => p.includes('"docs"') && p.includes('test:ci-check')), problems.join('\n'));
 });
 
 // Fix round 1, finding 3 (important): gap-31 §4 item 2 / NV-14 resolved the pairing as
@@ -952,18 +771,30 @@ test('a sharded job that runs another set, a fixed shard or a second go test is 
   assert.ok(skipped.some((p) => p.includes('"go"') && p.includes('must not be conditional')), skipped.join('\n'));
 });
 
-// web3.9: the css checker's own test and the check itself, and the AFK / channel-parent tests on Postgres.
-test('a node job without the css checker steps is reported', () => {
-  for (const step of ['npm run test:css-check', 'npm run check:css']) {
-    const problems = checkWorkflow(fixture(GOOD.replace(`      - run: ${step}\n`, '')));
-    assert.ok(problems.some((p) => p.includes('"node"') && p.includes(step)), problems.join('\n'));
-  }
+// web3.9: the AFK / channel-parent tests on Postgres.
+// Desktop merge security review M2: the go:embed'ed desktop auth script must match its generator's output.
+test('a server-scripts job that stopped checking the embedded desktop auth script is reported', () => {
+  const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run check:desktop-auth\n', '')));
+  assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes('npm run check:desktop-auth')), problems.join('\n'));
 });
 
-// Desktop merge security review M2: the go:embed'ed desktop auth script must match its generator's output.
-test('a node job that stopped checking the embedded desktop auth script is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run check:desktop-auth\n', '')));
-  assert.ok(problems.some((p) => p.includes('"node"') && p.includes('npm run check:desktop-auth')), problems.join('\n'));
+// The steps moved off the removed desktop-ci.yml's node job, each required where it now runs.
+test('a server-scripts job that lost the protocol-vectors tests or the profile-text tables step is reported', () => {
+  for (const [what, edit] of [
+    ['npm test -w @dilla/protocol-vectors', (t) => t.replace('      - run: npm test -w @dilla/protocol-vectors\n', '')],
+    // The old node job ran these through the root npm test; server-scripts is where they run now.
+    ['npm run test:socket-routes-check', (t) => t.replace('      - run: npm run test:socket-routes-check\n', '')],
+    ['npm run check:socket-routes', (t) => t.replace('      - run: npm run check:socket-routes\n', '')],
+    ['vectors are up to date', (t) => t.replace('          git diff --exit-code -- protocol/vectors\n', '')],
+    ['profile-text tables are current', (t) => t.replace(/      - name: profile-text tables are current\n(?:        .*\n){2}/, '')],
+    ['profile-text tables are current', (t) => t.replace("name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'", 'name: profile-text tables are current\n        if: false')],
+    ['actions/cache', (t) => t.replace("        if: needs.changes.outputs.text != 'false'\n        with:\n          path: ${{ runner.temp }}/ucd", '        with:\n          path: ${{ runner.temp }}/ucd')],
+  ]) {
+    const changed = edit(GOOD);
+    assert.notEqual(changed, GOOD, what);
+    const problems = checkWorkflow(fixture(changed));
+    assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes(what)), `${what}\n${problems.join('\n')}`);
+  }
 });
 
 test('a go-postgres set that stopped running the api AFK tests is reported', () => {
@@ -1056,12 +887,6 @@ test('a go-ds job without needs: rust-wasi is reported', () => {
 });
 
 for (const [job, needle] of [
-  ['rust-wasm-node', 'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm'],
-  ['rust-wasm-node', 'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg'],
-  ['rust-wasm-node', 'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm'],
-  ['rust-wasm-node', 'npm run typecheck -w @dilla/media'],
-  ['rust-wasm-node', 'npm run test:wasm -w @dilla/media'],
-  ['rust-wasm-node', 'npm run check:schema -w @dilla/media'],
   ['go-harness', goShardCommand('go-harness')],
   ['go-harness', 'name: dilla-testkit'],
   ['go-lint', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots'],
@@ -1175,79 +1000,11 @@ test('an upload-artifact step in any job without if-no-files-found: error is rep
   const extra = '\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\n        with:\n          name: x\n          path: y\n      - run: echo after\n';
   const problems = checkWorkflow(fixture(GOOD + extra));
   assert.deepEqual(
-    problems.map((p) => p.replace(/^desktop-ci\.yml:\d+: /, '')).filter((p) => !p.includes('JOB_GATES') && !p.includes('"desktop-ok"') && !p.includes('completion barrier') && !p.includes('does not belong')),
+    problems.map((p) => p.replace(/^server\.yml:\d+: /, '')).filter((p) => !p.includes('JOB_GATES') && !p.includes('"server-ok"') && !p.includes('completion barrier') && !p.includes('does not belong')),
     ['actions/upload-artifact without "if-no-files-found: error" — CI is fail-closed'],
   );
   // The same step with the setting is clean.
-  assert.deepEqual(checkWorkflow(fixture(GOOD + extra.replace('          path: y\n', '          path: y\n          if-no-files-found: error\n'))).filter((p) => !p.includes('JOB_GATES') && !p.includes('"desktop-ok"') && !p.includes('completion barrier') && !p.includes('does not belong')), []);
-});
-
-// Task 21: the browser E2EE suite.
-test('a workflow without the browser-media job is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(/  browser-media:[\s\S]*?\n\n/, '')));
-  assert.ok(problems.some((p) => p.includes('missing job "browser-media"')), problems.join('\n'));
-});
-
-test('browser-media must explicitly extract RNNoise wasm before Playwright', () => {
-  const step = '      - run: node packages/media/scripts/extract-rnnoise-wasm.mjs\n';
-  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
-  const problems = checkWorkflow(fixture(GOOD.replace(step, '')));
-  assert.ok(problems.some((p) => p.includes('extract-rnnoise-wasm.mjs')), problems.join('\n'));
-});
-
-test('browser-media extraction must precede the media suite', () => {
-  const step = '      - run: node packages/media/scripts/extract-rnnoise-wasm.mjs\n';
-  const moved = GOOD.replace(step, '').replace('      - run: npm run test:e2e:media -w @dilla/e2e\n', '      - run: npm run test:e2e:media -w @dilla/e2e\n' + step);
-  const problems = checkWorkflow(fixture(moved));
-  assert.ok(problems.some((p) => p.includes('RNNoise extraction') && p.includes('before')), problems.join('\n'));
-});
-
-test('browser-media must start an audio server before the media suite', () => {
-  const step = '      - run: sh scripts/ci-audio-server.sh\n';
-  const missing = checkWorkflow(fixture(GOOD.replace(step, '')));
-  assert.ok(missing.some((p) => p.includes('ci-audio-server.sh')), missing.join('\n'));
-  const moved = GOOD.replace(step, '').replace('      - run: npm run test:e2e:media -w @dilla/e2e\n', '      - run: npm run test:e2e:media -w @dilla/e2e\n' + step);
-  const late = checkWorkflow(fixture(moved));
-  assert.ok(late.some((p) => p.includes('audio server') && p.includes('before')), late.join('\n'));
-});
-
-test('the browser-media job requires the real-SFU AV1 leg', () => {
-  const stripped = GOOD.replace(/      - run: npx playwright test --config e2e\/playwright\.media\.config\.ts --project=chromium-media unsupported-sfu-codec\.spec\.ts\n        env:\n          DILLA_MEDIA_SFU_AV1: '1'\n          DILLA_TESTKIT: \$\{\{ github\.workspace \}\}\/artifacts\/dilla-testkit\n/, '');
-  const problems = checkWorkflow(fixture(stripped));
-  assert.ok(problems.some((p) => p.includes('unsupported-sfu-codec.spec.ts')), problems.join('\n'));
-});
-
-for (const [need, kept] of [['rust-wasi', 'rust-native'], ['rust-native', 'rust-wasi']]) {
-  test(`a browser-media job without needs: ${need} is reported`, () => {
-    const problems = checkWorkflow(fixture(GOOD.replace('    needs: [changes, rust-native, rust-wasi]\n', `    needs: [changes, ${kept}]\n`)));
-    assert.ok(problems.some((p) => p.includes('"browser-media"') && p.includes(`needs: ${need}`)), problems.join('\n'));
-  });
-}
-
-for (const needle of [
-  'timeout-minutes: 25',
-  'name: dilla-core-wasi',
-  'path: internal/mlswasi/testdata',
-  'name: dilla-testkit',
-  'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-  'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-  'npx playwright install --with-deps chromium',
-  'npm run test:e2e:media -w @dilla/e2e',
-  'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit',
-]) {
-  test(`a browser-media job that lost "${needle}" is reported`, () => {
-    const start = GOOD.indexOf('  browser-media:\n');
-    const body = GOOD.slice(start, GOOD.indexOf('\n\n', start));
-    assert.ok(body.includes(needle), 'fixture sanity: ' + needle);
-    const gutted = body.split('\n').filter((l) => !l.includes(needle)).join('\n');
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => gutted)));
-    assert.ok(problems.some((p) => p.includes('"browser-media"') && p.includes(needle)), problems.join('\n'));
-  });
-}
-
-test('a browser-spike job without its timeout is reported', () => {
-  const problems = checkWorkflow(fixture(editJob('browser-spike', (body) => body.replace('    timeout-minutes: 20\n', ''))));
-  assert.ok(problems.some((p) => p.includes('"browser-spike"') && p.includes('timeout-minutes: 20')), problems.join('\n'));
+  assert.deepEqual(checkWorkflow(fixture(GOOD + extra.replace('          path: y\n', '          path: y\n          if-no-files-found: error\n'))).filter((p) => !p.includes('JOB_GATES') && !p.includes('"server-ok"') && !p.includes('completion barrier') && !p.includes('does not belong')), []);
 });
 
 test('the video publishing tests retain a non-race CI step', () => {
@@ -1313,51 +1070,33 @@ test('race gates under node_modules and dot-directories are not the module\'s', 
   assert.deepEqual(checkWorkflow(root), []);
 });
 
-test('browser-media must upload failure traces and host logs', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('name: browser-media-results', 'name: removed-results')));
-  assert.ok(problems.some((p) => p.includes('browser-media') && p.includes('browser-media-results')), problems.join('\n'));
-});
-
-test('a node job that stopped running the wasm size checker\'s own tests is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run test:wasm-size-check\n', '')));
-  assert.ok(problems.some((p) => p.includes('"node"') && p.includes('npm run test:wasm-size-check')), problems.join('\n'));
-});
-
-test('a browser-spike job that lost its size-profile wasm-pack line is reported', () => {
-  const line = 'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg';
-  const problems = checkWorkflow(fixture(GOOD.replace(`      - run: ${line}\n`, '')));
-  assert.ok(problems.some((p) => p.includes('"browser-spike"') && p.includes(line)), problems.join('\n'));
-});
-
 test('a wasm-pack build with --release instead of the size profile is reported with its line', () => {
-  const body = GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg',
-    'wasm-pack build core/dilla-core-wasm --target web --release --mode no-install --out-dir spike/pkg',
+  const body = WASM_GOOD.replace(
+    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
+    'wasm-pack build core/dilla-core-wasm --target web --release --mode no-install --out-dir ../../packages/media/wasm',
   );
-  assert.notEqual(body, GOOD, 'fixture sanity');
-  const lineNo = body.split(SPLIT)[1].split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir spike/pkg')) + 1;
+  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
+  const lineNo = body.split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir ../../packages/media/wasm')) + 1;
   const problems = checkWorkflow(fixture(body));
   assert.ok(
-    problems.includes(`desktop-ci.yml:${lineNo}: wasm-pack build must use --profile wasm-release, not --release (C16)`),
+    problems.includes(`server.yml:${lineNo}: wasm-pack build must use --profile wasm-release, not --release (C16)`),
     problems.join('\n'),
   );
 });
 
 test('a wasm-pack build with no profile at all is reported', () => {
-  const body = GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg',
-    'wasm-pack build core/dilla-core-wasm --target web --mode no-install --out-dir ../../packages/core-wasm/pkg',
+  const body = WASM_GOOD.replace(
+    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
+    'wasm-pack build core/dilla-core-wasm --target web --mode no-install --out-dir ../../packages/media/wasm',
   );
-  assert.notEqual(body, GOOD, 'fixture sanity');
+  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
   const problems = checkWorkflow(fixture(body));
   assert.ok(problems.some((p) => p.endsWith('wasm-pack build must use --profile wasm-release, not --release (C16)')), problems.join('\n'));
 });
 
-// Task 26 (web-1): the web client's build, its browser suites, and its hand-off to release.
-
-/** One job of GOOD, from its key line to the line before the next job key. */
-function jobBody(job) {
-  const lines = GOOD.split('\n');
+/** One job of GOOD (or of `base`), from its key line to the line before the next job key. */
+function jobBody(job, base = GOOD) {
+  const lines = base.split('\n');
   const from = lines.indexOf(`  ${job}:`);
   assert.ok(from !== -1, `fixture sanity: job ${job}`);
   let to = from + 1;
@@ -1365,46 +1104,11 @@ function jobBody(job) {
   return lines.slice(from, to).join('\n');
 }
 
-for (const job of ['core-harness', ...Object.keys(BROWSER_WEB_JOBS)]) {
-  test(`a workflow without the ${job} job is reported`, () => {
-    const problems = checkWorkflow(fixture(GOOD.replace(jobBody(job), '')));
-    assert.ok(problems.some((p) => p.includes(`missing job "${job}"`)), problems.join('\n'));
-  });
-}
-
 for (const [job, needle] of [
-  ['core-harness', 'timeout-minutes: 15'],
-  ['core-harness', 'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg'],
-  ['core-harness', 'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm'],
-  ['core-harness', 'npm run typecheck -w @dilla/client-core'],
-  ['core-harness', 'npm run typecheck -w @dilla/web'],
-  ['core-harness', 'npm run typecheck:e2e'],
-  ['core-harness', 'npm run build:harness -w @dilla/client-core'],
-  ['core-harness', 'name: dilla-core-harness'],
-  ['core-harness', 'path: packages/client-core/harness-dist/'],
-  ...Object.entries(BROWSER_WEB_JOBS).flatMap(([job, spec]) => [
-    [job, `timeout-minutes: ${spec.timeout}`],
-    ...(spec.engine === 'firefox' && spec.suite !== 'core' ? [[job, 'sh scripts/ci-audio-server.sh']] : []),
-    [job, 'name: dilla-core-wasi'],
-    [job, 'path: internal/mlswasi/testdata'],
-    [job, 'name: dilla-testkit'],
-    [job, 'name: dilla-core-harness'],
-    [job, 'path: packages/client-core/harness-dist'],
-    [job, `npx playwright install --with-deps ${spec.engine}`],
-    [job, browserSuiteCommand(spec)],
-    [job, 'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit'],
-    [job, "if: failure() && hashFiles('e2e/test-results/**') != ''"],
-    [job, `name: browser-web-results-${job}`],
-    [job, 'path: e2e/test-results'],
-  ]),
-  ['node', 'npm run test:manifest-writer'],
   ['server-scripts', 'npm run test:bot-ops-check'],
   ['server-scripts', 'npm run check:bot-ops'],
   ['server-scripts', 'npm run test:install'],
   ['server-scripts', 'bash deploy/install_bot_test.sh'],
-  ['rust-wasm-node', 'npm run typecheck -w @dilla/core-wasm'],
-  ['rust-wasm-node', 'cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings'],
-  ['rust-wasm-node', '- run: rustup show active-toolchain'],
 ]) {
   test(`a ${job} job that lost "${needle}" is reported (web-1)`, () => {
     const body = jobBody(job);
@@ -1416,177 +1120,27 @@ for (const [job, needle] of [
 }
 
 // release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow (server-ok gates the release)
-// runs their tests and the Bot operation drift guard; desktop's node job no longer carries the installer tests.
+// runs their tests and the Bot operation drift guard.
 const SERVER_SCRIPT_STEPS = ['npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh'];
-test('the server workflow runs the scripts release.yml ships, gated on any code change', () => {
+test('the server workflow runs the scripts release.yml ships, gated on any server or shared change', () => {
   const body = /^  server-scripts:\n[\s\S]*?(?=^  [a-z][\w-]*:)/m.exec(REAL_SERVER)?.[0] ?? '';
-  assert.match(body, /^    needs: \[changes\]\n    if: needs\.changes\.outputs\.code != 'false'$/m);
-  for (const step of SERVER_SCRIPT_STEPS) assert.ok(body.includes(`      - run: ${step}\n`), step);
+  assert.match(body, /^    needs: \[changes\]\n    if: needs\.changes\.outputs\.server != 'false' \|\| needs\.changes\.outputs\.shared != 'false'$/m);
   assert.match(REAL_SERVER, /^  server-ok:\n    needs: \[[^\]\n]*\bserver-scripts\b/m);
-  assert.doesNotMatch(REAL_DESKTOP_CI, /npm run test:install|install_bot_test\.sh/);
   for (const step of SERVER_SCRIPT_STEPS) {
     const problems = checkServerWorkflow(fixture(REAL_CI.replace(`      - run: ${step}\n`, '')));
     assert.ok(problems.some((p) => p.includes('job "server-scripts" is missing') && p.includes(step)), `${step}\n${problems.join('\n')}`);
   }
 });
 
-for (const job of Object.keys(BROWSER_WEB_JOBS)) {
-  for (const need of ['rust-native', 'rust-wasi', 'core-harness']) {
-    test(`a ${job} job without needs: ${need} is reported`, () => {
-      const body = jobBody(job);
-      const kept = ['rust-native', 'rust-wasi', 'core-harness'].filter((n) => n !== need).join(', ');
-      const cut = body.replace('    needs: [changes, rust-native, rust-wasi, core-harness]\n', `    needs: [changes, ${kept}]\n`);
-      assert.notEqual(cut, body, 'fixture sanity: needs');
-      const problems = checkWorkflow(fixture(GOOD.replace(body, () => cut)));
-      assert.ok(problems.some((p) => p.includes(`"${job}"`) && p.includes(`needs: ${need}`)), problems.join('\n'));
-    });
-  }
-}
-
-test('shared core integration uses only the Chromium engine', () => {
-  assert.deepEqual(BROWSER_WEB_JOBS, { 'core-integration': { engine: 'chromium', suite: 'core', shard: null, timeout: 20 } });
-  assert.equal(browserSuiteCommand(BROWSER_WEB_JOBS['core-integration']), 'npm run test:e2e:core:chromium -w @dilla/e2e');
-});
-
-test('the core security job cannot be deleted, folded into another suite or given too little time', () => {
-  const body = jobBody('core-integration');
-  assert.ok(checkWorkflow(fixture(GOOD.replace(body, ''))).some(p => p.includes('missing job "core-integration"')));
-  const both = body.replace('    steps:\n', '    steps:\n      - run: npm run test:e2e:voice:chromium -w @dilla/e2e\n');
-  assert.ok(checkWorkflow(fixture(GOOD.replace(body, () => both))).some(p => p.includes('exactly one Playwright suite')));
-  assert.ok(BROWSER_WEB_JOBS['core-integration'].timeout >= MIN_BROWSER_WEB_TIMEOUT);
-});
-
-test('unsupported browser client jobs are rejected when reintroduced', () => {
-  const old = '  firefox-web-1:\n    needs: [changes]\n    if: needs.changes.outputs.e2e != \'false\'\n    steps:\n      - run: npm run test:e2e:web:firefox -w @dilla/e2e\n';
-  const problems = checkWorkflow(fixture(GOOD.replace('  deny:', () => old + '  deny:')));
-  assert.ok(problems.some(p => p.includes('firefox-web-1') && p.includes('JOB_GATES')));
-});
-
-test('every browser job has its own artifact name in the real desktop-ci.yml', () => {
-  const names = Object.keys(BROWSER_WEB_JOBS).map((job) => `name: browser-web-results-${job}`);
-  assert.equal(new Set(names).size, names.length);
-  for (const name of names) assert.equal(REAL_CI.split('\n').filter((l) => l.trim() === name).length, 1, name);
-});
-
-test('the real desktop-ok job needs every browser job', () => {
-  const body = REAL_DESKTOP_CI.slice(REAL_DESKTOP_CI.indexOf('\n  desktop-ok:'));
-  for (const job of Object.keys(BROWSER_WEB_JOBS)) assert.ok(new RegExp(`needs:[^\\n]*[ \\[]${job}[,\\]]`).test(body), job);
-});
-
-test('a desktop-ok job that forgot core security integration is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(/(  desktop-ok:\n    needs: \[[^\]]*), core-integration/, '$1')));
-  assert.ok(problems.some((p) => p.includes('"desktop-ok"') && p.includes('"core-integration"')), problems.join('\n'));
-});
-
-test('a browser job without the e2e gate is reported', () => {
-  for (const job of Object.keys(BROWSER_WEB_JOBS)) {
-    const body = jobBody(job);
-    const ungated = body.replace("    if: needs.changes.outputs.e2e != 'false'\n", '');
-    assert.notEqual(ungated, body, `fixture sanity: ${job} gate`);
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => ungated)));
-    assert.ok(problems.some((p) => p.includes(`"${job}"`) && p.includes("needs.changes.outputs.e2e != 'false'")), `${job}: ${problems.join('\n')}`);
-  }
-});
-
-// web-2b task 11 (L-CI-20, L-CI-21): the screenshots of the web-2b stories and the re-derived browser budget.
-const UI_SHOTS_2B = 'node packages/ui/scripts/shoot-stories.mjs 6016 target/ui-screens/web-2b form- ceremony- shell- conversation- settings- screens- primitives-channelrow-- conversation-messagetoolbar-- conversation-attachmentcard-- screens-conversation--';
-
-for (const needle of [UI_SHOTS_2B, 'name: ui-screens', 'path: target/ui-screens/web-2b']) {
-  test(`a ui job that lost "${needle}" is reported (web-2b)`, () => {
-    const body = jobBody('ui');
-    assert.ok(body.includes(needle), 'fixture sanity: ' + needle);
-    const gutted = body.split('\n').filter((l) => !l.includes(needle)).join('\n');
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => gutted)));
-    assert.ok(problems.some((p) => p.includes('"ui"') && p.includes(needle)), problems.join('\n'));
-  });
-}
-
-for (const prefix of ['form-', 'ceremony-', 'shell-', 'conversation-', 'settings-', 'screens-', 'primitives-channelrow--', 'conversation-messagetoolbar--', 'conversation-attachmentcard--', 'screens-conversation--']) {
-  test(`a ui screenshot step that dropped the ${prefix} prefix is reported (web-2b)`, () => {
-    const body = jobBody('ui');
-    const narrowed = body.replace(` ${prefix}`, '');
-    assert.notEqual(narrowed, body, `fixture sanity: the ${prefix} prefix`);
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => narrowed)));
-    assert.ok(problems.some((p) => p.includes('"ui"') && p.includes(UI_SHOTS_2B)), problems.join('\n'));
-  });
-}
-
-test('a ui job still capturing into an earlier directory is reported (web-2b)', () => {
-  for (const earlier of ['web-1', 'web-2a']) {
-    const body = jobBody('ui');
-    const old = body.replaceAll('target/ui-screens/web-2b', `target/ui-screens/${earlier}`);
-    assert.notEqual(old, body, 'fixture sanity: the web-2b directory');
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => old)));
-    assert.ok(
-      problems.some((p) => p.includes('"ui"') && p.includes('path: target/ui-screens/web-2b')),
-      `${earlier}: ${problems.join('\n')}`,
-    );
-  }
-});
-
-test('neither the checker nor the fixture names an earlier screenshot directory (web-2b)', () => {
-  const checker = readFileSync(SCRIPT_PATH, 'utf8');
-  for (const earlier of ['target/ui-screens/web-1', 'target/ui-screens/web-2a']) {
-    assert.ok(!checker.includes(earlier), `check-ci-workflow.mjs still names ${earlier}`);
-    assert.ok(!GOOD.includes(earlier), `GOOD still names ${earlier}`);
-  }
-});
-
-for (const [job, { timeout }] of Object.entries(BROWSER_WEB_JOBS)) {
-  test(`a ${job} job off its derived budget is reported (web-2c)`, () => {
-    const body = jobBody(job);
-    const off = body.replace(`    timeout-minutes: ${timeout}\n`, `    timeout-minutes: ${timeout - 5}\n`);
-    assert.notEqual(off, body, 'fixture sanity: the derived budget');
-    const problems = checkWorkflow(fixture(GOOD.replace(body, () => off)));
-    assert.ok(problems.some((p) => p.includes(`"${job}"`) && p.includes(`timeout-minutes: ${timeout}`)), problems.join('\n'));
-  });
-}
-
-// web-2c task 11 (L-CI-22): the seven new story families at both viewports, both upload paths and the budget.
-test('web-2c captures, both paths and timeout are required independently', () => {
-  const desktop = 'node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/desktop trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish--';
-  const phone = 'node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/phone trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish-- --viewport=360x740';
-  const required = [
-    ['desktop step', GOOD.replace(`      - run: ${desktop}\n`, '')],
-    ['phone step', GOOD.replace(`      - run: ${phone}\n`, '')],
-    ['desktop path', GOOD.replace('target/ui-screens/web-2c/desktop/**', 'target/ui-screens/web-2b/desktop/**')],
-    ['phone path', GOOD.replace('target/ui-screens/web-2c/phone/**', 'target/ui-screens/web-2b/phone/**')],
-    ['timeout', GOOD.replace(`timeout-minutes: ${BUDGET}`, `timeout-minutes: ${BUDGET - 1}`)],
-  ];
-  for (const [name, workflow] of required) {
-    const problems = checkWorkflow(fixture(workflow));
-    assert.ok(problems.length > 0, `${name}: checker accepted a missing gate`);
-    assert.match(problems.join('\n'), /web-2c|screenshot|browser-web|timeout/i, name);
-  }
-});
-
-// web-3 task 11: the voice, ring and media-player families at both viewports, uploaded from target/ui-screens/web-3.
-test('web-3 captures and the web-3 upload path are required independently', () => {
-  const desktop = 'node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/desktop voice- media-mediaplayer-- screens-voice--';
-  const phone = 'node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/phone voice- media-mediaplayer-- screens-voice-- --viewport=360x740';
-  assert.deepEqual(checkWorkflow(fixture(GOOD)), [], 'fixture sanity: GOOD passes');
-  const required = [
-    ['desktop step', GOOD.replace(`      - run: ${desktop}\n`, ''), desktop],
-    ['phone step', GOOD.replace(`      - run: ${phone}\n`, ''), phone],
-    ['narrowed prefixes', GOOD.replace(` voice- media-mediaplayer-- screens-voice--\n`, ' voice-\n'), desktop],
-    ['upload path', GOOD.replace('path: target/ui-screens/web-3/**', 'path: target/ui-screens/web-2c/**'), 'path: target/ui-screens/web-3/**'],
-    ['artifact name', GOOD.replace('name: ui-screens-web-3\n', 'name: ui-screens-web-2d\n'), 'name: ui-screens-web-3'],
-  ];
-  for (const [name, workflow, needle] of required) {
-    assert.notEqual(workflow, GOOD, `fixture sanity: ${name}`);
-    const problems = checkWorkflow(fixture(workflow));
-    assert.ok(problems.some((p) => p.includes('"ui"') && p.includes(needle)), `${name}: ${problems.join('\n')}`);
-  }
-});
-
 // Ruling of 2026-10-13 (web-2c D5 in CI), hardened after the d3429ce scanner lead: every wasm32-unknown-unknown
 // build compiles SQLite with one exact clang 23 build, and the checker compares whole blocks, not substrings.
-/** GOOD with one job's body passed through `edit`. */
+/** GOOD (WASM_GOOD for the fixture-only wasm job) with one job's body passed through `edit`. */
 function editJob(job, edit) {
-  const body = jobBody(job);
+  const base = WASM_JOBS.includes(job) ? WASM_GOOD : GOOD;
+  const body = jobBody(job, base);
   const edited = edit(body);
   assert.notEqual(edited, body, `fixture sanity: the edit of ${job} changed nothing`);
-  return GOOD.replace(body, edited);
+  return base.replace(body, edited);
 }
 
 const STEP_RULE = (job) =>
@@ -1684,7 +1238,7 @@ for (const job of WASM_JOBS) {
 // The validator differential of the d3429ce lead: the earlier rule matched substrings, so this job passed it while
 // running no install at all, with the required strings in a comment and in an echo.
 test('an evading job that only names the pinned strings in a comment and an echo is reported', () => {
-  const evading = editJob('core-harness', (b) =>
+  const evading = editJob('wasm-extra', (b) =>
     b.replace(
       `${WASM_CLANG_BLOCK}\n`,
       `      # ${WASM_CLANG_BLOCK.split('\n').map((l) => l.trim()).join(' ; ')}\n` +
@@ -1692,7 +1246,7 @@ test('an evading job that only names the pinned strings in a comment and an echo
     ),
   );
   const problems = checkWorkflow(fixture(evading));
-  assert.ok(problems.includes(STEP_RULE('core-harness')), problems.join('\n'));
+  assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
 });
 
 for (const [what, edit, expected] of [
@@ -1722,8 +1276,8 @@ for (const [what, edit, expected] of [
     /writes GITHUB_ENV or GITHUB_PATH/,
   ],
 ]) {
-  test(`core-harness with ${what} is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob('core-harness', edit)));
+  test(`a wasm job with ${what} is reported`, () => {
+    const problems = checkWorkflow(fixture(editJob('wasm-extra', edit)));
     assert.ok(problems.some((p) => expected.test(p)), problems.join('\n'));
   });
 }
@@ -1749,7 +1303,7 @@ test('a wasm job added tomorrow without the pinned clang 23 is reported', () => 
     '    steps:\n' +
     '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n' +
     '      - run: cargo build -p dilla-core --target wasm32-unknown-unknown --locked\n';
-  const problems = checkWorkflow(fixture(GOOD.replace('  browser-spike:\n', `${extra}  browser-spike:\n`)));
+  const problems = checkWorkflow(fixture(GOOD.replace('  deny:\n', () => `${extra}  deny:\n`)));
   assert.ok(problems.includes(ENV_RULE('wasm-extra')), problems.join('\n'));
   assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
 });
@@ -1764,7 +1318,6 @@ function releaseFixture(release) {
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
-  writeFileSync(join(dir, '.github', 'workflows', 'desktop-ci.yml'), REAL_DESKTOP_CI);
   writeFileSync(join(dir, '.github', 'workflows', 'release.yml'), release);
   return dir;
 }
@@ -2046,7 +1599,7 @@ test('the CLI checks release.yml too', () => {
 });
 
 test('a job that lost its change gate is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("    if: needs.changes.outputs.go != 'false'\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n", '    runs-on: ubuntu-latest\n    timeout-minutes: 20\n')));
+  const problems = checkWorkflow(fixture(GOOD.replace("    if: needs.changes.outputs.server != 'false'\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n", '    runs-on: ubuntu-latest\n    timeout-minutes: 20\n')));
   assert.ok(problems.some((p) => p.includes('must carry the job-level if:')), problems.join('\n'));
 });
 
@@ -2066,13 +1619,14 @@ test('a job added without a gate is reported', () => {
 });
 
 test('a gate that can run while a needed job is skipped is reported', () => {
-  // core-integration (e2e) needs core-harness (e2e): fine. Narrow core-harness to core and a UI change would skip core-integration's dependency.
-  const problems = checkWorkflow(fixture(GOOD.replace(/(  core-harness:\n(?:    needs:.*\n)?)    if: .*\n/, "$1    if: needs.changes.outputs.core != 'false'\n")));
-  assert.ok(problems.some((p) => p.includes('"core-harness" must carry')), problems.join('\n'));
+  // go-harness (server) needs rust-native (server or shared): fine. Narrow rust-native to shared in the workflow and a Go-only change would
+  // skip go-harness's dependency: the gate no longer matches JOB_GATES, so it is reported.
+  const problems = checkWorkflow(fixture(GOOD.replace(/(  rust-native:\n(?:    needs:.*\n)?)    if: .*\n/, "$1    if: needs.changes.outputs.shared != 'false'\n")));
+  assert.ok(problems.some((p) => p.includes('"rust-native" must carry')), problems.join('\n'));
 });
 
 test('each real ok job needs every other job of its workflow', () => {
-  for (const real of [REAL_SERVER, REAL_DESKTOP_CI]) {
+  for (const real of [REAL_SERVER]) {
     const ok = /^name: (\S+)$/m.exec(real)[1] + '-ok';
     const body = real.slice(real.indexOf(`\n  ${ok}:`));
     const needs = /needs: \[([^\]]*)\]/.exec(body)[1].split(',').map((s) => s.trim());
@@ -2082,16 +1636,15 @@ test('each real ok job needs every other job of its workflow', () => {
 });
 
 test('each ok job lists every other job of its workflow', () => {
-  for (const workflow of ['server', 'desktop']) {
+  for (const workflow of ['server']) {
     const { ok } = WORKFLOWS[workflow];
-    const [server, desktop] = GOOD.split(SPLIT);
-    const edit = (change) => (workflow === 'server' ? change(server) + SPLIT + desktop : server + SPLIT + change(desktop));
+    const edit = (change) => change(GOOD);
     const forgot = edit((part) => part.replace(new RegExp(`(  ${ok}:\\n    needs: \\[[^\\]]*)changes, `), '$1'));
     assert.notEqual(forgot, GOOD);
     let problems = checkWorkflow(fixture(forgot));
     assert.ok(problems.some((p) => p.includes(`"${ok}"`) && p.includes('"changes"')), problems.join('\n'));
-    // A job of the other workflow is not one of this run's: GitHub would refuse the workflow.
-    const foreign = workflow === 'server' ? 'ui' : 'go-lint';
+    // A job of another workflow is not one of this run's: GitHub would refuse the workflow.
+    const foreign = 'gpui-linux';
     problems = checkWorkflow(fixture(edit((part) => part.replace(new RegExp(`(  ${ok}:\\n    needs: \\[)`), `$1${foreign}, `))));
     assert.ok(problems.some((p) => p.includes(`"${ok}" must list every other job of its workflow exactly once`)), problems.join('\n'));
   }
@@ -2106,34 +1659,24 @@ test('an ok job without the failure check, or without always(), is reported', ()
 
 test('server.yml must not contain desktop jobs', () => {
   assert.deepEqual(checkServerWorkflow(REPO_ROOT), []);
-  const desktopOnly = [...REQUIRED_JOBS.desktop, ...Object.keys(BROWSER_WEB_JOBS)].filter((job) => !REQUIRED_JOBS.server.includes(job));
-  assert.deepEqual(desktopOnly.filter((job) => new RegExp(`^  ${job}:$`, 'm').test(REAL_SERVER)), []);
-  for (const job of ['ui', 'core-integration']) {
-    const body = jobBody(job);
-    const [server, desktop] = GOOD.split(SPLIT);
-    const moved = server.replace('  deny:\n', () => `${body}\n  deny:\n`) + SPLIT + desktop;
+  for (const job of ['gpui-linux', 'ui', 'core-integration']) {
+    const moved = GOOD.replace('  deny:\n', () => `  ${job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${job}\n  deny:\n`);
     const problems = checkServerWorkflow(fixture(moved));
     assert.ok(problems.some((p) => p === `server.yml: job "${job}" does not belong to the server workflow (REQUIRED_JOBS.server)`), `${job}:\n${problems.join('\n')}`);
   }
-  // And the reverse: a server job in desktop-ci.yml.
-  const problems = checkDesktopCiWorkflow(fixture(GOOD + jobBody('go-lint') + '\n'));
-  assert.ok(problems.some((p) => p.startsWith('desktop-ci.yml: job "go-lint" does not belong')), problems.join('\n'));
 });
 
-test('neither workflow filters paths at the trigger', () => {
-  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-ci.yml', checkDesktopCiWorkflow]]) {
+test('the CI workflow filters no paths at the trigger', () => {
+  for (const [file, check] of [['server.yml', checkServerWorkflow]]) {
     for (const [before, after] of [
       ['  push:\n    branches: [main]\n', "  push:\n    branches: [main]\n    paths: ['internal/**']\n"],
       ['  pull_request:\n', "  pull_request:\n    paths-ignore: ['docs/**']\n"],
       ['  pull_request:\n', '  pull_request:\n    branches: [main]\n'],
       ['  push:\n    branches: [main]\n', ''],
       ['name: server\n', 'name: renamed\n'],
-      ['name: desktop\n', 'name: renamed\n'],
     ]) {
-      const [server, desktop] = GOOD.split(SPLIT);
-      const part = file === 'server.yml' ? server : desktop;
-      if (!part.includes(before)) continue;
-      const changed = file === 'server.yml' ? server.replace(before, after) + SPLIT + desktop : server + SPLIT + desktop.replace(before, after);
+      assert.ok(GOOD.includes(before), before);
+      const changed = GOOD.replace(before, after);
       const problems = check(fixture(changed));
       assert.ok(problems.some((p) => p.startsWith(`${file}: `) && /no paths or other filter|must be named/.test(p)), `${file} ${before}:\n${problems.join('\n')}`);
     }
@@ -2141,14 +1684,14 @@ test('neither workflow filters paths at the trigger', () => {
 });
 
 test('if: always() stays forbidden in every job but the ok jobs and barriers, and in their steps', () => {
-  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.core != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
+  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.shared != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));
   problems = checkWorkflow(fixture(GOOD.replace('      - run: echo ok\n', '      - if: always()\n        run: echo ok\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));
 });
 
 test('a gate that tests == true instead of != false is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("needs.changes.outputs.go != 'false'", "needs.changes.outputs.go == 'true'")));
+  const problems = checkWorkflow(fixture(GOOD.replace("needs.changes.outputs.server != 'false'", "needs.changes.outputs.server == 'true'")));
   assert.ok(problems.some((p) => p.includes('must carry the job-level if:')), problems.join('\n'));
 });
 
@@ -2192,16 +1735,13 @@ const step = (doc, job, match) => doc.jobs[job].steps.find(item => (item.name ??
 // found with the provided path"); the guard makes the upload run only when its evidence exists.
 test('a failure-evidence upload without a hashFiles guard is reported', () => {
   assert.deepEqual(checkWorkflow(REPO_ROOT), []);
-  for (const [file, text, check] of [['server.yml', REAL_SERVER, checkServerWorkflow], ['desktop-ci.yml', REAL_DESKTOP_CI, checkDesktopCiWorkflow]]) {
-    const guards = [...text.matchAll(/if: failure\(\)[^\n]*hashFiles\([^\n]*/g)].map(m => m[0]);
-    if (file === 'server.yml') { assert.equal(guards.length, 0, 'server.yml uploads no failure evidence'); continue; }
-    assert.ok(guards.length > 0, file);
-    for (const guard of guards) {
-      const root = fixture(GOOD);
-      writeFileSync(join(root, '.github/workflows', file), text.replace(guard, guard.replace(/ && hashFiles\(.*$/, '')));
-      assert.ok(check(root).some(p => p.includes('hashFiles') && p.includes('failure-evidence')), `${file}: ${guard}`);
-    }
-  }
+  assert.equal([...REAL_SERVER.matchAll(/if: failure\(\)[^\n]*hashFiles\([^\n]*/g)].length, 0, 'server.yml uploads no failure evidence');
+  // A failure-evidence upload added to a server job is held to the guard.
+  const upload = (guard) => `      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\n        if: ${guard}\n        with:\n          name: evidence\n          path: target/evidence\n          if-no-files-found: error\n`;
+  const guarded = GOOD.replace(NPM_TEST, () => NPM_TEST + upload("failure() && hashFiles('target/evidence/**') != ''"));
+  assert.deepEqual(checkWorkflow(fixture(guarded)), []);
+  const bare = GOOD.replace(NPM_TEST, () => NPM_TEST + upload('failure()'));
+  assert.ok(checkWorkflow(fixture(bare)).some(p => p.includes('hashFiles') && p.includes('failure-evidence')));
 });
 
 test('every Go job downloads its modules through the retry wrapper, after its setup steps', () => {
@@ -2224,14 +1764,13 @@ test('every Go job downloads its modules through the retry wrapper, after its se
 
 test('every job that runs playwright install --with-deps is pinned to ubuntu-24.04', () => {
   assert.deepEqual(checkWorkflow(REPO_ROOT), []);
-  for (const job of ['ui', 'core-integration', 'browser-spike', 'browser-media']) {
-    const body = new RegExp(`^  ${job}:\\n[\\s\\S]*?(?=^  [a-z][\\w-]*:\\n|$(?![\\s\\S]))`, 'm').exec(REAL_DESKTOP_CI)[0];
-    const found = [];
-    checkPlaywrightImage({ [job]: body }, found, 'desktop-ci.yml');
-    assert.deepEqual(found, [], job);
-    checkPlaywrightImage({ [job]: body.replace('    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-latest\n') }, found, 'desktop-ci.yml');
-    assert.ok(found.some((p) => p.includes(`"${job}"`) && p.includes('ubuntu-24.04')), job);
-  }
+  const job = 'browser';
+  const body = `  ${job}:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npx playwright install --with-deps chromium\n`;
+  const found = [];
+  checkPlaywrightImage({ [job]: body }, found, 'server.yml');
+  assert.deepEqual(found, [], job);
+  checkPlaywrightImage({ [job]: body.replace('    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-latest\n') }, found, 'server.yml');
+  assert.ok(found.some((p) => p.includes(`"${job}"`) && p.includes('ubuntu-24.04')), job);
 });
 
 test('every release Go job downloads its modules through the retry wrapper', () => {
@@ -2256,8 +1795,15 @@ test('the re-run-starved workflow as committed has no problems', () => {
   assert.match(cli.stderr, /ci-rerun-starved\.yml/);
 });
 
+test('the CI workflows are server and desktop-gpui only', () => {
+  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui']);
+  assert.equal(existsSync(join(REPO_ROOT, '.github/workflows/desktop-ci.yml')), false);
+  assert.deepEqual(checkRerunStarvedWorkflow(REPO_ROOT), []);
+  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui']);
+});
+
 test('renaming a CI workflow cannot silently unhook the re-run-starved workflow', () => {
-  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-ci.yml', 'name: desktop\n']]) {
+  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-gpui.yml', 'name: desktop-gpui\n']]) {
     const root = releaseRoot({ [file]: (text) => text.replace(from, 'name: renamed\n') });
     assert.ok(checkRerunStarvedWorkflow(root).some((problem) => problem.includes('"renamed"')), file);
     rmSync(root, { recursive: true, force: true });
@@ -2275,8 +1821,9 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
   const mutations = {
     'another trigger': [edit((doc) => { doc.on.pull_request = {}; }), 'must trigger only on workflow_run'],
     'another upstream workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['desktop-release']; }), 'must trigger only on workflow_run'],
-    'only one CI workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['desktop']; }), 'must trigger only on workflow_run of "server" and "desktop"'],
-    'the deleted ci workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['ci']; }), 'must trigger only on workflow_run of "server" and "desktop"'],
+    'only one CI workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
+    'the deleted desktop workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server', 'desktop', 'desktop-gpui']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
+    'the deleted ci workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['ci']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
     'wrong event type': [edit((doc) => { doc.on.workflow_run.types = ['requested']; }), 'must trigger only on workflow_run'],
     'extra permission': [edit((doc) => { doc.permissions.contents = 'write'; }), 'exactly actions: write'],
     'no workflow permissions': [edit((doc) => { delete doc.permissions; }), 'exactly actions: write'],
@@ -2343,7 +1890,7 @@ const SAME_REPO_PR = { event_name: 'pull_request', repository: 'o/r', event: { p
 const FORK_PR = { ...SAME_REPO_PR, event: { pull_request: { head: { repo: { full_name: 'fork/r' } } } } };
 const MAIN_PUSH = { event_name: 'push', repository: 'o/r', event: {} };
 
-for (const [workflow, text] of [['server', REAL_SERVER], ['desktop', REAL_DESKTOP_CI]]) {
+for (const [workflow, text] of [['server', REAL_SERVER]]) {
   const ok = WORKFLOWS[workflow].ok;
   const job = yaml.load(text).jobs[ok];
   const results = (over = {}) => Object.fromEntries(job.needs.map((name) => [name, { result: over[name] ?? 'success' }]));
@@ -2441,7 +1988,6 @@ test('the macOS parity and VideoToolbox steps cannot lose a line, their guard or
 });
 
 const TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr'";
-const FULL_SHARDS = `\${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}`;
 
 test('desktop-gpui runs the Mac call and parity steps only outside the PR tier', () => {
   for (const step of ['Run the call tests (macOS)', 'Run the parity screens (macOS)']) {
@@ -2451,11 +1997,13 @@ test('desktop-gpui runs the Mac call and parity steps only outside the PR tier',
   }
 });
 
-test('desktop-gpui runs the Linux Bot shard only outside the PR tier', () => {
-  const problems = gpuiProblems((text) => { assert.ok(text.includes(FULL_SHARDS)); return text.replace(FULL_SHARDS, '[client, bot, desktop, media]'); });
-  assert.ok(problems.some((p) => p.includes('Bot shard')), problems.join('\n'));
-  const inPr = gpuiProblems((text) => text.replace(`'["client","desktop","media"]'`, `'["client","bot","desktop","media"]'`));
-  assert.ok(inPr.some((p) => p.includes('Bot shard')), inPr.join('\n'));
+test('desktop-gpui runs the Linux Bot shard only outside pull requests', () => {
+  // A pull request's shards come from gpuiLinuxShards, which never names the Bot shard for any reachable change.
+  for (const outputs of reachableOutputs()) assert.ok(!gpuiLinuxShards('pull_request', outputs).includes('bot'), JSON.stringify(outputs));
+  const problems = gpuiProblems((text) => { assert.ok(text.includes(GPUI_SHARDS)); return text.replace(GPUI_SHARDS, '[client, bot, desktop, media]'); });
+  assert.ok(problems.some((p) => p.includes('gpui-linux matrix')), problems.join('\n'));
+  const inPr = gpuiProblems((text) => text.replace('|| needs.changes.outputs.linux_shards) }}', `|| '["client","bot","desktop","media"]') }}`));
+  assert.ok(inPr.some((p) => p.includes('gpui-linux matrix')), inPr.join('\n'));
 });
 
 test("desktop-gpui's VideoToolbox step runs in nightly and release", () => {
@@ -2488,7 +2036,7 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(always.some((p) => p.includes('nightly-report must run with')), always.join('\n'));
   const pr = gpuiProblems((text) => text.replace("inputs.tier == 'nightly'))\"\n    runs-on", "inputs.tier == 'nightly') || true)\"\n    runs-on"));
   assert.ok(pr.some((p) => p.includes('nightly-report must run with')), pr.join('\n'));
-  const needs = gpuiProblems((text) => text.replace('needs: [check-tree, same-tree, gpui, gpui-linux, gpui-mac-package, gpui-win-package]', 'needs: [check-tree, same-tree, gpui, gpui-linux]'));
+  const needs = gpuiProblems((text) => text.replace('needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]', 'needs: [check-tree, same-tree, gpui, gpui-linux]'));
   assert.ok(needs.some((p) => p.includes('must need every other job')), needs.join('\n'));
   const wide = gpuiProblems((text) => text.replace('      issues: write\n', '      issues: write\n      pull-requests: write\n'));
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
@@ -2507,11 +2055,14 @@ test('the main-push skip is pinned in desktop-gpui.yml: the check, the named job
   at('same-tree must be named', gpuiProblems((text) => text.replace("&& 'skipped' || 'ran' }}\"", "&& 'skip' || 'ran' }}\"")));
   at('same-tree must be named', gpuiProblems((text) => text.replace("    outputs:\n      skip: ${{ needs.check-tree.outputs.skip == 'true' && 'true' || 'false' }}\n", "    outputs:\n      skip: 'true'\n")));
   // A root that skips on a failed check (no !cancelled()), or that waits for nothing.
-  at('job "gpui" must need only same-tree', gpuiProblems((text) => text.replace(`    name: gpui-\${{ matrix.platform }}-\${{ matrix.arch }}\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}\n`, `    name: gpui-\${{ matrix.platform }}-\${{ matrix.arch }}\n    needs: [same-tree]\n    if: needs.same-tree.outputs.skip != 'true'\n`)));
-  const loose = gpuiProblems((text) => text.replace(`    name: gpui-linux-x64-\${{ matrix.shard }}\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}\n`, `    name: gpui-linux-x64-\${{ matrix.shard }}\n`));
-  at('job "gpui-linux" must need only same-tree', loose);
+  at('job "gpui" must need only changes and same-tree', gpuiProblems(inJob('gpui', `    if: ${gpuiRootIf('gpui')}\n`, "    if: ${{ needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}\n")));
+  at('job "gpui" must need only changes and same-tree', gpuiProblems(inJob('gpui', '    needs: [changes, same-tree]\n', '    needs: [same-tree]\n')));
+  const loose = gpuiProblems(inJob('gpui-linux', `    needs: [changes, same-tree]\n`, ''));
+  at('job "gpui-linux" must need only changes and same-tree', loose);
   at('job "gpui-linux" must depend on same-tree', loose);
-  at('gpui-win-package is keyless', gpuiProblems((text) => text.replace(`    name: gpui-win-package\n    needs: [same-tree]\n`, `    name: gpui-win-package\n    needs: [same-tree, gpui]\n`)));
+  at('gpui-win-package is keyless', gpuiProblems(inJob('gpui-win-package', '    needs: [changes, same-tree]\n', '    needs: [changes, same-tree, gpui]\n')));
+  // changes needs nothing, so a broken check cannot hide the areas; it is the one job besides the check that skips nothing.
+  at('the changes job must be exactly', gpuiProblems(inJob('changes', '    runs-on: ubuntu-latest\n', '    needs: [same-tree]\n    runs-on: ubuntu-latest\n')));
 });
 
 test('server.yml has no main-push skip: every push to main runs every area (Jonas, 2026-11-18)', () => {
@@ -2543,7 +2094,7 @@ test('the desktop-gpui macOS package job is pinned: macos-15, no secrets, and ev
     assert.ok(problems.some((p) => p.includes('gpui-mac-package must run')), `${fragment}: ${problems.join('|')}`);
   }
   assert.ok(gpuiProblems((text) => text.replace('runs-on: macos-15\n    timeout-minutes: 120\n    env:\n', 'runs-on: macos-14\n    timeout-minutes: 120\n    env:\n')).some((p) => p.includes('must run on macos-15')));
-  assert.ok(gpuiProblems((text) => text.replace(`    name: gpui-mac-package\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}`, '    name: gpui-mac-package\n    needs: [same-tree]')).some((p) => p.includes('!cancelled()')));
+  assert.ok(gpuiProblems((text) => text.replace(`    name: gpui-mac-package\n    needs: [changes, same-tree]\n    if: ${gpuiRootIf('gpui-mac-package')}`, '    name: gpui-mac-package\n    needs: [changes, same-tree]')).some((p) => p.includes('!cancelled()')));
   assert.ok(gpuiProblems((text) => text.replace('        run: cargo build -p dilla-desktop --release --locked', '        env:\n          CSC_LINK: ${{ secrets.CSC_LINK }}\n        run: cargo build -p dilla-desktop --release --locked')).some((p) => p.includes('no secrets')));
   assert.ok(gpuiProblems((text) => text.replace(/\n  gpui-mac-package:[\s\S]*$/, '\n')).some((p) => p.includes('job is missing')));
 });
@@ -2801,6 +2352,70 @@ const inJob = (job, from, to) => (t) => {
   return t.slice(0, start) + body.replace(from, to) + t.slice(end);
 };
 
+test('the Bot shard runs alone on a main push that same-tree skips', () => {
+  const linux = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['gpui-linux'];
+  assert.equal(linux.strategy.matrix.shard, GPUI_SHARDS);
+  assert.equal(linux.if, GPUI_LINUX_IF);
+  assert.deepEqual(linux.needs, ['changes', 'same-tree']);
+  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gates and the ruleset read gpui-linux-x64-bot');
+  // The '["bot"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
+  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`);
+  assert.equal(GPUI_LINUX_IF, "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}");
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'[]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', " || github.event_name == 'push')", ')')), 'job "gpui-linux" must run with');
+  assertReported(gpuiProblems(inJob('gpui-linux', "needs.changes.outputs.linux_shards != '[]' && ", '')), 'job "gpui-linux" must run with');
+  // The plain same-tree gate would skip the Bot shard with the rest.
+  assertReported(gpuiProblems(inJob('gpui-linux', `    if: ${GPUI_LINUX_IF}\n`, `    if: ${SAME_TREE_IF}\n`)), 'job "gpui-linux" must run with');
+});
+
+test('desktop-gpui triggers on every change and always reports desktop-gpui-ok', () => {
+  assert.deepEqual(REQUIRED_JOBS['desktop-gpui'], ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report']);
+  const ok = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['desktop-gpui-ok'];
+  assert.equal(ok.if, 'always()');
+  assert.deepEqual(ok.needs, ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package']);
+  // A paths filter at either trigger leaves the required check unreported on a change it filters out.
+  assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', "  pull_request:\n    paths:\n      - 'clients/desktop/**'\n")), 'with no paths');
+  assertReported(gpuiProblems((text) => text.replace('    branches: [main]\n', "    branches: [main]\n    paths-ignore:\n      - 'docs/**'\n")), 'with no paths');
+  assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', '')), 'with no paths');
+  // The ok job: job-level if: always(), every job but nightly-report, and the failure step.
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', '')), 'must carry the job-level if: always()');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', "    if: ${{ !cancelled() }}\n")), 'must carry the job-level if: always()');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', ', gpui-win-package]', ']')), 'must list every other job but nightly-report');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', 'needs: [check-tree, ', 'needs: [')), 'must list every other job but nightly-report');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', " || contains(needs.*.result, 'cancelled')", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  desktop-gpui-okx:\n')), 'missing job "desktop-gpui-ok"');
+  // always() is the ok job's alone: elsewhere it is the fail-open escape hatch.
+  assertReported(gpuiProblems(inJob('gpui-mac-package', `    if: ${gpuiRootIf('gpui-mac-package')}\n`, '    if: always()\n')), 'forbidden "if: always()"');
+  assertReported(gpuiProblems(inJob('gpui', '    timeout-minutes: 120', '    continue-on-error: true\n    timeout-minutes: 120')), 'forbidden "continue-on-error"');
+  // Exactly REQUIRED_JOBS['desktop-gpui']: a job outside it is reported.
+  assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  extra:\n    needs: [same-tree]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  desktop-gpui-ok:\n')), 'job "extra" does not belong');
+});
+
+test('only desktop-gpui narrows its main push, from the last green main push run (ruling T4-b)', () => {
+  // desktop-gpui's changes job: the push-base lookup on a push to main, its output passed on, actions: read.
+  assertReported(gpuiProblems(inJob('changes', '          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}\n', '')), 'the changes job must be exactly');
+  assertReported(gpuiProblems(inJob('changes', "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n        run: node scripts/ci-push-base.mjs\n", '        run: node scripts/ci-push-base.mjs\n')), 'the changes job must be exactly');
+  assertReported(gpuiProblems(inJob('changes', '      actions: read\n', '')), 'the changes job must be exactly');
+  // server.yml's main push runs every area: the release gate counts it as a full run.
+  const narrowed = checkServerWorkflow(fixture(REAL_CI.replace("          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n", "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}\n")));
+  assert.ok(narrowed.some((p) => p.includes('narrows its main push')), narrowed.join('\n'));
+});
+
+test('a desktop-gpui root runs only for its areas', () => {
+  for (const root of ['gpui', 'gpui-mac-package', 'gpui-win-package']) {
+    assert.equal(gpuiRootIf(root), "${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}", root);
+    assert.equal(gpuiRootIf(root), `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', root)}) }}`, root);
+    // The plain same-tree gate alone would run the three OS builds for a server-only change.
+    assertReported(gpuiProblems(inJob(root, `    if: ${gpuiRootIf(root)}\n`, `    if: ${SAME_TREE_IF}\n`)), `job "${root}" must need only changes and same-tree`);
+  }
+  assert.deepEqual(Object.keys(JOB_GATES['desktop-gpui']).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
+  // The strings and design tokens tests run in the gpui job, right after the strings freshness test.
+  const gpui = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs.gpui.steps.map((step) => step.run);
+  assert.equal(gpui.indexOf(`${DESKTOP_NODE_TESTS}`), gpui.indexOf('node --test scripts/gen-gpui-strings.test.mjs') + 1);
+});
+
 test('the real GPUI sign workflow passes every rule, and the CLI runs the check', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-gpui-sign-missing-'));
@@ -2958,7 +2573,7 @@ test('the gpui-win-package job pins beta.5\'s installer, the uninstall GUID, the
 });
 
 // CI speed plan, Task 3: sccache on every Rust CI job, no target/ cache, and no sccache in a release build.
-const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml', 'desktop-ci.yml'];
+const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml'];
 const RELEASE_BUILD_FILES = ['desktop-gpui-release.yml', 'desktop-gpui-sign.yml', 'release.yml'];
 /** The real workflows copied under a fresh root, `edits` ({ file: text => text }) applied. */
 function sccacheRoot(edits = {}) {
@@ -2982,7 +2597,7 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   const action = /\n      - name: sccache\n        uses: mozilla-actions\/sccache-action@[^\n]+\n/;
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('server.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
-  assert.ok(sccacheProblems({ 'desktop-ci.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
+  assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
   for (const file of RELEASE_BUILD_FILES) {
     const problems = sccacheProblems({ [file]: (t) => `${t}\n# RUSTC_WRAPPER: sccache\n` });
     assert.ok(problems.some((p) => p.startsWith(`${file}: a release build starts clean`)), `${file}: ${problems.join('|')}`);
@@ -3086,4 +2701,25 @@ test('ci-apt-install.sh without DILLA_APT_FETCH_TIMEOUT runs the plain unbounded
   const { r, calls } = runAptScript({ fetchTimeout: undefined, viaRetry: false });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(calls, ['sudo apt-get update', 'sudo apt-get install -y somepkg']);
+});
+
+test('the media shard runs the e2e media suite and the AV1 fail-closed spec, with the release testkit and the media bot', () => {
+  const step = GPUI_PINNED_STEPS.mediaE2e;
+  for (const line of [
+    "if: matrix.shard == 'media' && !cancelled()",
+    'cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
+    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
+    'export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
+    'npm run test:e2e:media -w @dilla/e2e',
+    'DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
+  ]) assert.ok(step.includes(line), line);
+  // The suite runs after Chromium and the PipeWire session are set up in the same job.
+  const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
+  const at = text.indexOf('- name: The e2e media suite (Linux, media)');
+  assert.ok(at > text.indexOf('- name: Playwright Chromium (Linux)') && at > text.indexOf('- name: A PipeWire session for the application-audio tests (Linux)'));
+  // Dropping the AV1 run or the suite is reported.
+  for (const dropped of ['npm run test:e2e:media -w @dilla/e2e', 'unsupported-sfu-codec.spec.ts']) {
+    const problems = gpuiProblems((t) => t.replace(new RegExp(`\\n {10}[^\\n]*${dropped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), ''));
+    assert.ok(problems.some((p) => p.includes('the mediaE2e step')), `${dropped}: ${problems.join('|')}`);
+  }
 });

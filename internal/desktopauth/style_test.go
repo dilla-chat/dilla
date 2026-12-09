@@ -42,7 +42,7 @@ func TestHTTPPageLinksSameOriginStylesheetUnderStrictCSP(t *testing.T) {
 
 // The stylesheet copies the design tokens it uses; this keeps the copy from drifting.
 func TestAppCSSTokensMatchDesignTokens(t *testing.T) {
-	tokens, err := os.ReadFile("../../packages/design-tokens/dist/tokens.css")
+	tokens, err := os.ReadFile("../../clients/desktop/design/tokens.css")
 	if err != nil {
 		t.Skip("design tokens not built:", err)
 	}

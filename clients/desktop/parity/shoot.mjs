@@ -3,8 +3,9 @@
 // the GPUI side is compared with: clients/desktop/parity/references/<os>/<area>/<state>[-b]-2x.png, and the sidecar
 // <state>[-b].shot.json beside it (the fixture's digest, the clock shift and the ids the real dillad handed out).
 //
-// Usage (from the repository root, after `npm run build:desktop-strings -w @dilla/web` (the web client with the
-// desktop app's wording), `go build -o target/dilla-testhost
+// NOTE: the web references are frozen and cannot be re-shot: the web client was removed, so there is no web build
+// (the old `npm run build:desktop-strings -w @dilla/web`) to shoot from. The usage below is kept for the record.
+// Usage (from the repository root, after `go build -o target/dilla-testhost
 // ./cmd/dilla-testhost` and the WASI core build, see references/linux/README.md):
 //   node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/<area>/<state>.json [--out <dir>]
 //   node clients/desktop/parity/shoot.mjs <fixture.json> --check      # no browser, no host: prints the fixture line
@@ -31,7 +32,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '../../..');
 // The web client the world serves is built with the desktop app's wording (packages/web `build:desktop-strings`), so the
 // shooter's own selectors read the same table: "Add this device", not the web's "Add this browser".
-const { desktopOverrides: DESKTOP } = await import(pathToFileURL(join(REPO, 'packages/web/src/strings/desktopOverrides.ts')).href);
+const { desktopOverrides: DESKTOP } = await import(pathToFileURL(join(REPO, 'clients/desktop/strings/desktopOverrides.ts')).href);
 const WAIT = 60_000;
 
 // ---- The fixture line (shared with spec.rs: `derive_id`, `ScreenFixture::ids`, `ids_line`, `digest`) ----------------

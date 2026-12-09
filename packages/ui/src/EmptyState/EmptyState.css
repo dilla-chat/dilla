@@ -1,4 +1,0 @@
-.d-empty-state { display: grid; justify-items: center; align-content: center; gap: 0.5rem; padding: 3rem 1.5rem; text-align: center; color: var(--fg-2); }
-.d-empty-state__title { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-display); color: var(--fg); }
-.d-empty-state__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
-.d-empty-state__body { margin: 0 0 0.5rem; max-width: 40ch; font-size: var(--text-base); }

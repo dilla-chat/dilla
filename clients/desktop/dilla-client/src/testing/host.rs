@@ -100,7 +100,7 @@ pub fn start_bot_host_with_web(tag: &str, listen: &str, web_root: &Path) -> Host
     host
 }
 
-/// Task 28 wave 2 (lane C): [`start_bot_host`] whose Bot plays music into calls, as e2e/voice/bot-music.spec.ts starts
+/// Task 28 wave 2 (lane C): [`start_bot_host`] whose Bot plays music into calls, as the retired browser bot-music spec started
 /// its host (`botRuntime`, `advanceClockWithWall`, an SFU with a 90 s departure timeout): dilla-testhost's in-process
 /// LiveKit SFU, reached by the Bot and by each device's media on the host's own listener (`ws://<listen>`, the `-web-root`
 /// rule), and the music fixtures ([`music::write_fixtures`]) copied into the Bot's state directory before it starts, where

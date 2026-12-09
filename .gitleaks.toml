@@ -15,7 +15,6 @@ paths = [
   '''^testkit/''',
   '''^core/vendor/''',
   '''^clients/desktop/parity/''',
-  '''^packages/client-core/src/testing/''',
   '''^docs/superpowers/''',
   '''^scripts/check-ci-workflow\.mjs$''',
 ]

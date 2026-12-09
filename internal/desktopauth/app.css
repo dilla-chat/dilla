@@ -1,5 +1,5 @@
 /* The desktop sign-in hand-off page, in the web client's Signal design. The :root values are copied from
-   packages/design-tokens/dist/tokens.css (a Go test keeps them equal). The page has no remote fonts: the
+   clients/desktop/design/tokens.css (a Go test keeps them equal). The page has no remote fonts: the
    mono stack falls back to the system monospace face. */
 :root {
   --bg: #08090B;

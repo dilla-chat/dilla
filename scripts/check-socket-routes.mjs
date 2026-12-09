@@ -3,7 +3,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Drift guard for the socket route manifest (Bot v2). packages/client-core/src/http/socket-routes.ts says which
+ * Drift guard for the socket route manifest (Bot v2). protocol/socket-routes.ts says which
  * authenticated routes the app sends over the gateway socket; the instance serves a moved route there only, so the two
  * must agree exactly. This fails when:
  *   - a Go `Socket*` registration is missing from SOCKET_ROUTES (the app would still use HTTP, which no longer serves it);
@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
  * same rules against the composed mux.
  */
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const MANIFEST = 'packages/client-core/src/http/socket-routes.ts';
+const MANIFEST = 'protocol/socket-routes.ts';
 const BOT_ROUTES = 'internal/bot/client/socket_routes.go';
 const GO_DIRS = ['internal', 'cmd'];
 const LISTS = ['SOCKET_ROUTES', 'HTTP_ONLY_ROUTES'];

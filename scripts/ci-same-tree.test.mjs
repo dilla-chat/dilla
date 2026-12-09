@@ -2,8 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { coveredByPr, main } from './ci-same-tree.mjs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { coveredByPr, COVERING_JOBS, main } from './ci-same-tree.mjs';
+import { gpuiLinuxShards } from './ci-areas.mjs';
+
+const yaml = createRequire(import.meta.url)('js-yaml');
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+/** A desktop-gpui pull_request run that ran every PR-tier job: the same-tree job and each covering job, green. */
+const RAN = ['same-tree: ran', ...COVERING_JOBS['desktop-gpui.yml']];
 
 // PUSH is the main push being decided; PARENT is main before it; HEAD is the PR head that main squashed; OTHER is an unrelated commit.
 const PUSH = 'a'.repeat(40), PARENT = 'b'.repeat(40), HEAD = 'c'.repeat(40), OTHER = 'd'.repeat(40);
@@ -42,8 +50,9 @@ function fakeGithub(over = {}) {
       return Response.json({ total_count: runs.length, workflow_runs: runs.map((r) => structuredClone(r)) });
     }
     if ((m = /^\/repos\/o\/r\/actions\/runs\/(\d+)\/jobs$/.exec(p))) {
-      const names = state.jobs[m[1]] ?? ['same-tree: ran', 'gpui-linux-x64'];
-      return Response.json({ total_count: names.length, jobs: names.map((name, i) => ({ id: i + 1, name })) });
+      // A job is a name (concluded success) or { name, conclusion }.
+      const jobs = (state.jobs[m[1]] ?? RAN).map((job, i) => ({ id: i + 1, conclusion: 'success', ...(typeof job === 'string' ? { name: job } : job) }));
+      return Response.json({ total_count: jobs.length, jobs });
     }
     if ((m = /^\/repos\/o\/r\/git\/commits\/([a-f0-9]{40})$/.exec(p))) {
       const c = state.commits[m[1]];
@@ -62,9 +71,10 @@ const decide = (gh, over = {}) => coveredByPr({ sha: PUSH, workflowFile: 'deskto
 
 test('aTreeAGreenPrRunCoveredIsSkipped', async () => {
   assert.equal(await decide(fakeGithub()), true);
-  // The lookup is by workflow file: another gated file is matched by its own runs (server.yml itself has no skip).
+  // server.yml has no skip, and so no COVERING_JOBS: a green run of it never covers, and the API is not asked.
   const server = fakeGithub({ runs: [prRun({ name: 'server', path: '.github/workflows/server.yml' })] });
-  assert.equal(await decide(server, { workflowFile: 'server.yml' }), true);
+  assert.equal(await decide(server, { workflowFile: 'server.yml' }), false);
+  assert.equal(server.seen.length, 0);
 });
 
 test('aTreeNoPrRunCoveredRunsInFull', async () => {
@@ -118,6 +128,31 @@ test('aRunOfAnotherWorkflowNeverCovers', async () => {
   const gh = fakeGithub();
   assert.equal(await decide(gh, { workflowFile: 'other.yml' }), false);
   assert.equal(gh.seen.length, 0);
+});
+
+test('a PR run whose desktop jobs were skipped by area does not cover the main push', async () => {
+  // A server-only or docs-only PR: green, the same tree, but gpui, the package jobs and the shards were skipped.
+  const skipped = (names) => RAN.map((name) => (names.includes(name) ? { name, conclusion: 'skipped' } : name));
+  assert.equal(await decide(fakeGithub({ jobs: { 10: skipped(COVERING_JOBS['desktop-gpui.yml']) } })), false);
+  // A server-contract PR ran only the client shard.
+  assert.equal(await decide(fakeGithub({ jobs: { 10: skipped(COVERING_JOBS['desktop-gpui.yml'].filter((n) => n !== 'gpui-linux-x64-client')) } })), false);
+  // Any one job skipped, or missing from the list, is enough.
+  for (const name of COVERING_JOBS['desktop-gpui.yml']) {
+    assert.equal(await decide(fakeGithub({ jobs: { 10: skipped([name]) } })), false, `${name} skipped`);
+    assert.equal(await decide(fakeGithub({ jobs: { 10: RAN.filter((n) => n !== name) } })), false, `${name} missing`);
+  }
+  // A job that failed on attempt 1 and succeeded on a re-run counts (every attempt is listed; the run is green).
+  assert.equal(await decide(fakeGithub({ jobs: { 10: [{ name: 'gpui-win-x64', conclusion: 'failure' }, ...RAN] } })), true);
+});
+
+test('the covering jobs are every PR-tier desktop job the workflow names, but the Bot shard', () => {
+  const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/desktop-gpui.yml'), 'utf8'));
+  const legs = jobs.gpui.strategy.matrix.include.map(({ platform, arch }) => `gpui-${platform}-${arch}`);
+  const shards = gpuiLinuxShards('push', {}).filter((shard) => shard !== 'bot').map((shard) => `gpui-linux-x64-${shard}`);
+  assert.equal(jobs['gpui-linux'].name, 'gpui-linux-x64-${{ matrix.shard }}');
+  assert.equal(jobs.gpui.name, 'gpui-${{ matrix.platform }}-${{ matrix.arch }}');
+  const expected = [...legs, jobs['gpui-mac-package'].name, jobs['gpui-win-package'].name, ...shards];
+  assert.deepEqual([...COVERING_JOBS['desktop-gpui.yml']].sort(), expected.sort());
 });
 
 test('aRunWithTheSkippedJobNeverCovers', async () => {

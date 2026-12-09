@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * `npm run ci:local`: the CI workflows (.github/workflows/server.yml, desktop-ci.yml) run on this machine before a
- * push. The jobs, their steps, the needs graph and the area gates come from the workflows themselves
- * (scripts/ci-local-plan.mjs maps each step, and a job both carry runs once); GitHub-only steps become local
+ * `npm run ci:local`: the CI workflow (.github/workflows/server.yml) runs on this machine before a push. The jobs,
+ * their steps, the needs graph and the area gates come from the workflow itself (scripts/ci-local-plan.mjs maps each
+ * step); GitHub-only steps become local
  * equivalents (artifacts are copied through target/ci-local/artifacts, tool installs are prerequisite checks, Postgres
  * is a throwaway container), and every job logs to target/ci-local/<job>.log. docs/dev/ci-local.md is the manual.
  */
@@ -11,18 +11,18 @@ import {
   closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   writeFileSync, writeSync,
 } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { createServer } from 'node:net';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AREAS, computeAreas, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
-  buildCleanTree, busyPorts, lockDir, lockDirPath, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  buildCleanTree, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
-  CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
-  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
+  CI_ONLY_ENV, EXTRA_JOBS, LOCAL_JOB_MAP, classifyStep, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
+  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,25 +30,22 @@ const OUT = join(ROOT, 'target', 'ci-local');
 const INCONCLUSIVE_DIR = join(OUT, 'inconclusive');
 const RUNNER_TEMP = join(OUT, 'runner-temp');
 const ARTIFACTS = join(OUT, 'artifacts');
-const LOCK_DIR = lockDirPath();
 const SNAPSHOTS = join(OUT, 'snapshots');
 const EVERYTHING = { ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true };
 
 const USAGE = `usage: npm run ci:local -- [options]
-  --only <job,...>   run these jobs (server.yml or desktop-ci.yml names, or a matrix leg such as a native target, or codeql) and what they need
+  --only <job,...>   run these jobs (server.yml names, or a matrix leg such as a native target, or codeql) and what they need
   --no-deps          with --only: do not run the needed jobs; reuse their artifacts from an earlier run
   --changed          the jobs the ci-areas gates run for this branch's diff against origin/main (uncommitted files included)
-  --stress           run the Go and browser jobs on a quarter of the CPUs beside a busy-loop load, like a loaded runner
+  --stress           run the Go jobs on a quarter of the CPUs beside a busy-loop load, like a loaded runner
   --keep-going       run every job even after one failed (default: stop at the first failure)
-  --base <n>         the first port block (default ${DEFAULT_BASE}; 0..${MAX_BLOCK}): block k moves the browser suites by k*1000
   --jobs <n>         the CPU budget the parallel jobs share (default: this machine's ${availableParallelism()} CPUs)
-  --e2e-jobs <n>     browser jobs that run at once (default 3)
   --list             list every workflow's jobs and what ci-local does with each, and exit
   --dry-run          print the plan (jobs, needs, how each step maps) and exit
   --doctor           check the prerequisites of the selected jobs and exit`;
 
 export function parseArgs(argv) {
-  const args = { only: null, deps: true, changed: false, stress: false, keepGoing: false, base: DEFAULT_BASE, jobs: availableParallelism(), e2eJobs: 3, dryRun: false, doctor: false, list: false, help: false };
+  const args = { only: null, deps: true, changed: false, stress: false, keepGoing: false, jobs: availableParallelism(), dryRun: false, doctor: false, list: false, help: false };
   const int = (flag, v, min, max) => {
     const n = Number(v);
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${flag} takes an integer from ${min} to ${max}`);
@@ -67,9 +64,7 @@ export function parseArgs(argv) {
       case '--changed': args.changed = true; break;
       case '--stress': args.stress = true; break;
       case '--keep-going': args.keepGoing = true; break;
-      case '--base': args.base = int('--base', next(), 0, MAX_BLOCK); break;
       case '--jobs': args.jobs = int('--jobs', next(), 1, 1024); break;
-      case '--e2e-jobs': args.e2eJobs = int('--e2e-jobs', next(), 1, MAX_BLOCK + 1); break;
       case '--list': args.list = true; break;
       case '--dry-run': args.dryRun = true; break;
       case '--doctor': args.doctor = true; break;
@@ -251,8 +246,6 @@ export class Runner {
     this.children = new Set();
     this.memo = new Map();
     this.locks = new Set();
-    this.machineLocks = new Set();
-    this.blocks = new Map();
     this.containers = new Set();
     this.snapshots = new Set();
     this.groups = new Set();
@@ -314,8 +307,6 @@ export class Runner {
     if (info.exclusive && this.running.size > 0) return false;
     if (this.running.size > 0 && usedWeight + (info.weight ?? 1) > this.args.jobs) return false;
     if ((info.locks ?? []).some((l) => this.locks.has(l))) return false;
-    if (info.ports === 'fixed' && this.locks.has('fixed-ports')) return false;
-    if (info.ports === 'block' && [...this.running.keys()].filter((r) => this.info(r).ports === 'block').length >= this.args.e2eJobs) return false;
     return true;
   }
 
@@ -344,7 +335,6 @@ export class Runner {
   start(id) {
     const info = this.info(id);
     for (const l of info.locks ?? []) this.locks.add(l);
-    if (info.ports === 'fixed') this.locks.add('fixed-ports');
     const st = this.state.get(id);
     st.status = 'running';
     st.started = Date.now();
@@ -353,7 +343,6 @@ export class Runner {
       (e) => ({ status: 'fail', reason: e.stack ?? String(e) }),
     ).then(({ status, reason }) => {
       for (const l of info.locks ?? []) this.locks.delete(l);
-      if (info.ports === 'fixed') this.locks.delete('fixed-ports');
       this.running.delete(id);
       this.finish(id, this.stopping && status !== 'pass' && st.cancelled ? 'cancelled' : status, reason);
       if (status === 'fail' && !this.args.keepGoing && !this.stopping) this.failFast(id);
@@ -443,19 +432,6 @@ export class Runner {
       const env = this.baseEnv(job);
       env.DILLA_INCONCLUSIVE_FILE = marker;
       const rewrites = [];
-      // Ports: a block of its own for the browser suites and the ui job, one lock (across this user's lanes) for the fixed-port suites.
-      if (info.ports === 'block' || info.ports === 'ui') {
-        const k = await this.acquireBlock(id, write, info.ports);
-        cleanups.push(() => this.releaseBlock(k));
-        if (info.ports === 'block') Object.assign(env, e2eBlockEnv(k, id, ROOT, join(tmpdir(), 'dilla-ci-local')));
-        const { uiOffset } = blockPorts(k);
-        if (info.ports === 'ui') rewrites.push((s) => moveUiPorts(s, uiOffset));
-        write(`ports: block ${k} (${info.ports === 'block' ? `DILLA_E2E_PORT_OFFSET=${env.DILLA_E2E_PORT_OFFSET}, results in ${relative(ROOT, env.DILLA_E2E_OUTPUT_DIR)}` : `Storybook ports +${uiOffset}`})`);
-      }
-      if (info.ports === 'fixed') {
-        const lock = await this.waitMachineLock('fixed-e2e-ports', id, write);
-        cleanups.push(() => this.releaseMachineLock(lock));
-      }
       if (info.snapshot) {
         for (const p of info.snapshot) {
           takeSnapshot(ROOT, SNAPSHOTS, p);
@@ -703,61 +679,6 @@ export class Runner {
     this.snapshots.delete(p);
   }
 
-  // -------------------------------------------------------------- ports and locks
-
-  /**
-   * The first block from --base that no other run of this user holds (a per-user lock) and whose ports nothing on this machine
-   * binds: a developer's own service on a suite port would otherwise answer the suite's requests.
-   */
-  async acquireBlock(id, write, kind) {
-    let waited = false;
-    for (;;) {
-      for (let k = this.args.base; k <= MAX_BLOCK; k++) {
-        if (this.blocks.has(k)) continue;
-        const lock = tryLock(lockDir(LOCK_DIR), `port-block-${k}`, { job: id, root: ROOT });
-        if (lock === null) continue;
-        const { offset, uiOffset } = blockPorts(k);
-        const busy = kind === 'ui'
-          ? await busyPorts(UI_PORT_SPAN[0] + uiOffset, UI_PORT_SPAN[1] + uiOffset)
-          : await busyPorts(E2E_PORT_SPAN[0] + offset, E2E_PORT_SPAN[1] + offset, { udp: true });
-        if (busy.length > 0) {
-          releaseLock(lock);
-          write(`ports: block ${k} skipped, in use on this machine: ${busy.slice(0, 5).join(', ')}${busy.length > 5 ? ` and ${busy.length - 5} more` : ''}`);
-          continue;
-        }
-        this.blocks.set(k, lock);
-        return k;
-      }
-      if (!waited) write(`ports: every block from ${this.args.base} to ${MAX_BLOCK} is taken or busy; waiting`);
-      waited = true;
-      await sleep(5_000);
-    }
-  }
-
-  releaseBlock(k) {
-    releaseLock(this.blocks.get(k) ?? null);
-    this.blocks.delete(k);
-  }
-
-  async waitMachineLock(name, id, write) {
-    let waited = false;
-    for (;;) {
-      const lock = tryLock(lockDir(LOCK_DIR), name, { job: id, root: ROOT });
-      if (lock !== null) {
-        this.machineLocks.add(lock);
-        return lock;
-      }
-      if (!waited) write(`${name}: held by another run on this machine; waiting`);
-      waited = true;
-      await sleep(5_000);
-    }
-  }
-
-  releaseMachineLock(lock) {
-    releaseLock(lock);
-    this.machineLocks.delete(lock);
-  }
-
   // -------------------------------------------------------------- services
 
   async startService(id, svc, write, cleanups) {
@@ -863,10 +784,6 @@ export class Runner {
     for (const c of this.containers) spawnSync(c.runtime, ['rm', '-f', c.container], { stdio: 'ignore' });
     this.containers.clear();
     for (const p of [...this.snapshots]) this.restore(p);
-    for (const l of this.machineLocks) releaseLock(l);
-    this.machineLocks.clear();
-    for (const l of this.blocks.values()) releaseLock(l);
-    this.blocks.clear();
     for (const g of this.loadGens) { try { process.kill(-g.pid, 'SIGKILL'); } catch { /* gone */ } }
     this.loadGens = [];
   }
@@ -950,7 +867,7 @@ function describeStep(step, job) {
 
 /** Each CI workflow's text, or null where the file is missing (localMirrorProblems reports it). */
 function loadTexts() {
-  return Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => {
+  return Object.fromEntries(Object.entries(MIRRORED_WORKFLOWS).map(([workflow, { file }]) => {
     try { return [workflow, readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8')]; } catch { return [workflow, null]; }
   }));
 }
@@ -1009,7 +926,7 @@ async function main() {
       const job = byId.get(id);
       const info = LOCAL_JOB_MAP[job.name];
       const skip = skipReason(job, process.arch);
-      console.log(`\n${id}${job.needs.length ? ` (needs ${job.needs.join(', ')})` : ''} weight ${info.weight}${info.ports ? ` ports:${info.ports}` : ''}${info.exclusive ? ' exclusive' : ''}${skip ? ` -> SKIPPED: ${skip}` : ''}${info.kind && info.kind !== 'steps' ? ` [${info.kind}]` : ''}`);
+      console.log(`\n${id}${job.needs.length ? ` (needs ${job.needs.join(', ')})` : ''} weight ${info.weight}${info.exclusive ? ' exclusive' : ''}${skip ? ` -> SKIPPED: ${skip}` : ''}${info.kind && info.kind !== 'steps' ? ` [${info.kind}]` : ''}`);
       if (!skip && (!info.kind || info.kind === 'steps')) job.steps.forEach((s, n) => console.log(`  ${String(n + 1).padStart(2)}. ${describeStep(s, job)}`));
     }
     return;
@@ -1057,7 +974,7 @@ async function main() {
   process.on('SIGTERM', onSignal);
   process.on('exit', () => runner.cleanupSync());
 
-  runner.log(`ci-local: ${selection.length} jobs (${args.only ? `--only ${args.only.join(',')}${args.deps ? ' and their needs' : ' without their needs'}` : args.changed ? '--changed' : 'full run'}), CPU budget ${args.jobs}, ${args.e2eJobs} browser jobs at once from port block ${args.base}, ${args.keepGoing ? 'keep going' : 'fail fast'}`);
+  runner.log(`ci-local: ${selection.length} jobs (${args.only ? `--only ${args.only.join(',')}${args.deps ? ' and their needs' : ' without their needs'}` : args.changed ? '--changed' : 'full run'}), CPU budget ${args.jobs}, ${args.keepGoing ? 'keep going' : 'fail fast'}`);
   if (args.stress) runner.startStress();
 
   // npm ci deletes node_modules: it runs once, before any job, so it never pulls the tree from under a running job.

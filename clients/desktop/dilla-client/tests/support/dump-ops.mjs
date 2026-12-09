@@ -1,4 +1,4 @@
-// Dumps every gateway op that packages/client-core dispatches on, as JSON: [{ name, op }], sorted by op.
+// Dumps every gateway op that the frozen web client-core copy (reference/web-client/client-core) dispatches on, as JSON: [{ name, op }], sorted by op.
 //   name  the `Op` key (gateway/frames.ts), e.g. "voiceState"
 //   op    its number
 // "Dispatches on" is a comparison `.op === Op.<name>` in worker/controller.ts or in a sync/*.ts module (tests and
@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
-const src = join(root, 'packages/client-core/src');
+const src = join(root, 'clients/desktop/reference/web-client/client-core');
 
 const frames = readFileSync(join(src, 'gateway/frames.ts'), 'utf8');
 const table = /export const Op = \{([\s\S]*?)\} as const;/.exec(frames);

@@ -1,4 +1,4 @@
-//! Task 28 wave 2 (lane C): the Bot's music in a real call, for the music timing tests (e2e/voice/bot-music.spec.ts).
+//! Task 28 wave 2 (lane C): the Bot's music in a real call, for the music timing tests (ported from the retired browser bot-music spec).
 //!
 //! - [`super::start_music_host`]: a Bot host with dilla-testhost's in-process LiveKit SFU, whose Bot finds the music
 //!   fixtures ([`write_fixtures`]: a 30 s 440 Hz and a 5 s 660 Hz Ogg Opus file, made with ffmpeg as
@@ -38,7 +38,7 @@ pub const SHORT: &str = "fixture-05s";
 /// The web voice specs' `WAIT` on CI.
 pub const WAIT: Duration = Duration::from_secs(90);
 
-/// e2e/voice/support/voice.ts `AUDIBLE_RMS` (dilla-media's).
+/// The retired browser voice suite's `AUDIBLE_RMS` (dilla-media's).
 pub const AUDIBLE_RMS: f64 = 0.005;
 
 /// The host flags of a music host: the in-process SFU on ports the host picks (`-sfu-any-port`) with bot-music.spec.ts's 90 s departure timeout,

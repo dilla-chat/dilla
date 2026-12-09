@@ -1,5 +1,5 @@
-//! Task 28: a test host that runs dilla's real Bot (`dilla-testhost -bot`, Bot v2 task 11), as `e2e/web/support/host.ts`
-//! runs it for the web specs with `botRuntime: true` and `advanceClockWithWall: true`.
+//! Task 28: a test host that runs dilla's real Bot (`dilla-testhost -bot`, Bot v2 task 11), as the retired browser suite's host
+//! ran it for the web specs with `botRuntime: true` and `advanceClockWithWall: true`.
 //!
 //! The host supervises `target/dillabot` (built with `-tags dilla_testhost`) and its helper `dilla-bot-core` (release) as
 //! dillad does, a child on `<data-dir>-bot/gateway.sock` in `dev_same_user` mode, with the operator runtime credential

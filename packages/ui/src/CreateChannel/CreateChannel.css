@@ -1,2 +1,0 @@
-.d-create-channel { display: grid; gap: 0.875rem; min-width: min(26rem, calc(100vw - 4.25rem)); }
-.d-create-channel__kind { display: grid; gap: 0.375rem; justify-items: start; }

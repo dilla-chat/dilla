@@ -46,8 +46,8 @@ var (
 // "" is allowed and means "none". A text of nothing visible (only whitespace and combining marks) is ErrTextBlank.
 // The errors are ErrTextLength, ErrTextChars and ErrTextBlank, so a caller can tell a person what to change. The
 // character properties come from the generated tables of Unicode unicodeTablesVersion
-// (scripts/gen-profile-text-tables.mjs), not from the runtime, so the client's mirror
-// (packages/client-core/src/profile-text.ts) agrees whatever the browser's Unicode version.
+// (scripts/gen-profile-text-tables.mjs), not from the runtime, so the desktop client's mirror
+// (clients/desktop/dilla-client/src/features/profile) agrees whatever its runtime's Unicode version.
 func NormalizeUserText(s string, maxRunes int, allowNewline bool) (string, error) {
 	if !utf8.ValidString(s) {
 		return "", ErrTextChars
