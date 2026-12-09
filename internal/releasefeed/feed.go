@@ -9,8 +9,9 @@
 // fields in the signer's order, then "\n"). Domain separation from the desktop feeds, which share the key: their
 // channel is "beta" or "alpha" and their fields differ, so neither verifies as the other.
 //
-// Tags (release split, 2026-12-09): a server release is tagged v<version> (to 0.1.x) or server-v<version>, a desktop
-// release desktop-gpui-v<version> or desktop-v<version> from 0.2.0 on (Electron's desktop-v0.1.0-beta.5 is none). An
+// Tags (release split, 2026-12-09): a server release is tagged v<version> below 0.2.0 and server-v<version> from 0.2.0
+// on (ServerTag), a desktop release desktop-gpui-v<version>, or desktop-v<version> from 0.2.0 on (Electron's
+// desktop-v0.1.0-beta.5 is none). An
 // entry whose kind or tag no rule knows is skipped, so a newer signer may list releases an older dillad cannot read;
 // scripts/releases-feed.mjs KINDS is the same table.
 package releasefeed
@@ -47,7 +48,7 @@ const (
 	channel           = "releases"
 )
 
-// Release is one verified entry. Kind is "server" (tag v<Version> or server-v<Version>) or "desktop" (tag
+// Release is one verified entry. Kind is "server" (tag ServerTag(Version)) or "desktop" (tag
 // desktop-gpui-v<Version>, or desktop-v<Version> at 0.2.0 or later).
 type Release struct {
 	Tag, Kind, Version, Title, Body string
@@ -70,12 +71,17 @@ const version = `((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-
 // and a minor of 2 or more.
 const version02 = `((?:[1-9][0-9]*\.(?:0|[1-9][0-9]*)|0\.(?:[2-9]|[1-9][0-9]+))\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`
 
+// versionBelow02 is version below 0.2.0 by its X.Y.Z: major 0 and a minor of 0 or 1. With version02 it splits the
+// versions exactly as ServerTag does.
+const versionBelow02 = `(0\.[01]\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`
+
 var (
-	// tagPatterns are each kind's tag rules; the first group of a match is the version.
+	// tagPatterns are each kind's tag rules; the first group of a match is the version. The server's mirror ServerTag:
+	// v below 0.2.0, server-v from 0.2.0 on, so v0.2.0 and server-v0.1.1 are no server tags.
 	tagPatterns = map[string][]*regexp.Regexp{
 		"server": {
-			regexp.MustCompile(`^v` + version + `$`),
-			regexp.MustCompile(`^server-v` + version + `$`),
+			regexp.MustCompile(`^v` + versionBelow02 + `$`),
+			regexp.MustCompile(`^server-v` + version02 + `$`),
 		},
 		"desktop": {
 			regexp.MustCompile(`^desktop-gpui-v` + version + `$`),

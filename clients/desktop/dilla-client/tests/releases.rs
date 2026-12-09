@@ -94,7 +94,8 @@ async fn now(host: &Host) -> i64 {
         .unwrap()
 }
 
-/// A server release's tag, as dillad's `releasefeed.ServerTag` names it: v up to 0.1.x, server-v from 0.2.0 on.
+/// A server release's tag: v up to 0.1.x, server-v from 0.2.0 on. It mirrors `ServerTag` in
+/// internal/releasefeed/tags.go, which names the running post's tag, and the feed's server tag rules in feed.go.
 fn server_tag(version: &str) -> String {
     if version.starts_with("0.0.") || version.starts_with("0.1.") {
         format!("v{version}")

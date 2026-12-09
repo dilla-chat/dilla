@@ -471,6 +471,8 @@ func TestVerifySkipsUnknownTagsAndKeepsTheRest(t *testing.T) {
 		{"v0.1.0-gpui17", "server", "0.1.0-gpui17", "t", at(1), ""},
 		{"server-v0.2.0", "server", "0.2.0", "t", at(1), ""},
 		{"server-v1.0.0", "server", "1.0.0", "t", at(1), ""},
+		{"v0.1.1", "server", "0.1.1", "t", at(1), ""},
+		{"server-v0.2.0-rc.1", "server", "0.2.0-rc.1", "t", at(1), ""},
 		{"desktop-gpui-v0.2.0-alpha.28", "desktop", "0.2.0-alpha.28", "t", at(1), ""},
 		{"desktop-v0.2.0-alpha.29", "desktop", "0.2.0-alpha.29", "t", at(1), ""},
 		{"desktop-v0.2.0", "desktop", "0.2.0", "t", at(1), ""},
@@ -490,12 +492,37 @@ func TestVerifySkipsUnknownTagsAndKeepsTheRest(t *testing.T) {
 		{"v0.2.0", "desktop", "0.2.0", "t", at(1), ""},
 		{"desktop-v0.1.9", "desktop", "0.1.9", "t", at(1), ""},
 		{"server-v0.01.0", "server", "0.01.0", "t", at(1), ""},
+		// The server rules mirror ServerTag: v below 0.2.0 only, server-v from 0.2.0 on only.
+		{"server-v0.1.1", "server", "0.1.1", "t", at(1), ""},
+		{"server-v0.1.0-gpui17", "server", "0.1.0-gpui17", "t", at(1), ""},
+		{"v0.2.0", "server", "0.2.0", "t", at(1), ""},
+		{"v1.0.0", "server", "1.0.0", "t", at(1), ""},
 		{"V0.2.0", "server", "0.2.0", "t", at(1), ""},
 		{"server-v0.2.0", "", "0.2.0", "t", at(1), ""},
 	} {
 		got, err := verifyHand(t, encode(t, docOf(e)))
 		if err != nil || len(got.Releases) != 0 {
 			t.Errorf("%s (%q): %+v, %v; want it skipped", e.Tag, e.Kind, got.Releases, err)
+		}
+	}
+}
+
+// The feed's server rules and ServerTag agree: the tag ServerTag names for a release version is a server tag of that
+// version, and the other prefix is none.
+func TestServerTagIsTheFeedsServerTag(t *testing.T) {
+	for _, v := range []string{"0.0.1", "0.1.0", "0.1.0-gpui17", "0.1.99", "0.2.0-alpha.1", "0.2.0", "0.10.3", "1.0.0", "12.3.4-rc.1"} {
+		tag := releasefeed.ServerTag(v)
+		got, err := verifyHand(t, encode(t, docOf(testEntry{tag, "server", v, "t", at(1), ""})))
+		if err != nil || len(got.Releases) != 1 {
+			t.Errorf("%s: ServerTag gives %s, which the feed reads as %+v, %v", v, tag, got.Releases, err)
+		}
+		other := "server-v" + v
+		if tag == other {
+			other = "v" + v
+		}
+		got, err = verifyHand(t, encode(t, docOf(testEntry{other, "server", v, "t", at(1), ""})))
+		if err != nil || len(got.Releases) != 0 {
+			t.Errorf("%s: the other prefix, %s, reads as %+v, %v; want it skipped", v, other, got.Releases, err)
 		}
 	}
 }
