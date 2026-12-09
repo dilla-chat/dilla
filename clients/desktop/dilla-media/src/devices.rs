@@ -840,6 +840,16 @@ fn audio_err(e: impl std::fmt::Display) -> MediaError {
     MediaError::Audio(e.to_string())
 }
 
+/// A cpal error as its variant name only: its text can carry a backend's device name.
+fn cpal_err(e: impl std::fmt::Debug) -> MediaError {
+    let debug = format!("{e:?}");
+    let variant: String = debug
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    MediaError::Audio(format!("audio device error: {variant}"))
+}
+
 fn describe(d: &cpal::Device) -> Option<Device> {
     let id = d.id().ok()?.to_string();
     let name = d
@@ -1081,7 +1091,7 @@ impl AudioHost for CpalHost {
                 "no microphone"
             })
         })?;
-        let supported = dev.default_input_config().map_err(audio_err)?;
+        let supported = dev.default_input_config().map_err(cpal_err)?;
         let float = float_format(supported.sample_format(), "microphone")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -1149,8 +1159,8 @@ impl AudioHost for CpalHost {
                 )
             }
         })
-        .map_err(audio_err)?;
-        stream.play().map_err(audio_err)?;
+        .map_err(cpal_err)?;
+        stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,
@@ -1175,7 +1185,7 @@ impl AudioHost for CpalHost {
                 "no speaker"
             })
         })?;
-        let supported = dev.default_output_config().map_err(audio_err)?;
+        let supported = dev.default_output_config().map_err(cpal_err)?;
         let float = float_format(supported.sample_format(), "speaker")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -1246,8 +1256,8 @@ impl AudioHost for CpalHost {
                 )
             }
         })
-        .map_err(audio_err)?;
-        stream.play().map_err(audio_err)?;
+        .map_err(cpal_err)?;
+        stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,

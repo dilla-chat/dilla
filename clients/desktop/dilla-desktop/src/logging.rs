@@ -165,12 +165,13 @@ pub fn format_line(time: &str, record: &Record<'_>) -> String {
     )
 }
 
-/// The message with every URL (`<url>`), file path (`<path>`) and 32-or-more-digit hex id (`<id>`) replaced; whitespace and
-/// everything else stay as written. Trailing `.,:;)` stays outside the replaced token. Text without any of these is returned
+/// The message with every URL (`<url>`), file path (`<path>`), network address (`<addr>`) and id (`<id>`: 32 or more hex
+/// digits in a row, or a hyphenated UUID) replaced; whitespace and everything else stay as written. Closing punctuation
+/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on over following words that hold a `/` or `\`
+/// (`C:\Users\Jane Doe\x` is one path), and a quoted path to its closing quote. Text without any of these is returned
 /// borrowed. Names (a device, a person) are not recognisable by shape: log a kind or a code for those.
 pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
-    let mut out: Option<String> = None;
-    let mut copied = 0;
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
     let mut start = None;
     // The sentinel closes the last token; whitespace between tokens is never touched.
     for (i, c) in message
@@ -180,16 +181,24 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
         match (c.is_whitespace(), start) {
             (false, None) => start = Some(i),
             (true, Some(s)) => {
-                if let std::borrow::Cow::Owned(r) = redact_token(&message[s..i]) {
-                    let o = out.get_or_insert_with(String::new);
-                    o.push_str(&message[copied..s]);
-                    o.push_str(&r);
-                    copied = i;
-                }
+                tokens.push((s, i));
                 start = None;
             }
             _ => {}
         }
+    }
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut k = 0;
+    while k < tokens.len() {
+        if let Some((text, last)) = redact_at(message, &tokens, k) {
+            let o = out.get_or_insert_with(String::new);
+            o.push_str(&message[copied..tokens[k].0]);
+            o.push_str(&text);
+            copied = tokens[last].1;
+            k = last;
+        }
+        k += 1;
     }
     match out {
         Some(mut o) => {
@@ -200,20 +209,71 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-const TRAILING: [char; 5] = ['.', ',', ':', ';', ')'];
-const LEADING: [char; 5] = ['(', '"', '\'', '<', '['];
+const TRAILING: [char; 11] = ['.', ',', ':', ';', ')', '"', '\'', '`', '}', ']', '>'];
+const LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
+const QUOTES: [char; 3] = ['"', '\'', '`'];
 
-fn redact_token(token: &str) -> std::borrow::Cow<'_, str> {
+/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
+fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(String, usize)> {
+    let text = |i: usize| &message[tokens[i].0..tokens[i].1];
+    let token = text(k);
     if token.contains("://") {
-        return redact_urls(token);
+        let mut last = k;
+        // `file:///home/x/My Docs/f`: the path goes on over the words that hold a separator.
+        if token.to_ascii_lowercase().contains("file://") {
+            while last + 1 < tokens.len() && has_separator(text(last + 1)) {
+                last += 1;
+            }
+        }
+        return Some((redact_urls(token).into_owned(), last));
     }
     let core = token.trim_end_matches(TRAILING);
-    let body = core.trim_start_matches(LEADING);
+    let lead = core.len() - core.trim_start_matches(LEADING).len();
+    // `key=/home/x`: the value is the path.
+    let key = core[lead..]
+        .find('=')
+        .filter(|i| is_path(&core[lead + i + 1..]))
+        .map_or(0, |i| i + 1);
+    let from = lead + key;
+    let body = &core[from..];
     if is_path(body) {
-        let lead = &token[..core.len() - body.len()];
-        return std::borrow::Cow::Owned(format!("{lead}<path>{}", &token[core.len()..]));
+        let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
+        if let Some(q) = quote {
+            // A quoted path ends at its closing quote, in this word or a later one.
+            if let Some(i) = token[from..].find(q) {
+                return Some((format!("{}<path>{}", &token[..from], &token[from + i..]), k));
+            }
+            for j in k + 1..tokens.len() {
+                if let Some(i) = text(j).find(q) {
+                    return Some((format!("{}<path>{}", &token[..from], &text(j)[i..]), j));
+                }
+            }
+        }
+        let mut last = k;
+        let mut tail = &token[core.len()..];
+        while tail.is_empty() && last + 1 < tokens.len() && has_separator(text(last + 1)) {
+            last += 1;
+            let t = text(last);
+            tail = &t[t.trim_end_matches(TRAILING).len()..];
+        }
+        return Some((format!("{}<path>{tail}", &token[..from]), last));
     }
-    redact_ids(token)
+    let addr_key = core[lead..].find('=').map_or(0, |i| i + 1);
+    let addr_from = lead + addr_key;
+    if is_address(&core[addr_from..]) {
+        return Some((
+            format!("{}<addr>{}", &token[..addr_from], &token[core.len()..]),
+            k,
+        ));
+    }
+    match redact_ids(token) {
+        std::borrow::Cow::Owned(r) => Some((r, k)),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
+}
+
+fn has_separator(word: &str) -> bool {
+    word.contains(['/', '\\'])
 }
 
 fn is_path(t: &str) -> bool {
@@ -225,6 +285,43 @@ fn is_path(t: &str) -> bool {
             && b[0].is_ascii_alphabetic()
             && b[1] == b':'
             && (b[2] == b'\\' || b[2] == b'/'))
+}
+
+/// A dotted IPv4 address, a bracketed IPv6 address, or `host.name:port`, each with an optional port. Module paths
+/// (`dilla_client::calls`), times (`10:05:00`), ratios (`1:2`) and source locations (`main.rs:12`) are not addresses.
+fn is_address(t: &str) -> bool {
+    let port = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = t.strip_prefix('[') {
+        return rest.split_once(']').is_some_and(|(ip, after)| {
+            ip.contains(':')
+                && ip
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+                && (after.is_empty() || after.strip_prefix(':').is_some_and(port))
+        });
+    }
+    let (host, p) = match t.rsplit_once(':') {
+        Some((h, p)) if port(p) => (h, true),
+        _ => (t, false),
+    };
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() == 4
+        && octets
+            .iter()
+            .all(|o| (1..=3).contains(&o.len()) && o.parse::<u8>().is_ok())
+    {
+        return true;
+    }
+    const FILE_EXTENSIONS: [&str; 8] = ["rs", "js", "ts", "toml", "md", "log", "json", "txt"];
+    p && octets.len() >= 2
+        && octets
+            .iter()
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && octets.last().is_some_and(|l| {
+            l.len() >= 2
+                && l.bytes().all(|b| b.is_ascii_alphabetic())
+                && !FILE_EXTENSIONS.contains(&l.to_ascii_lowercase().as_str())
+        })
 }
 
 /// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
@@ -262,8 +359,45 @@ fn redact_urls(token: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// A run of 32 or more hex digits becomes `<id>`.
+/// A hyphenated UUID, or a run of 32 or more hex digits, becomes `<id>`.
 fn redact_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    match redact_uuids(text) {
+        std::borrow::Cow::Borrowed(t) => redact_hex_runs(t),
+        std::borrow::Cow::Owned(o) => std::borrow::Cow::Owned(redact_hex_runs(&o).into_owned()),
+    }
+}
+
+fn redact_uuids(text: &str) -> std::borrow::Cow<'_, str> {
+    let b = text.as_bytes();
+    let is_uuid = |w: &[u8]| {
+        w.len() == 36
+            && w.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let mut out = String::new();
+    let (mut copied, mut i) = (0, 0);
+    while i + 36 <= b.len() {
+        let bounded = (i == 0 || !b[i - 1].is_ascii_hexdigit())
+            && (i + 36 == b.len() || !b[i + 36].is_ascii_hexdigit());
+        if bounded && is_uuid(&b[i..i + 36]) {
+            out.push_str(&text[copied..i]);
+            out.push_str("<id>");
+            i += 36;
+            copied = i;
+        } else {
+            i += 1;
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+fn redact_hex_runs(text: &str) -> std::borrow::Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
     let mut run_start = None;
@@ -421,6 +555,8 @@ pub fn install() -> Option<PathBuf> {
             "{}",
             started_line(env!("CARGO_PKG_VERSION"), used.is_some())
         );
+        // A panic's message (a GPUI error's Debug, a path in an `expect`) goes through the logger too, so it is redacted.
+        std::panic::set_hook(Box::new(|info| log::error!("{info}")));
     }
     used
 }
@@ -658,6 +794,52 @@ mod tests {
             ("failed (see https://x.invalid/a).", "failed (see <url>)."),
             ("file /a/b, then /c/d.", "file <path>, then <path>."),
             ("short deadbeef id", "short deadbeef id"),
+            (
+                r"open C:\Users\Jonas Thim\AppData\Local\Dilla\x.log failed",
+                "open <path> failed",
+            ),
+            (
+                "/Users/x/Library/Application Support/Dilla/db: locked",
+                "<path>: locked",
+            ),
+            ("/home/x/My Documents/f failed", "<path> failed"),
+            (
+                r#"Os { path: "/home/x/My Docs/f", kind: NotFound }"#,
+                r#"Os { path: "<path>", kind: NotFound }"#,
+            ),
+            ("path=/home/x/y denied", "path=<path> denied"),
+            ("`/home/x/y` denied", "`<path>` denied"),
+            ("{path: /home/x/y}", "{path: <path>}"),
+            (r"\\server\share\dir\f", "<path>"),
+            ("file:///home/x/My Docs/f gone", "<url> gone"),
+            (
+                "https://h.invalid/a?g=0123456789abcdef0123456789abcdef",
+                "<url>",
+            ),
+            ("/home/a/b, /home/c/d.", "<path>, <path>."),
+            (
+                "connect sfu.example.com:7880 refused",
+                "connect <addr> refused",
+            ),
+            ("peer 192.168.1.5:7880.", "peer <addr>."),
+            ("peer [::1]:8443 gone", "peer <addr> gone"),
+            ("addr=10.0.0.1:80", "addr=<addr>"),
+            (
+                "at 10:05:00, ratio 1:2, main.rs:147",
+                "at 10:05:00, ratio 1:2, main.rs:147",
+            ),
+            (
+                "dilla_client::calls::join failed, I/O error",
+                "dilla_client::calls::join failed, I/O error",
+            ),
+            (
+                "call 550e8400-e29b-41d4-a716-446655440000 ended",
+                "call <id> ended",
+            ),
+            (
+                "ids 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "ids <id>",
+            ),
         ] {
             assert_eq!(redact(input), want, "{input}");
         }
