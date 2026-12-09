@@ -72,8 +72,8 @@ func TestAStartOnAReleaseVersionQueuesItsRunningPostOnce(t *testing.T) {
 	for range 2 {
 		s := start("1.2.0")
 		got := pending(s, cid)
-		if len(got) != 1 || got[0].Tag != "v1.2.0" || got[0].Event != store.ReleaseEventRunning || got[0].ChannelID != ch.ID {
-			t.Fatalf("pending after starting 1.2.0 = %+v, want one running post for v1.2.0", got)
+		if len(got) != 1 || got[0].Tag != "server-v1.2.0" || got[0].Event != store.ReleaseEventRunning || got[0].ChannelID != ch.ID {
+			t.Fatalf("pending after starting 1.2.0 = %+v, want one running post for server-v1.2.0", got)
 		}
 		if err := s.Shutdown(ctx); err != nil {
 			t.Fatal(err)

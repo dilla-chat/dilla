@@ -370,11 +370,11 @@ done
 [ -n "$VERSION" ] || VERSION="$DILLA_RELEASE_TAG"
 if [ -n "$VERSION" ]; then
 	case "$VERSION" in
-	v[0-9]*) ;;
-	*) die "--version must be a release tag such as v0.1.0, got \"$VERSION\"" ;;
+	v[0-9]* | server-v[0-9]*) ;;
+	*) die "--version must be a release tag such as server-v0.2.0 or v0.1.0, got \"$VERSION\"" ;;
 	esac
 	case "$VERSION" in
-	*[!A-Za-z0-9.+_-]*) die "--version must be a release tag such as v0.1.0, got \"$VERSION\"" ;;
+	*[!A-Za-z0-9.+_-]*) die "--version must be a release tag such as server-v0.2.0 or v0.1.0, got \"$VERSION\"" ;;
 	esac
 fi
 if [ -z "$RELEASE_URL" ] && [ "$DOWNLOAD" -eq 1 ]; then
