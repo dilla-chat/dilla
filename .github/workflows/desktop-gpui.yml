@@ -242,6 +242,10 @@ jobs:
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
           } >> "$GITHUB_ENV"
+      # server.yml's rustfmt step runs only on a shared change; a desktop-only PR gets its format check here.
+      - name: rustfmt (Linux)
+        if: runner.os == 'Linux'
+        run: cargo fmt --check $GPUI_CRATES
       - run: cargo build $GPUI_CRATES --all-targets --locked
         shell: bash
       - run: cargo clippy $GPUI_CRATES --all-targets --locked --keep-going -- -D warnings  # every crate's lints in one run

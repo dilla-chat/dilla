@@ -197,6 +197,10 @@ fixture would make the gate flaky, so a fixture's clock is frozen and a caret is
 
 ## How they are made
 
+> The web references are frozen and cannot be re-shot: the web client (`packages/web`) was removed, so the
+> `npm run build:desktop-strings -w @dilla/web` build that every step below needs no longer exists. This section is
+> kept as a record of how the existing references were made.
+
 `node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/<area>/<state>.json` (from the repository root,
 Linux):
 
@@ -229,13 +233,13 @@ export CC=clang CXX=clang++
 npm ci                                                                  #   3 s
 wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install \
   --out-dir ../../packages/core-wasm/pkg                                # 1 m 48 s: the web client imports @dilla/core-wasm
-npm run build:desktop-strings -w @dilla/web                             #  15 s (fails with "Failed to resolve entry for package
+# (removed: npm run build:desktop-strings -w @dilla/web, the web client is gone) #  15 s (failed with "Failed to resolve entry for package
                                                                         #  @dilla/core-wasm" if the wasm-pack step is missing)
 go build -o target/dilla-testhost ./cmd/dilla-testhost                  #   9 s
 cargo build -p dilla-core-wasi --target wasm32-wasip1 --release         # 2 m 01 s
 ```
 
-`npm run build:desktop-strings -w @dilla/web` does NOT build `packages/core-wasm/pkg`; run `wasm-pack` yourself as above. Playwright's
+The removed `npm run build:desktop-strings -w @dilla/web` did not build `packages/core-wasm/pkg`; one ran `wasm-pack` by hand as above. Playwright's
 Chromium (revision 1248) must be in `~/.cache/ms-playwright` (`npx playwright install chromium` otherwise).
 
 ## Shooting

@@ -91,7 +91,7 @@ per area:
 
 | Area | Paths | Also turns on |
 | --- | --- | --- |
-| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
+| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO`, `.superpowers/**` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
 | server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `third_party/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
 | desktop | `clients/desktop/**`, `packages/media/**`, `e2e/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
 | shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**` (except `*.md`, which counts as server), `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
@@ -113,7 +113,7 @@ A gate tests `!= 'false'`, so a missing output runs the job.
 Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
 when any failed or was cancelled. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an
-`if:`, an entry in that workflow's `JOB_GATES`, and a place in its `*-work-complete` and `*-ok` needs;
+`if:`, an entry in that workflow's `JOB_GATES`, and a place in the workflow's completion needs (server jobs go in `server-work-complete`, desktop-gpui jobs in `desktop-gpui-ok`'s `needs`);
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
 `scripts/ci-areas.test.mjs` scans the sources for such reads.
 

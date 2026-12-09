@@ -1108,6 +1108,8 @@ export const GPUI_PINNED_STEPS = {
   macParity: ['# The macOS CI plan, Task 3 (decision D-A): every parity screen and the video player through Metal, against the', '# Linux web references under the [macos] tolerances measured on macos-15 (parity/TOLERANCES.md). The plain', '# `cargo test $GPUI_CRATES` above already runs, on macOS too, every parity_ and native_ test built without the', '# automation interface (the voice shots, the diagnostics screens); this step adds the screens and the video player', '# shot that exist only with it.', '- name: Run the parity screens (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: |', '    cargo test -p dilla-desktop --features automation --locked --no-fail-fast parity_', '    cargo test -p dilla-desktop --features automation --locked --test video_player_shot'].join('\n'),
   // The macOS CI plan's addendum: the nightly and release VideoToolbox decode check (its decode bugs are fixed, core/vendor/README.md).
   macVideoToolbox: ['# VideoToolbox (webrtc-sys `dilla-video-toolbox`, off by default) lost the last pictures of a file and mis-converted', '# full-range NV12; both are fixed in the glue (cause and fix: core/vendor/README.md). Nightly and release tiers only.', '- name: Decode with VideoToolbox (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: cargo test -p dilla-desktop --features webrtc-sys/dilla-video-toolbox --locked --lib -- --exact screens::attachments::video::tests::every_inline_format_decodes_its_frames_in_presentation_order'].join('\n'),
+  // server.yml's `cargo fmt --all --check` runs only on a shared change, so a desktop-only PR is format-checked here.
+  rustfmt: ['# server.yml\'s rustfmt step runs only on a shared change; a desktop-only PR gets its format check here.', '- name: rustfmt (Linux)', "  if: runner.os == 'Linux'", '  run: cargo fmt --check $GPUI_CRATES'].join('\n'),
   tokens: '- run: node --test scripts/gen-gpui-tokens.test.mjs',
   // The generated strings.rs matches clients/desktop/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
   strings: '- run: node --test scripts/gen-gpui-strings.test.mjs',
@@ -1364,7 +1366,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];

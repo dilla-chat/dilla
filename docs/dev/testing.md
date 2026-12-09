@@ -35,11 +35,13 @@ A push to `main` runs the `pr` tier again unless a green PR run already proved t
 (`scripts/ci-same-tree.mjs`) decides, and the job `same-tree` that follows it is named `same-tree: skipped` (or
 `same-tree: ran`). The other jobs skip themselves only when it is the skipped one, which happens only when:
 
-- a `pull_request` run of this workflow into `main`, from this repository, concluded success;
+- a `pull_request` run of this workflow into `main`, from this repository, concluded success and ran every desktop
+  job (`COVERING_JOBS` in `scripts/ci-same-tree.mjs`; a run that skipped one by area proves nothing for the push);
 - that run's head contained `main`'s previous commit (so the PR was up to date); and
 - its tree equals the pushed commit's tree.
 
-Any error, missing field or unexpected answer means "not covered", and the push runs in full. A covered push skips everything except the Bot shard, which still runs. A skipped run concludes
+Any error, missing field or unexpected answer means "not covered". An uncovered push is not run in full: it is narrowed from the last green main push run
+(`scripts/ci-push-base.mjs`), and every area runs only when no green base is found. A covered push skips everything except the Bot shard, which still runs. A skipped run concludes
 success but proves nothing: the release gate never counts a run with a `same-tree: skipped` job.
 
 ### Rust compile cache

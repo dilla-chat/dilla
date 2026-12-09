@@ -54,7 +54,7 @@ CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules
 cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
 so the lint is the one CI runs.
 
-`npm run check:ci` (server's docs job) runs `localMirrorProblems`. If any workflow gains a job, step, action, service,
+`npm run check:ci` (the docs job) runs `localMirrorProblems`. If any workflow gains a job, step, action, service,
 `if:` form or `${{ }}` expression that ci-local can't map or doesn't explicitly skip (`JOB_MAP.server`), or a shared job's copies differ, the check fails, so the mirror can't drift.
 
 ## Jobs it skips, and why

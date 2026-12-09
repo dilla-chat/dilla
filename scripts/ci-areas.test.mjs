@@ -129,6 +129,13 @@ test('the desktop brand tray icon is read by a Go test (internal/web/downloads_t
   assert.ok(PATH_RULES.some((rule) => rule.areas.includes('server') && rule.patterns.includes('clients/desktop/assets/brand/tray.png')));
 });
 
+test('the LiveKit signal schema is read by packages/media/scripts/check-protocol-schema.mjs, so it runs the desktop jobs', () => {
+  const outputs = areasFor(['internal/sfu/testdata/livekit-signal-schema.json']);
+  assert.equal(outputs.desktop, true);
+  assert.equal(outputs.server, true);
+  assert.equal(outputs['server-contract'], true);
+});
+
 test('a Go-only change runs the Go jobs and the release build, no deny or vectors job', () => {
   const outputs = areasFor(['internal/api/messages.go', 'go.sum']);
   assert.deepEqual(outputs, out(['server', 'server-contract']));
@@ -263,7 +270,7 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
 // The guard for the whole table: every file that a test or a build reads from another place must trigger the
 // reader's jobs when it changes. It scans the sources for relative paths in reads and resolves them.
 const UNRUN_READERS = [];
-const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', e2e: 'desktop' };
+const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', e2e: 'desktop', packages: 'desktop' };
 const READER_PATH_AREA = {};
 function relativeReads(file, text) {
   const reads = [];

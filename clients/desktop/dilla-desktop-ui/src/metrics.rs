@@ -324,9 +324,7 @@ mod tests {
         assert_eq!(LABEL_TRACKING_WIDE, num_after("labelTrackingWide: '"));
         assert_eq!(OPACITY_MUTED, num_after("opacity: { muted: '"));
         // The disabled opacity is Button.css's, not a token.
-        assert!(
-            include_str!("../../reference/web-client/Button.css").contains("opacity: 0.4")
-        );
+        assert!(include_str!("../../reference/web-client/Button.css").contains("opacity: 0.4"));
         assert_eq!(OPACITY_DISABLED, 0.4);
         for (name, got) in [
             ("s1", shadow_1()),

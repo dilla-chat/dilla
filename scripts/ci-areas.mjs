@@ -59,6 +59,8 @@ export const PATH_RULES = [
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
   // round 1, ruling T4-a): a store migration that breaks the suites runs the client shard. Other cmd/ binaries stay server-only.
   { areas: ['server-contract'], patterns: ['internal/**', 'cmd/dilla-testhost/**', 'go.mod', 'go.sum'] },
+  // packages/media/scripts/check-protocol-schema.mjs reads the LiveKit signal schema the SFU tests pin.
+  { areas: ['desktop'], patterns: ['internal/sfu/testdata/**'] },
   // The generator, the tables it writes and the Go rule that reads them: `server-scripts`' "profile-text tables are current" step.
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
   // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).

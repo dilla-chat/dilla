@@ -142,9 +142,10 @@ fn vectors_round_trip() {
 /// The versions the hello negotiation offers are gateway.ts's own, read from its source so the two cannot drift.
 #[test]
 fn negotiation_preferences_are_gateway_ts() {
-    let ts =
-        std::fs::read_to_string(repo_root().join("clients/desktop/reference/web-client/client-core/gateway/gateway.ts"))
-            .unwrap();
+    let ts = std::fs::read_to_string(
+        repo_root().join("clients/desktop/reference/web-client/client-core/gateway/gateway.ts"),
+    )
+    .unwrap();
     assert!(
         ts.contains("const WIRE_PREFERENCE = [7n] as const;"),
         "gateway.ts's wire preference moved"

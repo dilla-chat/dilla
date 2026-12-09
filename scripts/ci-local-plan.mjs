@@ -83,6 +83,7 @@ export const EXTRA_JOBS = {
       'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
       'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
       'export DILLA_TESTHOST="$PWD/target/dilla-testhost" DILLA_CORE_WASI="$PWD/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
+      'cargo fmt --check -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity',
       'cargo build -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --all-targets --locked',
       'cargo clippy -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --all-targets --locked -- -D warnings',
       'cargo test -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --locked',
