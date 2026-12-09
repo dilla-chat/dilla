@@ -71,9 +71,13 @@ export const EXTRA_JOBS = {
   // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same commands on three OSes, locally Linux only.
   'desktop-gpui': {
     weight: 3,
+    // Runs only when one of these areas is on for the diff (a server-only change does not run it).
+    areas: ['desktop'],
     script: [
       'node --test scripts/gen-gpui-tokens.test.mjs',
       'node --test scripts/gen-gpui-strings.test.mjs',
+      // check-ci-workflow.mjs's DESKTOP_NODE_TESTS (it imports this file, so the string is repeated here; a test keeps them equal).
+      'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts',
       'node --test scripts/behaviour-gates.test.mjs',
       // The test host and WASI core dilla-client's real-server tests start (desktop-gpui.yml's "Build the test host" step).
       'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
@@ -120,6 +124,12 @@ export const EXTRA_JOBS = {
     ],
   },
 };
+
+/** True when the extra job has no `areas`, or when one of its areas is on in `outputs` (the diff's areas). */
+export function extraRuns(id, outputs) {
+  const areas = EXTRA_JOBS[id].areas;
+  return areas === undefined || areas.some((area) => outputs[area] !== false);
+}
 
 /** Job env that exists only for CI's compiler cache: locally there is no sccache server, so it must not reach cargo. */
 export const CI_ONLY_ENV = /^(?:RUSTC_WRAPPER|CARGO_INCREMENTAL|SCCACHE_[A-Z_]+)$/;
@@ -408,7 +418,7 @@ export function selectJobs(jobs, { only = null, outputs, deps = true }) {
   else {
     chosen = jobs.filter((j) => evalIf(j.if, { outputs, needResults: [] })).map((j) => j.id);
     // The extra checks (CodeQL) run on any code change, as GitHub's code scanning does.
-    if (outputs.code !== false) chosen.push(...Object.keys(EXTRA_JOBS));
+    chosen.push(...Object.keys(EXTRA_JOBS).filter((id) => outputs.code !== false && extraRuns(id, outputs)));
   }
   const extras = chosen.filter((id) => id in EXTRA_JOBS);
   // An aggregate's verdict covers the jobs that ran: its needs never pull more jobs in.

@@ -69,38 +69,57 @@ Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, 
 
 ## Continuous integration
 
-CI is two workflows: `server` (`.github/workflows/server.yml`, on every pull request and every push to main: the docs
-gates, the CI scripts' own tests, the installer and Bot operation scripts that a release ships, the Go jobs, the Rust core
-checks and the release build) and `desktop-gpui` (`.github/workflows/desktop-gpui.yml`: the native desktop client, the
-wasm core and `packages/media`). `server-ok` is the server workflow's one check, so a failure in the desktop lane never
-blocks a server change.
+CI is two workflows, one per product, and each reports one required check:
 
-`npm run ci:local` runs the server workflow (and the desktop crates' Linux commands) on your machine, reading the jobs from the workflow files, so a failure shows up
-before the push. `npm run ci:local -- --changed` runs only the jobs your branch's diff touches, which is what the pull
-request template asks for; `npm run ci:local -- --doctor` checks the prerequisites (Docker for Postgres, Playwright and
-the Rust toolchain among them). If you cannot run some of it, say which parts in the pull request. See
-`docs/dev/ci-local.md`.
+- `server` (`.github/workflows/server.yml`, check `server-ok`): the Go server, the Rust core checks, the docs gates, the
+  CI scripts' own tests, the installer and Bot operation scripts that a release ships, and the release build.
+- `desktop-gpui` (`.github/workflows/desktop-gpui.yml`, check `desktop-gpui-ok`): the desktop app on Linux, macOS and
+  Windows, the wasm core and `packages/media`.
+
+Both checks are required on a pull request. A desktop change never waits for Go jobs, and a server change never starts a
+Mac or Windows build. The browser client is gone: there is no web or Node job, and no `desktop-ci.yml`.
+
+`npm run ci:local` runs the server workflow, and the desktop app's Linux commands as one job, on your machine, reading
+the jobs from the workflow files, so a failure shows up before the push. `npm run ci:local -- --changed` runs only the
+jobs your branch's diff touches, which is what the pull request template asks for (a server-only diff skips the desktop
+job); `npm run ci:local -- --doctor` checks the prerequisites (Docker for Postgres and the Rust toolchain among
+them). If you cannot run some of it, say which parts in the pull request. See `docs/dev/ci-local.md`.
 
 A pull request runs only the parts of CI it touches. Each workflow's `changes` job
 (`scripts/ci-areas.mjs`, which holds the path table and has its own tests) reads the changed paths and sets one output
 per area:
 
-| Area | Paths | Also forces |
+| Area | Paths | Also turns on |
 | --- | --- | --- |
-| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job runs (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
-| go | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `clients/desktop/design/tokens.css` (a Go test reads its CSS), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not run the desktop lane |
-| core | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `Cargo.*`, `protocol/vectors/**` | go, web, e2e |
-| e2e | `e2e/**` | |
+| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
+| server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `third_party/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
+| desktop | `clients/desktop/**`, `packages/media/**`, `e2e/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
+| shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**`, `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
+| server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
+| text | the profile-text generator, its tables and its rule (`internal/auth/profile_*`) | the server-scripts step that regenerates them |
 | ci | `.github/**`, `scripts/**` | everything |
 
-A push to main runs everything, and so does a pull request whose diff cannot be computed or touches a path no rule names. A gate
-tests `!= 'false'`, so a missing output runs the job.
+What that means in practice:
+
+- A desktop-only pull request runs the desktop workflow and no Go job.
+- A Go change under `internal/**`, `cmd/dilla-testhost`, `go.mod` or `go.sum` runs the server jobs and only the Linux
+  client shard of the desktop workflow.
+- A change under `core/` runs both workflows in full.
+- A push to main runs every server area. The desktop workflow narrows it from the last green main push run
+  (`scripts/ci-push-base.mjs`), so a server-only merge after a green desktop state starts no Mac or Windows job. A main
+  push always runs the Bot shard. When no green base is found, everything runs.
+
+A push to main for the server workflow, a pull request whose diff cannot be computed, and a pull request that touches a path no rule
+names all run everything. A gate tests `!= 'false'`, so a missing output runs the job.
 Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
 when any failed or was cancelled. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an
 `if:`, an entry in that workflow's `JOB_GATES`, and a place in its `*-work-complete` and `*-ok` needs;
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
 `scripts/ci-areas.test.mjs` scans the sources for such reads.
+
+`clients/desktop/reference/web-client/` is a frozen reference copy of the old browser client's logic. Nothing builds or
+type-checks it and CI does not run it; it stays only because the Rust tests read it.
 
 The server workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
 build does not keep the other jobs busy. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API
@@ -111,7 +130,7 @@ It wraps `go mod download` in every Go job (`release.yml` included) and the macO
 desktop build (a retry notarizes again, so only the Apple service errors qualify). Evidence uploads run only when the
 evidence exists.
 
-`ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop` run once. It acts only on attempt 1 of a run
+`ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
 is never re-run.
 

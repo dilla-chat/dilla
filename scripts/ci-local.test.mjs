@@ -6,13 +6,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { areasFor } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
-  EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, classifyStep, dependencyClosure, evalIf,
+  EXTRA_JOBS, extraRuns, JOB_MAP, LOCAL_JOB_MAP, classifyStep, dependencyClosure, evalIf,
   expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
-import { checkLocalMirror } from './check-ci-workflow.mjs';
+import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
   SCRUBBED_ENV, buildCleanTree, busyPorts, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
 } from './ci-local-fs.mjs';
@@ -192,6 +193,19 @@ test('--changed: a Go file runs the Go jobs and the release build, not the vecto
   // rust-native runs for its artifact; its lint and test steps are shared-gated.
   const fmt = job('rust-native').steps.find((s) => s.run === 'cargo fmt --all --check');
   assert.equal(evalIf(fmt.if, { outputs, steps: {} }), false);
+});
+
+test('a desktop-only diff runs desktop-gpui locally and a server-only diff does not', () => {
+  const server = areasFor(['internal/store/x.go']);
+  const desktop = areasFor(['clients/desktop/x.rs']);
+  assert.equal(extraRuns('desktop-gpui', server), false);
+  assert.equal(extraRuns('desktop-gpui', desktop), true);
+  assert.equal(extraRuns('codeql', server), true);
+  assert.ok(!selectJobs(JOBS, { only: null, outputs: server }).includes('desktop-gpui'));
+  assert.ok(selectJobs(JOBS, { only: null, outputs: desktop }).includes('desktop-gpui'));
+  // The extra's node tests are the workflow's, in the workflow's place.
+  const script = EXTRA_JOBS['desktop-gpui'].script;
+  assert.equal(script[script.indexOf('node --test scripts/gen-gpui-strings.test.mjs') + 1], DESKTOP_NODE_TESTS);
 });
 
 test('--changed fails safe: an unknown path or a ci change turns everything on', () => {

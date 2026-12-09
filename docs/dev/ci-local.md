@@ -1,15 +1,17 @@
 # ci-local: the CI workflows on your machine
 
-`npm run ci:local` runs the two CI workflows, `.github/workflows/server.yml` (check `server-ok`) and
-`.github/workflows/desktop-ci.yml` (check `desktop-ok`), locally, so a failure shows up before the push instead of on
-the runner. Run it before every push.
+`npm run ci:local` runs CI on your machine, so a failure shows up before the push instead of on the runner. CI is two
+workflows. It runs `.github/workflows/server.yml` (check `server-ok`) job by job. The desktop workflow,
+`.github/workflows/desktop-gpui.yml` (check `desktop-gpui-ok`), runs here as one job named `desktop-gpui` that covers the
+Linux commands only (the Mac and Windows builds run on GitHub). Run it before every push.
 
 ```sh
 npm run ci:local                          # every job, fail fast
 npm run ci:local:changed                  # only the jobs the ci-areas gates run for this branch's diff
 npm run ci:local -- --only go,go-api      # some jobs, plus the jobs they need
-npm run ci:local -- --only core-integration --no-deps   # reuse the artifacts of an earlier run
-npm run ci:local -- --stress --only go-api,browser-media   # under CPU contention, like a loaded runner
+npm run ci:local -- --only go-harness --no-deps   # reuse the artifacts of an earlier run
+npm run ci:local -- --stress --only go-api   # under CPU contention, like a loaded runner
+npm run ci:local -- --only desktop-gpui   # the desktop crates' Linux commands
 npm run ci:local -- --list                # each workflow's jobs and what ci-local does with them
 npm run ci:local -- --dry-run             # print the plan: jobs, needs, how each step maps
 npm run ci:local -- --doctor              # check the prerequisites and exit
@@ -18,8 +20,9 @@ npm run ci:local -- --doctor              # check the prerequisites and exit
 ## How it works
 
 ci-local doesn't keep its own list of commands. `scripts/ci-local-plan.mjs` reads the workflows and builds the jobs
-from them. A job several carry (`changes`, `rust-native`, `rust-wasi`) runs once: it runs when any
-workflow's gate holds, and its steps must be the same in every file. Matrix jobs are expanded into one job per leg, `needs:` and the job and step `if:` area gates are respected, and each
+from server.yml. `desktop-gpui.yml` is not mirrored job by job: ci-local keeps one list of its Linux commands
+(`EXTRA_JOBS['desktop-gpui']`) and runs it only when the desktop area is on for the diff, so a server-only change runs
+no desktop job, as on GitHub. Matrix jobs are expanded into one job per leg, `needs:` and the job and step `if:` area gates are respected, and each
 job's `run:` steps run as written in the order they appear, with `bash -eo pipefail`, `CI=true` and the
 `timeout-minutes` from the workflow. Jobs that don't depend on each other run in parallel within a CPU budget
 (`--jobs`, which defaults to the number of CPUs). Each job has a weight, about the number of cores it keeps busy (a
@@ -35,14 +38,14 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | the clang 23 apt step | a check that `/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH from the same LLVM line, exists; the local one stands in |
 | `ci-apt-cache.sh`, `playwright install --with-deps` | the browsers are installed with `npx playwright install` (once per run); the system libraries are a prerequisite |
 | `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
-| the browser-media steps from the audio server on (audio check, media suite, AV1 codec spec) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
+| steps that start at the audio server (the old browser-media job; no server.yml job uses this today, the machinery stays) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
 | `sudo prlimit` (rust-native) | the same `prlimit` without sudo, within the hard limit |
 | the `postgres` service (go-postgres) | a throwaway `podman` (or `docker`) container with the same image, env and initdb args, published on a free local port. `DILLA_TEST_PG` points at that port. The container is removed after the job, on failure, and on Ctrl-C |
 | `changes` | computed in process by `scripts/ci-areas.mjs`: every area for a full run, the diff's areas for `--changed` |
-| `server-ok`, `desktop-ok` and their `*-work-complete` barriers | the summary's verdict |
+| `server-ok` and `server-work-complete` | the summary's verdict |
 
-The node job's `npm run test:ci-check` runs in a fresh copy of the tracked and untracked files
-(`target/ci-local/clean-tree/node`), as on a runner's checkout. ci-areas.test.mjs's reader scan skips paths that
+The server-scripts job's `npm run test:ci-check` runs in a fresh copy of the tracked and untracked files
+(`target/ci-local/clean-tree/...`), as on a runner's checkout. ci-areas.test.mjs's reader scan skips paths that
 aren't tracked.
 
 Steps that several jobs share run once per run: `npm ci` (before any job, so it never removes `node_modules` from
@@ -52,8 +55,7 @@ cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They 
 so the lint is the one CI runs.
 
 `npm run check:ci` (server's docs job) runs `localMirrorProblems`. If any workflow gains a job, step, action, service,
-`if:` form or `${{ }}` expression that ci-local can't map or doesn't explicitly skip (`JOB_MAP.server`,
-`JOB_MAP.desktop`), or a shared job's copies differ, the check fails, so the mirror can't drift.
+`if:` form or `${{ }}` expression that ci-local can't map or doesn't explicitly skip (`JOB_MAP.server`), or a shared job's copies differ, the check fails, so the mirror can't drift.
 
 ## Jobs it skips, and why
 
@@ -64,24 +66,6 @@ so the lint is the one CI runs.
 | `codeql` (extra) | it runs only when the `codeql` CLI is on PATH, and is otherwise reported as SKIPPED with the install hint. When it runs, it creates databases for actions, go, javascript-typescript and rust and analyses them with the code-scanning suites. Results at error level or with a security severity of 7 or more fail it. |
 
 A skipped job is always listed in the summary with its reason.
-
-## Browser suites in parallel
-
-The core, web and voice suites take their ports from `e2e/web/support/ports.ts`: `e2ePort(n)` is the CI port plus
-`DILLA_E2E_PORT_OFFSET`. ci-local gives each browser job a port block of its own. Block `k` moves every host, control
-and SFU port by `k*1000`; the suites span 7884–8615. Each job also gets its own host data root and Playwright output
-directory (`target/ci-local/e2e/<job>/`, which holds the traces and the testhost and dillabot logs). The ui job's
-Storybook ports move by `k*50`.
-
-The blocks are locked across your lanes (lock files under `$XDG_RUNTIME_DIR/dilla-ci-local-locks`, or
-`$TMPDIR/dilla-ci-local-locks-<uid>` without a session runtime directory), so two of your lanes never get the same
-block. The directory is created 0700; ci-local refuses to use it (and says why) if it is a symlink, isn't owned by you,
-or is writable by group or others. Other users' services on a block's ports are caught by the port probe below. A lock names its holder's pid and process start time; a lock whose holder is gone (or whose
-pid now belongs to a later process) is taken over atomically. Before a block is handed out, its ports (TCP and UDP
-7884–8616 plus the offset, or the ui job's Storybook ports) are probed: a block with anything already listening, such
-as your own services, is skipped. `--base <n>` sets the first block to try (default 1; 0 is the CI ports, the most is 24), and `--e2e-jobs`
-sets how many browser jobs run at once (default 3). browser-spike and browser-media still use hard-coded ports, so
-they share one lock: your lanes queue for those two jobs instead of clashing.
 
 ## The job environment
 
@@ -107,7 +91,7 @@ and locally alike. Tests never key on `CI`, which ci-local sets.
 - `--list`: each workflow's jobs, their matrix legs, which jobs both carry, and which ci-local skips and why.
 - `--only <job,…>`: those jobs and the jobs they need. A job name from either workflow selects every matrix leg; a leg is
   a Go shard such as `go-api-2`. `--no-deps` leaves the needed jobs out and reuses their artifacts from an earlier run.
-- `--stress`: the Go and browser jobs run pinned (`taskset`) to a quarter of the CPUs (at least 2), beside one
+- `--stress`: the Go jobs run pinned (`taskset`) to a quarter of the CPUs (at least 2), beside one
   busy-loop process per pinned CPU. This brings out the timing flakes a loaded runner does: TOTP window edges,
   animation waits, fixed-millisecond checks and package timeouts.
 
@@ -125,6 +109,9 @@ The jobs run on the working tree as it is. go-sqlc and the vectors checks requir
 commit, so commit before the run that gates your push. go-release builds the release binaries; they embed no
 browser client, so it needs no `internal/web/dist` and has no snapshot step.
 
+The web client is gone from the repository's CI. `clients/desktop/reference/web-client/` is a frozen reference copy of
+its logic: nothing type-checks or builds it, and it stays only because the Rust tests read it.
+
 ## Prerequisites
 
 `npm run ci:local -- --doctor` checks the selected jobs' prerequisites and names what to install:
@@ -136,7 +123,7 @@ browser client, so it needs no `internal/web/dist` and has no snapshot step.
 - clang and llvm-ar from the LLVM 23.1 line (`/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH that reports 23.1)
 - the system libraries Playwright's Chromium needs (`npx playwright install-deps chromium` on Debian/Ubuntu, or your
   distribution's packages)
-- a running PipeWire-Pulse or PulseAudio server and `pactl`, for the browser-media audio suites
+- a running PipeWire-Pulse or PulseAudio server and `pactl`, for the desktop-gpui audio tests
 - util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), for browser-media
 - podman or docker, for go-postgres
 - network access to the release hosts that `install-ci-tool.sh` downloads from, to proxy.golang.org (govulncheck), and
