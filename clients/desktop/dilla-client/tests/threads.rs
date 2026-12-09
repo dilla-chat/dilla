@@ -682,3 +682,74 @@ async fn load_earlier_pages_a_long_thread() {
     })
     .await;
 }
+
+/// Follow-ups batch 1, Task 6: a thread reply's own read of the open thread runs beside the loop's. One that started
+/// before a delete and ends after the read that saw the delete does not land: it would put the deleted reply back, and
+/// nothing would read the thread again (the loop's signature does not move).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_stale_thread_read_never_puts_a_deleted_reply_back() {
+    let (_host, pa, pb, c) = two_people("thread-stale-read").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let root = root_by(&a, &b, general, "plan").await;
+    let first = b
+        .threads()
+        .send_in_thread(general, root, "first".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    a.threads().track(general);
+    a.threads()
+        .open(general, root)
+        .await
+        .unwrap()
+        .expect("opens");
+    wait_for(&a, WAIT, "Björn's reply in the pane", |s| {
+        thread_bodies(s, root).iter().any(|b| b == "first")
+    })
+    .await;
+
+    // A read that starts now (the reply's own) reads the core before the delete, and is held there.
+    let hold = a.threads().hold_next_read();
+    let send = a.threads().send_in_thread(general, root, "second".into());
+    hold.reached.await.expect("a read is held");
+
+    // Björn deletes his reply: the loop's later read sees it gone and lands.
+    b.threads()
+        .delete(general, first)
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&a, WAIT, "the delete shown", |s| {
+        let bodies = thread_bodies(s, root);
+        !bodies.iter().any(|b| b == "first") && bodies.iter().any(|b| b == "second")
+    })
+    .await;
+
+    // The held read, older than the one shown, ends now.
+    hold.release.send(()).expect("the read waits");
+    assert!(
+        !hold.landed.await.unwrap(),
+        "a read older than the shown one does not land"
+    );
+
+    // The reply's answer comes once the snapshot after its own read is published; a refresh after it reads the thread.
+    send.await.unwrap().expect("queued");
+    a.threads().refresh().await.unwrap().expect("refreshed");
+    let open = OpenThread {
+        channel: general,
+        root,
+    };
+    let s = wait_for(&a, WAIT, "the pane after the reply", |s| {
+        s.threads.open == Some(open) && thread_bodies(s, root).iter().any(|b| b == "second")
+    })
+    .await;
+    assert!(
+        !thread_bodies(&s, root).iter().any(|b| b == "first"),
+        "the deleted reply stays gone"
+    );
+}

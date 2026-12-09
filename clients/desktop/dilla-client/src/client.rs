@@ -22,6 +22,7 @@ use crate::gateway::frames::Frame;
 use crate::gateway::{GatewayOptions, Refusal, WsGateway};
 use crate::http::ReqwestHttp;
 use crate::prefs::Prefs;
+use crate::read_order::ReadOrder;
 use crate::seams::{Gateway, InstanceConfig, Keychain};
 use crate::state::channels::{
     channel_group, channel_group_state, decode_channels, decode_communities,
@@ -142,7 +143,7 @@ enum Update {
     StructureFailed(Option<HashSet<CommunityId>>),
     /// A leave or delete of this community went through ([`Inner::list_written`]).
     ListWritten(CommunityId),
-    /// A structure read ended: its start's number ([`StructureOrder::start`]) and what it read.
+    /// A structure read ended: its start's number ([`ReadOrder::start`]) and what it read.
     Loaded(u64, Box<Loaded>),
     Focus(Option<ChannelId>),
     MarkRead(ChannelId, oneshot::Sender<Result<(), ClientError>>),
@@ -823,7 +824,7 @@ impl Client {
             upkeep,
             inner: area_inner,
             removals_due: false,
-            structure: StructureOrder::default(),
+            structure: ReadOrder::default(),
             removals: RemovalGate::default(),
             taps,
         };
@@ -1322,7 +1323,7 @@ impl Inner {
 
     /// [`Inner::publish`] for a change to the communities or channels (a rename, a move, a delete) the instance has
     /// taken: a structure read that started before it read the list without it, and landing after it would put the old
-    /// list back. Such a read is not applied, and the structure is read again ([`StructureOrder::written`]).
+    /// list back. Such a read is not applied, and the structure is read again ([`ReadOrder::written`]).
     ///
     /// Answered, as [`Inner::publish_settled`], once the snapshot carrying `f` is published: the write's own answer
     /// comes after it, so a caller reading the state after that answer sees its change. The publisher may be busy for a
@@ -2172,7 +2173,7 @@ struct Publisher {
     /// A ready came since the last structure load: the next one reads the removal feeds first.
     removals_due: bool,
     /// Which structure read's answer may still land (an older one finishing late is dropped).
-    structure: StructureOrder,
+    structure: ReadOrder,
     /// Which timelines may not be read yet because a removal feed is unread.
     removals: RemovalGate,
     taps: Taps,
@@ -2181,43 +2182,6 @@ struct Publisher {
 fn lock_taps(taps: &Taps) -> std::sync::MutexGuard<'_, Vec<mpsc::UnboundedSender<Arc<AppState>>>> {
     taps.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The structure reads run concurrently (every `community_changed`, ready and refresh starts one), so they may end out of
-/// order: a read that began before a channel was created can end after one that began later and saw it. Only an answer
-/// newer than the last one shown lands; an older one finishing late would put back a list without the new channel, and
-/// nothing would read it again until the next change.
-#[derive(Debug, Default)]
-struct StructureOrder {
-    started: u64,
-    shown: u64,
-}
-
-impl StructureOrder {
-    /// A read starts: its number.
-    fn start(&mut self) -> u64 {
-        self.started += 1;
-        self.started
-    }
-
-    /// A local write of the community or channel list (controller.ts `listWritten`): every read started so far counts as
-    /// older than it, so one still in flight is not applied over it. Answers whether one may be in flight (started after
-    /// the last one shown): it may also carry another change than this write, so the structure is to be read again.
-    fn written(&mut self) -> bool {
-        let pending = self.started > self.shown;
-        self.started += 1;
-        self.shown = self.started;
-        pending
-    }
-
-    /// Whether read `seq`'s answer is shown (no newer one is); if so, it is the one shown.
-    fn lands(&mut self, seq: u64) -> bool {
-        if seq <= self.shown {
-            return false;
-        }
-        self.shown = seq;
-        true
-    }
 }
 
 /// What keeps a timeline unread until its removal feed is: a ready's read in flight (every timeline), and each group
