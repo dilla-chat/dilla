@@ -2977,12 +2977,15 @@ test('only the listed jobs enter desktop-release, by a literal name, and no work
     assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" names its environment through an expression');
   }
   // Secrets read without naming them, in any workflow.
-  for (const expr of ['${{ toJSON(secrets) }}', "${{ secrets[format('GH_{0}', 'PAGES_DEPLOY_KEY')] }}", '${{ toJson( secrets ) }}']) {
+  for (const expr of ['${{ toJSON(secrets) }}', "${{ secrets[format('GH_{0}', 'PAGES_DEPLOY_KEY')] }}", '${{ toJson( secrets ) }}', "${{ join(secrets.*, ' ') }}"]) {
     assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo "$S"\n        env:\n          S: ${expr}\n`) }), 'server.yml:');
   }
   // pull_request_target in a workflow with a job in an environment; without one it is not this check's.
   assertReported(reach({ 'releases-feed.yml': (t) => t.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  pull_request_target:\n') }), 'releases-feed.yml: runs on pull_request_target');
   assert.deepEqual(reach({ 'server.yml': (t) => t.replace('  pull_request:\n', '  pull_request:\n  pull_request_target:\n') }).filter((p) => p.includes('pull_request_target')), []);
+  // A reusable workflow from another repository is refused; a local one is not this check's concern.
+  assertReported(reach({ 'server.yml': addJob('  remote:\n    uses: other/repo/.github/workflows/x.yml@ref\n    secrets: inherit\n') }), 'server.yml: job "remote" calls a reusable workflow that is not a local ./.github/workflows/ file');
+  assert.deepEqual(reach({ 'server.yml': addJob('  local:\n    uses: ./.github/workflows/x.yml\n') }).filter((p) => p.includes('reusable workflow')), []);
   // The CLI runs it.
   assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkSecretsReach\(root\)/);
 });

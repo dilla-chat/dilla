@@ -2417,8 +2417,9 @@ export function checkDeployKey(root) {
  * workflow (security re-review of the deploy key): the per-workflow checks name the secrets they allow, but any job
  * that enters the environment receives all of them, and `toJSON(secrets)` or `secrets[...]` reads one without naming
  * it. So only the `file:job` pairs of DESKTOP_RELEASE_JOBS may enter desktop-release (as a string, as `{ name }`, in any
- * case), no job anywhere names its environment through an expression, no workflow reads `toJSON(secrets)` or
- * `secrets[...]`, and no workflow with a job in an environment runs on pull_request_target.
+ * case), no job anywhere names its environment through an expression, no workflow reads `toJSON(secrets)`,
+ * `secrets[...]` or `secrets.*`, no job calls a reusable workflow but a local ./.github/workflows/ file, and no
+ * workflow with a job in an environment runs on pull_request_target.
  */
 export const DESKTOP_RELEASE_JOBS = Object.freeze([
   'desktop-sign.yml:build-mac',
@@ -2430,6 +2431,7 @@ export const DESKTOP_RELEASE_JOBS = Object.freeze([
 const SECRETS_BY_EXPRESSION = [
   { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
   { re: /\bsecrets\s*\[/, what: 'secrets[...]' },
+  { re: /\bsecrets\s*\.\s*\*/, what: 'secrets.*' },
 ];
 /** The trigger names of a workflow's `on:` (a string, a list or a map). */
 const triggerNames = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === 'object' ? Object.keys(on) : []);
@@ -2450,6 +2452,10 @@ export function checkSecretsReach(root) {
     });
     let environments = false;
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      // A reusable workflow from another repository runs code this repository does not pin or check.
+      if (job && typeof job === 'object' && Object.hasOwn(job, 'uses') && !(typeof job.uses === 'string' && /^\.\/\.github\/workflows\/[^/@]+\.ya?ml$/.test(job.uses))) {
+        problems.push(`${file}: job "${name}" calls a reusable workflow that is not a local ./.github/workflows/ file`);
+      }
       if (!job || typeof job !== 'object' || !Object.hasOwn(job, 'environment')) continue;
       environments = true;
       const env = job.environment;
