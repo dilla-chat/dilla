@@ -210,7 +210,9 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
 }
 
 const TRAILING: [char; 11] = ['.', ',', ':', ';', ')', '"', '\'', '`', '}', ']', '>'];
-const LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
+const LEADING: [char; 6] = ['(', '"', '\'', '<', '`', '['];
+/// What may open an address: `[` is not one, it is part of a bracketed IPv6 address.
+const ADDR_LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
 const QUOTES: [char; 3] = ['"', '\'', '`'];
 
 /// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
@@ -258,8 +260,9 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
         }
         return Some((format!("{}<path>{tail}", &token[..from]), last));
     }
-    let addr_key = core[lead..].find('=').map_or(0, |i| i + 1);
-    let addr_from = lead + addr_key;
+    let addr_lead = core.len() - core.trim_start_matches(ADDR_LEADING).len();
+    let addr_key = core[addr_lead..].find('=').map_or(0, |i| i + 1);
+    let addr_from = addr_lead + addr_key;
     if is_address(&core[addr_from..]) {
         return Some((
             format!("{}<addr>{}", &token[..addr_from], &token[core.len()..]),
@@ -425,6 +428,14 @@ fn redact_hex_runs(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// A panic's log line: a fixed marker and the location, never the payload.
+fn panic_line(location: Option<&std::panic::Location<'_>>) -> String {
+    match location {
+        Some(l) => format!("panicked at {}:{}:{}", l.file(), l.line(), l.column()),
+        None => "panicked at an unknown location".to_owned(),
+    }
+}
+
 /// The first line of a run, which names no file (the user docs say where it is).
 pub fn started_line(version: &str, file_in_use: bool) -> String {
     let file = if file_in_use {
@@ -555,8 +566,10 @@ pub fn install() -> Option<PathBuf> {
             "{}",
             started_line(env!("CARGO_PKG_VERSION"), used.is_some())
         );
-        // A panic's message (a GPUI error's Debug, a path in an `expect`) goes through the logger too, so it is redacted.
-        std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+        // A panic logs where it happened, never its message: that can carry a name or text no shape tells.
+        std::panic::set_hook(Box::new(|info| {
+            log::error!("{}", panic_line(info.location()));
+        }));
     }
     used
 }
@@ -860,6 +873,36 @@ mod tests {
             .build();
         let line = format_line("2026-11-16T10:00:00.000+01:00", &record);
         assert!(line.ends_with("E_ROOM: <url> <path>"), "{line}");
+    }
+
+    #[test]
+    fn a_panic_line_holds_the_location_and_no_payload() {
+        // The hook formats from the location alone: a payload such as "secret name" is not an input.
+        let here = std::panic::Location::caller();
+        let line = panic_line(Some(here));
+        assert_eq!(
+            line,
+            format!(
+                "panicked at {}:{}:{}",
+                here.file(),
+                here.line(),
+                here.column()
+            )
+        );
+        assert!(!line.contains("secret name"));
+        assert_eq!(panic_line(None), "panicked at an unknown location");
+    }
+
+    #[test]
+    fn bracketed_paths_are_hidden_and_bracketed_addresses_kept_apart() {
+        for (input, want) in [
+            (r#"["/home/x/y"]"#, r#"["<path>"]"#),
+            (r"[C:\Users\x]", "[<path>]"),
+            ("[/home/x/y]", "[<path>]"),
+            ("[::1]:443", "<addr>"),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
     }
 
     #[test]
