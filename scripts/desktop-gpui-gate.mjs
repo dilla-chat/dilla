@@ -1,32 +1,34 @@
 #!/usr/bin/env node
-// The gate of desktop-gpui-sign.yml (GPUI release plan, Task 14a; Review Focus 3 and 4).
+// The gate of desktop-sign.yml (GPUI release plan, Task 14a; Review Focus 3 and 4).
 //
-// desktop-gpui-sign.yml is a workflow_run workflow: GitHub always runs main's copy, so only main's code is ever near
-// the desktop-release environment's keys. The run that triggered it (desktop-gpui-release.yml, a tag run) is an
+// desktop-sign.yml is a workflow_run workflow: GitHub always runs main's copy, so only main's code is ever near
+// the desktop-release environment's keys. The run that triggered it (desktop-release.yml, a tag run) is an
 // untrusted hint: its head_branch names a tag and its id names a run, nothing more. This gate re-derives everything
 // from the API and git, and refuses unless all of it holds:
-//   1. it runs as main's desktop-gpui-sign.yml workflow_run, on its first attempt (a partial re-run would reuse this
-//      gate's outputs without re-running it), and no other desktop-gpui-sign release run is queued or in progress
-//      (a releases-only run, the workflow_dispatch on main that release.yml starts, releases nothing and is not counted);
-//   2. the hint is a desktop-gpui-v<X.Y.Z>-alpha.<N> tag; the API resolves it to its commit;
-//   3. the triggering run is desktop-gpui-release.yml of this repository, for exactly that tag and commit, and green;
+//   1. it runs as main's desktop-sign.yml workflow_run, on its first attempt (a partial re-run would reuse this
+//      gate's outputs without re-running it), and no other desktop-sign run is queued or in progress;
+//   2. the hint is a desktop release tag (TAG: desktop-v<X.Y.Z>-alpha.<N>, or desktop-gpui-v<X.Y.Z>-alpha.<N> in the
+//      old format, at 0.2.0 or later; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0); the API resolves it to its
+//      commit;
+//   3. the triggering run is desktop-release.yml of this repository, for exactly that tag and commit, and green;
 //   4. the commit is an ancestor of origin/main, and dilla-desktop's Cargo version there is the tag's;
 //   5. the commit's tree has a green nightly or release desktop-gpui run and no ci-nightly issue is open
 //      (scripts/server-release-gate.mjs --workflow=desktop-gpui; without RELEASE_TAG it never dispatches);
 //   6. the tag's release is a draft prerelease made by github-actions[bot], holding exactly the five Linux assets and
 //      SHA256SUMS, each uploaded by github-actions[bot];
 //   7. the downloaded files' SHA-256 equal the API's asset digests and SHA256SUMS, and each Linux asset verifies under
-//      `gh attestation verify` (signed by desktop-gpui-release.yml at that tag and commit, in the triggering run, on a
+//      `gh attestation verify` (signed by desktop-release.yml at that tag and commit, in the triggering run, on a
 //      GitHub-hosted runner) with an attestation whose subjects are exactly the five assets and their digests.
 // Outputs (GITHUB_OUTPUT): tag, version, sha, release_run, release_id, sums_sha256, dry_run. The verified files stay in the
 // download directory for the workflow to pass on as an artifact.
 //
 // `check-feed` is the publish job's cross-check: a signed feed verifies under the pinned key, names the release's
-// version, and lists exactly the files in a directory by size and sha512.
+// version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly the files in a
+// directory by size and sha512.
 //
 // Usage:
 //   GH_TOKEN=... HINT_TAG=... HINT_RUN=... desktop-gpui-gate.mjs gate <download-dir>
-//   desktop-gpui-gate.mjs check-feed <feed.json> <feed.json.sig> <version> <assets-dir>
+//   desktop-gpui-gate.mjs check-feed <feed.json> <feed.json.sig> <version> <assets-dir> [--tag <tag>]
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -36,12 +38,23 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { run as greenRunGate } from './server-release-gate.mjs';
 import { assetNames, loadTrust, verify as verifyFeed } from './desktop-gpui-feed.mjs';
 
-export const SIGN_WORKFLOW = '.github/workflows/desktop-gpui-sign.yml';
-export const RELEASE_WORKFLOW = '.github/workflows/desktop-gpui-release.yml';
-export const RELEASE_WORKFLOW_NAME = 'desktop gpui release';
-export const TAG = /^desktop-gpui-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-alpha\.(?:0|[1-9]\d*))$/;
+export const SIGN_WORKFLOW = '.github/workflows/desktop-sign.yml';
+export const RELEASE_WORKFLOW = '.github/workflows/desktop-release.yml';
+export const RELEASE_WORKFLOW_NAME = 'desktop release';
 /** D9: the throwaway dry-run tag's version. Everything runs except taking the release out of draft and the feed. */
 export const DRY_RUN_VERSION = '0.0.0-alpha.0';
+/**
+ * A desktop release tag (release split): desktop-v<X.Y.Z>-alpha.<N> or the old desktop-gpui-v<X.Y.Z>-alpha.<N>, at
+ * 0.2.0 or later by X.Y.Z (major above 0, or major 0 and minor 2 or more; so Electron's desktop-v0.1.0-beta.5 never
+ * is one), or the D9 dry run desktop-gpui-v0.0.0-alpha.0, only in the old format: a desktop-v* tag cannot be deleted.
+ * The version is group 1 (the dry run) or group 2.
+ */
+export const TAG = /^(?:desktop-gpui-v(0\.0\.0-alpha\.0)|(?:desktop-gpui-v|desktop-v)((?:[1-9]\d*\.(?:0|[1-9]\d*)|0\.(?:[2-9]|[1-9]\d+))\.(?:0|[1-9]\d*)-alpha\.(?:0|[1-9]\d*)))$/;
+/** `{ tag, version }` of a desktop release tag (TAG), or null. */
+export function parseTag(text) {
+  const match = typeof text === 'string' ? TAG.exec(text) : null;
+  return match ? { tag: match[0], version: match[1] ?? match[2] } : null;
+}
 export const LINUX_SUFFIXES = Object.freeze(['linux-x64.AppImage', 'linux-x64.tar.gz', 'linux-x64.deb', 'linux-x64.rpm', 'linux-x64.aur.tar.gz']);
 export const BOT = 'github-actions[bot]';
 export const ACTIVE_STATUSES = Object.freeze(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -128,20 +141,17 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is not set');
   if (!env.GH_TOKEN) throw new Error('GH_TOKEN is required');
   for (const status of ACTIVE_STATUSES) {
-    const result = await api(`/repos/${repo}/actions/workflows/desktop-gpui-sign.yml/runs?status=${status}&per_page=100`);
+    const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?status=${status}&per_page=100`);
     if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
-    // A releases-only run (a workflow_dispatch on main) only re-signs releases.json and deploys Pages, in the feed job's
-    // concurrency group. Anything else blocks: a dispatch on another branch, an unknown event or branch included.
-    const releasesOnly = (r) => r?.event === 'workflow_dispatch' && r?.head_branch === 'main';
-    const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID && !releasesOnly(r));
-    if (other) throw new Error(`another desktop-gpui-sign run (${other.id}) is ${status}; one release at a time`);
+    const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID);
+    if (other) throw new Error(`another desktop-sign run (${other.id}) is ${status}; one release at a time`);
   }
 
   // 2. The tag hint is a name to look up; its commit comes from the API.
-  const hint = TAG.exec(env.HINT_TAG ?? '');
-  if (!hint) throw new Error(`the triggering run is not for a desktop-gpui-v<X.Y.Z>-alpha.<N> tag: ${JSON.stringify(env.HINT_TAG ?? null)}`);
+  const hint = parseTag(env.HINT_TAG ?? '');
+  if (!hint) throw new Error(`the triggering run is not for a desktop release tag (desktop-v or desktop-gpui-v<X.Y.Z>-alpha.<N>, 0.2.0 or later): ${JSON.stringify(env.HINT_TAG ?? null)}`);
   if (!RUN_ID.test(env.HINT_RUN ?? '')) throw new Error('invalid triggering run id');
-  const [tag, version] = hint;
+  const { tag, version } = hint;
   const commit = await api(`/repos/${repo}/commits/refs/tags/${tag}`);
   const sha = commit?.sha;
   if (typeof sha !== 'string' || !COMMIT.test(sha)) throw new Error(`cannot resolve ${tag} to a commit`);
@@ -229,10 +239,14 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   return outputs;
 }
 
-/** The signed feed verifies, names `version`, and lists exactly the release's files in `dir` by size and sha512. */
-export function checkFeed(json, sig, version, dir, trust, { now } = {}) {
-  const doc = verifyFeed(json, sig, trust, now ? { now } : {});
+/**
+ * The signed feed verifies, names `version`, and lists exactly the release's files in `dir` by size and sha512. With
+ * `tag` it must be the format-2 feed and name that tag; without, the format-1 feed.
+ */
+export function checkFeed(json, sig, version, dir, trust, { now, tag } = {}) {
+  const doc = verifyFeed(json, sig, trust, { ...(now ? { now } : {}), format: tag === undefined ? 1 : 2 });
   if (doc.version !== version) throw new Error(`the feed is for ${doc.version}, the release is ${version}`);
+  if (tag !== undefined && doc.tag !== tag) throw new Error('the feed names another tag than the release\'s');
   const names = assetNames(version);
   for (const [i, asset] of doc.assets.entries()) {
     if (asset.name !== names[i]) throw new Error(`feed asset ${i} is ${asset.name}, expected ${names[i]}`);
@@ -250,11 +264,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const root = resolve(new URL('..', import.meta.url).pathname);
       const run = (bin) => (argv) => execFileSync(bin, argv, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'inherit'] });
       await runGate({ env: process.env, api: githubApi({ token: process.env.GH_TOKEN }), git: run('git'), gh: run('gh'), downloadDir: resolve(args[0]) });
-    } else if (command === 'check-feed' && args.length === 4) {
-      const doc = checkFeed(readFileSync(args[0]), readFileSync(args[1]), args[2], args[3], await loadTrust());
+    } else if (command === 'check-feed' && (args.length === 4 || (args.length === 6 && args[4] === '--tag'))) {
+      const doc = checkFeed(readFileSync(args[0]), readFileSync(args[1]), args[2], args[3], await loadTrust(), args.length === 6 ? { tag: args[5] } : {});
       console.log(`the ${doc.channel} feed for ${doc.version} verifies and matches the ${doc.assets.length} files in ${args[3]}`);
     } else {
-      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR');
+      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR [--tag TAG]');
       process.exit(2);
     }
   } catch (error) {

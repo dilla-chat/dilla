@@ -68,9 +68,12 @@ export function byteIdentitySection(previousTag, rows) {
   ].join('\n');
 }
 
-/** The newest published server (v<digit>...) release by publishedAt, never a draft and never `tag` itself. */
+/**
+ * The newest published server release (v<digit>... below 0.2.0, server-v<digit>... from 0.2.0 on: release split) by
+ * publishedAt, never a draft and never `tag` itself.
+ */
 export function previousServerRelease(releases, tag) {
-  const cands = releases.filter((r) => !r.isDraft && /^v\d/.test(r.tagName) && r.tagName !== tag);
+  const cands = releases.filter((r) => !r.isDraft && /^(v|server-v)\d/.test(r.tagName) && r.tagName !== tag);
   cands.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   return cands.length ? cands[0].tagName : null;
 }

@@ -9,13 +9,13 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  * counts for a tag when its head commit's tree (`GET /repos/{r}/git/commits/{sha}` → `.tree.sha`) equals the tag
  * commit's tree, and never when one of its jobs is named `same-tree: skipped` (a desktop-gpui main push that a PR run covered).
  *
- * release.yml (`server`): a green `server.yml` run on the tag's tree from a push to main, never a
+ * server-release.yml (`server`): a green `server.yml` run on the tag's tree from a push to main, never a
  * pull_request run (Jonas, 2026-11-18: a PR run may skip areas; the main push runs every one). Runs of other events are
  * ignored: they neither count, nor are waited for, nor refuse. While there is none but such a run
  * is queued or in progress, it polls every 30 s for up to 150 min. It refuses at once when the tree has no run at all,
  * or one concluded anything but success; and when the bound expires.
  *
- * desktop-gpui-release.yml (`--workflow=desktop-gpui`):
+ * desktop-release.yml (`--workflow=desktop-gpui`):
  *   1. it refuses while an open issue labelled `ci-nightly` (the red nightly's, `nightly desktop-gpui red`) exists;
  *   2. it passes on the newest green `desktop-gpui.yml` run titled exactly `desktop-gpui [nightly]` or
  *      `desktop-gpui [release]` (a schedule or workflow_dispatch run) on the tag's tree; a `[pr]` run never counts;
@@ -27,7 +27,7 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  *      once (POST .../rerun-failed-jobs, never retried), keeps following the same run and has RERUN_BOUND_MS (120 min,
  *      gpui-mac-package's own timeout) more. Attempt 2 must be green: a second red or starved attempt refuses.
  *      (The dispatch uses GITHUB_TOKEN, so GitHub raises no workflow_run event and ci-rerun-starved.yml never sees it.)
- * Without RELEASE_TAG (desktop-gpui-sign.yml's gate, which may not dispatch) step 3 refuses instead of dispatching.
+ * Without RELEASE_TAG (desktop-sign.yml's gate, which may not dispatch) step 3 refuses instead of dispatching.
  * A green server run never satisfies the desktop-gpui gate, nor a desktop-gpui run the server gate.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [RELEASE_TAG=...] node scripts/server-release-gate.mjs [--workflow=desktop-gpui] <tag commit sha>

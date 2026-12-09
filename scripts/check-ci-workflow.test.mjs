@@ -23,7 +23,7 @@ const REAL_CI = REAL_SERVER;
 const checkWorkflow = (root) => checkServerWorkflow(root);
 const fileOfJob = () => 'server.yml';
 
-const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server-release.yml'), 'utf8');
 
 function addE2ePackage(root) {
   mkdirSync(join(root, 'e2e'), { recursive: true });
@@ -517,11 +517,11 @@ function fixture(body, gated = GATED) {
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), body);
-  // The CLI also checks release.yml.
-  writeFileSync(join(dir, '.github', 'workflows', 'release.yml'), REAL_RELEASE);
+  // The CLI also checks server-release.yml.
+  writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|desktop-gpui(?:-release|-sign)?\.yml$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -963,7 +963,7 @@ function runCli(root, cwd) {
 }
 
 test('the CLI honours a root argument passed from a different cwd', () => {
-  // The real workflows: the CLI also checks release.yml, whose actions must be theirs at the same versions.
+  // The real workflows: the CLI also checks server-release.yml, whose actions must be theirs at the same versions.
   const root = fixture(REAL_CI);
   const cwd = mkdtempSync(join(TEST_ROOT, 'dilla-ci-cwd-'));
   const result = runCli(root, cwd);
@@ -1318,7 +1318,7 @@ function releaseFixture(release) {
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
-  writeFileSync(join(dir, '.github', 'workflows', 'release.yml'), release);
+  writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), release);
   return dir;
 }
 
@@ -1348,7 +1348,7 @@ test('bot-release must refuse a dilla_testhost dillabot', () => {
 
 function releaseProblems(edit) {
   const edited = edit(REAL_RELEASE);
-  assert.notEqual(edited, REAL_RELEASE, 'the edit changed nothing; the fixture drifted from release.yml');
+  assert.notEqual(edited, REAL_RELEASE, 'the edit changed nothing; the fixture drifted from server-release.yml');
   return checkReleaseWorkflow(releaseFixture(edited));
 }
 
@@ -1455,8 +1455,29 @@ test('|| true in the release workflow is reported', () => {
   assertReported(releaseProblems((t) => t.replace('sha256sum -c --strict SHA256SUMS', 'sha256sum -c --strict SHA256SUMS || true')), '|| true');
 });
 
-test('a release workflow that no longer runs on v* tags is reported', () => {
-  assertReported(releaseProblems((t) => t.replace("tags: ['v*']", "tags: ['*']")), "tags 'v*'");
+test('a release workflow that no longer runs on v* and server-v* tags is reported', () => {
+  assertReported(releaseProblems((t) => t.replace("tags: ['v*', 'server-v*']", "tags: ['*']")), "tags 'v*' and 'server-v*'");
+  assertReported(releaseProblems((t) => t.replace("tags: ['v*', 'server-v*']", "tags: ['v*']")), "tags 'v*' and 'server-v*'");
+});
+
+// The release split: server-v from 0.2.0 on (a release unless its version has a "-"), v below it, and the dry run.
+test('the server tag job reads a server-v tag as a release, not a prerelease', () => {
+  for (const line of [
+    'server-v[0-9]*) version="${tag#server-v}" ;;',
+    'case "$version" in',
+    '*-*) prerelease=true ;;',
+    'if [ "${BASH_REMATCH[1]}" = 0 ] && [ "${BASH_REMATCH[2]}" -lt 2 ]; then want="v$version"; else want="server-v$version"; fi',
+    'test "$tag" = "$want"',
+  ]) assert.ok(REAL_RELEASE.includes(line), line);
+  // Reading the tag rather than the version marks server-v0.2.0 a prerelease (its prefix holds a "-").
+  assertReported(releaseProblems((t) => t.replace('case "$version" in', 'case "$tag" in')), 'case "$version" in');
+  assertReported(releaseProblems((t) => t.replace('server-v[0-9]*) version="${tag#server-v}" ;;', 'server-v[0-9]*) version="${tag#v}" ;;')), 'server-v[0-9]*)');
+  // Either refusal dropped (server-v below 0.2.0, v at or above it) is reported.
+  assertReported(releaseProblems((t) => t.replace('test "$tag" = "$want"', 'true')), 'test "$tag" = "$want"');
+  assertReported(releaseProblems((t) => t.replace('-lt 2 ]; then want="v$version"', '-lt 9 ]; then want="v$version"')), 'want="server-v$version"');
+  // The dry run is a draft, and only through its pinned flag.
+  assertReported(releaseProblems((t) => t.replace('flags="--prerelease"', 'flags="--prerelease --draft"')), 'must not be a draft');
+  assertReported(releaseProblems((t) => t.replace('      dry_run: ${{ steps.tag.outputs.dry_run }}\n', '')), 'must output dry_run');
 });
 
 for (const action of ['actions/cache', 'actions/cache/restore']) {
@@ -1525,18 +1546,18 @@ test('a tag job without actions: read, or another job with actions access, is re
   assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n', '  rust-wasi:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      actions: read\n')), 'only the tag job reads workflow runs');
 });
 
-test('release.yml starts the releases-only sign run on main after the release, with actions: write and no secret', () => {
-  const JOB = "  releases-feed:\n    runs-on: ubuntu-latest\n    needs: [tag, release]\n";
-  assert.ok(REAL_RELEASE.includes(JOB));
-  const RUN = 'run: gh workflow run desktop-gpui-sign.yml --ref main -f releases_only=true';
-  assertReported(releaseProblems((t) => t.replace(RUN, 'run: gh workflow run desktop-gpui-sign.yml --ref "$GITHUB_REF" -f releases_only=true')), 'job "releases-feed" runs exactly one step');
-  assertReported(releaseProblems((t) => t.replace('  go-release:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n', `  go-release:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - ${RUN}\n`)), 'job "go-release" starts a workflow');
-  assertReported(releaseProblems((t) => t.replace('    needs: [tag, release]\n', '    needs: [tag]\n')), 'job "releases-feed" must list "release"');
-  assertReported(releaseProblems((t) => t.replace('    permissions:\n      actions: write\n', '    permissions:\n      contents: read\n      actions: write\n')), 'job "releases-feed" needs exactly permissions: actions: write');
-  assertReported(releaseProblems((t) => t.replace('    permissions:\n      actions: write\n', '')), 'job "releases-feed" needs exactly permissions: actions: write');
-  assertReported(releaseProblems((t) => t.replace('  go-release:\n    runs-on: ubuntu-latest\n', '  go-release:\n    runs-on: ubuntu-latest\n    permissions:\n      actions: write\n')), 'only the tag job reads workflow runs');
-  assertReported(releaseProblems((t) => t.replace('          GH_TOKEN: ${{ github.token }}\n          GH_REPO', '          GH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}\n          GH_REPO')), 'release.yml reads no secret');
-  assertReported(releaseProblems((t) => t.replace(RUN, `${RUN}\n      - run: gh workflow run desktop-gpui-release.yml --ref main`)), 'job "releases-feed" runs exactly one step');
+// The release split: a server release starts no other workflow; the releases feed follows on its own.
+test('server-release.yml must start no other workflow', () => {
+  assert.doesNotMatch(REAL_RELEASE, /gh\s+workflow\s+run|\/dispatches\b|^ {2}releases-feed:/m);
+  const run = '          gh release create "$TAG" --verify-tag';
+  assert.ok(REAL_RELEASE.includes(run));
+  assertReported(releaseProblems((t) => t.replace(run, `          gh workflow run releases-feed.yml --ref main\n${run}`)), 'server-release.yml must start no other workflow');
+  assertReported(releaseProblems((t) => t.replace(run, `          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/x.yml/dispatches" -f ref=main\n${run}`)), 'server-release.yml must start no other workflow');
+  const job = '\n  releases-feed:\n    runs-on: ubuntu-latest\n    needs: [tag, release]\n    permissions:\n      actions: write\n    steps:\n      - env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh workflow run desktop-sign.yml --ref main\n';
+  const problems = releaseProblems((t) => `${t.trimEnd()}${job}`);
+  assert.ok(problems.some((p) => p.includes('job "releases-feed" does not belong') || p.includes('must start no other workflow')), problems.join('\n'));
+  assert.ok(problems.some((p) => p.includes('asks for actions access')), problems.join('\n'));
+
 });
 
 test('a build cache in the release workflow is reported', () => {
@@ -1570,7 +1591,7 @@ test('a release build whose version does not come from the tag job is reported',
 
 test('a release whose tag job does not output the version is reported', () => {
   assertReported(releaseProblems((t) => t.replace('      version: ${{ steps.tag.outputs.version }}\n', '')), 'must output version');
-  assertReported(releaseProblems((t) => t.replace('          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"\n', '')), 'is missing: echo "version=${tag#v}"');
+  assertReported(releaseProblems((t) => t.replace('          echo "version=$version" >> "$GITHUB_OUTPUT"\n', '')), 'is missing: echo "version=$version"');
 });
 
 test('a CI build that stamps a version is reported', () => {
@@ -2236,12 +2257,12 @@ test('parity tests parked until the shared-component pass need no --ignored run,
   rmSync(root, { recursive: true, force: true });
 });
 
-// desktop-gpui-release.yml (GPUI release plan, Milestone 1): the Linux alpha release, a tag run reading no secret.
-const GPUI_RELEASE = '.github/workflows/desktop-gpui-release.yml';
+// desktop-release.yml (GPUI release plan, Milestone 1; renamed by the release split): the Linux alpha release, a tag run reading no secret.
+const GPUI_RELEASE = '.github/workflows/desktop-release.yml';
 const REAL_GPUI_RELEASE = readFileSync(join(REPO_ROOT, GPUI_RELEASE), 'utf8');
 function gpuiReleaseProblems(edit) {
   const edited = edit(REAL_GPUI_RELEASE);
-  assert.notEqual(edited, REAL_GPUI_RELEASE, 'the edit changed nothing; the fixture drifted from desktop-gpui-release.yml');
+  assert.notEqual(edited, REAL_GPUI_RELEASE, 'the edit changed nothing; the fixture drifted from desktop-release.yml');
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-gpui-release-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   writeFileSync(join(dir, GPUI_RELEASE), edited);
@@ -2251,7 +2272,7 @@ function gpuiReleaseProblems(edit) {
 test('the real GPUI release workflow passes every rule, and the CLI runs the check', () => {
   assert.deepEqual(checkDesktopGpuiReleaseWorkflow(REPO_ROOT), []);
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-gpui-release-missing-'));
-  assert.deepEqual(checkDesktopGpuiReleaseWorkflow(dir), ['desktop-gpui-release.yml: missing']);
+  assert.deepEqual(checkDesktopGpuiReleaseWorkflow(dir), ['desktop-release.yml: missing']);
   assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkDesktopGpuiReleaseWorkflow\(root\)/);
 });
 
@@ -2309,7 +2330,13 @@ test('the GPUI release publishes only after the smoke tests, from a checked draf
 });
 
 test('the GPUI release tag gate, permissions and triggers are enforced', () => {
-  assertReported(gpuiReleaseProblems((t) => t.replace("tags: ['desktop-gpui-v*']", "tags: ['desktop-v*']")), "tags 'desktop-gpui-v*' only");
+  assertReported(gpuiReleaseProblems((t) => t.replace("tags: ['desktop-gpui-v*', 'desktop-v*']", "tags: ['desktop-v*']")), "tags 'desktop-gpui-v*' and 'desktop-v*' only");
+  assertReported(gpuiReleaseProblems((t) => t.replace("tags: ['desktop-gpui-v*', 'desktop-v*']", "tags: ['desktop-gpui-v*']")), "tags 'desktop-gpui-v*' and 'desktop-v*' only");
+  // The release split: the AUR recipe and its smoke check read the tag job's tag.
+  assertReported(gpuiReleaseProblems((t) => t.replace('          DILLA_RELEASE_TAG: ${{ needs.tag.outputs.tag }}\n', '')), 'DILLA_RELEASE_TAG');
+  assertReported(gpuiReleaseProblems(inJob('build-linux', '      TAG: ${{ needs.tag.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.tag.outputs.version }}\n')), 'build-linux must set env TAG');
+  // The dry run only under the old prefix: a desktop-v tag cannot be deleted.
+  assertReported(gpuiReleaseProblems((t) => t.replace('[ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]', '[ "$tag" != desktop-v0.0.0-alpha.0 ]')), 'job "tag"');
   assertReported(gpuiReleaseProblems((t) => t.replace('on:\n  push:\n', 'on:\n  pull_request:\n  push:\n')), 'runs only on a tag push');
   assertReported(gpuiReleaseProblems((t) => t.replace('    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      actions: write\n')), 'job "publish" permissions');
   assertReported(gpuiReleaseProblems((t) => t.replace('      id-token: write\n', '')), 'job "build-linux" permissions');
@@ -2323,19 +2350,19 @@ test('the GPUI release tag gate, permissions and triggers are enforced', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('          persist-credentials: false\n      - name: The checkout is the tagged commit', '          persist-credentials: false\n          ref: main\n      - name: The checkout is the tagged commit')), 'checks out ref main');
 });
 
-test('the GPUI release leaves its release a draft for desktop-gpui-sign.yml (Task 14a)', () => {
+test('the GPUI release leaves its release a draft for desktop-sign.yml (Task 14a)', () => {
   const publishStep = '      - name: Publish the release\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit "$TAG" --draft=false\n';
   assertReported(gpuiReleaseProblems((t) => `${t}${publishStep}`), 'takes the release out of draft');
   assertReported(gpuiReleaseProblems((t) => t.replace('--verify-tag --draft --prerelease', '--verify-tag --draft=false --prerelease')), 'takes the release out of draft');
   assertReported(gpuiReleaseProblems((t) => `${t}      - run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/1" -F draft=false\n`), 'takes the release out of draft');
 });
 
-// desktop-gpui-sign.yml (GPUI release plan, Task 14a): main's workflow_run workflow, the only one holding release keys.
-const GPUI_SIGN = '.github/workflows/desktop-gpui-sign.yml';
+// desktop-sign.yml (GPUI release plan, Task 14a; renamed by the release split): main's workflow_run workflow, the only one holding release keys.
+const GPUI_SIGN = '.github/workflows/desktop-sign.yml';
 const REAL_GPUI_SIGN = readFileSync(join(REPO_ROOT, GPUI_SIGN), 'utf8');
 function gpuiSignProblems(edit) {
   const edited = edit(REAL_GPUI_SIGN);
-  assert.notEqual(edited, REAL_GPUI_SIGN, 'the edit changed nothing; the fixture drifted from desktop-gpui-sign.yml');
+  assert.notEqual(edited, REAL_GPUI_SIGN, 'the edit changed nothing; the fixture drifted from desktop-sign.yml');
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-gpui-sign-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   writeFileSync(join(dir, GPUI_SIGN), edited);
@@ -2419,15 +2446,15 @@ test('a desktop-gpui root runs only for its areas', () => {
 test('the real GPUI sign workflow passes every rule, and the CLI runs the check', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-gpui-sign-missing-'));
-  assert.deepEqual(checkDesktopGpuiSignWorkflow(dir), ['desktop-gpui-sign.yml: missing']);
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(dir), ['desktop-sign.yml: missing']);
   assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkDesktopGpuiSignWorkflow\(root\)/);
 });
 
 test('the GPUI sign workflow runs main\'s file on the release workflow\'s completion only, with no workflow token', () => {
-  assertReported(gpuiSignProblems((t) => t.replace("workflows: ['desktop gpui release']", "workflows: ['desktop gpui']")), 'must run only on workflow_run');
-  assertReported(gpuiSignProblems((t) => t.replace('        default: true\n', '        default: false\n')), 'must run only on workflow_run');
-  assertReported(gpuiSignProblems((t) => t.replace('        type: boolean\n', '        type: string\n')), 'must run only on workflow_run');
-  assertReported(gpuiSignProblems((t) => t.replace('        type: boolean\n', '        type: boolean\n      tag:\n        type: string\n')), 'must run only on workflow_run');
+  assertReported(gpuiSignProblems((t) => t.replace("workflows: ['desktop release']", "workflows: ['desktop gpui release']")), 'must run only on workflow_run');
+  // The release split: no dispatch (the releases feed is signed in its own workflow), so no input either.
+  assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', "    types: [completed]\n  workflow_dispatch:\n    inputs:\n      releases_only:\n        required: true\n        type: boolean\n        default: true\n")), 'must run only on workflow_run');
+  assertReported(gpuiSignProblems(inJob('feed', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n      ONLY: ${{ inputs.releases_only }}\n')), 'reads a dispatch input');
   assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', '    types: [completed]\n  push:\n')), 'must run only on workflow_run');
   assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', '    types: [completed]\n    branches: [main]\n')), 'must run only on workflow_run');
   assertReported(gpuiSignProblems((t) => t.replace('permissions: {}\n', 'permissions:\n  contents: read\n')), 'workflow permissions must be exactly {}');
@@ -2439,33 +2466,16 @@ test('the GPUI sign workflow runs main\'s file on the release workflow\'s comple
   assertReported(gpuiSignProblems((t) => t.replace('HINT_TAG: ${{ github.event.workflow_run.head_branch }}', 'HINT_TAG: ${{ github.event.workflow_run.head_sha }}')), "trusts the triggering run's");
 });
 
-const RELEASES_GATE_IF = "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'\n";
-const RELEASES_SIGN_IF = "    if: ${{ !cancelled() && ((needs.publish.result == 'success' && needs.gate.outputs.dry_run == 'false') || needs.releases-gate.result == 'success') }}\n";
-const FEED_IF = "    if: ${{ !cancelled() && needs.releases-sign.result == 'success' }}\n";
-const RELEASES_KEY = '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n';
+const FEED_IF = "    if: needs.gate.outputs.dry_run == 'false'\n";
+const METADATA_KEY = '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n';
 
-test('the releases-only dispatch skips the build jobs', () => {
-  for (const pin of [RELEASES_GATE_IF, RELEASES_SIGN_IF, FEED_IF]) assert.ok(REAL_GPUI_SIGN.includes(pin), pin);
-  // The gate runs on a desktop release's workflow_run only, and every keyed build needs it, so a dispatch skips them.
-  assertReported(gpuiSignProblems((t) => t.replace("    if: github.event.workflow_run.conclusion == 'success'\n", "    if: github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch'\n")), 'job "gate" must carry exactly if:');
-  assertReported(gpuiSignProblems(inJob('build-mac', '    needs: [gate]\n', '    needs: [releases-gate]\n')), 'job "build-mac" must need exactly');
-  assertReported(gpuiSignProblems(inJob('sign', '    needs: [gate, build-mac, build-win]\n', '    needs: [gate, build-mac, build-win, releases-gate]\n')), 'job "sign" must need exactly');
-  // C10: a dispatch runs the releases jobs on main only, so key A never signs a branch's code.
-  assertReported(gpuiSignProblems(inJob('releases-gate', RELEASES_GATE_IF, "    if: github.event_name == 'workflow_dispatch'\n")), 'job "releases-gate" must carry exactly if:');
-  assertReported(gpuiSignProblems(inJob('releases-gate', RELEASES_GATE_IF, '')), 'job "releases-gate" must carry exactly if:');
-  assertReported(gpuiSignProblems(inJob('releases-gate', '    permissions: {}\n', '    permissions:\n      contents: read\n')), 'job "releases-gate" permissions must be exactly');
-  assertReported(gpuiSignProblems(inJob('releases-gate', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "releases-gate" must start with the step');
-  // releases-sign may be re-run: after publish, re-running it (and feed) is how a failed one is recovered.
-  assertReported(gpuiSignProblems(inJob('releases-sign', '    steps:\n', '    steps:\n      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n')), 'job "releases-sign" must not refuse a re-run');
+test('the GPUI sign workflow signs no releases feed and deploys a desktop release\'s site', () => {
+  assert.ok(REAL_GPUI_SIGN.includes(FEED_IF), FEED_IF);
+  // The release split: the releases feed is signed in its own workflow; a releases job here does not belong.
+  assert.doesNotMatch(REAL_GPUI_SIGN, /releases-feed\.mjs|releases_only|^ {2}releases-/m);
+  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, sign, publish, feed');
   // The deploy is checked against the API's newest vetted releases, so a dropped feed fails loudly.
   assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the built files and the newest vetted releases\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the built files and the newest vetted releases\n')), 'must have exactly env');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "releases-sign" permissions must be exactly');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ github.sha }}\n')), "it runs main's code only");
-  // The dispatch input reaches only releases-gate, through its env.
-  assertReported(gpuiSignProblems(inJob('feed', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n      ONLY: ${{ inputs.releases_only }}\n')), 'the dispatch input');
-  // The feed job builds the site of its mode: a desktop run's new gpui-alpha/, or the live one on a dispatch.
-  assertReported(gpuiSignProblems(inJob('feed', "        if: github.event_name == 'workflow_dispatch'\n        run: node scripts/desktop-gpui-pages.mjs build-releases", '        run: node scripts/desktop-gpui-pages.mjs build-releases')), 'job "feed" builds');
-  assertReported(gpuiSignProblems(inJob('feed', "        if: github.event_name == 'workflow_run'\n        run: node scripts/desktop-gpui-pages.mjs build ", "        if: github.event_name == 'workflow_dispatch'\n        run: node scripts/desktop-gpui-pages.mjs build ")), 'job "feed" builds');
   // A rerun of feed must not find the first attempt's artifact: both steps name the artifact per run attempt.
   assertReported(gpuiSignProblems(inJob('feed', '          name: github-pages-${{ github.run_attempt }}\n', '')), 'job "feed" must upload and deploy the Pages artifact');
   assertReported(gpuiSignProblems(inJob('feed', '          artifact_name: github-pages-${{ github.run_attempt }}\n', '')), 'job "feed" must upload and deploy the Pages artifact');
@@ -2474,24 +2484,22 @@ test('the releases-only dispatch skips the build jobs', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
 });
 
-test('the metadata key is named only in sign and releases-sign', () => {
-  // One signing step in each of the two jobs, in desktop-release; nowhere else.
-  assertReported(gpuiSignProblems(inJob('releases-sign', '      - name: The signed releases feed verifies\n', `      - name: The signed releases feed verifies\n        env:\n${RELEASES_KEY}`)), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_KEY, RELEASES_KEY.replace('_KEY_A }}', '_KEY_B }}'))), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '    permissions:\n      contents: read\n', `    permissions:\n      contents: read\n    env:\n${RELEASES_KEY.slice(4)}`)), 'names a secret at job level');
-  assertReported(gpuiSignProblems(inJob('releases-gate', '        env:\n', `        env:\n${RELEASES_KEY}`)), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('feed', '      - name: The signed releases feed verifies\n', `      - name: The signed releases feed verifies\n        env:\n${RELEASES_KEY}`)), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '    environment: desktop-release\n', '')), 'job "releases-sign" must run in environment: desktop-release');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '      - name: Sign the releases feed (the only step in this job with DESKTOP_METADATA_KEY_A)\n', '      - name: Sign the releases feed\n')), 'lost its signing step');
-  // The step keeps its name but loses the key: the key is named exactly once in each of the two jobs.
-  assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once in sign and once in releases-sign');
-  assertReported(gpuiSignProblems(inJob('sign', RELEASES_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once in sign and once in releases-sign');
-  assertReported(gpuiSignProblems(inJob('releases-sign', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases" && cat "$RUNNER_TEMP/x"')), 'lost its pinned step');
-  // The key and the network never meet: the signing step holds only the key, the vetting step only the token.
-  assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_KEY, `${RELEASES_KEY}          GH_TOKEN: \${{ github.token }}\n`)), 'must have exactly env');
-  assertReported(gpuiSignProblems(inJob('sign', RELEASES_KEY, `${RELEASES_KEY}          GH_TOKEN: \${{ github.token }}\n`)), 'must have exactly env');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '          GH_TOKEN: ${{ github.token }}\n        run: node scripts/releases-feed.mjs fetch', `          GH_TOKEN: \${{ github.token }}\n${RELEASES_KEY}        run: node scripts/releases-feed.mjs fetch`)), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '          GH_TOKEN: ${{ github.token }}\n        run: node scripts/releases-feed.mjs fetch', '          GH_TOKEN: ${{ github.token }}\n          GITHUB_REPOSITORY: evil/fork\n        run: node scripts/releases-feed.mjs fetch')), 'must have exactly env');
+test('the GPUI sign workflow signs the feed with the gated tag', () => {
+  assertReported(gpuiSignProblems(inJob('sign', '      TAG: ${{ needs.gate.outputs.tag }}\n', '')), 'job "sign" must set env TAG');
+  assertReported(gpuiSignProblems(inJob('publish', '      TAG: ${{ needs.gate.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.gate.outputs.version }}\n')), 'job "publish" must set env TAG');
+  assertReported(gpuiSignProblems(inJob('sign', ' "$RUNNER_TEMP/signed" --tag "$TAG"', ' "$RUNNER_TEMP/signed"')), 'job "sign"');
+  // A desktop-v tag signs no format-1 feed: the step checks that it is absent.
+  assertReported(gpuiSignProblems(inJob('sign', '*) test ! -e "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" ;;', '*) true ;;')), 'job "sign"');
+});
+
+test('the metadata key is named only in sign', () => {
+  // One signing step, in desktop-release; nowhere else.
+  assertReported(gpuiSignProblems(inJob('feed', '      - name: Fetch the signed feed\n', `      - name: Fetch the signed feed\n        env:\n${METADATA_KEY}`)), 'names a secret it may not');
+  assertReported(gpuiSignProblems(inJob('publish', '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', `          GH_TOKEN: \${{ github.token }}\n${METADATA_KEY}          RELEASE_ID`)), 'names a secret it may not');
+  // The step keeps its name but loses the key: the key is named exactly once.
+  assertReported(gpuiSignProblems(inJob('sign', METADATA_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once, in sign');
+  // The key and the network never meet: the signing step holds only the key.
+  assertReported(gpuiSignProblems(inJob('sign', METADATA_KEY, `${METADATA_KEY}          GH_TOKEN: \${{ github.token }}\n`)), 'must have exactly env');
 });
 
 test('the GPUI sign workflow names each secret in its one signing step only, in desktop-release', () => {
@@ -2539,10 +2547,7 @@ test('the GPUI sign workflow publishes last, never on the dry-run tag, and deplo
   assertReported(gpuiSignProblems((t) => t.replace(PUBLISH_IF, PUBLISH_IF.replace("        if: needs.gate.outputs.dry_run == 'false'\n", ''))), 'the D9 dry-run tag is never published');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, '')), 'job "feed" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, "    if: ${{ !cancelled() && needs.gate.outputs.dry_run == 'false' }}\n")), 'job "feed" must carry exactly if:');
-  assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, releases-sign]\n', '    needs: [gate]\n')), 'job "feed" must need exactly');
-  // The releases feed lists the desktop release only once it is public: releases-sign follows publish, never the dry run.
-  assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_SIGN_IF, RELEASES_SIGN_IF.replace(" && needs.gate.outputs.dry_run == 'false'", ''))), 'job "releases-sign" must carry exactly if:');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '    needs: [gate, publish, releases-gate]\n', '    needs: [gate, sign, releases-gate]\n')), 'job "releases-sign" must need exactly');
+  assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, publish]\n', '    needs: [gate]\n')), 'job "feed" must need exactly');
   assertReported(gpuiSignProblems((t) => t.replace('    needs: [gate, build-mac, build-win, sign]\n', '    needs: [gate, build-mac, build-win]\n')), 'job "publish" must need exactly');
   assertReported(gpuiSignProblems(inJob('sign', '    runs-on: ubuntu-24.04\n', '    if: always()\n    runs-on: ubuntu-24.04\n')), 'forbidden "if: always()"');
   assertReported(gpuiSignProblems(inJob('feed', '      group: desktop-release-feed\n', '      group: feed\n')), 'concurrency group desktop-release-feed');
@@ -2574,7 +2579,7 @@ test('the gpui-win-package job pins beta.5\'s installer, the uninstall GUID, the
 
 // CI speed plan, Task 3: sccache on every Rust CI job, no target/ cache, and no sccache in a release build.
 const SCCACHE_FILES = ['desktop-gpui.yml', 'server.yml'];
-const RELEASE_BUILD_FILES = ['desktop-gpui-release.yml', 'desktop-gpui-sign.yml', 'release.yml'];
+const RELEASE_BUILD_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** The real workflows copied under a fresh root, `edits` ({ file: text => text }) applied. */
 function sccacheRoot(edits = {}) {
   const root = mkdtempSync(join(TEST_ROOT, 'sccache-'));
@@ -2654,7 +2659,7 @@ test('desktop-gpui bounds and retries the Linux dependency install (ci-speed Tas
   assert.ok(noEnv.some((p) => p.includes('must set env DILLA_APT_FETCH_TIMEOUT')), noEnv.join('\n'));
   const boundedInstall = checkDesktopGpuiWorkflow(releaseRoot({ 'scripts/ci-apt-install.sh': (text) => text.replace('\nsudo apt-get "${apt_opts[@]}" install -y "$@"\n', '\nbounded install 240 sudo apt-get "${apt_opts[@]}" install -y "$@"\n') }));
   assert.ok(boundedInstall.some((p) => p.includes('scripts/ci-apt-install.sh must keep this line')), boundedInstall.join('\n'));
-  const releaseSets = checkDesktopGpuiWorkflow(releaseRoot({ '.github/workflows/desktop-gpui-release.yml': (text) => `${text}\n# DILLA_APT_FETCH_TIMEOUT\n` }));
+  const releaseSets = checkDesktopGpuiWorkflow(releaseRoot({ '.github/workflows/desktop-release.yml': (text) => `${text}\n# DILLA_APT_FETCH_TIMEOUT\n` }));
   assert.ok(releaseSets.some((p) => p.includes('must not set DILLA_APT_FETCH_TIMEOUT')), releaseSets.join('\n'));
   assert.doesNotMatch(REAL_GPUI_RELEASE, /DILLA_APT_FETCH_TIMEOUT/);
   assert.doesNotMatch(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'gpui-proofs.yml'), 'utf8'), /DILLA_APT_FETCH_TIMEOUT/);

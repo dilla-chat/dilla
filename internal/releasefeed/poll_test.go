@@ -158,7 +158,7 @@ func TestThePollerFetchesOnceAtStart(t *testing.T) {
 	h.mu.Lock()
 	got := h.feeds[0]
 	h.mu.Unlock()
-	if len(got.Releases) != 4 || got.Releases[0].Tag != "desktop-gpui-v0.2.0-alpha.14" {
+	if len(got.Releases) != 6 || got.Releases[0].Tag != "desktop-v0.2.0-alpha.29" {
 		t.Fatalf("OnFeed got %+v", got.Releases)
 	}
 }

@@ -6,8 +6,8 @@
 //
 //   node internal/releasefeed/testdata/gen.mjs
 //
-// The entries exercise what the Go verifier must accept exactly as the signer writes it: both kinds, a prerelease
-// version, a title equal to its tag, an empty body, a body cut at 64 KiB (cutBody), JSON escapes JSON.stringify writes
+// The entries exercise what the Go verifier must accept exactly as the signer writes it: both kinds in both tag
+// formats (release split: server-v and desktop-v from 0.2.0 on, v and desktop-gpui-v before), a prerelease version, a title equal to its tag, an empty body, a body cut at 64 KiB (cutBody), JSON escapes JSON.stringify writes
 // (quote, backslash, \n, \t, \u0001), characters it does not escape (<, >, &, U+2028, non-BMP), and two entries
 // published in the same second, ordered by tag.
 import { createPrivateKey, createPublicKey } from 'node:crypto';
@@ -21,6 +21,22 @@ export const NOW = new Date('2026-12-06T12:00:00.000Z');
 
 export function entries() {
   return [
+    {
+      tag: 'desktop-v0.2.0-alpha.29',
+      kind: 'desktop',
+      version: '0.2.0-alpha.29',
+      title: 'Desktop 0.2.0-alpha.29',
+      publishedAt: '2026-12-06T11:30:00Z',
+      body: 'The first desktop-v tag.\n',
+    },
+    {
+      tag: 'server-v0.2.0',
+      kind: 'server',
+      version: '0.2.0',
+      title: 'server-v0.2.0',
+      publishedAt: '2026-12-06T11:00:00Z',
+      body: 'The first server-v tag.\n',
+    },
     {
       tag: 'desktop-gpui-v0.2.0-alpha.14',
       kind: 'desktop',

@@ -124,9 +124,9 @@ const WORKFLOWS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/workflo
 
 /// The workflow files that exist only to ship (every line of them is a release step).
 const RELEASE_WORKFLOWS: &[&str] = &[
-    "release.yml",
-    "desktop-gpui-release.yml",
-    "desktop-gpui-sign.yml",
+    "server-release.yml",
+    "desktop-release.yml",
+    "desktop-sign.yml",
 ];
 
 fn workflow_files() -> Vec<(String, String)> {

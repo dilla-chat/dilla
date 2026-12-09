@@ -62,9 +62,10 @@ function fakeApi(releases, over = {}) {
     const runs = /\/actions\/workflows\/([\w.-]+)\/runs\?head_sha=([a-f0-9]{40})&per_page=100$/.exec(path);
     if (runs) {
       const t = releases.find((r) => shaOf(r.tag_name) === runs[2])?.tag_name;
-      const kind = t.startsWith('v') ? 'server' : 'desktop';
-      const file = kind === 'server' ? 'release.yml' : 'desktop-gpui-release.yml';
+      // The workflow that made the release: by default the one of its tag's format, or `over[tag].file`.
+      const file = over[t]?.file ?? (t.startsWith('v') ? 'release.yml' : t.startsWith('server-v') ? 'server-release.yml' : t.startsWith('desktop-gpui-v') ? 'desktop-gpui-release.yml' : 'desktop-release.yml');
       const mode = over[t]?.run;
+      if (over[t]?.missing?.includes(runs[1])) throw new Error(`GitHub API GET ${path} failed (404)`);
       if (runs[1] !== file || mode === 'none') return { workflow_runs: [] };
       const run = {
         id: 100 + releases.indexOf(releases.find((r) => r.tag_name === t)), run_number: 1, path: `.github/workflows/${file}`, head_sha: runs[2], head_branch: t,
@@ -98,13 +99,35 @@ test('the feed lives in its own folder of the Pages site', () => {
   assert.equal(FEED_URL, 'https://dilla-chat.github.io/dilla/releases/releases.json');
 });
 
-test('kinds: v* is a server release, desktop-gpui-v* a desktop release, anything else is no release', () => {
+// internal/releasefeed's tag rules exactly (release split, Task 6): a server release is v<version> below 0.2.0 and
+// server-v<version> from 0.2.0 on (ServerTag); a desktop release is desktop-gpui-v<version>, or desktop-v<version> from
+// 0.2.0 on, so Electron's desktop-v0.1.0-beta.5 is none. build refuses what dillad would skip.
+test('kinds: v* below 0.2.0 and server-v* from 0.2.0 are server releases, desktop-gpui-v* and desktop-v* from 0.2.0 desktop ones', () => {
   assert.deepEqual(kindOf('v0.1.0-gpui14'), { kind: 'server', version: '0.1.0-gpui14' });
-  assert.deepEqual(kindOf('v1.2.3'), { kind: 'server', version: '1.2.3' });
+  assert.deepEqual(kindOf('v0.1.9'), { kind: 'server', version: '0.1.9' });
+  assert.deepEqual(kindOf('server-v0.2.0'), { kind: 'server', version: '0.2.0' });
+  assert.deepEqual(kindOf('server-v0.2.0-rc.1'), { kind: 'server', version: '0.2.0-rc.1' });
+  assert.deepEqual(kindOf('server-v1.2.3'), { kind: 'server', version: '1.2.3' });
+  assert.deepEqual(kindOf('server-v0.10.0'), { kind: 'server', version: '0.10.0' });
   assert.deepEqual(kindOf('desktop-gpui-v0.2.0-alpha.13'), { kind: 'desktop', version: '0.2.0-alpha.13' });
-  for (const tag of ['desktop-v0.1.0-beta.5', 'v1.2', 'vnext', 'v01.2.3', 'release-1', 'v1.2.3 ', 'desktop-gpui-v1', 'xv1.2.3', 'v1.2.3-', 'v1.2.3-a..b', '']) {
+  assert.deepEqual(kindOf('desktop-gpui-v0.1.0-alpha.1'), { kind: 'desktop', version: '0.1.0-alpha.1' });
+  assert.deepEqual(kindOf('desktop-v0.2.0-alpha.29'), { kind: 'desktop', version: '0.2.0-alpha.29' });
+  assert.deepEqual(kindOf('desktop-v1.0.0'), { kind: 'desktop', version: '1.0.0' });
+  for (const tag of ['desktop-v0.1.0-beta.5', 'desktop-v0.1.9', 'v0.2.0', 'v1.2.3', 'v0.2.0-rc.1', 'server-v0.1.1', 'server-v0.0.0-dryrun.1', 'v1.2', 'vnext', 'v01.2.3', 'server-v01.2.3',
+    'release-1', 'v0.1.3 ', 'desktop-gpui-v1', 'xv0.1.3', 'v0.1.3-', 'v0.1.3-a..b', 'server-v', 'desktop-v', '']) {
     assert.equal(kindOf(tag), null, tag);
   }
+});
+
+test('build refuses an entry dillad would skip, so the signer never lists a release a reader drops', () => {
+  const { privateKey, trust } = testKey();
+  for (const [tag, kind, version] of [['desktop-v0.1.0-beta.5', 'desktop', '0.1.0-beta.5'], ['v0.2.0', 'server', '0.2.0'], ['server-v0.1.1', 'server', '0.1.1'], ['nightly', 'tool', '1.0.0']]) {
+    const entry = { tag, kind, version, title: tag, publishedAt: '2026-12-01T00:00:00Z', body: '' };
+    assert.throws(() => build([entry], { privateKey, trust, now: NOW }), /feed entry 0: not a server or desktop release/, tag);
+  }
+  // The error names the entry by index, never by its tag.
+  const entry = { tag: 'v0.2.0', kind: 'server', version: '0.2.0', title: 't', publishedAt: '2026-12-01T00:00:00Z', body: '' };
+  assert.throws(() => build([entry], { privateKey, trust, now: NOW }), (error) => !error.message.includes('v0.2.0'));
 });
 
 test('builds the newest 20 releases, newest first, by kind', async () => {
@@ -172,11 +195,11 @@ test('keeps each body byte for byte', () => {
     'x'.repeat(MAX_BODY_BYTES),
   ];
   const releases = bodies.map((body, i) => release(`v0.1.${i}`, i, { body }));
-  releases.push({ ...release('v0.2.0', 9), body: null });
+  releases.push({ ...release('v0.1.9', 9), body: null });
   const doc = verify(...Object.values(build(entriesFrom(releases), { privateKey, trust, now: NOW })), trust, { now: NOW });
   const byTag = Object.fromEntries(doc.releases.map((r) => [r.tag, r.body]));
   bodies.forEach((body, i) => assert.equal(byTag[`v0.1.${i}`], body));
-  assert.equal(byTag['v0.2.0'], '');
+  assert.equal(byTag['v0.1.9'], '');
 });
 
 test('a body over 64 KiB is cut at a character, the same way every time', () => {
@@ -219,7 +242,7 @@ test('verify refuses an unsigned, tampered, expired or non-releases document', (
   refuses((d) => { d.format = 2; }, /format is not 1/);
   refuses((d) => { d.version = '0.1.0'; }, /fields/);
   refuses((d) => { d.expiresAt = new Date(NOW.getTime() + 94 * 86400000).toISOString(); }, /dates are invalid/);
-  refuses((d) => { d.releases[0].kind = 'desktop'; }, /tag .* is not a desktop release/);
+  refuses((d) => { d.releases[0].kind = 'desktop'; }, /feed entry 0: not a server or desktop release/);
   refuses((d) => { d.releases[0].version = '0.1.0-gpui15'; }, /version/);
   refuses((d) => { d.releases[0].body = 'x'.repeat(MAX_BODY_BYTES + 1); }, /body .* over 64 KiB/);
   refuses((d) => { d.releases[0].title = 't'.repeat(MAX_TITLE_BYTES + 1); }, /title/);
@@ -255,7 +278,7 @@ test('build refuses a signer the trust file does not pin', () => {
   assert.throws(() => build([], { privateKey, trust: own, now: NOW }), /no release/);
   // build signs entries, never raw releases: a list that is not the feed's entries is refused.
   assert.throws(() => build([release('v0.1.0', 1)], { privateKey, trust: own, now: NOW }), /entry fields/);
-  assert.throws(() => build([...entriesFrom([release('v0.1.0', 1), release('v0.2.0', 2)])].reverse(), { privateKey, trust: own, now: NOW }), /newest first/);
+  assert.throws(() => build([...entriesFrom([release('v0.1.0', 1), release('server-v0.2.0', 2)])].reverse(), { privateKey, trust: own, now: NOW }), /newest first/);
 });
 
 test('signs only releases made by the release workflows from main', async () => {
@@ -291,14 +314,58 @@ test('signs only releases made by the release workflows from main', async () => 
     'skipping v0.1.0-botlike: not made by github-actions[bot]',
     'skipping v0.1.0-offmain: its commit is not on main',
     'skipping desktop-gpui-v0.2.0-alpha.13: its commit is not on main',
-    'skipping v0.1.0-norun: no green release.yml release job for the tag and its commit',
-    'skipping v0.1.0-red: no green release.yml release job for the tag and its commit',
-    'skipping desktop-gpui-v0.2.0-alpha.12: no green desktop-gpui-release.yml for the tag and its commit',
+    'skipping v0.1.0-norun: no green release.yml or server-release.yml release job for the tag and its commit',
+    'skipping v0.1.0-red: no green release.yml or server-release.yml release job for the tag and its commit',
+    'skipping desktop-gpui-v0.2.0-alpha.12: no green desktop-gpui-release.yml or desktop-release.yml run for the tag and its commit',
     'skipping v0.1.0-notag: its tag does not resolve to a commit',
   ]);
-  assert.deepEqual(PROVENANCE, { server: { file: 'release.yml', job: 'release' }, desktop: { file: 'desktop-gpui-release.yml', job: null } });
   // An API failure is never a skip: the list is not shortened silently.
   const broken = async (path) => { if (path.includes('/compare/')) throw new Error('GitHub API GET /compare failed (500)'); return api(path); };
+  await assert.rejects(vetReleases(releases, { repo: REPO, api: broken }), /failed \(500\)/);
+});
+
+// The release split renamed release.yml to server-release.yml and desktop-gpui-release.yml to desktop-release.yml: a
+// release either made is vetted, whatever its tag's format, so the releases published before the rename still list.
+test('vet accepts a release made by either the old or the renamed workflow', async () => {
+  assert.deepEqual(PROVENANCE, {
+    server: [{ file: 'release.yml', job: 'release' }, { file: 'server-release.yml', job: 'release' }],
+    desktop: [{ file: 'desktop-gpui-release.yml', job: null }, { file: 'desktop-release.yml', job: null }],
+  });
+  const releases = [
+    release('desktop-v0.2.0-alpha.29', 9),
+    release('server-v0.2.0', 8),
+    release('desktop-gpui-v0.2.0-alpha.28', 7, { body: 'bridge\n' }),
+    release('v0.1.0-gpui17', 6),
+    release('server-v0.2.1', 5),
+    release('desktop-gpui-v0.2.0-alpha.27', 4),
+    release('v0.1.0-gpui16', 3),
+    release('desktop-v0.2.0-alpha.30', 2),
+  ];
+  const over = {
+    'desktop-gpui-v0.2.0-alpha.28': { file: 'desktop-release.yml' }, // the bridge, tagged in the old format, built by the renamed file
+    'v0.1.0-gpui17': { file: 'server-release.yml' },
+    'server-v0.2.1': { run: 'red' }, // its server-release.yml release job failed
+    'desktop-gpui-v0.2.0-alpha.27': { missing: ['desktop-release.yml'] }, // a workflow file GitHub does not know lists no run
+    'v0.1.0-gpui16': { missing: ['server-release.yml'] },
+    'desktop-v0.2.0-alpha.30': { file: 'desktop-gpui-sign.yml' }, // only a workflow of PROVENANCE makes a release
+  };
+  const { api } = fakeApi(releases, over);
+  const warnings = [];
+  const entries = await vetReleases(releases, { repo: REPO, api, warn: (line) => warnings.push(line) });
+  assert.deepEqual(entries.map((e) => [e.tag, e.kind, e.version]), [
+    ['desktop-v0.2.0-alpha.29', 'desktop', '0.2.0-alpha.29'],
+    ['server-v0.2.0', 'server', '0.2.0'],
+    ['desktop-gpui-v0.2.0-alpha.28', 'desktop', '0.2.0-alpha.28'],
+    ['v0.1.0-gpui17', 'server', '0.1.0-gpui17'],
+    ['desktop-gpui-v0.2.0-alpha.27', 'desktop', '0.2.0-alpha.27'],
+    ['v0.1.0-gpui16', 'server', '0.1.0-gpui16'],
+  ]);
+  assert.deepEqual(warnings, [
+    'skipping server-v0.2.1: no green release.yml or server-release.yml release job for the tag and its commit',
+    'skipping desktop-v0.2.0-alpha.30: no green desktop-gpui-release.yml or desktop-release.yml run for the tag and its commit',
+  ]);
+  // Any other failure of a run listing is never a skip.
+  const broken = async (path) => { if (path.includes('/workflows/desktop-release.yml/')) throw new Error(`GitHub API GET ${path} failed (500)`); return api(path); };
   await assert.rejects(vetReleases(releases, { repo: REPO, api: broken }), /failed \(500\)/);
 });
 
@@ -368,7 +435,7 @@ test('fetch needs no key and build needs no network: the key and the API never m
   // A tampered list is refused before anything is written.
   const tampered = join(dir, 'tampered.json');
   await writeFile(tampered, JSON.stringify([{ tag: 'v9.9.9', kind: 'desktop', version: '9.9.9', title: 't', publishedAt: '2026-12-01T00:00:00Z', body: '' }]));
-  await assert.rejects(buildCommand(tampered, join(out, 'z'), { env: { DESKTOP_METADATA_KEY_A: der }, trust, now: NOW }), /not a desktop release/);
+  await assert.rejects(buildCommand(tampered, join(out, 'z'), { env: { DESKTOP_METADATA_KEY_A: der }, trust, now: NOW }), /not a server or desktop release/);
 });
 
 test('the source of truth is the newest 20 vetted tags and the newest vetted desktop version', async () => {

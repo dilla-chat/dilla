@@ -11,7 +11,8 @@
 # Order: strip a copy of the binary, check the glibc floor (2.39) and the absence of test-only code, build the AppDir,
 # the AppImage, the tarball, the deb and rpm, then the AUR recipe from the tarball.
 #
-# Usage: desktop-gpui-package-linux.sh <version> <binary> <out-dir>
+# Usage: desktop-gpui-package-linux.sh <version> <binary> <out-dir> <tag>
+#   <tag> is the release tag the AUR recipe downloads the tarball from (desktop-v<version> or desktop-gpui-v<version>).
 # Environment:
 #   DILLA_APPIMAGE_RUNTIME   the pinned type2 runtime (install-ci-tool.sh appimage-runtime); required
 #   DILLA_WEBRTC_LICENSE     libwebrtc's LICENSE.md (default: $LK_CUSTOM_WEBRTC/LICENSE.md, from fetch-libwebrtc.sh)
@@ -20,10 +21,11 @@
 #   SOURCE_DATE_EPOCH        the tarball's file times (default: 0)
 set -euo pipefail
 
-[ "$#" -eq 3 ] || { echo 'usage: desktop-gpui-package-linux.sh <version> <binary> <out-dir>' >&2; exit 1; }
+[ "$#" -eq 4 ] || { echo 'usage: desktop-gpui-package-linux.sh <version> <binary> <out-dir> <tag>' >&2; exit 1; }
 version=$1
 binary=$2
 out=$3
+tag=$4
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 linux=$root/clients/desktop/packaging/linux
 appimagetool=${DILLA_APPIMAGETOOL:-appimagetool}
@@ -114,7 +116,7 @@ tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric
   "$nfpm" package --config "$linux/nfpm.yaml" --packager rpm --target "$out/$base.rpm")
 
 # 8: the AUR recipe, pinning the tarball (a release asset only: nothing publishes it).
-node "$root/scripts/desktop-gpui-aur.mjs" recipe "$version" "$out/$base.tar.gz" "$out" >/dev/null
+node "$root/scripts/desktop-gpui-aur.mjs" recipe "$version" "$out/$base.tar.gz" "$out" "$tag" >/dev/null
 
 # Exactly the five assets, each non-empty.
 for asset in "${assets[@]}"; do

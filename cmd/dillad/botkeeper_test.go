@@ -154,7 +154,7 @@ func TestUnsafeTestTagStaysInItsTests(t *testing.T) {
 		"cmd/dillad/botkeeper.go":                true,
 		"cmd/dillad/botkeeper_linux_test.go":     true,
 		"cmd/dillad/botkeeper_test.go":           true,
-		".github/workflows/release.yml":          true,
+		".github/workflows/server-release.yml":   true,
 		".github/workflows/server.yml":           true,
 		"scripts/check-ci-workflow.mjs":          true,
 		"scripts/check-ci-workflow.test.mjs":     true,

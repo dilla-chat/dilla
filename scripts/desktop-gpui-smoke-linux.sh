@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install-and-launch smoke tests of the Linux release assets (GPUI release plan, Task 6), run as root inside a clean
-# distribution container by desktop-gpui-release.yml's smoke job (and by hand with podman or docker):
+# distribution container by desktop-release.yml's smoke job (and by hand with podman or docker):
 #
 #   docker run --rm -v "$PWD:/w" -w /w ubuntu:24.04 bash scripts/desktop-gpui-smoke-linux.sh ubuntu-deb 0.2.0-alpha.1 dist
 #
@@ -15,7 +15,8 @@
 #   fedora-upgrade  the same with beta.5's rpm (its %postun must not break the upgrade)
 #   launch          the AppImage starts under Xvfb on lavapipe with a GNOME Keyring in a D-Bus session, has its
 #                   window (class chat.dilla.Dilla) up and is still alive after 10 s, and exits on SIGTERM
-# The upgrade checks read beta.5's packages from <beta5-dir>, checked against their pinned SHA-256 here.
+# The upgrade checks read beta.5's packages from <beta5-dir>, checked against their pinned SHA-256 here. arch-aur
+# verifies the recipe against the release tag in DILLA_RELEASE_TAG (desktop-v<version> or desktop-gpui-v<version>).
 #
 # Usage: desktop-gpui-smoke-linux.sh <check> <version> <assets-dir> [<beta5-dir>]
 set -euo pipefail
@@ -122,7 +123,7 @@ case "$check" in
     ;;
   arch-aur)
     pacman -Syu --noconfirm --needed base-devel namcap nodejs
-    node "$root/scripts/desktop-gpui-aur.mjs" verify "$version" "$assets/$base.tar.gz" "$assets/$base.aur.tar.gz"
+    node "$root/scripts/desktop-gpui-aur.mjs" verify "$version" "$assets/$base.tar.gz" "$assets/$base.aur.tar.gz" "${DILLA_RELEASE_TAG:?set DILLA_RELEASE_TAG to the release tag}"
     build=$(mktemp -d)
     tar -xzf "$assets/$base.aur.tar.gz" -C "$build"
     # makepkg takes a source file already beside the PKGBUILD instead of downloading it; the recipe's sha256sums

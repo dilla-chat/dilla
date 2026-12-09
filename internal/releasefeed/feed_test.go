@@ -129,6 +129,8 @@ func TestAValidFeedVerifies(t *testing.T) {
 		t.Fatalf("dates = %v, %v", got.PublishedAt, got.ExpiresAt)
 	}
 	want := []struct{ tag, kind, version, title string }{
+		{"desktop-v0.2.0-alpha.29", "desktop", "0.2.0-alpha.29", "Desktop 0.2.0-alpha.29"},
+		{"server-v0.2.0", "server", "0.2.0", "server-v0.2.0"},
 		{"desktop-gpui-v0.2.0-alpha.14", "desktop", "0.2.0-alpha.14", "Desktop 0.2.0-alpha.14 \u2014 \"quotes\" & <tags>"},
 		{"v0.1.0-gpui15", "server", "0.1.0-gpui15", "v0.1.0-gpui15"},
 		{"v0.1.0-gpui14", "server", "0.1.0-gpui14", "v0.1.0-gpui14"},
@@ -143,17 +145,20 @@ func TestAValidFeedVerifies(t *testing.T) {
 			t.Errorf("release %d = %q %q %q %q, want %+v", i, r.Tag, r.Kind, r.Version, r.Title, w)
 		}
 	}
-	if body := got.Releases[0].Body; body != "## What\u2019s new\n\n- a \\ backslash, a\ttab, a \u0001 control\n- <b>not html</b> & more\u2028line separator\n- \U0001F680 launch\n" {
+	if got.Skipped != 0 {
+		t.Errorf("skipped = %d, want 0: the signer lists only entries a reader keeps", got.Skipped)
+	}
+	if body := got.Releases[2].Body; body != "## What\u2019s new\n\n- a \\ backslash, a\ttab, a \u0001 control\n- <b>not html</b> & more\u2028line separator\n- \U0001F680 launch\n" {
 		t.Errorf("body 0 = %q", body)
 	}
-	if cut := got.Releases[1].Body; len(cut) > 64<<10 || !strings.HasSuffix(cut, "\n\n\u2026") {
+	if cut := got.Releases[3].Body; len(cut) > 64<<10 || !strings.HasSuffix(cut, "\n\n\u2026") {
 		t.Errorf("the cut body is %d bytes and ends %q", len(cut), cut[len(cut)-8:])
 	}
-	if got.Releases[2].Body != "" {
-		t.Errorf("an empty body reads %q", got.Releases[2].Body)
+	if got.Releases[4].Body != "" {
+		t.Errorf("an empty body reads %q", got.Releases[4].Body)
 	}
-	if !got.Releases[1].PublishedAt.Equal(time.Date(2026, 12, 5, 21, 49, 41, 0, time.UTC)) {
-		t.Errorf("entry publishedAt = %v", got.Releases[1].PublishedAt)
+	if !got.Releases[3].PublishedAt.Equal(time.Date(2026, 12, 5, 21, 49, 41, 0, time.UTC)) {
+		t.Errorf("entry publishedAt = %v", got.Releases[3].PublishedAt)
 	}
 	// The trailing newline of the .sig file is optional.
 	if _, err := releasefeed.Verify(feed, bytes.TrimSuffix(sig, []byte("\n")), keys, fixtureSigned); err != nil {

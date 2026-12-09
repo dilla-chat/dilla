@@ -5,8 +5,8 @@
 // and today's `dillad --desktop-downloads`. So a GPUI deploy rebuilds the site from:
 //   - the live `beta/` files, fetched from the site, checked under beta.5's pins and copied byte for byte;
 //   - the signed GPUI feed from Task 9 (`desktop-gpui-feed.mjs build`) under `gpui-<channel>/`; in a releases-only
-//     run (desktop-gpui-sign.yml dispatched by release.yml) the live `gpui-<channel>/` files instead, checked under the
-//     pinned keys and copied byte for byte (an authentic but expired feed is reported and kept, as beta's is);
+//     build (`build-releases`) the live `gpui-<channel>/` files instead, checked under the pinned keys and copied byte
+//     for byte (an authentic but expired feed is reported and kept, as beta's is);
 //   - the signed releases feed (releases channel plan, Task 13; `releases-feed.mjs build`) under `releases/`. Feed
 //     deploys run one at a time but not in signing order, so when the live `releases/` feed verifies and was signed
 //     later than this run's, the live one is kept: the site never goes back to an older list.
@@ -281,7 +281,7 @@ export function checkTruth({ gpuiVersion, releaseTags, signedAt }, { releaseTags
   const after = (tag) => typeof tag === 'string' && Date.parse(publishedAt[tag]) > signed;
   if (desktopVersion !== null && gpuiVersion !== desktopVersion) {
     if (!after(desktopTag)) {
-      throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-gpui-sign run (clients/desktop/RELEASING.md)`);
+      throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-sign run (clients/desktop/RELEASING.md)`);
     }
     warn(`desktop release ${desktopVersion} was published after this run signed its releases list; its own feed job deploys and checks it`);
   }
@@ -292,7 +292,7 @@ export function checkTruth({ gpuiVersion, releaseTags, signedAt }, { releaseTags
     const missing = expected.filter((tag) => !releaseTags.includes(tag));
     const extra = releaseTags.filter((tag) => !want.includes(tag));
     const diff = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not vetted or no longer newest: ${extra.join(', ')}` : ''].filter(Boolean).join('; ') || 'order differs';
-    throw new Error(`releases.json does not list the newest vetted releases (${diff}): dispatch desktop-gpui-sign.yml on main with releases_only=true (clients/desktop/RELEASING.md)`);
+    throw new Error(`releases.json does not list the newest vetted releases (${diff}): re-sign the releases feed (clients/desktop/RELEASING.md)`);
   }
   for (const tag of newer) warn(`${tag} was published after this run signed its releases list; the feed job queued after this one checks it`);
 }

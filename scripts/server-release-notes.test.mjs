@@ -67,6 +67,22 @@ test('the previous release is the newest published server release of any series'
   assert.equal(previousServerRelease([releases[0], releases[1]], 'v0.1.0-gpui9'), null);
 });
 
+// The release split: server releases are tagged server-v from 0.2.0 on, and the series goes on across the change.
+test('the previous release spans both server tag formats', () => {
+  const releases = [
+    { tagName: 'v0.1.0-gpui16', isDraft: false, publishedAt: '2026-12-07T00:00:00Z' },
+    { tagName: 'v0.1.0-gpui17', isDraft: false, publishedAt: '2026-12-10T00:00:00Z' },
+    { tagName: 'desktop-v0.2.0-alpha.29', isDraft: false, publishedAt: '2026-12-11T00:00:00Z' },
+    { tagName: 'server-v0.2.0', isDraft: false, publishedAt: '2026-12-12T00:00:00Z' },
+    { tagName: 'v0.0.0-dryrun.1', isDraft: true, publishedAt: null },
+    { tagName: 'server-v0.2.1', isDraft: false, publishedAt: '2026-12-14T00:00:00Z' },
+  ];
+  assert.equal(previousServerRelease(releases.slice(0, 4), 'server-v0.2.0'), 'v0.1.0-gpui17');
+  assert.equal(previousServerRelease(releases, 'server-v0.2.1'), 'server-v0.2.0');
+  assert.equal(previousServerRelease(releases, 'server-v0.2.2'), 'server-v0.2.1');
+  assert.equal(previousServerRelease([{ tagName: 'serverv0.2.0', isDraft: false, publishedAt: '2026-12-12T00:00:00Z' }], 'server-v0.2.1'), null);
+});
+
 test('with no previous release every asset is new', () => {
   const section = byteIdentitySection(null, [{ asset: 'dillad-linux-amd64', status: 'changed' }, { asset: 'install.sh', status: 'changed' }]);
   assert.match(section, /^## Files in this first release\n/);

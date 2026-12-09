@@ -356,7 +356,7 @@ test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
   // A newer desktop release is published, but its feed job was cancelled: gpui-alpha is stale.
   await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2' }), /gpui-alpha serves 0\.2\.0-alpha\.1, but the newest vetted desktop release is 0\.2\.0-alpha\.2.*re-run the cancelled feed job/);
   // A server release is missing from the deployed list: a releases-only feed was cancelled.
-  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' }), /releases\.json does not list the newest vetted releases \(missing v0\.1\.0-gpui16\).*releases_only=true/);
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' }), /releases\.json does not list the newest vetted releases \(missing v0\.1\.0-gpui16\).*re-sign the releases feed/);
   // A truth check that cannot reach the API fails too.
   await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => { throw new Error('GitHub API GET /repos failed (500)'); } }), /failed \(500\)/);
 });

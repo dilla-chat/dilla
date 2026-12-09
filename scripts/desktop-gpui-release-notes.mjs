@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// The release notes of a desktop-gpui-v* release (GPUI release plan, Task 6): the alpha banner first, then how to
-// install each asset, how to check them, and the pull requests merged since the previous desktop-gpui-v* tag.
+// The release notes of a desktop release (GPUI release plan, Task 6): the alpha banner first, then how to install
+// each asset, how to check them, and the pull requests merged since the previous desktop release. Desktop releases
+// are tagged desktop-v<version>, or desktop-gpui-v<version> in the old format (release split); the previous one is the
+// highest version at or above 0.2.0 among both, below this one and an ancestor of its commit.
 //
 // Usage: desktop-gpui-release-notes.mjs <version> <commit>   (in a full clone: it reads the tags and the log)
 import { execFileSync } from 'node:child_process';
@@ -9,7 +11,8 @@ import { pathToFileURL } from 'node:url';
 import { linuxPackageVersion } from './desktop-gpui-aur.mjs';
 
 export const REPO = 'dilla-chat/dilla';
-export const TAG_PREFIX = 'desktop-gpui-v';
+/** The desktop release tag formats: the old desktop-gpui-v and, from 0.2.0 on, desktop-v. */
+export const TAG_PREFIXES = Object.freeze(['desktop-gpui-v', 'desktop-v']);
 // Task 7's banner (owner-approved wording): first in every alpha's notes.
 export const BANNER = '**Alpha of the new native Dilla desktop app.** Installing the deb, rpm or AUR package replaces Dilla beta. '
   + 'Your old app data stays on disk but is not used. Dilla signs in as a new device, so keep another signed-in device at hand '
@@ -65,14 +68,53 @@ export function releaseNotes(version, { subjects = [], previousTag = null } = {}
   ].join('\n');
 }
 
-/** The newest desktop-gpui-v* tag (other than `tag`) whose commit is an ancestor of `commit`, or null. */
-function previousTag(tag, commit) {
-  const tags = execFileSync('git', ['tag', '--list', `${TAG_PREFIX}*`, '--sort=-v:refname'], { encoding: 'utf8' }).split('\n').filter(Boolean);
-  for (const t of tags) {
-    if (t === tag) continue;
-    try { execFileSync('git', ['merge-base', '--is-ancestor', t, commit]); return t; } catch { /* not an ancestor */ }
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+/** Semantic-version order of two versions (negative, 0, positive); a version that does not parse throws. */
+export function compareVersions(a, b) {
+  const [pa, pb] = [a, b].map((v) => {
+    const m = SEMVER.exec(v);
+    if (!m) throw new Error(`not a version: ${v}`);
+    return { core: m.slice(1, 4).map(BigInt), pre: m[4] === undefined ? [] : m[4].split('.') };
+  });
+  for (let i = 0; i < 3; i++) if (pa.core[i] !== pb.core[i]) return pa.core[i] < pb.core[i] ? -1 : 1;
+  // A release orders above its prereleases; identifiers compare numerically when both are numbers, else as ASCII.
+  if (!pa.pre.length || !pb.pre.length) return pb.pre.length - pa.pre.length;
+  for (let i = 0; i < Math.min(pa.pre.length, pb.pre.length); i++) {
+    const [x, y] = [pa.pre[i], pb.pre[i]];
+    if (x === y) continue;
+    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (nx && ny) return BigInt(x) < BigInt(y) ? -1 : 1;
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
   }
-  return null;
+  return pa.pre.length - pb.pre.length;
+}
+
+/** The version of a desktop release tag at or above 0.2.0 (either format), or null. */
+function desktopVersionOf(tag) {
+  const prefix = TAG_PREFIXES.find((p) => tag.startsWith(p));
+  const version = prefix === undefined ? '' : tag.slice(prefix.length);
+  return SEMVER.test(version) && compareVersions(version, '0.2.0-0') >= 0 ? version : null;
+}
+
+/**
+ * The previous desktop release tag of `version`: among `tags`, the highest version at or above 0.2.0 that is below
+ * `version` and whose tag `isAncestor` accepts, compared as versions (never as tag strings); null when there is none.
+ */
+export function previousDesktopTag(tags, version, isAncestor) {
+  const candidates = tags.map((tag) => ({ tag, version: desktopVersionOf(tag) }))
+    .filter((c) => c.version !== null && compareVersions(c.version, version) < 0)
+    .sort((a, b) => compareVersions(b.version, a.version));
+  return candidates.find((c) => isAncestor(c.tag))?.tag ?? null;
+}
+
+/** previousDesktopTag over this clone's tags, with git deciding ancestry. */
+function previousTag(version, commit) {
+  const tags = execFileSync('git', ['tag', '--list', ...TAG_PREFIXES.map((p) => `${p}*`)], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  return previousDesktopTag(tags, version, (t) => {
+    try { execFileSync('git', ['merge-base', '--is-ancestor', t, commit]); return true; } catch { return false; }
+  });
 }
 
 // Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
@@ -82,7 +124,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.error('usage: desktop-gpui-release-notes.mjs <version> <commit sha>');
     process.exit(1);
   }
-  const prev = previousTag(`${TAG_PREFIX}${version}`, commit);
+  const prev = previousTag(version, commit);
   const range = prev ? `${prev}..${commit}` : commit;
   // Without a previous alpha, only this commit's subject: the whole history is not this release's change list.
   const subjects = execFileSync('git', ['log', '--format=%s', ...(prev ? [] : ['-1']), range], { encoding: 'utf8' }).split('\n');

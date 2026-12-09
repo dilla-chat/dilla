@@ -1,11 +1,14 @@
-name: desktop gpui release
+name: desktop release
 # A GitHub prerelease of the native Dilla desktop app (clients/desktop, crate dilla-desktop) for a tag
-# desktop-gpui-v<X.Y.Z>-alpha.<N> (GPUI release plan, Milestone 1: Linux x86_64 alpha). Its assets:
+# desktop-v<X.Y.Z>-alpha.<N>, or desktop-gpui-v<X.Y.Z>-alpha.<N> in the old format (GPUI release plan, Milestone 1:
+# Linux x86_64 alpha; release split, 2026-12-09). Both formats need a version of 0.2.0 or later, so Electron's
+# desktop-v0.1.0-beta.5 is never one; the one exception is the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9), only in the
+# old format because a desktop-v* tag cannot be deleted. Its assets:
 #   dilla-<v>-linux-x64.AppImage, .tar.gz, .deb, .rpm, .aur.tar.gz (the AUR recipe, a release asset only: nothing here
 #   or anywhere publishes it to the AUR) and SHA256SUMS over the five, each with a GitHub build-provenance attestation.
 #
 # This workflow is keyless. A tag run uses the workflow file at the tagged commit, so it reads no secret and enters no
-# environment. It leaves the release a DRAFT: main's own workflow_run workflow, desktop-gpui-sign.yml (Milestone 2),
+# environment. It leaves the release a DRAFT: main's own workflow_run workflow, desktop-sign.yml (Milestone 2),
 # adds the macOS and Windows assets, signs the update feed, completes SHA256SUMS and only then publishes it.
 #
 # The jobs, in order, each needing the ones before it:
@@ -21,18 +24,18 @@ name: desktop gpui release
 #                `dilla-desktop --version`; upgrades beta.5's deb and rpm in place; launches the AppImage under Xvfb
 #                (scripts/desktop-gpui-smoke-linux.sh)
 #   publish      a draft prerelease with the six files, re-downloaded and checked against SHA256SUMS, and left a
-#                draft: releases here are immutable once published, and desktop-gpui-sign.yml publishes it complete
+#                draft: releases here are immutable once published, and desktop-sign.yml publishes it complete
 #
 # workflow_dispatch rebuilds the release of an existing tag that has none yet (say, after a failed run): choose the
 # tag itself as the ref in "Use workflow from" and type the same tag; the tag job refuses a mismatch. A release that
 # already exists (draft or published) is refused; delete a draft first to rebuild it (clients/desktop/RELEASING.md).
 on:
   push:
-    tags: ['desktop-gpui-v*']
+    tags: ['desktop-gpui-v*', 'desktop-v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: the existing tag to release, e.g. desktop-gpui-v0.2.0-alpha.1 (run the workflow from that tag)
+        description: the existing tag to release, e.g. desktop-v0.2.0-alpha.29 (run the workflow from that tag)
         required: true
         type: string
 concurrency:
@@ -67,8 +70,13 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          [[ "$tag" =~ ^desktop-gpui-v([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]] || { echo "GPUI release tags look like desktop-gpui-v0.2.0-alpha.1, got: $tag"; exit 1; }
-          version="${BASH_REMATCH[1]}"
+          [[ "$tag" =~ ^(desktop-gpui-v|desktop-v)((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*))$ ]] || { echo "desktop release tags look like desktop-v0.2.0-alpha.29, got: $tag"; exit 1; }
+          version="${BASH_REMATCH[2]}"
+          # 0.2.0 or later (desktop-v0.1.0-beta.5 was Electron's); the D9 dry run only as desktop-gpui-v0.0.0-alpha.0,
+          # since a desktop-v* tag cannot be deleted.
+          if [ "${BASH_REMATCH[3]}" -eq 0 ] && [ "${BASH_REMATCH[4]}" -lt 2 ] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then
+            echo "a desktop release is 0.2.0 or later, got: $tag"; exit 1
+          fi
           test "$GITHUB_REF" = "refs/tags/$tag" || { echo "run the workflow from the tag $tag itself, not from $GITHUB_REF"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$tag points at $GITHUB_SHA, which is not on main; only main is released"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -104,6 +112,7 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.tag.outputs.version }}
+      TAG: ${{ needs.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -175,7 +184,7 @@ jobs:
       - name: Package the five Linux assets
         run: |
           export DILLA_APPIMAGE_RUNTIME="$RUNNER_TEMP/dilla-ci-tools/appimage-runtime-x86_64"
-          bash scripts/desktop-gpui-package-linux.sh "$VERSION" target/release/dilla-desktop dist
+          bash scripts/desktop-gpui-package-linux.sh "$VERSION" target/release/dilla-desktop dist "$TAG"
       - name: SHA256SUMS
         working-directory: dist
         run: |
@@ -238,9 +247,10 @@ jobs:
           CHECK: ${{ matrix.check }}
           IMAGE: ${{ matrix.image }}
           VERSION: ${{ needs.tag.outputs.version }}
+          DILLA_RELEASE_TAG: ${{ needs.tag.outputs.tag }}
         run: |
           mkdir -p beta5
-          docker run --rm -v "$PWD:/w:ro" -w /w "$IMAGE" bash scripts/desktop-gpui-smoke-linux.sh "$CHECK" "$VERSION" dist beta5
+          docker run --rm -e DILLA_RELEASE_TAG -v "$PWD:/w:ro" -w /w "$IMAGE" bash scripts/desktop-gpui-smoke-linux.sh "$CHECK" "$VERSION" dist beta5
 
   publish:
     runs-on: ubuntu-24.04
@@ -272,7 +282,7 @@ jobs:
         env:
           SHA: ${{ needs.tag.outputs.sha }}
         run: node scripts/desktop-gpui-release-notes.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/notes.md"
-      # A draft: a published release is immutable, so desktop-gpui-sign.yml publishes it once the macOS and Windows
+      # A draft: a published release is immutable, so desktop-sign.yml publishes it once the macOS and Windows
       # files are attached too. This workflow never publishes.
       - name: Create the draft prerelease with every asset
         env:

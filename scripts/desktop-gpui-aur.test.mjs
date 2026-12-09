@@ -12,6 +12,7 @@ import { aurRecipe, linuxPackageVersion, recipeArchive, verifyAurRecipe, writeAu
 const dir = mkdtempSync(join(tmpdir(), 'dilla-gpui-aur-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const V = '0.2.0-alpha.1';
+const TAG = `desktop-gpui-v${V}`;
 const SHA = 'a'.repeat(64);
 let n = 0;
 function tarball(bytes = 'release tarball bytes', version = V) {
@@ -46,7 +47,7 @@ test('the deb version sorts above beta.5 by dpkg\'s tilde rule, the rpm release 
 });
 
 test('the recipe is dilla-bin, provides and conflicts dilla, and pins the release tarball', () => {
-  const { PKGBUILD, '.SRCINFO': srcinfo } = aurRecipe(V, SHA);
+  const { PKGBUILD, '.SRCINFO': srcinfo } = aurRecipe(V, SHA, TAG);
   for (const line of ['pkgname=dilla-bin', 'pkgver=0.2.0alpha1', 'pkgrel=1', "pkgdesc='Dilla desktop client'", "provides=('dilla')", "conflicts=('dilla')", "options=('!strip' '!debug')", `sha256sums=('${SHA}')`,
     "source=('dilla-0.2.0-alpha.1-linux-x64.tar.gz::https://github.com/dilla-chat/dilla/releases/download/desktop-gpui-v0.2.0-alpha.1/dilla-0.2.0-alpha.1-linux-x64.tar.gz')",
     "depends=('glibc' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'alsa-lib' 'libpipewire' 'glib2' 'vulkan-icd-loader' 'wayland' 'libx11' 'libdrm' 'mesa' 'xdg-utils' 'hicolor-icon-theme')"]) {
@@ -59,11 +60,11 @@ test('the recipe is dilla-bin, provides and conflicts dilla, and pins the releas
   for (const line of ['pkgbase = dilla-bin', '\tpkgver = 0.2.0alpha1', '\tprovides = dilla', '\tconflicts = dilla', `\tsha256sums = ${SHA}`, 'pkgname = dilla-bin']) {
     assert.ok(srcinfo.split('\n').includes(line), line);
   }
-  assert.throws(() => aurRecipe(V, 'A'.repeat(64)), /invalid tarball SHA-256/);
+  assert.throws(() => aurRecipe(V, 'A'.repeat(64), TAG), /invalid tarball SHA-256/);
 });
 
 test('the recipe installs the desktop entry, metainfo and icons under chat.dilla.Dilla, never dev.dilla.desktop', () => {
-  const { PKGBUILD } = aurRecipe(V, SHA);
+  const { PKGBUILD } = aurRecipe(V, SHA, TAG);
   assert.match(PKGBUILD, /install -Dm644 chat\.dilla\.Dilla\.desktop "\$pkgdir\/usr\/share\/applications\/chat\.dilla\.Dilla\.desktop"/);
   assert.match(PKGBUILD, /install -Dm644 chat\.dilla\.Dilla\.metainfo\.xml "\$pkgdir\/usr\/share\/metainfo\/chat\.dilla\.Dilla\.metainfo\.xml"/);
   assert.ok(!PKGBUILD.includes('dev.dilla.desktop'));
@@ -73,7 +74,7 @@ test('the recipe installs the desktop entry, metainfo and icons under chat.dilla
 // desktop entry names its binary in Exec= (the canonical path of Exec's first word against /proc/<pid>/exe) and lists
 // them in X-KDE-Wayland-Interfaces. The recipe's package() runs here over a stand-in tarball directory.
 test('the installed entry names /opt/Dilla/dilla-desktop and lists the KWin protocols', () => {
-  const { PKGBUILD } = aurRecipe(V, SHA);
+  const { PKGBUILD } = aurRecipe(V, SHA, TAG);
   const work = mkdtempSync(join(tmpdir(), 'dilla-aur-package-'));
   try {
     const src = join(work, 'src', `dilla-${V}`);
@@ -100,7 +101,7 @@ test('the installed entry names /opt/Dilla/dilla-desktop and lists the KWin prot
 });
 
 test('the recipe archive is reproducible and holds exactly .SRCINFO and PKGBUILD', () => {
-  const files = aurRecipe(V, SHA);
+  const files = aurRecipe(V, SHA, TAG);
   assert.deepEqual(recipeArchive(files), recipeArchive(files));
   const out = newDir();
   writeFileSync(join(out, 'r.tar.gz'), recipeArchive(files));
@@ -118,22 +119,22 @@ test('the recipe archive is reproducible and holds exactly .SRCINFO and PKGBUILD
 test('writeAurRecipe pins the tarball it is given, and verify accepts only that tarball', async () => {
   const t = tarball();
   const out = newDir();
-  const archive = await writeAurRecipe(V, t, out);
+  const archive = await writeAurRecipe(V, t, out, TAG);
   assert.equal(archive, join(out, 'dilla-0.2.0-alpha.1-linux-x64.aur.tar.gz'));
   const sha = createHash('sha256').update(readFileSync(t)).digest('hex');
   const extracted = newDir();
   spawnSync('tar', ['-xzf', archive, '-C', extracted]);
   assert.match(readFileSync(join(extracted, 'PKGBUILD'), 'utf8'), new RegExp(`sha256sums=\\('${sha}'\\)`));
-  await verifyAurRecipe(V, t, archive);
-  await assert.rejects(verifyAurRecipe(V, tarball('another tarball'), archive), /does not pin/);
-  await assert.rejects(writeAurRecipe(V, t, out), /EEXIST/, 'never overwrites');
-  await assert.rejects(writeAurRecipe(V, tarball('x', '0.2.0-alpha.2'), newDir()), /does not match the version/);
+  await verifyAurRecipe(V, t, archive, TAG);
+  await assert.rejects(verifyAurRecipe(V, tarball('another tarball'), archive, TAG), /does not pin/);
+  await assert.rejects(writeAurRecipe(V, t, out, TAG), /EEXIST/, 'never overwrites');
+  await assert.rejects(writeAurRecipe(V, tarball('x', '0.2.0-alpha.2'), newDir(), TAG), /does not match the version/);
 });
 
 test('verify refuses an extra member, a missing member and an oversized archive', async () => {
   const t = tarball();
   const sha = createHash('sha256').update(readFileSync(t)).digest('hex');
-  const files = aurRecipe(V, sha);
+  const files = aurRecipe(V, sha, TAG);
   const cases = {
     extra: recipeArchive({ ...files, 'evil.install': 'rm -rf /' }),
     missing: recipeArchive({ PKGBUILD: files.PKGBUILD }),
@@ -144,7 +145,7 @@ test('verify refuses an extra member, a missing member and an oversized archive'
   for (const [name, bytes] of Object.entries(cases)) {
     const archive = join(newDir(), 'r.aur.tar.gz');
     writeFileSync(archive, bytes);
-    await assert.rejects(verifyAurRecipe(V, t, archive), /AUR recipe/i, name);
+    await assert.rejects(verifyAurRecipe(V, t, archive, TAG), /AUR recipe/i, name);
   }
 });
 
@@ -152,4 +153,30 @@ test('the CLI prints the package versions', () => {
   const r = spawnSync(process.execPath, [new URL('./desktop-gpui-aur.mjs', import.meta.url).pathname, 'versions', V], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'DEB_VERSION=0.2.0~alpha.1\nDEB_RELEASE=1\nRPM_VERSION=0.2.0\nRPM_RELEASE=0.alpha.1.1\nAUR_PKGVER=0.2.0alpha1\n');
+});
+
+// The release split: the tarball is downloaded from the release's own tag, desktop-gpui-v (the old format) or desktop-v
+// (0.2.0 on), which the caller names; the recipe never rebuilds it from a prefix.
+test('the source URL is the release tag\'s, in either format, and a recipe pins its tag', async () => {
+  const url = (tag) => `source=('dilla-0.2.0-alpha.29-linux-x64.tar.gz::https://github.com/dilla-chat/dilla/releases/download/${tag}/dilla-0.2.0-alpha.29-linux-x64.tar.gz')`;
+  for (const tag of ['desktop-v0.2.0-alpha.29', 'desktop-gpui-v0.2.0-alpha.29']) {
+    const { PKGBUILD, '.SRCINFO': srcinfo } = aurRecipe('0.2.0-alpha.29', SHA, tag);
+    assert.ok(PKGBUILD.split('\n').includes(url(tag)), tag);
+    assert.ok(srcinfo.includes(`\tsource = dilla-0.2.0-alpha.29-linux-x64.tar.gz::https://github.com/dilla-chat/dilla/releases/download/${tag}/`), tag);
+  }
+  for (const tag of ['desktop-v0.2.0-alpha.28', 'v0.2.0-alpha.29', 'server-v0.2.0-alpha.29', '', undefined]) {
+    assert.throws(() => aurRecipe('0.2.0-alpha.29', SHA, tag), /the release tag does not name the version/, String(tag));
+  }
+  // desktop-v is a GPUI release only from 0.2.0 on (Electron's desktop-v0.1.0-beta.5 is none).
+  assert.throws(() => aurRecipe('0.1.9-alpha.1', SHA, 'desktop-v0.1.9-alpha.1'), /the release tag does not name the version/);
+  assert.ok(aurRecipe('0.1.9-alpha.1', SHA, 'desktop-gpui-v0.1.9-alpha.1').PKGBUILD.includes('/download/desktop-gpui-v0.1.9-alpha.1/'));
+  // A recipe made for one tag does not verify as another's.
+  const t = tarball('tagged tarball', '0.2.0-alpha.29');
+  const archive = await writeAurRecipe('0.2.0-alpha.29', t, newDir(), 'desktop-v0.2.0-alpha.29');
+  await verifyAurRecipe('0.2.0-alpha.29', t, archive, 'desktop-v0.2.0-alpha.29');
+  await assert.rejects(verifyAurRecipe('0.2.0-alpha.29', t, archive, 'desktop-gpui-v0.2.0-alpha.29'), /does not pin/);
+  // The CLI takes the tag as its last argument.
+  const cli = new URL('./desktop-gpui-aur.mjs', import.meta.url).pathname;
+  assert.equal(spawnSync(process.execPath, [cli, 'verify', '0.2.0-alpha.29', t, archive, 'desktop-v0.2.0-alpha.29'], { encoding: 'utf8' }).status, 0);
+  assert.notEqual(spawnSync(process.execPath, [cli, 'verify', '0.2.0-alpha.29', t, archive], { encoding: 'utf8' }).status, 0);
 });
