@@ -94,8 +94,8 @@ per area:
 | docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
 | server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `third_party/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
 | desktop | `clients/desktop/**`, `packages/media/**`, `e2e/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
-| shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**`, `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
-| server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
+| shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**` (except `*.md`, which counts as server), `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
+| server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | the server jobs, plus only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
 | text | the profile-text generator, its tables and its rule (`internal/auth/profile_*`) | the server-scripts step that regenerates them |
 | ci | `.github/**`, `scripts/**` | everything |
 
@@ -105,12 +105,11 @@ What that means in practice:
 - A Go change under `internal/**`, `cmd/dilla-testhost`, `go.mod` or `go.sum` runs the server jobs and only the Linux
   client shard of the desktop workflow.
 - A change under `core/` runs both workflows in full.
-- A push to main runs every server area. The desktop workflow narrows it from the last green main push run
+- A push to main runs every server area, and so does any run whose diff cannot be computed or touches a path no rule names. The desktop workflow narrows it from the last green main push run
   (`scripts/ci-push-base.mjs`), so a server-only merge after a green desktop state starts no Mac or Windows job. A main
-  push always runs the Bot shard. When no green base is found, everything runs.
+  push always runs the Bot shard, and a push that a green pull request run already covered (same tree) runs only that Bot shard. When no green base is found, everything runs.
 
-A push to main for the server workflow, a pull request whose diff cannot be computed, and a pull request that touches a path no rule
-names all run everything. A gate tests `!= 'false'`, so a missing output runs the job.
+A gate tests `!= 'false'`, so a missing output runs the job.
 Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
 when any failed or was cancelled. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an

@@ -109,8 +109,7 @@ The jobs run on the working tree as it is. go-sqlc and the vectors checks requir
 commit, so commit before the run that gates your push. go-release builds the release binaries; they embed no
 browser client, so it needs no `internal/web/dist` and has no snapshot step.
 
-The web client is gone from the repository's CI. `clients/desktop/reference/web-client/` is a frozen reference copy of
-its logic: nothing type-checks or builds it, and it stays only because the Rust tests read it.
+The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.md`.
 
 ## Prerequisites
 

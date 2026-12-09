@@ -39,7 +39,7 @@ A push to `main` runs the `pr` tier again unless a green PR run already proved t
 - that run's head contained `main`'s previous commit (so the PR was up to date); and
 - its tree equals the pushed commit's tree.
 
-Any error, missing field or unexpected answer means "not covered", and the push runs in full. A skipped run concludes
+Any error, missing field or unexpected answer means "not covered", and the push runs in full. A covered push skips everything except the Bot shard, which still runs. A skipped run concludes
 success but proves nothing: the release gate never counts a run with a `same-tree: skipped` job.
 
 ### Rust compile cache
