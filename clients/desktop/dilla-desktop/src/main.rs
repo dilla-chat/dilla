@@ -23,6 +23,9 @@ fn version_line(build_sha: Option<&str>) -> String {
     format!("Dilla {} ({sha})", env!("CARGO_PKG_VERSION"))
 }
 
+/// The `--instance` error. It does not echo the value: stderr reaches the journal on Linux.
+const INSTANCE_USAGE: &str = "--instance takes a number from 0 to 31";
+
 /// An argument that is not a known flag is ignored (the platform adds its own); a malformed `--instance` is an error.
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
@@ -32,11 +35,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     };
     for arg in args {
         if let Some(n) = arg.strip_prefix("--instance=") {
-            let id: u8 = n
-                .parse()
-                .map_err(|_| format!("--instance takes a number from 0 to 31, not `{n}`"))?;
+            let id: u8 = n.parse().map_err(|_| INSTANCE_USAGE.to_owned())?;
             if usize::from(id) >= dilla_client::instances::MAX_INSTANCES {
-                return Err(format!("--instance takes a number from 0 to 31, not `{n}`"));
+                return Err(INSTANCE_USAGE.to_owned());
             }
             parsed.instance = Some(InstanceId(id));
         } else if arg == "--allow-loopback" {
@@ -144,7 +145,7 @@ fn main() {
         for cfg in wanted {
             match windows::open_instance(cx, &launch, cfg, None, args.allow_loopback) {
                 Ok(()) => opened = true,
-                Err(e) => eprintln!("dilla-desktop: an instance did not open: {e}"),
+                Err(e) => log::warn!("dilla-desktop: an instance did not open: {e}"),
             }
         }
         if !opened {

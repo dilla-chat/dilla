@@ -154,13 +154,384 @@ pub fn timestamp(now: &jiff::Zoned) -> String {
     now.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
 
-/// One log line (without the newline).
+/// One log line (without the newline). The message goes through [`redact`], so no line of any crate holds a URL, a
+/// path or an id.
 pub fn format_line(time: &str, record: &Record<'_>) -> String {
     format!(
         "{time} {:<5} {}: {}",
         record.level(),
         record.target(),
-        record.args()
+        redact(&record.args().to_string())
+    )
+}
+
+/// The message with every URL (`<url>`), file path (`<path>`), network address (`<addr>`) and id (`<id>`: 32 or more hex
+/// digits in a row, or a hyphenated UUID) replaced; whitespace and everything else stay as written. Closing punctuation
+/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on over following words that hold a `/` or `\`
+/// (`C:\Users\Jane Doe\x` is one path), and a quoted path to its closing quote. Text without any of these is returned
+/// borrowed. Names (a device, a person) are not recognisable by shape: log a kind or a code for those.
+pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    // The sentinel closes the last token; whitespace between tokens is never touched.
+    for (i, c) in message
+        .char_indices()
+        .chain(std::iter::once((message.len(), ' ')))
+    {
+        match (c.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                tokens.push((s, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut k = 0;
+    while k < tokens.len() {
+        if let Some((text, last)) = redact_at(message, &tokens, k) {
+            let o = out.get_or_insert_with(String::new);
+            o.push_str(&message[copied..tokens[k].0]);
+            o.push_str(&text);
+            copied = tokens[last].1;
+            k = last;
+        }
+        k += 1;
+    }
+    match out {
+        Some(mut o) => {
+            o.push_str(&message[copied..]);
+            std::borrow::Cow::Owned(o)
+        }
+        None => std::borrow::Cow::Borrowed(message),
+    }
+}
+
+const TRAILING: [char; 11] = ['.', ',', ':', ';', ')', '"', '\'', '`', '}', ']', '>'];
+const LEADING: [char; 6] = ['(', '"', '\'', '<', '`', '['];
+/// What may open an address: `[` is not one, it is part of a bracketed IPv6 address.
+const ADDR_LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
+/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
+fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(String, usize)> {
+    let text = |i: usize| &message[tokens[i].0..tokens[i].1];
+    let token = text(k);
+    if token.contains("://") {
+        let mut last = k;
+        // `file:///home/x/My Docs/f`: the path goes on over the words that hold a separator.
+        if token.to_ascii_lowercase().contains("file://") {
+            while last + 1 < tokens.len() && has_separator(text(last + 1)) {
+                last += 1;
+            }
+        }
+        return Some((redact_urls(token).into_owned(), last));
+    }
+    let core = token.trim_end_matches(TRAILING);
+    let lead = core.len() - core.trim_start_matches(LEADING).len();
+    // `key=/home/x`: the value is the path.
+    let key = core[lead..]
+        .find('=')
+        .filter(|i| is_path(&core[lead + i + 1..]))
+        .map_or(0, |i| i + 1);
+    let from = lead + key;
+    let body = &core[from..];
+    if is_path(body) {
+        let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
+        if let Some(q) = quote {
+            // A quoted path ends at its closing quote, in this word or a later one.
+            if let Some(i) = token[from..].find(q) {
+                return Some((format!("{}<path>{}", &token[..from], &token[from + i..]), k));
+            }
+            for j in k + 1..tokens.len() {
+                if let Some(i) = text(j).find(q) {
+                    return Some((format!("{}<path>{}", &token[..from], &text(j)[i..]), j));
+                }
+            }
+        }
+        let mut last = k;
+        let mut tail = &token[core.len()..];
+        while tail.is_empty() && last + 1 < tokens.len() && has_separator(text(last + 1)) {
+            last += 1;
+            let t = text(last);
+            tail = &t[t.trim_end_matches(TRAILING).len()..];
+        }
+        return Some((format!("{}<path>{tail}", &token[..from]), last));
+    }
+    let addr_lead = core.len() - core.trim_start_matches(ADDR_LEADING).len();
+    let addr_key = core[addr_lead..].find('=').map_or(0, |i| i + 1);
+    let addr_from = addr_lead + addr_key;
+    if is_address(&core[addr_from..]) {
+        return Some((
+            format!("{}<addr>{}", &token[..addr_from], &token[core.len()..]),
+            k,
+        ));
+    }
+    match redact_ids(token) {
+        std::borrow::Cow::Owned(r) => Some((r, k)),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
+}
+
+fn has_separator(word: &str) -> bool {
+    word.contains(['/', '\\'])
+}
+
+fn is_path(t: &str) -> bool {
+    let b = t.as_bytes();
+    (t.starts_with('/') && t[1..].contains('/'))
+        || t.starts_with("~/")
+        || t.starts_with('\\')
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'))
+}
+
+/// A dotted IPv4 address, a bracketed IPv6 address, or `host.name:port`, each with an optional port. Module paths
+/// (`dilla_client::calls`), times (`10:05:00`), ratios (`1:2`) and source locations (`main.rs:12`) are not addresses.
+fn is_address(t: &str) -> bool {
+    let port = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = t.strip_prefix('[') {
+        return rest.split_once(']').is_some_and(|(ip, after)| {
+            ip.contains(':')
+                && ip
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+                && (after.is_empty() || after.strip_prefix(':').is_some_and(port))
+        });
+    }
+    if is_bare_ipv6(t) {
+        return true;
+    }
+    let (host, p) = match t.rsplit_once(':') {
+        Some((h, p)) if port(p) => (h, true),
+        _ => (t, false),
+    };
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() == 4
+        && octets
+            .iter()
+            .all(|o| (1..=3).contains(&o.len()) && o.parse::<u8>().is_ok())
+    {
+        return true;
+    }
+    const FILE_EXTENSIONS: [&str; 8] = ["rs", "js", "ts", "toml", "md", "log", "json", "txt"];
+    p && octets.len() >= 2
+        && octets
+            .iter()
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && octets.last().is_some_and(|l| {
+            l.len() >= 2
+                && l.bytes().all(|b| b.is_ascii_alphabetic())
+                && !FILE_EXTENSIONS.contains(&l.to_ascii_lowercase().as_str())
+        })
+}
+
+/// An unbracketed IPv6 address, with an optional `/prefix`, a port after a compressed form (`2001:db8::1:50000`), or a
+/// `%zone`. It holds a decimal digit, and has 8 groups or exactly one `::`; a lone `x::y` needs a decimal `y`. So times
+/// (`10:05:00`), module paths (`db::add`, `e2e::a`), MAC addresses and hex words (`dead:beef`) are not addresses.
+fn is_bare_ipv6(t: &str) -> bool {
+    let t = match t.rsplit_once('/') {
+        Some((a, n)) if (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => a,
+        _ => t,
+    };
+    is_ipv6(t)
+        || t.rsplit_once(':').is_some_and(|(a, p)| {
+            !a.ends_with(':')
+                && (1..=5).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && a.contains("::")
+                && is_ipv6(a)
+        })
+}
+
+fn is_ipv6(t: &str) -> bool {
+    let t = match t.split_once('%') {
+        Some((a, zone))
+            if !zone.is_empty()
+                && zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
+        {
+            a
+        }
+        Some(_) => return false,
+        None => t,
+    };
+    if !t.bytes().any(|b| b.is_ascii_digit()) || t.contains(":::") {
+        return false;
+    }
+    // A trailing dotted IPv4 address counts as two groups.
+    let (t, v4) = match t.rsplit_once(':') {
+        Some((a, last)) if last.contains('.') => {
+            let octets: Vec<&str> = last.split('.').collect();
+            let ok = octets.len() == 4
+                && octets
+                    .iter()
+                    .all(|o| (1..=3).contains(&o.len()) && o.parse::<u8>().is_ok());
+            if !ok {
+                return false;
+            }
+            // Keep a `::` that ends right before the IPv4 part.
+            (
+                if a.ends_with(':') {
+                    &t[..a.len() + 1]
+                } else {
+                    a
+                },
+                2,
+            )
+        }
+        _ => (t, 0),
+    };
+    let group = |g: &str| (1..=4).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_hexdigit());
+    let side = |s: &str| -> Option<usize> {
+        if s.is_empty() {
+            return Some(0);
+        }
+        let gs: Vec<&str> = s.split(':').collect();
+        gs.iter().all(|g| group(g)).then_some(gs.len())
+    };
+    match t.split_once("::") {
+        // `x::y` alone is also a module path's shape (`e2e::a`): it is an address only with a decimal last group
+        // (`fe80::1`, `::1`). A single `:` or an IPv4 tail (`2001:db8::a`, `::ffff:1.2.3.4`) is never a module path.
+        Some((l, r)) => {
+            let path_shaped = v4 == 0 && !l.contains(':') && !r.contains(':');
+            !r.contains("::")
+                && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 7)
+                && (!path_shaped || (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())))
+        }
+        None => side(t).is_some_and(|n| n + v4 == 8),
+    }
+}
+
+/// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
+fn redact_urls(token: &str) -> std::borrow::Cow<'_, str> {
+    let scheme_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+    let mut out = String::new();
+    let mut rest = token;
+    let mut changed = false;
+    while let Some(at) = rest.find("://") {
+        let head = &rest[..at];
+        let run = head.len() - head.trim_end_matches(scheme_char).len();
+        let run_from = head.len() - run;
+        // A scheme starts with a letter: skip what the run swallowed before its first one.
+        let from = head[run_from..]
+            .find(|c: char| c.is_ascii_alphabetic())
+            .map_or(at, |k| run_from + k);
+        if from >= at {
+            out.push_str(&redact_ids(&rest[..at + 3]));
+            rest = &rest[at + 3..];
+            continue;
+        }
+        let end = rest[at + 3..]
+            .find(['"', '\'', '<', '>', '(', ')'])
+            .map_or(rest.len(), |e| at + 3 + e);
+        let url = rest[from..end].trim_end_matches(TRAILING);
+        out.push_str(&redact_ids(&rest[..from]));
+        out.push_str("<url>");
+        rest = &rest[from + url.len()..];
+        changed = true;
+    }
+    if !changed {
+        return redact_ids(token);
+    }
+    out.push_str(&redact_ids(rest));
+    std::borrow::Cow::Owned(out)
+}
+
+/// A hyphenated UUID, or a run of 32 or more hex digits, becomes `<id>`.
+fn redact_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    match redact_uuids(text) {
+        std::borrow::Cow::Borrowed(t) => redact_hex_runs(t),
+        std::borrow::Cow::Owned(o) => std::borrow::Cow::Owned(redact_hex_runs(&o).into_owned()),
+    }
+}
+
+fn redact_uuids(text: &str) -> std::borrow::Cow<'_, str> {
+    let b = text.as_bytes();
+    let is_uuid = |w: &[u8]| {
+        w.len() == 36
+            && w.iter().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => *c == b'-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    };
+    let mut out = String::new();
+    let (mut copied, mut i) = (0, 0);
+    while i + 36 <= b.len() {
+        let bounded = (i == 0 || !b[i - 1].is_ascii_hexdigit())
+            && (i + 36 == b.len() || !b[i + 36].is_ascii_hexdigit());
+        if bounded && is_uuid(&b[i..i + 36]) {
+            out.push_str(&text[copied..i]);
+            out.push_str("<id>");
+            i += 36;
+            copied = i;
+        } else {
+            i += 1;
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+fn redact_hex_runs(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut run_start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (c.is_ascii_hexdigit(), run_start) {
+            (true, None) => run_start = Some(i),
+            (false, Some(s)) => {
+                if i - s >= 32 {
+                    out.push_str(&text[copied..s]);
+                    out.push_str("<id>");
+                    copied = i;
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// A panic's log line: a fixed marker and the location, never the payload.
+fn panic_line(location: Option<&std::panic::Location<'_>>) -> String {
+    match location {
+        Some(l) => format!("panicked at {}:{}:{}", l.file(), l.line(), l.column()),
+        None => "panicked at an unknown location".to_owned(),
+    }
+}
+
+/// The first line of a run, which names no file (the user docs say where it is).
+pub fn started_line(version: &str, file_in_use: bool) -> String {
+    let file = if file_in_use {
+        "log file on"
+    } else {
+        "no log file"
+    };
+    format!("Dilla {version} started; {file}")
+}
+
+/// Stderr's line when the log file would not open: the error's kind, never its path.
+fn unopened_line(e: &std::io::Error) -> String {
+    format!(
+        "dilla-desktop: the log file did not open ({:?}); logging to stderr only",
+        e.kind()
     )
 }
 
@@ -225,10 +596,7 @@ impl Logger {
         let file = path.and_then(|p| match FileSink::open(p) {
             Ok(sink) => Some(Mutex::new(sink)),
             Err(e) => {
-                eprintln!(
-                    "dilla-desktop: the log file {} did not open ({e}); logging to stderr only",
-                    p.display()
-                );
+                eprintln!("{}", unopened_line(&e));
                 None
             }
         });
@@ -265,8 +633,8 @@ impl Log for Logger {
     }
 }
 
-/// Installs the logger (once; a second call is a no-op) with `RUST_LOG` or [`DEFAULT_FILTER`], and logs where the
-/// file is. Returns the file's path when it is in use.
+/// Installs the logger (once; a second call is a no-op) with `RUST_LOG` or [`DEFAULT_FILTER`], and logs whether the
+/// file is in use (never its path). Returns the file's path when it is in use.
 pub fn install() -> Option<PathBuf> {
     let filter = Filter::from_env_value(std::env::var("RUST_LOG").ok().as_deref());
     let max = filter.max_level();
@@ -276,11 +644,13 @@ pub fn install() -> Option<PathBuf> {
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(max);
         log::info!(
-            "Dilla {} started; log file {}",
-            env!("CARGO_PKG_VERSION"),
-            used.as_deref()
-                .map_or_else(|| "none".to_owned(), |p| p.display().to_string())
+            "{}",
+            started_line(env!("CARGO_PKG_VERSION"), used.is_some())
         );
+        // A panic logs where it happened, never its message: that can carry a name or text no shape tells.
+        std::panic::set_hook(Box::new(|info| {
+            log::error!("{}", panic_line(info.location()));
+        }));
     }
     used
 }
@@ -483,5 +853,195 @@ mod tests {
         let logger = Logger::new(Filter::parse("info"), Some(&blocker.join(FILE_NAME)));
         assert!(logger.file.is_none());
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn redact_hides_urls_paths_and_ids() {
+        for (input, want) in [
+            (
+                "connect to wss://sfu.example.invalid:7880/rtc?access_token=abc failed",
+                "connect to <url> failed",
+            ),
+            (
+                "open /home/someone/.local/state/dilla/dilla-desktop.log: denied",
+                "open <path>: denied",
+            ),
+            (
+                r"open C:\Users\someone\AppData\Local\Dilla\logs\x.log",
+                "open <path>",
+            ),
+            ("read ~/notes/x failed", "read <path> failed"),
+            (
+                "group 0123456789abcdef0123456789abcdef left",
+                "group <id> left",
+            ),
+            ("status 404 code E_NOT_FOUND", "status 404 code E_NOT_FOUND"),
+            (
+                "Dilla 0.2.0-alpha.24 started; log file on",
+                "Dilla 0.2.0-alpha.24 started; log file on",
+            ),
+            ("10/20 frames, a/b", "10/20 frames, a/b"),
+            (
+                "took 250ms, 3 of 5, retry_after_ms Some(30)",
+                "took 250ms, 3 of 5, retry_after_ms Some(30)",
+            ),
+            ("failed (see https://x.invalid/a).", "failed (see <url>)."),
+            ("file /a/b, then /c/d.", "file <path>, then <path>."),
+            ("short deadbeef id", "short deadbeef id"),
+            (
+                r"open C:\Users\Jonas Thim\AppData\Local\Dilla\x.log failed",
+                "open <path> failed",
+            ),
+            (
+                "/Users/x/Library/Application Support/Dilla/db: locked",
+                "<path>: locked",
+            ),
+            ("/home/x/My Documents/f failed", "<path> failed"),
+            (
+                r#"Os { path: "/home/x/My Docs/f", kind: NotFound }"#,
+                r#"Os { path: "<path>", kind: NotFound }"#,
+            ),
+            ("path=/home/x/y denied", "path=<path> denied"),
+            ("`/home/x/y` denied", "`<path>` denied"),
+            ("{path: /home/x/y}", "{path: <path>}"),
+            (r"\\server\share\dir\f", "<path>"),
+            ("file:///home/x/My Docs/f gone", "<url> gone"),
+            (
+                "https://h.invalid/a?g=0123456789abcdef0123456789abcdef",
+                "<url>",
+            ),
+            ("/home/a/b, /home/c/d.", "<path>, <path>."),
+            (
+                "connect sfu.example.com:7880 refused",
+                "connect <addr> refused",
+            ),
+            ("peer 192.168.1.5:7880.", "peer <addr>."),
+            ("peer [::1]:8443 gone", "peer <addr> gone"),
+            ("addr=10.0.0.1:80", "addr=<addr>"),
+            (
+                "at 10:05:00, ratio 1:2, main.rs:147",
+                "at 10:05:00, ratio 1:2, main.rs:147",
+            ),
+            (
+                "dilla_client::calls::join failed, I/O error",
+                "dilla_client::calls::join failed, I/O error",
+            ),
+            (
+                "call 550e8400-e29b-41d4-a716-446655440000 ended",
+                "call <id> ended",
+            ),
+            (
+                "ids 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "ids <id>",
+            ),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        assert!(matches!(
+            redact("nothing to hide"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn a_log_line_never_holds_a_path_or_url() {
+        let record = Record::builder()
+            .level(log::Level::Warn)
+            .target("dilla_client::calls")
+            .args(format_args!(
+                "the call's media did not start: E_ROOM: wss://sfu.example.invalid/rtc /home/someone/x"
+            ))
+            .build();
+        let line = format_line("2026-11-16T10:00:00.000+01:00", &record);
+        assert!(line.ends_with("E_ROOM: <url> <path>"), "{line}");
+    }
+
+    #[test]
+    fn a_panic_line_holds_the_location_and_no_payload() {
+        // The hook formats from the location alone: a payload such as "secret name" is not an input.
+        let here = std::panic::Location::caller();
+        let line = panic_line(Some(here));
+        assert_eq!(
+            line,
+            format!(
+                "panicked at {}:{}:{}",
+                here.file(),
+                here.line(),
+                here.column()
+            )
+        );
+        assert!(!line.contains("secret name"));
+        assert_eq!(panic_line(None), "panicked at an unknown location");
+    }
+
+    #[test]
+    fn bracketed_paths_are_hidden_and_bracketed_addresses_kept_apart() {
+        for (input, want) in [
+            (r#"["/home/x/y"]"#, r#"["<path>"]"#),
+            (r"[C:\Users\x]", "[<path>]"),
+            ("[/home/x/y]", "[<path>]"),
+            ("[::1]:443", "<addr>"),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+    }
+
+    /// An unbracketed IPv6 address (an ICE candidate, a socket error) is an address, with or without a port, zone or
+    /// prefix length. Times, ratios, module paths, MAC addresses and hex words in prose are not.
+    #[test]
+    fn bare_ipv6_addresses_are_hidden_and_look_alikes_kept() {
+        for (input, want) in [
+            ("peer fe80::1 gone", "peer <addr> gone"),
+            ("peer 2001:db8::1, again", "peer <addr>, again"),
+            ("from 2001:db8:85a3:0:0:8a2e:370:7334.", "from <addr>."),
+            (
+                "candidate 1 udp 2122260223 2001:db8::1:50000 typ host",
+                "candidate 1 udp 2122260223 <addr> typ host",
+            ),
+            ("bind fe80::1%eth0 failed", "bind <addr> failed"),
+            (
+                "loopback ::1 and ::ffff:192.0.2.1",
+                "loopback <addr> and <addr>",
+            ),
+            ("addr=2001:db8::5", "addr=<addr>"),
+            ("(fe80::1c2b:3a4f)", "(<addr>)"),
+            ("route 2001:db8::/32 added", "route <addr> added"),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        for kept in [
+            "at 10:05:00, ratio 1:2, main.rs:147:9",
+            "dilla_client::calls::join failed",
+            "db::add and std::io::Error",
+            "a::b, then cafe::babe",
+            "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
+            "short dead:beef, dead:beef:cafe",
+            "mac aa:bb:cc:dd:ee:ff",
+            "the :: operator",
+            "2026-11-16T10:00:00.000+01:00",
+            "1:2:3:4:5:6:7 is seven groups",
+            "mac 00:1a:2b:3c:4d:5e",
+            "fe80:::1 has three colons",
+            "1::2::3 has two gaps",
+            "12345::1 has a five-digit group",
+        ] {
+            assert_eq!(redact(kept), kept, "{kept}");
+        }
+    }
+
+    #[test]
+    fn the_start_line_names_no_file() {
+        assert_eq!(
+            started_line("0.2.0-alpha.24", true),
+            "Dilla 0.2.0-alpha.24 started; log file on"
+        );
+        assert_eq!(
+            started_line("0.2.0-alpha.24", false),
+            "Dilla 0.2.0-alpha.24 started; no log file"
+        );
+        assert!(
+            !unopened_line(&std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                .contains('/')
+        );
     }
 }

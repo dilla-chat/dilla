@@ -195,17 +195,21 @@ fn refused(code: &str, leave: Option<[u8; 16]>) -> JoinRefused {
     }
 }
 
-/// Logs a route of the join that failed at `step`: its HTTP status, `E_*` code, retry hint and transport detail (a
-/// status line or a transport error; never a body, a key or a token), before it is mapped to a refusal or retried.
-fn route_failed(step: &str, e: &RouteError) {
-    log::warn!(
-        "calls: join: {step} failed: status {} code {} retry_after_ms {:?}: {}",
+/// The log line of a route of the join that failed at `step`: its HTTP status (`transport` when there was none), `E_*`
+/// code and retry hint. Never the detail: a transport error's text can carry the request's URL.
+fn route_failed_line(step: &str, e: &RouteError) -> String {
+    format!(
+        "calls: join: {step} failed: {} code {} retry_after_ms {:?}",
         e.status
-            .map_or_else(|| "none".to_owned(), |s| s.to_string()),
+            .map_or_else(|| "transport".to_owned(), |s| format!("status {s}")),
         e.code.as_deref().unwrap_or("none"),
         e.retry_after_ms,
-        e.detail
-    );
+    )
+}
+
+/// Logs [`route_failed_line`] before the route is mapped to a refusal or retried.
+fn route_failed(step: &str, e: &RouteError) {
+    log::warn!("{}", route_failed_line(step, e));
 }
 
 /// Logs a refusal of the core at `step`, by its code only (a core detail is not meant for a log).
@@ -683,5 +687,33 @@ fn forget_stale<C: CallCore>(core: &Mutex<C>, channel: &[u8; 16], current: Optio
         } else {
             c.call_group_forget(&g.group_id)
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_route_logs_no_detail() {
+        let e = RouteError {
+            status: None,
+            code: None,
+            detail: "error sending request for url (https://example.invalid/x)".into(),
+            retry_after_ms: None,
+            rule: None,
+        };
+        let line = route_failed_line("token", &e);
+        assert!(line.contains("transport"), "{line}");
+        assert!(!line.contains("example.invalid"), "{line}");
+        assert!(!line.contains("detail"), "{line}");
+        let e = RouteError {
+            status: Some(429),
+            code: Some("E_RATE".into()),
+            retry_after_ms: Some(500),
+            ..e
+        };
+        let line = route_failed_line("token", &e);
+        assert!(line.contains("status 429") && line.contains("E_RATE") && line.contains("500"));
     }
 }

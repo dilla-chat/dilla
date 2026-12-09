@@ -760,7 +760,7 @@ check_log_file() {
   version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/clients/desktop/dilla-desktop/Cargo.toml" | head -n 1)
   [ -f "$log" ] || { fail 'Log file' "no $log after the launch"; return; }
   cp "$log" "$OUT/dilla-desktop.log"
-  grep -q "Dilla $version started; log file $log" "$log" || fail 'Log file' "$log has no 'Dilla $version started' line"
+  grep -q "Dilla $version started; log file on" "$log" || fail 'Log file' "$log has no 'Dilla $version started' line"
 }
 
 # alice is the default profile (as a person runs the app); bob a second one beside it (DILLA_DATA_DIR, a private

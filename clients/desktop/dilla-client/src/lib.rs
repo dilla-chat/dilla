@@ -15,6 +15,7 @@ pub mod http;
 pub mod instances;
 pub mod keychain;
 pub mod prefs;
+mod read_order;
 pub mod seams;
 pub mod signin;
 pub mod state;

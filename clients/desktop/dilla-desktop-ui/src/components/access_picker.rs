@@ -76,21 +76,6 @@ pub fn matching(options: &[PickerOption], query: &str) -> Vec<PickerOption> {
     hits
 }
 
-/// The text a keystroke types into the search: its character when it has one and no shortcut modifier is down.
-fn typed(event: &gpui::KeyDownEvent) -> Option<String> {
-    let k = &event.keystroke;
-    if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
-        return None;
-    }
-    if k.key == "space" {
-        return Some(" ".to_owned());
-    }
-    k.key_char
-        .as_ref()
-        .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_control))
-        .cloned()
-}
-
 /// The tooltip of a chip: who is behind it, a line each.
 struct MembersTip {
     key: SharedString,
@@ -209,7 +194,160 @@ struct AddMemory {
     field: FocusHandle,
     open: bool,
     query: String,
+    /// The input method's composition, not yet committed.
+    marked: Option<String>,
     cursor: usize,
+}
+
+impl AddMemory {
+    /// Types `text` into the search: a line break is one space, other control characters are dropped.
+    fn commit(&mut self, text: &str) {
+        self.query.push_str(&one_line(text));
+        self.settle();
+    }
+
+    /// Replaces the committed text in the UTF-16 `range` with `text` (the macOS accent menu, a reconversion).
+    fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let byte = |units: usize| {
+            let mut seen = 0;
+            for (i, c) in self.query.char_indices() {
+                if seen >= units {
+                    return i;
+                }
+                seen += c.len_utf16();
+            }
+            self.query.len()
+        };
+        let (start, end) = (byte(range.start), byte(range.end));
+        self.query
+            .replace_range(start..end.max(start), &one_line(text));
+        self.settle();
+    }
+
+    /// After a commit: no composition, the search open on its first hit, the query within [`QUERY_MAX`].
+    fn settle(&mut self) {
+        if let Some((i, _)) = self.query.char_indices().nth(QUERY_MAX) {
+            self.query.truncate(i);
+        }
+        self.marked = None;
+        self.open = true;
+        self.cursor = 0;
+    }
+
+    /// Shows `text` as the composition in progress (empty clears it).
+    fn compose(&mut self, text: &str) {
+        self.marked = (!text.is_empty()).then(|| text.to_owned());
+    }
+
+    /// What the field shows: the query, then the composition.
+    fn shown(&self) -> String {
+        format!("{}{}", self.query, self.marked.as_deref().unwrap_or(""))
+    }
+}
+
+/// The longest search, in characters: far beyond any member or role name.
+const QUERY_MAX: usize = 100;
+
+/// `text` as one line: each line break is a space, other control characters are dropped.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\n', '\r'], " ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+impl gpui::EntityInputHandler for AddMemory {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let units: Vec<u16> = self.shown().encode_utf16().collect();
+        let end = range.end.min(units.len());
+        let start = range.start.min(end);
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        let end = utf16_len(&self.shown());
+        Some(gpui::UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        let marked = self.marked.as_deref()?;
+        let start = utf16_len(&self.query);
+        Some(start..start + utf16_len(marked))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match range {
+            Some(r) if r.end <= utf16_len(&self.query) => self.replace(r, text),
+            _ => self.commit(text),
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.compose(new_text);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: gpui::Bounds<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 impl RenderOnce for AccessPicker {
@@ -507,6 +645,7 @@ impl AccessPicker {
                 field: cx.focus_handle().tab_stop(true),
                 open: false,
                 query: String::new(),
+                marked: None,
                 cursor: 0,
             }
         })
@@ -522,8 +661,14 @@ impl AccessPicker {
         };
         let slot = if except { "except" } else { "access" };
         let memory = self.add_memory(except, window, cx);
-        let (field, open, query, cursor) = memory.read_with(cx, |m, _| {
-            (m.field.clone(), m.open, m.query.clone(), m.cursor)
+        let (field, open, query, marked, cursor) = memory.read_with(cx, |m, _| {
+            (
+                m.field.clone(),
+                m.open,
+                m.query.clone(),
+                m.marked.clone().unwrap_or_default(),
+                m.cursor,
+            )
         });
         let hits = matching(&self.options, &query);
         let count = hits.len();
@@ -557,6 +702,8 @@ impl AccessPicker {
             }
         };
 
+        let key_memory = memory.clone();
+        let composing = !marked.is_empty();
         let (click_set, key_set, key_pick, key_field, query_key) = (
             set.clone(),
             set.clone(),
@@ -569,10 +716,30 @@ impl AccessPicker {
         } else {
             color::CONTROL_EDGE_FIELD
         };
-        let shown_text: (SharedString, gpui::Hsla) = if open && !query.is_empty() {
-            (query.clone().into(), color::FG)
+        let typing = open && !(query.is_empty() && marked.is_empty());
+        let shown_text: AnyElement = if typing {
+            let size = text::SM;
+            let height = root_line_height(size);
+            div()
+                .flex()
+                .child(line(query.clone(), size, height, color::FG))
+                .when(!marked.is_empty(), |d| {
+                    d.child(div().border_b_1().border_color(color::FG).child(line(
+                        marked.clone(),
+                        size,
+                        height,
+                        color::FG,
+                    )))
+                })
+                .into_any_element()
         } else {
-            (name.clone(), color::FG_3)
+            line(
+                name.clone(),
+                text::SM,
+                root_line_height(text::SM),
+                color::FG_3,
+            )
+            .into_any_element()
         };
         let mut combo = div()
             .id((self.id.clone(), format!("add-{slot}")))
@@ -598,12 +765,7 @@ impl AccessPicker {
             .hover(|s| s.border_color(color::ACCENT))
             .focus_visible(|s| s.shadow(focus_ring()))
             .child(Icon::new(IconName::Plus).size(px(12.0)).color(color::FG_3))
-            .child(line(
-                shown_text.0,
-                text::SM,
-                root_line_height(text::SM),
-                shown_text.1,
-            ))
+            .child(shown_text)
             .on_click(move |event, _, cx| {
                 // The keyboard is `on_key_down`'s: a key-up must not undo what its key-down did.
                 if !event.is_keyboard() {
@@ -632,9 +794,12 @@ impl AccessPicker {
                     }
                     "backspace" => {
                         cx.stop_propagation();
-                        let mut q = query_key.clone();
-                        q.pop();
-                        key_set(true, q, 0, cx);
+                        // A composition in progress is the input method's to edit.
+                        if !composing {
+                            let mut q = query_key.clone();
+                            q.pop();
+                            key_set(true, q, 0, cx);
+                        }
                     }
                     "up" | "down" | "home" | "end" => {
                         if let Some(next) = menu_next(key, Some(cursor), count) {
@@ -642,17 +807,41 @@ impl AccessPicker {
                             key_set(true, query_key.clone(), next, cx);
                         }
                     }
-                    _ => {
-                        if let Some(c) = typed(event) {
-                            cx.stop_propagation();
-                            key_set(true, format!("{query_key}{c}"), 0, cx);
+                    // Everything else (a character, Space, AltGr, an IME commit) reaches the input handler.
+                    "v" if event.keystroke.modifiers.secondary(cx)
+                        && !event.keystroke.modifiers.alt =>
+                    {
+                        cx.stop_propagation();
+                        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                            key_memory.update(cx, |m, cx| {
+                                m.commit(&text);
+                                cx.notify();
+                            });
                         }
                     }
+                    _ => {}
                 }
             });
         if !open {
             return combo.into_any_element();
         }
+        // The field takes text from the platform (paste, IME, AltGr) only while it is open.
+        let input_memory = memory.clone();
+        let input_field = field.clone();
+        combo = combo.child(
+            gpui::canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, cx| {
+                    window.handle_input(
+                        &input_field,
+                        gpui::ElementInputHandler::new(bounds, input_memory),
+                        cx,
+                    );
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
 
         let down_out = set.clone();
         let mut list = div()
@@ -744,5 +933,84 @@ mod tests {
         assert_eq!(labels("an"), ["Ana", "Hana"]);
         assert_eq!(labels("MOD"), ["Moderators"]);
         assert!(labels("zzz").is_empty());
+    }
+
+    #[gpui::test]
+    fn commit_and_compose_build_the_query(cx: &mut gpui::TestAppContext) {
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: false,
+            query: String::new(),
+            marked: None,
+            cursor: 0,
+        });
+        m.update(cx, |m, _| {
+            m.compose("に");
+            assert_eq!(m.shown(), "に");
+            assert_eq!(m.query, "");
+            m.commit("日本");
+            assert_eq!(m.query, "日本");
+            assert_eq!(m.marked, None);
+            m.commit("mo\r\nds\n");
+            assert_eq!(m.query, "日本mo ds ");
+        });
+    }
+
+    /// A window's root, for the tests of the memory's input handler.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn the_query_is_capped_and_replace_counts_utf16(cx: &mut gpui::TestAppContext) {
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: false,
+            query: String::new(),
+            marked: None,
+            cursor: 0,
+        });
+        m.update(cx, |m, _| {
+            m.commit(&"é".repeat(10_000));
+            assert_eq!(m.query.chars().count(), QUERY_MAX);
+            m.query = "😀ab".into();
+            // The emoji is two UTF-16 units: 2..3 is the "a".
+            m.replace(2..3, "X");
+            assert_eq!(m.query, "😀Xb");
+        });
+    }
+
+    #[gpui::test]
+    fn compose_marks_and_unmark_clears(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: true,
+            query: "😀a".into(),
+            marked: None,
+            cursor: 0,
+        });
+        m.update_in(cx, |m, window, cx| {
+            m.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert_eq!(m.marked_text_range(window, cx), Some(3..4));
+            assert_eq!(m.query, "😀a", "the committed query is untouched");
+            let mut adjusted = None;
+            assert_eq!(
+                m.text_for_range(2..4, &mut adjusted, window, cx).as_deref(),
+                Some("aに")
+            );
+            m.unmark_text(window, cx);
+            assert_eq!(m.marked_text_range(window, cx), None);
+            // A replace over committed text takes the range; an offset past it appends.
+            m.replace_text_in_range(Some(2..3), "b", window, cx);
+            m.replace_text_in_range(Some(9..9), "c", window, cx);
+            assert_eq!(m.query, "😀bc");
+        });
     }
 }

@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -119,16 +119,24 @@ pub trait AudioHost: Send + Sync + 'static {
     }
 }
 
-/// The system's audio host (cpal's default host).
+/// The system's audio host (cpal's default host): one per process, shared by every caller (a call's capture and
+/// playout, Settings → Voice and its mic test). They share its connection to the sound server, its fallback backoff and
+/// its one poller, which alone counts a picked node's absence. Built on the first call, connecting nothing until the
+/// first listing or stream; its sound-server connections then stay open until the process exits.
 pub fn system() -> Arc<dyn AudioHost> {
-    Arc::new_cyclic(|me| CpalHost {
-        slot: Mutex::new(Slot {
-            conn: None,
-            backoff: FIRST_RETRY,
-        }),
-        follower: DefaultFollower::default(),
-        me: me.clone(),
-    })
+    static SYSTEM: OnceLock<Arc<CpalHost>> = OnceLock::new();
+    SYSTEM
+        .get_or_init(|| {
+            Arc::new_cyclic(|me| CpalHost {
+                slot: Mutex::new(Slot {
+                    conn: None,
+                    backoff: FIRST_RETRY,
+                }),
+                follower: DefaultFollower::default(),
+                me: me.clone(),
+            })
+        })
+        .clone()
 }
 
 /// The microphones. Empty on a machine without any (a headless CI runner).
@@ -213,7 +221,8 @@ struct CpalHost {
     slot: Mutex<Slot>,
     /// The streams opened on "System default" through the sound server, moved when the default moves.
     follower: DefaultFollower,
-    /// For the follower's poller, which must not keep the host alive.
+    /// For the follower's poller, which holds the host weakly between ticks. [`system`]'s host is process-wide, so the
+    /// upgrade succeeds and the poller ends only when no stream is tracked.
     me: Weak<CpalHost>,
 }
 
@@ -678,13 +687,39 @@ trait Follows: Send + Sync + 'static {
     fn follower(&self) -> &DefaultFollower;
     /// The host's current listing, without observing it.
     fn list_now(&self) -> Listing;
+
+    /// A listing outside the poller ([`AudioHost::list`], so Settings → Voice): it moves a System-default stream but
+    /// counts no picked node's absence and starts no count over ([`Presence::Ignore`]).
+    fn list_observed(&self) -> DeviceList
+    where
+        Self: Sized,
+    {
+        list_and_observe(self, Presence::Ignore)
+    }
 }
 
-/// Lists and lets the follower see the listing: the one path both [`AudioHost::list`] and the poller take.
-fn list_and_observe(host: &impl Follows) -> DeviceList {
+/// Whether a listing counts toward a picked node's absence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Presence {
+    /// The poller's listing, one [`FOLLOW_EVERY`] apart: a node missing from it is a miss, and one there starts the
+    /// count over.
+    Count,
+    /// Any other listing (Settings → Voice lists every second through the same host): it says nothing about which
+    /// nodes exist, so [`VANISHED_AFTER`] still means that many seconds of the poller's listings.
+    Ignore,
+}
+
+/// Lists and lets the follower see the listing: the one path both [`AudioHost::list`] and the poller take. Every
+/// listing moves a System-default stream whose default moved; only one with [`Presence::Count`] (the poller's) counts
+/// a picked node's absence.
+fn list_and_observe(host: &impl Follows, presence: Presence) -> DeviceList {
     let Listing { list, present } = host.list_now();
+    let present = match presence {
+        Presence::Count => present.as_ref(),
+        Presence::Ignore => None,
+    };
     // Outside the connection's lock: the callbacks only send to their worker.
-    host.follower().observe_with(&list, present.as_ref());
+    host.follower().observe_with(&list, present);
     list
 }
 
@@ -709,7 +744,7 @@ fn poll_while<H: Follows>(me: Weak<H>, mut wait: impl FnMut() -> bool) {
         if !host.follower().keep_polling() {
             return;
         }
-        list_and_observe(&*host);
+        list_and_observe(&*host, Presence::Count);
     }
 }
 
@@ -812,6 +847,11 @@ impl<T> Taker<T> {
 
 fn audio_err(e: impl std::fmt::Display) -> MediaError {
     MediaError::Audio(e.to_string())
+}
+
+/// A cpal error as its kind only: cpal 0.18's one error struct carries a backend's message, which can name a device.
+fn cpal_err(e: cpal::Error) -> MediaError {
+    MediaError::Audio(format!("audio device error: {:?}", e.kind()))
 }
 
 fn describe(d: &cpal::Device) -> Option<Device> {
@@ -1035,8 +1075,10 @@ impl CpalHost {
 }
 
 impl AudioHost for CpalHost {
+    /// Lists through the shared connection. Moves a System-default stream whose default moved, but counts no picked
+    /// node's absence: that is the poller's alone ([`Presence::Ignore`]).
     fn list(&self) -> DeviceList {
-        list_and_observe(self)
+        self.list_observed()
     }
 
     fn open_input(
@@ -1053,7 +1095,7 @@ impl AudioHost for CpalHost {
                 "no microphone"
             })
         })?;
-        let supported = dev.default_input_config().map_err(audio_err)?;
+        let supported = dev.default_input_config().map_err(cpal_err)?;
         let float = float_format(supported.sample_format(), "microphone")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -1121,8 +1163,8 @@ impl AudioHost for CpalHost {
                 )
             }
         })
-        .map_err(audio_err)?;
-        stream.play().map_err(audio_err)?;
+        .map_err(cpal_err)?;
+        stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,
@@ -1147,7 +1189,7 @@ impl AudioHost for CpalHost {
                 "no speaker"
             })
         })?;
-        let supported = dev.default_output_config().map_err(audio_err)?;
+        let supported = dev.default_output_config().map_err(cpal_err)?;
         let float = float_format(supported.sample_format(), "speaker")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -1218,8 +1260,8 @@ impl AudioHost for CpalHost {
                 )
             }
         })
-        .map_err(audio_err)?;
-        stream.play().map_err(audio_err)?;
+        .map_err(cpal_err)?;
+        stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,
@@ -1779,6 +1821,17 @@ mod default_follower {
             self.tick = None;
             self.thread.take().unwrap().join().unwrap();
         }
+
+        /// Sends one more tick and expects the poller to end on it by itself (nothing left to follow): it returns
+        /// instead of waiting again, so no ready signal comes, and the thread joins.
+        fn ends_on_next_tick(mut self) {
+            self.tick.as_ref().unwrap().send(()).unwrap();
+            assert!(
+                self.ready.recv().is_err(),
+                "the poller waits again instead of ending"
+            );
+            self.thread.take().unwrap().join().unwrap();
+        }
     }
 
     impl Drop for Ticker {
@@ -1987,6 +2040,155 @@ mod default_follower {
         // The only way the callback runs is the poller's list reaching `observe`.
         assert!(fired.try_recv().is_ok(), "the default move is followed");
         ticker.stop();
+    }
+
+    /// Every caller (a call's capture and playout, Settings → Voice, the mic test) shares one host, so one connection
+    /// pair and one poller. Building it connects nothing, so this runs without a sound server.
+    #[test]
+    fn system_is_one_host_per_process() {
+        let (a, b) = (system(), system());
+        assert!(std::ptr::addr_eq(Arc::as_ptr(&a), Arc::as_ptr(&b)));
+    }
+
+    /// A call on "System default" input and a picked output on one host: one poller serves both, a default move
+    /// moves only the System-default stream, and a vanished picked node is a loss for its own stream only.
+    #[test]
+    fn one_poller_follows_every_stream_of_the_host() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() =
+            Some(vec!["pulseaudio:a", "pulseaudio:x", "pulseaudio:probe"]);
+        let (on_in, fired_in) = sending();
+        let (on_out, fired_out) = sending();
+        let input = follow(
+            &host.follower,
+            true,
+            None,
+            true,
+            Some("pulseaudio:a".into()),
+            on_in,
+        );
+        assert!(input.poll, "the first stream starts the poller");
+        let picked = DeviceId("pulseaudio:probe".into());
+        let output = follow(
+            &host.follower,
+            false,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_out,
+        );
+        assert!(!output.poll, "the running poller serves the second stream");
+        let ticker = Ticker::start(&host);
+        *host.default_input.lock().unwrap() = "pulseaudio:b";
+        ticker.step();
+        assert!(fired_in.try_recv().is_ok(), "the default move is followed");
+        assert!(fired_in.try_recv().is_err(), "once");
+        assert!(fired_out.try_recv().is_err(), "a picked node stays");
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:b", "pulseaudio:x"]);
+        ticker.step();
+        ticker.step();
+        assert!(fired_out.try_recv().is_ok(), "the vanished node is a loss");
+        assert!(fired_out.try_recv().is_err(), "once");
+        assert!(fired_in.try_recv().is_err());
+        drop((input, output));
+        ticker.ends_on_next_tick();
+    }
+
+    /// Settings → Voice lists every second through the same host while a call runs. Its listings neither count a
+    /// picked node's absence nor start the count over: only the poller's do, one second apart, so a node missing from
+    /// one second of listings (WirePlumber restarting) is still no loss.
+    #[test]
+    fn a_listing_outside_the_poller_counts_no_miss() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        let ticker = Ticker::start(&host);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        for _ in 0..5 {
+            host.list_observed();
+        }
+        assert!(fired.try_recv().is_err(), "outside listings count no miss");
+        ticker.step();
+        assert!(fired.try_recv().is_err(), "the poller's first miss");
+        // The node back in Settings' listings only: they start no count over, so the poller's next miss is its second.
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        for _ in 0..5 {
+            host.list_observed();
+        }
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        assert!(
+            fired.try_recv().is_err(),
+            "outside listings with the node are no loss"
+        );
+        ticker.step();
+        assert!(fired.try_recv().is_ok(), "the poller's second miss: a loss");
+        assert!(fired.try_recv().is_err(), "once");
+        ticker.stop();
+    }
+
+    /// [`AudioHost::list`] (Settings → Voice's listing) goes through [`Follows::list_observed`], which counts no
+    /// picked node's absence however many listings miss it.
+    #[test]
+    fn the_hosts_own_listing_counts_no_miss() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        for _ in 0..usize::from(VANISHED_AFTER) * 3 {
+            host.list_observed();
+        }
+        assert!(
+            fired.try_recv().is_err(),
+            "the host's listings count no miss"
+        );
+    }
+
+    /// A cpal error logs its kind only: cpal 0.18's one error struct carries a backend's text, which can name a
+    /// device.
+    #[test]
+    fn a_cpal_error_names_its_kind_and_not_its_device() {
+        let e = cpal::Error::with_message(cpal::ErrorKind::DeviceNotAvailable, "Jonas's AirPods");
+        let text = cpal_err(e).to_string();
+        assert!(text.contains("DeviceNotAvailable"), "{text}");
+        assert!(!text.contains("AirPods"), "{text}");
+    }
+
+    /// A listing outside the poller still moves a System-default stream: the default it reads is current.
+    #[test]
+    fn a_listing_outside_the_poller_still_follows_the_default() {
+        let host = scripted(false);
+        let (on_lost, fired) = sending();
+        let followed = follow(
+            &host.follower,
+            true,
+            None,
+            true,
+            Some("pulseaudio:a".into()),
+            on_lost,
+        );
+        *host.default_input.lock().unwrap() = "pulseaudio:b";
+        list_and_observe(&*host, Presence::Ignore);
+        assert!(fired.try_recv().is_ok(), "the default move is followed");
+        assert!(fired.try_recv().is_err(), "once");
+        assert!(followed.followed.load(Ordering::Acquire));
     }
 
     #[test]

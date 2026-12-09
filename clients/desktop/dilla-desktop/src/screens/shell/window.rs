@@ -123,7 +123,7 @@ impl SavedBounds {
 
     pub fn write(&self, prefs: &Prefs) {
         if let Err(e) = prefs.set(Self::KEY, &[self.x, self.y, self.width, self.height]) {
-            eprintln!("dilla: the window bounds were not kept: {e}");
+            log::warn!("dilla: the window bounds were not kept: {e}");
         }
     }
 }

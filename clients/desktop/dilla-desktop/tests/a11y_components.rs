@@ -13,8 +13,8 @@ use dilla_desktop_ui::components::{Button, ButtonVariant};
 use dilla_parity::a11y::{Node, Tree};
 use gpui::accesskit::{Action, TreeUpdate};
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    TestAppContext, VisualTestContext, Window, div,
+    ClipboardItem, Context, Entity, FocusHandle, InteractiveElement, IntoElement, Keystroke,
+    Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div,
 };
 
 /// The tree the window's last frame built, as the lint reads it.
@@ -673,6 +673,123 @@ fn removing_the_last_of_several_exceptions_focuses_the_except_add(cx: &mut TestA
         focus_of(&draw(cx)),
         ("ComboBox".to_owned(), Some("Hide from".to_owned()))
     );
+}
+
+/// Opens the Add search the way a keyboard user does.
+fn open_add(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("tab tab tab tab enter");
+}
+
+/// One keystroke straight to the window, with the `key_char` the platform would have given it.
+fn dispatch(cx: &mut VisualTestContext, keystroke: Keystroke) {
+    cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+}
+
+fn add_value(cx: &mut VisualTestContext) -> Option<String> {
+    draw(cx).find("ComboBox", "Add").unwrap().value.clone()
+}
+
+#[gpui::test]
+fn typing_goes_through_the_input_handler(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.simulate_input("an");
+    let tree = draw(cx);
+    assert_eq!(
+        tree.find("ComboBox", "Add").unwrap().value.as_deref(),
+        Some("an")
+    );
+    assert!(tree.find("ListBoxOption", "ana").is_some());
+    for key in ["staff", "bo", "admins"] {
+        assert!(tree.find("ListBoxOption", key).is_none(), "{key}");
+    }
+}
+
+#[gpui::test]
+fn a_long_paste_is_capped_and_the_field_still_draws(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("x".repeat(10_000)));
+    cx.simulate_keystrokes("secondary-v");
+    assert_eq!(add_value(cx).unwrap().chars().count(), 100);
+}
+
+#[gpui::test]
+fn altgr_v_types_its_character_and_does_not_paste(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+    dispatch(
+        cx,
+        Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            },
+            key: "v".into(),
+            key_char: Some("@".into()),
+        },
+    );
+    assert_eq!(add_value(cx).as_deref(), Some("@"));
+}
+
+#[gpui::test]
+fn a_closed_field_takes_no_typed_text(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab tab tab");
+    cx.simulate_input("a");
+    let tree = draw(cx);
+    let add = tree.find("ComboBox", "Add").unwrap();
+    assert_eq!(add.expanded, Some(false));
+    assert_eq!(add.value.as_deref().unwrap_or(""), "");
+}
+
+#[gpui::test]
+fn altgr_types_into_the_search(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    dispatch(
+        cx,
+        Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            },
+            key: "q".into(),
+            key_char: Some("@".into()),
+        },
+    );
+    assert_eq!(add_value(cx).as_deref(), Some("@"));
+}
+
+#[gpui::test]
+fn an_ime_commit_types_into_the_search(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    dispatch(
+        cx,
+        Keystroke {
+            key: "a".into(),
+            key_char: Some("日本".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(add_value(cx).as_deref(), Some("日本"));
+}
+
+#[gpui::test]
+fn paste_types_into_the_search(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("mo\nds".into()));
+    cx.simulate_keystrokes("secondary-v");
+    let tree = draw(cx);
+    let add = tree.find("ComboBox", "Add").unwrap();
+    assert_eq!(add.value.as_deref(), Some("mo ds"));
+    assert_eq!(add.expanded, Some(true));
+    assert!(host.read_with(cx, |h, _| h.added.is_empty()));
 }
 
 #[gpui::test]

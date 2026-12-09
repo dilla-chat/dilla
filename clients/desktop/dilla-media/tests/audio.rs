@@ -46,8 +46,16 @@ struct State {
     outputs: Vec<&'static str>,
     /// What "System default" opens for output (`speakers` unless a test moves it).
     default_output: &'static str,
-    /// How far the host's clock ([`AudioHost::now`]) runs ahead of the real one ([`Fake::advance`]).
+    /// The host's clock ([`AudioHost::now`]) is `base + skew`: it moves only by [`Fake::advance`] (and a slow open),
+    /// never by real time, so a stalled CI runner cannot make a stream "settled".
+    base: Instant,
     skew: Duration,
+    /// How far the clock moves during each open ([`Fake::slow_opens`]).
+    open_takes: Duration,
+    /// Opens not yet reported on [`Fake::opens`], with the thread that opened: each is reported on that thread's next
+    /// [`AudioHost::now`], which is the worker reading `opened_at` after the open returned. So a test that saw an
+    /// open and then moves the clock moves it after the stream's start was read.
+    held: Vec<(std::thread::ThreadId, String)>,
     /// An output's own latency, by device, over `out_latency`.
     device_latency: Vec<(&'static str, u32)>,
     input: Option<InputSlot>,
@@ -135,7 +143,10 @@ impl Fake {
             default_input: "builtin",
             outputs: vec!["headset", "speakers"],
             default_output: "speakers",
+            base: Instant::now(),
             skew: Duration::ZERO,
+            open_takes: Duration::ZERO,
+            held: Vec::new(),
             device_latency: Vec::new(),
             input: None,
             output: None,
@@ -169,6 +180,11 @@ impl Fake {
     /// The host's clock moves on by `by`: every stream open now has run that much longer.
     fn advance(&self, by: Duration) {
         self.0.lock().unwrap().skew += by;
+    }
+
+    /// From now on every open takes `by` of the host's clock (a sound server restarting, a Bluetooth profile switch).
+    fn slow_opens(&self, by: Duration) {
+        self.0.lock().unwrap().open_takes = by;
     }
 
     /// "System default" for output is `to` from the next open on (no stream is told: the default changed while
@@ -384,9 +400,7 @@ impl AudioHost for Fake {
         let id = s.next;
         s.next += 1;
         s.followed_in = false;
-        if let Some(tx) = &s.opens {
-            let _ = tx.send(format!("in:{name}"));
-        }
+        s.opened(format!("in:{name}"));
         s.input = Some(InputSlot {
             id,
             device: name.into(),
@@ -421,9 +435,7 @@ impl AudioHost for Fake {
         let id = s.next;
         s.next += 1;
         s.followed_out = false;
-        if let Some(tx) = &s.opens {
-            let _ = tx.send(format!("out:{name}"));
-        }
+        s.opened(format!("out:{name}"));
         s.output = Some(OutputSlot {
             id,
             device: name.into(),
@@ -439,7 +451,28 @@ impl AudioHost for Fake {
     }
 
     fn now(&self) -> Instant {
-        Instant::now() + self.0.lock().unwrap().skew
+        let mut s = self.0.lock().unwrap();
+        let me = std::thread::current().id();
+        let held = std::mem::take(&mut s.held);
+        let (mine, others): (Vec<_>, Vec<_>) = held.into_iter().partition(|(t, _)| *t == me);
+        s.held = others;
+        if let Some(tx) = &s.opens {
+            for (_, open) in mine {
+                let _ = tx.send(open);
+            }
+        }
+        s.base + s.skew
+    }
+}
+
+impl State {
+    /// A stream opened: the clock moves by the open's length, and the report waits for this thread's next
+    /// [`AudioHost::now`] ([`State::held`]).
+    fn opened(&mut self, open: String) {
+        self.skew += self.open_takes;
+        if self.opens.is_some() {
+            self.held.push((std::thread::current().id(), open));
+        }
     }
 }
 
@@ -1535,7 +1568,7 @@ fn a_picked_device_that_dies_young_falls_back_and_says_so() {
         "in:usb"
     );
     let refusals = host.refusals();
-    host.advance(SETTLED - Duration::from_millis(100));
+    host.advance(SETTLED / 2);
     host.restart();
     assert_eq!(
         opens.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1567,6 +1600,64 @@ fn a_picked_device_that_dies_young_falls_back_and_says_so() {
         "out:speakers",
         "a short-lived picked speaker falls back"
     );
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Output))
+    );
+}
+
+/// Re-review I-A: a stream's life starts when its open returned, not when the open began. A picked device whose open
+/// takes longer than [`SETTLED`] (a sound server restarting, a Bluetooth profile switch) and then dies at once is
+/// young: it falls back and says so, instead of being reopened silently on every loss.
+#[test]
+fn a_slow_open_that_dies_at_once_is_young() {
+    let host = Fake::new();
+    host.slow_opens(SETTLED * 2);
+    let opens = host.opens();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        Some(DeviceId("usb".into())),
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut ev = mic.take_events().unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb"
+    );
+    let refusals = host.refusals();
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:builtin",
+        "a slow-opened microphone that dies at once falls back"
+    );
+    assert!(refusals.try_recv().is_err(), "and is not tried again");
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Input))
+    );
+    drop(mic);
+
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker = Speaker::open_waiting(
+        Arc::new(host.clone()),
+        Apm::default(),
+        Some(tx),
+        Some(DeviceId("headset".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:headset"
+    );
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:speakers",
+        "a slow-opened speaker that dies at once falls back"
+    );
+    assert!(refusals.try_recv().is_err(), "and is not tried again");
     assert_eq!(
         ev.blocking_recv(),
         Some(MediaEvent::DevicesChanged(Side::Output))

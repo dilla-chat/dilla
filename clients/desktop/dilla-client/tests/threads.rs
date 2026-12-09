@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use dilla_client::Client;
+use dilla_client::features::threads::ReadFrom;
 use dilla_client::state::threads::OpenThread;
 use dilla_client::state::{AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId};
 use dilla_client::testing::host::{
@@ -681,4 +682,161 @@ async fn load_earlier_pages_a_long_thread() {
             .is_some_and(|d| d.replies.len() == 202)
     })
     .await;
+}
+
+/// Follow-ups batch 1, Task 6: a thread reply's own read of the open thread runs beside the loop's. One that started
+/// before a delete and ends after the read that saw the delete does not land: it would put the deleted reply back, and
+/// nothing would read the thread again (the loop's signature does not move).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_stale_thread_read_never_puts_a_deleted_reply_back() {
+    let (_host, pa, pb, c) = two_people("thread-stale-read").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let root = root_by(&a, &b, general, "plan").await;
+    let first = b
+        .threads()
+        .send_in_thread(general, root, "first".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    a.threads().track(general);
+    a.threads()
+        .open(general, root)
+        .await
+        .unwrap()
+        .expect("opens");
+    wait_for(&a, WAIT, "Björn's reply in the pane", |s| {
+        thread_bodies(s, root).iter().any(|b| b == "first")
+    })
+    .await;
+
+    // The reply's own read (never the loop's: the hold is for a send's) reads the core before the delete, and is held
+    // there.
+    let hold = a.threads().hold_next_read(ReadFrom::Send);
+    let send = a.threads().send_in_thread(general, root, "second".into());
+    tokio::time::timeout(WAIT, hold.reached)
+        .await
+        .expect("the send's read reached the hold within WAIT (a hang fails here)")
+        .expect("a read is held");
+
+    // Björn deletes his reply: the loop's later read sees it gone and lands.
+    b.threads()
+        .delete(general, first)
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&a, WAIT, "the delete shown", |s| {
+        let bodies = thread_bodies(s, root);
+        !bodies.iter().any(|b| b == "first") && bodies.iter().any(|b| b == "second")
+    })
+    .await;
+
+    // The held read, older than the one shown, ends now.
+    hold.release.send(()).expect("the read waits");
+    assert!(
+        !hold.landed.await.unwrap(),
+        "a read older than the shown one does not land"
+    );
+
+    // The reply's answer comes once the snapshot after its own read is published; a refresh after it reads the thread.
+    send.await.unwrap().expect("queued");
+    a.threads().refresh().await.unwrap().expect("refreshed");
+    let open = OpenThread {
+        channel: general,
+        root,
+    };
+    let s = wait_for(&a, WAIT, "the pane after the reply", |s| {
+        s.threads.open == Some(open) && thread_bodies(s, root).iter().any(|b| b == "second")
+    })
+    .await;
+    assert!(
+        !thread_bodies(&s, root).iter().any(|b| b == "first"),
+        "the deleted reply stays gone"
+    );
+}
+
+/// Task 6 review I2: a reply's read of thread A, released after the pane switched to B and B's read landed, does not land
+/// and does not take B's place: B's pane keeps B's page, and B's later reads still land. (The ordering itself, a read of
+/// A that starts after B's and must not refuse it, is pinned by the unit test
+/// `features::threads::tests::a_read_of_a_thread_no_longer_shown_never_lands`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_read_of_the_previous_thread_never_lands_over_the_next() {
+    let (_host, pa, pb, c) = two_people("thread-switch-read").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let root_a = root_by(&a, &b, general, "plan").await;
+    let root_b = root_by(&a, &b, general, "lunch").await;
+    a.threads().track(general);
+    a.threads()
+        .open(general, root_a)
+        .await
+        .unwrap()
+        .expect("opens A");
+    wait_for(&a, WAIT, "thread A read", |s| {
+        s.threads.threads.contains_key(&root_a)
+    })
+    .await;
+
+    // A reply in A: its own read of A is held after it read the core.
+    let hold = a.threads().hold_next_read(ReadFrom::Send);
+    let send = a.threads().send_in_thread(general, root_a, "in-a".into());
+    tokio::time::timeout(WAIT, hold.reached)
+        .await
+        .expect("A's read reached the hold within WAIT (a hang fails here)")
+        .expect("A's read is held");
+
+    // The pane switches to B, and B's read lands.
+    a.threads()
+        .open(general, root_b)
+        .await
+        .unwrap()
+        .expect("opens B");
+    let thread_b = OpenThread {
+        channel: general,
+        root: root_b,
+    };
+    wait_for(&a, WAIT, "thread B shown", |s| {
+        s.threads.open == Some(thread_b)
+            && s.threads
+                .threads
+                .get(&root_b)
+                .and_then(|d| d.root.as_ref())
+                .is_some_and(|r| r.body == "lunch")
+    })
+    .await;
+
+    // A's read ends now: it does not land.
+    hold.release.send(()).expect("the read waits");
+    assert!(
+        !hold.landed.await.unwrap(),
+        "a read of the previous thread does not land"
+    );
+    send.await.unwrap().expect("queued");
+
+    // B's pane keeps B, and a later read of B lands: Björn's reply in B shows.
+    b.threads()
+        .send_in_thread(general, root_b, "in-b".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let s = wait_for(&a, WAIT, "Björn's reply in B", |s| {
+        s.threads.open == Some(thread_b) && thread_bodies(s, root_b).iter().any(|b| b == "in-b")
+    })
+    .await;
+    assert!(
+        !s.threads.threads.contains_key(&root_a),
+        "A's page is not put back"
+    );
+    assert!(
+        !thread_bodies(&s, root_b).iter().any(|b| b == "in-a"),
+        "B's pane holds only B's replies"
+    );
 }

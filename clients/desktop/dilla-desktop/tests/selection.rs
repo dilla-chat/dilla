@@ -1924,3 +1924,236 @@ fn switching_threads_clears_the_panes_selection(cx: &mut TestAppContext) {
     copy(vcx);
     assert_eq!(clipboard(vcx), None);
 }
+
+// Follow-ups batch 1, Task 3: selection on the glyphs as shaped, and the pane's replies autoscroll up over the root. GPUI's
+// test text system draws a char outside the BMP (an emoji, its skin tone) two mono cells wide, so the drift shows without
+// a real font. Offsets are chars of the copy text: in `WIDE`, 5 is the space after the emoji's two chars, 11..13 "日本".
+
+const WIDE: &str = "ok 👍🏽 then 日本語 done";
+
+/// The x (from the line's start) of char `offset` of [`WIDE`], shaped with the body's run.
+fn shaped_x(vcx: &mut VisualTestContext, offset: usize) -> f32 {
+    use dilla_desktop_ui::tokens::{font, text};
+    let byte = WIDE
+        .char_indices()
+        .nth(offset)
+        .map_or(WIDE.len(), |(b, _)| b);
+    vcx.update(|window, _| {
+        let mut f = gpui::font(font::MONO);
+        f.weight = font::WEIGHT_BODY;
+        let run = gpui::TextRun {
+            len: WIDE.len(),
+            font: f,
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window
+            .text_system()
+            .shape_line(WIDE.into(), text::INPUT, &[run], None);
+        f32::from(shaped.x_for_index(byte))
+    })
+}
+
+/// Log row `key`'s body box in the last frame.
+fn body_of(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
+    vcx.update(|window, cx| selection::row_body(window, cx, key))
+        .expect("the row is drawn")
+}
+
+/// The first selection fill drawn in log row `key`'s body.
+fn first_fill(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
+    let id: &'static str = Box::leak(format!("message-fill-{key}-0").into_boxed_str());
+    vcx.debug_bounds(id).expect("a selection fill is drawn")
+}
+
+#[gpui::test]
+fn the_highlight_after_an_emoji_starts_where_its_glyph_is_drawn(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/selection-wide");
+    let (from, to) = (at(vcx, "w1", 5), at(vcx, "w1", 10));
+    drag(vcx, from, to);
+    assert_eq!(
+        ends(vcx, &["w1"]),
+        (("w1".to_owned(), 5), ("w1".to_owned(), 10))
+    );
+    let (body, fill) = (body_of(vcx, "w1"), first_fill(vcx, "w1"));
+    let want = f32::from(body.left()) + shaped_x(vcx, 5);
+    assert!(
+        (f32::from(fill.left()) - want).abs() < 0.5,
+        "the fill starts at {:?}, the glyph at {want}",
+        fill.left()
+    );
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some(" then"));
+}
+
+#[gpui::test]
+fn cjk_selects_whole_glyphs(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/selection-wide");
+    let (from, to) = (at(vcx, "w1", 11), at(vcx, "w1", 13));
+    drag(vcx, from, to);
+    assert_eq!(
+        ends(vcx, &["w1"]),
+        (("w1".to_owned(), 11), ("w1".to_owned(), 13))
+    );
+    let (body, fill) = (body_of(vcx, "w1"), first_fill(vcx, "w1"));
+    let (a, b) = (shaped_x(vcx, 11), shaped_x(vcx, 13));
+    assert!(
+        (f32::from(fill.left() - body.left()) - a).abs() < 0.5,
+        "{fill:?} from {a}"
+    );
+    assert!(
+        (f32::from(fill.size.width) - (b - a)).abs() < 0.5,
+        "{fill:?} {} wide",
+        b - a
+    );
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("日本"));
+}
+
+/// The thread pane's replies' scroll offset (0 at their top, negative scrolled down).
+fn replies_offset(vcx: &mut VisualTestContext) -> f32 {
+    vcx.update(|window, cx| selection::thread_scroll_y(window, cx))
+        .expect("the pane is drawn")
+}
+
+#[gpui::test]
+fn a_drag_up_over_the_root_scrolls_the_replies_up(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let start = replies_offset(vcx);
+    assert!(start < 0.0, "the replies are scrolled down");
+    let from = pat(vcx, "r24", 0);
+    down(vcx, from, Modifiers::none(), 1);
+    let over = pane_row(vcx, "m1");
+    drag_move(vcx, over);
+    // The pointer holds over the root, above the replies' box: each frame scrolls them up, never down.
+    let mut last = replies_offset(vcx);
+    for _ in 0..40 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        let now = replies_offset(vcx);
+        assert!(now >= last, "the replies scroll up ({last} to {now})");
+        last = now;
+        if now == 0.0 {
+            break;
+        }
+    }
+    assert!(last > start, "the replies scrolled up ({start} to {last})");
+    let s = sel(vcx).expect("a selection");
+    assert!(in_pane(&s));
+    assert_eq!(
+        (s.anchor.key.as_str(), s.head.key.as_str()),
+        ("r24", "m1"),
+        "the head is at the pointer, the anchor stays"
+    );
+    up(vcx, over, 1);
+    copy(vcx);
+    let copied = clipboard(vcx).expect("copied");
+    let mut lines = copied.lines();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("Ada, ")),
+        "{copied}"
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|l| !l.is_empty() && ROOT.ends_with(l)),
+        "the root's text first: {copied}"
+    );
+}
+
+/// Runs `n` frames of a held drag, the replies' offset after each.
+fn frames(vcx: &mut VisualTestContext, n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|_| {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+            replies_offset(vcx)
+        })
+        .collect()
+}
+
+/// Fix round 1 ruling: the replies autoscroll up only for a drag anchored in them. A selection wholly in the root never
+/// moves them, whether the pointer is over the root or above the pane.
+#[gpui::test]
+fn a_drag_inside_the_root_never_scrolls_the_replies(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let start = replies_offset(vcx);
+    let pane = probed(vcx, "thread-pane-box");
+    let from = pat(vcx, "m1", 30);
+    let first = pat(vcx, "m1", 0);
+    for over in [first, point(first.x, pane.top() - px(20.))] {
+        down(vcx, from, Modifiers::none(), 1);
+        drag_move(vcx, over);
+        assert!(
+            frames(vcx, 10).iter().all(|&y| y == start),
+            "the replies stay where they were"
+        );
+        up(vcx, over, 1);
+        let s = sel(vcx).expect("a selection");
+        assert_eq!((s.anchor.key.as_str(), s.head.key.as_str()), ("m1", "m1"));
+    }
+}
+
+/// The release ends the autoscroll: frames after it move nothing.
+#[gpui::test]
+fn the_panes_autoscroll_stops_on_release(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let start = replies_offset(vcx);
+    let from = pat(vcx, "r24", 0);
+    down(vcx, from, Modifiers::none(), 1);
+    let over = pane_row(vcx, "m1");
+    drag_move(vcx, over);
+    let held = frames(vcx, 3);
+    assert!(held[2] > start, "the held drag scrolled the replies up");
+    up(vcx, over, 1);
+    let after = replies_offset(vcx);
+    assert!(
+        frames(vcx, 10).iter().all(|&y| y == after),
+        "nothing moves after the release"
+    );
+}
+
+/// A drag past the pane's bottom still scrolls the replies down.
+#[gpui::test]
+fn a_drag_below_the_pane_scrolls_the_replies_down(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let field = probed(vcx, "thread-composer");
+    // Back to the replies' top: the wheel over them.
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: point(field.center().x, field.top() - px(40.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(20000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let start = replies_offset(vcx);
+    assert_eq!(start, 0.0, "the replies are at their top");
+    let from = pat(vcx, "t1", 0);
+    down(vcx, from, Modifiers::none(), 1);
+    let s = sel(vcx).expect("a press selects");
+    let pane = vcx
+        .update(|window, cx| selection::pane_bounds(window, cx, s.pane))
+        .expect("the pane is drawn");
+    let below = point(from.x, pane.bottom() + px(40.));
+    drag_move(vcx, below);
+    let seen = frames(vcx, 10);
+    let mut last = start;
+    for &y in &seen {
+        assert!(y <= last, "the replies scroll down ({last} to {y})");
+        last = y;
+    }
+    assert!(
+        last < start,
+        "the replies scrolled down ({start} to {last})"
+    );
+    up(vcx, below, 1);
+}

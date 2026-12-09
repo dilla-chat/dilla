@@ -1565,13 +1565,20 @@ fn draw_row(
         &cx_row.selectable,
         cx_row.fill,
     );
-    let laid = shown.body.laid(
-        cx_row.width - CONTENT_X - ROW_RIGHT,
-        frac,
-        code_age,
-        acts.as_ref().map(|a| (a, &*cx)),
-        selected,
-    );
+    let lay = || {
+        shown.body.laid(
+            cx_row.width - CONTENT_X - ROW_RIGHT,
+            frac,
+            code_age,
+            acts.as_ref().map(|a| (a, &*cx)),
+            selected,
+        )
+    };
+    // Automation builds name the row's selection fills (`message-fill-<key>-<n>`).
+    #[cfg(feature = "automation")]
+    let laid = body::with_fill_key(&item.key, lay);
+    #[cfg(not(feature = "automation"))]
+    let laid = lay();
     let collapsed = shown.collapsed;
     // The gap marker is drawn as the collapsed line, but nothing reveals: it is no one's message.
     let gap = item.is_history_gap();

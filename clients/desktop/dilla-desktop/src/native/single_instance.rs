@@ -127,14 +127,11 @@ pub fn claim_at(root: &Path, argv: &[String]) -> Claim {
                     log::error!(
                         "dilla-desktop: the handover endpoint is not this user's, starting alone: {e}"
                     );
-                    eprintln!(
-                        "dilla-desktop: the handover endpoint is not this user's, starting alone: {e}"
-                    );
                     Claim::Primary(Primary::default())
                 }
                 Err(e) => {
                     // beta.5's second instance quit whatever happened; the running app stays as it is.
-                    eprintln!(
+                    log::warn!(
                         "dilla-desktop: Dilla is already running and did not take this launch: {e}"
                     );
                     Claim::HandedOver

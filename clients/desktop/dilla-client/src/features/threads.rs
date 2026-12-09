@@ -27,6 +27,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::client::{Client, ClientError, Inner};
 use crate::gateway::frames::Value;
+use crate::read_order::ReadOrder;
 use crate::state::messages::{TimelineRow, build_timeline, decode_outbox, decode_timeline};
 use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadSummary};
 use crate::state::{
@@ -58,7 +59,94 @@ pub(crate) struct PerClient {
     /// The thread the pane shows as the UI last asked ([`Threads::open`], [`Threads::close`]), set before the state
     /// that says so is published: a read under way reads the open thread only while it is still this one.
     shown: Mutex<Option<OpenThread>>,
+    /// Which read of the open thread may still land ([`Threads::open`] and the refreshes): a thread reply's own read runs
+    /// beside the loop's, so an older one ending late would put back what a newer one saw gone (a deleted reply), and
+    /// the loop would not read it again (its [`Signature`] does not move).
+    thread_order: Mutex<ReadOrder>,
+    /// Tests and feature `testing`: the hold armed for the next read of the open thread from one origin
+    /// ([`Threads::hold_next_read`]).
+    #[cfg(any(test, feature = "testing"))]
+    next_hold: Mutex<Option<(ReadFrom, HeldRead)>>,
 }
+
+/// What started a read of the open thread. A test holds the next read from one origin ([`Threads::hold_next_read`]), so
+/// the loop's reads never take a hold armed for a reply's own read; a shipping build only passes it along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadFrom {
+    /// [`Threads::open`]'s own read.
+    Open,
+    /// A thread reply's own refresh ([`Threads::send_in_thread`], [`Threads::reply_in_thread`]).
+    Send,
+    /// The refresh loop's read after a change.
+    Loop,
+    /// Any other refresh ([`Threads::refresh`], `track`, a marker move, a block).
+    Other,
+}
+
+/// Tests and feature `testing`: one read of the open thread held after its core read ([`Threads::hold_next_read`]).
+#[cfg(any(test, feature = "testing"))]
+pub struct ReadHold {
+    /// The held read has read the core and waits.
+    pub reached: oneshot::Receiver<()>,
+    /// Lets it go on.
+    pub release: oneshot::Sender<()>,
+    /// Whether it landed, sent once any publish it makes is queued.
+    pub landed: oneshot::Receiver<bool>,
+}
+
+/// The read's side of a [`ReadHold`].
+#[cfg(any(test, feature = "testing"))]
+struct HeldRead {
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+    landed: oneshot::Sender<bool>,
+}
+
+/// Tests and feature `testing`: the hold one read took, if any; nothing in a shipping build.
+#[cfg(any(test, feature = "testing"))]
+type Hold = Option<HeldRead>;
+#[cfg(not(any(test, feature = "testing")))]
+type Hold = NoHold;
+
+/// Tests and feature `testing`: where a held read tells whether it landed.
+#[cfg(any(test, feature = "testing"))]
+type Landed = Option<oneshot::Sender<bool>>;
+#[cfg(not(any(test, feature = "testing")))]
+type Landed = NoHold;
+
+/// A shipping build's [`Hold`] and [`Landed`]: no read is ever held.
+#[cfg(not(any(test, feature = "testing")))]
+struct NoHold;
+
+/// A read of the open thread from its start to its end: its number ([`ReadOrder::start`]) and the test hold it took.
+struct PaneRead {
+    seq: u64,
+    hold: Hold,
+}
+
+/// Tests and feature `testing`: a held read says it got here and waits to be let go.
+#[cfg(any(test, feature = "testing"))]
+async fn wait_hold(hold: Hold) -> Landed {
+    let hold = hold?;
+    let _ = hold.reached.send(());
+    let _ = hold.release.await;
+    Some(hold.landed)
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+async fn wait_hold(_: Hold) -> Landed {
+    NoHold
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn tell_landed(landed: Landed, lands: bool) {
+    if let Some(tx) = landed {
+        let _ = tx.send(lands);
+    }
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn tell_landed(_: Landed, _: bool) {}
 
 /// What a refresh depends on: the tracked channels' groups (their next seq moves with every row, a thread reply
 /// included) and shown timelines, the open thread, and this client's pending thread sends.
@@ -107,6 +195,51 @@ impl PerClient {
 
     fn holds(&self, open: OpenThread) -> bool {
         self.held.lock().is_ok_and(|h| *h == Some(open))
+    }
+
+    /// A read of the open thread from `from` starts (just before its `read_thread`): its number, and the test hold if
+    /// one is armed for `from`. `None` when the order's lock is poisoned.
+    fn start_read(&self, from: ReadFrom) -> Option<PaneRead> {
+        let seq = self.thread_order.lock().ok()?.start();
+        #[cfg(any(test, feature = "testing"))]
+        let hold = self
+            .next_hold
+            .lock()
+            .ok()
+            .and_then(|mut h| h.take_if(|(armed, _)| *armed == from).map(|(_, held)| held));
+        #[cfg(not(any(test, feature = "testing")))]
+        let hold = {
+            let _ = from;
+            NoHold
+        };
+        Some(PaneRead { seq, hold })
+    }
+
+    /// `read` of `open` has answered (`publish` is `None` when it failed): it lands only if `open` is still the thread
+    /// the pane shows and no newer read has landed, and then `publish` queues its page under the order's lock, so the
+    /// pages queue in the order they land. A read of a thread no longer shown never lands, so it cannot refuse the
+    /// shown thread's reads. Answers whether it landed.
+    async fn end_read(
+        &self,
+        read: PaneRead,
+        open: OpenThread,
+        publish: Option<impl FnOnce()>,
+    ) -> bool {
+        let landed = wait_hold(read.hold).await;
+        let lands = publish.is_some_and(|publish| {
+            let Ok(mut order) = self.thread_order.lock() else {
+                return false;
+            };
+            // `shown` is set before the state that opens or closes a thread is published, so this agrees with the
+            // closure's own check of the open thread.
+            let lands = self.shows(open) && order.lands(read.seq);
+            if lands {
+                publish();
+            }
+            lands
+        });
+        tell_landed(landed, lands);
+        lands
     }
 
     fn has_send(&self, msg: &Id) -> bool {
@@ -197,7 +330,7 @@ impl Threads {
         self.start_loop();
         let (inner, me) = (self.inner.clone(), self.me.clone());
         drop(self.inner.spawn(async move {
-            refresh(&inner, &me, Some(channel)).await;
+            refresh(&inner, &me, Some(channel), ReadFrom::Other).await;
             Ok(())
         }));
     }
@@ -222,6 +355,7 @@ impl Threads {
         self.inner.spawn(async move {
             // The marker as it stood before this open, kept for the divider; then the thread is read.
             let marked = mark_open_read(&inner, &me, open, true).await;
+            let order = me.start_read(ReadFrom::Open).ok_or(ClientError::Stopped)?;
             // A group this device does not hold (or cannot read) shows an empty thread, whose pane says the root cannot be
             // shown (`thread.rootMissing`), as the worker's `refreshThread` does for a null group.
             let read = read_thread(&inner, &me, open, None).await;
@@ -233,14 +367,24 @@ impl Threads {
                 has_earlier: false,
                 count: 0,
             });
-            inner.publish(move |s| {
-                if s.threads.open == Some(open) {
-                    s.threads.threads.insert(open.root, data);
-                }
-            });
+            // Only if no newer read of the thread has landed (a refresh's, started after this one).
+            me.end_read(
+                order,
+                open,
+                Some(|| {
+                    inner.publish(move |s| {
+                        if s.threads.open == Some(open)
+                            && s.threads.threads.get(&open.root) != Some(&data)
+                        {
+                            s.threads.threads.insert(open.root, data);
+                        }
+                    });
+                }),
+            )
+            .await;
             if marked {
                 // The summaries and the channel's mention badge carry the read thread.
-                refresh(&inner, &me, Some(channel)).await;
+                refresh(&inner, &me, Some(channel), ReadFrom::Other).await;
             }
             failed.map_or(Ok(()), Err)
         })
@@ -285,7 +429,7 @@ impl Threads {
                 });
             }
             inner.reread(group);
-            refresh(&inner, &me, Some(channel)).await;
+            refresh(&inner, &me, Some(channel), ReadFrom::Other).await;
             Ok(())
         })
     }
@@ -345,7 +489,7 @@ impl Threads {
     pub fn refresh(&self) -> Done<()> {
         let (inner, me) = (self.inner.clone(), self.me.clone());
         self.inner.spawn(async move {
-            refresh(&inner, &me, None).await;
+            refresh(&inner, &me, None, ReadFrom::Other).await;
             Ok(())
         })
     }
@@ -438,7 +582,7 @@ impl Threads {
                     sends.insert(msg, (root.0, group));
                 }
                 // The pending reply shows in the pane now, not when the drain next publishes.
-                refresh(&inner, &me, None).await;
+                refresh(&inner, &me, None, ReadFrom::Send).await;
             }
             inner.engine().request_drain(group);
             Ok(MessageId(msg))
@@ -480,8 +624,9 @@ impl Threads {
     /// Starts this client's loop once. A published state is an occasion to look again, after a debounce of
     /// [`DEBOUNCE`]: one read of the group list says whether a tracked channel's group moved (a thread reply moves it
     /// without changing any timeline), and only a change in what [`Signature`] holds is read in full, so a publish of
-    /// something else (presence, a draft) reads no timeline and no thread. A read that changed nothing publishes nothing,
-    /// so the loop settles.
+    /// something else (presence, a draft) reads no timeline and no thread. A read of the open thread that lands publishes
+    /// even when it changes nothing (so an older read cannot land after it), but that publish moves nothing the
+    /// [`Signature`] holds, so the loop's next look reads nothing and the loop settles.
     fn start_loop(&self) {
         if self.me.watching.swap(true, Ordering::AcqRel) {
             return;
@@ -502,7 +647,7 @@ impl Threads {
                     if let Ok(mut last) = me.last.lock() {
                         *last = Some(now);
                     }
-                    refresh(&inner, &me, None).await;
+                    refresh(&inner, &me, None, ReadFrom::Loop).await;
                 }
             }
             Ok(())
@@ -512,6 +657,31 @@ impl Threads {
     /// How many heavy reads (a channel timeline or a thread page) this client has made: what the loop is held to.
     pub fn reads(&self) -> usize {
         self.me.reads.load(Ordering::Acquire)
+    }
+
+    /// Tests and feature `testing`: holds the next read of the open thread from `from` to start after its core read,
+    /// before it is told whether it lands, until [`ReadHold::release`]; [`ReadHold::landed`] then says whether it did,
+    /// once any publish it makes is queued. Reads from other origins pass. A test lets a newer read land first.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_read(&self, from: ReadFrom) -> ReadHold {
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        let (landed_tx, landed) = oneshot::channel();
+        if let Ok(mut h) = self.me.next_hold.lock() {
+            *h = Some((
+                from,
+                HeldRead {
+                    reached: reached_tx,
+                    release: release_rx,
+                    landed: landed_tx,
+                },
+            ));
+        }
+        ReadHold {
+            reached,
+            release,
+            landed,
+        }
     }
 
     /// How many of this client's own thread replies the core has not stored yet.
@@ -816,13 +986,13 @@ async fn read_thread(
 
 /// Reads the tracked channels' summaries and the open thread again (a block changed what the core counts).
 pub(crate) async fn refresh_tracked(inner: &Arc<Inner>) {
-    refresh(inner, &per_client(inner), None).await;
+    refresh(inner, &per_client(inner), None, ReadFrom::Other).await;
     // The refresh's publishes are queued: wait until they are in the state the caller reads next.
     let _ = inner.publish_settled(|_| {}).await;
 }
 
 /// Reads the summaries of the tracked channels (and `extra`) and the open thread, and publishes what changed.
-async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>) {
+async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, from: ReadFrom) {
     let snap = inner.snapshot();
     if snap.account.phase != crate::state::AccountPhase::Ready {
         return;
@@ -890,16 +1060,29 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>) {
         }
     }
     if let Some(open) = snap.threads.open
-        && let Ok(newest) = read_thread(inner, me, open, None).await
+        && let Some(order) = me.start_read(from)
     {
-        let merged = with_earlier(newest, snap.threads.threads.get(&open.root));
-        if snap.threads.threads.get(&open.root) != Some(&merged) {
-            inner.publish(move |s| {
-                if s.threads.open == Some(open) {
-                    s.threads.threads.insert(open.root, merged);
+        let read = read_thread(inner, me, open, None).await;
+        // Only if no newer read of the thread has landed: it lands even when it changes nothing, so an older one still
+        // under way does not land after it. What it changes is weighed against the live state, not `snap`.
+        me.end_read(
+            order,
+            open,
+            read.ok().map(|newest| {
+                || {
+                    inner.publish(move |s| {
+                        if s.threads.open != Some(open) {
+                            return;
+                        }
+                        let merged = with_earlier(newest, s.threads.threads.get(&open.root));
+                        if s.threads.threads.get(&open.root) != Some(&merged) {
+                            s.threads.threads.insert(open.root, merged);
+                        }
+                    });
                 }
-            });
-        }
+            }),
+        )
+        .await;
     }
 }
 
@@ -984,6 +1167,40 @@ mod tests {
             Value::Array(vec![Value::Uint(c), Value::Uint(t)])
         }));
         Value::Array(cols)
+    }
+
+    /// Task 6 review I2: a refresh that took its snapshot while thread A was open starts its read of A after B opened and
+    /// B's own read started. It must not land: it would make B's read older than the last one shown, refuse it, and
+    /// leave B's pane empty (`show` dropped A's page) until the group next moves.
+    #[tokio::test]
+    async fn a_read_of_a_thread_no_longer_shown_never_lands() {
+        let channel = ChannelId([1; 16]);
+        let a = OpenThread {
+            channel,
+            root: MessageId([0xa; 16]),
+        };
+        let b = OpenThread {
+            channel,
+            root: MessageId([0xb; 16]),
+        };
+        let me = PerClient::default();
+        me.set_shown(Some(a));
+        me.set_shown(Some(b));
+        let of_b = me.start_read(ReadFrom::Open).expect("started");
+        let of_a = me.start_read(ReadFrom::Send).expect("started");
+        assert!(
+            !me.end_read(of_a, a, Some(|| {})).await,
+            "a read of a thread no longer shown does not land"
+        );
+        assert!(
+            me.end_read(of_b, b, Some(|| {})).await,
+            "the shown thread's own read still lands"
+        );
+        let later = me.start_read(ReadFrom::Loop).expect("started");
+        assert!(
+            me.end_read(later, b, Some(|| {})).await,
+            "and so does a later one"
+        );
     }
 
     /// The web's `PollCard` state goes with the card: closing the pane, or showing another thread in it, drops the shown
