@@ -68,8 +68,11 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
   tabs between its cells. Right-click a message, or press Shift+F10 or the menu key on it, for its menu: **copy**
   (while text is selected in it), **copy text** (the whole message) and the message's other actions. Dilla says
   **Copied** to screen readers. A message shows a focus ring only when the keyboard reached it. Escape closes an open
-  menu or edit first, then clears the selection; the next Escape goes to the message box. The thread pane works the same way: its messages select,
-  copy and have the menu, and a selection stays in the pane where it started; dragging above the replies scrolls them up. There, Escape closes an open menu first,
+  menu or edit first, then clears the selection; the next Escape goes to the message box. The thread pane works the
+  same way: its messages select, copy and have the menu, and a selection stays in the pane where it started. A drag
+  that started in the replies and goes up past the first message scrolls the replies up; a selection inside the first
+  message never does. Selected emoji with a skin tone, a family emoji or a flag count as one piece. Right-to-left text
+  (Hebrew, Arabic) still highlights approximately. There, Escape closes an open menu first,
   then clears the selection, then closes the thread; Escape typed in the thread's message box also clears a selection
   in the pane first.
 
@@ -266,7 +269,8 @@ and errors, and Dilla's own progress notes. For more, start the app with `RUST_L
 `RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a level, or `name=level` pairs separated by commas; a
 name matches every module whose name starts with it). On macOS, quit Dilla and run
 `open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys, tokens,
-passwords or recovery codes, nor file paths, server addresses or ids, so you can attach it to a bug report.
+passwords or recovery codes, nor file paths, web and network addresses, and long ids, so you can attach it to a bug
+report. A crash logs only where it happened, not its message, and audio errors log only their kind.
 
 ### Keyboard shortcuts
 
