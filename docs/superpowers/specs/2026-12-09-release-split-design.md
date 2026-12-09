@@ -20,7 +20,7 @@ What exists today:
 
 **Jonas decided, 2026-12-09:**
 - **One repo**, with flows rebuilt per product.
-- **Tags:** `server-vX.Y.Z` (semver; the first is `server-v0.2.0`) and `desktop-vX.Y.Z-alpha.N` (it continues the counter; the first is `desktop-v0.2.0-alpha.27`). Each release states the wire version it speaks.
+- **Tags:** `server-vX.Y.Z` (semver; the first is `server-v0.2.0`) and `desktop-vX.Y.Z-alpha.N` (it continues the counter; the first is `desktop-v0.2.0-alpha.29`). Each release states the wire version it speaks.
 - **A logical split only:** no folder moves. Product areas are defined in one map that CI, release tooling and docs all use.
 - **Remove the old web client.**
 
@@ -87,9 +87,9 @@ What exists today:
      - `desktopdownload` `TagPrefix`;
      - `release_posts.go:155,249` (`"v"+version`);
      - `desktop-gpui-gate.mjs:42`, `releases-feed.mjs:73`, `previousServerRelease` (`^v\d`).
-   - **Desktop bridge** `desktop-gpui-v0.2.0-alpha.27` reads a new feed URL, whose signed entries carry the exact `tag` the download URL is built from. The old `gpui-alpha/desktop-gpui-alpha.json` is frozen pointing at alpha.27, so every older install updates to the bridge first.
+   - **Desktop bridge** `desktop-gpui-v0.2.0-alpha.28` reads a new feed URL, whose signed entries carry the exact `tag` the download URL is built from. The old `gpui-alpha/desktop-gpui-alpha.json` is frozen pointing at alpha.28, so every older install updates to the bridge first.
    - Then the Homelab session upgrades CT 144 to gpui17.
-7. **First new tags:** `server-v0.2.0`, and then `desktop-v0.2.0-alpha.28`.
+7. **First new tags:** `server-v0.2.0`, and then `desktop-v0.2.0-alpha.29`.
 8. **Rulesets** (Jonas approved me doing this with `gh api`; report before and after):
    - With PR A: the `main` required checks become `server-ok` + `desktop-gpui-ok`.
    - With PR B: the release-tag rule adds `server-v*`.
@@ -113,9 +113,9 @@ What exists today:
   - A `curl` diff of the three feed URLs before and after the Pages switch.
 - **After the releases:**
   - CT 144's doctor is clean, and its releases channel shows `server-v0.2.0`.
-  - alpha.26 updates to alpha.27 through the updater.
-  - `/download/<platform>` redirects to the alpha.27 assets.
+  - alpha.27 updates to alpha.28 through the updater.
+  - `/download/<platform>` redirects to the alpha.28 assets.
 
 ## Before this starts
 
-PR #248 (alpha.26, the Windows terminal fix) finishes and releases under the old flow.
+PR #248 (the Windows terminal fix) shipped as alpha.27 under the old flow on 2026-12-09. alpha.26 was never published, because the new Windows runner image had no `unzip`. So the bridge is alpha.28, and the first new desktop tag is alpha.29.

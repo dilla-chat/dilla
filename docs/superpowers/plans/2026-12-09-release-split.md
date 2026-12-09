@@ -8,7 +8,7 @@
 - One product area map (`scripts/ci-areas.mjs`) gates both CI workflows. `server.yml` and `desktop-gpui.yml` are always triggered and each reports one required check (`server-ok`, `desktop-gpui-ok`).
 - Everything the GPUI app, the Go tests and the Rust tests read from `packages/*` moves first. Then the web client and `desktop-ci.yml` go.
 - Phase B makes every tag parser accept both the old and the new formats. It adds a signed format-2 desktop feed whose entries carry their own `tag`, and moves Pages to a `gh-pages` branch where each release workflow commits only its own folder. The release workflows are renamed per product.
-- Two bridge releases under the old tag formats (`v0.1.0-gpui17`, `desktop-gpui-v0.2.0-alpha.27`) carry the tolerance into the field before any new-format tag exists.
+- Two bridge releases under the old tag formats (`v0.1.0-gpui17`, `desktop-gpui-v0.2.0-alpha.28`) carry the tolerance into the field before any new-format tag exists.
 
 **Tech Stack:** GitHub Actions, Node 24 (`node:test`, built-in TypeScript type stripping), Go 1.27, Rust 2024 (GPUI desktop), Ed25519 signed feeds, GitHub Pages (branch source).
 
@@ -50,7 +50,7 @@ Tasks 1–5 are ordered so that every step leaves `npm run check:ci` passing. Th
   - The same holds for each URL's `.sig`, and for `beta/appcast-arm64.xml`.
 - **The signing key and dillad's pinned key do not change** (`clients/desktop/release-trust.json`).
 - **Tags:**
-  - New formats: `server-vX.Y.Z` (the first is `server-v0.2.0`) and `desktop-vX.Y.Z-alpha.N` (the first is `desktop-v0.2.0-alpha.28`).
+  - New formats: `server-vX.Y.Z` (the first is `server-v0.2.0`) and `desktop-vX.Y.Z-alpha.N` (the first is `desktop-v0.2.0-alpha.29`).
   - Old formats, still accepted everywhere: `v0.1.0-*`, `desktop-gpui-v0.2.0-alpha.N`.
   - `desktop-v0.1.0-beta.5` (Electron) is never a GPUI desktop release.
 - **Existing tests stay unchanged** unless a task names them. A test that reads a moved file changes only its path.
@@ -59,7 +59,7 @@ Tasks 1–5 are ordered so that every step leaves `npm run check:ci` passing. Th
 
 1. **A gpui17 dillad reads a releases feed that lists a tag no rule knows** (a future `mobile-v1.0.0`, or an unknown `kind`). It skips that entry and still lists the rest. The order, duplicate and size checks still hold across the skipped entry. Pinned in Task 6: `TestVerifySkipsUnknownTagsAndKeepsTheRest` and `TestVerifyOrderHoldsAcrossASkippedEntry`.
 2. **The running post and the published post of `server-v0.2.0` are one release.** dillad's version is `0.2.0`, its running post's tag is `server-v0.2.0` (not `v0.2.0`), and the P20 dedupe still holds. Pinned in Task 6: `TestServerTagFollowsTheVersionLine` and `TestRunningPostOfANewFormatReleaseDedupesWithItsFeedEntry`.
-3. **A signed format-2 desktop feed whose `tag` does not name its `version`** (`tag: desktop-v0.2.0-alpha.29`, `version: 0.2.0-alpha.28`). The updater and `/download/<platform>` both refuse it, so a signed typo can never send a download to another release. Pinned in Task 7: `a_tag_that_does_not_name_the_version_is_refused` (Rust), `TestFormat2TagMustNameItsVersion` (Go) and `build refuses a tag that is not the version's` (node).
+3. **A signed format-2 desktop feed whose `tag` does not name its `version`** (`tag: desktop-v0.2.0-alpha.30`, `version: 0.2.0-alpha.29`). The updater and `/download/<platform>` both refuse it, so a signed typo can never send a download to another release. Pinned in Task 7: `a_tag_that_does_not_name_the_version_is_refused` (Rust), `TestFormat2TagMustNameItsVersion` (Go) and `build refuses a tag that is not the version's` (node).
 4. **A gh-pages commit by one product changes only its own folder.** `beta/`, `.nojekyll` and the other product's folder stay byte for byte, and a folder outside the owned list is refused. Pinned in Task 9: `commitFolder leaves every other path byte for byte` and `commitFolder refuses a folder no workflow owns`.
 5. **A main push that a green pull-request run covered still runs the Bot shard.** `same-tree` skips the PR-tier jobs, but `gpui-linux-x64-bot` runs, so a release tag never finds a Bot failure first (the alpha.24 failure mode). Pinned in Task 3 (`gpuiLinuxShards`) and Task 4: `the Bot shard runs alone on a main push that same-tree skips`.
 
@@ -390,12 +390,12 @@ Suggested model: **opus**.
   - Verify's contract (doc comment): skipped entries are absent from `Feed.Releases` and are not logged by name.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `TestVerifySkipsUnknownTagsAndKeepsTheRest`. A signed feed lists `server-v0.2.0`, `mobile-v1.0.0` with kind `server`, an entry with kind `mobile`, and `desktop-gpui-v0.2.0-alpha.27`. Verify returns 2 releases, `server-v0.2.0` and `desktop-gpui-v0.2.0-alpha.27`, and no error.
+  - `TestVerifySkipsUnknownTagsAndKeepsTheRest`. A signed feed lists `server-v0.2.0`, `mobile-v1.0.0` with kind `server`, an entry with kind `mobile`, and `desktop-gpui-v0.2.0-alpha.28`. Verify returns 2 releases, `server-v0.2.0` and `desktop-gpui-v0.2.0-alpha.28`, and no error.
   - `TestVerifyOrderHoldsAcrossASkippedEntry`. An out-of-order pair separated by a skipped entry still fails with the "newest first" error.
   - `TestVerifyNeverListsElectronBetaAsDesktop`. `desktop-v0.1.0-beta.5` with kind `desktop` is skipped.
   - `TestServerTagFollowsTheVersionLine`. `0.1.0-gpui17` gives `v0.1.0-gpui17`, `0.2.0` gives `server-v0.2.0`, and `1.0.0` gives `server-v1.0.0`.
   - `TestRunningPostOfANewFormatReleaseDedupesWithItsFeedEntry`. A dillad running `0.2.0` queues `server-v0.2.0`, and the feed's `server-v0.2.0` entry adds no second running post.
-  - In `install_test.sh`: `--version server-v0.2.0` downloads `releases/download/server-v0.2.0/dillad-linux-amd64`, and `--version desktop-v0.2.0-alpha.28` dies.
+  - In `install_test.sh`: `--version server-v0.2.0` downloads `releases/download/server-v0.2.0/dillad-linux-amd64`, and `--version desktop-v0.2.0-alpha.29` dies.
 - [ ] **Step 2: Run** `go test ./internal/releasefeed ./internal/api -run 'TestVerify|TestServerTag|TestRunningPost'` and `bash deploy/install_test.sh`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Verify:**
@@ -414,7 +414,7 @@ Suggested model: **opus**. The task is about a signed-feed trust boundary.
   - `tag` is `desktop-gpui-v<version>` or `desktop-v<version>`.
   - Assets, validity and the key are format 1's.
 - A format-1 reader refuses format 2, and a format-2 reader refuses format 1. That is the domain separation, and both readers stay strict.
-- The old `gpui-alpha/desktop-gpui-alpha.json` (format 1) is written only by a release whose tag starts with `desktop-gpui-v`. That makes alpha.27 the last release it points at (Task 9).
+- The old `gpui-alpha/desktop-gpui-alpha.json` (format 1) is written only by a release whose tag starts with `desktop-gpui-v`. That makes alpha.28 the last release it points at (Task 9).
 
 **Files:**
 - Modify `scripts/desktop-gpui-feed.mjs`:
@@ -448,8 +448,8 @@ Suggested model: **opus**. The task is about a signed-feed trust boundary.
   - The CLI writes `<outDir>/desktop-alpha.json{,.sig}`, plus `<outDir>/desktop-gpui-alpha.json{,.sig}` when the tag is old-format.
 
 - [ ] **Step 1: Write the failing tests:**
-  - Rust `a_format_2_feed_downloads_from_its_tag`. Version `0.2.0-alpha.28` with tag `desktop-v0.2.0-alpha.28` gives the URL `https://github.com/dilla-chat/dilla/releases/download/desktop-v0.2.0-alpha.28/dilla-0.2.0-alpha.28-linux-x64.AppImage`.
-  - Rust `a_tag_that_does_not_name_the_version_is_refused`. Version `0.2.0-alpha.28` with tag `desktop-v0.2.0-alpha.29`, or `desktop-v0.1.0-beta.5`, gives `Err(FeedError::Document)`.
+  - Rust `a_format_2_feed_downloads_from_its_tag`. Version `0.2.0-alpha.29` with tag `desktop-v0.2.0-alpha.29` gives the URL `https://github.com/dilla-chat/dilla/releases/download/desktop-v0.2.0-alpha.29/dilla-0.2.0-alpha.29-linux-x64.AppImage`.
+  - Rust `a_tag_that_does_not_name_the_version_is_refused`. Version `0.2.0-alpha.29` with tag `desktop-v0.2.0-alpha.30`, or `desktop-v0.1.0-beta.5`, gives `Err(FeedError::Document)`.
   - Rust `a_format_1_feed_is_refused_by_the_new_reader`.
   - Go `TestFormat2TagMustNameItsVersion` and `TestFormat2AssetURLUsesTheFeedTag`.
   - Go `TestBetaStaysFormat1`: Beta's `AssetURL` is unchanged.
@@ -513,13 +513,13 @@ Suggested model: **opus**.
   - The `desktop-release.yml` tag-job outputs `tag`, `version` and `sha`. `desktop-sign.yml`'s `gate` passes `tag` on to the `sign` job, which runs `desktop-gpui-feed.mjs build … --tag "$TAG"`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `kindOf` returns `{ kind: 'server', version: '0.2.0' }` for `server-v0.2.0` and `{ kind: 'desktop', version: '0.2.0-alpha.28' }` for `desktop-v0.2.0-alpha.28`. It returns null for `desktop-v0.1.0-beta.5`.
+  - `kindOf` returns `{ kind: 'server', version: '0.2.0' }` for `server-v0.2.0` and `{ kind: 'desktop', version: '0.2.0-alpha.29' }` for `desktop-v0.2.0-alpha.29`. It returns null for `desktop-v0.1.0-beta.5`.
   - `vet accepts a release made by either the old or the renamed workflow`.
   - The gate's `TAG`:
-    - accepts `desktop-gpui-v0.2.0-alpha.27`, `desktop-v0.2.0-alpha.28` and `desktop-gpui-v0.0.0-alpha.0`;
+    - accepts `desktop-gpui-v0.2.0-alpha.28`, `desktop-v0.2.0-alpha.29` and `desktop-gpui-v0.0.0-alpha.0`;
     - refuses `desktop-v0.1.0-alpha.3`, `desktop-v0.0.0-alpha.0` and `desktop-v0.2.0-beta.1`.
   - `previousServerRelease` picks `v0.1.0-gpui17` before `server-v0.2.0` and `server-v0.2.0` before `server-v0.2.1`.
-  - The desktop previous tag is `desktop-gpui-v0.2.0-alpha.27` for `desktop-v0.2.0-alpha.28`.
+  - The desktop previous tag is `desktop-gpui-v0.2.0-alpha.28` for `desktop-v0.2.0-alpha.29`.
   - `check-ci-workflow`: `server-release.yml must start no other workflow` (a `gh workflow run` line is reported), and `the server tag job reads a server-v tag as a release, not a prerelease` (the pinned step text).
 - [ ] **Step 2: Run** `node --test scripts/desktop-gpui-gate.test.mjs scripts/releases-feed.test.mjs scripts/server-release-notes.test.mjs scripts/desktop-gpui-release-notes.test.mjs scripts/desktop-gpui-aur.test.mjs scripts/check-ci-workflow.test.mjs`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -539,7 +539,7 @@ Suggested model: **opus**.
   | Folder | Owner |
   |---|---|
   | `beta/` | nobody (frozen) |
-  | `gpui-alpha/` | `desktop-sign.yml`, only for a `desktop-gpui-v` tag (frozen after alpha.27) |
+  | `gpui-alpha/` | `desktop-sign.yml`, only for a `desktop-gpui-v` tag (frozen after alpha.28) |
   | `desktop/` | `desktop-sign.yml` |
   | `releases/` | `releases-feed.yml` |
 
@@ -595,7 +595,7 @@ Suggested model: **opus**.
 Suggested model: **sonnet**.
 
 **Rulings:**
-- **Notes paths.** New releases use `docs/releases/server/<version>.md` and `docs/releases/desktop/<version>.md`. `<version>` is the tag without its prefix (`0.1.0-gpui17.md`, `0.2.0-alpha.27.md`). `docs/deploy/releases/` stays as it is, for old tags.
+- **Notes paths.** New releases use `docs/releases/server/<version>.md` and `docs/releases/desktop/<version>.md`. `<version>` is the tag without its prefix (`0.1.0-gpui17.md`, `0.2.0-alpha.28.md`). `docs/deploy/releases/` stays as it is, for old tags.
   - `server-release.yml` reads `docs/releases/server/<version>.md` first, then `docs/deploy/releases/<tag>.md`.
   - `desktop-release.yml` requires `docs/releases/desktop/<version>.md`, except for the dry-run version. The GitHub notes are that file, then `desktop-gpui-release-notes.mjs`' generated change list.
 - **The wire line.** Every file under `docs/releases/{server,desktop}/` has exactly one line matching `^Wire: (\d+)$`.
@@ -634,13 +634,13 @@ Suggested model: **sonnet**.
 Suggested model: **sonnet** for Step 1. The rest is the controller's, in this order.
 
 **Files:**
-- Modify the desktop crates' `version` to `0.2.0-alpha.27`: `clients/desktop/dilla-desktop/Cargo.toml:3`, and every other crate or package file the current alpha bump touches (`git show 1425feb37 --stat` lists them), plus `Cargo.lock`.
+- Modify the desktop crates' `version` to `0.2.0-alpha.28`: `clients/desktop/dilla-desktop/Cargo.toml:3`, and every other crate or package file the current alpha bump touches (`git show 1425feb37 --stat` lists them), plus `Cargo.lock`.
 - Create:
   - `docs/releases/server/0.1.0-gpui17.md`: the tolerance, the new feed reader, the tag formats, "self-hosters on gpui16 or older lose the releases channel once `server-v0.2.0` is listed: upgrade to gpui17", and `Wire: 7`.
-  - `docs/releases/desktop/0.2.0-alpha.27.md`: the bridge, "updates now come from the new feed", and `Wire: 7`.
+  - `docs/releases/desktop/0.2.0-alpha.28.md`: the bridge, "updates now come from the new feed", and `Wire: 7`.
   - `docs/releases/server/0.2.0.md`: the first `server-v` release, with the same binaries, the new tag format and `Wire: 7`.
 
-- [ ] **Step 1: Bump and write the notes.** Run `npm run check:release-notes` and `cargo test -p dilla-desktop --lib`. Expected: PASS. Commit `release: desktop 0.2.0-alpha.27 and the bridge notes`.
+- [ ] **Step 1: Bump and write the notes.** Run `npm run check:release-notes` and `cargo test -p dilla-desktop --lib`. Expected: PASS. Commit `release: desktop 0.2.0-alpha.28 and the bridge notes`.
 - [ ] **Step 2: Land PR B (controller).**
   - Run the full `npm run ci:local`, push, open PR B, and act on the first failing job.
   - Merge when green, then delete the branch remotely and locally.
@@ -658,12 +658,12 @@ Suggested model: **sonnet** for Step 1. The rest is the controller's, in this or
   - Tag `v0.1.0-gpui17` on the PR B merge commit. Expect a green `server release`, then a `releases feed` run.
   - `releases.json` lists `v0.1.0-gpui17`, and its URL is unchanged.
 - [ ] **Step 7: Desktop bridge.**
-  - Tag `desktop-gpui-v0.2.0-alpha.27`. Expect `desktop release`, then `desktop sign`, then `releases feed`.
-  - Both `gpui-alpha/desktop-gpui-alpha.json` (format 1) and `desktop/desktop-alpha.json` (format 2, tag `desktop-gpui-v0.2.0-alpha.27`) verify.
-  - An installed alpha.26 updates to alpha.27 through the updater.
+  - Tag `desktop-gpui-v0.2.0-alpha.28`. Expect `desktop release`, then `desktop sign`, then `releases feed`.
+  - Both `gpui-alpha/desktop-gpui-alpha.json` (format 1) and `desktop/desktop-alpha.json` (format 2, tag `desktop-gpui-v0.2.0-alpha.28`) verify.
+  - An installed alpha.27 updates to alpha.28 through the updater.
 - [ ] **Step 8: Homelab.** Tell the Homelab session to upgrade CT 144 to `v0.1.0-gpui17`. Confirm three things:
   - the doctor is clean;
-  - the releases channel shows gpui17 and alpha.27;
-  - `/download/<platform>` redirects to the alpha.27 assets.
+  - the releases channel shows gpui17 and alpha.28;
+  - `/download/<platform>` redirects to the alpha.28 assets.
 - [ ] **Step 9: First new server tag.** Tag `server-v0.2.0` on the same commit. Its notes are `docs/releases/server/0.2.0.md`. CT 144's releases channel shows `server-v0.2.0` once, with no second running post.
-- [ ] **Step 10: Remaining.** `desktop-v0.2.0-alpha.28` is the next desktop batch's release (it needs a Cargo bump PR), so it is not part of this plan. Save the outcome with `/claude-obsidian:save`.
+- [ ] **Step 10: Remaining.** `desktop-v0.2.0-alpha.29` is the next desktop batch's release (it needs a Cargo bump PR), so it is not part of this plan. Save the outcome with `/claude-obsidian:save`.
