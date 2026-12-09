@@ -28,7 +28,7 @@ const edit = (workflow, from, to) => {
   assert.ok(REAL[workflow].includes(from), `fixture sanity: ${workflow} has ${from}`);
   return { ...REAL, [workflow]: REAL[workflow].replace(from, to) };
 };
-const EVERYTHING = { go: true, core: true, web: true, e2e: true, text: true, code: true };
+const EVERYTHING = { server: true, shared: true, desktop: true, 'server-contract': true, text: true, code: true };
 const job = (id) => JOBS.find((j) => j.id === id);
 
 // ---------------------------------------------------------------- parsing
@@ -189,7 +189,7 @@ test('--changed: a Go file runs the Go jobs and the release build, not the vecto
   const chosen = selectJobs(JOBS, { only: null, outputs });
   for (const id of ['go-1', 'go-checks', 'go-api-1', 'go-postgres-2', 'go-release', 'rust-wasi', 'rust-native', 'codeql']) assert.ok(chosen.includes(id), id);
   for (const id of ['vectors', 'deny']) assert.ok(!chosen.includes(id), id);
-  // rust-native runs for its artifact; its lint and test steps are core-gated.
+  // rust-native runs for its artifact; its lint and test steps are shared-gated.
   const fmt = job('rust-native').steps.find((s) => s.run === 'cargo fmt --all --check');
   assert.equal(evalIf(fmt.if, { outputs, steps: {} }), false);
 });
@@ -203,9 +203,9 @@ test('--changed fails safe: an unknown path or a ci change turns everything on',
 // ---------------------------------------------------------------- steps
 
 test('if: expressions of the forms the CI workflows use', () => {
-  const ctx = { outputs: { ...EVERYTHING, web: false }, steps: { a: { 'cache-hit': 'true' } } };
-  assert.equal(evalIf("needs.changes.outputs.web != 'false'", ctx), false);
-  assert.equal(evalIf("needs.changes.outputs.go != 'false' || needs.changes.outputs.web != 'false'", ctx), true);
+  const ctx = { outputs: { ...EVERYTHING, desktop: false }, steps: { a: { 'cache-hit': 'true' } } };
+  assert.equal(evalIf("needs.changes.outputs.desktop != 'false'", ctx), false);
+  assert.equal(evalIf("needs.changes.outputs.server != 'false' || needs.changes.outputs.desktop != 'false'", ctx), true);
   assert.equal(evalIf("steps.a.outputs.cache-hit != 'true'", ctx), false);
   assert.equal(evalIf("steps.b.outputs.cache-hit != 'true'", ctx), true);
   assert.equal(evalIf(null, ctx), true);
@@ -214,7 +214,7 @@ test('if: expressions of the forms the CI workflows use', () => {
   assert.equal(evalIf('failure()', ctx), false);
   assert.equal(evalIf("failure() && hashFiles('e2e/test-results/**') != ''", { ...ctx, failed: true }), true);
   assert.equal(evalIf("failure() && hashFiles('e2e/test-results/**') != ''", ctx), false);
-  assert.equal(evalIf("needs.changes.outputs.go != 'false'", { ...ctx, failed: true }), false);
+  assert.equal(evalIf("needs.changes.outputs.server != 'false'", { ...ctx, failed: true }), false);
   assert.throws(() => evalIf("github.ref == 'refs/heads/main'", ctx), /unmapped if:/);
 });
 

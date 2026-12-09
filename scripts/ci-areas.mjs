@@ -3,21 +3,29 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Which parts of the tree a change touches, and so which jobs of the CI workflow (WORKFLOWS: server.yml) it runs. Its
- * `changes` job runs this file and writes one boolean output per area; every other job is gated on the outputs named
- * for it in JOB_GATES[workflow] (scripts/check-ci-workflow.mjs holds the file to its table). A skipped job counts as
- * passed for a required check, so branch protection keeps working: the workflow runs on every pull request, and its
- * aggregate check (server-ok) always reports.
+ * Which parts of the tree a change touches, and so which jobs of the CI workflows (WORKFLOWS: server.yml, and from the
+ * desktop workflow's task on, desktop-gpui.yml) it runs. The `changes` job runs this file and writes one boolean
+ * output per area; every other job is gated on the outputs named for it in JOB_GATES[workflow]
+ * (scripts/check-ci-workflow.mjs holds the file to its table). A skipped job counts as passed for a required check, so
+ * branch protection keeps working: the workflow runs on every pull request, and its aggregate check (server-ok)
+ * always reports.
  *
- * Areas: go, core, web, e2e, text (the profile-text tables: the generator, the tables and the rule, which the
- * server-scripts step that regenerates them against unicode.org runs for). `code` is true when anything other than docs changed. Docs-only changes (every file
- * under docs/ or a *.md at any depth, README.md and protocol/*.md included) set no area, so only each workflow's
- * infrastructure (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier and the ok check) runs.
+ * Areas, one per product plus what they share:
+ * - server: the Go server (internal/, cmd/, deploy/), and the two desktop files Go tests read.
+ * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
+ * - desktop: the GPUI desktop client (clients/desktop/), packages/media and the e2e media suite.
+ * - server-contract: the wire-facing server packages; a change there runs the desktop client's integration shard
+ *   against the real server (gpuiLinuxShards).
+ * - text: the profile-text tables: the generator, the tables and the rule, which the server-scripts step that
+ *   regenerates them against unicode.org runs for.
+ * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
+ * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
+ * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier and the ok check) runs.
  *
  * Fail safe: a push, any event that is not a pull request, a diff that cannot be computed, an empty diff and a file
  * no rule names all turn every area on.
  */
-export const AREAS = ['go', 'core', 'web', 'e2e', 'text'];
+export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text'];
 
 /**
  * The path tables. A pattern with a slash matches the whole path (`**` crosses directories, `*` does not); a pattern
@@ -28,52 +36,56 @@ export const AREAS = ['go', 'core', 'web', 'e2e', 'text'];
  * other file takes the union of the areas of all PATH_RULES it matches, and a file that matches none is unknown.
  * `ci` is a pseudo-area that forces every area.
  */
-export const DOC_PATTERNS = ['docs/**', '*.md', 'LICENSE', 'LICENSE-APACHE', 'DCO'];
+export const DOC_PATTERNS = ['docs/**', '*.md', 'LICENSE', 'LICENSE-APACHE', 'DCO', '.superpowers/**'];
 export const DOC_RULES = [
-  // packages/web copy.test.ts and strings*.test.ts byte-compare each flow's `## Copy` table with en.ts.
-  { areas: ['web'], patterns: ['docs/design/flows/**'] },
+  // clients/desktop/strings/strings*.test.ts byte-compare each flow's `## Copy` table with the strings.
+  { areas: ['desktop'], patterns: ['docs/design/flows/**'] },
   // internal/dillad/factor_owed_test.go parses the route tables of 02 and 09; check:docs (the docs job) reads the rest.
-  { areas: ['go'], patterns: ['protocol/*.md'] },
+  { areas: ['server'], patterns: ['protocol/*.md'] },
   // core/**: a crate there may compile any file beside it (include_str!/include_bytes!, `#![doc = include_str!(...)]`).
-  { areas: ['core'], patterns: ['core/**'] },
+  { areas: ['shared'], patterns: ['core/**'] },
 ];
 export const PATH_RULES = [
-  { areas: ['ci'], patterns: ['.github/**', 'scripts/**'] },
-  { areas: ['go'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml'] },
-  { areas: ['core'], patterns: ['core/**', 'testkit/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'protocol/vectors/**'] },
-  { areas: ['web'], patterns: ['packages/**', 'package*.json', '.nvmrc', 'eslint.config.js'] },
-  { areas: ['e2e'], patterns: ['e2e/**'] },
-  // The generator, the tables it writes and the Go and TS rules that read them: `node`'s "profile-text tables are current" step.
-  { areas: ['text'], patterns: [
-    'scripts/gen-profile-text-tables.mjs', 'internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt',
-    'packages/client-core/src/profile-tables.ts', 'packages/client-core/src/profile-text.ts',
+  { areas: ['ci'], patterns: ['.github/**', 'scripts/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
+  { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml', 'third_party/**'] },
+  { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
+  { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
+  // The server's wire-facing packages: cmd/dilla-testhost links all of them, and dilla-client's real-server suites run against it.
+  { areas: ['server-contract'], patterns: [
+    'internal/api/**', 'internal/auth/**', 'internal/gateway/**', 'internal/ds/**', 'internal/sfu/**', 'internal/cborx/**', 'internal/bot/protocol/**',
+    'internal/mlswasi/**', 'internal/desktopauth/**', 'internal/dillad/**', 'internal/server/**', 'internal/releasefeed/**', 'internal/desktopdownload/**',
+    'cmd/dilla-testhost/**', 'cmd/dilla-tlsproxy/**',
   ] },
-  // internal/web/downloads_test.go verifies the embedded brand against this desktop asset.
-  { areas: ['go'], patterns: ['clients/desktop/assets/brand/tray.png'] },
-  // internal/api/invites_test.go (TestLandingTokensMatchMesh) reads dist/tokens.css.
-  { areas: ['go'], patterns: ['packages/design-tokens/**'] },
-  // internal/dillad/socket_routes_manifest_test.go holds the mux to the client's socket-route manifest.
-  { areas: ['go'], patterns: ['packages/client-core/src/http/socket-routes.ts'] },
-  // packages/client-core/src/profile-text.test.ts reads the RGI sequences the generator writes for the Go tests too.
-  { areas: ['web'], patterns: ['internal/auth/testdata/rgi-zwj-sequences.txt'] },
-  // packages/media/scripts/check-protocol-schema.mjs compares @livekit/protocol with this Go golden.
-  { areas: ['web'], patterns: ['internal/sfu/testdata/**'] },
+  // The generator, the tables it writes and the Go rule that reads them: `server-scripts`' "profile-text tables are current" step.
+  { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
+  // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).
+  { areas: ['server'], patterns: ['clients/desktop/assets/brand/tray.png', 'clients/desktop/design/tokens.css'] },
 ];
 
 /**
- * What an area drags in with it: the WASI core is used by the Go tests, the desktop suites run the web client and the
- * wasm core. A server-only (go) change does not drag in the desktop lane (e2e):
- * its acceptance of a server change is its nightly run's, so a server change is never blocked on desktop
- * e2e (plan 2026-11-05, Task 6).
+ * What an area drags in with it: the shared core is built into both products. A server-only or desktop-only change
+ * drags in nothing of the other product.
  */
 export const FORCES = {
-  ci: ['go', 'core', 'web', 'e2e', 'text'],
-  core: ['go', 'web', 'e2e'],
-  go: [],
-  web: ['e2e'],
-  e2e: [],
+  ci: ['server', 'shared', 'desktop', 'server-contract', 'text'],
+  shared: ['server', 'desktop'],
+  server: [],
+  desktop: [],
+  'server-contract': [],
   text: [],
 };
+
+/**
+ * The Linux shards of the desktop workflow's gpui-linux job for an event: a push, the schedule and a manual run run
+ * all of them; a pull request runs the desktop ones when the desktop changed, and otherwise only the integration
+ * shard (dilla-client's real-server suites) when the wire-facing server changed.
+ */
+export function gpuiLinuxShards(eventName, outputs) {
+  if (eventName !== 'pull_request') return ['client', 'bot', 'desktop', 'media'];
+  if (outputs.desktop !== false) return ['client', 'desktop', 'media'];
+  if (outputs['server-contract'] !== false) return ['client'];
+  return [];
+}
 
 /**
  * The CI workflows. Each is always triggered and reports one aggregate check (`ok`); `always` are its infrastructure
@@ -91,26 +103,32 @@ export const WORKFLOWS = {
  *   download the testkit binary, the native helper and the WASI core they build. rust-native's lint and test steps are
  *   gated on core at step level. Artifacts never cross workflows, so each workflow builds its own.
  */
-const RUST_ARTIFACTS = { 'rust-native': ['code'], 'rust-wasi': ['code'] };
+const RUST_ARTIFACTS = { 'rust-native': ['server', 'shared'], 'rust-wasi': ['server', 'shared'] };
 export const JOB_GATES = {
   server: {
-    // deploy/** (go), scripts/** (every area) and the bot-ops sources (go, web): any code change.
-    'server-scripts': ['code'],
+    // deploy/** (server), scripts/** (every area) and the bot-ops sources: any server or shared change.
+    'server-scripts': ['server', 'shared'],
     ...RUST_ARTIFACTS,
-    vectors: ['core'],
-    deny: ['core'],
-    go: ['go'],
-    'go-checks': ['go'],
-    'go-native': ['go'],
-    'go-ds': ['go'],
-    'go-api': ['go'],
-    'go-harness': ['go'],
-    'go-fts5-arm64': ['go'],
-    'go-lint': ['go'],
-    'go-vuln': ['go'],
-    'go-sqlc': ['go'],
-    'go-postgres': ['go'],
-    'go-release': ['go'],
+    vectors: ['shared'],
+    deny: ['shared'],
+    go: ['server'],
+    'go-checks': ['server'],
+    'go-native': ['server'],
+    'go-ds': ['server'],
+    'go-api': ['server'],
+    'go-harness': ['server'],
+    'go-fts5-arm64': ['server'],
+    'go-lint': ['server'],
+    'go-vuln': ['server'],
+    'go-sqlc': ['server'],
+    'go-postgres': ['server'],
+    'go-release': ['server'],
+  },
+  // gpui-linux is gated through its shard matrix (gpuiLinuxShards), not through gateExpression.
+  'desktop-gpui': {
+    gpui: ['desktop'],
+    'gpui-mac-package': ['desktop'],
+    'gpui-win-package': ['desktop'],
   },
 };
 
@@ -191,7 +209,7 @@ export function reachableOutputs(files = null) {
     try {
       list = trackedFiles();
     } catch {
-      list = ['docs/a.md', 'scripts/x.mjs', 'internal/x.go', 'core/x.rs', 'packages/x.ts', 'e2e/x.ts', 'no-rule-names-this'];
+      list = ['docs/a.md', 'scripts/x.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'no-rule-names-this'];
     }
   }
   const singles = new Map();
@@ -237,6 +255,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const outputs = computeAreas({ eventName: EVENT_NAME, baseSha: BASE_SHA, diff: (base) => gitDiff(base, HEAD_SHA) });
   const lines = Object.entries(outputs).map(([name, value]) => `${name}=${value}`);
   console.error(`changes: ${lines.join(' ')}`);
+  lines.push(`linux_shards=${JSON.stringify(gpuiLinuxShards(EVENT_NAME, outputs))}`);
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `${lines.join('\n')}\n`);
   else console.log(lines.join('\n'));
 }

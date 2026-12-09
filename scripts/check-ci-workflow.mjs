@@ -152,10 +152,10 @@ const REQUIRED_STEPS = {
     'bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit',
     'name: dilla-testkit',
     'if-no-files-found: error',
-    // The lint and test steps need the core area; the build and upload run for any code (go-harness and the browser suites download it).
-    "if: needs.changes.outputs.core != 'false'\n        run: cargo fmt --all --check",
-    "if: needs.changes.outputs.core != 'false'\n        run: cargo clippy --workspace",
-    "if: needs.changes.outputs.core != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
+    // The lint and test steps need the shared area; the build and upload run for any server or shared change (go-harness and the browser suites download it).
+    "if: needs.changes.outputs.shared != 'false'\n        run: cargo fmt --all --check",
+    "if: needs.changes.outputs.shared != 'false'\n        run: cargo clippy --workspace",
+    "if: needs.changes.outputs.shared != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
   ],
   // Each entry must be a string the job carries and no other step of that job already contains.
   // `'dilla-core-wasi'` would be useless here: the cargo build line above already contains it, so the

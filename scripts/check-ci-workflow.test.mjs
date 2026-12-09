@@ -206,11 +206,11 @@ jobs:
   rust-native:
     runs-on: ubuntu-latest
     steps:
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: cargo fmt --all --check
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
-      - if: needs.changes.outputs.core != 'false'
+      - if: needs.changes.outputs.shared != 'false'
         run: |
           sudo prlimit --pid "$$" --memlock=268435456:268435456
           cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
@@ -411,10 +411,10 @@ function withWasmClang(text) {
 const CHANGES_JOB = `  changes:
     runs-on: ubuntu-latest
     outputs:
-      go: \${{ steps.areas.outputs.go }}
-      core: \${{ steps.areas.outputs.core }}
-      web: \${{ steps.areas.outputs.web }}
-      e2e: \${{ steps.areas.outputs.e2e }}
+      server: \${{ steps.areas.outputs.server }}
+      shared: \${{ steps.areas.outputs.shared }}
+      desktop: \${{ steps.areas.outputs.desktop }}
+      server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
       code: \${{ steps.areas.outputs.code }}
     steps:
@@ -572,7 +572,7 @@ test('if: ${{ always() }} is reported', () => {
 });
 
 test('a job that lost a required step is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("      - if: needs.changes.outputs.core != 'false'\n        run: cargo fmt --all --check\n", '')));
+  const problems = checkWorkflow(fixture(GOOD.replace("      - if: needs.changes.outputs.shared != 'false'\n        run: cargo fmt --all --check\n", '')));
   assert.ok(problems.some((p) => p.includes('cargo fmt')), problems.join('\n'));
 });
 
@@ -1122,10 +1122,9 @@ for (const [job, needle] of [
 // release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow (server-ok gates the release)
 // runs their tests and the Bot operation drift guard.
 const SERVER_SCRIPT_STEPS = ['npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh'];
-test('the server workflow runs the scripts release.yml ships, gated on any code change', () => {
+test('the server workflow runs the scripts release.yml ships, gated on any server or shared change', () => {
   const body = /^  server-scripts:\n[\s\S]*?(?=^  [a-z][\w-]*:)/m.exec(REAL_SERVER)?.[0] ?? '';
-  assert.match(body, /^    needs: \[changes\]\n    if: needs\.changes\.outputs\.code != 'false'$/m);
-  for (const step of SERVER_SCRIPT_STEPS) assert.ok(body.includes(`      - run: ${step}\n`), step);
+  assert.match(body, /^    needs: \[changes\]\n    if: needs\.changes\.outputs\.server != 'false' \|\| needs\.changes\.outputs\.shared != 'false'$/m);
   assert.match(REAL_SERVER, /^  server-ok:\n    needs: \[[^\]\n]*\bserver-scripts\b/m);
   for (const step of SERVER_SCRIPT_STEPS) {
     const problems = checkServerWorkflow(fixture(REAL_CI.replace(`      - run: ${step}\n`, '')));
@@ -1600,7 +1599,7 @@ test('the CLI checks release.yml too', () => {
 });
 
 test('a job that lost its change gate is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("    if: needs.changes.outputs.go != 'false'\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n", '    runs-on: ubuntu-latest\n    timeout-minutes: 20\n')));
+  const problems = checkWorkflow(fixture(GOOD.replace("    if: needs.changes.outputs.server != 'false'\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n", '    runs-on: ubuntu-latest\n    timeout-minutes: 20\n')));
   assert.ok(problems.some((p) => p.includes('must carry the job-level if:')), problems.join('\n'));
 });
 
@@ -1620,9 +1619,9 @@ test('a job added without a gate is reported', () => {
 });
 
 test('a gate that can run while a needed job is skipped is reported', () => {
-  // go-harness (go) needs rust-native (code): fine. Narrow rust-native to core in the workflow and a Go-only change would
+  // go-harness (server) needs rust-native (server or shared): fine. Narrow rust-native to shared in the workflow and a Go-only change would
   // skip go-harness's dependency: the gate no longer matches JOB_GATES, so it is reported.
-  const problems = checkWorkflow(fixture(GOOD.replace(/(  rust-native:\n(?:    needs:.*\n)?)    if: .*\n/, "$1    if: needs.changes.outputs.core != 'false'\n")));
+  const problems = checkWorkflow(fixture(GOOD.replace(/(  rust-native:\n(?:    needs:.*\n)?)    if: .*\n/, "$1    if: needs.changes.outputs.shared != 'false'\n")));
   assert.ok(problems.some((p) => p.includes('"rust-native" must carry')), problems.join('\n'));
 });
 
@@ -1685,14 +1684,14 @@ test('the CI workflow filters no paths at the trigger', () => {
 });
 
 test('if: always() stays forbidden in every job but the ok jobs and barriers, and in their steps', () => {
-  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.core != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
+  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.shared != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));
   problems = checkWorkflow(fixture(GOOD.replace('      - run: echo ok\n', '      - if: always()\n        run: echo ok\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));
 });
 
 test('a gate that tests == true instead of != false is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace("needs.changes.outputs.go != 'false'", "needs.changes.outputs.go == 'true'")));
+  const problems = checkWorkflow(fixture(GOOD.replace("needs.changes.outputs.server != 'false'", "needs.changes.outputs.server == 'true'")));
   assert.ok(problems.some((p) => p.includes('must carry the job-level if:')), problems.join('\n'));
 });
 
