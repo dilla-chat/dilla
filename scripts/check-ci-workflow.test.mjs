@@ -2393,6 +2393,16 @@ test('desktop-gpui triggers on every change and always reports desktop-gpui-ok',
   assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  extra:\n    needs: [same-tree]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  desktop-gpui-ok:\n')), 'job "extra" does not belong');
 });
 
+test('only desktop-gpui narrows its main push, from the last green main push run (ruling T4-b)', () => {
+  // desktop-gpui's changes job: the push-base lookup on a push to main, its output passed on, actions: read.
+  assertReported(gpuiProblems(inJob('changes', '          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}\n', '')), 'the changes job must be exactly');
+  assertReported(gpuiProblems(inJob('changes', "        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n        run: node scripts/ci-push-base.mjs\n", '        run: node scripts/ci-push-base.mjs\n')), 'the changes job must be exactly');
+  assertReported(gpuiProblems(inJob('changes', '      actions: read\n', '')), 'the changes job must be exactly');
+  // server.yml's main push runs every area: the release gate counts it as a full run.
+  const narrowed = checkServerWorkflow(fixture(REAL_CI.replace("          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n", "          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}\n")));
+  assert.ok(narrowed.some((p) => p.includes('narrows its main push')), narrowed.join('\n'));
+});
+
 test('a desktop-gpui root runs only for its areas', () => {
   for (const root of ['gpui', 'gpui-mac-package', 'gpui-win-package']) {
     assert.equal(gpuiRootIf(root), "${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}", root);

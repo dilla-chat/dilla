@@ -9,7 +9,8 @@ run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || gith
 # The changes job (scripts/ci-areas.mjs) narrows a pull request: gpui and the two package jobs run when the desktop area
 # changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names: a Go change the test host builds from
 # (internal/, cmd/dilla-testhost, go.mod) runs only the client shard; a docs-only change, or one to deploy/ or another cmd/
-# binary, runs none. Pushes, the nightly and the release tier turn every area on.
+# binary, runs none. A push to main is narrowed the same way from its last green main push run, plus the Bot shard
+# (scripts/ci-push-base.mjs: no green run, or a failed lookup, turns every area on); the nightly and release tiers run all.
 # A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard. That
 # shard shares the pr concurrency group of main, so the next main push can cancel it; the release tier runs Bot again.
 on:
@@ -83,12 +84,16 @@ jobs:
           SKIP: ${{ needs.check-tree.outputs.skip }}
 
   # Which areas the change touches (scripts/ci-areas.mjs, as in server.yml): one output per area this workflow reads, and
-  # linux_shards, the gpui-linux shards for the event (gpuiLinuxShards). Only a pull request is narrowed; a push, the
-  # nightly and a manual run turn every area on, and so does a diff that cannot be computed. It needs nothing, so a
-  # broken same-tree check cannot hide the areas.
+  # linux_shards, the gpui-linux shards for the event (gpuiLinuxShards). A pull request is narrowed by its base; a push to
+  # main by the newest main commit whose desktop-gpui push run was green (scripts/ci-push-base.mjs), so a server-only
+  # merge runs no macOS or Windows job. The nightly, a manual run, a failed lookup and a diff that cannot be computed turn
+  # every area on. It needs nothing, so a broken same-tree check cannot hide the areas.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       desktop: ${{ steps.areas.outputs.desktop }}
       shared: ${{ steps.areas.outputs.shared }}
@@ -100,11 +105,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - id: base
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/ci-push-base.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: desktop-gpui.yml
       - id: areas
         run: node scripts/ci-areas.mjs
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE_SHA: ${{ steps.base.outputs.base }}
 
   gpui:
     name: gpui-${{ matrix.platform }}-${{ matrix.arch }}

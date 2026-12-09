@@ -24,8 +24,10 @@ import { fileURLToPath } from 'node:url';
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
  * ok check) runs.
  *
- * Fail safe: a push, any event that is not a pull request, a diff that cannot be computed, an empty diff and a file
- * no rule names all turn every area on.
+ * Fail safe: a push without a push base, any other event that is not a pull request, a diff that cannot be computed,
+ * an empty diff and a file no rule names all turn every area on. desktop-gpui.yml's push to main passes PUSH_BASE_SHA,
+ * the newest main commit with a green desktop-gpui push run (scripts/ci-push-base.mjs, ruling T4-b); server.yml never
+ * does, so its main push runs every area.
  */
 export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text'];
 
@@ -77,15 +79,16 @@ export const FORCES = {
 };
 
 /**
- * The Linux shards of the desktop workflow's gpui-linux job for an event: a push, the schedule and a manual run run
- * all of them; a pull request runs the desktop ones when the desktop changed, and otherwise only the integration
- * shard (dilla-client's real-server suites) when the wire-facing server changed.
+ * The Linux shards of the desktop workflow's gpui-linux job for an event: the desktop ones when the desktop changed,
+ * and otherwise only the integration shard (dilla-client's real-server suites) when the test host's Go changed. Every
+ * event but a pull request adds the Bot shard: a push to main always runs it (narrowed by its push base or not), and
+ * the schedule and a manual run turn every area on, so they run all four.
  */
 export function gpuiLinuxShards(eventName, outputs) {
-  if (eventName !== 'pull_request') return ['client', 'bot', 'desktop', 'media'];
-  if (outputs.desktop !== false) return ['client', 'desktop', 'media'];
-  if (outputs['server-contract'] !== false) return ['client'];
-  return [];
+  const bot = eventName !== 'pull_request';
+  if (outputs.desktop !== false) return bot ? ['client', 'bot', 'desktop', 'media'] : ['client', 'desktop', 'media'];
+  if (outputs['server-contract'] !== false) return bot ? ['client', 'bot'] : ['client'];
+  return bot ? ['bot'] : [];
 }
 
 /**
@@ -246,13 +249,15 @@ export function reachableOutputs(files = null) {
 }
 
 /**
- * The outputs for an event, the same for every workflow. Only a pull request is narrowed; a push (main) and the nightly schedule run everything. `diff` returns the
- * changed paths as an array and may throw.
+ * The outputs for an event. A pull request is narrowed by its base, and a push by its push base when the workflow
+ * passes one (desktop-gpui.yml only); any other push, the nightly schedule and a manual run run everything. `diff`
+ * returns the changed paths as an array and may throw (an unreachable base: everything).
  */
-export function computeAreas({ eventName, baseSha, diff }) {
-  if (eventName !== 'pull_request' || !baseSha) return everything();
+export function computeAreas({ eventName, baseSha, pushBaseSha, diff }) {
+  const base = eventName === 'pull_request' ? baseSha : eventName === 'push' ? pushBaseSha : null;
+  if (!base) return everything();
   try {
-    return areasFor(diff(baseSha));
+    return areasFor(diff(base));
   } catch {
     return everything();
   }
@@ -262,8 +267,8 @@ export function computeAreas({ eventName, baseSha, diff }) {
 const gitDiff = (base, head) => execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, head], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { EVENT_NAME, BASE_SHA, HEAD_SHA = 'HEAD', GITHUB_OUTPUT } = process.env;
-  const outputs = computeAreas({ eventName: EVENT_NAME, baseSha: BASE_SHA, diff: (base) => gitDiff(base, HEAD_SHA) });
+  const { EVENT_NAME, BASE_SHA, PUSH_BASE_SHA, HEAD_SHA = 'HEAD', GITHUB_OUTPUT } = process.env;
+  const outputs = computeAreas({ eventName: EVENT_NAME, baseSha: BASE_SHA, pushBaseSha: PUSH_BASE_SHA, diff: (base) => gitDiff(base, HEAD_SHA) });
   const lines = Object.entries(outputs).map(([name, value]) => `${name}=${value}`);
   console.error(`changes: ${lines.join(' ')}`);
   lines.push(`linux_shards=${JSON.stringify(gpuiLinuxShards(EVENT_NAME, outputs))}`);

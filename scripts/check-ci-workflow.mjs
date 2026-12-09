@@ -813,6 +813,9 @@ function checkCiWorkflow(root, workflow) {
   assertWasmPackUsesTheSizeProfile(text, problems, file);
   assertWasmJobsUseClang23(text, jobs, problems, file);
 
+  // Ruling T4-b narrows desktop-gpui's main push only: server.yml's main push runs every area (Jonas, 2026-11-18), and
+  // the server release gate counts those runs as full ones.
+  if (/PUSH_BASE_SHA|ci-push-base/.test(text)) problems.push(`${file}: narrows its main push (PUSH_BASE_SHA, ci-push-base.mjs); only desktop-gpui.yml does, the server push runs every area`);
   // Jonas, 2026-10-21: no container image is built or published; deploy/install.sh is the one install.
   if (/docker\/|ghcr\.io|packages: write|build-ci-image|\bimage:\s*\$\{\{/.test(text)) problems.push(`${file}: builds or pushes a container image; the container image was dropped, deploy/install.sh is the one install`);
 
@@ -1485,6 +1488,7 @@ export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs
 const GPUI_CHANGES_JOB = {
   'runs-on': 'ubuntu-latest',
   'timeout-minutes': 5,
+  permissions: { actions: 'read', contents: 'read' },
   outputs: {
     desktop: '${{ steps.areas.outputs.desktop }}',
     shared: '${{ steps.areas.outputs.shared }}',
@@ -1494,7 +1498,9 @@ const GPUI_CHANGES_JOB = {
   },
   steps: [
     { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'fetch-depth': 0, 'persist-credentials': false } },
-    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}' } },
+    // The push base (ruling T4-b): on a push to main only, with the workflow token's actions: read.
+    { id: 'base', if: "github.event_name == 'push' && github.ref == 'refs/heads/main'", run: 'node scripts/ci-push-base.mjs', env: { GH_TOKEN: '${{ github.token }}', WORKFLOW_FILE: 'desktop-gpui.yml' } },
+    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}' } },
   ],
 };
 /** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, red on a failure or a cancellation. */
@@ -1619,7 +1625,7 @@ function gpuiAreaProblems(text, file) {
   const required = REQUIRED_JOBS['desktop-gpui'];
   for (const name of required) if (!(name in jobs)) problems.push(`${file}: missing job "${name}"`);
   for (const name of Object.keys(jobs)) if (!required.includes(name)) problems.push(`${file}: job "${name}" does not belong to the desktop-gpui workflow (REQUIRED_JOBS['desktop-gpui'])`);
-  if (!drSame(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-areas.mjs on the full history, needing nothing, with the outputs desktop, shared, server-contract, code and linux_shards`);
+  if (!drSame(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-push-base.mjs (push to main) and scripts/ci-areas.mjs on the full history, needing nothing, with actions: read and the outputs desktop, shared, server-contract, code and linux_shards`);
   const ok = jobs[GPUI_OK];
   if (ok) {
     const others = Object.keys(jobs).filter((name) => name !== GPUI_OK && name !== 'nightly-report');
