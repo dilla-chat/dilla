@@ -448,7 +448,10 @@ jobs:
     concurrency:
       group: pages
       cancel-in-progress: false
-    # contents: write pushes gh-pages; Pages builds the branch itself, so no pages or id-token permission.
+    # contents: write pushes gh-pages; Pages builds the branch itself, so no pages or id-token permission. The push
+    # runs in desktop-release, the key's protected main-only environment, as every gh-pages push must
+    # (checkPagesPushes): a contents: write token outside it never publishes the served feeds.
+    environment: desktop-release
     permissions:
       contents: write
     env:

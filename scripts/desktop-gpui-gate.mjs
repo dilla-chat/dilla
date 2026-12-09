@@ -227,7 +227,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
     try { results = JSON.parse(out); } catch { throw new Error(`gh attestation verify printed no JSON for ${name}`); }
     const match = Array.isArray(results) && results.some((r) => subjectSet(r) === subjects
       && String(r?.verificationResult?.signature?.certificate?.runInvocationURI ?? '').startsWith(runPrefix));
-    if (!match) throw new Error(`${name}: no attestation from run ${env.HINT_RUN} whose subjects are exactly the five Linux assets of the draft`);
+    if (!match) throw new Error(`${name}: no attestation from the triggering run whose subjects are exactly the five Linux assets of the draft`);
   }
 
   const outputs = { tag, version, sha, release_run: env.HINT_RUN, release_id: String(release.id), sums_sha256: local.get('SHA256SUMS'), dry_run: String(version === DRY_RUN_VERSION) };

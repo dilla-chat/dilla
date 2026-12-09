@@ -16,7 +16,8 @@
 #   sign   desktop-release: a keyless step vets the published releases through the API (made by github-actions[bot],
 #          commit on main, green release run), a network-free step signs releases.json over them, and the result
 #          verifies. No first-attempt rule: it re-derives everything from the API, so a re-run recovers it.
-#   pages  in the `pages` concurrency group with every job that pushes gh-pages: commits releases/ to the gh-pages
+#   pages  desktop-release (as every gh-pages push), in the `pages` concurrency group with every job that pushes
+#          gh-pages: commits releases/ to the gh-pages
 #          branch (scripts/pages-branch.mjs), keeping the branch's feed when it verifies and was signed later, pushes
 #          it without --force, then checks the live site serves it and lists the newest vetted releases.
 name: releases feed
@@ -78,7 +79,10 @@ jobs:
     concurrency:
       group: pages
       cancel-in-progress: false
-    # contents: write pushes gh-pages; Pages builds the branch itself, so no pages or id-token permission.
+    # contents: write pushes gh-pages; Pages builds the branch itself, so no pages or id-token permission. The push
+    # runs in desktop-release, the key's protected main-only environment, as every gh-pages push must
+    # (checkPagesPushes): a contents: write token outside it never publishes the served feeds.
+    environment: desktop-release
     permissions:
       contents: write
     steps:

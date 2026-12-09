@@ -2012,6 +2012,12 @@ export function aptPackages(text) {
 
 /** The gh-pages push of every job that pushes it (checkPagesPushes, below, pins the rest). */
 export const PAGES_CONCURRENCY = { group: 'pages', 'cancel-in-progress': false };
+/** Every gh-pages push runs in the key's protected, main-only environment (security review, Task 9). */
+export const PAGES_ENVIRONMENT = 'desktop-release';
+/** The release workflows: none grants contents: write at workflow level; each job asks for its own. */
+export const RELEASE_WORKFLOW_FILES = ['server-release.yml', 'desktop-release.yml', 'desktop-sign.yml', 'releases-feed.yml'];
+/** A permissions block granting contents: write (write-all included). */
+const writesContents = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.contents === 'write');
 /** The env of the two steps that talk to the gh-pages remote: the token reaches git only through this credential helper. */
 export const PAGES_GIT_ENV = {
   GH_TOKEN: '${{ github.token }}',
@@ -2050,7 +2056,7 @@ export const GPUI_SIGN_IF = {
   gate: "github.event.workflow_run.conclusion == 'success'",
   feed: "needs.gate.outputs.dry_run == 'false'",
 };
-export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release' };
+export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', feed: PAGES_ENVIRONMENT };
 /** The gated tag, which sign signs the feed with and publish checks it against. */
 export const GPUI_SIGN_TAG = '${{ needs.gate.outputs.tag }}';
 const GPUI_APPLE_SECRETS = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'];
@@ -2271,7 +2277,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
  * The release split (Task 9): Pages is served from the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs).
  * A job that pushes the branch is one of PAGES_PUSHERS, commits only its own folders, holds the `pages` concurrency
  * group (pushes never overlap, so each is a fast-forward), asks for contents: write and nothing else, enters no
- * environment, clones the branch into $RUNNER_TEMP/pages and pushes it with exactly PAGES_PUSH (never --force), the
+ * environment but desktop-release (the key's protected, main-only one), clones the branch into $RUNNER_TEMP/pages and pushes it with exactly PAGES_PUSH (never --force), the
  * token reaching git only through the credential helper of PAGES_GIT_ENV, then checks the live site. No workflow
  * deploys a Pages artifact any more.
  */
@@ -2284,6 +2290,7 @@ export function checkPagesPushes(root) {
   for (const file of files) {
     let doc;
     try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; /* its own check reports invalid YAML */ }
+    if (RELEASE_WORKFLOW_FILES.includes(file) && writesContents(doc?.permissions)) problems.push(`${file}: the workflow grants contents: write; only the jobs that need it ask for it, at job level`);
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
       const fail = (message) => problems.push(`${file}: job "${name}" ${message}`);
       const steps = Array.isArray(job?.steps) ? job.steps : [];
@@ -2296,7 +2303,7 @@ export function checkPagesPushes(root) {
       if (!owned) { fail(`pushes or commits gh-pages, but no gh-pages folder is its (${Object.keys(PAGES_PUSHERS).join(', ')} are the only ones)`); continue; }
       if (!drSame(job?.concurrency, PAGES_CONCURRENCY)) fail('pushes gh-pages outside the pages concurrency group (concurrency: { group: pages, cancel-in-progress: false })');
       if (!drSame(job?.permissions, { contents: 'write' })) fail('pushes gh-pages; its permissions must be exactly {"contents":"write"}');
-      if (Object.hasOwn(job ?? {}, 'environment')) fail('pushes gh-pages from an environment; it holds no key');
+      if (job?.environment !== PAGES_ENVIRONMENT) fail(`pushes gh-pages outside environment: ${PAGES_ENVIRONMENT} (the protected main-only environment every gh-pages push runs in)`);
       if (!drSame(folders, [...owned].sort())) fail(`commits ${folders.join(', ') || 'no folder'}; it owns exactly ${owned.join(', ')}`);
       const push = pushes.length === 1 ? steps.indexOf(pushes[0]) : -1;
       if (push < 0 || pushes[0].run !== PAGES_PUSH || !drSame(pushes[0].env, PAGES_GIT_ENV) || pushes[0]['working-directory'] !== PAGES_PUSH_DIR) {
@@ -2416,7 +2423,7 @@ export function checkReleasesFeedWorkflow(root) {
   if (Object.hasOwn(sign, 'concurrency')) fail('job "sign" has a concurrency group');
   if (!drSame([pages.needs ?? []].flat(), ['sign'])) fail('job "pages" must need exactly sign');
   if (Object.hasOwn(pages, 'if')) fail('job "pages" must carry no job-level if: (it runs only when sign succeeded)');
-  if (Object.hasOwn(pages, 'environment')) fail('job "pages" must enter no environment');
+  if (pages.environment !== PAGES_ENVIRONMENT) fail(`job "pages" must run in environment: ${PAGES_ENVIRONMENT} (every gh-pages push does)`);
   if (!drSame(pages.concurrency, PAGES_CONCURRENCY)) fail('job "pages" must hold concurrency group pages, cancel-in-progress: false');
   const stepText = (step) => [step?.name, step?.run, step?.uses, ...Object.values(step?.with ?? {}), ...Object.values(step?.env ?? {})].filter((v) => typeof v === 'string').join('\n');
   for (const [name, job] of Object.entries(jobs)) {

@@ -194,10 +194,10 @@ test('the downloaded files must match the API digests, SHA256SUMS and the attest
   // A SHA256SUMS that disagrees with its asset (consistent with the API, so only the sums check catches it).
   await refuses({ files: (f) => { f.SHA256SUMS = Buffer.from(String(f.SHA256SUMS).replace(/^[a-f0-9]{64}/, '0'.repeat(64))); } }, /does not match SHA256SUMS/);
   await refuses({ files: (f) => { f.SHA256SUMS = Buffer.from(String(f.SHA256SUMS).split('\n').slice(1).join('\n')); } }, /exactly the five Linux assets/);
-  await refuses({ subjects: (s) => { s.pop(); } }, /no attestation from run/);
-  await refuses({ subjects: (s) => { s.push({ name: 'other.bin', digest: { sha256: '0'.repeat(64) } }); } }, /no attestation from run/);
-  await refuses({ subjects: (s) => { s[0].digest.sha256 = '0'.repeat(64); } }, /no attestation from run/);
-  await refuses({ attestRun: '1' }, /no attestation from run 4242/);
+  await refuses({ subjects: (s) => { s.pop(); } }, /no attestation from the triggering run/);
+  await refuses({ subjects: (s) => { s.push({ name: 'other.bin', digest: { sha256: '0'.repeat(64) } }); } }, /no attestation from the triggering run/);
+  await refuses({ subjects: (s) => { s[0].digest.sha256 = '0'.repeat(64); } }, /no attestation from the triggering run/);
+  await refuses({ attestRun: '1' }, /^(?![^]*\b4242\b)[^]*no attestation from the triggering run/);
 });
 
 test('cargoVersion reads the [package] version only, and parseSums is strict', () => {

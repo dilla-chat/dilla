@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDesktopGpuiSignWorkflow, checkPagesPushes, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -2499,7 +2499,7 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n')), 'must have exactly env');
   // Task 9: no Pages artifact, no github-pages environment, no pages or id-token permission.
   assert.doesNotMatch(REAL_GPUI_SIGN, /deploy-pages|upload-pages-artifact|github-pages|pages: write/);
-  assertReported(gpuiSignProblems(inJob('feed', '    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-24.04\n    environment: github-pages\n')), 'job "feed" must enter no environment');
+  assertReported(gpuiSignProblems(inJob('feed', '    environment: desktop-release\n', '    environment: github-pages\n')), 'job "feed" must run in environment: desktop-release');
   assertReported(gpuiSignProblems(inJob('feed', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      pages: write\n      id-token: write\n')), 'job "feed" permissions must be exactly');
   assertReported(gpuiSignProblems(inJob('feed', `      - name: Push gh-pages`, '      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1\n      - name: Push gh-pages')), 'deploys a Pages artifact');
   // gpui-alpha/ only for an old-format tag: a desktop-v tag commits desktop/ alone.
@@ -2626,7 +2626,10 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
     const parsed = yaml.load(text).jobs[job];
     assert.deepEqual(parsed.concurrency, { group: 'pages', 'cancel-in-progress': false }, file);
     assert.deepEqual(parsed.permissions, { contents: 'write' }, file);
-    assert.equal(parsed.environment, undefined, file);
+    assert.equal(parsed.environment, 'desktop-release', file);
+    // Security review: no gh-pages push outside the key's protected environment, or in another one.
+    assertReported(pagesProblems({ [file]: inJob(job, '    environment: desktop-release\n', '') }), `${file}: job "${job}" pushes gh-pages outside environment: desktop-release`);
+    assertReported(pagesProblems({ [file]: inJob(job, '    environment: desktop-release\n', '    environment: github-pages\n') }), `${file}: job "${job}" pushes gh-pages outside environment: desktop-release`);
     const push = parsed.steps.find((s) => s.run === PAGES_PUSH);
     assert.deepEqual(push.env, PAGES_GIT_ENV, file);
     assert.ok(parsed.steps.some((s) => s.run === PAGES_CLONE), file);
@@ -2645,6 +2648,13 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
   // A job in another workflow that pushes gh-pages, even in the group, owns no folder.
   const rogue = (t) => t.replace('\n  sign:\n', '\n  rogue:\n    runs-on: ubuntu-24.04\n    concurrency:\n      group: pages\n      cancel-in-progress: false\n    permissions:\n      contents: write\n    steps:\n      - run: git push origin HEAD:gh-pages\n  sign:\n');
   assertReported(pagesProblems({ 'desktop-sign.yml': rogue }), 'desktop-sign.yml: job "rogue" pushes or commits gh-pages, but no gh-pages folder is its');
+  // No release workflow grants contents: write at workflow level (write-all included); its jobs ask for their own.
+  assert.deepEqual(RELEASE_WORKFLOW_FILES, ['server-release.yml', 'desktop-release.yml', 'desktop-sign.yml', 'releases-feed.yml']);
+  for (const [file, from] of [['server-release.yml', 'permissions:\n  contents: read\nenv:'], ['desktop-release.yml', 'permissions:\n  contents: read\nenv:'], ['desktop-sign.yml', 'permissions: {}\njobs:'], ['releases-feed.yml', 'permissions: {}\njobs:']]) {
+    for (const to of ['permissions:\n  contents: write\n', 'permissions: write-all\n']) {
+      assertReported(pagesProblems({ [file]: (t) => t.replace(from, `${to}${from.split('\n').at(-1)}`) }), `${file}: the workflow grants contents: write`);
+    }
+  }
   // A job that commits a folder it does not own.
   assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', 'commit "$RUNNER_TEMP/pages" releases ', 'commit "$RUNNER_TEMP/pages" desktop ') }), 'releases-feed.yml: job "pages" commits desktop; it owns exactly releases');
   // The live check after the push.
@@ -2678,7 +2688,7 @@ test('releases-feed signs on either product\'s release and nothing else holds th
   assertReported(releasesFeedProblems(inFeedJob('sign', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "sign" permissions must be exactly');
   assertReported(releasesFeedProblems(inFeedJob('pages', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      actions: write\n')), 'job "pages" permissions must be exactly');
   assertReported(releasesFeedProblems((t) => t.replace('permissions: {}\n', 'permissions:\n  contents: read\n')), 'workflow permissions must be exactly {}');
-  assertReported(releasesFeedProblems(inFeedJob('pages', '    needs: [sign]\n', '    needs: [sign]\n    environment: desktop-release\n')), 'job "pages" must enter no environment');
+  assertReported(releasesFeedProblems(inFeedJob('pages', '    environment: desktop-release\n', '')), 'job "pages" must run in environment: desktop-release');
   // Nothing else holds the key: not the server release, not desktop-release.yml, not another desktop-sign job.
   const holder = (t) => `${t.trimEnd()}\n  keyholder:\n    runs-on: ubuntu-24.04\n    steps:\n      - env:\n          K: \${{ secrets.DESKTOP_METADATA_KEY_A }}\n        run: 'true'\n`;
   assertReported(checkReleasesFeedWorkflow(workflowsRoot({ 'server-release.yml': holder })), 'found in: desktop-sign.yml:sign, releases-feed.yml:sign, server-release.yml:keyholder');
