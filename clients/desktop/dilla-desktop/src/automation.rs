@@ -1064,13 +1064,25 @@ impl Session {
     fn key(&mut self, chord: &str) -> Result<(), String> {
         let keystroke = parse_chord(chord)?;
         let up = keystroke.clone();
-        // A key-down event, as the platform sends it: `dispatch_keystroke` skips the window's input modality, so GPUI
-        // would not see keyboard input (the message ring's keyboard latch reads it).
-        self.event(PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke,
-            is_held: false,
-            prefer_character_input: false,
-        }));
+        // A key-down event, as the platform sends it (`dispatch_event` sets the window's keyboard modality, which the
+        // message ring's keyboard latch reads). Then, as every platform does when nothing stopped the key (X11 and
+        // Wayland `handle_input`, macOS `insertText:`, Windows `WM_CHAR`), its text goes to the window's input handler:
+        // a field that takes text there (the access picker's search) gets a typed `b` only this way.
+        // `dispatch_keystroke` is that pair. A key with no text (`enter`, `tab`) never reaches it: its
+        // `with_simulated_ime` would type them as `\n` and `\t`, which no platform does.
+        if keystroke.key_char.is_some() {
+            let window = self.window();
+            let _ = self.cx.update_window(window, |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            });
+            self.frame();
+        } else {
+            self.event(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        }
         // A press is a key down and its key up (as Playwright's `press`): GPUI clicks a focused element on the key up of
         // Enter or Space, so a menu item chosen from the keyboard needs both.
         self.event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: up }));
@@ -1216,8 +1228,9 @@ fn parse_chord(chord: &str) -> Result<Keystroke, String> {
         other => (other, None),
     };
     let single = name.chars().count() == 1;
-    // Text reaches an input only from keys without Ctrl, Alt or Cmd; a plain `a` or `shift-a` types.
-    let types = !(modifiers.control || modifiers.alt || modifiers.platform);
+    // Text reaches an input only from keys without Ctrl, Alt, Cmd or Fn (the platforms' rule); a plain `a` or `shift-a`
+    // types.
+    let types = !(modifiers.control || modifiers.alt || modifiers.platform || modifiers.function);
     let key_char = if types {
         match printable {
             Some(s) => Some(s.to_owned()),
@@ -1730,6 +1743,8 @@ mod tests {
         let a = parse_chord("shift-a").unwrap();
         assert_eq!(a.key_char.as_deref(), Some("A"));
         assert_eq!(parse_chord("space").unwrap().key_char.as_deref(), Some(" "));
+        // Fn, like Ctrl, Alt and Cmd, keeps a key from typing: no platform sends its text to the input handler.
+        assert_eq!(parse_chord("fn-a").unwrap().key_char, None);
         assert!(parse_chord("hyper-k").is_err());
         assert!(parse_chord("").is_err());
     }
