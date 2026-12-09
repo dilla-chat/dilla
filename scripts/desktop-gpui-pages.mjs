@@ -27,8 +27,9 @@
 //   desktop-gpui-pages.mjs releases-folder <signedDir> <branchFolder> <outDir>
 //       signedDir holds this run's releases.json and .sig; branchFolder is the branch's releases/ (it may not exist);
 //       outDir (new or empty) receives the feed to commit
-//   desktop-gpui-pages.mjs verify <pagesDir> <folder>...
-//       after the push: the live site serves pagesDir/<folder>/ byte for byte, its feeds verify, and they match the API
+//   desktop-gpui-pages.mjs verify <pagesDir> <folder>... [--watch-desktop]
+//       after the push: the live site serves pagesDir/<folder>/ byte for byte, its feeds verify, and they match the API;
+//       --watch-desktop also checks the live desktop version it did not commit against the API (a dropped desktop feed)
 import { createPublicKey, verify as ed25519Verify } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -157,22 +158,40 @@ export function checkBeta(files, { keys, sparkleKey = BETA5_SPARKLE_KEY, now = D
  * an authentic feed past its expiresAt is reported (the next desktop release re-signs it, not this build).
  * Returns `{ version, expired }`.
  */
-export function checkLiveGpui(files, pins, now) {
-  const [jsonPath, sigPath] = gpuiFiles(pins.channel);
+export const checkLiveGpui = (files, pins, now) => checkLiveFeed(files, gpuiFiles(pins.channel), pins, now, 1);
+
+/** checkLiveGpui for a feed of either format at `paths` ([json, sig]). */
+function checkLiveFeed(files, [jsonPath, sigPath], pins, now, format) {
   const json = files.get(jsonPath);
   const sig = files.get(sigPath);
   if (!Buffer.isBuffer(json) || !Buffer.isBuffer(sig)) throw new Error(`missing ${jsonPath} or its signature`);
   try {
-    return { version: verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(now) }).version, expired: false };
+    return { version: verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(now), format }).version, expired: false };
   } catch (error) {
     if (!/expired or its dates are invalid/.test(error.message)) throw error;
     // The signature verified (it is checked before the dates). Only a feed whose expiry has passed is kept: one
     // published in the future, or with dates a client refuses anyway, is refused.
     const { publishedAt, expiresAt } = JSON.parse(json.toString('utf8'));
     if (!(Date.parse(expiresAt) <= now)) throw error;
-    const doc = verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(Date.parse(publishedAt)) });
+    const doc = verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(Date.parse(publishedAt)), format });
     return { version: doc.version, expired: true };
   }
+}
+
+/**
+ * The desktop version the live site serves, for a job that does not commit it (releases-feed.yml's pages job): the
+ * format-2 desktop/ feed, or, before the first desktop/ commit (the bridge, desktop-gpui-v0.2.0-alpha.28), the format-1
+ * gpui-alpha/ feed. Checked under the pinned keys; an authentic but expired feed counts (the next desktop release
+ * re-signs it). Returns `{ folder, version }`.
+ */
+export async function liveDesktopVersion(pins, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const desktop = PAGES_FOLDERS.desktop.files(pins.channel);
+  const live = await fetchLive(desktop, { fetchImpl, now: Date.now(), optional: true });
+  const [json, sig] = desktop.map((path) => live.get(path));
+  if (json && sig) return { folder: 'desktop', version: checkLiveFeed(live, desktop, pins, now, 2).version };
+  if (json || sig) throw new Error('the live desktop/ serves its feed without its signature, or the other way round');
+  const gpui = await fetchLive(gpuiFiles(pins.channel), { fetchImpl, now: Date.now() });
+  return { folder: 'gpui-alpha', version: checkLiveGpui(gpui, pins, now).version };
 }
 
 /**
@@ -237,16 +256,23 @@ export async function releasesFolder(signedDir, branchFolder, outDir, { trust, n
 /**
  * After a push to gh-pages: the live site serves exactly the committed files of `folders` (read from `pagesDir`, the
  * branch checkout) byte for byte, and each folder's feeds verify. Pages builds the branch and its CDN takes a moment,
- * so it retries. Only the caller's folders are checked.
+ * so it retries. Only the caller's folders are compared byte for byte.
+ *
+ * `watchDesktop` (releases-feed.yml's pages job) also reads the live desktop version it does not commit
+ * (liveDesktopVersion), so that truth checks it too.
  *
  * Then, given `truth` (async () => releases-feed.mjs sourceOfTruth's answer, from the API now), what they serve must
  * match it (checkTruth). Jobs that push the branch share one concurrency group, where a newly queued job cancels the
- * pending one, so a feed can be dropped: a stale desktop/ (a desktop release's feed job was cancelled) or a short
- * releases list (a releases-feed run's pages job was cancelled). That fails here, naming the recovery
- * (clients/desktop/RELEASING.md), instead of passing silently.
+ * pending one, so a feed can be dropped:
+ *   - a short releases list (a releases-feed run's pages job was cancelled): the next releases-feed run's own check;
+ *   - a stale desktop/ (a desktop release's feed job was cancelled, say by a releases-feed pages job queued after a
+ *     server release; that desktop-sign run then ends cancelled and starts no releases-feed run of its own): the next
+ *     releases-feed run's watchDesktop check fails when the newest desktop release was published before its list was
+ *     signed, and warns when after.
+ * Either fails here, naming the recovery (clients/desktop/RELEASING.md), instead of passing silently.
  * Returns `{ versions: { folder: version }, releaseTags, signedAt }` for what the live site serves.
  */
-export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), now, truth, warn = (line) => console.log(`::warning::${line}`) } = {}) {
+export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), now, truth, watchDesktop = false, warn = (line) => console.log(`::warning::${line}`) } = {}) {
   const pins = trust ?? (await loadTrust());
   if (!Array.isArray(folders) || folders.length === 0) throw new Error('verify needs at least one folder');
   const expected = new Map();
@@ -279,6 +305,10 @@ export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, atte
     }
     if (attempt >= attempts) throw new Error(`GitHub Pages does not serve the committed files: ${problem}`);
     await sleep();
+  }
+  if (watchDesktop) {
+    const { folder, version } = await liveDesktopVersion(pins, { fetchImpl, now: now ?? Date.now() });
+    served.versions[folder] = version;
   }
   if (truth) checkTruth(served, await truth(), warn);
   return served;
@@ -320,15 +350,17 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (command === 'releases-folder' && args.length === 3) {
       const result = await releasesFolder(resolve(args[0]), resolve(args[1]), resolve(args[2]));
       console.log(`releases signed ${result.publishedAt} (${result.count} releases${result.kept ? ', the branch\'s, signed later than this run\'s' : ''})`);
-    } else if (command === 'verify' && args.length >= 2) {
+    } else if (command === 'verify' && args.filter((a) => a !== '--watch-desktop').length >= 2) {
       // The push is checked against the API (GH_TOKEN, GITHUB_REPOSITORY): a dropped feed fails here.
       const api = githubApi({ token: process.env.GH_TOKEN });
       const truth = () => sourceOfTruth({ repo: process.env.GITHUB_REPOSITORY, api, warn: (line) => console.log(`::warning::${line}`) });
-      const served = await verify(resolve(args[0]), args.slice(1), { truth });
+      const watchDesktop = args.includes('--watch-desktop');
+      const [pagesDir, ...folders] = args.filter((a) => a !== '--watch-desktop');
+      const served = await verify(resolve(pagesDir), folders, { truth, watchDesktop });
       const parts = [...Object.entries(served.versions).map(([folder, version]) => `${folder}/ ${version}`), ...(served.releaseTags ? [`releases/ ${served.releaseTags.length} releases`] : [])];
       console.log(`GitHub Pages serves the committed ${parts.join(', ')}`);
     } else {
-      console.error('usage: desktop-gpui-pages.mjs releases-folder SIGNED_DIR BRANCH_FOLDER OUT_DIR | verify PAGES_DIR FOLDER...');
+      console.error('usage: desktop-gpui-pages.mjs releases-folder SIGNED_DIR BRANCH_FOLDER OUT_DIR | verify PAGES_DIR FOLDER... [--watch-desktop]');
       process.exit(2);
     }
   } catch (error) {

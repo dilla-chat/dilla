@@ -2342,7 +2342,7 @@ export const RELEASES_FEED_STEP_ENV = {
   pages: {
     [PAGES_CLONE]: PAGES_GIT_ENV,
     [PAGES_PUSH]: PAGES_GIT_ENV,
-    'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases': { GH_TOKEN: '${{ github.token }}' },
+    'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop': { GH_TOKEN: '${{ github.token }}' },
   },
 };
 export const RELEASES_FEED_STEPS = {
@@ -2361,7 +2361,8 @@ export const RELEASES_FEED_STEPS = {
     'run: node scripts/desktop-gpui-pages.mjs releases-folder "$RUNNER_TEMP/signed" "$RUNNER_TEMP/pages/releases" "$RUNNER_TEMP/folders/releases"',
     'run: node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" releases "$RUNNER_TEMP/folders/releases" "releases re-signed"',
     `run: ${PAGES_PUSH}`,
-    'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases',
+    // Also the live desktop feed it does not commit: a desktop-sign feed job cancelled in the pages group is caught here.
+    'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop',
   ],
 };
 

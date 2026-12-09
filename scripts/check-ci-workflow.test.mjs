@@ -2658,7 +2658,9 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
   // A job that commits a folder it does not own.
   assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', 'commit "$RUNNER_TEMP/pages" releases ', 'commit "$RUNNER_TEMP/pages" desktop ') }), 'releases-feed.yml: job "pages" commits desktop; it owns exactly releases');
   // The live check after the push.
-  assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', '        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases\n', '        run: echo skipped\n') }), 'then verify the live site');
+  assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', '        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop\n', '        run: echo skipped\n') }), 'then verify the live site');
+  // Fix round 2: the releases job also checks the live desktop feed, which catches a cancelled desktop-sign feed job.
+  assertReported(releasesFeedProblems(inFeedJob('pages', 'releases --watch-desktop\n', 'releases\n')), 'job "pages"');
   // No workflow deploys a Pages artifact any more.
   const deploy = (t) => t.replace('      - run: rustup show active-toolchain\n', '      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0\n      - run: rustup show active-toolchain\n');
   assertReported(pagesProblems({ 'desktop-release.yml': deploy }), 'desktop-release.yml: job');

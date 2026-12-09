@@ -7,6 +7,8 @@
 #   - workflow_run of 'server release' (server-release.yml) or 'desktop sign' (desktop-sign.yml), completed. GitHub
 #     always runs main's copy of a workflow_run workflow; sign runs only when the triggering run succeeded.
 #   - workflow_dispatch, for recovery: sign admits only main's file dispatched on main.
+# A desktop release is three workflow_run levels deep here (desktop release -> desktop sign -> releases feed), GitHub's
+# limit: nothing can chain off this workflow by workflow_run.
 #
 # Secrets (Review Focus 3): DESKTOP_METADATA_KEY_A, the metadata key of the desktop-release environment (deployment
 # policy: main only), named in exactly one step's env: sign's "Sign the releases feed ...". desktop-sign.yml's sign job
@@ -19,7 +21,10 @@
 #   pages  desktop-release (as every gh-pages push), in the `pages` concurrency group with every job that pushes
 #          gh-pages: commits releases/ to the gh-pages
 #          branch (scripts/pages-branch.mjs), keeping the branch's feed when it verifies and was signed later, pushes
-#          it without --force, then checks the live site serves it and lists the newest vetted releases.
+#          it without --force, then checks the live site serves it and lists the newest vetted releases, and that the
+#          live desktop feed (which it does not commit) is the newest vetted desktop release: a desktop-sign feed job
+#          cancelled in the pages group ends its run cancelled, so no releases-feed run follows it, and the next one
+#          catches the stale desktop/ here.
 name: releases feed
 on:
   workflow_run:
@@ -74,8 +79,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Every job that pushes gh-pages holds this group (desktop-sign.yml's feed job too), so pushes never overlap and
-    # each is a fast-forward. A newly queued job cancels the pending one, so the last step checks the push against the
-    # API and fails loudly when a feed was dropped.
+    # each is a fast-forward. A newly queued job cancels the pending one, so the last step checks against the API both
+    # releases/ and the live desktop feed, and fails loudly when either was dropped.
     concurrency:
       group: pages
       cancel-in-progress: false
@@ -123,8 +128,9 @@ jobs:
           GIT_CONFIG_KEY_0: credential.helper
           GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
         run: git push origin HEAD:gh-pages
-      # Only releases/: the live site serves the committed feed and it lists the newest vetted releases.
-      - name: The live site serves the committed releases feed and the newest vetted releases
+      # releases/ byte for byte and the newest vetted releases; and the live desktop feed it did not commit is the
+      # newest vetted desktop release (a cancelled desktop-sign feed job is caught here).
+      - name: The live site serves the committed releases feed, the newest vetted releases and the newest desktop feed
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases
+        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop

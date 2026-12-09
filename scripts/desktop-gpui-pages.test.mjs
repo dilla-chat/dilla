@@ -249,6 +249,49 @@ test('verify fails loudly when a cancelled feed job dropped a desktop feed', asy
   await assert.rejects(verify(dir, ['desktop'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl, truth: async () => { throw new Error('GitHub API GET /repos failed (500)'); } }), /failed \(500\)/);
 });
 
+// Fix round 2: a desktop-sign feed job cancelled in the pages group (its run then ends cancelled and starts no
+// releases-feed run) leaves desktop/ stale; the next releases-feed pages job's --watch-desktop check catches it.
+test('the releases job also checks the live desktop feed it does not commit: stale fails, published after warns', async () => {
+  const feed = releasesFeed({ tag: 'v0.1.0-gpui15' }); // signed at NOW
+  const releases = new Map([[RELEASES_FILES[0], feed.json], [RELEASES_FILES[1], feed.sig]]);
+  const dir = await pagesDir(releases);
+  const live = new Map([...releases, ...(await desktopCommit({ version: '0.2.0-alpha.29', gpui: false }))]);
+  const warnings = [];
+  const check = (truth, site = live) => verify(dir, ['releases'], { ...quiet, watchDesktop: true, fetchImpl: fakeSite(site).fetchImpl, truth: async () => truth, warn: (line) => warnings.push(line) });
+  const BEFORE = '2026-11-15T12:00:00Z';
+  const AFTER = new Date(NOW + 60000).toISOString();
+  const truth = (desktop, at) => ({ releaseTags: [`desktop-v${desktop}`, 'v0.1.0-gpui15'].slice(desktop === '0.2.0-alpha.29' ? 1 : 0), desktopVersion: desktop, desktopTag: `desktop-v${desktop}`, publishedAt: { [`desktop-v${desktop}`]: at, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } });
+
+  // The live desktop/ is the newest desktop release: it passes, and reports the version.
+  const ok = await check({ ...truth('0.2.0-alpha.29', BEFORE), releaseTags: ['v0.1.0-gpui15'] });
+  assert.deepEqual(ok.versions, { desktop: '0.2.0-alpha.29' });
+  // A newer desktop release published before this run signed its list, but desktop/ still serves the older one: a
+  // cancelled feed job. It fails loudly, naming the recovery.
+  await assert.rejects(check(truth('0.2.0-alpha.30', BEFORE)), /desktop\/ serves 0\.2\.0-alpha\.29, but the newest vetted desktop release is 0\.2\.0-alpha\.30.*re-run the cancelled feed job/);
+  // Published after the list was signed: its own feed job is still on its way, so it only warns.
+  await check(truth('0.2.0-alpha.30', AFTER));
+  assert.ok(warnings.some((w) => w.startsWith('desktop release 0.2.0-alpha.30 was published after this run signed')), warnings.join('\n'));
+  // Without --watch-desktop the stale desktop/ is not this job's to see.
+  await verify(dir, ['releases'], { ...quiet, fetchImpl: fakeSite(live).fetchImpl, truth: async () => ({ ...truth('0.2.0-alpha.30', BEFORE), releaseTags: ['v0.1.0-gpui15'] }), warn: () => {} });
+
+  // Before the first desktop/ commit (the bridge), gpui-alpha/ stands in; an expired but authentic one counts.
+  const bridge = new Map(releases);
+  const old = await gpuiFeed({ version: '0.2.0-alpha.27', now: NOW - 91 * 86400000 });
+  bridge.set(gpuiFiles('alpha')[0], old.json).set(gpuiFiles('alpha')[1], old.sig);
+  const before = await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.27', desktopTag: 'desktop-gpui-v0.2.0-alpha.27', publishedAt: {} }, bridge);
+  assert.deepEqual(before.versions, { 'gpui-alpha': '0.2.0-alpha.27' });
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.28', desktopTag: 'desktop-gpui-v0.2.0-alpha.28', publishedAt: { 'desktop-gpui-v0.2.0-alpha.28': BEFORE } }, bridge), /gpui-alpha\/ serves 0\.2\.0-alpha\.27/);
+
+  // A desktop/ feed without its signature, or one the pins do not hold, is refused.
+  const half = new Map(live);
+  half.delete(DESKTOP_FILES[1]);
+  await assert.rejects(check(truth('0.2.0-alpha.29', BEFORE), half), /without its signature/);
+  const other = generateKeyPairSync('ed25519');
+  const otherTrust = parseTrust(JSON.stringify({ metadataKeys: [other.publicKey.export({ type: 'spki', format: 'pem' })], channel: 'alpha' }));
+  const forged = await gpuiFeed({ version: '0.2.0-alpha.29', format: 2, tag: 'desktop-v0.2.0-alpha.29', key: other.privateKey, pins: otherTrust });
+  await assert.rejects(check(truth('0.2.0-alpha.29', BEFORE), new Map(live).set(DESKTOP_FILES[0], forged.json).set(DESKTOP_FILES[1], forged.sig)), /signature does not verify/);
+});
+
 test('checkTruth checks gpui-alpha against the newest desktop release too', () => {
   const truth = { releaseTags: [], desktopVersion: '0.2.0-alpha.28', desktopTag: 'desktop-gpui-v0.2.0-alpha.28', publishedAt: {} };
   checkTruth({ versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.28' } }, truth);

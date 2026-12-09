@@ -443,8 +443,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Every job that pushes gh-pages holds this group (releases-feed.yml's pages job too), so pushes never overlap and
-    # each is a fast-forward. A newly queued job cancels the pending one, so the last step checks the push against the
-    # API and fails loudly when a feed was dropped.
+    # each is a fast-forward. A newly queued job cancels the pending one: the last step checks this push against the
+    # API, and when this job is the one cancelled (its run then ends cancelled and starts no releases-feed run), the
+    # next releases-feed run's pages job finds desktop/ behind the newest desktop release and fails loudly.
     concurrency:
       group: pages
       cancel-in-progress: false
