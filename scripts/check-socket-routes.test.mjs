@@ -94,7 +94,7 @@ const NO_GATEWAY = [
 ];
 
 test('the real manifest holds every no-gateway route to HTTP, and moving one to SOCKET_ROUTES fails', () => {
-  const source = readFileSync(new URL('../packages/client-core/src/http/socket-routes.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../protocol/socket-routes.ts', import.meta.url), 'utf8');
   const real = manifest(source);
   for (const key of NO_GATEWAY) assert.ok(real.PRE_GATEWAY_ROUTES.includes(key), `${key} is not in PRE_GATEWAY_ROUTES`);
   const go = goRoutes([{ path: 'x.go', source: NO_GATEWAY.map((k) => `m.Socket("${k}", h)`).join('\n') }]);

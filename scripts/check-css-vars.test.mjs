@@ -14,7 +14,7 @@ function fixture(files) {
   }
   return root;
 }
-const TOKENS = { 'packages/design-tokens/dist/tokens.css': ':root {\n  --fg: #fff;\n}\n' };
+const TOKENS = { 'clients/desktop/design/tokens.css': ':root {\n  --fg: #fff;\n}\n' };
 
 test('a var() with no fallback and no declaration fails and is named with file:line', () => {
   const root = fixture({ ...TOKENS, 'packages/web/src/a.css': '.a { color: var(--fg); }\n.b {\n  padding: var(--nope);\n}\n' });

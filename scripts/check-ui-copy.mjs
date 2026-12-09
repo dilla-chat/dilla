@@ -12,11 +12,11 @@ export const FORBIDDEN = [
 
 // Every source root whose strings reach a screen or a log a person reads (F10). A root that does
 // not exist yet is skipped, so the list can name packages that later tasks create.
-export const ROOTS = ['packages/ui/src', 'packages/web/src', 'packages/client-core/src'];
+export const ROOTS = ['clients/desktop/strings'];
 // The one module allowed to say how messages are protected (F10): Settings → Privacy, the channel
 // mode settings and the report dialog. web-1 has none of those surfaces; the path is named here so
 // web-2 can add the file without touching this lint.
-export const ALLOWED_FILES = ['packages/web/src/strings/privacy.ts'];
+export const ALLOWED_FILES = ['clients/desktop/strings/privacy.ts'];
 
 /** Pull string literals ('…', "…", `…`) and JSX text nodes out of a TSX source. Approximate by design. */
 export function extractCopy(source) {

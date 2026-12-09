@@ -31,7 +31,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '../../..');
 // The web client the world serves is built with the desktop app's wording (packages/web `build:desktop-strings`), so the
 // shooter's own selectors read the same table: "Add this device", not the web's "Add this browser".
-const { desktopOverrides: DESKTOP } = await import(pathToFileURL(join(REPO, 'packages/web/src/strings/desktopOverrides.ts')).href);
+const { desktopOverrides: DESKTOP } = await import(pathToFileURL(join(REPO, 'clients/desktop/strings/desktopOverrides.ts')).href);
 const WAIT = 60_000;
 
 // ---- The fixture line (shared with spec.rs: `derive_id`, `ScreenFixture::ids`, `ids_line`, `digest`) ----------------

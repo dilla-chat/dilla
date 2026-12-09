@@ -242,7 +242,20 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
 // reader's jobs when it changes. It scans the sources for relative paths in reads and resolves them.
 const UNRUN_READERS = [];
 const READER_AREA = { internal: 'go', cmd: 'go', packages: 'web', core: 'core', testkit: 'core', e2e: 'e2e' };
-const READER_PATH_AREA = {};
+// The strings tests moved out of packages/web; they still read the flows, and `web` is the area that runs them.
+const READER_PATH_AREA = {
+  'clients/desktop/strings/strings.test.ts': 'web',
+  'clients/desktop/strings/strings.flow08.test.ts': 'web',
+  'clients/desktop/strings/strings.flow09.test.ts': 'web',
+  'clients/desktop/strings/strings.flow10.test.ts': 'web',
+  'clients/desktop/strings/strings.flow11.test.ts': 'web',
+  'clients/desktop/strings/strings.flow12.test.ts': 'web',
+  'clients/desktop/strings/strings.flow13.test.ts': 'web',
+  'clients/desktop/strings/strings.flow14.test.ts': 'web',
+  'clients/desktop/strings/strings.flow15.test.ts': 'web',
+  'clients/desktop/strings/strings.flow16.test.ts': 'web',
+  'clients/desktop/strings/strings.flow17.test.ts': 'web',
+};
 
 function relativeReads(file, text) {
   const reads = [];
@@ -281,7 +294,7 @@ test('every path the code reads from another place is covered by a rule', () => 
     }
   }
   assert.ok(found.length > 30, `the scan found ${found.length} reads; it must have rotted`);
-  assert.ok(found.some((f) => f.target.endsWith('design-tokens/dist/tokens.css')), 'the scan sees the Go test that reads the tokens');
+  assert.ok(found.some((f) => f.target === 'clients/desktop/design/tokens.css'), 'the scan sees the Go test that reads the tokens');
   assert.ok(found.some((f) => f.target === 'docs/design/flows/06-voice.md'), 'the scan sees the strings tests that read the flows');
   assert.ok(found.some((f) => f.target === 'protocol/vectors/envelope.json'), 'the scan sees include_str! of a vector file');
   assert.ok(found.some((f) => f.target.endsWith('livekit-signal-schema.json')), 'the scan sees the schema check that reads the Go golden');

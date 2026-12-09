@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { applyOverrides, browserLeaks, entries, leaks, rustString, stale } from './gen-gpui-strings.mjs';
 
-const DIR = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'packages', 'web', 'src', 'strings');
+const DIR = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'clients', 'desktop', 'strings');
 
 test('strings_generator_is_fresh: the committed strings.rs is what the generator writes', async () => {
   assert.equal(await stale(), false, 'stale: run node scripts/gen-gpui-strings.mjs');

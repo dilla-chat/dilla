@@ -559,7 +559,7 @@ mod tests {
     fn sections_match_the_web_registry() {
         let registry = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../packages/web/src/settings/registry.ts"),
+                .join("../reference/web-client/settings-registry.ts"),
         )
         .expect("the web settings registry");
         let mut user = Vec::new();

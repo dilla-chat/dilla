@@ -1,4 +1,4 @@
-import { themes } from '../../../packages/design-tokens/src/tokens';
+import { themes } from '../../../clients/desktop/design/tokens';
 // The voice suite's page contract and its native peer (L-E2E-31 helpers): `joinVoice`, `tileState`, `audioRunning`,
 // `heard`, `notificationsSeen`, and reads of what the recorders of peer-browser.ts saw. Every wait waits for a state —
 // `data-voice-state`, `data-call-phase`, `data-ring`, `data-media-state`, the voice snapshot, a media counter — never

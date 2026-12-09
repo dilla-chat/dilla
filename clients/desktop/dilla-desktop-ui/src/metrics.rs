@@ -1,5 +1,5 @@
 //! The structural tokens `tokens.rs` does not generate (the letter spacings, the muted opacity, the shadows, the density
-//! steps, the focus ring), as constants named after `packages/design-tokens/src/tokens.ts`.
+//! steps, the focus ring), as constants named after `clients/desktop/design/tokens.ts`.
 //! `tests::constants_match_tokens_ts` reads that file and fails when one of them drifts.
 
 use std::collections::HashMap;
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(crate::text::layout_unit(20.15), 20.140625);
     }
 
-    const TOKENS_TS: &str = include_str!("../../../../packages/design-tokens/src/tokens.ts");
+    const TOKENS_TS: &str = include_str!("../../design/tokens.ts");
 
     /// The number that follows `key` in tokens.ts (`labelTracking: '0.08em'` gives 0.08).
     fn num_after(key: &str) -> f32 {
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(OPACITY_MUTED, num_after("opacity: { muted: '"));
         // The disabled opacity is Button.css's, not a token.
         assert!(
-            include_str!("../../../../packages/ui/src/Button/Button.css").contains("opacity: 0.4")
+            include_str!("../../reference/web-client/Button.css").contains("opacity: 0.4")
         );
         assert_eq!(OPACITY_DISABLED, 0.4);
         for (name, got) in [

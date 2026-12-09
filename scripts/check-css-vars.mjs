@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 // written as a quoted '--name' in a .ts/.tsx under them (not a *.test.* or *.stories.* file, which never ships) (the Avatar's `--avatar-hue`, the shell's `--d-sidebar-w`).
 // Used: `var(--name)` or `var(--name )`. A `var(--name, fallback)` is allowed: the properties the web app sets from JS
 // (`--d-sidebar-w`, `--d-vvh`) always carry one. Comments are not read.
-export const TOKENS = 'packages/design-tokens/dist/tokens.css';
+export const TOKENS = 'clients/desktop/design/tokens.css';
 export const ROOTS = ['packages/ui/src', 'packages/web/src'];
 
 function walk(dir, out = []) {

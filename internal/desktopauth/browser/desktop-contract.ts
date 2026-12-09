@@ -20,7 +20,7 @@ export type DesktopCommand =
   | { type: 'stop-app-audio'; id: string }
   | { type: 'stop-screen-capture'; id: string }
   | { type: 'configure-screen-capture'; id: string; options: ScreenCaptureOptions }
-  | { type: 'desktop-theme'; theme: import('../../design-tokens/src/tokens.ts').ThemeName }
+  | { type: 'desktop-theme'; theme: import('../../../clients/desktop/design/tokens.ts').ThemeName }
   | { type: 'window-mode'; mode: WindowMode; height: number | null }
   | { type: 'window-menu' }
   | { type: 'window-control'; action: 'minimize' | 'toggle-maximize' | 'close' }

@@ -1,4 +1,4 @@
-// Dumps every HTTP route of packages/client-core (http/routes.ts and negotiate-session.ts) as JSON, read from the
+// Dumps every HTTP route of the frozen web client-core copy (reference/web-client/client-core/http/routes.ts and negotiate-session.ts) as JSON, read from the
 // TypeScript source with the compiler's parser (nothing is executed):
 //   [{ name, method, path, request, response, auth, ok, maxBody, transport }]
 //   name      the Routes method, snake_case
@@ -27,8 +27,11 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 
 const ts = createRequire(join(root, 'package.json'))('typescript');
 const snake = (s) => s.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 
+// routes.ts and negotiate-session.ts are the frozen copies under reference/web-client; socket-routes.ts is the
+// protocol's own manifest.
 function load(file) {
-  const text = readFileSync(join(root, 'packages/client-core/src/http', file), 'utf8');
+  const dir = file === 'socket-routes.ts' ? 'protocol' : 'clients/desktop/reference/web-client/client-core/http';
+  const text = readFileSync(join(root, dir, file), 'utf8');
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 }
 const FILES = ['routes.ts', 'negotiate-session.ts'];
