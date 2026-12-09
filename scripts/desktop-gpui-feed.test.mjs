@@ -13,7 +13,8 @@ import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
 
 import {
-  assetNames, build, buildCommand, canonical, checkChannel, feedName, feedUrl, loadTrust, parseTrust, privateKeyFrom, verify,
+  FROZEN_GPUI_VERSION, assetNames, build, buildCommand, canonical, checkChannel, checkResigned, feedName, feedUrl, loadTrust, parseTrust, privateKeyFrom,
+  resign as resignFrozen, verify,
 } from './desktop-gpui-feed.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname;
@@ -279,7 +280,7 @@ test('build refuses a tag that is not the version\'s', async () => {
   assert.throws(() => verify(signed.json, signed.sig, trust, { now: FIXTURE_NOW, format: 2 }), /format-2 fields/);
 });
 
-test('an old-format tag writes both feeds, a new-format tag only the format-2 feed', async () => {
+test('an old-format tag writes both feeds, a new-format tag the format-2 feed and the frozen format-1 one re-signed', async () => {
   const { privateKey, trust } = testKey();
   const env = { DESKTOP_METADATA_KEY_A: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64') };
   const listing = async (dir) => (await readdir(dir)).sort();
@@ -291,10 +292,27 @@ test('an old-format tag writes both feeds, a new-format tag only the format-2 fe
   verify(await readFile(join(both, 'desktop-gpui-alpha.json')), await readFile(join(both, 'desktop-gpui-alpha.json.sig')), trust, { now: FIXTURE_NOW });
   assert.equal(verify(await readFile(join(both, 'desktop-alpha.json')), await readFile(join(both, 'desktop-alpha.json.sig')), trust, { now: FIXTURE_NOW, format: 2 }).tag, `desktop-gpui-v${NEW_VERSION}`);
 
+  // A desktop-v tag re-signs the frozen format-1 feed it is given (here NEW_VERSION's, so frozenVersion names it).
+  const later = new Date(FIXTURE_NOW.getTime() + 86400000);
   const only = await tempDir();
-  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, only, { env, trust, now: FIXTURE_NOW, tag: `desktop-v${NEW_VERSION}` });
-  assert.deepEqual(await listing(only), ['desktop-alpha.json', 'desktop-alpha.json.sig']);
-  assert.equal(verify(await readFile(join(only, 'desktop-alpha.json')), await readFile(join(only, 'desktop-alpha.json.sig')), trust, { now: FIXTURE_NOW, format: 2 }).tag, `desktop-v${NEW_VERSION}`);
+  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, only, { env, trust, now: later, tag: `desktop-v${NEW_VERSION}`, frozenDir: both, frozenVersion: NEW_VERSION });
+  assert.deepEqual(await listing(only), ['desktop-alpha.json', 'desktop-alpha.json.sig', 'desktop-gpui-alpha.json', 'desktop-gpui-alpha.json.sig']);
+  assert.equal(verify(await readFile(join(only, 'desktop-alpha.json')), await readFile(join(only, 'desktop-alpha.json.sig')), trust, { now: later, format: 2 }).tag, `desktop-v${NEW_VERSION}`);
+  const redone = checkResigned(await readFile(join(both, 'desktop-gpui-alpha.json')), await readFile(join(both, 'desktop-gpui-alpha.json.sig')), await readFile(join(only, 'desktop-gpui-alpha.json')), await readFile(join(only, 'desktop-gpui-alpha.json.sig')), trust, { now: later, frozenVersion: NEW_VERSION });
+  assert.equal(redone.publishedAt, later.toISOString());
+  // Without the frozen folder a desktop-v tag writes nothing; a desktop-gpui-v tag refuses one; an untagged build too.
+  const none1 = await tempDir();
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none1, { env, trust, now: later, tag: `desktop-v${NEW_VERSION}` }), /re-signs the frozen format-1 feed/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none1, { env, trust, now: later, tag: `desktop-v${NEW_VERSION}`, frozenDir: await tempDir(), frozenVersion: NEW_VERSION }), /frozen format-1 feed or its signature is missing/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none1, { env, trust, now: later, tag: `desktop-gpui-v${NEW_VERSION}`, frozenDir: both }), /re-signs no frozen one/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none1, { env, trust, now: later, frozenDir: both }), /only a tagged build/);
+  // The default frozen version is the bridge's, so NEW_VERSION's feed is refused.
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none1, { env, trust, now: later, tag: `desktop-v${NEW_VERSION}`, frozenDir: both }), /not the last desktop-gpui-v release 0\.2\.0-alpha\.28/);
+  assert.deepEqual(await listing(none1), []);
+  // A desktop-gpui-v tag with a --frozen folder that does not exist builds as before (the sign job fetches none).
+  const absent = await tempDir();
+  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, absent, { env, trust, now: FIXTURE_NOW, tag: `desktop-gpui-v${NEW_VERSION}`, frozenDir: join(absent, 'no-such-folder') });
+  assert.deepEqual(await listing(absent), ['desktop-alpha.json', 'desktop-alpha.json.sig', 'desktop-gpui-alpha.json', 'desktop-gpui-alpha.json.sig']);
 
   // Without a given clock, both feeds of one tag carry the same timestamps.
   const clock = await tempDir();
@@ -304,15 +322,101 @@ test('an old-format tag writes both feeds, a new-format tag only the format-2 fe
 
   // A tag that does not name the version writes nothing.
   const none = await tempDir();
-  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: FIXTURE_NOW, tag: 'desktop-v0.2.0-alpha.30' }), /tag/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: FIXTURE_NOW, tag: 'desktop-gpui-v0.2.0-alpha.30' }), /tag/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: later, tag: 'desktop-v0.2.0-alpha.30', frozenDir: both, frozenVersion: NEW_VERSION }), /tag/);
   assert.deepEqual(await listing(none), []);
 
-  // The real CLI takes --tag (and refuses the unpinned throwaway key before writing).
-  const cli = spawnSync(process.execPath, [SCRIPT, 'build', await assetsDir(NEW_VERSION), NEW_VERSION, await tempDir(), '--tag', `desktop-v${NEW_VERSION}`], { env: { ...process.env, ...env }, encoding: 'utf8' });
+  // The real CLI takes --tag and --frozen (and refuses the unpinned throwaway key before writing).
+  for (const extra of [[], ['--frozen', both]]) {
+    const tag = extra.length ? `desktop-v${NEW_VERSION}` : `desktop-gpui-v${NEW_VERSION}`;
+    const cli = spawnSync(process.execPath, [SCRIPT, 'build', await assetsDir(NEW_VERSION), NEW_VERSION, await tempDir(), '--tag', tag, ...extra], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.equal(cli.status, 1);
+    assert.match(cli.stderr, /not a pinned metadata key/);
+  }
+  for (const bad of [['--tags', 'x'], ['--tag', 'x', '--froze', 'y'], ['--frozen', 'y']]) {
+    const badFlag = spawnSync(process.execPath, [SCRIPT, 'build', 'a', 'b', 'c', ...bad], { encoding: 'utf8' });
+    assert.equal(badFlag.status, 2, bad.join(' '));
+  }
+});
+
+// The frozen format-1 feed (release split, final review I4): every desktop-v release re-signs the bridge's document.
+async function frozenFeed({ privateKey, trust, version = FROZEN_GPUI_VERSION, now = FIXTURE_NOW } = {}) {
+  return build(await assetsDir(version), version, 'alpha', { privateKey, trust, now });
+}
+
+test('resign keeps the frozen document and refreshes only its dates', async () => {
+  const { privateKey, trust } = testKey();
+  const old = await frozenFeed({ privateKey, trust });
+  // 120 days on: the frozen feed has expired, which is why it is re-signed; an authentic expired one counts.
+  const now = new Date(FIXTURE_NOW.getTime() + 120 * 86400000);
+  assert.throws(() => verify(old.json, old.sig, trust, { now }), /expired/);
+  const { json, sig } = resignFrozen(old.json, old.sig, { privateKey, trust, now });
+  const before = JSON.parse(old.json);
+  const after = verify(json, sig, trust, { now });
+  assert.deepEqual({ ...after, publishedAt: undefined, expiresAt: undefined }, { ...before, publishedAt: undefined, expiresAt: undefined });
+  assert.equal(after.version, '0.2.0-alpha.28');
+  assert.equal(after.publishedAt, now.toISOString());
+  assert.equal(Date.parse(after.expiresAt) - Date.parse(after.publishedAt), 90 * 86400000);
+  assert.deepEqual(Object.keys(after), ['format', 'channel', 'version', 'publishedAt', 'expiresAt', 'assets']);
+  assert.deepEqual(json, canonical(after));
+  assert.equal(checkResigned(old.json, old.sig, json, sig, trust, { now }).expiresAt, after.expiresAt);
+  // Re-signing a re-signed feed works the same.
+  const again = new Date(now.getTime() + 86400000);
+  assert.equal(verify(resignFrozen(json, sig, { privateKey, trust, now: again }).json, resignFrozen(json, sig, { privateKey, trust, now: again }).sig, trust, { now: again }).publishedAt, again.toISOString());
+});
+
+test('resign refuses a bad signature, a missing or malformed frozen feed, another version and an unpinned signer', async () => {
+  const { privateKey, trust } = testKey();
+  const other = testKey();
+  const old = await frozenFeed({ privateKey, trust });
+  const now = new Date(FIXTURE_NOW.getTime() + 86400000);
+  // Signed by a key the trust does not pin, or tampered with after signing.
+  const forged = await frozenFeed(other);
+  assert.throws(() => resignFrozen(forged.json, forged.sig, { privateKey, trust, now }), /does not verify under the pinned keys/);
+  const tampered = Buffer.from(old.json.toString().replace('"size":', '"size":1'));
+  assert.throws(() => resignFrozen(tampered, old.sig, { privateKey, trust, now }), /does not verify under the pinned keys/);
+  // Missing (no document or no signature) or malformed.
+  assert.throws(() => resignFrozen(null, old.sig, { privateKey, trust, now }), /frozen format-1 feed or its signature is missing/);
+  assert.throws(() => resignFrozen(old.json, null, { privateKey, trust, now }), /frozen format-1 feed or its signature is missing/);
+  assert.throws(() => resignFrozen(old.json, Buffer.from('not a signature\n'), { privateKey, trust, now }), /malformed feed signature/);
+  const extra = resign({ ...JSON.parse(old.json), note: 'x' }, privateKey);
+  assert.throws(() => resignFrozen(extra.json, extra.sig, { privateKey, trust, now }), /format-1 fields/);
+  // A format-2 document is not the frozen feed.
+  const two = await build(await assetsDir(FROZEN_GPUI_VERSION), FROZEN_GPUI_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-gpui-v${FROZEN_GPUI_VERSION}` });
+  assert.throws(() => resignFrozen(two.json, two.sig, { privateKey, trust, now }), /format-1 fields/);
+  // Another version: an older release's feed (a rolled-back branch) is never re-signed.
+  const older = await frozenFeed({ privateKey, trust, version: '0.2.0-alpha.27' });
+  assert.throws(() => resignFrozen(older.json, older.sig, { privateKey, trust, now }), /names 0\.2\.0-alpha\.27, not the last desktop-gpui-v release 0\.2\.0-alpha\.28/);
+  // Dated in the future, or signed by an unpinned key.
+  assert.throws(() => resignFrozen(old.json, old.sig, { privateKey, trust, now: new Date(FIXTURE_NOW.getTime() - 86400000) }), /expired or its dates are invalid/);
+  assert.throws(() => resignFrozen(old.json, old.sig, { privateKey: other.privateKey, trust, now }), /not a pinned metadata key/);
+});
+
+test('checkResigned refuses a re-signed feed that changes more than its dates or goes back in time', async () => {
+  const { privateKey, trust } = testKey();
+  const old = await frozenFeed({ privateKey, trust });
+  const now = new Date(FIXTURE_NOW.getTime() + 86400000);
+  const good = resignFrozen(old.json, old.sig, { privateKey, trust, now });
+  checkResigned(old.json, old.sig, good.json, good.sig, trust, { now });
+  // Same bytes (a re-run of the feed job finds its own re-sign on the branch).
+  checkResigned(good.json, good.sig, good.json, good.sig, trust, { now });
+  const doc = JSON.parse(good.json);
+  const changed = resign({ ...doc, assets: doc.assets.map((a, i) => (i ? a : { ...a, size: a.size + 1 })) }, privateKey);
+  assert.throws(() => checkResigned(old.json, old.sig, changed.json, changed.sig, trust, { now }), /changes more than its dates/);
+  const back = resign({ ...JSON.parse(old.json), publishedAt: new Date(FIXTURE_NOW.getTime() - 60000).toISOString() }, privateKey);
+  assert.throws(() => checkResigned(old.json, old.sig, back.json, back.sig, trust, { now }), /dated before the frozen one/);
+  assert.throws(() => checkResigned(old.json, old.sig, null, good.sig, trust, { now }), /re-signed format-1 feed or its signature is missing/);
+  // The real CLI checks under the real pins, which the throwaway key is not; it names no path.
+  const dir = await tempDir();
+  for (const [name, bytes] of Object.entries({ 'old.json': old.json, 'old.sig': old.sig, 'new.json': good.json, 'new.sig': good.sig })) await writeFile(join(dir, name), bytes);
+  const cli = spawnSync(process.execPath, [SCRIPT, 'check-resign', ...['old.json', 'old.sig', 'new.json', 'new.sig'].map((n) => join(dir, n))], { encoding: 'utf8' });
   assert.equal(cli.status, 1);
-  assert.match(cli.stderr, /not a pinned metadata key/);
-  const badFlag = spawnSync(process.execPath, [SCRIPT, 'build', 'a', 'b', 'c', '--tags', 'x'], { encoding: 'utf8' });
-  assert.equal(badFlag.status, 2);
+  assert.match(cli.stderr, /does not verify under the pinned keys/);
+  assert.ok(!cli.stderr.includes(dir));
+  const missing = spawnSync(process.execPath, [SCRIPT, 'check-resign', join(dir, 'nope.json'), join(dir, 'nope.sig'), join(dir, 'new.json'), join(dir, 'new.sig')], { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /frozen format-1 feed or its signature is missing/);
+  assert.ok(!missing.stderr.includes(dir));
 });
 
 test('the format-2 feed lives at desktop/desktop-alpha.json', () => {

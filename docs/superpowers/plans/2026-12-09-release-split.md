@@ -644,26 +644,27 @@ Suggested model: **sonnet** for Step 1. The rest is the controller's, in this or
 - [ ] **Step 2: Land PR B (controller).**
   - Run the full `npm run ci:local`, push, open PR B, and act on the first failing job.
   - Merge when green, then delete the branch remotely and locally.
-- [ ] **Step 3: Switch Pages (controller, with Jonas's approval of the setting).**
-  - `node scripts/pages-branch.mjs seed "$S"` into a new directory. Push it as the orphan branch `gh-pages`.
+- [ ] **Step 3: Switch Pages (controller, with Jonas's approval of the setting).** The full commands are the landing steps in `.superpowers/sdd/2026-12-09-release-split/task-9-report.md`.
+  - `node scripts/pages-branch.mjs seed "$S"` into a new directory. Push it as the orphan branch `gh-pages`, then add its ruleset (no deletion, no non-fast-forward).
   - Record `curl -fsS` sha256 of the three feed URLs, their `.sig` files and `beta/appcast-arm64.xml`.
+  - **Before the switch**, let the `github-pages` environment deploy from the branch (final review C1): `gh api -X POST repos/dilla-chat/dilla/environments/github-pages/deployment-branch-policies -f name=gh-pages -f type=branch`. Without it every Pages build from `gh-pages` is refused.
   - `gh api -X PUT repos/dilla-chat/dilla/pages -f build_type=legacy -f 'source[branch]=gh-pages' -f 'source[path]=/'`.
   - When the Pages build finishes, `curl` again. Every hash must be identical.
-- [ ] **Step 4: Dry runs (controller), before the ruleset covers `server-v*`, so the tags can be deleted.**
-  - Push `server-v0.0.0-dryrun.0`. Expect a green `server release` run that leaves a draft, and a `releases feed` run whose `releases/` commit lists no new entry.
-  - Push `desktop-gpui-v0.0.0-alpha.0`. Expect the existing desktop dry run, with no feed commit.
-  - Delete both drafts and both tags.
-- [ ] **Step 5: Release-tag ruleset (controller; approved).** Record ruleset 26690617, add `refs/tags/server-v*` to its include list, and record it again.
-- [ ] **Step 6: Server bridge.**
-  - Tag `v0.1.0-gpui17` on the PR B merge commit. Expect a green `server release`, then a `releases feed` run.
-  - `releases.json` lists `v0.1.0-gpui17`, and its URL is unchanged.
-- [ ] **Step 7: Desktop bridge.**
-  - Tag `desktop-gpui-v0.2.0-alpha.28`. Expect `desktop release`, then `desktop sign`, then `releases feed`.
+- [ ] **Step 4: Server dry run (controller), before the ruleset update.**
+  - Push `v0.0.0-dryrun.0` (the old `v` form: `server-release.yml` maps it from the version `0.0.0-dryrun.0`; a `server-v` version is 0.2.0 or later). Expect a green `server release` run that leaves a draft, and a `releases feed` run whose `releases/` commit lists no new entry.
+  - No desktop dry run (final review I3): it needs Cargo at `0.0.0-alpha.0` on a `main` commit, and the merge commit is alpha.28. The alpha.28 release in Step 7 is the end-to-end proof.
+  - Delete the draft and the tag.
+- [ ] **Step 5: Release-tag ruleset (controller; approved).** Record ruleset 26690617, then add `refs/tags/server-v*` and `refs/tags/desktop-gpui-v*` to its include list and `refs/tags/v0.0.0-dryrun.*` and `refs/tags/desktop-gpui-v0.0.0-alpha.0` to its exclude list (the two dry-run tags stay deletable), and record it again.
+- [ ] **Step 6: Desktop bridge first** (final review M6), so gpui17's `/download` finds the new feed at once.
+  - Tag `desktop-gpui-v0.2.0-alpha.28` on the PR B merge commit. Expect `desktop release`, then `desktop sign`, then `releases feed`.
   - Both `gpui-alpha/desktop-gpui-alpha.json` (format 1) and `desktop/desktop-alpha.json` (format 2, tag `desktop-gpui-v0.2.0-alpha.28`) verify.
   - An installed alpha.27 updates to alpha.28 through the updater.
+- [ ] **Step 7: Server bridge.**
+  - Tag `v0.1.0-gpui17` on the same commit. Expect a green `server release`, then a `releases feed` run.
+  - `releases.json` lists `v0.1.0-gpui17` and `desktop-gpui-v0.2.0-alpha.28`, and its URL is unchanged.
 - [ ] **Step 8: Homelab.** Tell the Homelab session to upgrade CT 144 to `v0.1.0-gpui17`. Confirm three things:
   - the doctor is clean;
   - the releases channel shows gpui17 and alpha.28;
   - `/download/<platform>` redirects to the alpha.28 assets.
 - [ ] **Step 9: First new server tag.** Tag `server-v0.2.0` on the same commit. Its notes are `docs/releases/server/0.2.0.md`. CT 144's releases channel shows `server-v0.2.0` once, with no second running post.
-- [ ] **Step 10: Remaining.** `desktop-v0.2.0-alpha.29` is the next desktop batch's release (it needs a Cargo bump PR), so it is not part of this plan. Save the outcome with `/claude-obsidian:save`.
+- [ ] **Step 10: Remaining.** `desktop-v0.2.0-alpha.29` is the next desktop batch's release (it needs a Cargo bump PR), so it is not part of this plan. It is the first run that re-signs the frozen `gpui-alpha/` feed (final review I4): watch its `sign` and `feed` jobs keep alpha.28 there with fresh dates. Save the outcome with `/claude-obsidian:save`.

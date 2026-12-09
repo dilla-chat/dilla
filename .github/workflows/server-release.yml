@@ -23,8 +23,8 @@ name: server release
 # new; delete the draft afterwards (gh release delete TAG --yes).
 #
 # Each attached installer has the tag stamped into its release tag variable, so it installs this release by
-# default: there is no "latest" (GitHub never serves a prerelease as latest, and every hyphenated tag
-# is a prerelease here).
+# default, never "latest". GitHub marks a release without a "-" (server-v0.2.0) as Latest; that is harmless, because
+# nothing here reads releases/latest (every hyphenated tag is a prerelease and is never Latest).
 #
 # Only a tag on a commit of main is released: main is what server.yml gates, and the tag job below
 # refuses a commit without a green server run on main. Workflow actions are

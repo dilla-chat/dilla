@@ -2048,10 +2048,11 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * jobs and their needs, the environments, each job's permissions, every secret named only in its one step's env (in a
  * desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
  * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
- * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1
- * for a desktop-gpui-v tag), and a publish that attaches, re-checks and only then (never on the D9 dry-run tag) takes
- * the release out of draft, then the feed job after it (never on the dry run), which commits desktop/ (and gpui-alpha/
- * for a desktop-gpui-v tag) to the gh-pages branch (checkPagesPushes pins how). No AUR job (D4). The releases feed is
+ * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1:
+ * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
+ * own step and checked after), and a publish that attaches, re-checks and only then (never on the D9 dry-run tag) takes
+ * the release out of draft, then the feed job after it (never on the dry run), which commits desktop/ and gpui-alpha/
+ * (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch (checkPagesPushes pins how). No AUR job (D4). The releases feed is
  * signed in its own workflow (checkReleasesFeedWorkflow).
  */
 export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'publish', 'feed'];
@@ -2082,14 +2083,18 @@ const GPUI_SIGN_PERMISSIONS = {
   publish: { contents: 'write' },
   feed: { contents: 'write' },
 };
-/** feed's live check: desktop/ always, gpui-alpha/ too for a desktop-gpui-v tag. */
-export const GPUI_FEED_VERIFY = 'case "$TAG" in\n  desktop-gpui-v*) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha ;;\n  *) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop ;;\nesac\n';
+/** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
+export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
+/** sign's signing step: --frozen is the frozen gpui-alpha/ feed a desktop-v tag re-signs (absent for desktop-gpui-v). */
+export const GPUI_SIGN_BUILD = 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"';
+/** sign's fetch of the frozen gpui-alpha/ feed from gh-pages, for a desktop-v tag only, in a step without the key. */
+export const GPUI_FROZEN_FETCH = 'case "$TAG" in\n  desktop-gpui-v*) ;;\n  *)\n    ' + PAGES_CLONE + '\n    mkdir "$RUNNER_TEMP/frozen"\n    cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"\n    ;;\nesac\n';
 /**
  * job -> step run -> its exact env. The key and the network never meet: the signing step holds only the key; feed's
  * gh-pages clone and push hold only the token's credential helper, and its source-of-truth check only the token.
  */
 export const GPUI_SIGN_STEP_ENV = {
-  sign: { 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' } },
+  sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
   feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_GIT_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
@@ -2126,11 +2131,14 @@ export const GPUI_SIGN_STEPS = {
     'printf \'%s  SHA256SUMS\\n\' "$SUMS_SHA256" | sha256sum --check --strict',
     'sha256sum --check --strict SHA256SUMS',
     '"$SETUP_SHA256" "dilla-$VERSION-win-x64-setup.exe" | sha256sum --check --strict',
-    // The release split (Task 7): the gated tag signs the format-2 feed, plus the format-1 feed for a desktop-gpui-v tag.
-    'run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG"',
+    // The release split (Task 7): the gated tag signs the format-2 feed, plus the format-1 feed: new for a desktop-gpui-v
+    // tag, the frozen one re-signed for a desktop-v tag (final review I4), checked to change only its dates.
+    `run: ${GPUI_SIGN_BUILD}`,
+    // The frozen fetch (its whole run is pinned with its env in GPUI_SIGN_STEP_ENV).
+    'cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"',
     'node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$VERSION" assets --tag "$TAG"',
     'desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;',
-    '*) test ! -e "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" ;;',
+    '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
   ],
   publish: [
     'printf \'%s  SHA256SUMS\\n\' "$SUMS_SHA256" | sha256sum --check --strict',
@@ -2148,15 +2156,17 @@ export const GPUI_SIGN_STEPS = {
     'test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$VERSION"',
     'test "$(jq -r .tag "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$TAG"',
     'node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"',
+    'desktop-gpui-v*) test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION" ;;',
     'cp "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$RUNNER_TEMP/folders/desktop/"',
     'cp "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/folders/gpui-alpha/"',
-    // The release split (Task 9): one folder per workflow on gh-pages; gpui-alpha/ only for an old-format tag.
+    // The release split (Task 9): one folder per workflow on gh-pages. gpui-alpha/ for every tag (final review I4): for
+    // a desktop-v tag only as the branch's frozen feed with fresh dates.
     `run: ${PAGES_CLONE}`,
+    '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
     'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" desktop "$RUNNER_TEMP/folders/desktop" "desktop: $TAG"',
-    'desktop-gpui-v*) node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG" ;;',
+    'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"',
     `run: ${PAGES_PUSH}`,
-    'desktop-gpui-v*) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha ;;',
-    '*) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop ;;',
+    `run: ${GPUI_FEED_VERIFY}`,
   ],
 };
 

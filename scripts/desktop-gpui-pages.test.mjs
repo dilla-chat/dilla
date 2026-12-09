@@ -299,3 +299,16 @@ test('checkTruth checks gpui-alpha against the newest desktop release too', () =
   // No releases list given: the releases rule is not checked.
   checkTruth({ versions: {} }, { releaseTags: ['v0.1.0-gpui15'], desktopVersion: null, publishedAt: {} });
 });
+
+test('checkTruth wants the frozen gpui-alpha beside desktop/ once the newest desktop release is a desktop-v one', () => {
+  const truth = { releaseTags: [], desktopVersion: '0.2.0-alpha.29', desktopTag: 'desktop-v0.2.0-alpha.29', publishedAt: {} };
+  // A desktop-v run's feed job: desktop/ is the new release, gpui-alpha/ the re-signed bridge document.
+  checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.28' } }, truth);
+  // gpui-alpha/ never names a desktop-v release, nor an older one than the bridge.
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.29' } }, truth), /gpui-alpha\/ serves 0\.2\.0-alpha\.29, but after the bridge it is the frozen 0\.2\.0-alpha\.28/);
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.27' } }, truth), /frozen 0\.2\.0-alpha\.28/);
+  // --watch-desktop falls back to gpui-alpha/ only when desktop/ is missing: after the bridge that fails.
+  assert.throws(() => checkTruth({ versions: { 'gpui-alpha': '0.2.0-alpha.28' } }, truth), /serves no desktop\/ feed.*re-run the cancelled feed job/);
+  // desktop/ itself is still checked against the newest release.
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.28' } }, truth), /desktop\/ serves 0\.2\.0-alpha\.28/);
+});

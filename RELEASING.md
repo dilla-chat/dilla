@@ -76,7 +76,10 @@ Nothing in a server release changes the desktop app, and no desktop workflow run
 ### Dry run
 
 The tag `v0.0.0-dryrun.<n>` (for example `v0.0.0-dryrun.1`) runs every job and stops at a **draft** release: nothing
-is published and the releases feed lists nothing new. Delete the draft and the tag afterwards:
+is published and the releases feed lists nothing new. "server release" reads the version `0.0.0-dryrun.<n>` from that
+tag and treats exactly that version as a dry run. It is always the old `v` form: `server-v0.0.0-dryrun.<n>` is not
+a valid tag, because a `server-v` version must be 0.2.0 or later. The release-tag ruleset protects every `v*` tag
+from deletion but excludes `refs/tags/v0.0.0-dryrun.*`, so you can delete the draft and the tag afterwards:
 
 ```sh
 gh release delete v0.0.0-dryrun.1 --yes
@@ -133,7 +136,8 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
      exactly the Linux files from `github-actions[bot]`. It checks them against `SHA256SUMS` and runs
      `gh attestation verify` on each.
    - `build-mac` (signed, notarized and stapled) and `build-win` (unsigned for the alpha) build the gated commit.
-   - `sign` signs the update feed over all eight files.
+   - `sign` signs the update feed over all eight files. For a `desktop-v` tag it also re-signs the frozen
+     `gpui-alpha/` feed (below).
    - `publish` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything,
      checks it against `SHA256SUMS` and the signed feed, and only then publishes the release.
    - `feed` commits the signed feed to the Pages branch (below) and checks that the live site serves it.
@@ -168,9 +172,15 @@ disabled `signtool` hook for later.
 
 The throwaway tag `desktop-gpui-v0.0.0-alpha.0` runs both workflows end to end except publishing: the tag run leaves
 its draft, the sign run notarizes and signs a feed (kept only as a 3-day workflow artifact) and completes the draft,
-but `publish` skips its last step and `feed` does not run. It needs `dilla-desktop` at version `0.0.0-alpha.0` on the
-tagged commit of `main`, so it suits a branch merged for the purpose. It is the only dry run, and only in the old tag
-form, because a `desktop-v*` tag cannot be deleted. It needs no notes file. Afterwards delete the draft and the tag:
+but `publish` skips its last step and `feed` does not run. It needs no notes file.
+
+It needs `dilla-desktop` at version `0.0.0-alpha.0` in `Cargo.toml` on the tagged commit, and that commit must be on
+`main` (both gates check it). `main` never carries that version, so a dry run is not run against `main` as it is:
+make a throwaway branch whose only change sets the Cargo version (and its `Cargo.lock` line) to `0.0.0-alpha.0`, merge
+it for the purpose, tag that merge commit, and set the version back in the next pull request. The tag needs a green
+`desktop-gpui` `[nightly]` or `[release]` run on its tree like any desktop tag. It is the only desktop dry run, and
+only in the old tag form: the release-tag ruleset protects `desktop-v*` and `desktop-gpui-v*` tags from deletion but
+excludes exactly `refs/tags/desktop-gpui-v0.0.0-alpha.0`. Afterwards delete the draft and the tag:
 
 ```sh
 gh release delete desktop-gpui-v0.0.0-alpha.0 --yes
@@ -218,14 +228,15 @@ two workflows never overwrite each other's files:
 | Folder | Written by | What |
 |---|---|---|
 | `desktop/` | "desktop sign", job `feed` | the update feed the new apps read (`desktop-alpha.json` and `.sig`); its entries name the exact tag each download comes from |
-| `gpui-alpha/` | "desktop sign", job `feed`, only for an old-form `desktop-gpui-v` tag | the old feed; frozen after `desktop-gpui-v0.2.0-alpha.28`, so every older install updates to that release first |
+| `gpui-alpha/` | "desktop sign", job `feed`, every desktop release | the old feed; frozen at `desktop-gpui-v0.2.0-alpha.28`, so every older install updates to that release first, and re-signed by every later desktop release (below) |
 | `releases/` | "releases feed", job `pages` | `releases.json` and `.sig` |
 | `beta/` | nothing now | Electron beta.5's feed and appcast, kept byte for byte |
 
 These feed URLs, and each one's `.sig`, never change:
 
 - `https://dilla-chat.github.io/dilla/beta/desktop-beta.json` (frozen, with `beta/appcast-arm64.xml`)
-- `https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json` (frozen after alpha.28)
+- `https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json` (frozen at alpha.28, re-signed by each
+  desktop release)
 - `https://dilla-chat.github.io/dilla/releases/releases.json`
 
 `https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json` is the current desktop feed, and the one `dillad`'s
@@ -234,6 +245,35 @@ These feed URLs, and each one's `.sig`, never change:
 A job that publishes a folder clones the branch, commits only its own folder as `github-actions[bot]`, pushes a plain
 fast-forward (never a force push; the branch has a rule that forbids it and forbids deleting it), and then waits for
 the live site to serve exactly those bytes. All of them run one at a time, in the `pages` concurrency group.
+
+GitHub builds the site from the branch as a deployment to the `github-pages` environment, so that environment's
+deployment-branch policy must include `gh-pages`; without it every build from the branch is refused and the live site
+never changes. It is set once, when the site is switched to the branch:
+
+```sh
+gh api -X POST repos/dilla-chat/dilla/environments/github-pages/deployment-branch-policies -f name=gh-pages -f type=branch
+gh api repos/dilla-chat/dilla/environments/github-pages/deployment-branch-policies --jq '[.branch_policies[].name]'
+```
+
+The second command must list `gh-pages`.
+
+### The frozen `gpui-alpha/` feed
+
+Apps on alpha.27 or older, and `dillad` gpui16's `/download`, read only the old feed at `gpui-alpha/`. Its last
+release is `desktop-gpui-v0.2.0-alpha.28`, the bridge: that app reads the new `desktop/` feed. A signed feed expires
+90 days after it is signed, and an expired feed is refused, so a frozen feed that nobody re-signed would strand those
+installs on their old version. Every `desktop-v` release therefore re-signs it:
+
+- `sign` reads `gpui-alpha/` from the `gh-pages` branch in a step of its own, and the signing step writes the same
+  document (the same version, alpha.28, and the same files and digests) with only `publishedAt` and `expiresAt` new.
+  It refuses a document whose signature does not verify under the pinned key, one that is missing or malformed, and
+  one that names any version but alpha.28. An authentic feed that has already expired is re-signed.
+- The next step checks that only the dates changed; `feed` checks it again against the branch it is about to commit
+  to (the dates may not go back), commits `gpui-alpha/` beside `desktop/`, and checks that the live site serves
+  alpha.28 there.
+
+So the old feed stays valid for 90 days after the newest desktop release. If no desktop release ships for 90 days,
+the old feed expires; ship a desktop release, and it is re-signed.
 
 ### The releases feed
 
@@ -259,11 +299,15 @@ served. Find the message in the failed job and follow it:
 - **"desktop/ serves X, but the newest vetted desktop release is Y".** The desktop release's `feed` job was
   cancelled, or never ran. Re-run that "desktop sign" run's `feed` job (Actions, that run, `feed`, Re-run) within 3
   days. After that the only fix is the next desktop release.
+- **"gpui-alpha/ serves X, but after the bridge it is the frozen 0.2.0-alpha.28".** The old feed on the branch is not
+  the bridge's. Nothing re-signs any other version: restore alpha.28's signed `gpui-alpha/` files from the branch's
+  history, as below, and the next desktop release re-signs them.
 - **"releases.json does not list the newest vetted releases".** A "releases feed" run was cancelled, or a release
   landed in between. Run "releases feed" by hand on `main` as above. If it fails because a desktop `feed` job has not
   finished yet, run it again once that job is done.
 - **The live site still serves the old bytes and the job times out after about five minutes.** The push worked, but
-  GitHub did not build the site. Ask for a build, then re-run the failed job:
+  GitHub did not build the site. Check that the `github-pages` environment admits `gh-pages` (above), ask for a
+  build, then re-run the failed job:
 
   ```sh
   gh api -X POST repos/dilla-chat/dilla/pages/builds

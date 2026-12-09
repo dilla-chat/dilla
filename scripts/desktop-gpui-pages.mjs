@@ -3,7 +3,8 @@
 // the release split, Task 9).
 //
 // The site is the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs): beta/ (beta.5's Electron feed,
-// frozen), gpui-alpha/ (the format-1 feed, desktop-sign.yml, desktop-gpui-v tags only), desktop/ (the format-2 feed,
+// frozen), gpui-alpha/ (the format-1 feed, desktop-sign.yml: new for a desktop-gpui-v tag, the
+// frozen bridge document re-signed for a desktop-v tag), desktop/ (the format-2 feed,
 // desktop-sign.yml) and releases/ (releases-feed.yml). Each workflow commits only its own folder, so no job rebuilds
 // another's files. This script holds the checks of the live files, which pages-branch.mjs seed reuses, and the two steps
 // around a folder commit:
@@ -35,7 +36,7 @@ import { pathToFileURL } from 'node:url';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { feedName, loadTrust, verify as verifyGpuiFeed } from './desktop-gpui-feed.mjs';
+import { FROZEN_GPUI_VERSION, feedName, loadTrust, verify as verifyGpuiFeed } from './desktop-gpui-feed.mjs';
 import { FEED_FILES as RELEASES_FILES, FEED_NAME as RELEASES_NAME, MAX_FEED_BYTES as MAX_RELEASES_BYTES, githubApi, sourceOfTruth, verify as verifyReleases } from './releases-feed.mjs';
 
 export const SITE = 'https://dilla-chat.github.io/dilla/';
@@ -316,7 +317,8 @@ export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, atte
 
 /**
  * What the site serves against the API. Each desktop folder in `versions` (desktop/, gpui-alpha/) must serve the newest
- * vetted desktop version; given `releaseTags`, the releases list must hold the newest vetted releases. `truth.publishedAt`
+ * vetted desktop version, except that once the newest is a desktop-v release gpui-alpha/ must serve the frozen
+ * FROZEN_GPUI_VERSION, beside a desktop/ feed; given `releaseTags`, the releases list must hold the newest vetted releases. `truth.publishedAt`
  * maps a tag to its publication time; releases published after `signedAt` (the served list's publishedAt) only warn,
  * and the served list may then end in as many older entries as such releases pushed out. Every other mismatch fails.
  */
@@ -324,6 +326,13 @@ export function checkTruth({ versions = {}, releaseTags, signedAt }, { releaseTa
   const signed = Date.parse(signedAt);
   const after = (tag) => typeof tag === 'string' && Date.parse(publishedAt[tag]) > signed;
   for (const [folder, version] of Object.entries(versions)) {
+    // After the bridge the format-1 gpui-alpha/ is frozen: every desktop-v release re-signs FROZEN_GPUI_VERSION's
+    // document, so it serves that, never the newest release, and desktop/ must be served beside it.
+    if (folder === 'gpui-alpha' && typeof desktopTag === 'string' && desktopTag.startsWith('desktop-v')) {
+      if (version !== FROZEN_GPUI_VERSION) throw new Error(`gpui-alpha/ serves ${version}, but after the bridge it is the frozen ${FROZEN_GPUI_VERSION}, re-signed by every desktop release`);
+      if (!Object.hasOwn(versions, 'desktop')) throw new Error(`the site serves no desktop/ feed, but the newest vetted desktop release is ${desktopVersion}: re-run the cancelled feed job of that release's desktop-sign run (RELEASING.md)`);
+      continue;
+    }
     if (desktopVersion === null || version === desktopVersion) continue;
     if (!after(desktopTag)) {
       throw new Error(`${folder}/ serves ${version}, but the newest vetted desktop release is ${desktopVersion}: its feed was not committed; re-run the cancelled feed job of that release's desktop-sign run (RELEASING.md)`);

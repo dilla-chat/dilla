@@ -21,13 +21,24 @@
 // beta.5's Electron `desktop-v0.1.0-beta.5` is never one). It is published at desktop/desktop-<channel>.json. A format-1
 // reader refuses format 2 and a format-2 reader refuses format 1: the formats are kept apart like the channels.
 //
+// The frozen format-1 feed (release split, final review I4): the last old-format tag, desktop-gpui-v0.2.0-alpha.28
+// (FROZEN_GPUI_VERSION), is the last release the format-1 feed names. Apps on alpha.27 or older and gpui16 dillads'
+// /download read only that feed, and it expires 90 days after signing, so every desktop-v release re-signs it: the same
+// document (format, channel, version, assets) with fresh publishedAt and expiresAt. The document it re-signs must verify
+// under the pinned keys (an authentic one past its expiry counts) and name FROZEN_GPUI_VERSION; anything else refuses.
+//
 // Usage:
-//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir> [--tag <tag>]
+//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir> [--tag <tag> [--frozen <dir>]]
 //       without --tag: writes <outDir>/desktop-gpui-<channel>.json and .json.sig (format 1) over the release's assets;
-//       with --tag: writes <outDir>/desktop-<channel>.json and .json.sig (format 2), plus the format-1 feed when the
-//       tag is an old-format desktop-gpui-v tag
+//       with --tag: writes <outDir>/desktop-<channel>.json and .json.sig (format 2), plus the format-1 feed: a new one
+//       for an old-format desktop-gpui-v tag, or for a desktop-v tag the frozen one in <dir> (desktop-gpui-<channel>.json
+//       and .json.sig, as the branch's gpui-<channel>/ holds them), re-signed with fresh dates. A desktop-v tag requires
+//       --frozen; a desktop-gpui-v tag refuses it when <dir> exists.
 //   desktop-gpui-feed.mjs verify <json> <sig> [--format 2]
 //       checks a feed under the pinned keys and channel and prints its version
+//   desktop-gpui-feed.mjs check-resign <oldJson> <oldSig> <newJson> <newSig>
+//       the new format-1 feed verifies and is the old frozen one (authentic, FROZEN_GPUI_VERSION) with only its dates
+//       changed, none earlier
 //
 // DESKTOP_METADATA_KEY_A is the beta.5 secret as it is: single-line base64 of the key's 48-byte PKCS8 DER
 // (release-sign-job.mjs in beta.5). A PKCS8 PEM block is accepted too. The key is never printed or written.
@@ -43,6 +54,8 @@ const MAX_VALIDITY_MS = 93 * 86400000; // desktopdownload.Verify's bound
 const CLOCK_SKEW_MS = 5 * 60000;
 const MAX_FEED_BYTES = 1 << 20;
 const MAX_SIGNATURE_BYTES = 128;
+/** The version of the frozen format-1 feed: the last desktop-gpui-v release, the bridge (release split, Task 11). */
+export const FROZEN_GPUI_VERSION = '0.2.0-alpha.28';
 
 /** Every release asset the feed lists (D11 platforms), as `dilla-<version>-<suffix>`. */
 export const ASSET_SUFFIXES = Object.freeze([
@@ -240,19 +253,92 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
 }
 
 /**
- * CLI build: signs with DESKTOP_METADATA_KEY_A under the pinned trust and writes the feed and signature. Without
- * `tag` it writes the format-1 feed. With `tag` it writes the format-2 feed, plus the format-1 feed when the tag is an
- * old-format `desktop-gpui-v` tag. Returns the written feeds' paths, always a list (format 2 first). Every feed is
- * built and verified before any file is written, and all of them share one clock reading, so their dates match.
+ * The frozen format-1 feed's document: the signature over the exact bytes under a pinned key, then the document as
+ * verify reads it, except that an authentic feed past its expiresAt still counts (re-signing it is the point). One
+ * published in the future, or with dates a client refuses anyway, is refused. Its version must be `frozenVersion`.
  */
-export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag } = {}) {
+export function verifyFrozen(json, sig, trust, { now = new Date(), frozenVersion = FROZEN_GPUI_VERSION } = {}) {
+  if (!json || !sig) throw new Error('the frozen format-1 feed or its signature is missing');
+  let doc;
+  try {
+    doc = verify(json, sig, trust, { now, format: 1 });
+  } catch (error) {
+    if (!/expired or its dates are invalid/.test(error.message)) throw error;
+    // The signature verified (it is checked before the dates): only an expiry that has passed is forgiven.
+    const { publishedAt, expiresAt } = JSON.parse(Buffer.from(json).toString('utf8'));
+    if (!(Date.parse(expiresAt) <= now.getTime())) throw error;
+    doc = verify(json, sig, trust, { now: new Date(Date.parse(publishedAt)), format: 1 });
+  }
+  if (doc.version !== frozenVersion) throw new Error(`the frozen format-1 feed names ${doc.version}, not the last desktop-gpui-v release ${frozenVersion}`);
+  return doc;
+}
+
+/**
+ * The new format-1 feed is the old frozen one re-signed: the new one verifies as a client would, the old one under
+ * verifyFrozen, and they differ only in publishedAt and expiresAt, the new dates no earlier than the old. Returns the
+ * new document.
+ */
+export function checkResigned(oldJson, oldSig, newJson, newSig, trust, { now = new Date(), frozenVersion = FROZEN_GPUI_VERSION } = {}) {
+  const before = verifyFrozen(oldJson, oldSig, trust, { now, frozenVersion });
+  if (!newJson || !newSig) throw new Error('the re-signed format-1 feed or its signature is missing');
+  const after = verify(newJson, newSig, trust, { now, format: 1 });
+  const content = ({ publishedAt, expiresAt, ...rest }) => JSON.stringify(rest);
+  if (content(after) !== content(before)) throw new Error('the re-signed format-1 feed changes more than its dates');
+  if (Date.parse(after.publishedAt) < Date.parse(before.publishedAt)) throw new Error('the re-signed format-1 feed is dated before the frozen one');
+  return after;
+}
+
+/**
+ * Re-signs the frozen format-1 feed (verifyFrozen) with fresh dates from `now`: the same document otherwise. `privateKey`
+ * must be a pinned Ed25519 key. Returns `{ json, sig }` as Buffers, after checkResigned.
+ */
+export function resign(oldJson, oldSig, { privateKey, trust, now = new Date(), frozenVersion = FROZEN_GPUI_VERSION }) {
+  if (!trust || !Array.isArray(trust.keys)) throw new Error('no pinned metadata key');
+  if (!(privateKey instanceof KeyObject) || privateKey.type !== 'private' || privateKey.asymmetricKeyType !== 'ed25519') throw new Error('the signer is not an Ed25519 private key');
+  const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  if (!trust.keys.some((key) => key.export({ type: 'spki', format: 'der' }).equals(spki))) throw new Error('the signer is not a pinned metadata key');
+  const old = verifyFrozen(oldJson, oldSig, trust, { now, frozenVersion });
+  if (Date.parse(old.publishedAt) > now.getTime()) throw new Error('the frozen format-1 feed is dated after now');
+  const doc = { ...old, publishedAt: now.toISOString(), expiresAt: new Date(now.getTime() + VALIDITY_MS).toISOString() };
+  const json = canonical(doc);
+  const sig = Buffer.from(sign(null, json, privateKey).toString('base64') + '\n');
+  checkResigned(oldJson, oldSig, json, sig, trust, { now, frozenVersion });
+  return { json, sig };
+}
+
+/** A file's bytes, or null when it does not exist. Errors name the file, never its path. */
+const readOptional = (dir, name) => readFile(join(dir, name)).catch((error) => {
+  if (error.code === 'ENOENT') return null;
+  throw new Error(`cannot read ${name} (${error.code})`);
+});
+
+/**
+ * CLI build: signs with DESKTOP_METADATA_KEY_A under the pinned trust and writes the feed and signature. Without
+ * `tag` it writes the format-1 feed. With `tag` it writes the format-2 feed, plus the format-1 feed: a new one for an
+ * old-format `desktop-gpui-v` tag, or for a `desktop-v` tag the frozen one in `frozenDir`, re-signed (resign). Returns
+ * the written feeds' paths, always a list (format 2 first). Every feed is built and verified before any file is
+ * written, and all of them share one clock reading, so their dates match.
+ */
+export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag, frozenDir, frozenVersion = FROZEN_GPUI_VERSION } = {}) {
   const pins = trust ?? (await loadTrust());
+  const oldFormat = tag === undefined || tag.startsWith('desktop-gpui-v');
+  if (frozenDir !== undefined && tag === undefined) throw new Error('only a tagged build re-signs the frozen format-1 feed');
+  if (frozenDir !== undefined && oldFormat && (await lstat(frozenDir).catch(() => null))) {
+    throw new Error('a desktop-gpui-v release signs a new format-1 feed; it re-signs no frozen one');
+  }
+  if (frozenDir === undefined && !oldFormat) throw new Error('a desktop-v release re-signs the frozen format-1 feed: give its folder');
   const privateKey = privateKeyFrom(env.DESKTOP_METADATA_KEY_A);
   const dir = resolve(assetsDir);
-  const formats = tag === undefined ? [1] : tag.startsWith('desktop-gpui-v') ? [2, 1] : [2];
+  const formats = tag === undefined ? [1] : [2, 1];
   now ??= new Date();
   const feeds = [];
   for (const format of formats) {
+    if (format === 1 && !oldFormat) {
+      const name = feedName(pins.channel, 1);
+      const [json, sig] = await Promise.all([readOptional(frozenDir, name), readOptional(frozenDir, `${name}.sig`)]);
+      feeds.push({ format, ...resign(json, sig, { privateKey, trust: pins, now, frozenVersion }) });
+      continue;
+    }
     const options = { privateKey, trust: pins, now, format, ...(format === 2 ? { tag } : {}) };
     feeds.push({ format, ...(await build(dir, version, pins.channel, options)) });
   }
@@ -271,17 +357,23 @@ export async function buildCommand(assetsDir, version, outDir, { env = process.e
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command === 'build' && (args.length === 3 || (args.length === 5 && args[3] === '--tag'))) {
-      const out = await buildCommand(args[0], args[1], args[2], args.length === 5 ? { tag: args[4] } : {});
+    if (command === 'build' && (args.length === 3 || (args.length === 5 && args[3] === '--tag') || (args.length === 7 && args[3] === '--tag' && args[5] === '--frozen'))) {
+      const out = await buildCommand(args[0], args[1], args[2], { ...(args.length >= 5 ? { tag: args[4] } : {}), ...(args.length === 7 ? { frozenDir: resolve(args[6]) } : {}) });
       // Feed names only, never a path.
       for (const file of out) console.log(`signed ${basename(file)} (+ .sig)`);
+    } else if (command === 'check-resign' && args.length === 4) {
+      const trust = await loadTrust();
+      // A missing file reads as null, so the check names what is missing, never a path.
+      const [oldJson, oldSig, newJson, newSig] = await Promise.all(args.map((file) => readFile(file).catch(() => null)));
+      const doc = checkResigned(oldJson, oldSig, newJson, newSig, trust);
+      console.log(`the re-signed format-1 ${doc.channel} feed keeps ${doc.version} and its assets (expires ${doc.expiresAt})`);
     } else if (command === 'verify' && (args.length === 2 || (args.length === 4 && args[2] === '--format' && ['1', '2'].includes(args[3])))) {
       const trust = await loadTrust();
       const format = args.length === 4 ? Number(args[3]) : 1;
       const doc = verify(await readFile(args[0]), await readFile(args[1]), trust, { format });
       console.log(`the format-${format} ${doc.channel} feed for ${doc.version} verifies under the pinned key (expires ${doc.expiresAt})`);
     } else {
-      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR [--tag TAG] | verify FEED_JSON FEED_SIG [--format 2]');
+      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR [--tag TAG [--frozen DIR]] | verify FEED_JSON FEED_SIG [--format 2] | check-resign OLD_JSON OLD_SIG NEW_JSON NEW_SIG');
       process.exit(2);
     }
   } catch (error) {

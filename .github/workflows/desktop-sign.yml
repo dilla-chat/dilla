@@ -5,7 +5,9 @@
 # gh-pages branch, which Pages serves (release split, Task 9).
 #
 # The update feed is signed with the release's tag (release split, Task 7): the format-2 desktop/desktop-alpha.json
-# always, and for an old-format desktop-gpui-v tag also the format-1 gpui-alpha/desktop-gpui-alpha.json.
+# always, and the format-1 gpui-alpha/desktop-gpui-alpha.json: a new one for an old-format desktop-gpui-v tag, or for a
+# desktop-v tag the frozen bridge document (desktop-gpui-v0.2.0-alpha.28) re-signed with fresh dates, so the format-1
+# feed that apps on alpha.27 or older and gpui16 dillads read never expires (release split, final review I4).
 #
 # The releases feed (releases.json, the release notes dillad's Bot posts) is no longer signed here: its own workflow
 # re-signs it when a server or desktop release completes (release split, Task 9).
@@ -29,11 +31,12 @@
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
 #   build-win  windows-latest, keyless: the static-CRT release binary and the Inno Setup installer (unsigned, D10)
-#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs)
+#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs), and for a
+#              desktop-v tag the frozen gpui-alpha/ feed, read from gh-pages in its own step, re-signed
 #   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed, then takes the release out of draft
-#   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ (and gpui-alpha/
-#              for a desktop-gpui-v tag) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
+#   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ and gpui-alpha/
+#              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
 #              and releases/ are not this workflow's.
 # No AUR job: the recipe is a release asset only (D4).
@@ -319,17 +322,38 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           printf '%s  %s\n' "$DMG_SHA256" "dilla-$VERSION-mac-arm64.dmg" "$ZIP_SHA256" "dilla-$VERSION-mac-arm64.zip" \
             "$SETUP_SHA256" "dilla-$VERSION-win-x64-setup.exe" | sha256sum --check --strict
+      # The frozen format-1 feed (release split, final review I4): a desktop-v tag re-signs the bridge's gpui-alpha/
+      # document with fresh dates, so apps on alpha.27 or older and gpui16 dillads' /download never see it expire. It is
+      # read from the branch here, in its own step: the signing step never touches the network. The token reads only
+      # (contents: read) and reaches git only through the credential helper.
+      - name: Fetch the frozen gpui-alpha feed (a desktop-v tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+        run: |
+          case "$TAG" in
+            desktop-gpui-v*) ;;
+            *)
+              git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
+              mkdir "$RUNNER_TEMP/frozen"
+              cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"
+              ;;
+          esac
+      # A desktop-gpui-v tag signs a new format-1 feed and has no frozen folder; a desktop-v tag re-signs the frozen one.
       - name: Sign the feed (the only step with DESKTOP_METADATA_KEY_A)
         env:
           DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
-        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG"
-      # The format-2 feed always, and the format-1 feed exactly when the tag is an old-format desktop-gpui-v tag.
+        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"
+      # The format-2 feed always; the format-1 feed over these files for an old-format desktop-gpui-v tag, or the frozen
+      # one with only its dates changed for a desktop-v tag.
       - name: The signed feeds verify and list these files
         run: |
           node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$VERSION" assets --tag "$TAG"
           case "$TAG" in
             desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;
-            *) test ! -e "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" ;;
+            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -477,24 +501,17 @@ jobs:
           node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2
           test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$VERSION"
           test "$(jq -r .tag "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$TAG"
+          node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"
           case "$TAG" in
-            desktop-gpui-v*)
-              node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"
-              test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION"
-              ;;
-            *) test ! -e "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" ;;
+            desktop-gpui-v*) test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION" ;;
           esac
-      # One folder per workflow (scripts/pages-branch.mjs): desktop/ always, gpui-alpha/ only for a desktop-gpui-v tag.
+      # One folder per workflow (scripts/pages-branch.mjs): desktop/ and gpui-alpha/, for every tag (gpui-alpha/ is the
+      # frozen bridge document, re-signed, for a desktop-v tag).
       - name: The folders to commit
         run: |
-          mkdir -p "$RUNNER_TEMP/folders/desktop"
+          mkdir -p "$RUNNER_TEMP/folders/desktop" "$RUNNER_TEMP/folders/gpui-alpha"
           cp "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$RUNNER_TEMP/folders/desktop/"
-          case "$TAG" in
-            desktop-gpui-v*)
-              mkdir -p "$RUNNER_TEMP/folders/gpui-alpha"
-              cp "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/folders/gpui-alpha/"
-              ;;
-          esac
+          cp "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/folders/gpui-alpha/"
       # The token reaches git only through a credential helper reading this step's env: never in a URL, an argument or
       # the clone's .git/config.
       - name: Check out gh-pages
@@ -504,12 +521,18 @@ jobs:
           GIT_CONFIG_KEY_0: credential.helper
           GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
         run: git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
-      - name: Commit desktop/, and gpui-alpha/ for a desktop-gpui-v tag
+      # A desktop-v tag's format-1 feed replaces the branch's only as that document re-signed: same version and assets,
+      # dates no earlier (a re-run of this job finds its own re-sign there and passes).
+      - name: The re-signed gpui-alpha feed is the branch's, re-dated (a desktop-v tag)
+        run: |
+          case "$TAG" in
+            desktop-gpui-v*) ;;
+            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
+          esac
+      - name: Commit desktop/ and gpui-alpha/
         run: |
           node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" desktop "$RUNNER_TEMP/folders/desktop" "desktop: $TAG"
-          case "$TAG" in
-            desktop-gpui-v*) node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG" ;;
-          esac
+          node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"
       - name: Push gh-pages (a fast-forward, never --force)
         working-directory: ${{ runner.temp }}/pages
         env:
@@ -518,12 +541,9 @@ jobs:
           GIT_CONFIG_KEY_0: credential.helper
           GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
         run: git push origin HEAD:gh-pages
-      # Only this job's folders: the live site serves the committed files and the newest vetted desktop release.
+      # Only this job's folders: the live site serves the committed files, desktop/ the newest vetted desktop release,
+      # and gpui-alpha/ that release too or, after the bridge, the frozen one (checkTruth).
       - name: The live site serves the committed feeds and the newest vetted desktop release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          case "$TAG" in
-            desktop-gpui-v*) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha ;;
-            *) node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop ;;
-          esac
+        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha

@@ -5,7 +5,8 @@
 // and each workflow commits only its own folder:
 //
 //   beta/        nobody: beta.5's Electron feed, frozen byte for byte since the seed
-//   gpui-alpha/  desktop-sign.yml, only for a desktop-gpui-v tag (frozen after the bridge, desktop-gpui-v0.2.0-alpha.28)
+//   gpui-alpha/  desktop-sign.yml, every desktop release: frozen after the bridge (desktop-gpui-v0.2.0-alpha.28), whose
+//                document each desktop-v release re-signs with fresh dates so it never expires
 //   desktop/     desktop-sign.yml (the format-2 feed)
 //   releases/    releases-feed.yml
 //

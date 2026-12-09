@@ -2502,10 +2502,12 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   assertReported(gpuiSignProblems(inJob('feed', '    environment: desktop-release\n', '    environment: github-pages\n')), 'job "feed" must run in environment: desktop-release');
   assertReported(gpuiSignProblems(inJob('feed', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      pages: write\n      id-token: write\n')), 'job "feed" permissions must be exactly');
   assertReported(gpuiSignProblems(inJob('feed', `      - name: Push gh-pages`, '      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1\n      - name: Push gh-pages')), 'deploys a Pages artifact');
-  // gpui-alpha/ only for an old-format tag: a desktop-v tag commits desktop/ alone.
-  assertReported(gpuiSignProblems(inJob('feed', '    desktop-gpui-v*) node scripts/pages-branch.mjs commit', '    *) node scripts/pages-branch.mjs commit')), 'job "feed" lost its pinned step');
-  // The live check covers this job's folders: desktop/, plus gpui-alpha/ for an old-format tag.
-  assertReported(gpuiSignProblems(inJob('feed', 'verify "$RUNNER_TEMP/pages" desktop gpui-alpha ;;', 'verify "$RUNNER_TEMP/pages" desktop ;;')), 'job "feed"');
+  // gpui-alpha/ for every tag (final review I4): dropping its commit, or committing a desktop-v tag's without checking
+  // it against the branch's frozen feed, is refused.
+  assertReported(gpuiSignProblems(inJob('feed', '          node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"\n', '')), 'job "feed"');
+  assertReported(gpuiSignProblems(inJob('feed', '            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/', '            *) true "$RUNNER_TEMP/pages/gpui-alpha/')), 'job "feed" lost its pinned step');
+  // The live check covers this job's folders, desktop/ and gpui-alpha/, for every tag.
+  assertReported(gpuiSignProblems(inJob('feed', 'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha\n', 'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop\n')), 'job "feed"');
   // And nothing reported on the real file.
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
 });
@@ -2514,8 +2516,14 @@ test('the GPUI sign workflow signs the feed with the gated tag', () => {
   assertReported(gpuiSignProblems(inJob('sign', '      TAG: ${{ needs.gate.outputs.tag }}\n', '')), 'job "sign" must set env TAG');
   assertReported(gpuiSignProblems(inJob('publish', '      TAG: ${{ needs.gate.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.gate.outputs.version }}\n')), 'job "publish" must set env TAG');
   assertReported(gpuiSignProblems(inJob('sign', ' "$RUNNER_TEMP/signed" --tag "$TAG"', ' "$RUNNER_TEMP/signed"')), 'job "sign"');
-  // A desktop-v tag signs no format-1 feed: the step checks that it is absent.
-  assertReported(gpuiSignProblems(inJob('sign', '*) test ! -e "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" ;;', '*) true ;;')), 'job "sign"');
+  // A desktop-v tag re-signs the frozen format-1 feed (final review I4): the signing step is given its folder, and the
+  // next step checks the re-sign changed only the dates.
+  assertReported(gpuiSignProblems(inJob('sign', ' --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"', ' --tag "$TAG"')), 'job "sign"');
+  assertReported(gpuiSignProblems(inJob('sign', '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/', '*) true "$RUNNER_TEMP/frozen/')), 'job "sign"');
+  // The frozen feed is fetched in its own step, with exactly the credential helper's env; the signing step never
+  // gets the network.
+  assertReported(gpuiSignProblems(inJob('sign', '      - name: Fetch the frozen gpui-alpha feed (a desktop-v tag)\n        env:\n', '      - name: Fetch the frozen gpui-alpha feed (a desktop-v tag)\n        env:\n          EXTRA: x\n')), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('sign', METADATA_KEY, `${METADATA_KEY}          GIT_CONFIG_COUNT: '1'\n`)), 'must have exactly env');
 });
 
 test('the metadata key is named only in sign', () => {
