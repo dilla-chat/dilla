@@ -256,7 +256,8 @@ when the connection returns. Escape closes the confirmation in the members pane 
 ### Logs
 
 When something fails (a call that does not join, an update that does not apply), the app's log says why. It is a
-plain text file, also printed to the terminal when Dilla runs from one:
+plain text file, also printed to the terminal when Dilla runs from one on macOS or Linux (on Windows, Dilla opens no
+terminal window and prints its log only to the file):
 
 | System | Log file |
 |---|---|

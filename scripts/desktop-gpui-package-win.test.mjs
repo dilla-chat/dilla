@@ -69,3 +69,18 @@ test('the script guards the version, the release binary, the static CRT, --versi
   assert.ok(ps1.includes("-notmatch '^6(\\.|$)'") && ps1.includes("& $iscc '/?'"), 'iscc must be Inno Setup 6, read from its banner');
   assert.ok(ps1.includes('x86_64-pc-windows-msvc'), 'the licence bundle lists the Windows crates');
 });
+
+test('the release binary is a GUI program: main.rs asks for it and the script checks the PE subsystem', () => {
+  // A console-subsystem dilla-desktop.exe opens a console window beside the app, and closing it closes Dilla.
+  const main = read('clients/desktop/dilla-desktop/src/main.rs');
+  assert.ok(
+    main.includes('#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]'),
+    'main.rs keeps the windows_subsystem attribute for release builds',
+  );
+  assert.match(ps1, /ToUInt16\(\$pe, \$peOffset \+ 24 \+ 68\)/, "the optional header's Subsystem field");
+  assert.match(ps1, /if \(\$subsystem -ne 2\) \{ Fail /, 'anything but IMAGE_SUBSYSTEM_WINDOWS_GUI fails the package');
+  assert.ok(ps1.indexOf('$subsystem -ne 2') < ps1.indexOf('& $Binary --version'), 'checked before the binary runs');
+  // The command-line paths borrow the parent's console only when their stream has no handle; a normal launch never.
+  assert.match(main, /AttachConsole\(ATTACH_PARENT_PROCESS\)/);
+  assert.equal((main.match(/cli_console\(Stream::/g) ?? []).length, 3, '--version and the two argument errors');
+});

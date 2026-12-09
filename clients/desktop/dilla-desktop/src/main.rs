@@ -1,3 +1,9 @@
+// On Windows a release build is a GUI program: no console window opens beside Dilla (one did, titled "Dilla", with the
+// log lines in it, and closing it closed the app). A debug build keeps its console for development. The command-line
+// paths that print and exit borrow the parent's console instead (`cli_console`); the Windows packaging checks the
+// binary's PE subsystem (scripts/desktop-gpui-package-win.ps1).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use dilla_client::instances::Instances;
 use dilla_client::seams::InstanceId;
 use dilla_desktop::{Launch, native, windows};
@@ -49,6 +55,42 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// Which standard stream a command-line path is about to write.
+#[derive(Clone, Copy)]
+enum Stream {
+    Out,
+    Err,
+}
+
+/// Before a command-line path prints and exits (`--version`, an argument error): when `stream` has no handle, attach
+/// to the console of the process that started this one, so `dilla-desktop --version` typed in cmd or PowerShell shows
+/// its line. A redirected stream (CI's `$(…)`, PowerShell's capture) is a valid handle and is written as it is; a
+/// normal launch never comes here, so the app never takes a console. Elsewhere, and in a debug build (a console
+/// program), it does nothing.
+#[cfg(all(windows, not(debug_assertions)))]
+#[allow(unsafe_code)] // Two console calls on plain values; their SAFETY note is at the call.
+fn cli_console(stream: Stream) {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    let which = match stream {
+        Stream::Out => STD_OUTPUT_HANDLE,
+        Stream::Err => STD_ERROR_HANDLE,
+    };
+    // SAFETY: GetStdHandle and AttachConsole take plain values and touch no memory of ours. AttachConsole fails
+    // harmlessly when there is no parent console (a launch from Explorer); std's writes then go nowhere.
+    unsafe {
+        let handle = GetStdHandle(which);
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn cli_console(_stream: Stream) {}
+
 fn main() {
     #[cfg(feature = "automation")]
     {
@@ -72,6 +114,7 @@ fn main() {
     if std::env::args()
         .any(|arg| arg.starts_with('-') && arg.trim_start_matches('-').starts_with("automation"))
     {
+        cli_console(Stream::Err);
         eprintln!(
             "dilla-desktop: this build has no test interface (build it with --features automation)"
         );
@@ -81,11 +124,13 @@ fn main() {
     let args = match parse_args(argv.iter().skip(1).cloned()) {
         Ok(args) => args,
         Err(e) => {
+            cli_console(Stream::Err);
             eprintln!("dilla-desktop: {e}");
             std::process::exit(2);
         }
     };
     if args.version {
+        cli_console(Stream::Out);
         println!("{}", version_line(option_env!("DILLA_BUILD_SHA")));
         return;
     }
