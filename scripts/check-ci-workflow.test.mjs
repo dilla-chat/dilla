@@ -2506,6 +2506,11 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   // it against the branch's frozen feed, is refused.
   assertReported(gpuiSignProblems(inJob('feed', '          node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"\n', '')), 'job "feed"');
   assertReported(gpuiSignProblems(inJob('feed', '            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/', '            *) true "$RUNNER_TEMP/pages/gpui-alpha/')), 'job "feed" lost its pinned step');
+  // The check runs between the clone and the commit: moved after the commit it compares the new document with itself.
+  const resignStep = REAL_GPUI_SIGN.slice(REAL_GPUI_SIGN.indexOf('      - name: The re-signed gpui-alpha feed is the branch\'s'), REAL_GPUI_SIGN.indexOf('      - name: Commit desktop/ and gpui-alpha/\n'));
+  const commitStep = REAL_GPUI_SIGN.slice(REAL_GPUI_SIGN.indexOf('      - name: Commit desktop/ and gpui-alpha/\n'), REAL_GPUI_SIGN.indexOf('      - name: Push gh-pages'));
+  assert.ok(resignStep.includes('check-resign') && commitStep.includes('pages-branch.mjs commit'));
+  assertReported(gpuiSignProblems((t) => t.replace(resignStep + commitStep, commitStep + resignStep)), 'job "feed" must check the re-signed gpui-alpha/ against the gh-pages checkout after the clone and before the commit');
   // The live check covers this job's folders, desktop/ and gpui-alpha/, for every tag.
   assertReported(gpuiSignProblems(inJob('feed', 'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha\n', 'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop\n')), 'job "feed"');
   // And nothing reported on the real file.

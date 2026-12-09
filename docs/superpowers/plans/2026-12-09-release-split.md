@@ -652,7 +652,7 @@ Suggested model: **sonnet** for Step 1. The rest is the controller's, in this or
   - When the Pages build finishes, `curl` again. Every hash must be identical.
 - [ ] **Step 4: Server dry run (controller), before the ruleset update.**
   - Push `v0.0.0-dryrun.0` (the old `v` form: `server-release.yml` maps it from the version `0.0.0-dryrun.0`; a `server-v` version is 0.2.0 or later). Expect a green `server release` run that leaves a draft, and a `releases feed` run whose `releases/` commit lists no new entry.
-  - No desktop dry run (final review I3): it needs Cargo at `0.0.0-alpha.0` on a `main` commit, and the merge commit is alpha.28. The alpha.28 release in Step 7 is the end-to-end proof.
+  - No desktop dry run (final review I3): it needs Cargo at `0.0.0-alpha.0` on a `main` commit, and the merge commit is alpha.28. The alpha.28 release in Step 6 is the end-to-end proof.
   - Delete the draft and the tag.
 - [ ] **Step 5: Release-tag ruleset (controller; approved).** Record ruleset 26690617, then add `refs/tags/server-v*` and `refs/tags/desktop-gpui-v*` to its include list and `refs/tags/v0.0.0-dryrun.*` and `refs/tags/desktop-gpui-v0.0.0-alpha.0` to its exclude list (the two dry-run tags stay deletable), and record it again.
 - [ ] **Step 6: Desktop bridge first** (final review M6), so gpui17's `/download` finds the new feed at once.

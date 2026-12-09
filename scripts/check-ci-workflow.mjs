@@ -2283,6 +2283,14 @@ export function checkDesktopGpuiSignWorkflow(root) {
   const undraft = at('--draft=false');
   if (!(upload >= 0 && check > upload && undraft > check && undraft === publishSteps.length - 1)) fail('publish attaches the files, re-downloads and checks them, and only then, as its last step, publishes');
   if (undraft >= 0 && publishSteps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) fail(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
+  // feed checks a desktop-v tag's re-signed gpui-alpha/ against the branch after the clone and before the commit:
+  // after the commit it would compare the new document with itself and always pass.
+  const feedSteps = jobs.feed?.steps ?? [];
+  const feedAt = (test) => feedSteps.findIndex((s) => typeof s?.run === 'string' && test(s.run));
+  const feedClone = feedAt((run) => run === PAGES_CLONE);
+  const feedResign = feedAt((run) => run.includes('desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/'));
+  const feedCommit = feedAt((run) => /pages-branch\.mjs commit /.test(run));
+  if (!(feedClone >= 0 && feedResign > feedClone && feedCommit > feedResign)) fail('job "feed" must check the re-signed gpui-alpha/ against the gh-pages checkout after the clone and before the commit');
   // feed commits to the gh-pages branch; no Pages artifact (checkPagesPushes pins the push).
   if ((jobs.feed?.steps ?? []).some((s) => typeof s?.uses === 'string' && /^actions\/(?:deploy-pages|upload-pages-artifact)@/.test(s.uses))) fail('job "feed" deploys a Pages artifact; it commits desktop/ to the gh-pages branch');
   const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => /--draft[= ]+false|gh release edit/.test(stepText(s)));

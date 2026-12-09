@@ -522,7 +522,8 @@ jobs:
           GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
         run: git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
       # A desktop-v tag's format-1 feed replaces the branch's only as that document re-signed: same version and assets,
-      # dates no earlier (a re-run of this job finds its own re-sign there and passes).
+      # dates no earlier (a re-run of this job finds its own re-sign there and passes). It runs before the commit, which
+      # replaces gpui-alpha/: after it, the check would compare the new document with itself (pinned by check-ci).
       - name: The re-signed gpui-alpha feed is the branch's, re-dated (a desktop-v tag)
         run: |
           case "$TAG" in
