@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AREAS, gateExpression, JOB_GATES, jobRuns, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, gateExpression, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 import { createRequire } from 'node:module';
@@ -50,6 +50,9 @@ export const REQUIRED_JOBS = {
     'go-postgres',
     'go-release',
   ],
+  // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
+  // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
+  'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
 };
 
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
@@ -152,7 +155,7 @@ const REQUIRED_STEPS = {
     'bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit',
     'name: dilla-testkit',
     'if-no-files-found: error',
-    // The lint and test steps need the shared area; the build and upload run for any server or shared change (go-harness and the browser suites download it).
+    // The lint and test steps need the shared area; the build and upload run for any server or shared change (the Go and shared suites download it).
     "if: needs.changes.outputs.shared != 'false'\n        run: cargo fmt --all --check",
     "if: needs.changes.outputs.shared != 'false'\n        run: cargo clippy --workspace",
     "if: needs.changes.outputs.shared != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
@@ -958,7 +961,7 @@ const RELEASE_NEEDS = { 'rust-wasi': ['tag'], 'bot-release': ['tag', 'rust-wasi'
 export function checkReleaseWorkflow(root) {
   const file = 'release.yml';
   const text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
-  const ci = Object.values(WORKFLOWS).map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
+  const ci = [WORKFLOWS.server].map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
   const problems = [];
   const lines = text.split('\n');
   checkGoModuleDownloads(splitJobs(text), problems, file);
@@ -1089,6 +1092,8 @@ const expressions = (text) => [...text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/** The desktop strings' and design tokens' node tests (release split, Task 1); the gpui job runs them on every OS. */
+export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts';
 /**
  * desktop-gpui.yml (the GPUI desktop client, on three OSes) is pinned where a silent edit would hide a gap: the token
  * freshness test, the step that builds the Go test host and the WASI core and exports them to every later step, and the
@@ -1103,6 +1108,8 @@ export const GPUI_PINNED_STEPS = {
   tokens: '- run: node --test scripts/gen-gpui-tokens.test.mjs',
   // The generated strings.rs matches clients/desktop/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
   strings: '- run: node --test scripts/gen-gpui-strings.test.mjs',
+  // The desktop strings' flow tables and the design tokens' own tests (release split, Task 1 moved them out of packages/).
+  desktopNodeTests: `- run: ${DESKTOP_NODE_TESTS}`,
   // Every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // dilla-client's route-table test runs tests/support/dump-routes.mjs, which imports the typescript package.
@@ -1354,7 +1361,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
+const GPUI_PIN_JOBS = { macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -1460,8 +1467,42 @@ function gpuiMacPackageProblems(text, file) {
 export const GPUI_TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr'";
 /** desktop-gpui's nightly tier: 03:17 UTC on main (the other workflows' NIGHTLY_CRON is their own). */
 const GPUI_NIGHTLY_CRON = '17 3 * * *';
-/** The Linux shard matrix: the Bot shard exists only outside the PR tier, so a PR builds nothing for it. */
-const GPUI_SHARDS = `\${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}`;
+/**
+ * The Linux shard matrix (release split, Task 4): the shards the changes job names for the event (gpuiLinuxShards in
+ * scripts/ci-areas.mjs: never the Bot shard in a pull request, all four on a push, the nightly and a release run), and
+ * the Bot shard alone on a main push that same-tree skips. The '["bot"]' literal is what keeps a covered main push from
+ * leaving the Bot suites to the release tag (the alpha.24 failure mode).
+ */
+export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`;
+/**
+ * gpui-linux runs unless the run was cancelled or the change needs no shard, and on a main push also when same-tree
+ * skipped the rest (the Bot shard, above). A failed changes job leaves linux_shards empty: the job runs and fails on it.
+ */
+export const GPUI_LINUX_IF = "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}";
+/** A desktop-gpui root's job-level `if:` (gpui, gpui-mac-package, gpui-win-package): SAME_TREE_IF and its areas (JOB_GATES). */
+export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', job)}) }}`;
+/** The changes job: scripts/ci-areas.mjs on the full history, with the outputs this workflow reads. It needs nothing. */
+const GPUI_CHANGES_JOB = {
+  'runs-on': 'ubuntu-latest',
+  'timeout-minutes': 5,
+  outputs: {
+    desktop: '${{ steps.areas.outputs.desktop }}',
+    shared: '${{ steps.areas.outputs.shared }}',
+    'server-contract': '${{ steps.areas.outputs.server-contract }}',
+    code: '${{ steps.areas.outputs.code }}',
+    linux_shards: '${{ steps.areas.outputs.linux_shards }}',
+  },
+  steps: [
+    { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'fetch-depth': 0, 'persist-credentials': false } },
+    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}' } },
+  ],
+};
+/** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, red on a failure or a cancellation. */
+const GPUI_OK = 'desktop-gpui-ok';
+const GPUI_OK_STEPS = [
+  { if: "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')", run: 'exit 1' },
+  { run: 'echo ok' },
+];
 
 /** The problems with desktop-gpui.yml's tiers (pr, nightly, release): triggers, run-name, TIER, concurrency and the Bot shard. */
 function gpuiTierProblems(text, file) {
@@ -1469,13 +1510,19 @@ function gpuiTierProblems(text, file) {
   try { doc = yaml.load(text); } catch { return []; }
   const problems = [];
   const on = doc?.on ?? {};
+  // No paths or paths-ignore (release split, Task 4): the workflow runs for every change, so desktop-gpui-ok always reports;
+  // the changes job decides what runs.
+  if (!drSame(Object.keys(on).sort(), ['pull_request', 'push', 'schedule', 'workflow_dispatch']) || !drSame(on.push, { branches: ['main'] }) || on.pull_request !== null) {
+    problems.push(`${file}: must trigger on every pull_request and every push to main, with no paths, paths-ignore or other filter at the trigger (area skipping is the changes job's), plus the schedule and workflow_dispatch tiers`);
+  }
   if (JSON.stringify(on.schedule) !== JSON.stringify([{ cron: GPUI_NIGHTLY_CRON }])) problems.push(`${file}: must run nightly on schedule cron '${GPUI_NIGHTLY_CRON}' (the nightly tier), and no other schedule`);
   const tier = on.workflow_dispatch?.inputs?.tier;
   if (!tier || tier.type !== 'choice' || JSON.stringify(tier.options) !== JSON.stringify(['nightly', 'release']) || tier.default !== 'nightly') problems.push(`${file}: workflow_dispatch must take the input tier, a choice of nightly and release, default nightly`);
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
   if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}` || doc?.concurrency?.['cancel-in-progress'] !== true) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
-  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must list the Bot shard outside the PR tier only (${GPUI_SHARDS}), so the Bot shard does no work in a pull request`);
+  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the Bot shard alone on a main push same-tree skips (${GPUI_SHARDS})`);
+  if (doc?.jobs?.['gpui-linux']?.if !== GPUI_LINUX_IF) problems.push(`${file}: job "gpui-linux" must run with \`if: ${GPUI_LINUX_IF}\` (the Bot shard runs on a main push same-tree skips)`);
   return problems;
 }
 
@@ -1507,13 +1554,17 @@ function gpuiNightlyReportProblems(text, file) {
  * (Jonas, 2026-11-18), and its release gate takes only main-push or dispatch runs. `check-tree` runs scripts/ci-same-tree.mjs on a
  * push to main only (any other event leaves its output false without calling the API), with actions: read and contents: read and
  * nothing more. `same-tree` carries the decision in its name (`same-tree: skipped` or `same-tree: ran`, which the release gates
- * read) and its output. The roots need only same-tree and run with SAME_TREE_IF: unless the run was cancelled or same-tree said
- * skip, so a failed or skipped check runs everything. Every other job depends on same-tree, directly or through a root;
+ * read) and its output. The roots need only changes and same-tree and run with SAME_TREE_IF narrowed by their areas
+ * (gpuiRootIf): unless the run was cancelled, same-tree said skip or the change leaves their areas alone, so a failed or
+ * skipped check runs everything. gpui-linux is the one root a skip keeps: on a main push it runs the Bot shard alone
+ * (GPUI_LINUX_IF, GPUI_SHARDS). Every other job but changes depends on same-tree, directly or through a root;
  * nightly-report lists both, so a failed check makes the nightly red.
  */
 export const SAME_TREE_JOBS = ['check-tree', 'same-tree'];
 export const SAME_TREE_IF = "${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}";
 export const SAME_TREE_ROOTS = { 'desktop-gpui.yml': ['gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package'] };
+/** Each root's `if:`: SAME_TREE_IF narrowed by its areas (gpuiRootIf), or gpui-linux's own (GPUI_LINUX_IF). */
+const sameTreeRootIf = (root) => (root === 'gpui-linux' ? GPUI_LINUX_IF : gpuiRootIf(root));
 const ON_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const sameTreeCheckJob = (file) => ({
   'runs-on': 'ubuntu-latest',
@@ -1542,14 +1593,54 @@ function sameTreeProblems(text, file) {
   if (!drSame(jobs['same-tree'], SAME_TREE_JOB)) problems.push(`${file}: same-tree must be named "same-tree: skipped" or "same-tree: ran" by check-tree's output, need only check-tree and pass its skip on`);
   const needsOf = (name) => [jobs[name]?.needs ?? []].flat();
   for (const root of SAME_TREE_ROOTS[file]) {
-    if (!drSame(needsOf(root), ['same-tree']) || jobs[root]?.if !== SAME_TREE_IF) problems.push(`${file}: job "${root}" must need only same-tree and run with \`if: ${SAME_TREE_IF}\` (a failed check runs it; only skip=true skips it)`);
+    if (!drSame(needsOf(root), ['changes', 'same-tree']) || jobs[root]?.if !== sameTreeRootIf(root)) problems.push(`${file}: job "${root}" must need only changes and same-tree and run with \`if: ${sameTreeRootIf(root)}\` (a failed check runs it; only skip=true or its areas skip it)`);
   }
-  // Every job waits for same-tree, so none does work on a push that skips.
+  // Every job waits for same-tree, so none does work on a push that skips. changes only reads the diff.
   const reaches = (name, seen = new Set()) => name === 'same-tree' || (!seen.has(name) && (seen.add(name), needsOf(name).some((n) => reaches(n, seen))));
   for (const name of Object.keys(jobs)) {
-    if (['ci-watchdog', 'check-tree', 'same-tree'].includes(name)) continue;
+    if (['ci-watchdog', 'check-tree', 'same-tree', 'changes'].includes(name)) continue;
     if (!reaches(name)) problems.push(`${file}: job "${name}" must depend on same-tree, directly or through ${SAME_TREE_ROOTS[file].join(' or ')}`);
   }
+  return problems;
+}
+
+/**
+ * The area gating of desktop-gpui.yml (release split, Task 4): exactly REQUIRED_JOBS['desktop-gpui'], the changes job as
+ * pinned, and desktop-gpui-ok, the required check, shaped like server-ok: job-level `if: always()`, every job but
+ * nightly-report in its needs, red on a failed or cancelled need. A skipped job (an area the change does not touch) counts
+ * as passed, so the check always reports. No line may carry a fail-open escape hatch (FORBIDDEN), but for the ok job's
+ * `if: always()` and the sccache statistics step.
+ */
+function gpuiAreaProblems(text, file) {
+  let doc;
+  try { doc = yaml.load(text); } catch { return []; }
+  const jobs = doc?.jobs ?? {};
+  const problems = [];
+  const required = REQUIRED_JOBS['desktop-gpui'];
+  for (const name of required) if (!(name in jobs)) problems.push(`${file}: missing job "${name}"`);
+  for (const name of Object.keys(jobs)) if (!required.includes(name)) problems.push(`${file}: job "${name}" does not belong to the desktop-gpui workflow (REQUIRED_JOBS['desktop-gpui'])`);
+  if (!drSame(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-areas.mjs on the full history, needing nothing, with the outputs desktop, shared, server-contract, code and linux_shards`);
+  const ok = jobs[GPUI_OK];
+  if (ok) {
+    const others = Object.keys(jobs).filter((name) => name !== GPUI_OK && name !== 'nightly-report');
+    const needs = [ok.needs ?? []].flat();
+    if (needs.length !== others.length || new Set(needs).size !== needs.length || others.some((name) => !needs.includes(name))) {
+      problems.push(`${file}: job "${GPUI_OK}" must list every other job but nightly-report exactly once in its needs: (missing: ${others.filter((name) => !needs.includes(name)).join(', ') || 'none'})`);
+    }
+    if (ok.if !== 'always()') problems.push(`${file}: job "${GPUI_OK}" must carry the job-level if: always(), or it is skipped when a job fails and the required check never reports`);
+    if (!drSame(ok.steps, GPUI_OK_STEPS)) problems.push(`${file}: job "${GPUI_OK}" must fail on a failed or cancelled need and otherwise echo ok, and do nothing else`);
+  }
+  const lines = text.split('\n');
+  let currentJob = null;
+  lines.forEach((line, i) => {
+    const jobKey = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (jobKey !== null) currentJob = jobKey[1];
+    for (const { re, what } of FORBIDDEN) {
+      if (what === 'if: always()' && currentJob === GPUI_OK && line === '    if: always()') continue;
+      if (what === 'if: always()' && line === '        if: always()' && lines[i + 1] === '        run: sccache --show-stats') continue;
+      if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — CI is fail-closed (R22)`);
+    }
+  });
   return problems;
 }
 
@@ -1594,6 +1685,7 @@ export function checkDesktopGpuiWorkflow(root) {
   problems.push(...gpuiTierProblems(text, file));
   problems.push(...gpuiNightlyReportProblems(text, file));
   problems.push(...sameTreeProblems(text, file));
+  problems.push(...gpuiAreaProblems(text, file));
   // The macOS CI plan, Task 6: DILLA_PARITY_MEASURE turns every parity comparison into a printed MEASURE line that always
   // passes (gpui-proofs.yml's manual mac-parity-measure job sets it). A CI gate must never set it.
   if (/DILLA_PARITY_MEASURE/.test(text)) problems.push(`${file}: DILLA_PARITY_MEASURE skips every parity comparison; it belongs to gpui-proofs.yml's measurement job only`);
@@ -1689,9 +1781,10 @@ function gpuiWinPackageProblems(text, file) {
   if (!job) return fail('job is missing');
   const problems = [];
   if (job['runs-on'] !== 'windows-latest') problems.push(...fail('runs on windows-latest'));
-  // Independent of the other build jobs: it needs only same-tree, and runs unless that skipped the run (sameTreeProblems).
-  if (job.if !== SAME_TREE_IF) problems.push(...fail(`runs independently of the other jobs (if: ${SAME_TREE_IF})`));
-  if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only same-tree'));
+  // Independent of the other build jobs: it needs only changes and same-tree, and runs unless that skipped the run or the
+  // change leaves the desktop alone (sameTreeProblems).
+  if (job.if !== gpuiRootIf('gpui-win-package')) problems.push(...fail(`runs independently of the other jobs (if: ${gpuiRootIf('gpui-win-package')})`));
+  if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['changes', 'same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only changes and same-tree'));
   if (/\bsecrets\b/.test(JSON.stringify(job))) problems.push(...fail('reads no secret'));
   if (job.env?.BETA5_WIN_SHA256 !== GPUI_WIN_PACKAGE_SHA256) problems.push(...fail(`pins beta.5's win-x64 installer to SHA-256 ${GPUI_WIN_PACKAGE_SHA256}`));
   if (job.env?.BETA5_UNINSTALL_GUID !== GPUI_WIN_PACKAGE_GUID) problems.push(...fail(`names beta.5's uninstall GUID ${GPUI_WIN_PACKAGE_GUID}`));
@@ -2171,7 +2264,7 @@ export function checkRerunStarvedWorkflow(root) {
     doc = yaml.load(text);
   } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
   // The CI workflows' own names, so renaming one cannot silently unhook this one.
-  const ciNames = [...Object.values(WORKFLOWS).map(({ file: ciFile, name }) => ({ ciFile, name })), { ciFile: 'desktop-gpui.yml', name: 'desktop-gpui' }].map(({ ciFile, name }) => {
+  const ciNames = Object.values(WORKFLOWS).map(({ file: ciFile, name }) => {
     try { return yaml.load(readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'))?.name ?? name; } catch { return name; /* checkCiWorkflow reports it missing */ }
   });
   if (!drSame(doc?.on, { workflow_run: { workflows: ciNames, types: ['completed'] } })) fail(`must trigger only on workflow_run of ${ciNames.map((n) => `"${n}"`).join(' and ')}, types [completed], no branches`);
@@ -2203,7 +2296,7 @@ export function checkRerunStarvedWorkflow(root) {
  * or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall behind the workflow.
  */
 export function checkLocalMirror(root) {
-  return localMirrorProblems(Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => {
+  return localMirrorProblems(Object.fromEntries(Object.entries(MIRRORED_WORKFLOWS).map(([workflow, { file }]) => {
     try { return [workflow, readFileSync(join(root, '.github', 'workflows', file), 'utf8')]; } catch { return [workflow, null]; }
   })));
 }

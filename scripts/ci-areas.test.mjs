@@ -217,9 +217,9 @@ test('the reachable output sets come from the tracked files, so a new rule is co
   assert.ok(sets.includes(JSON.stringify(NONE)) && sets.includes(JSON.stringify(ALL)));
 });
 
-test('JOB_GATES names exactly the jobs of each workflow except its infrastructure', () => {
+test('JOB_GATES names exactly the jobs of each workflow except its infrastructure and its sharded jobs', () => {
   for (const wf of WFS) {
-    const jobs = Object.keys(readWorkflow(wf).jobs).filter((job) => !WORKFLOWS[wf].always.includes(job));
+    const jobs = Object.keys(readWorkflow(wf).jobs).filter((job) => !WORKFLOWS[wf].always.includes(job) && !WORKFLOWS[wf].sharded.includes(job));
     assert.deepEqual(jobs.sort(), Object.keys(JOB_GATES[wf]).sort(), wf);
   }
 });
@@ -230,18 +230,25 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
   for (const wf of WFS) {
     const { name, on, jobs } = readWorkflow(wf);
     assert.equal(name, WORKFLOWS[wf].name);
-    // Triggered for every pull request and push to main, so its checks exist whatever the change touched.
-    assert.deepEqual(on, { push: { branches: ['main'] }, pull_request: null, ...(WORKFLOWS[wf].nightly ? { schedule: [{ cron: '17 2 * * *' }] } : {}) }, wf);
+    // Triggered for every pull request and push to main, so its checks exist whatever the change touched. desktop-gpui
+    // also has its nightly schedule and its manual tiers (pinned by check-ci-workflow.mjs's gpuiTierProblems).
+    const { schedule, workflow_dispatch: dispatch, ...events } = on;
+    assert.deepEqual(events, { push: { branches: ['main'] }, pull_request: null }, wf);
+    if (WORKFLOWS[wf].nightly) assert.deepEqual(schedule, [{ cron: '17 2 * * *' }], wf);
+    assert.equal(schedule === undefined && dispatch === undefined, wf === 'server', wf);
     assert.deepEqual(ranJobs(wf, outputs), [], wf);
+    // A sharded job has no shard to run (gpui-linux skips on linux_shards == '[]').
+    for (const job of WORKFLOWS[wf].sharded) assert.deepEqual(gpuiLinuxShards('pull_request', outputs), [], `${wf}: ${job}`);
     for (const job of WORKFLOWS[wf].always) {
       assert.ok(job in jobs, `${wf}: ${job}`);
       assert.doesNotMatch(String(jobs[job].if ?? ''), /needs\.changes/, `${wf}: ${job} carries an area gate`);
     }
     assert.equal(jobs.changes.needs, undefined, wf);
-    // The ok job runs after skipped jobs too, and its verdict covers every other job of its workflow.
+    // The ok job runs after skipped jobs too, and its verdict covers every other job of its workflow but the ones after it.
     const ok = jobs[WORKFLOWS[wf].ok];
     assert.equal(ok.if, 'always()', wf);
-    assert.deepEqual([...ok.needs].sort(), Object.keys(jobs).filter((job) => job !== WORKFLOWS[wf].ok).sort(), wf);
+    assert.deepEqual([...ok.needs].sort(), Object.keys(jobs).filter((job) => job !== WORKFLOWS[wf].ok && !WORKFLOWS[wf].after.includes(job)).sort(), wf);
+    for (const job of WORKFLOWS[wf].after) assert.ok(jobs[job].needs.includes(WORKFLOWS[wf].ok), `${wf}: ${job} runs after the ok check`);
   }
 });
 

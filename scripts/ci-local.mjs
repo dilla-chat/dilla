@@ -15,7 +15,7 @@ import { availableParallelism } from 'node:os';
 import { createServer } from 'node:net';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AREAS, computeAreas, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
   buildCleanTree, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
@@ -867,7 +867,7 @@ function describeStep(step, job) {
 
 /** Each CI workflow's text, or null where the file is missing (localMirrorProblems reports it). */
 function loadTexts() {
-  return Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => {
+  return Object.fromEntries(Object.entries(MIRRORED_WORKFLOWS).map(([workflow, { file }]) => {
     try { return [workflow, readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8')]; } catch { return [workflow, null]; }
   }));
 }

@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AREAS, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, MIRRORED_WORKFLOWS, WORKFLOWS } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 
 /**
- * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the CI workflows (WORKFLOWS in
+ * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the mirrored CI workflows (MIRRORED_WORKFLOWS in
  * scripts/ci-areas.mjs: .github/workflows/server.yml) read into one set of jobs, each step mapped onto what this machine
  * does instead of the GitHub runner, the needs graph and the job selection of --only and --changed. A job several
  * workflows carry runs once locally. Nothing here touches the tree, spawns a process or reads the environment, so
@@ -452,7 +452,7 @@ export function mergeWorkflows(parsed) {
 
 /** Both workflows at `root`: each one's text and parse, and their jobs merged into one local run. */
 export function loadWorkflows(root) {
-  const texts = Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => [workflow, readFileSync(join(root, '.github', 'workflows', file), 'utf8')]));
+  const texts = Object.fromEntries(Object.entries(MIRRORED_WORKFLOWS).map(([workflow, { file }]) => [workflow, readFileSync(join(root, '.github', 'workflows', file), 'utf8')]));
   const parsed = Object.fromEntries(Object.entries(texts).map(([workflow, text]) => [workflow, parseYaml(text)]));
   return { texts, parsed, ...mergeWorkflows(parsed) };
 }
@@ -484,13 +484,13 @@ export function listJobs(parsed, arch = 'x64') {
 /**
  * Everything in either workflow that ci-local would not know how to run: an unmapped job (or a JOB_MAP entry for a job
  * its workflow no longer has), step, action, service, `if:` or expression, and a shared job the two workflows define
- * differently. `texts` maps each workflow of WORKFLOWS to its file's text (null: missing). scripts/check-ci-workflow.mjs
+ * differently. `texts` maps each workflow of MIRRORED_WORKFLOWS to its file's text (null: missing). scripts/check-ci-workflow.mjs
  * fails on any.
  */
 export function localMirrorProblems(texts) {
   const problems = [];
   const parsed = {};
-  for (const [workflow, { file }] of Object.entries(WORKFLOWS)) {
+  for (const [workflow, { file }] of Object.entries(MIRRORED_WORKFLOWS)) {
     if (texts[workflow] === null || texts[workflow] === undefined) {
       problems.push(`ci-local: ${file} is missing`);
       continue;
@@ -502,7 +502,7 @@ export function localMirrorProblems(texts) {
       problems.push(`ci-local: ${file}: ${e.message}`);
     }
   }
-  if (Object.keys(parsed).length === Object.keys(WORKFLOWS).length) {
+  if (Object.keys(parsed).length === Object.keys(MIRRORED_WORKFLOWS).length) {
     try {
       dependencyClosure(mergeWorkflows(parsed).jobs, []);
     } catch (e) {

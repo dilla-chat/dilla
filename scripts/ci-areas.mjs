@@ -3,12 +3,12 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Which parts of the tree a change touches, and so which jobs of the CI workflows (WORKFLOWS: server.yml, and from the
- * desktop workflow's task on, desktop-gpui.yml) it runs. The `changes` job runs this file and writes one boolean
- * output per area; every other job is gated on the outputs named for it in JOB_GATES[workflow]
+ * Which parts of the tree a change touches, and so which jobs of the CI workflows (WORKFLOWS: server.yml and
+ * desktop-gpui.yml) it runs. The `changes` job runs this file and writes one boolean output per area, and
+ * linux_shards (gpuiLinuxShards); every other job is gated on the outputs named for it in JOB_GATES[workflow]
  * (scripts/check-ci-workflow.mjs holds the file to its table). A skipped job counts as passed for a required check, so
- * branch protection keeps working: the workflow runs on every pull request, and its aggregate check (server-ok)
- * always reports.
+ * branch protection keeps working: each workflow runs on every pull request, and its aggregate check (server-ok,
+ * desktop-gpui-ok) always reports.
  *
  * Areas, one per product plus what they share:
  * - server: the Go server (internal/, cmd/, deploy/), and the two desktop files Go tests read.
@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
  *   regenerates them against unicode.org runs for.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
- * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier and the ok check) runs.
+ * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
+ * ok check) runs.
  *
  * Fail safe: a push, any event that is not a pull request, a diff that cannot be computed, an empty diff and a file
  * no rule names all turn every area on.
@@ -89,19 +90,29 @@ export function gpuiLinuxShards(eventName, outputs) {
 
 /**
  * The CI workflows. Each is always triggered and reports one aggregate check (`ok`); `always` are its infrastructure
- * jobs, which carry no area gate and run for every change. `nightly`: it also runs on main on the nightly schedule,
- * every area on. The release gates read the workflow `name`.
+ * jobs, which carry no area gate: they run for every change (desktop-gpui's nightly-report on its own tier test). The
+ * release gates read the workflow `name`. Fields:
+ * - nightly: it also runs on main on NIGHTLY_CRON (scripts/check-ci-workflow.mjs), every area on. desktop-gpui's own
+ *   nightly and release tiers are a schedule and a manual run of their own (gpuiTierProblems), not this one.
+ * - sharded: jobs gated through their shard matrix (gpuiLinuxShards), not through JOB_GATES.
+ * - after: jobs that run after the ok check and so are outside its verdict (desktop-gpui's nightly-report).
+ * - mirrored: `npm run ci:local` mirrors the workflow job by job (JOB_MAP in scripts/ci-local-plan.mjs). desktop-gpui
+ *   is not mirrored: ci:local runs the GPUI crates as one extra job (EXTRA_JOBS['desktop-gpui']).
  */
 export const WORKFLOWS = {
-  server: { file: 'server.yml', name: 'server', ok: 'server-ok', nightly: false, always: ['ci-watchdog', 'changes', 'docs', 'server-work-complete', 'server-ok'] },
+  server: { file: 'server.yml', name: 'server', ok: 'server-ok', nightly: false, sharded: [], after: [], mirrored: true, always: ['ci-watchdog', 'changes', 'docs', 'server-work-complete', 'server-ok'] },
+  'desktop-gpui': { file: 'desktop-gpui.yml', name: 'desktop-gpui', ok: 'desktop-gpui-ok', nightly: false, sharded: ['gpui-linux'], after: ['nightly-report'], mirrored: false, always: ['check-tree', 'same-tree', 'changes', 'desktop-gpui-ok', 'nightly-report'] },
 };
+/** The workflows ci:local mirrors job by job (WORKFLOWS[workflow].mirrored). */
+export const MIRRORED_WORKFLOWS = Object.fromEntries(Object.entries(WORKFLOWS).filter(([, { mirrored }]) => mirrored));
 
 /**
- * The outputs each job of each workflow is gated on (OR). A job missing here is one of the workflow's `always` jobs.
- * Because the areas imply each other (FORCES), `web` is "web or core" and `e2e` is "web, core or e2e".
- * - rust-native and rust-wasi run for any code: go-harness, go-native and the shared integration and desktop suites
- *   download the testkit binary, the native helper and the WASI core they build. rust-native's lint and test steps are
- *   gated on core at step level. Artifacts never cross workflows, so each workflow builds its own.
+ * The outputs each job of each workflow is gated on (OR). A job missing here is one of the workflow's `always` or
+ * `sharded` jobs. Because shared forces server and desktop (FORCES), `server` is "server or shared" and `desktop` is
+ * "desktop or shared".
+ * - rust-native and rust-wasi run for any server or shared change: go-harness, go-native and the Go suites download
+ *   the testkit binary and the WASI core they build. rust-native's lint and test steps are gated on shared at step
+ *   level. Artifacts never cross workflows, so desktop-gpui builds its own test host and WASI core.
  */
 const RUST_ARTIFACTS = { 'rust-native': ['server', 'shared'], 'rust-wasi': ['server', 'shared'] };
 export const JOB_GATES = {

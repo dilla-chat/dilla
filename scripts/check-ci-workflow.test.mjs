@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
-import { gateExpression, JOB_GATES, WORKFLOWS } from './ci-areas.mjs';
-import { checkDesktopGpuiSignWorkflow, GPUI_SIGN_STEPS, SAME_TREE_IF, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { checkDesktopGpuiSignWorkflow, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -1796,7 +1796,7 @@ test('the re-run-starved workflow as committed has no problems', () => {
 });
 
 test('the CI workflows are server and desktop-gpui only', () => {
-  assert.deepEqual(Object.keys(WORKFLOWS), ['server']);
+  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui']);
   assert.equal(existsSync(join(REPO_ROOT, '.github/workflows/desktop-ci.yml')), false);
   assert.deepEqual(checkRerunStarvedWorkflow(REPO_ROOT), []);
   assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui']);
@@ -1988,7 +1988,6 @@ test('the macOS parity and VideoToolbox steps cannot lose a line, their guard or
 });
 
 const TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr'";
-const FULL_SHARDS = `\${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}`;
 
 test('desktop-gpui runs the Mac call and parity steps only outside the PR tier', () => {
   for (const step of ['Run the call tests (macOS)', 'Run the parity screens (macOS)']) {
@@ -1998,11 +1997,13 @@ test('desktop-gpui runs the Mac call and parity steps only outside the PR tier',
   }
 });
 
-test('desktop-gpui runs the Linux Bot shard only outside the PR tier', () => {
-  const problems = gpuiProblems((text) => { assert.ok(text.includes(FULL_SHARDS)); return text.replace(FULL_SHARDS, '[client, bot, desktop, media]'); });
-  assert.ok(problems.some((p) => p.includes('Bot shard')), problems.join('\n'));
-  const inPr = gpuiProblems((text) => text.replace(`'["client","desktop","media"]'`, `'["client","bot","desktop","media"]'`));
-  assert.ok(inPr.some((p) => p.includes('Bot shard')), inPr.join('\n'));
+test('desktop-gpui runs the Linux Bot shard only outside pull requests', () => {
+  // A pull request's shards come from gpuiLinuxShards, which never names the Bot shard for any reachable change.
+  for (const outputs of reachableOutputs()) assert.ok(!gpuiLinuxShards('pull_request', outputs).includes('bot'), JSON.stringify(outputs));
+  const problems = gpuiProblems((text) => { assert.ok(text.includes(GPUI_SHARDS)); return text.replace(GPUI_SHARDS, '[client, bot, desktop, media]'); });
+  assert.ok(problems.some((p) => p.includes('gpui-linux matrix')), problems.join('\n'));
+  const inPr = gpuiProblems((text) => text.replace('|| needs.changes.outputs.linux_shards) }}', `|| '["client","bot","desktop","media"]') }}`));
+  assert.ok(inPr.some((p) => p.includes('gpui-linux matrix')), inPr.join('\n'));
 });
 
 test("desktop-gpui's VideoToolbox step runs in nightly and release", () => {
@@ -2035,7 +2036,7 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(always.some((p) => p.includes('nightly-report must run with')), always.join('\n'));
   const pr = gpuiProblems((text) => text.replace("inputs.tier == 'nightly'))\"\n    runs-on", "inputs.tier == 'nightly') || true)\"\n    runs-on"));
   assert.ok(pr.some((p) => p.includes('nightly-report must run with')), pr.join('\n'));
-  const needs = gpuiProblems((text) => text.replace('needs: [check-tree, same-tree, gpui, gpui-linux, gpui-mac-package, gpui-win-package]', 'needs: [check-tree, same-tree, gpui, gpui-linux]'));
+  const needs = gpuiProblems((text) => text.replace('needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]', 'needs: [check-tree, same-tree, gpui, gpui-linux]'));
   assert.ok(needs.some((p) => p.includes('must need every other job')), needs.join('\n'));
   const wide = gpuiProblems((text) => text.replace('      issues: write\n', '      issues: write\n      pull-requests: write\n'));
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
@@ -2054,11 +2055,14 @@ test('the main-push skip is pinned in desktop-gpui.yml: the check, the named job
   at('same-tree must be named', gpuiProblems((text) => text.replace("&& 'skipped' || 'ran' }}\"", "&& 'skip' || 'ran' }}\"")));
   at('same-tree must be named', gpuiProblems((text) => text.replace("    outputs:\n      skip: ${{ needs.check-tree.outputs.skip == 'true' && 'true' || 'false' }}\n", "    outputs:\n      skip: 'true'\n")));
   // A root that skips on a failed check (no !cancelled()), or that waits for nothing.
-  at('job "gpui" must need only same-tree', gpuiProblems((text) => text.replace(`    name: gpui-\${{ matrix.platform }}-\${{ matrix.arch }}\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}\n`, `    name: gpui-\${{ matrix.platform }}-\${{ matrix.arch }}\n    needs: [same-tree]\n    if: needs.same-tree.outputs.skip != 'true'\n`)));
-  const loose = gpuiProblems((text) => text.replace(`    name: gpui-linux-x64-\${{ matrix.shard }}\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}\n`, `    name: gpui-linux-x64-\${{ matrix.shard }}\n`));
-  at('job "gpui-linux" must need only same-tree', loose);
+  at('job "gpui" must need only changes and same-tree', gpuiProblems(inJob('gpui', `    if: ${gpuiRootIf('gpui')}\n`, "    if: ${{ needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}\n")));
+  at('job "gpui" must need only changes and same-tree', gpuiProblems(inJob('gpui', '    needs: [changes, same-tree]\n', '    needs: [same-tree]\n')));
+  const loose = gpuiProblems(inJob('gpui-linux', `    needs: [changes, same-tree]\n`, ''));
+  at('job "gpui-linux" must need only changes and same-tree', loose);
   at('job "gpui-linux" must depend on same-tree', loose);
-  at('gpui-win-package is keyless', gpuiProblems((text) => text.replace(`    name: gpui-win-package\n    needs: [same-tree]\n`, `    name: gpui-win-package\n    needs: [same-tree, gpui]\n`)));
+  at('gpui-win-package is keyless', gpuiProblems(inJob('gpui-win-package', '    needs: [changes, same-tree]\n', '    needs: [changes, same-tree, gpui]\n')));
+  // changes needs nothing, so a broken check cannot hide the areas; it is the one job besides the check that skips nothing.
+  at('the changes job must be exactly', gpuiProblems(inJob('changes', '    runs-on: ubuntu-latest\n', '    needs: [same-tree]\n    runs-on: ubuntu-latest\n')));
 });
 
 test('server.yml has no main-push skip: every push to main runs every area (Jonas, 2026-11-18)', () => {
@@ -2090,7 +2094,7 @@ test('the desktop-gpui macOS package job is pinned: macos-15, no secrets, and ev
     assert.ok(problems.some((p) => p.includes('gpui-mac-package must run')), `${fragment}: ${problems.join('|')}`);
   }
   assert.ok(gpuiProblems((text) => text.replace('runs-on: macos-15\n    timeout-minutes: 120\n    env:\n', 'runs-on: macos-14\n    timeout-minutes: 120\n    env:\n')).some((p) => p.includes('must run on macos-15')));
-  assert.ok(gpuiProblems((text) => text.replace(`    name: gpui-mac-package\n    needs: [same-tree]\n    if: ${SAME_TREE_IF}`, '    name: gpui-mac-package\n    needs: [same-tree]')).some((p) => p.includes('!cancelled()')));
+  assert.ok(gpuiProblems((text) => text.replace(`    name: gpui-mac-package\n    needs: [changes, same-tree]\n    if: ${gpuiRootIf('gpui-mac-package')}`, '    name: gpui-mac-package\n    needs: [changes, same-tree]')).some((p) => p.includes('!cancelled()')));
   assert.ok(gpuiProblems((text) => text.replace('        run: cargo build -p dilla-desktop --release --locked', '        env:\n          CSC_LINK: ${{ secrets.CSC_LINK }}\n        run: cargo build -p dilla-desktop --release --locked')).some((p) => p.includes('no secrets')));
   assert.ok(gpuiProblems((text) => text.replace(/\n  gpui-mac-package:[\s\S]*$/, '\n')).some((p) => p.includes('job is missing')));
 });
@@ -2347,6 +2351,60 @@ const inJob = (job, from, to) => (t) => {
   assert.ok(start >= 0 && body.includes(from), `${job}: ${from}`);
   return t.slice(0, start) + body.replace(from, to) + t.slice(end);
 };
+
+test('the Bot shard runs alone on a main push that same-tree skips', () => {
+  const linux = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['gpui-linux'];
+  assert.equal(linux.strategy.matrix.shard, GPUI_SHARDS);
+  assert.equal(linux.if, GPUI_LINUX_IF);
+  assert.deepEqual(linux.needs, ['changes', 'same-tree']);
+  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gates and the ruleset read gpui-linux-x64-bot');
+  // The '["bot"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
+  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`);
+  assert.equal(GPUI_LINUX_IF, "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}");
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'[]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', " || github.event_name == 'push')", ')')), 'job "gpui-linux" must run with');
+  assertReported(gpuiProblems(inJob('gpui-linux', "needs.changes.outputs.linux_shards != '[]' && ", '')), 'job "gpui-linux" must run with');
+  // The plain same-tree gate would skip the Bot shard with the rest.
+  assertReported(gpuiProblems(inJob('gpui-linux', `    if: ${GPUI_LINUX_IF}\n`, `    if: ${SAME_TREE_IF}\n`)), 'job "gpui-linux" must run with');
+});
+
+test('desktop-gpui triggers on every change and always reports desktop-gpui-ok', () => {
+  assert.deepEqual(REQUIRED_JOBS['desktop-gpui'], ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report']);
+  const ok = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['desktop-gpui-ok'];
+  assert.equal(ok.if, 'always()');
+  assert.deepEqual(ok.needs, ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package']);
+  // A paths filter at either trigger leaves the required check unreported on a change it filters out.
+  assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', "  pull_request:\n    paths:\n      - 'clients/desktop/**'\n")), 'with no paths');
+  assertReported(gpuiProblems((text) => text.replace('    branches: [main]\n', "    branches: [main]\n    paths-ignore:\n      - 'docs/**'\n")), 'with no paths');
+  assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', '')), 'with no paths');
+  // The ok job: job-level if: always(), every job but nightly-report, and the failure step.
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', '')), 'must carry the job-level if: always()');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', "    if: ${{ !cancelled() }}\n")), 'must carry the job-level if: always()');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', ', gpui-win-package]', ']')), 'must list every other job but nightly-report');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', 'needs: [check-tree, ', 'needs: [')), 'must list every other job but nightly-report');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', " || contains(needs.*.result, 'cancelled')", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  desktop-gpui-okx:\n')), 'missing job "desktop-gpui-ok"');
+  // always() is the ok job's alone: elsewhere it is the fail-open escape hatch.
+  assertReported(gpuiProblems(inJob('gpui-mac-package', `    if: ${gpuiRootIf('gpui-mac-package')}\n`, '    if: always()\n')), 'forbidden "if: always()"');
+  assertReported(gpuiProblems(inJob('gpui', '    timeout-minutes: 120', '    continue-on-error: true\n    timeout-minutes: 120')), 'forbidden "continue-on-error"');
+  // Exactly REQUIRED_JOBS['desktop-gpui']: a job outside it is reported.
+  assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  extra:\n    needs: [same-tree]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  desktop-gpui-ok:\n')), 'job "extra" does not belong');
+});
+
+test('a desktop-gpui root runs only for its areas', () => {
+  for (const root of ['gpui', 'gpui-mac-package', 'gpui-win-package']) {
+    assert.equal(gpuiRootIf(root), "${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}", root);
+    assert.equal(gpuiRootIf(root), `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', root)}) }}`, root);
+    // The plain same-tree gate alone would run the three OS builds for a server-only change.
+    assertReported(gpuiProblems(inJob(root, `    if: ${gpuiRootIf(root)}\n`, `    if: ${SAME_TREE_IF}\n`)), `job "${root}" must need only changes and same-tree`);
+  }
+  assert.deepEqual(Object.keys(JOB_GATES['desktop-gpui']).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
+  // The strings and design tokens tests run in the gpui job, right after the strings freshness test.
+  const gpui = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs.gpui.steps.map((step) => step.run);
+  assert.equal(gpui.indexOf(`${DESKTOP_NODE_TESTS}`), gpui.indexOf('node --test scripts/gen-gpui-strings.test.mjs') + 1);
+});
 
 test('the real GPUI sign workflow passes every rule, and the CLI runs the check', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);

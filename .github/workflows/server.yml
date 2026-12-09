@@ -153,8 +153,8 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
-      # The lint and test steps need the shared area; the job itself runs for any server or shared change, because go-harness and the
-      # browser suites download the testkit binary built below.
+      # The lint and test steps need the shared area; the job itself runs for any server or shared change, because the Go and
+      # shared suites download the testkit binary built below.
       - if: needs.changes.outputs.shared != 'false'
         run: cargo fmt --all --check
       - if: needs.changes.outputs.shared != 'false'

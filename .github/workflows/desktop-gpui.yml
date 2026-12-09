@@ -1,57 +1,19 @@
 name: desktop-gpui
 run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}]
-# The native GPUI desktop client (clients/desktop). server.yml (check server-ok) runs the shared core checks; this one
-# builds, lints and tests the GPUI crates, the parity harness and the web media stack the desktop calls interoperate with.
-# Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:00 UTC on main, or a manual run) and release (a manual
-# run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps and the Linux Bot shard run outside pr.
+# The native GPUI desktop client (clients/desktop): builds, lints and tests the GPUI crates, the parity harness and the
+# media stack the desktop calls interoperate with. server.yml (check server-ok) runs the Go server and the shared core.
+# Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:17 UTC on main, or a manual run) and release (a manual
+# run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps run outside pr; the Linux Bot shard
+# runs on every main push and in nightly and release, never in a pull request.
+# Area gating: the workflow triggers on every pull request and main push, so its one check, desktop-gpui-ok, always reports.
+# The changes job (scripts/ci-areas.mjs) narrows a pull request: gpui and the two package jobs run when the desktop area
+# changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names (a server-contract change runs only the
+# client shard; a docs-only or server-only change runs none). Pushes, the nightly and the release tier turn every area on.
+# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard.
 on:
   push:
     branches: [main]
-    paths:
-      - 'clients/desktop/**'
-      - 'core/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'deny.toml'
-      - 'packages/media/**'
-      - 'scripts/gen-gpui-*.mjs'
-      - 'scripts/check-glibc-max.sh'
-      - 'scripts/desktop-gpui-package-mac.sh'
-      - 'scripts/desktop-gpui-package-win.*'
-      - 'scripts/fetch-libwebrtc.sh'
-      - 'cmd/dilla-testhost/**'
-      - 'cmd/dilla-tlsproxy/**'
-      - 'scripts/desktop-gpui-mac-ui.sh'
-      - 'scripts/mac-*.swift'
-      - 'cmd/dillabot/**'
-      - 'internal/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/desktop-gpui.yml'
   pull_request:
-    paths:
-      - 'clients/desktop/**'
-      - 'core/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'deny.toml'
-      - 'packages/media/**'
-      - 'scripts/gen-gpui-*.mjs'
-      - 'scripts/check-glibc-max.sh'
-      - 'scripts/desktop-gpui-package-mac.sh'
-      - 'scripts/desktop-gpui-package-win.*'
-      - 'scripts/fetch-libwebrtc.sh'
-      - 'cmd/dilla-testhost/**'
-      - 'cmd/dilla-tlsproxy/**'
-      - 'scripts/desktop-gpui-mac-ui.sh'
-      - 'scripts/mac-*.swift'
-      - 'cmd/dillabot/**'
-      - 'internal/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/desktop-gpui.yml'
   # Not on the hour: GitHub drops top-of-hour scheduled runs under load.
   schedule:
     - cron: '17 3 * * *'
@@ -118,10 +80,34 @@ jobs:
         env:
           SKIP: ${{ needs.check-tree.outputs.skip }}
 
+  # Which areas the change touches (scripts/ci-areas.mjs, as in server.yml): one output per area this workflow reads, and
+  # linux_shards, the gpui-linux shards for the event (gpuiLinuxShards). Only a pull request is narrowed; a push, the
+  # nightly and a manual run turn every area on, and so does a diff that cannot be computed. It needs nothing, so a
+  # broken same-tree check cannot hide the areas.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.areas.outputs.desktop }}
+      shared: ${{ steps.areas.outputs.shared }}
+      server-contract: ${{ steps.areas.outputs.server-contract }}
+      code: ${{ steps.areas.outputs.code }}
+      linux_shards: ${{ steps.areas.outputs.linux_shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: areas
+        run: node scripts/ci-areas.mjs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
   gpui:
     name: gpui-${{ matrix.platform }}-${{ matrix.arch }}
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120  # Windows rebuilds every dependency with the static CRT (libwebrtc)
     strategy:
@@ -219,6 +205,8 @@ jobs:
       - run: node --test scripts/gen-gpui-tokens.test.mjs
       # Strings freshness: dilla-desktop's generated strings.rs matches clients/desktop/strings/*.ts.
       - run: node --test scripts/gen-gpui-strings.test.mjs
+      # The desktop strings' flow tables and the design tokens' own tests (moved out of packages/ with the web client).
+      - run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
       - name: sccache
@@ -327,16 +315,19 @@ jobs:
   # itself, compiling through sccache (the cargo registry is the only cache the shards share with the gpui job).
   gpui-linux:
     name: gpui-linux-x64-${{ matrix.shard }}
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    # A main push that same-tree skips still runs (the Bot shard alone, below); a pull request with no shard to run skips.
+    if: ${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       # Every shard runs to the end, so one red suite does not hide another's result.
       fail-fast: false
       matrix:
-        # The Bot shard is absent from the matrix in the PR tier: no build and no test host, not a skip step by step.
-        shard: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["client","bot","desktop","media"]' || '["client","desktop","media"]') }}
+        # The shards the changes job names (gpuiLinuxShards): a pull request never lists the Bot shard (no build and no
+        # test host, not a skip step by step), and a main push that same-tree skips runs the Bot shard alone, so a release
+        # tag never meets a Bot failure first.
+        shard: ${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}
     env:
       SCCACHE_GHA_ENABLED: 'true'
       RUSTC_WRAPPER: sccache
@@ -605,8 +596,8 @@ jobs:
   # is desktop-gpui-sign.yml's (release plan, Tasks 12 and 14); this proves the bundle's shape on every PR.
   gpui-mac-package:
     name: gpui-mac-package
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: macos-15
     timeout-minutes: 120
     env:
@@ -736,8 +727,8 @@ jobs:
   # binary is the static-CRT build the plan names. Independent of the gpui jobs' results.
   gpui-win-package:
     name: gpui-win-package
-    needs: [same-tree]
-    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' }}
+    needs: [changes, same-tree]
+    if: ${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (needs.changes.outputs.desktop != 'false') }}
     runs-on: windows-latest
     timeout-minutes: 120  # a cold release build with the static CRT
     env:
@@ -887,10 +878,20 @@ jobs:
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
+  # One check for the whole workflow (the required desktop-gpui-ok): red on any failure or cancellation, green for success
+  # or a skip by design (an area the change does not touch, or a main push same-tree proved). nightly-report runs after it.
+  desktop-gpui-ok:
+    needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo ok
   # A red nightly opens the one tracking issue (a second comments on it), a green one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   nightly-report:
-    needs: [check-tree, same-tree, gpui, gpui-linux, gpui-mac-package, gpui-win-package]
+    needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]
     if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))"
     runs-on: ubuntu-latest
     timeout-minutes: 5
