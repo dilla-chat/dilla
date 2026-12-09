@@ -1114,7 +1114,8 @@ export const GPUI_PINNED_STEPS = {
   // The generated strings.rs matches clients/desktop/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
   strings: '- run: node --test scripts/gen-gpui-strings.test.mjs',
   // The desktop strings' flow tables and the design tokens' own tests (release split, Task 1 moved them out of packages/).
-  desktopNodeTests: `- run: ${DESKTOP_NODE_TESTS}`,
+  // Linux only: they compare docs and generated CSS byte for byte, and a Windows checkout is CRLF (PR #249's first run).
+  desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // dilla-client's route-table test runs tests/support/dump-routes.mjs, which imports the typescript package.

@@ -220,7 +220,9 @@ jobs:
       # Strings freshness: dilla-desktop's generated strings.rs matches clients/desktop/strings/*.ts.
       - run: node --test scripts/gen-gpui-strings.test.mjs
       # The desktop strings' flow tables and the design tokens' own tests (moved out of packages/ with the web client).
-      - run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
+      # Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.
+      - if: runner.os == 'Linux'
+        run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
       - name: sccache
