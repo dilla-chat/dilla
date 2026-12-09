@@ -1,0 +1,146 @@
+{
+  "format": 1,
+  "version": "0.1.0-beta.5",
+  "channel": "beta",
+  "publishedAt": "2026-11-12T03:10:00.359Z",
+  "expiresAt": "2027-02-10T03:10:00.359Z",
+  "source": {
+    "format": 1,
+    "ciRun": 43139211879,
+    "commit": "a10c982f090c36c17a84539959be91a4b61ca4b2",
+    "head": "a10c982f090c36c17a84539959be91a4b61ca4b2",
+    "tree": "5a3593502ace5680948155b8975337018c6c28be",
+    "review": {
+      "status": "automated",
+      "ciRun": 43139211879,
+      "tree": "5a3593502ace5680948155b8975337018c6c28be",
+      "inventory": {
+        "sha256": "da5d22f0ac5addf15fc8ec35ab4be4ac5fde7fc1f4af2b6d2a09d45eafdae359"
+      }
+    },
+    "notes": {
+      "sha256": "c8cb8a9a48f44096ddadc7b7e70894d517457b15620f901ff40b110bfb4e7569"
+    },
+    "builds": {
+      "linux-x64": {
+        "sha256": "abde4791592234a3e779f7d2c09ac6242641c1d72e39a0f3c9e0108f435516db"
+      },
+      "win-x64": {
+        "sha256": "62f787b390b79db80d8e8ab028d428471a6ce2c766d2a7102c0a1cfbe8db51f3"
+      },
+      "mac-arm64": {
+        "sha256": "f122956b07a5a317b74916d6888e89089e22232ae11940ff620e5e97a12c7733"
+      },
+      "linux-packages-x64": {
+        "sha256": "5d36a1de0449ff4c0d7a4327619190274dc161800f41da5646cbc1cb9e0278b2"
+      }
+    },
+    "performance": {
+      "linux-x64": {
+        "sha256": "0e2726bc12136c9e339ea012e1fb3a54d9cff7ba55b1fa6fc3867c211c33b86a"
+      },
+      "win-x64": {
+        "sha256": "ef9ccf38fcf5481feabce23e5cface421b148bf5e88670bc61472b32fe70aafe"
+      },
+      "mac-arm64": {
+        "sha256": "5bc318022ca834adf30a58cade50b61cbd6feed84f52064c110a52494695955e"
+      }
+    },
+    "installedAccounts": {
+      "linux-x64": {
+        "sha256": "6984abb404e1f35147d87acd54f2cbd49565dfd3add0ea5622dc3862599162c8"
+      },
+      "win-x64": {
+        "sha256": "0e4ed6fc62c73b7d59bddfafd69fc040937c7f68303d368e97e031b2b1edd8b1"
+      },
+      "mac-arm64": {
+        "sha256": "41406d59b0feb691dcf54de355ef16953a31990eab06e77741618a4862bd2710"
+      }
+    }
+  },
+  "assets": [
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.sandbox",
+      "size": 5708676,
+      "sha512": "wRos7pqcuHDqJqPzlNRnAJUsvfB9u/+Daq2fAC90hvZLXKIhBLmegx71NFpcvc13lOaUS3sqEiDam4awcucpTA=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.sandbox.json",
+      "size": 452,
+      "sha512": "GN3TSpO3Dz4Wx3q+gq20gMCM5kpfjF7iJ+F5GAnRz/IJdg1Q/OWcr7U0uw4Q2zO4e9LMV3jnmsryOWAePo0kBg=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.AppImage",
+      "size": 139862443,
+      "sha512": "bHBSz+cOlP/T3ij2rNBz9B3W9BQaBBsYK4bkij8eiAmJIu9MC51IFdOqwnNwQwKNQrhsJ1WbAVyULXMSG4Fb0g=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-win-x64.exe",
+      "size": 113862547,
+      "sha512": "bIj8A5pzSQVSLJucO2uP1JX5qChpL58s8kZMryo24dpyQFI1mU8QubTaoIU5CqCq2K4eaD4OjA6uKBWd3LkLzQ=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-mac-arm64.zip",
+      "size": 121944195,
+      "sha512": "MTux/eVw+xFmgYl3R2Ypqk6c0q2OuKOUHuUQi+XpW+eYGljoaafD9XU0m3qtuDBIQ/4M+VWf0TCrygmhZqCZ8A=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-mac-arm64.dmg",
+      "size": 126183519,
+      "sha512": "DMBSyTo5iys/jstKhLwwixzdoWyy6E4vzsBaJy+jSGF+CknradCN15veGG5WVydqAx2zMchHP2ec15a0Sk+PRg=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.deb",
+      "size": 104613980,
+      "sha512": "o5EnrWzEYNpISsENf21T/pW4r+SsI93kDjVMNjXNQEQmqsSymQvWXplENX6DOP6dzd7bMVyfFqdFCoqN6BCXqA=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.rpm",
+      "size": 93439793,
+      "sha512": "I5FRQPKD6s2hGCXwXnLCrtW9bp18736cRivXPAr+TCqAPVaWIi6yCkf/SCvod6QAIJV8/bAuacsXDVvENGP9XA=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.aur.tar.gz",
+      "size": 820,
+      "sha512": "XTVmSjosJFDqzaN8ZU6VDLgctx8cuTfLGxvhQB37bQoh8D85Z4kf3xWOTxMkpGFyG5RSRdSGSLVlGkfNrL2Ofw=="
+    },
+    {
+      "name": "dilla-0.1.0-beta.5-linux-x64.sandbox.sig",
+      "size": 89,
+      "sha512": "5L0r4VHCjf/GeXiH3XkbbQc+IZ9gYFz9vllZTKLRb6jmIEj9h0I+JWIZ4dT6LSNThQB7YB6NeTCfMgmfx4PD8g=="
+    }
+  ],
+  "artifacts": [
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "url": "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-linux-x64.AppImage",
+      "size": 139862443,
+      "sha512": "bHBSz+cOlP/T3ij2rNBz9B3W9BQaBBsYK4bkij8eiAmJIu9MC51IFdOqwnNwQwKNQrhsJ1WbAVyULXMSG4Fb0g==",
+      "linuxSandbox": {
+        "compatibilityEpoch": 1,
+        "minimumGeneration": 1,
+        "bundle": {
+          "url": "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-linux-x64.sandbox",
+          "size": 5708676,
+          "sha512": "wRos7pqcuHDqJqPzlNRnAJUsvfB9u/+Daq2fAC90hvZLXKIhBLmegx71NFpcvc13lOaUS3sqEiDam4awcucpTA=="
+        }
+      }
+    },
+    {
+      "platform": "win32",
+      "arch": "x64",
+      "url": "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-win-x64.exe",
+      "size": 113862547,
+      "sha512": "bIj8A5pzSQVSLJucO2uP1JX5qChpL58s8kZMryo24dpyQFI1mU8QubTaoIU5CqCq2K4eaD4OjA6uKBWd3LkLzQ=="
+    },
+    {
+      "platform": "darwin",
+      "arch": "arm64",
+      "url": "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-mac-arm64.zip",
+      "size": 121944195,
+      "sha512": "MTux/eVw+xFmgYl3R2Ypqk6c0q2OuKOUHuUQi+XpW+eYGljoaafD9XU0m3qtuDBIQ/4M+VWf0TCrygmhZqCZ8A==",
+      "sparkleSignature": "zDH83lz3j2uZHt26N8TaCq0S/zaiQSsjD4X/DffZ8/FL+i2dTaNAUggbnfhmmqVzjLwyZ7o6Fo4kHr0wnzGQBQ=="
+    }
+  ]
+}
