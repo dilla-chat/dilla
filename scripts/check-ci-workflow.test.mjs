@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDeployKey, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -2668,7 +2668,7 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
     // The old token push, or the token beside the key, is reported.
     assertReported(pagesProblems({ [file]: inJob(job, '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n          GH_TOKEN: ${{ github.token }}\n') }), `${file}: job "${job}" must push once`);
     // The key's file: umask 077 under $RUNNER_TEMP, removed when the step ends, pinned host keys.
-    for (const line of ['          umask 077\n', '          trap \'rm -f "$key"\' EXIT\n', '          set +x\n']) {
+    for (const line of ['          umask 077\n', '          trap \'rm -f "$key"\' EXIT INT TERM\n', '          set +x\n']) {
       assertReported(pagesProblems({ [file]: inJob(job, line, '') }), `${file}: job "${job}" must push once`);
     }
     assertReported(pagesProblems({ [file]: inJob(job, '          key="$RUNNER_TEMP/gh-pages-deploy-key"\n', '          key="$HOME/.ssh/id_ed25519"\n') }), `${file}: job "${job}" must push once`);
@@ -2958,4 +2958,31 @@ test('the pinned github.com host keys have GitHub\'s published SHA256 fingerprin
     seen[type] = 'SHA256:' + createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '');
   }
   assert.deepEqual(seen, published);
+});
+
+// Security re-review of the deploy key: any job in desktop-release receives every secret of that environment.
+test('only the listed jobs enter desktop-release, by a literal name, and no workflow reads secrets by expression', () => {
+  assert.deepEqual(checkSecretsReach(REPO_ROOT), []);
+  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages']);
+  const reach = (edits) => checkSecretsReach(workflowsRoot(edits));
+  const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
+  // Another job entering desktop-release, as a string, as { name }, or in another case.
+  for (const env of ['    environment: desktop-release\n', '    environment:\n      name: desktop-release\n', '    environment: Desktop-Release\n']) {
+    assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" enters environment: desktop-release');
+  }
+  // A listed workflow's unlisted job, too.
+  assertReported(reach({ 'desktop-sign.yml': inJob('publish', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    environment: desktop-release\n') }), 'desktop-sign.yml: job "publish" enters environment: desktop-release');
+  // An environment named by an expression, anywhere.
+  for (const env of ['    environment: ${{ github.event.inputs.env }}\n', '    environment:\n      name: ${{ vars.ENV }}\n']) {
+    assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" names its environment through an expression');
+  }
+  // Secrets read without naming them, in any workflow.
+  for (const expr of ['${{ toJSON(secrets) }}', "${{ secrets[format('GH_{0}', 'PAGES_DEPLOY_KEY')] }}", '${{ toJson( secrets ) }}']) {
+    assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo "$S"\n        env:\n          S: ${expr}\n`) }), 'server.yml:');
+  }
+  // pull_request_target in a workflow with a job in an environment; without one it is not this check's.
+  assertReported(reach({ 'releases-feed.yml': (t) => t.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  pull_request_target:\n') }), 'releases-feed.yml: runs on pull_request_target');
+  assert.deepEqual(reach({ 'server.yml': (t) => t.replace('  pull_request:\n', '  pull_request:\n  pull_request_target:\n') }).filter((p) => p.includes('pull_request_target')), []);
+  // The CLI runs it.
+  assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkSecretsReach\(root\)/);
 });

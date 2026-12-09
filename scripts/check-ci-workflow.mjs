@@ -2047,7 +2047,7 @@ export const PAGES_PUSH = [
   '[ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }',
   'umask 077',
   'key="$RUNNER_TEMP/gh-pages-deploy-key"',
-  `trap 'rm -f "$key"' EXIT`,
+  `trap 'rm -f "$key"' EXIT INT TERM`,
   `printf '%s\\n' "$GH_PAGES_DEPLOY_KEY" > "$key"`,
   'export GIT_SSH_COMMAND="ssh -F /dev/null -i \\"$key\\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\\"$GITHUB_WORKSPACE/.github/github-known-hosts\\""',
   PAGES_PUSH_TARGET,
@@ -2413,6 +2413,63 @@ export function checkDeployKey(root) {
 }
 
 /**
+ * Who can reach the desktop-release environment's secrets (DESKTOP_METADATA_KEY_A, GH_PAGES_DEPLOY_KEY), across every
+ * workflow (security re-review of the deploy key): the per-workflow checks name the secrets they allow, but any job
+ * that enters the environment receives all of them, and `toJSON(secrets)` or `secrets[...]` reads one without naming
+ * it. So only the `file:job` pairs of DESKTOP_RELEASE_JOBS may enter desktop-release (as a string, as `{ name }`, in any
+ * case), no job anywhere names its environment through an expression, no workflow reads `toJSON(secrets)` or
+ * `secrets[...]`, and no workflow with a job in an environment runs on pull_request_target.
+ */
+export const DESKTOP_RELEASE_JOBS = Object.freeze([
+  'desktop-sign.yml:build-mac',
+  'desktop-sign.yml:sign',
+  'desktop-sign.yml:feed',
+  'releases-feed.yml:sign',
+  'releases-feed.yml:pages',
+]);
+const SECRETS_BY_EXPRESSION = [
+  { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
+  { re: /\bsecrets\s*\[/, what: 'secrets[...]' },
+];
+/** The trigger names of a workflow's `on:` (a string, a list or a map). */
+const triggerNames = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === 'object' ? Object.keys(on) : []);
+
+export function checkSecretsReach(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  for (const file of files) {
+    let text, doc;
+    try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
+    text.split('\n').forEach((line, i) => {
+      const code = line.replace(/^\s*#.*$/, '');
+      for (const { re, what } of SECRETS_BY_EXPRESSION) {
+        if (re.test(code)) problems.push(`${file}:${i + 1}: reads ${what}; a step names each secret it needs in its env`);
+      }
+    });
+    let environments = false;
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      if (!job || typeof job !== 'object' || !Object.hasOwn(job, 'environment')) continue;
+      environments = true;
+      const env = job.environment;
+      const envName = typeof env === 'string' ? env : env && typeof env === 'object' ? env.name : undefined;
+      if (typeof envName !== 'string' || envName.includes('${{') || JSON.stringify(env).includes('${{')) {
+        problems.push(`${file}: job "${name}" names its environment through an expression or not as a plain name; environments are named literally`);
+        continue;
+      }
+      if (envName.trim().toLowerCase() === PAGES_ENVIRONMENT && !DESKTOP_RELEASE_JOBS.includes(`${file}:${name}`)) {
+        problems.push(`${file}: job "${name}" enters environment: ${PAGES_ENVIRONMENT}, which holds the release keys; only ${DESKTOP_RELEASE_JOBS.join(', ')} may`);
+      }
+    }
+    if (environments && triggerNames(doc?.on).includes('pull_request_target')) {
+      problems.push(`${file}: runs on pull_request_target and has a job in an environment; a pull request's code must never reach an environment's secrets`);
+    }
+  }
+  return problems;
+}
+
+/**
  * releases-feed.yml (release split, Task 9): the releases feed, re-signed when either product's release completes. A
  * shared workflow, so a server release starts no desktop workflow. Pinned: the triggers (completed runs of the server
  * release and the desktop sign workflows, by their names, plus a plain dispatch for recovery), no workflow token,
@@ -2688,7 +2745,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

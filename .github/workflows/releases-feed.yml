@@ -134,7 +134,7 @@ jobs:
           [ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }
           umask 077
           key="$RUNNER_TEMP/gh-pages-deploy-key"
-          trap 'rm -f "$key"' EXIT
+          trap 'rm -f "$key"' EXIT INT TERM
           printf '%s\n' "$GH_PAGES_DEPLOY_KEY" > "$key"
           export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github-known-hosts\""
           git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages

@@ -264,9 +264,12 @@ the only step that names the secret: it writes the key with `umask 077` to a fil
 SSH to `git@github.com:dilla-chat/dilla.git` with github.com's host keys pinned in `.github/github-known-hosts`
 (never scanned at run time, and host-key checking is never switched off), and deletes the file when the step ends.
 `scripts/check-ci-workflow.mjs` fails if the secret appears anywhere else, if a pushing job holds `contents: write`,
-or if any workflow uses `StrictHostKeyChecking=no` or `ssh-keyscan`. If GitHub ever rotates its SSH host keys,
-replace the lines of `.github/github-known-hosts` and `GITHUB_KNOWN_HOSTS` in `scripts/check-ci-workflow.mjs` with
-the ones GitHub publishes, and check their fingerprints.
+or if any workflow uses `StrictHostKeyChecking=no` or `ssh-keyscan`. Because any job in `desktop-release` receives
+every secret of it, it also fails if a job outside its list (the signing and publishing jobs) enters that
+environment, if any job names its environment through an expression, if any workflow reads `toJSON(secrets)` or
+`secrets[...]`, or if a workflow with a job in an environment runs on `pull_request_target`. If GitHub ever rotates
+its SSH host keys, replace the lines of `.github/github-known-hosts` and `GITHUB_KNOWN_HOSTS` in
+`scripts/check-ci-workflow.mjs` with the ones GitHub publishes, and check their fingerprints.
 
 #### Rotate the deploy key
 
@@ -298,6 +301,31 @@ copy the private key anywhere else:
 5. Remove the old key: `gh repo deploy-key list --repo dilla-chat/dilla`, then
    `gh repo deploy-key delete <old id> --repo dilla-chat/dilla`. There must be exactly one deploy key with write
    access afterwards.
+
+#### If the deploy key may have leaked
+
+Cut the old key off first, then make a new one, then look at what it may have pushed:
+
+1. **Delete the old deploy key at once:** `gh repo deploy-key list --repo dilla-chat/dilla`, then
+   `gh repo deploy-key delete <old id> --repo dilla-chat/dilla`. From now on `gh-pages` cannot be updated, so a
+   release's feed job fails until step 2 is done; that is the safe failure.
+2. **Set up the new key:** steps 1 to 4 of "Rotate the deploy key" (generate, add with write access, set the secret,
+   delete the local private key, check with a "releases feed" run).
+3. **Audit what was pushed since the leak** (the earliest moment the key could have been out, not when you noticed):
+   - the branch: `git fetch origin gh-pages` and `git log --format='%H %an %cI %s' origin/gh-pages`; every commit must
+     be a workflow's (`github-actions[bot]`, a `desktop:`, `gpui-alpha:` or `releases re-signed` message) or a hand
+     fix you know of. Check the served feeds as in "Cut a release", step 6, and the releases feed with
+     `node scripts/releases-feed.mjs verify`;
+   - every other ref: `git ls-remote origin` and compare branches and tags with what you expect; a deploy key could
+     have pushed any branch, and any tag that no tag ruleset covers;
+   - tags: `gh api repos/dilla-chat/dilla/tags --paginate --jq '.[].name'`, and for each release tag since the leak,
+     that its commit is on `main` and was tagged by you;
+   - release assets: for each release published since the leak, `gh release download <tag> --dir check` and
+     `sha256sum --check SHA256SUMS`, plus `gh attestation verify` on every asset (as in "Cut a release"), and that no
+     asset was added or replaced after publication (`gh release view <tag> --json assets`).
+
+   Fix anything wrong forward (a new commit on `gh-pages`, a deleted rogue branch or tag), and write down what was
+   found.
 
 GitHub builds the site from the branch as a deployment to the `github-pages` environment, so that environment's
 deployment-branch policy must include `gh-pages`; without it every build from the branch is refused and the live site
@@ -403,7 +431,7 @@ touches only the wrong files, in one of two ways.
 3. Push it with the temporary key, as a plain fast-forward:
 
    ```sh
-   GIT_SSH_COMMAND="ssh -F /dev/null -i $K/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$PWD/.github/github-known-hosts" \
+   GIT_SSH_COMMAND="ssh -F /dev/null -i \"$K/key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$PWD/.github/github-known-hosts\"" \
      git -C "$K/pages" push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
    ```
 
@@ -445,15 +473,24 @@ plan's Task 11 and its Task 9 landing steps. Do them all before the first releas
    bypass:
 
    ```sh
-   printf '%s' '{"name":"gh-pages: only the deploy key updates","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/gh-pages"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_type":"DeployKey","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input -
+   id=$(printf '%s' '{"name":"gh-pages: only the deploy key updates","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/gh-pages"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_type":"DeployKey","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_type, bypass_mode}]'
    gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'
    ```
 
-   The second command must print `["creation","deletion","non_fast_forward","update"]`.
+   Read the ruleset back: its bypass list must be exactly one actor, `{"actor_type":"DeployKey","bypass_mode":"always"}`.
+   The last command must print `["creation","deletion","non_fast_forward","update"]`.
 6. Switch Pages to the branch, and check that the live files did not change.
-7. A write deploy key can push any ref, so release tags get a `creation` rule that only a repository admin bypasses:
-   a ruleset "release tags: only admins create" on the same tags as the release-tag ruleset (`refs/tags/v*`,
-   `refs/tags/server-v*`, `refs/tags/desktop-v*`, `refs/tags/desktop-gpui-v*`, excluding `refs/tags/v0.0.0-dryrun.*`
-   and `refs/tags/desktop-gpui-v0.0.0-alpha.0`), with the rule `creation` and the bypass
-   `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}` (5 is the admin role). It is a ruleset of its
-   own, so the admin bypass never lifts the release tags' deletion rule.
+7. A write deploy key can push any ref, so **every** tag gets a `creation` rule that only a repository admin
+   bypasses: the ruleset "tags: only admins create" on `~ALL` tags, with the rule `creation` and the bypass
+   `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}` (5 is the admin role). It covers every tag,
+   not only the release patterns, so the key can create none, and the dry-run tags too are pushed by an admin. It is a
+   ruleset of its own, so the admin bypass never lifts the release-tag ruleset's deletion rule:
+
+   ```sh
+   id=$(printf '%s' '{"name":"tags: only admins create","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"creation"}],"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}]'
+   ```
+
+   Read it back: the bypass list must be exactly one actor, `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}`,
+   the repository admin role. If it shows anything else, fix the ruleset before the next release.
