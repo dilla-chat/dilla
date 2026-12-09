@@ -6,7 +6,7 @@
 //   DILLA_WRITE_GPUI_FEED_FIXTURE=1 node --test scripts/desktop-gpui-feed.test.mjs
 import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -221,4 +221,113 @@ test('the Go cross-test fixture is this script\'s output under the throwaway tes
   assert.deepEqual(await readFile(jsonPath), json);
   assert.deepEqual(await readFile(jsonPath + '.sig'), sig);
   assert.deepEqual(canonical(JSON.parse(json)), json);
+});
+
+// Format 2 (release split, Task 7): the document carries its own release tag, so a desktop-v<version> release is
+// downloaded from its own tag. The tag must name the version, so a signed typo never points at another release.
+const NEW_VERSION = '0.2.0-alpha.29';
+
+test('build writes a format-2 document with its tag after the version', async () => {
+  const { privateKey, trust } = testKey();
+  for (const tag of [`desktop-v${NEW_VERSION}`, `desktop-gpui-v${NEW_VERSION}`]) {
+    const { json, sig } = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag });
+    const doc = JSON.parse(json);
+    assert.deepEqual(Object.keys(doc), ['format', 'channel', 'version', 'tag', 'publishedAt', 'expiresAt', 'assets']);
+    assert.equal(doc.format, 2);
+    assert.equal(doc.tag, tag);
+    assert.equal(verify(json, sig, trust, { now: FIXTURE_NOW, format: 2 }).tag, tag);
+    // Domain separation: the format-1 reader refuses it.
+    assert.throws(() => verify(json, sig, trust, { now: FIXTURE_NOW }), /format-1 fields/);
+  }
+  // And the format-2 reader refuses a format-1 document.
+  const one = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW });
+  assert.throws(() => verify(one.json, one.sig, trust, { now: FIXTURE_NOW, format: 2 }), /format-2 fields/);
+  // A format-2 document labelled format 1 (and the reverse) is refused too.
+  const two = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-v${NEW_VERSION}` });
+  const relabelled = resign({ ...JSON.parse(two.json), format: 1 }, privateKey);
+  assert.throws(() => verify(relabelled.json, relabelled.sig, trust, { now: FIXTURE_NOW, format: 2 }), /format is not 2/);
+  assert.throws(() => verify(relabelled.json, relabelled.sig, trust, { now: FIXTURE_NOW }), /format-1 fields/);
+  assert.throws(() => verify(two.json, two.sig, trust, { now: FIXTURE_NOW, format: 3 }), /format/);
+});
+
+test('build refuses a tag that is not the version\'s', async () => {
+  const { privateKey, trust } = testKey();
+  const dir = await assetsDir(NEW_VERSION);
+  for (const tag of [undefined, '', 'desktop-v0.2.0-alpha.30', 'desktop-v0.1.0-beta.5', `v${NEW_VERSION}`, `server-v${NEW_VERSION}`, `desktop-gpui-v${NEW_VERSION}/../x`, `desktop-v${NEW_VERSION} `]) {
+    await assert.rejects(build(dir, NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag }), /tag/, String(tag));
+  }
+  // desktop-v is a GPUI tag only from 0.2.0 on (releasefeed's rule); desktop-gpui-v is one for any version.
+  const old = '0.1.0-alpha.3';
+  const oldDir = await assetsDir(old);
+  await assert.rejects(build(oldDir, old, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-v${old}` }), /tag/);
+  await build(oldDir, old, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-gpui-v${old}` });
+  // A format-1 build takes no tag, and there is no format 3.
+  await assert.rejects(build(dir, NEW_VERSION, 'alpha', { privateKey, trust, format: 1, tag: `desktop-v${NEW_VERSION}` }), /tag/);
+  await assert.rejects(build(dir, NEW_VERSION, 'alpha', { privateKey, trust, format: 3, tag: `desktop-v${NEW_VERSION}` }), /format/);
+  // A signed format-2 document whose tag does not name its version is refused by verify too.
+  const { json } = await build(dir, NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-v${NEW_VERSION}` });
+  const doc = JSON.parse(json);
+  for (const tag of ['desktop-v0.2.0-alpha.30', 'desktop-v0.1.0-beta.5', `v${NEW_VERSION}`, 7, null]) {
+    const signed = resign({ ...doc, tag }, privateKey);
+    assert.throws(() => verify(signed.json, signed.sig, trust, { now: FIXTURE_NOW, format: 2 }), /tag/, String(tag));
+  }
+  const missing = { ...doc };
+  delete missing.tag;
+  const signed = resign(missing, privateKey);
+  assert.throws(() => verify(signed.json, signed.sig, trust, { now: FIXTURE_NOW, format: 2 }), /format-2 fields/);
+});
+
+test('an old-format tag writes both feeds, a new-format tag only the format-2 feed', async () => {
+  const { privateKey, trust } = testKey();
+  const env = { DESKTOP_METADATA_KEY_A: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64') };
+  const listing = async (dir) => (await readdir(dir)).sort();
+
+  const both = await tempDir();
+  const written = await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, both, { env, trust, now: FIXTURE_NOW, tag: `desktop-gpui-v${NEW_VERSION}` });
+  assert.deepEqual(written, [join(both, 'desktop-alpha.json'), join(both, 'desktop-gpui-alpha.json')]);
+  assert.deepEqual(await listing(both), ['desktop-alpha.json', 'desktop-alpha.json.sig', 'desktop-gpui-alpha.json', 'desktop-gpui-alpha.json.sig']);
+  verify(await readFile(join(both, 'desktop-gpui-alpha.json')), await readFile(join(both, 'desktop-gpui-alpha.json.sig')), trust, { now: FIXTURE_NOW });
+  assert.equal(verify(await readFile(join(both, 'desktop-alpha.json')), await readFile(join(both, 'desktop-alpha.json.sig')), trust, { now: FIXTURE_NOW, format: 2 }).tag, `desktop-gpui-v${NEW_VERSION}`);
+
+  const only = await tempDir();
+  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, only, { env, trust, now: FIXTURE_NOW, tag: `desktop-v${NEW_VERSION}` });
+  assert.deepEqual(await listing(only), ['desktop-alpha.json', 'desktop-alpha.json.sig']);
+  assert.equal(verify(await readFile(join(only, 'desktop-alpha.json')), await readFile(join(only, 'desktop-alpha.json.sig')), trust, { now: FIXTURE_NOW, format: 2 }).tag, `desktop-v${NEW_VERSION}`);
+
+  // A tag that does not name the version writes nothing.
+  const none = await tempDir();
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: FIXTURE_NOW, tag: 'desktop-v0.2.0-alpha.30' }), /tag/);
+  assert.deepEqual(await listing(none), []);
+
+  // The real CLI takes --tag (and refuses the unpinned throwaway key before writing).
+  const cli = spawnSync(process.execPath, [SCRIPT, 'build', await assetsDir(NEW_VERSION), NEW_VERSION, await tempDir(), '--tag', `desktop-v${NEW_VERSION}`], { env: { ...process.env, ...env }, encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /not a pinned metadata key/);
+  const badFlag = spawnSync(process.execPath, [SCRIPT, 'build', 'a', 'b', 'c', '--tags', 'x'], { encoding: 'utf8' });
+  assert.equal(badFlag.status, 2);
+});
+
+test('the format-2 feed lives at desktop/desktop-alpha.json', () => {
+  assert.equal(feedName('alpha', 2), 'desktop-alpha.json');
+  assert.equal(feedUrl('alpha', 2), 'https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json');
+  assert.equal(feedName('alpha', 1), 'desktop-gpui-alpha.json');
+  assert.equal(feedUrl('alpha', 1), 'https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json');
+  assert.throws(() => feedName('alpha', 3), /format/);
+  assert.throws(() => feedUrl('beta', 2), /never the beta channel/);
+});
+
+test('the Go format-2 cross-test fixture is this script\'s output under the throwaway test key', async () => {
+  const privateKey = createPrivateKey(await readFile(join(FIXTURE, 'throwaway-test-key.pem')));
+  const pub = await readFile(join(FIXTURE, 'throwaway-test-key.pub.pem'), 'utf8');
+  const trust = parseTrust(JSON.stringify({ metadataKeys: [pub], channel: 'alpha' }));
+  const tag = `desktop-v${FIXTURE_VERSION}`;
+  const { json, sig } = await build(await assetsDir(), FIXTURE_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag });
+  const jsonPath = join(FIXTURE, feedName('alpha', 2));
+  if (process.env.DILLA_WRITE_GPUI_FEED_FIXTURE === '1') {
+    await writeFile(jsonPath, json);
+    await writeFile(jsonPath + '.sig', sig);
+  }
+  assert.deepEqual(await readFile(jsonPath), json);
+  assert.deepEqual(await readFile(jsonPath + '.sig'), sig);
+  assert.equal(JSON.parse(json).tag, tag);
 });

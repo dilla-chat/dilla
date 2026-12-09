@@ -18,9 +18,10 @@ import (
 // The GPUI feed cross-test (GPUI release plan, Task 9): testdata/gpui-feed holds a feed that
 // scripts/desktop-gpui-feed.mjs signed under a THROWAWAY test key (throwaway-test-key.pem), never a
 // release key. scripts/desktop-gpui-feed.test.mjs rebuilds the same bytes. This test checks the
-// Node signature and the format-1 shape with crypto/ed25519 directly;
-// TestGPUIFeedFixtureVerifiesOnlyUnderGPUIAlpha (gpui_feed_verify_test.go) runs the same
-// fixture through desktopdownload.Verify (Task 11).
+// Node signature and the document's shape with crypto/ed25519 directly, for the format-1 feed
+// (desktop-gpui-alpha.json) and the format-2 feed with its tag (desktop-alpha.json, release split
+// Task 7); TestGPUIFeedFixtureVerifiesOnlyUnderGPUIAlpha (gpui_feed_verify_test.go) runs the
+// format-2 fixture through desktopdownload.Verify (Task 11).
 
 type gpuiFeedAsset struct {
 	Name   string `json:"name"`
@@ -32,6 +33,7 @@ type gpuiFeedDocument struct {
 	Format      int             `json:"format"`
 	Channel     string          `json:"channel"`
 	Version     string          `json:"version"`
+	Tag         string          `json:"tag,omitempty"` // format 2 only
 	PublishedAt string          `json:"publishedAt"`
 	ExpiresAt   string          `json:"expiresAt"`
 	Assets      []gpuiFeedAsset `json:"assets"`
@@ -58,8 +60,14 @@ func readGPUIFeedFixture(t *testing.T, name string) []byte {
 }
 
 func TestGPUIFeedFixtureVerifiesUnderTheThrowawayKey(t *testing.T) {
-	feed := readGPUIFeedFixture(t, "desktop-gpui-alpha.json")
-	sigFile := readGPUIFeedFixture(t, "desktop-gpui-alpha.json.sig")
+	t.Run("format 1", func(t *testing.T) { checkGPUIFeedFixture(t, "desktop-gpui-alpha.json", 1) })
+	t.Run("format 2", func(t *testing.T) { checkGPUIFeedFixture(t, "desktop-alpha.json", 2) })
+}
+
+func checkGPUIFeedFixture(t *testing.T, name string, format int) {
+	t.Helper()
+	feed := readGPUIFeedFixture(t, name)
+	sigFile := readGPUIFeedFixture(t, name+".sig")
 	keys, err := desktopdownload.ParseKeys([]string{string(readGPUIFeedFixture(t, "throwaway-test-key.pub.pem"))})
 	if err != nil {
 		t.Fatal(err)
@@ -99,11 +107,14 @@ func TestGPUIFeedFixtureVerifiesUnderTheThrowawayKey(t *testing.T) {
 		t.Fatalf("feed is not canonical:\n%s\n%s", canonical.Bytes(), feed)
 	}
 
-	if doc.Format != 1 || doc.Channel != "alpha" {
-		t.Fatalf("format %d channel %q, want 1 alpha", doc.Format, doc.Channel)
+	if doc.Format != format || doc.Channel != "alpha" {
+		t.Fatalf("format %d channel %q, want %d alpha", doc.Format, doc.Channel, format)
 	}
 	if !regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*)$`).MatchString(doc.Version) {
 		t.Fatalf("version %q is not an alpha release", doc.Version)
+	}
+	if wantTag := map[int]string{1: "", 2: "desktop-v" + doc.Version}[format]; doc.Tag != wantTag {
+		t.Fatalf("tag %q, want %q", doc.Tag, wantTag)
 	}
 	published, err := time.Parse(time.RFC3339Nano, doc.PublishedAt)
 	if err != nil {

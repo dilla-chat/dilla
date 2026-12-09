@@ -2,7 +2,8 @@
 //!
 //! The order is fixed (Review Focus 8): the sizes of the feed and of its signature, then the Ed25519 signature over the
 //! exact feed bytes under one of the pinned keys (`clients/desktop/release-trust.json`, compiled in), and only then is
-//! the document parsed: format 1, the pinned channel, a `<x.y.z>-<channel>.<n>` version, the dates (published at most
+//! the document parsed: format 2 (release split Task 7; the format-1 feed is refused), the pinned channel, a
+//! `<x.y.z>-<channel>.<n>` version, a release tag that names that version ([`tag_names_version`]), the dates (published at most
 //! 5 minutes ahead, not expired, valid for at most 93 days, as `desktopdownload.Verify`), and the assets. [`select`]
 //! then takes only a version above the running one (never a downgrade) and the asset for this platform; [`Checked`]
 //! holds a download to the asset's size and SHA-512.
@@ -30,9 +31,8 @@ pub const MAX_ASSETS: usize = 32;
 const SKEW_S: i64 = 5 * 60;
 /// The longest a feed may be valid (Task 9 signs for 90 days; `desktopdownload` allows 93).
 const MAX_VALID_S: i64 = 93 * 86_400;
-/// The release downloads: `<base><version>/<asset>` (release plan D1: tags `desktop-gpui-v<version>`).
-pub const DOWNLOAD_BASE: &str =
-    "https://github.com/dilla-chat/dilla/releases/download/desktop-gpui-v";
+/// The project's releases: a download is `<RELEASES>/download/<tag>/<asset>`, a release page `<RELEASES>/tag/<tag>`.
+pub const RELEASES: &str = "https://github.com/dilla-chat/dilla/releases";
 
 /// Why a feed was refused. Every variant means the same to the person (the update did not pass its checks); the
 /// variants are for the log and the tests.
@@ -42,7 +42,7 @@ pub enum FeedError {
     Size,
     /// The signature is malformed or does not verify under any pinned key.
     Signature,
-    /// The signed bytes are not a format-1 document.
+    /// The signed bytes are not a format-2 document, or its tag does not name its version.
     Document,
     /// The document is for another channel.
     Channel,
@@ -59,7 +59,7 @@ impl std::fmt::Display for FeedError {
         f.write_str(match self {
             Self::Size => "the feed or its signature is empty or too large",
             Self::Signature => "the feed signature does not verify under the pinned keys",
-            Self::Document => "the feed is not a format-1 release document",
+            Self::Document => "the feed is not a format-2 release document",
             Self::Channel => "the feed is for another channel",
             Self::Version => "the feed version is not a release of this channel",
             Self::Dates => "the feed expired or its dates are invalid",
@@ -208,6 +208,8 @@ pub struct Asset {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub version: Version,
+    /// The release tag, which names `version` ([`tag_names_version`]).
+    pub tag: String,
     pub expires_at: Timestamp,
     pub assets: Vec<Asset>,
 }
@@ -216,14 +218,26 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Update {
     pub version: Version,
+    /// The verified release's tag.
+    pub tag: String,
     pub asset: Asset,
 }
 
 impl Update {
-    /// The asset's download (`desktop-gpui-v<version>/<name>` on the project's releases).
+    /// The asset's download (`<tag>/<name>` on the project's releases).
     pub fn url(&self) -> String {
-        format!("{DOWNLOAD_BASE}{}/{}", self.version, self.asset.name)
+        format!("{RELEASES}/download/{}/{}", self.tag, self.asset.name)
     }
+}
+
+/// Whether `tag` is the GPUI desktop release tag of `version`, as `internal/releasefeed` reads desktop tags:
+/// `desktop-gpui-v<version>` for any version, or `desktop-v<version>` from 0.2.0 on by major and minor (so a 0.2.0
+/// pre-release counts, and beta.5's Electron `desktop-v0.1.0-beta.5` never does).
+pub fn tag_names_version(tag: &str, version: &Version) -> bool {
+    let v = version.to_string();
+    tag.strip_prefix("desktop-gpui-v") == Some(v.as_str())
+        || (tag.strip_prefix("desktop-v") == Some(v.as_str())
+            && (version.major > 0 || version.minor >= 2))
 }
 
 #[derive(Deserialize)]
@@ -232,6 +246,7 @@ struct Document {
     format: u64,
     channel: String,
     version: String,
+    tag: String,
     published_at: String,
     expires_at: String,
     assets: Vec<DocAsset>,
@@ -274,13 +289,17 @@ pub fn verify(
     }
     // 3. The document.
     let doc: Document = serde_json::from_slice(feed).map_err(|_| FeedError::Document)?;
-    if doc.format != 1 {
+    if doc.format != 2 {
         return Err(FeedError::Document);
     }
     if doc.channel != trust.channel {
         return Err(FeedError::Channel);
     }
     let version = channel_version(&doc.version, &trust.channel).ok_or(FeedError::Version)?;
+    // A signed tag that names another release never sends a download there.
+    if !tag_names_version(&doc.tag, &version) {
+        return Err(FeedError::Document);
+    }
     let published = utc(&doc.published_at).ok_or(FeedError::Dates)?;
     let expires = utc(&doc.expires_at).ok_or(FeedError::Dates)?;
     let (p, e, n) = (secs(published), secs(expires), secs(now));
@@ -318,6 +337,7 @@ pub fn verify(
     }
     Ok(Release {
         version,
+        tag: doc.tag,
         expires_at: expires,
         assets,
     })
@@ -377,6 +397,7 @@ pub fn select(release: &Release, current: &Version, suffix: &str) -> Option<Upda
     let asset = release.assets.iter().find(|a| a.name == name)?.clone();
     Some(Update {
         version: release.version.clone(),
+        tag: release.tag.clone(),
         asset,
     })
 }
@@ -484,10 +505,30 @@ mod tests {
         b64(&Sha512::digest(bytes))
     }
 
-    /// Task 9's canonical bytes: `JSON.stringify(doc) + "\n"`.
+    /// Task 9's canonical bytes (`JSON.stringify(doc) + "\n"`) in format 2, tagged `desktop-gpui-v<version>`.
     fn doc(channel: &str, version: &str, published: &str, expires: &str) -> Vec<u8> {
+        tagged(
+            2,
+            channel,
+            version,
+            Some(&format!("desktop-gpui-v{version}")),
+            published,
+            expires,
+        )
+    }
+
+    /// A document of `format`, with `tag` after the version when there is one.
+    fn tagged(
+        format: u8,
+        channel: &str,
+        version: &str,
+        tag: Option<&str>,
+        published: &str,
+        expires: &str,
+    ) -> Vec<u8> {
+        let tag = tag.map_or(String::new(), |t| format!(r#""tag":"{t}","#));
         format!(
-            r#"{{"format":1,"channel":"{channel}","version":"{version}","publishedAt":"{published}","expiresAt":"{expires}","assets":[{{"name":"dilla-{version}-linux-x64.AppImage","size":5,"sha512":"{}"}},{{"name":"dilla-{version}-mac-arm64.zip","size":3,"sha512":"{}"}}]}}"#,
+            r#"{{"format":{format},"channel":"{channel}","version":"{version}",{tag}"publishedAt":"{published}","expiresAt":"{expires}","assets":[{{"name":"dilla-{version}-linux-x64.AppImage","size":5,"sha512":"{}"}},{{"name":"dilla-{version}-mac-arm64.zip","size":3,"sha512":"{}"}}]}}"#,
             sha(b"hello"),
             sha(b"mac"),
         )
@@ -495,6 +536,91 @@ mod tests {
         .into_iter()
         .chain(*b"\n")
         .collect()
+    }
+
+    const PUBLISHED: &str = "2026-11-15T10:00:00Z";
+    const EXPIRES: &str = "2027-02-13T10:00:00Z";
+
+    /// A format-2 feed downloads from the tag it carries, so a `desktop-v` release is fetched from its own tag.
+    #[test]
+    fn a_format_2_feed_downloads_from_its_tag() {
+        let feed = tagged(
+            2,
+            "alpha",
+            "0.2.0-alpha.29",
+            Some("desktop-v0.2.0-alpha.29"),
+            PUBLISHED,
+            EXPIRES,
+        );
+        let release = verify(&feed, &sign(&feed, &key(1)), &trust(), now()).unwrap();
+        assert_eq!(release.tag, "desktop-v0.2.0-alpha.29");
+        let update = select(&release, &current(), "linux-x64.AppImage").unwrap();
+        assert_eq!(update.tag, "desktop-v0.2.0-alpha.29");
+        assert_eq!(
+            update.url(),
+            "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.2.0-alpha.29/dilla-0.2.0-alpha.29-linux-x64.AppImage"
+        );
+    }
+
+    /// Release split Review Focus 3: a signed tag that does not name the version never sends a download elsewhere.
+    #[test]
+    fn a_tag_that_does_not_name_the_version_is_refused() {
+        for tag in [
+            "desktop-v0.2.0-alpha.30",
+            "desktop-v0.1.0-beta.5",
+            "desktop-gpui-v0.2.0-alpha.30",
+            "server-v0.2.0-alpha.29",
+            "v0.2.0-alpha.29",
+            "desktop-v0.2.0-alpha.29/../x",
+            "",
+        ] {
+            let feed = tagged(2, "alpha", "0.2.0-alpha.29", Some(tag), PUBLISHED, EXPIRES);
+            assert_eq!(
+                verify(&feed, &sign(&feed, &key(1)), &trust(), now()),
+                Err(FeedError::Document),
+                "{tag}"
+            );
+        }
+        // desktop-v is a GPUI tag only from 0.2.0 on (internal/releasefeed's rule); desktop-gpui-v for any version.
+        let old = |tag: &str| tagged(2, "alpha", "0.1.0-alpha.3", Some(tag), PUBLISHED, EXPIRES);
+        let feed = old("desktop-v0.1.0-alpha.3");
+        assert_eq!(
+            verify(&feed, &sign(&feed, &key(1)), &trust(), now()),
+            Err(FeedError::Document)
+        );
+        let feed = old("desktop-gpui-v0.1.0-alpha.3");
+        assert!(verify(&feed, &sign(&feed, &key(1)), &trust(), now()).is_ok());
+        // No tag at all.
+        let feed = tagged(2, "alpha", "0.2.0-alpha.29", None, PUBLISHED, EXPIRES);
+        assert_eq!(
+            verify(&feed, &sign(&feed, &key(1)), &trust(), now()),
+            Err(FeedError::Document)
+        );
+    }
+
+    /// Domain separation: the format-1 feed the same key signs is refused by this reader, with or without a tag.
+    #[test]
+    fn a_format_1_feed_is_refused_by_the_new_reader() {
+        for tag in [None, Some("desktop-gpui-v0.2.0-alpha.2")] {
+            let feed = tagged(1, "alpha", "0.2.0-alpha.2", tag, PUBLISHED, EXPIRES);
+            assert_eq!(
+                verify(&feed, &sign(&feed, &key(1)), &trust(), now()),
+                Err(FeedError::Document),
+                "{tag:?}"
+            );
+        }
+        let feed = tagged(
+            3,
+            "alpha",
+            "0.2.0-alpha.2",
+            Some("desktop-gpui-v0.2.0-alpha.2"),
+            PUBLISHED,
+            EXPIRES,
+        );
+        assert_eq!(
+            verify(&feed, &sign(&feed, &key(1)), &trust(), now()),
+            Err(FeedError::Document)
+        );
     }
 
     fn good() -> Vec<u8> {

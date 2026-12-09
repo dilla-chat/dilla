@@ -46,8 +46,8 @@ use crate::native::{NativeShell, QuitReason, TrayItem, TraySection, TraySlot};
 use crate::strings::{t, tf};
 use feed::{Checked, DownloadError, FeedError, Trust, Update};
 
-/// The signed feed (release plan Task 9).
-pub const FEED_URL: &str = "https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json";
+/// The signed format-2 feed, whose document carries its release tag (release split Task 7).
+pub const FEED_URL: &str = "https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json";
 /// How often a running app checks.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// The flag a launch started by the updater carries: it waits for the quitting app's single-instance lock
@@ -55,8 +55,6 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RELAUNCHED: &str = "--updated";
 /// The name every staging directory starts with.
 const STAGING_PREFIX: &str = ".dilla-update-";
-/// The release page of a version (the tag `desktop-gpui-v<version>`, release plan D1).
-const RELEASE_PAGE: &str = "https://github.com/dilla-chat/dilla/releases/tag/desktop-gpui-v";
 
 /// This platform's asset (release plan: `dilla-<v>-<os>-<arch>.<ext>`).
 pub const ASSET_SUFFIX: &str = if cfg!(target_os = "macos") {
@@ -326,6 +324,8 @@ pub enum Phase {
     /// A newer version this copy does not install itself.
     Available {
         version: String,
+        /// The verified release tag: its release page is offered.
+        tag: String,
         package_manager: bool,
     },
     /// Downloaded, checked and staged: "Restart to update".
@@ -353,8 +353,8 @@ struct Updater {
     staged: Option<(PathBuf, Update)>,
     /// The check in progress was asked for ("Check for updates"): its result is told.
     manual: bool,
-    /// The version the last check found (kept while it downloads).
-    found: Option<String>,
+    /// The version and tag the last check found (kept while it downloads).
+    found: Option<(String, String)>,
     /// A check (or its download) is running.
     running: bool,
     _schedule: Option<Task<()>>,
@@ -423,6 +423,7 @@ pub fn rows(phase: &Phase) -> Vec<TrayItem> {
     match phase {
         Phase::Available {
             version,
+            tag,
             package_manager,
         } => {
             let (message, action) = if *package_manager {
@@ -433,7 +434,7 @@ pub fn rows(phase: &Phase) -> Vec<TrayItem> {
                     "desktop.update.releasePage",
                 )
             };
-            let page = format!("{RELEASE_PAGE}{version}");
+            let page = format!("{}/tag/{tag}", feed::RELEASES);
             rows.push(TrayItem::Action {
                 label: tf(message, &[("version", version)]).into(),
                 enabled: false,
@@ -569,7 +570,7 @@ fn on_event(event: Event, cx: &mut App) {
     match event {
         Event::Found(update) => {
             let version = update.version.to_string();
-            cx.global_mut::<Updater>().found = Some(version.clone());
+            cx.global_mut::<Updater>().found = Some((version.clone(), update.tag.clone()));
             match installed {
                 Installed::SelfUpdating { .. } => {
                     if staged_version.as_ref() != Some(&update.version) {
@@ -579,6 +580,7 @@ fn on_event(event: Event, cx: &mut App) {
                 Installed::PackageManager | Installed::Manual => set_phase(
                     Phase::Available {
                         version,
+                        tag: update.tag,
                         package_manager: installed == Installed::PackageManager,
                     },
                     cx,
@@ -606,10 +608,11 @@ fn on_event(event: Event, cx: &mut App) {
             log::warn!("dilla-desktop: update: {e}");
             if let (Error::NotWritable(_), Phase::Downloading) = (&e, &phase) {
                 // This copy sits where this user cannot write: offer the release page instead.
-                if let Some(version) = cx.global::<Updater>().found.clone() {
+                if let Some((version, tag)) = cx.global::<Updater>().found.clone() {
                     set_phase(
                         Phase::Available {
                             version,
+                            tag,
                             package_manager: false,
                         },
                         cx,
@@ -674,6 +677,7 @@ mod tests {
         assert_eq!(
             labels(&Phase::Available {
                 version: "0.2.0-alpha.2".into(),
+                tag: "desktop-gpui-v0.2.0-alpha.2".into(),
                 package_manager: true
             }),
             [
@@ -712,8 +716,7 @@ mod tests {
     fn the_running_version_is_the_crate_version() {
         assert_eq!(current_version().to_string(), env!("CARGO_PKG_VERSION"));
         assert!(
-            FEED_URL.starts_with("https://")
-                && FEED_URL.ends_with("/gpui-alpha/desktop-gpui-alpha.json")
+            FEED_URL.starts_with("https://") && FEED_URL.ends_with("/desktop/desktop-alpha.json")
         );
     }
 
@@ -726,6 +729,7 @@ mod tests {
         std::fs::write(&path, b"hello").unwrap();
         let update = Update {
             version: Version::parse("0.2.0-alpha.2").unwrap(),
+            tag: "desktop-gpui-v0.2.0-alpha.2".into(),
             asset: feed::Asset {
                 name: "dilla-0.2.0-alpha.2-linux-x64.AppImage".into(),
                 size: 5,

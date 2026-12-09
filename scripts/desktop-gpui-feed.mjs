@@ -14,10 +14,19 @@
 //
 // The feed is published at https://dilla-chat.github.io/dilla/gpui-<channel>/desktop-gpui-<channel>.json (Task 10).
 //
+// Format 2 (release split, Task 7) adds the release tag after the version, so a release under the new
+// `desktop-v<version>` tags is downloaded from its own tag:
+//   { format: 2, channel, version, tag, publishedAt, expiresAt, assets }
+// The tag is `desktop-gpui-v<version>` (any version) or `desktop-v<version>` (0.2.0 on, releasefeed's rule; so
+// beta.5's Electron `desktop-v0.1.0-beta.5` is never one). It is published at desktop/desktop-<channel>.json. A format-1
+// reader refuses format 2 and a format-2 reader refuses format 1: the formats are kept apart like the channels.
+//
 // Usage:
-//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir>
-//       writes <outDir>/desktop-gpui-<channel>.json and .json.sig over the release's assets
-//   desktop-gpui-feed.mjs verify <json> <sig>
+//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir> [--tag <tag>]
+//       without --tag: writes <outDir>/desktop-gpui-<channel>.json and .json.sig (format 1) over the release's assets;
+//       with --tag: writes <outDir>/desktop-<channel>.json and .json.sig (format 2), plus the format-1 feed when the
+//       tag is an old-format desktop-gpui-v tag
+//   desktop-gpui-feed.mjs verify <json> <sig> [--format 2]
 //       checks a feed under the pinned keys and channel and prints its version
 //
 // DESKTOP_METADATA_KEY_A is the beta.5 secret as it is: single-line base64 of the key's 48-byte PKCS8 DER
@@ -51,7 +60,10 @@ const SIGNATURE = /^[A-Za-z0-9+/]{86}==$/;
 const SHA512 = /^[A-Za-z0-9+/]{86}==$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const PKCS8_ED25519_BASE64 = /^[A-Za-z0-9+/]{64}$/; // 48 DER bytes
-const DOC_KEYS = ['format', 'channel', 'version', 'publishedAt', 'expiresAt', 'assets'];
+const DOC_KEYS = {
+  1: ['format', 'channel', 'version', 'publishedAt', 'expiresAt', 'assets'],
+  2: ['format', 'channel', 'version', 'tag', 'publishedAt', 'expiresAt', 'assets'],
+};
 const ASSET_KEYS = ['name', 'size', 'sha512'];
 
 /** The channel a GPUI feed may carry: a lowercase word that is never beta.5's `beta`. */
@@ -69,8 +81,31 @@ export function checkVersion(version, channel) {
   return version;
 }
 
-export const feedName = (channel) => `desktop-gpui-${checkChannel(channel)}.json`;
-export const feedUrl = (channel) => `${FEED_BASE}/gpui-${checkChannel(channel)}/${feedName(channel)}`;
+/** A feed format this script writes and reads: 1 (beta.5's) or 2 (with the release tag). */
+export function checkFormat(format) {
+  if (format !== 1 && format !== 2) throw new Error('unknown feed format');
+  return format;
+}
+
+/**
+ * The release tag of a GPUI version, as a format-2 document names it: `desktop-gpui-v<version>` for any version, or
+ * `desktop-v<version>` from 0.2.0 on (internal/releasefeed's rule: major.minor at least 0.2, so a 0.2.0 pre-release
+ * counts and beta.5's Electron `desktop-v0.1.0-beta.5` never does). Errors never echo the tag.
+ */
+export function checkTag(tag, version) {
+  if (typeof tag !== 'string') throw new Error('the feed tag is missing');
+  if (tag === `desktop-gpui-v${version}`) return tag;
+  const line = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\./.exec(version);
+  if (tag === `desktop-v${version}` && line && (Number(line[1]) > 0 || Number(line[2]) >= 2)) return tag;
+  throw new Error('the feed tag does not name its version');
+}
+
+/** The feed's file name: desktop-gpui-<channel>.json (format 1) or desktop-<channel>.json (format 2). */
+export const feedName = (channel, format = 1) =>
+  checkFormat(format) === 2 ? `desktop-${checkChannel(channel)}.json` : `desktop-gpui-${checkChannel(channel)}.json`;
+/** Where the feed is published: gpui-<channel>/ (format 1) or desktop/ (format 2) on Pages. */
+export const feedUrl = (channel, format = 1) =>
+  `${FEED_BASE}/${checkFormat(format) === 2 ? 'desktop' : `gpui-${checkChannel(channel)}`}/${feedName(channel, format)}`;
 export const assetNames = (version) => ASSET_SUFFIXES.map((suffix) => `dilla-${version}-${suffix}`);
 
 /** The pins of a release-trust.json: Ed25519 SPKI PEM keys and the channel. */
@@ -131,10 +166,14 @@ export const canonical = (doc) => Buffer.from(JSON.stringify(doc) + '\n');
 /**
  * Builds and signs the feed over every asset in ASSET_SUFFIXES (other files in assetsDir are not listed).
  * `privateKey` is an Ed25519 private KeyObject whose public key `trust` pins; `trust.channel` must equal `channel`.
+ * Format 2 requires `tag` (checkTag); format 1 takes none.
  * Returns `{ json, sig }` as Buffers, after verifying them as a client would.
  */
-export async function build(assetsDir, version, channel, { privateKey, trust, now = new Date() }) {
+export async function build(assetsDir, version, channel, { privateKey, trust, now = new Date(), format = 1, tag }) {
+  checkFormat(format);
   checkVersion(version, channel);
+  if (format === 2) checkTag(tag, version);
+  else if (tag !== undefined) throw new Error('a format-1 feed carries no tag');
   if (!trust || trust.channel !== channel) throw new Error(`channel ${channel} is not the pinned channel`);
   if (!(privateKey instanceof KeyObject) || privateKey.type !== 'private' || privateKey.asymmetricKeyType !== 'ed25519') throw new Error('the signer is not an Ed25519 private key');
   const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
@@ -142,26 +181,28 @@ export async function build(assetsDir, version, channel, { privateKey, trust, no
   const assets = [];
   for (const name of assetNames(version)) assets.push(await assetOf(assetsDir, name));
   const doc = {
-    format: 1,
+    format,
     channel,
     version,
+    ...(format === 2 ? { tag } : {}),
     publishedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + VALIDITY_MS).toISOString(),
     assets,
   };
   const json = canonical(doc);
   const sig = Buffer.from(sign(null, json, privateKey).toString('base64') + '\n');
-  verify(json, sig, trust, { channel, now });
+  verify(json, sig, trust, { channel, now, format });
   return { json, sig };
 }
 
 /**
  * Verifies a feed the way a client must: the detached signature over the exact bytes under a pinned key, before
- * any parsing; then the canonical format-1 document of `channel` (never beta), its dates and its assets.
- * Returns the document.
+ * any parsing; then the canonical document of `format` (1 by default) and `channel` (never beta), its tag (format 2:
+ * it must name the version), its dates and its assets. Returns the document.
  */
-export function verify(json, sig, trust, { channel = trust?.channel, now = new Date() } = {}) {
+export function verify(json, sig, trust, { channel = trust?.channel, now = new Date(), format = 1 } = {}) {
   checkChannel(channel);
+  checkFormat(format);
   if (!trust || !Array.isArray(trust.keys) || trust.keys.length === 0) throw new Error('no pinned metadata key');
   const bytes = Buffer.isBuffer(json) ? json : Buffer.from(json);
   const sigBytes = Buffer.isBuffer(sig) ? sig : Buffer.from(sig);
@@ -173,11 +214,12 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
   if (!trust.keys.some((key) => ed25519Verify(null, bytes, key, raw))) throw new Error('feed signature does not verify under the pinned keys');
 
   const doc = JSON.parse(bytes.toString('utf8'));
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || Object.keys(doc).join() !== DOC_KEYS.join()) throw new Error('feed document does not have the format-1 fields');
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || Object.keys(doc).join() !== DOC_KEYS[format].join()) throw new Error(`feed document does not have the format-${format} fields`);
   if (!canonical(doc).equals(bytes)) throw new Error('feed document is not canonical');
-  if (doc.format !== 1) throw new Error('feed format is not 1');
+  if (doc.format !== format) throw new Error(`feed format is not ${format}`);
   if (doc.channel !== channel) throw new Error(`feed channel ${JSON.stringify(doc.channel)} is not ${channel}`);
   checkVersion(doc.version, channel);
+  if (format === 2) checkTag(doc.tag, doc.version);
   if (!UTC.test(doc.publishedAt) || !UTC.test(doc.expiresAt)) throw new Error('feed date is not a UTC timestamp');
   const published = Date.parse(doc.publishedAt);
   const expires = Date.parse(doc.expiresAt);
@@ -197,31 +239,47 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
   return doc;
 }
 
-/** CLI build: signs with DESKTOP_METADATA_KEY_A under the pinned trust and writes the feed and signature. */
-export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now } = {}) {
+/**
+ * CLI build: signs with DESKTOP_METADATA_KEY_A under the pinned trust and writes the feed and signature. Without
+ * `tag` it writes the format-1 feed and returns its path. With `tag` it writes the format-2 feed, plus the format-1
+ * feed when the tag is an old-format `desktop-gpui-v` tag, and returns their paths (format 2 first). Every feed is
+ * built and verified before any file is written.
+ */
+export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag } = {}) {
   const pins = trust ?? (await loadTrust());
   const privateKey = privateKeyFrom(env.DESKTOP_METADATA_KEY_A);
-  const { json, sig } = await build(resolve(assetsDir), version, pins.channel, { privateKey, trust: pins, now });
+  const dir = resolve(assetsDir);
+  const formats = tag === undefined ? [1] : tag.startsWith('desktop-gpui-v') ? [2, 1] : [2];
+  const feeds = [];
+  for (const format of formats) {
+    const options = { privateKey, trust: pins, now, format, ...(format === 2 ? { tag } : {}) };
+    feeds.push({ format, ...(await build(dir, version, pins.channel, options)) });
+  }
   await mkdir(outDir, { recursive: true });
-  const out = join(resolve(outDir), feedName(pins.channel));
-  await writeFile(out, json, { flag: 'wx' });
-  await writeFile(out + '.sig', sig, { flag: 'wx' });
-  return out;
+  const written = [];
+  for (const { format, json, sig } of feeds) {
+    const out = join(resolve(outDir), feedName(pins.channel, format));
+    await writeFile(out, json, { flag: 'wx' });
+    await writeFile(out + '.sig', sig, { flag: 'wx' });
+    written.push(out);
+  }
+  return tag === undefined ? written[0] : written;
 }
 
 // Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command === 'build' && args.length === 3) {
-      const out = await buildCommand(args[0], args[1], args[2]);
-      console.log(`signed ${out} (+ .sig)`);
-    } else if (command === 'verify' && args.length === 2) {
+    if (command === 'build' && (args.length === 3 || (args.length === 5 && args[3] === '--tag'))) {
+      const out = await buildCommand(args[0], args[1], args[2], args.length === 5 ? { tag: args[4] } : {});
+      for (const file of [out].flat()) console.log(`signed ${file} (+ .sig)`);
+    } else if (command === 'verify' && (args.length === 2 || (args.length === 4 && args[2] === '--format' && ['1', '2'].includes(args[3])))) {
       const trust = await loadTrust();
-      const doc = verify(await readFile(args[0]), await readFile(args[1]), trust);
-      console.log(`the ${doc.channel} feed for ${doc.version} verifies under the pinned key (expires ${doc.expiresAt})`);
+      const format = args.length === 4 ? Number(args[3]) : 1;
+      const doc = verify(await readFile(args[0]), await readFile(args[1]), trust, { format });
+      console.log(`the format-${format} ${doc.channel} feed for ${doc.version} verifies under the pinned key (expires ${doc.expiresAt})`);
     } else {
-      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR | verify FEED_JSON FEED_SIG');
+      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR [--tag TAG] | verify FEED_JSON FEED_SIG [--format 2]');
       process.exit(2);
     }
   } catch (error) {

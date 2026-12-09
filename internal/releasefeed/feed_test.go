@@ -273,11 +273,11 @@ func TestAFeedUnderAnUnpinnedKeyIsIgnored(t *testing.T) {
 // verify as the releases feed (and the releases feed never as a desktop feed).
 func TestADesktopFeedNeverVerifiesAsTheReleasesFeed(t *testing.T) {
 	keys := []ed25519.PublicKey{throwawayPublic(t)}
-	desktopFeed, err := os.ReadFile(filepath.Join("..", "desktopdownload", "testdata", "gpui-feed", "desktop-gpui-alpha.json"))
+	desktopFeed, err := os.ReadFile(filepath.Join("..", "desktopdownload", "testdata", "gpui-feed", "desktop-alpha.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	desktopSig, err := os.ReadFile(filepath.Join("..", "desktopdownload", "testdata", "gpui-feed", "desktop-gpui-alpha.json.sig"))
+	desktopSig, err := os.ReadFile(filepath.Join("..", "desktopdownload", "testdata", "gpui-feed", "desktop-alpha.json.sig"))
 	if err != nil {
 		t.Fatal(err)
 	}

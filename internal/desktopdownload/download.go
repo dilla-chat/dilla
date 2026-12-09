@@ -4,9 +4,12 @@
 // GPUIAlpha, the native GPUI client's feed), verifies it under the metadata keys the desktop
 // app pins (the former Electron shell's release-trust.json, tag desktop-v0.1.0-beta.5), and
 // redirects to that release's asset for the platform. Both feeds are signed under the same key;
-// the document's channel field and version form keep them apart, in both directions. The redirect URL is built from the verified version and the
-// expected asset name, never taken from the feed's text; anything that does not
-// verify gets a 503 page that links to the releases page instead.
+// the document's channel field and version form keep them apart, in both directions, and so does
+// the format: Beta reads format 1, GPUIAlpha format 2 (release split, Task 7), whose document
+// carries its release tag. The redirect URL is built from the verified version, the expected asset
+// name and, in format 2, the verified tag, which must name that version (desktop-gpui-v<version>,
+// or desktop-v<version> from 0.2.0 on); it is never otherwise taken from the feed's text. Anything
+// that does not verify gets a 503 page that links to the releases page instead.
 package desktopdownload
 
 import (
@@ -21,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +33,8 @@ import (
 const (
 	// ReleasesPage is where a person goes when no verified download can be offered.
 	ReleasesPage = "https://github.com/dilla-chat/dilla/releases"
-	// downloadBase is the only host and path a redirect may point at; the channel's tag
-	// prefix and the verified version follow it.
+	// downloadBase is the only host and path a redirect may point at; the verified tag (format
+	// 2) or the channel's tag prefix and the verified version (format 1) follow it.
 	downloadBase = "https://github.com/dilla-chat/dilla/releases/download/"
 
 	maxFeedBytes      = 1 << 20
@@ -40,16 +44,20 @@ const (
 	NegativeTTL = 30 * time.Second
 )
 
-// Channel is one desktop release line: the feed it is read from, the document channel field it
-// must carry, the release tag prefix and version form its redirects use, and the
-// /download/<platform> table, each mapped to the asset suffix the release publishes
+// Channel is one desktop release line: the feed it is read from, its document format and the
+// channel field it must carry, the release tag prefix (format 1) and version form its redirects
+// use, and the /download/<platform> table, each mapped to the asset suffix the release publishes
 // (dilla-<version>-<suffix>). There is no macOS Intel build on either channel.
 type Channel struct {
 	// Name is the feed document's channel field, exactly.
 	Name string
 	// FeedURL is the channel's signed metadata; FeedURL+".sig" is its detached signature.
 	FeedURL string
-	// TagPrefix is the release tag before the version: releases/download/<TagPrefix><version>/.
+	// Format is the only document format the channel reads: 1 (beta.5's; 0 means 1) or 2 (the
+	// document carries its release tag).
+	Format int
+	// TagPrefix is the release tag before the version in format 1:
+	// releases/download/<TagPrefix><version>/. Format 2 uses the document's verified tag instead.
 	TagPrefix string
 	// Version is the only version form the channel accepts.
 	Version *regexp.Regexp
@@ -63,6 +71,7 @@ var (
 	Beta = Channel{
 		Name:      "beta",
 		FeedURL:   "https://dilla-chat.github.io/dilla/beta/desktop-beta.json",
+		Format:    1,
 		TagPrefix: "desktop-v",
 		Version:   regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)$`),
 		Platforms: map[string]string{
@@ -75,13 +84,14 @@ var (
 		},
 	}
 	// GPUIAlpha is the native GPUI client's alpha line (`--desktop-downloads-channel=gpui-alpha`):
-	// tags desktop-gpui-v<version>, documents with channel "alpha" (scripts/desktop-gpui-feed.mjs),
-	// beta's platforms plus the Linux tarball, and the Inno Setup installer on Windows.
+	// format-2 documents with channel "alpha" whose tag (desktop-gpui-v<version>, or desktop-v<version>
+	// from 0.2.0 on) the redirects use (scripts/desktop-gpui-feed.mjs), beta's platforms plus the
+	// Linux tarball, and the Inno Setup installer on Windows.
 	GPUIAlpha = Channel{
-		Name:      "alpha",
-		FeedURL:   "https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json",
-		TagPrefix: "desktop-gpui-v",
-		Version:   regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*)$`),
+		Name:    "alpha",
+		FeedURL: "https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json",
+		Format:  2,
+		Version: regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*)$`),
 		Platforms: map[string]string{
 			"linux-appimage": "linux-x64.AppImage",
 			"linux-deb":      "linux-x64.deb",
@@ -116,7 +126,36 @@ func (ch Channel) orBeta() Channel {
 	return ch
 }
 
+// format is the channel's document format; 0 is format 1.
+func (ch Channel) format() int {
+	if ch.Format == 0 {
+		return 1
+	}
+	return ch.Format
+}
+
+// tagNamesVersion reports whether tag is the GPUI desktop release tag of version, as
+// internal/releasefeed's desktop rules read tags: desktop-gpui-v<version> for any version, or
+// desktop-v<version> from 0.2.0 on by X.Y (a 0.2.0 pre-release counts; beta.5's Electron
+// desktop-v0.1.0-beta.5 never does).
+func tagNamesVersion(tag, version string) bool {
+	if tag == "desktop-gpui-v"+version {
+		return true
+	}
+	if tag != "desktop-v"+version {
+		return false
+	}
+	m := versionLine.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	minor, err := strconv.ParseUint(m[2], 10, 64)
+	return m[1] != "0" || (err == nil && minor >= 2)
+}
+
 var (
+	// versionLine reads a canonical version's major and minor (no leading zeros).
+	versionLine      = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.`)
 	signaturePattern = regexp.MustCompile(`^[A-Za-z0-9+/]{86}==$`)
 	timePattern      = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$`)
 )
@@ -126,24 +165,28 @@ type Feed struct {
 	Version   string
 	ExpiresAt time.Time
 	channel   Channel
-	assets    map[string]int
+	// tag is the verified format-2 release tag; empty in format 1.
+	tag    string
+	assets map[string]int
 }
 
 type document struct {
-	Format      int    `json:"format"`
-	Version     string `json:"version"`
-	Channel     string `json:"channel"`
-	PublishedAt string `json:"publishedAt"`
-	ExpiresAt   string `json:"expiresAt"`
+	Format  int    `json:"format"`
+	Version string `json:"version"`
+	// Tag is format 2's release tag; nil when absent. A format-1 document's tag is not read.
+	Tag         *string `json:"tag"`
+	Channel     string  `json:"channel"`
+	PublishedAt string  `json:"publishedAt"`
+	ExpiresAt   string  `json:"expiresAt"`
 	Assets      []struct {
 		Name string `json:"name"`
 	} `json:"assets"`
 }
 
 // Verify checks the detached Ed25519 signature (base64, one optional trailing newline) over the
-// exact feed bytes under any of keys, then the document: format 1, ch's channel field, ch's
-// version form, a publication not in the future and an expiry after now, at most 93 days after
-// it. The zero Channel is Beta.
+// exact feed bytes under any of keys, then the document: ch's format, ch's channel field, ch's
+// version form, in format 2 a tag that names the version (tagNamesVersion), a publication not in
+// the future and an expiry after now, at most 93 days after it. The zero Channel is Beta.
 func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now time.Time) (Feed, error) {
 	ch = ch.orBeta()
 	if len(keys) == 0 {
@@ -174,8 +217,16 @@ func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now ti
 	if err := json.Unmarshal(feed, &doc); err != nil {
 		return Feed{}, fmt.Errorf("feed document: %w", err)
 	}
-	if doc.Format != 1 || doc.Channel != ch.Name || !ch.Version.MatchString(doc.Version) {
+	if doc.Format != ch.format() || doc.Channel != ch.Name || !ch.Version.MatchString(doc.Version) {
 		return Feed{}, fmt.Errorf("feed format, channel or version is not a %s release", ch.Name)
+	}
+	tag := ""
+	if ch.format() == 2 {
+		// The error never names the tag.
+		if doc.Tag == nil || !tagNamesVersion(*doc.Tag, doc.Version) {
+			return Feed{}, errors.New("feed tag does not name its version")
+		}
+		tag = *doc.Tag
 	}
 	published, err := parseUTC(doc.PublishedAt)
 	if err != nil {
@@ -188,7 +239,7 @@ func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now ti
 	if published.After(now.Add(5*time.Minute)) || !expires.After(now) || !expires.After(published) || expires.Sub(published) > 93*24*time.Hour {
 		return Feed{}, errors.New("feed is expired or its dates are invalid")
 	}
-	f := Feed{Version: doc.Version, ExpiresAt: expires, channel: ch, assets: map[string]int{}}
+	f := Feed{Version: doc.Version, ExpiresAt: expires, channel: ch, tag: tag, assets: map[string]int{}}
 	for _, a := range doc.Assets {
 		f.assets[a.Name]++
 	}
@@ -206,8 +257,9 @@ func parseUTC(value string) (time.Time, error) {
 	return t, nil
 }
 
-// AssetURL is the release download for platform: dilla-<version>-<suffix> under the verified
-// channel's <TagPrefix><version>, when the verified feed lists exactly that asset once.
+// AssetURL is the release download for platform: dilla-<version>-<suffix> under the verified tag
+// (format 2) or the channel's <TagPrefix><version> (format 1), when the verified feed lists
+// exactly that asset once.
 func (f Feed) AssetURL(platform string) (string, error) {
 	ch := f.channel.orBeta()
 	suffix, ok := ch.Platforms[platform]
@@ -220,6 +272,12 @@ func (f Feed) AssetURL(platform string) (string, error) {
 	name := "dilla-" + f.Version + "-" + suffix
 	if f.assets[name] != 1 {
 		return "", fmt.Errorf("the feed does not list %s exactly once", name)
+	}
+	if ch.format() == 2 {
+		if !tagNamesVersion(f.tag, f.Version) {
+			return "", errors.New("unverified tag")
+		}
+		return downloadBase + f.tag + "/" + name, nil
 	}
 	return downloadBase + ch.TagPrefix + f.Version + "/" + name, nil
 }
