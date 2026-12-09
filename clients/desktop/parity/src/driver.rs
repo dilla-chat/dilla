@@ -153,7 +153,13 @@ pub fn automation_binary() -> &'static Path {
         // On Windows a running executable cannot be replaced (another test process may be running the shared
         // name): this process then launches its own staged name, which stays on disk (one per such process).
         let own = match std::fs::rename(&staged, &own) {
-            Ok(()) => own,
+            Ok(()) => {
+                // POSIX rename succeeds and does nothing when both names are links to the same file (another test
+                // process already renamed this build over the shared name): the staged name would stay, and with it
+                // every old build's 2 GB inode (403 of them, 132 GB, by 2026-12-09). Drop it.
+                let _ = std::fs::remove_file(&staged);
+                own
+            }
             Err(_) => staged,
         };
         let probe = Command::new(&own)
