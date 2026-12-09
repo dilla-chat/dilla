@@ -117,8 +117,6 @@ pub fn glyph_offsets(line: &dilla_desktop_ui::text::Line) -> Option<Arc<[f32]>> 
     cluster_offsets(line.text(), &raw)
 }
 
-impl GlyphRun {}
-
 /// A body's copy text and where its glyphs are. `Debug` prints the run count only: the text is a message's.
 #[derive(Clone, Default)]
 pub struct TextMap {

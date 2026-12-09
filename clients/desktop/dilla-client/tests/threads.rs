@@ -718,7 +718,10 @@ async fn a_stale_thread_read_never_puts_a_deleted_reply_back() {
     // there.
     let hold = a.threads().hold_next_read(ReadFrom::Send);
     let send = a.threads().send_in_thread(general, root, "second".into());
-    hold.reached.await.expect("a read is held");
+    tokio::time::timeout(WAIT, hold.reached)
+        .await
+        .expect("the send's read reached the hold within WAIT (a hang fails here)")
+        .expect("a read is held");
 
     // Björn deletes his reply: the loop's later read sees it gone and lands.
     b.threads()
@@ -785,7 +788,10 @@ async fn a_read_of_the_previous_thread_never_lands_over_the_next() {
     // A reply in A: its own read of A is held after it read the core.
     let hold = a.threads().hold_next_read(ReadFrom::Send);
     let send = a.threads().send_in_thread(general, root_a, "in-a".into());
-    hold.reached.await.expect("A's read is held");
+    tokio::time::timeout(WAIT, hold.reached)
+        .await
+        .expect("A's read reached the hold within WAIT (a hang fails here)")
+        .expect("A's read is held");
 
     // The pane switches to B, and B's read lands.
     a.threads()

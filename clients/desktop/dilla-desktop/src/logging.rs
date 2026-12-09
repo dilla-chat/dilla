@@ -303,6 +303,9 @@ fn is_address(t: &str) -> bool {
                 && (after.is_empty() || after.strip_prefix(':').is_some_and(port))
         });
     }
+    if is_bare_ipv6(t) {
+        return true;
+    }
     let (host, p) = match t.rsplit_once(':') {
         Some((h, p)) if port(p) => (h, true),
         _ => (t, false),
@@ -325,6 +328,84 @@ fn is_address(t: &str) -> bool {
                 && l.bytes().all(|b| b.is_ascii_alphabetic())
                 && !FILE_EXTENSIONS.contains(&l.to_ascii_lowercase().as_str())
         })
+}
+
+/// An unbracketed IPv6 address, with an optional `/prefix`, a port after a compressed form (`2001:db8::1:50000`), or a
+/// `%zone`. It holds a decimal digit, and has 8 groups or exactly one `::`; a lone `x::y` needs a decimal `y`. So times
+/// (`10:05:00`), module paths (`db::add`, `e2e::a`), MAC addresses and hex words (`dead:beef`) are not addresses.
+fn is_bare_ipv6(t: &str) -> bool {
+    let t = match t.rsplit_once('/') {
+        Some((a, n)) if (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => a,
+        _ => t,
+    };
+    is_ipv6(t)
+        || t.rsplit_once(':').is_some_and(|(a, p)| {
+            !a.ends_with(':')
+                && (1..=5).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && a.contains("::")
+                && is_ipv6(a)
+        })
+}
+
+fn is_ipv6(t: &str) -> bool {
+    let t = match t.split_once('%') {
+        Some((a, zone))
+            if !zone.is_empty()
+                && zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
+        {
+            a
+        }
+        Some(_) => return false,
+        None => t,
+    };
+    if !t.bytes().any(|b| b.is_ascii_digit()) || t.contains(":::") {
+        return false;
+    }
+    // A trailing dotted IPv4 address counts as two groups.
+    let (t, v4) = match t.rsplit_once(':') {
+        Some((a, last)) if last.contains('.') => {
+            let octets: Vec<&str> = last.split('.').collect();
+            let ok = octets.len() == 4
+                && octets
+                    .iter()
+                    .all(|o| (1..=3).contains(&o.len()) && o.parse::<u8>().is_ok());
+            if !ok {
+                return false;
+            }
+            // Keep a `::` that ends right before the IPv4 part.
+            (
+                if a.ends_with(':') {
+                    &t[..a.len() + 1]
+                } else {
+                    a
+                },
+                2,
+            )
+        }
+        _ => (t, 0),
+    };
+    let group = |g: &str| (1..=4).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_hexdigit());
+    let side = |s: &str| -> Option<usize> {
+        if s.is_empty() {
+            return Some(0);
+        }
+        let gs: Vec<&str> = s.split(':').collect();
+        gs.iter().all(|g| group(g)).then_some(gs.len())
+    };
+    match t.split_once("::") {
+        // `x::y` alone is also a module path's shape (`e2e::a`): it is an address only with a decimal last group
+        // (`fe80::1`, `::1`). A single `:` or an IPv4 tail (`2001:db8::a`, `::ffff:1.2.3.4`) is never a module path.
+        Some((l, r)) => {
+            let path_shaped = v4 == 0 && !l.contains(':') && !r.contains(':');
+            !r.contains("::")
+                && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 7)
+                && (!path_shaped || (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())))
+        }
+        None => side(t).is_some_and(|n| n + v4 == 8),
+    }
 }
 
 /// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
@@ -552,8 +633,8 @@ impl Log for Logger {
     }
 }
 
-/// Installs the logger (once; a second call is a no-op) with `RUST_LOG` or [`DEFAULT_FILTER`], and logs where the
-/// file is. Returns the file's path when it is in use.
+/// Installs the logger (once; a second call is a no-op) with `RUST_LOG` or [`DEFAULT_FILTER`], and logs whether the
+/// file is in use (never its path). Returns the file's path when it is in use.
 pub fn install() -> Option<PathBuf> {
     let filter = Filter::from_env_value(std::env::var("RUST_LOG").ok().as_deref());
     let max = filter.max_level();
@@ -902,6 +983,49 @@ mod tests {
             ("[::1]:443", "<addr>"),
         ] {
             assert_eq!(redact(input), want, "{input}");
+        }
+    }
+
+    /// An unbracketed IPv6 address (an ICE candidate, a socket error) is an address, with or without a port, zone or
+    /// prefix length. Times, ratios, module paths, MAC addresses and hex words in prose are not.
+    #[test]
+    fn bare_ipv6_addresses_are_hidden_and_look_alikes_kept() {
+        for (input, want) in [
+            ("peer fe80::1 gone", "peer <addr> gone"),
+            ("peer 2001:db8::1, again", "peer <addr>, again"),
+            ("from 2001:db8:85a3:0:0:8a2e:370:7334.", "from <addr>."),
+            (
+                "candidate 1 udp 2122260223 2001:db8::1:50000 typ host",
+                "candidate 1 udp 2122260223 <addr> typ host",
+            ),
+            ("bind fe80::1%eth0 failed", "bind <addr> failed"),
+            (
+                "loopback ::1 and ::ffff:192.0.2.1",
+                "loopback <addr> and <addr>",
+            ),
+            ("addr=2001:db8::5", "addr=<addr>"),
+            ("(fe80::1c2b:3a4f)", "(<addr>)"),
+            ("route 2001:db8::/32 added", "route <addr> added"),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        for kept in [
+            "at 10:05:00, ratio 1:2, main.rs:147:9",
+            "dilla_client::calls::join failed",
+            "db::add and std::io::Error",
+            "a::b, then cafe::babe",
+            "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
+            "short dead:beef, dead:beef:cafe",
+            "mac aa:bb:cc:dd:ee:ff",
+            "the :: operator",
+            "2026-11-16T10:00:00.000+01:00",
+            "1:2:3:4:5:6:7 is seven groups",
+            "mac 00:1a:2b:3c:4d:5e",
+            "fe80:::1 has three colons",
+            "1::2::3 has two gaps",
+            "12345::1 has a five-digit group",
+        ] {
+            assert_eq!(redact(kept), kept, "{kept}");
         }
     }
 
