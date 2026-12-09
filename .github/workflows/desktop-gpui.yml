@@ -817,9 +817,12 @@ jobs:
           foreach ($left in 'resources', 'locales', 'Dilla.exe') {
             if (Test-Path (Join-Path $dir $left)) { throw "an Electron file is left in ${dir}: $left" }
           }
-          $reported = (& $exe --version) -join "`n"
+          # A GUI program: `& $exe` would not wait for it (closed pipe, stale $LASTEXITCODE), so Start-Process -Wait.
+          $versionOut = Join-Path $env:RUNNER_TEMP 'installed-version.txt'
+          $run = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -NoNewWindow -PassThru -RedirectStandardOutput $versionOut -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'installed-version.err')
+          $reported = "$(Get-Content -Raw -LiteralPath $versionOut)".Trim()
           Write-Host $reported
-          if ($LASTEXITCODE -ne 0 -or $reported -notmatch "^Dilla $([regex]::Escape($env:DILLA_VERSION)) ") { throw "dilla-desktop.exe --version said '$reported'" }
+          if ($run.ExitCode -ne 0 -or $reported -notmatch "^Dilla $([regex]::Escape($env:DILLA_VERSION)) ") { throw "dilla-desktop.exe --version said '$reported'" }
           if (-not (Test-Path (Join-Path $dir 'licenses/THIRD-PARTY.md'))) { throw 'the licence bundle is not installed' }
           # The Start-menu shortcut carries the app's AppUserModelID.
           $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dilla.lnk'

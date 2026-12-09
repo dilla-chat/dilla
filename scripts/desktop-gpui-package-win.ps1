@@ -100,8 +100,17 @@ if ($subsystem -ne 2) { Fail "$Binary has PE subsystem $subsystem, not 2 (GUI): 
 Write-Host "desktop-gpui-package-win: PE subsystem $subsystem (GUI)"
 
 # 3: --version names this release ("Dilla <version> (<commit>)").
-$reported = (& $Binary --version) -join "`n"
-if ($LASTEXITCODE -ne 0) { Fail "$Binary --version failed (exit $LASTEXITCODE)" }
+# Through Start-Process -Wait and files: PowerShell's `& $Binary` does not wait for a GUI program, closes the pipe
+# early and leaves $LASTEXITCODE stale.
+$versionOut = [System.IO.Path]::GetTempFileName()
+$versionErr = [System.IO.Path]::GetTempFileName()
+try {
+  $run = Start-Process -FilePath $Binary -ArgumentList '--version' -Wait -NoNewWindow -PassThru -RedirectStandardOutput $versionOut -RedirectStandardError $versionErr
+  if ($run.ExitCode -ne 0) { Fail "$Binary --version failed (exit $($run.ExitCode)): $(Get-Content -Raw -LiteralPath $versionErr)" }
+  $reported = "$(Get-Content -Raw -LiteralPath $versionOut)".Trim()
+} finally {
+  Remove-Item -Force -LiteralPath $versionOut, $versionErr -ErrorAction SilentlyContinue
+}
 if ($reported -notmatch "^Dilla $([regex]::Escape($Version)) ") { Fail "--version says '$reported', not Dilla $Version" }
 
 # 4: the stage folder iscc packs: the binary, the icon, the licence bundle.

@@ -4,6 +4,8 @@
 // binary's PE subsystem (scripts/desktop-gpui-package-win.ps1).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::io::Write;
+
 use dilla_client::instances::Instances;
 use dilla_client::seams::InstanceId;
 use dilla_desktop::{Launch, native, windows};
@@ -115,7 +117,8 @@ fn main() {
         .any(|arg| arg.starts_with('-') && arg.trim_start_matches('-').starts_with("automation"))
     {
         cli_console(Stream::Err);
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr().lock(),
             "dilla-desktop: this build has no test interface (build it with --features automation)"
         );
         std::process::exit(2);
@@ -125,13 +128,19 @@ fn main() {
         Ok(args) => args,
         Err(e) => {
             cli_console(Stream::Err);
-            eprintln!("dilla-desktop: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "dilla-desktop: {e}");
             std::process::exit(2);
         }
     };
     if args.version {
         cli_console(Stream::Out);
-        println!("{}", version_line(option_env!("DILLA_BUILD_SHA")));
+        // Not `println!`, which panics when the reader has closed the pipe (PowerShell's `&` does not wait for a GUI
+        // program); the line is best effort, the exit code stays 0.
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            version_line(option_env!("DILLA_BUILD_SHA"))
+        );
         return;
     }
     // The logger before anything else that can log (stderr and the OS log file, src/logging.rs). After `--version`

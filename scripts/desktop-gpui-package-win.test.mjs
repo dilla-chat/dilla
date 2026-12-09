@@ -79,7 +79,15 @@ test('the release binary is a GUI program: main.rs asks for it and the script ch
   );
   assert.match(ps1, /ToUInt16\(\$pe, \$peOffset \+ 24 \+ 68\)/, "the optional header's Subsystem field");
   assert.match(ps1, /if \(\$subsystem -ne 2\) \{ Fail /, 'anything but IMAGE_SUBSYSTEM_WINDOWS_GUI fails the package');
-  assert.ok(ps1.indexOf('$subsystem -ne 2') < ps1.indexOf('& $Binary --version'), 'checked before the binary runs');
+  const versionRun = /Start-Process -FilePath \$Binary -ArgumentList '--version' -Wait -NoNewWindow -PassThru -RedirectStandardOutput \$versionOut/;
+  assert.match(ps1, versionRun, '--version runs through Start-Process -Wait: `&` does not wait for a GUI program');
+  assert.match(ps1, /if \(\$run\.ExitCode -ne 0\) \{ Fail /, "the process's own exit code, not a stale $LASTEXITCODE");
+  assert.ok(ps1.indexOf('$subsystem -ne 2') < ps1.search(versionRun), 'checked before the binary runs');
+  // No PowerShell `&` capture of the built or installed binary is left (the installed-copy check in desktop-gpui.yml too).
+  const yml = read('.github/workflows/desktop-gpui.yml');
+  assert.ok(!/& \$(Binary|exe) --version/.test(ps1 + yml), 'no `& <binary> --version` capture');
+  assert.match(yml, /Start-Process -FilePath \$exe -ArgumentList '--version' -Wait -NoNewWindow -PassThru/);
+  assert.match(yml, /if \(\$run\.ExitCode -ne 0 -or \$reported -notmatch/);
   // The command-line paths borrow the parent's console only when their stream has no handle; a normal launch never.
   assert.match(main, /AttachConsole\(ATTACH_PARENT_PROCESS\)/);
   assert.equal((main.match(/cli_console\(Stream::/g) ?? []).length, 3, '--version and the two argument errors');
