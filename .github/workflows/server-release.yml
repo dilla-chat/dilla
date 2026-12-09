@@ -265,9 +265,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
           set -euo pipefail
           node scripts/server-release-notes.mjs check
+          node scripts/check-release-notes.mjs
           LIMIT=100
           PREV=$(gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt | node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT")
           args=(--tag "$TAG" --previous "$PREV" --sums release/SHA256SUMS --out "$RUNNER_TEMP/notes.md")
@@ -275,12 +277,16 @@ jobs:
             gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"
             args+=(--previous-sums "$RUNNER_TEMP/prev/SHA256SUMS")
           fi
-          if [ -f "docs/deploy/releases/$TAG.md" ]; then args+=(--notes "docs/deploy/releases/$TAG.md"); fi
+          # The notes of a release: docs/releases/server/<version>.md, or the old folder's <tag>.md for a tag from before the split.
+          for notes_file in "docs/releases/server/$VERSION.md" "docs/deploy/releases/$TAG.md"; do
+            if [ -f "$notes_file" ]; then args+=(--notes "$notes_file"); break; fi
+          done
           node scripts/server-release-notes.mjs section "${args[@]}"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
           PRERELEASE: ${{ needs.tag.outputs.prerelease }}
           DRY_RUN: ${{ needs.tag.outputs.dry_run }}
         run: |
@@ -294,6 +300,6 @@ jobs:
           if [ "$DRY_RUN" = true ]; then flags="$flags --draft"; fi
           # The generated section is already appended to the repository notes; without notes it comes first, then GitHub's.
           notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")
-          if [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          if [ -f "docs/releases/server/$VERSION.md" ] || [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           gh release create "$TAG" --verify-tag --title "$TAG" "${notes[@]}" $flags \
             release/dillad-linux-amd64 release/dillad-linux-arm64 release/dillabot-linux-amd64 release/dillabot-linux-arm64 release/dilla-bot-core-linux-amd64 release/dilla-bot-core-linux-arm64 release/dilla_core_wasi.wasm release/install.sh release/install-bot.sh release/SHA256SUMS

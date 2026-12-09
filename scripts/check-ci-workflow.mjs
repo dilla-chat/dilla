@@ -953,10 +953,14 @@ const RELEASE_STEPS = {
     // Task 8 (polish 3): the byte-identity section is generated from the previous release's SHA256SUMS, fail closed.
     'node-version-file: .nvmrc',
     'node scripts/server-release-notes.mjs check',
+    'node scripts/check-release-notes.mjs',
     'gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt',
     'node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT"',
     'gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"',
+    'for notes_file in "docs/releases/server/$VERSION.md" "docs/deploy/releases/$TAG.md"; do',
+    'if [ -f "$notes_file" ]; then args+=(--notes "$notes_file"); break; fi',
     'node scripts/server-release-notes.mjs section "${args[@]}"',
+    'if [ -f "docs/releases/server/$VERSION.md" ] || [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi',
     'notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")',
     'notes=(--notes-file "$RUNNER_TEMP/notes.md")',
     `sha256sum ${RELEASE_ASSETS.join(' ')} > SHA256SUMS`,
@@ -1858,6 +1862,8 @@ export const GPUI_RELEASE_STEPS = {
     'cargo metadata --no-deps --format-version 1 --locked',
     'test "$cargo_version" = "$VERSION"',
     'if gh release view "$TAG" >/dev/null 2>&1; then',
+    // The notes are written first: every desktop release but the dry-run version has docs/releases/desktop/<version>.md.
+    'if [ "$VERSION" != 0.0.0-alpha.0 ] && [ ! -f "docs/releases/desktop/$VERSION.md" ]; then',
   ],
   'build-linux': [
     'test "$(git rev-parse HEAD)" = "$SHA"',
@@ -1879,7 +1885,8 @@ export const GPUI_RELEASE_STEPS = {
   ],
   publish: [
     'sha256sum --check --strict SHA256SUMS',
-    'run: node scripts/desktop-gpui-release-notes.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/notes.md"',
+    'if [ -f "docs/releases/desktop/$VERSION.md" ]; then args+=("docs/releases/desktop/$VERSION.md"); fi',
+    'node scripts/desktop-gpui-release-notes.mjs "${args[@]}" > "$RUNNER_TEMP/notes.md"',
     'gh release create "$TAG" --verify-tag --draft --prerelease',
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cmp SHA256SUMS "$GITHUB_WORKSPACE/dist/SHA256SUMS"',

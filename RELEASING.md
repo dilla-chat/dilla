@@ -1,0 +1,280 @@
+# Releasing dilla
+
+Dilla ships two products from this repository, each with its own tags, release notes, workflows and version line:
+
+| | Server | Desktop |
+|---|---|---|
+| What | `dillad`, `dillabot`, the Bot's native helper, the wasm core and the two installers | the native app `dilla-desktop` (Linux, macOS, Windows) |
+| Tag | `server-v0.2.0` (`v0.1.0-gpui17` and older keep the old `v` form) | `desktop-v0.2.0-alpha.29` (`desktop-gpui-v0.2.0-alpha.28` and older keep the old form) |
+| Notes | `docs/releases/server/<version>.md` | `docs/releases/desktop/<version>.md` |
+| Workflow | `server-release.yml` ("server release") | `desktop-release.yml` ("desktop release"), then `desktop-sign.yml` ("desktop sign") |
+| Needs a green | `server` run on the tagged tree | nightly or release `desktop-gpui` run on the tagged tree |
+
+`<version>` is the tag without its prefix. A version has exactly one tag: a server version below 0.2.0 is a `v` tag
+and 0.2.0 or later is a `server-v` tag. A desktop version must be 0.2.0 or later in either form, so Electron's
+`desktop-v0.1.0-beta.5` is never a native release. A release is a prerelease exactly when its version holds a `-`.
+
+Both products share two things: the releases feed (`releases.json`, the newest 20 releases with their notes, which
+`dillad` polls so the Bot can post them) and the Pages site that serves the feeds.
+
+Never edit a published release. Releases here are immutable once published; a mistake is fixed forward with the next
+version.
+
+## The notes and their Wire line
+
+Write the notes before you tag, as the pull request that ships the release:
+
+- `docs/releases/server/<version>.md` for the server, for example `0.2.0.md`;
+- `docs/releases/desktop/<version>.md` for the desktop, for example `0.2.0-alpha.29.md`.
+
+The notes are for the people who run or use the product, in plain words: what changes for them, what to do before
+upgrading and what to do to roll back. Notes for tags from before the split stay in `docs/deploy/releases/`, where the
+old tags find them.
+
+Every notes file has **exactly one line** that reads `Wire: <N>`, for example `Wire: 7`: the wire version that
+release speaks. The newest file of each product (by version, not by name) must state the wire the code speaks now,
+which is `WireVersion` in `internal/auth/session.go` and `WIRE_VERSION` in `core/dilla-core/src/lib.rs`; those two must
+agree. An older file keeps the wire it shipped. `npm run check:release-notes` checks this in CI, so a wire bump
+cannot merge with notes that still say the old number.
+
+What the GitHub release shows:
+
+- **Server:** the notes file, then a generated table of which files changed since the previous server release
+  (`changed`, `byte-identical`, `new`, `removed`, and whether `dillad.prev` and the other rollback files are real).
+  Never write that table, or the words "byte-identical", by hand: the check refuses them. Without a notes file the
+  release shows the generated table and then GitHub's own list of changes.
+- **Desktop:** the notes file, then the alpha banner, the install table for every Linux file, how to check a download,
+  and the pull requests merged since the previous desktop release. The workflow refuses a desktop tag whose notes file
+  is missing.
+
+## Server
+
+### Cut a release
+
+1. Write `docs/releases/server/<version>.md` (with its `Wire:` line) and merge the pull request.
+2. Tag the merge commit and push the tag, once:
+
+   ```sh
+   git tag server-v0.2.0 <merge sha>
+   git push origin server-v0.2.0
+   ```
+
+3. Watch "server release". The `tag` job checks that the tag is the ref the run is on, that the commit is on `main`
+   and that the tree has a green `server` run on `main` (never a pull request run; the gate waits up to 150 minutes for
+   one that is still running: `scripts/server-release-gate.mjs`). The build jobs make `dillad` and `dillabot` for
+   amd64 and arm64, the Bot's native helper and the wasm core. The `release` job stamps the tag into
+   `install.sh` and `install-bot.sh`, writes `SHA256SUMS` over the nine files, builds the notes and creates the
+   release in one step, so an incomplete release is never public.
+4. When it succeeds, "releases feed" starts by itself and lists the new release (below).
+5. Tell the person who runs production to upgrade: `install.sh --upgrade` and then `install-bot.sh --upgrade` of the
+   same release, as `docs/deploy/README.md` describes.
+
+Nothing in a server release changes the desktop app, and no desktop workflow runs.
+
+### Dry run
+
+The tag `v0.0.0-dryrun.<n>` (for example `v0.0.0-dryrun.1`) runs every job and stops at a **draft** release: nothing
+is published and the releases feed lists nothing new. Delete the draft and the tag afterwards:
+
+```sh
+gh release delete v0.0.0-dryrun.1 --yes
+git push origin :refs/tags/v0.0.0-dryrun.1
+```
+
+### When a server run fails
+
+- Failed before the release was created: fix the cause on `main`, then re-run the failed jobs. Or run the workflow by
+  hand (Actions, "server release", Run workflow, **Use workflow from: the tag itself**, and type the same tag). The
+  `tag` job refuses a mismatch.
+- Failed during the upload: it may have left a **draft**. Delete it (`gh release delete <tag> --yes`, keeping the tag)
+  and run the workflow by hand as above. A release that already exists, draft or published, is refused.
+- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A refused gate: an open `ci-nightly` issue, no green `server` run on the tree, or a tag on a `main` commit whose
+  `server` run was cancelled. `docs/dev/testing.md` has the recovery for each.
+
+## Desktop
+
+The native app is released as an **alpha**: `dilla-<v>-linux-x64.{AppImage,tar.gz,deb,rpm,aur.tar.gz}`,
+`dilla-<v>-mac-arm64.{dmg,zip}`, `dilla-<v>-win-x64-setup.exe` and `SHA256SUMS` over all eight, each with a GitHub
+build-provenance attestation. The AUR recipe is a release asset only: nobody publishes it to the AUR.
+
+A desktop release is two workflows. "desktop release" runs from the tag, uses no secret and leaves a **draft** with
+the Linux files. When it goes green, "desktop sign" starts by itself. GitHub always runs **main's** copy of it, never
+the tag's, and it is the only workflow that touches the Apple and update-signing keys.
+
+### Cut a release
+
+1. In the pull request that ships the release, set `version` in `clients/desktop/dilla-desktop/Cargo.toml` to the
+   release's version (`0.2.0-alpha.N`), with its `Cargo.lock` line, and write
+   `docs/releases/desktop/0.2.0-alpha.N.md` with its `Wire:` line. The tag must equal the Cargo version: the gate
+   refuses anything else.
+2. Merge it. You do not wait for a second CI run on the merge commit. The tag job needs a green `desktop-gpui`
+   `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
+   counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
+   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). The tiers, and what to do when the gate refuses, are in
+   `docs/dev/testing.md`.
+3. Tag the merge commit and push the tag, once:
+
+   ```sh
+   git tag desktop-v0.2.0-alpha.N <merge sha>
+   git push origin desktop-v0.2.0-alpha.N
+   ```
+
+4. Watch "desktop release": `tag` checks the tag and the notes file, `build-linux` builds and packages, `smoke`
+   installs every asset in clean Ubuntu, Debian, Fedora and Arch containers (and over beta.5's deb and rpm) and
+   launches the AppImage, and `publish` creates the **draft** prerelease with every Linux file and checks it against
+   `SHA256SUMS`.
+5. "desktop sign" then runs on its own:
+   - `gate` re-derives everything from the API: the tag and its commit, that the triggering run is the release run for
+     that tag, that the commit is on `main`, that the Cargo version is the tag's, that the tree still has a green
+     nightly or release run and no `ci-nightly` issue is open (this gate never starts a run), and that the draft holds
+     exactly the Linux files from `github-actions[bot]`. It checks them against `SHA256SUMS` and runs
+     `gh attestation verify` on each.
+   - `build-mac` (signed, notarized and stapled) and `build-win` (unsigned for the alpha) build the gated commit.
+   - `sign` signs the update feed over all eight files.
+   - `publish` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything,
+     checks it against `SHA256SUMS` and the signed feed, and only then publishes the release.
+   - `feed` commits the signed feed to the Pages branch (below) and checks that the live site serves it.
+6. Check the published release:
+
+   ```sh
+   gh release download desktop-v0.2.0-alpha.N --dir check && cd check
+   sha256sum --check SHA256SUMS
+   gh attestation verify dilla-0.2.0-alpha.N-linux-x64.AppImage --repo dilla-chat/dilla
+   curl -fsSLO https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json
+   curl -fsSLO https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json.sig
+   node scripts/desktop-gpui-feed.mjs verify desktop-alpha.json desktop-alpha.json.sig --format 2
+   ```
+
+A desktop release has no server change, so no server upgrade follows it.
+
+### Signing keys
+
+| Secret | Where it lives | The only step that names it |
+|---|---|---|
+| `DESKTOP_METADATA_KEY_A` | `desktop-release` environment | "desktop sign", job `sign`: "Sign the feed". "releases feed", job `sign`: "Sign the releases feed" |
+| `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | "desktop sign", job `build-mac`: "Package, sign and notarize" |
+| `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | the same step |
+
+The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
+policy admits `main` only. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
+change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
+enters an environment or publishes. Windows is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
+disabled `signtool` hook for later.
+
+### Dry run
+
+The throwaway tag `desktop-gpui-v0.0.0-alpha.0` runs both workflows end to end except publishing: the tag run leaves
+its draft, the sign run notarizes and signs a feed (kept only as a 3-day workflow artifact) and completes the draft,
+but `publish` skips its last step and `feed` does not run. It needs `dilla-desktop` at version `0.0.0-alpha.0` on the
+tagged commit of `main`, so it suits a branch merged for the purpose. It is the only dry run, and only in the old tag
+form, because a `desktop-v*` tag cannot be deleted. It needs no notes file. Afterwards delete the draft and the tag:
+
+```sh
+gh release delete desktop-gpui-v0.0.0-alpha.0 --yes
+git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
+```
+
+### When a desktop run fails
+
+- A run that failed before `publish` left no release: fix the cause on `main`, then re-run the failed jobs, or run
+  "desktop release" by hand (Run workflow, **Use workflow from: the tag itself**, and type the same tag).
+- A run that failed inside `publish` may have left a **draft**. Delete it (`gh release delete <tag>`, keeping the tag)
+  and run the workflow by hand from the tag. A release that already exists, draft or published, is refused.
+- Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
+  outputs without checking them. `feed` may be re-run, because it commits the same signed files.
+- Anything that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
+  `main`, delete the draft (`gh release delete <tag> --yes`, keeping the tag), and run "desktop release" by hand from
+  the tag; its success starts a fresh sign run, which runs main's current file.
+- If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
+  job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
+- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A sign run that never started: the release run failed, or was not for a desktop tag. The gate's log says which check
+  refused.
+
+### Pins
+
+Everything the release downloads is pinned in the repository:
+
+- `scripts/fetch-libwebrtc.sh`: LiveKit's prebuilt libwebrtc per target (SHA-256). A `Cargo.lock` bump of
+  `webrtc-sys-build` fails `scripts/fetch-libwebrtc.test.mjs` until the tag and digests are re-reviewed.
+- `scripts/install-ci-tool.sh`: `appimagetool` 1.9.1, the AppImage `type2-runtime` 20251108 (dated releases, never
+  `continuous`) and `nfpm` 2.48.0.
+- `scripts/desktop-gpui-smoke-linux.sh`: beta.5's deb and rpm for the upgrade checks.
+- Actions by commit; `scripts/check-ci-workflow.mjs` pins each workflow's shape.
+
+`lintian` on the deb reports `dir-or-file-in-opt` (the app lives in `/opt/Dilla`, beta.5's layout),
+`malformed-contact` and `no-changelog` (the project has no maintainer address to put in either). `namcap` on the Arch
+package reports `ELF files outside of a valid path ('opt/')` for the same layout, and warns about libraries the app
+loads at run time (Vulkan, Wayland, X11). Those are accepted; anything else is a bug.
+
+## The feeds and the Pages site
+
+The site `https://dilla-chat.github.io/dilla/` is served from the **`gh-pages` branch**, one folder per workflow, so
+two workflows never overwrite each other's files:
+
+| Folder | Written by | What |
+|---|---|---|
+| `desktop/` | "desktop sign", job `feed` | the update feed the new apps read (`desktop-alpha.json` and `.sig`); its entries name the exact tag each download comes from |
+| `gpui-alpha/` | "desktop sign", job `feed`, only for an old-form `desktop-gpui-v` tag | the old feed; frozen after `desktop-gpui-v0.2.0-alpha.28`, so every older install updates to that release first |
+| `releases/` | "releases feed", job `pages` | `releases.json` and `.sig` |
+| `beta/` | nothing now | Electron beta.5's feed and appcast, kept byte for byte |
+
+These feed URLs, and each one's `.sig`, never change:
+
+- `https://dilla-chat.github.io/dilla/beta/desktop-beta.json` (frozen, with `beta/appcast-arm64.xml`)
+- `https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json` (frozen after alpha.28)
+- `https://dilla-chat.github.io/dilla/releases/releases.json`
+
+`https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json` is the current desktop feed, and the one `dillad`'s
+`gpui-alpha` download channel reads.
+
+A job that publishes a folder clones the branch, commits only its own folder as `github-actions[bot]`, pushes a plain
+fast-forward (never a force push; the branch has a rule that forbids it and forbids deleting it), and then waits for
+the live site to serve exactly those bytes. All of them run one at a time, in the `pages` concurrency group.
+
+### The releases feed
+
+"releases feed" (`releases-feed.yml`) signs `releases/releases.json`: dilla's newest 20 server and desktop releases
+and their notes. It runs by itself when "server release" or "desktop sign" completes, or by hand: **Actions, "releases
+feed", Run workflow, on `main`**. A hand run re-signs the list from the API and changes nothing else.
+
+- **What is listed.** A keyless step lists only vetted releases and skips any other with a warning that names its
+  tag. A release is vetted when `github-actions[bot]` made it, its tag's commit is on `main`, and its release
+  workflow succeeded for that tag and commit. A step that has only the key, and no network, then signs that list.
+- **Tags no rule knows.** An entry whose tag `dillad` does not recognise is skipped, never an error, and the rest of
+  the list is still read. That is why a server must be upgraded to a release that knows the new tag forms
+  (`v0.1.0-gpui17`) before `server-v0.2.0` is listed: an older server stops showing the releases channel.
+- **Accepted trust assumptions**, both at the trust level of write access: anyone with write access can still edit a
+  vetted release's notes after publication, and the next signing run lists the edit; and a maintainer who publishes a
+  bot-made draft by hand gets it listed.
+
+### When a feed is missing from the live site
+
+Every job that publishes a folder checks the live site after it pushes, and fails loudly when the bytes are not
+served. Find the message in the failed job and follow it:
+
+- **"desktop/ serves X, but the newest vetted desktop release is Y".** The desktop release's `feed` job was
+  cancelled, or never ran. Re-run that "desktop sign" run's `feed` job (Actions, that run, `feed`, Re-run) within 3
+  days. After that the only fix is the next desktop release.
+- **"releases.json does not list the newest vetted releases".** A "releases feed" run was cancelled, or a release
+  landed in between. Run "releases feed" by hand on `main` as above. If it fails because a desktop `feed` job has not
+  finished yet, run it again once that job is done.
+- **The live site still serves the old bytes and the job times out after about five minutes.** The push worked, but
+  GitHub did not build the site. Ask for a build, then re-run the failed job:
+
+  ```sh
+  gh api -X POST repos/dilla-chat/dilla/pages/builds
+  ```
+
+- **The push is refused.** A branch rule is blocking a plain fast-forward push to `gh-pages`. The branch must carry
+  exactly two rules, "no deletion" and "no non-fast-forward": check them with
+  `gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'`, which must print
+  `["deletion","non_fast_forward"]`.
+- **Never** switch the site back to a workflow deploy, delete `gh-pages` or force-push it: nothing else deploys the
+  site any more, and the feeds are what keeps installed apps updating. Fix a wrong file by committing the right bytes
+  on top of the branch's tip with your own credentials, as a plain fast-forward, touching only the wrong files; then
+  ask for a build and re-check the live URLs.
+
+A "desktop sign" job that waits for a deployment reviewer or a wait timer would hold both pushing jobs; the
+`desktop-release` environment has neither today.

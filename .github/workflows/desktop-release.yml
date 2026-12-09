@@ -28,7 +28,7 @@ name: desktop release
 #
 # workflow_dispatch rebuilds the release of an existing tag that has none yet (say, after a failed run): choose the
 # tag itself as the ref in "Use workflow from" and type the same tag; the tag job refuses a mismatch. A release that
-# already exists (draft or published) is refused; delete a draft first to rebuild it (clients/desktop/RELEASING.md).
+# already exists (draft or published) is refused; delete a draft first to rebuild it (RELEASING.md).
 on:
   push:
     tags: ['desktop-gpui-v*', 'desktop-v*']
@@ -101,6 +101,15 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then echo "release $TAG already exists; delete its draft first to rebuild it"; exit 1; fi
+      # Every desktop release has its notes written first, as docs/releases/desktop/<version>.md; only the dry-run
+      # version has none. check-release-notes.mjs (the docs job) checks the file's Wire line.
+      - name: The release has its notes
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          if [ "$VERSION" != 0.0.0-alpha.0 ] && [ ! -f "docs/releases/desktop/$VERSION.md" ]; then
+            echo "write docs/releases/desktop/$VERSION.md before releasing $VERSION"; exit 1
+          fi
 
   build-linux:
     runs-on: ubuntu-24.04
@@ -282,7 +291,10 @@ jobs:
       - name: Release notes
         env:
           SHA: ${{ needs.tag.outputs.sha }}
-        run: node scripts/desktop-gpui-release-notes.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/notes.md"
+        run: |
+          args=("$VERSION" "$SHA")
+          if [ -f "docs/releases/desktop/$VERSION.md" ]; then args+=("docs/releases/desktop/$VERSION.md"); fi
+          node scripts/desktop-gpui-release-notes.mjs "${args[@]}" > "$RUNNER_TEMP/notes.md"
       # A draft: a published release is immutable, so desktop-sign.yml publishes it once the macOS and Windows
       # files are attached too. This workflow never publishes.
       - name: Create the draft prerelease with every asset

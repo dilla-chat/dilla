@@ -391,7 +391,13 @@ the releases page.
 | Value | Feed | Feed `channel` | Release tag | Platforms |
 |---|---|---|---|---|
 | `beta` (default) | `https://dilla-chat.github.io/dilla/beta/desktop-beta.json` | `beta` | `desktop-v<X.Y.Z-beta.N>` | `linux-appimage`, `linux-deb`, `linux-rpm`, `linux-aur`, `mac-arm64`, `win-x64` (`…-win-x64.exe`) |
-| `gpui-alpha` | `https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json` | `alpha` | `desktop-gpui-v<X.Y.Z-alpha.N>` | the same, plus `linux-tar` (`…-linux-x64.tar.gz`); `win-x64` is `…-win-x64-setup.exe` |
+| `gpui-alpha` | `https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json` | `alpha` | `desktop-v<X.Y.Z-alpha.N>` (`desktop-gpui-v<X.Y.Z-alpha.N>` up to alpha.28) | the same, plus `linux-tar` (`…-linux-x64.tar.gz`); `win-x64` is `…-win-x64-setup.exe` |
+
+The `gpui-alpha` feed moved to `desktop/` when releases were split into a server line and a desktop line: each of its
+entries names the exact tag its download comes from, so the redirect works for both tag forms. The older URLs stay
+as they were and are never rewritten, because installed apps and servers read them: `gpui-alpha/desktop-gpui-alpha.json`
+is frozen on `desktop-gpui-v0.2.0-alpha.28`, and `beta/desktop-beta.json` on Electron beta.5. Release notes for each
+release are in the release itself on GitHub; [RELEASING.md](../../RELEASING.md) describes how releases are made.
 
 Both feeds are signed with the same key. The `channel` field and the version form keep them apart, so a `gpui-alpha`
 server never serves a beta document, and a `beta` server never serves a GPUI one. An unknown value stops `serve`

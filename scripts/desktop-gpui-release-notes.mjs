@@ -4,8 +4,12 @@
 // are tagged desktop-v<version>, or desktop-gpui-v<version> in the old format (release split); the previous one is the
 // highest version at or above 0.2.0 among both, below this one and an ancestor of its commit.
 //
-// Usage: desktop-gpui-release-notes.mjs <version> <commit>   (in a full clone: it reads the tags and the log)
+// Notes written by hand for the release (docs/releases/desktop/<version>.md) come first when given; the generated text
+// follows them.
+//
+// Usage: desktop-gpui-release-notes.mjs <version> <commit> [curated notes file]   (in a full clone: it reads the tags and the log)
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { linuxPackageVersion } from './desktop-gpui-aur.mjs';
@@ -37,10 +41,12 @@ export function pullRequests(subjects) {
   return subjects.map((s) => s.trim()).filter((s) => /\(#\d+\)$/.test(s) && !seen.has(s) && seen.add(s));
 }
 
-export function releaseNotes(version, { subjects = [], previousTag = null } = {}) {
+export function releaseNotes(version, { subjects = [], previousTag = null, curated = '' } = {}) {
   const rows = installRows(version);
   const prs = pullRequests(subjects);
+  const hand = curated.replace(/\n+$/, '');
   return [
+    ...(hand ? [hand, ''] : []),
     BANNER,
     '',
     '## Install',
@@ -119,14 +125,14 @@ function previousTag(version, commit) {
 
 // Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [version, commit] = process.argv.slice(2);
+  const [version, commit, curatedFile] = process.argv.slice(2);
   if (!version || !/^[0-9a-f]{40}$/.test(commit ?? '')) {
-    console.error('usage: desktop-gpui-release-notes.mjs <version> <commit sha>');
+    console.error('usage: desktop-gpui-release-notes.mjs <version> <commit sha> [curated notes file]');
     process.exit(1);
   }
   const prev = previousTag(version, commit);
   const range = prev ? `${prev}..${commit}` : commit;
   // Without a previous alpha, only this commit's subject: the whole history is not this release's change list.
   const subjects = execFileSync('git', ['log', '--format=%s', ...(prev ? [] : ['-1']), range], { encoding: 'utf8' }).split('\n');
-  process.stdout.write(releaseNotes(version, { subjects, previousTag: prev }));
+  process.stdout.write(releaseNotes(version, { subjects, previousTag: prev, curated: curatedFile ? readFileSync(curatedFile, 'utf8') : '' }));
 }

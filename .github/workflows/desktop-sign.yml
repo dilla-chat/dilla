@@ -40,7 +40,7 @@
 #
 # Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
 # without re-running it). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step
-# and the feed job) are in clients/desktop/RELEASING.md.
+# and the feed job) are in RELEASING.md.
 name: desktop sign
 on:
   workflow_run:

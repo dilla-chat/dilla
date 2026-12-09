@@ -78,6 +78,7 @@ jobs:
       # The repository is public: no tracked file may name the maintainer's own deployment.
       - run: npm run check:private-refs
       # Hand-written release notes after v0.1.0-gpui7 never state byte identity: the release workflow generates it.
+      # Every notes file under docs/releases states its wire on one line, and the newest of each product states the current one.
       - run: npm run check:release-notes
       # The workflow checker against the real tree; it reads the Go tests for the race and Postgres rules, so it
       # must run whatever the change was.

@@ -269,7 +269,7 @@ export async function releasesFolder(signedDir, branchFolder, outDir, { trust, n
  *     server release; that desktop-sign run then ends cancelled and starts no releases-feed run of its own): the next
  *     releases-feed run's watchDesktop check fails when the newest desktop release was published before its list was
  *     signed, and warns when after.
- * Either fails here, naming the recovery (clients/desktop/RELEASING.md), instead of passing silently.
+ * Either fails here, naming the recovery (RELEASING.md), instead of passing silently.
  * Returns `{ versions: { folder: version }, releaseTags, signedAt }` for what the live site serves.
  */
 export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), now, truth, watchDesktop = false, warn = (line) => console.log(`::warning::${line}`) } = {}) {
@@ -326,7 +326,7 @@ export function checkTruth({ versions = {}, releaseTags, signedAt }, { releaseTa
   for (const [folder, version] of Object.entries(versions)) {
     if (desktopVersion === null || version === desktopVersion) continue;
     if (!after(desktopTag)) {
-      throw new Error(`${folder}/ serves ${version}, but the newest vetted desktop release is ${desktopVersion}: its feed was not committed; re-run the cancelled feed job of that release's desktop-sign run (clients/desktop/RELEASING.md)`);
+      throw new Error(`${folder}/ serves ${version}, but the newest vetted desktop release is ${desktopVersion}: its feed was not committed; re-run the cancelled feed job of that release's desktop-sign run (RELEASING.md)`);
     }
     warn(`desktop release ${desktopVersion} was published after this run signed its releases list; its own feed job commits and checks it`);
   }
@@ -338,7 +338,7 @@ export function checkTruth({ versions = {}, releaseTags, signedAt }, { releaseTa
     const missing = expected.filter((tag) => !releaseTags.includes(tag));
     const extra = releaseTags.filter((tag) => !want.includes(tag));
     const diff = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not vetted or no longer newest: ${extra.join(', ')}` : ''].filter(Boolean).join('; ') || 'order differs';
-    throw new Error(`releases.json does not list the newest vetted releases (${diff}): re-run the releases feed workflow (clients/desktop/RELEASING.md)`);
+    throw new Error(`releases.json does not list the newest vetted releases (${diff}): re-run the releases feed workflow (RELEASING.md)`);
   }
   for (const tag of newer) warn(`${tag} was published after this run signed its releases list; the releases-feed run queued after this one checks it`);
 }

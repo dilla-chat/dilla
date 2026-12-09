@@ -112,6 +112,15 @@ test('a notes file after gpui7 that says byte-identical fails', () => {
   assert.match(problems[1], /v0\.1\.0-gpui9\.md:1:/);
 });
 
+test('a server notes file under docs/releases/server that says byte-identical fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'srn-'));
+  mkdirSync(join(dir, 'docs', 'releases', 'server'), { recursive: true });
+  writeFileSync(join(dir, 'docs', 'releases', 'server', '0.2.0.md'), 'Wire: 7\n\nThe core is byte-identical.\n');
+  const problems = byteIdentityProblems(dir);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /docs\/releases\/server\/0\.2\.0\.md:3:/);
+});
+
 test('gpui7 and older notes are history', () => {
   assert.deepEqual(byteIdentityProblems(root({ 'v0.1.0-gpui7.md': 'The core is byte-identical.\n', 'v0.1.0-gpui8.md': 'Fixes.\n' })), []);
 });

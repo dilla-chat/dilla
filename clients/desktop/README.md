@@ -8,8 +8,8 @@ Crates: `dilla-client` (store, keychain, HTTP, gateway, sync, calls), `dilla-med
 
 ## Releasing
 
-Linux alphas are released from a `desktop-gpui-v<X.Y.Z>-alpha.<N>` tag by `.github/workflows/desktop-gpui-release.yml`;
-see [RELEASING.md](RELEASING.md). The packaging inputs (desktop entry, metainfo, icons, nfpm config, AppRun) are in
+Alphas are released from a `desktop-v<X.Y.Z>-alpha.<N>` tag by `.github/workflows/desktop-release.yml` and `desktop-sign.yml`;
+see [RELEASING.md](../../RELEASING.md). The packaging inputs (desktop entry, metainfo, icons, nfpm config, AppRun) are in
 `packaging/linux/`.
 
 ## Building

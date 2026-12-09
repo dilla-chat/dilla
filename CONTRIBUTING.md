@@ -125,7 +125,7 @@ build does not keep the other jobs busy. The watchdog ignores a job that GitHub 
 calls fail, it stops watching with a warning and never cancels a run.
 
 `scripts/retry-on.mjs` retries a command, at most three attempts, only when its output matches a known network error.
-It wraps `go mod download` in every Go job (`release.yml` included) and the macOS notarization staple in the native
+It wraps `go mod download` in every Go job (`server-release.yml` included) and the macOS notarization staple in the native
 desktop build (a retry notarizes again, so only the Apple service errors qualify). Evidence uploads run only when the
 evidence exists.
 
@@ -133,15 +133,19 @@ evidence exists.
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
 is never re-run.
 
-A release needs a green run of its own workflow on the tagged commit's tree. For `release.yml` that is a `server` run that
+A release needs a green run of its own workflow on the tagged commit's tree. For `server-release.yml` that is a `server` run that
 is a push to `main`, never a pull request run (`scripts/server-release-gate.mjs`, which waits up to 150
 minutes for the commit's `server` run while it is still queued or in progress). The desktop client's tag workflow needs a
 green nightly- or release-tier `desktop-gpui` run on the tree, dispatches one itself when there is none, and refuses
 while a `ci-nightly` issue is open. The tiers and the recovery for a refused gate are in `docs/dev/testing.md`.
-A `v*` tag on a main commit from before this change runs that commit's own `release.yml`, which has no server gate.
+A `v*` tag on a main commit from before this change runs that commit's own `server-release.yml`, which has no server gate.
 
-Server release notes are written by hand: `release.yml` uses `docs/deploy/releases/<tag>.md` as the release body when it
-exists (draft it in `docs/deploy/releases/unreleased.md` and rename it when the tag is cut). Checklist for the notes:
+Release notes are written by hand, one file per release and product: `docs/releases/server/<version>.md` and
+`docs/releases/desktop/<version>.md`, where `<version>` is the tag without its prefix (`0.2.0`, `0.2.0-alpha.29`).
+`server-release.yml` uses the server file as the release body when it exists (a tag from before the split uses
+`docs/deploy/releases/<tag>.md`); `desktop-release.yml` refuses a tag with no desktop file. Each file has exactly one
+`Wire: <N>` line, and the newest of each product must name the wire the code speaks (`npm run check:release-notes`).
+Tags, gates, signing, the Pages feeds and recovery are in [RELEASING.md](RELEASING.md). Checklist for the notes:
 
 - If `deploy/dilla.service` (or the copies `install.sh` and `install-bot.sh` embed) changed since the previous tag, say
   so, say what the change trades, and say that `install.sh --upgrade` and `install-bot.sh --upgrade` of the release

@@ -65,3 +65,13 @@ test('versions compare by their numbers and prerelease identifiers, never as str
   assert.ok(compareVersions('0.2.0-alpha.1', '0.2.0-beta') < 0);
   assert.equal(compareVersions('1.0.0-alpha.1', '1.0.0-alpha.1'), 0);
 });
+
+test('the curated notes come before the change list', () => {
+  const curated = '# Dilla desktop alpha.1\n\nWire: 7\n\nWhat changed for you.\n';
+  const notes = releaseNotes(V, { curated, subjects: ['A change (#1)'], previousTag: 'desktop-v0.2.0-alpha.0' });
+  assert.ok(notes.startsWith('# Dilla desktop alpha.1\n\nWire: 7\n\nWhat changed for you.\n\n'), 'the curated text is first');
+  assert.ok(notes.indexOf('What changed for you.') < notes.indexOf(BANNER));
+  assert.ok(notes.indexOf('What changed for you.') < notes.indexOf('## Changes since'));
+  assert.equal(releaseNotes(V, { curated }).split('Wire: 7').length, 2, 'the curated text appears once');
+  assert.ok(releaseNotes(V).startsWith(`${BANNER}\n`), 'without curated text the banner stays first');
+});

@@ -1,7 +1,7 @@
 # Dilla desktop
 
 The desktop client is the native Rust/GPUI program in `clients/desktop`. It is released as an **alpha**
-(`desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
+(tags `desktop-v0.2.0-alpha.N`; up to alpha.28 they were `desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
 hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows an installer ([Install on macOS and
 Windows](#install-on-macos-and-windows)). From the first signed alpha on it checks for updates itself (the tray's
 "Check for updates").
@@ -121,7 +121,7 @@ thread's pane has **Load earlier** for a long thread.
 ### Install the Linux alpha
 
 Download the files from the newest
-[`desktop-gpui-v…` release](https://github.com/dilla-chat/dilla/releases?q=desktop-gpui&expanded=true) (the release
+[`desktop-v…` release](https://github.com/dilla-chat/dilla/releases?q=desktop-v0.2&expanded=true) (the release
 notes carry the same table). `<v>` is the release's version, for example `0.2.0-alpha.2`.
 
 | System | File | Install |
@@ -329,7 +329,9 @@ what the client still does not do.
   uninstall). A second launch hands the link to the running app and exits. An AppImage registers it only through an
   integration tool such as AppImageLauncher or appimaged; the tar.gz does not register it. Passing the link on the
   command line works everywhere.
-- **Updater and packaging:** from the first signed alpha on, the app checks its signed update feed at start, every 6
+- **Updater and packaging:** from the first signed alpha on, the app checks its signed update feed (published with each
+  release on the project's GitHub Pages site; alpha.28 and later read the current feed, and alpha.28 is the last
+  release the older feed points to, so an older alpha updates to alpha.28 first) at start, every 6
   hours and on the tray's "Check for updates". An AppImage, the macOS app in a folder you can write to and the Windows
   per-user install download the update, check it (the feed's signature, the file's size and SHA-512, and on macOS the
   Developer ID signature) and offer "Restart to update"; the restart asks first when a call or unsent text would be

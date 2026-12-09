@@ -272,6 +272,11 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
 const UNRUN_READERS = [];
 const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', e2e: 'desktop', packages: 'desktop' };
 const READER_PATH_AREA = {};
+/** The directory (repo-relative) of the crate a source file belongs to: the nearest parent holding a Cargo.toml. */
+function crateDir(file) {
+  for (let dir = dirname(file); dir !== '.'; dir = dirname(dir)) if (existsSync(join(REPO_ROOT, dir, 'Cargo.toml'))) return dir;
+  return null;
+}
 function relativeReads(file, text) {
   const reads = [];
   if (file.endsWith('.go')) {
@@ -281,6 +286,11 @@ function relativeReads(file, text) {
     }
   } else if (file.endsWith('.rs')) {
     for (const m of text.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) reads.push(m[1]);
+    // include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x")): the path is relative to the crate's own directory.
+    const manifestDir = crateDir(file);
+    for (const m of text.matchAll(/include_(?:str|bytes)!\(\s*concat!\(\s*env!\("CARGO_MANIFEST_DIR"\)\s*,\s*"\/([^"]+)"/g)) {
+      if (manifestDir !== null) reads.push(relative(dirname(file), join(manifestDir, m[1])).replace(/^(?!\.\.)/, './'));
+    }
   } else {
     for (const m of text.matchAll(/new URL\(\s*[`'"]((?:\.\.\/)+[^`'"]*)[`'"]/g)) reads.push(m[1]);
   }
@@ -311,6 +321,7 @@ test('every path the code reads from another place is covered by a rule', () => 
   assert.ok(found.some((f) => f.target === 'clients/desktop/design/tokens.css'), 'the scan sees the Go test that reads the tokens');
   assert.ok(found.some((f) => f.target === 'docs/design/flows/06-voice.md'), 'the scan sees the strings tests that read the flows');
   assert.ok(found.some((f) => f.target === 'protocol/vectors/envelope.json'), 'the scan sees include_str! of a vector file');
+  assert.ok(found.some((f) => f.target === 'docs/deploy/releases/v0.1.0-gpui14.md'), 'the scan sees include_str! of a path under CARGO_MANIFEST_DIR');
   const uncovered = found.filter((f) => !areasFor([f.probe])[f.area]);
   assert.deepEqual(uncovered.map((f) => `${f.file} reads ${f.target}: a change there does not run ${f.area}`), []);
 });

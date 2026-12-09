@@ -136,7 +136,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   if (env.GITHUB_EVENT_NAME !== 'workflow_run' || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_WORKFLOW_REF !== `${repo}/${SIGN_WORKFLOW}@refs/heads/main`) {
     throw new Error(`the gate runs only as main's workflow_run of ${SIGN_WORKFLOW}`);
   }
-  if (env.GITHUB_RUN_ATTEMPT !== '1') throw new Error(`the gate refuses a re-run (attempt ${JSON.stringify(env.GITHUB_RUN_ATTEMPT ?? null)}): a keyed run runs once; see clients/desktop/RELEASING.md for recovery`);
+  if (env.GITHUB_RUN_ATTEMPT !== '1') throw new Error(`the gate refuses a re-run (attempt ${JSON.stringify(env.GITHUB_RUN_ATTEMPT ?? null)}): a keyed run runs once; see RELEASING.md for recovery`);
   if (!RUN_ID.test(env.GITHUB_RUN_ID ?? '')) throw new Error('invalid GITHUB_RUN_ID');
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is not set');
   if (!env.GH_TOKEN) throw new Error('GH_TOKEN is required');
