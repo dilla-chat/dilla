@@ -177,7 +177,7 @@ mod tests {
         );
         assert_ne!(k_header(&rk), k_backup(&rk));
     }
-    /// L-CORE-28: the vectors packages/client-core/src/recovery-key.test.ts asserts byte for byte.
+    /// L-CORE-28: the shared vectors (the retired web client's recovery-key test asserted them byte for byte).
     #[test]
     fn recovery_key_normalise_reproduces_the_shared_vectors() {
         assert_eq!(recovery_key_normalise("abcd-efgh"), "ABCDEFGH");

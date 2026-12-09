@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { run, shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, run, shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -59,7 +59,7 @@ test('a cancelled run with a starved job does not rerun', async () => {
 });
 
 test('a starved job plus a failed aggregate reruns', () => {
-  for (const name of ['server-ok', 'desktop-ok', 'ci-watchdog']) {
+  for (const name of ['server-ok', 'desktop-gpui-ok', 'ci-watchdog']) {
     assert.equal(shouldRerun({ attempt: 1, conclusion: 'failure', jobs: [starved(), job(name, { conclusion: 'failure' })] }), true, name);
   }
 });
@@ -137,4 +137,8 @@ test('the script runs from a checkout whose path a file:// URL has to percent-en
   } finally {
     rmSync(dirname(dir), { recursive: true, force: true });
   }
+});
+
+test('the aggregate jobs are the server and desktop-gpui ok checks and the watchdog', () => {
+  assert.deepEqual(AGGREGATE_JOBS, ['server-ok', 'desktop-gpui-ok', 'ci-watchdog']);
 });

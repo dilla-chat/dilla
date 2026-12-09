@@ -1,5 +1,5 @@
 /**
- * The block-YAML subset the CI workflows (.github/workflows/server.yml, desktop-ci.yml) are written in, parsed without
+ * The block-YAML subset the CI workflows (.github/workflows/server.yml, release.yml) are written in, parsed without
  * a dependency (scripts/ci-local.mjs runs before `npm ci` has to, and scripts/check-ci-workflow.mjs runs it in the docs
  * job): block mappings and sequences,
  * `- key: value` items, `|`/`|-`/`>`/`>-` block scalars, `[a, b]` flow sequences, one-line `{ k: v, … }` flow mappings

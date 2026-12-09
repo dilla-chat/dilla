@@ -50,29 +50,13 @@ export const REQUIRED_JOBS = {
     'go-postgres',
     'go-release',
   ],
-  desktop: [
-    'changes',
-    'ci-watchdog',
-    'desktop-work-complete',
-    'desktop-ok',
-    'node',
-    'ui',
-    'rust-native',
-    'rust-wasm-node',
-    'rust-wasi',
-    'browser-spike',
-    'browser-media',
-    // Build the core-worker harness once for the shared encrypted-core integration (BROWSER_WEB_JOBS below).
-    'core-harness',
-    // core-integration: BROWSER_WEB_JOBS.
-  ],
 };
 
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
 export const NIGHTLY_CRON = '17 2 * * *';
 
-// The watcher runs for every trusted event; a scheduled run is one (GitHub starts it on main), so desktop-ok
-// keeps failing a skipped watcher there.
+// The watcher runs for every trusted event; a scheduled run is one (GitHub starts it on main), so a nightly
+// workflow's ok check keeps failing a skipped watcher there.
 const watchdogIf = (workflow) => `    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || ${WORKFLOWS[workflow].nightly ? "github.event_name == 'schedule' || " : ''}(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)`;
 
 /** A workflow's file name, for messages. */
@@ -109,13 +93,6 @@ const FORBIDDEN = [
 export const NON_RACE_STEP =
   "go test -timeout 5m ./cmd/dilla-loadrig ./cmd/dilla-mediabot ./internal/media ./internal/sfu -run 'TestALoopbackCellDecryptsEverything|TestTwoBotsDecryptEachOtherThroughTheSFU|TestGoPublisherToGoSubscriberDecryptsThroughTheSFU|TestTheSFUOfferCarriesOnlyTheDillaCodecs|TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'";
 
-/** Shared core-worker/OPFS integration runs in Chromium. */
-export const WEB_SHARDS = 6;
-export const BROWSER_WEB_JOBS = {
-  'core-integration': { engine: 'chromium', suite: 'core', shard: null, timeout: 20 },
-};
-export const MIN_BROWSER_WEB_TIMEOUT = 20;
-
 /**
  * The sharded Go jobs (GO_SHARD_SETS in scripts/go-shard.mjs): each is a matrix of its set's shard count whose one test
  * step hands its `go test` flags to the partitioner. The partitioner checks the union of the shards before it runs a
@@ -136,48 +113,6 @@ export function goShardMatrix(set) {
   return `    strategy:\n      fail-fast: true\n      matrix:\n        shard: [${shards}]\n`;
 }
 
-/** The testkit binary's env line, which every suite step that drives the native peer carries. */
-const TESTKIT_ENV = 'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit';
-
-/** The one suite command a browser job runs, a shard of the web suite carrying its `--shard=i/WEB_SHARDS` flag. */
-export function browserSuiteCommand({ engine, suite, shard }) {
-  return `npm run test:e2e:${suite}:${engine} -w @dilla/e2e${shard === null ? '' : ` -- --shard=${shard}/${WEB_SHARDS}`}`;
-}
-
-/** The steps every browser job must carry: the four downloads, its one engine, its one suite, its own artifact. */
-function browserWebSteps(job, spec) {
-  return [
-    `timeout-minutes: ${spec.timeout}`,
-    'name: dilla-core-wasi',
-    'path: internal/mlswasi/testdata',
-    'name: dilla-testkit',
-    'name: dilla-core-harness',
-    'path: packages/client-core/harness-dist',
-    `npx playwright install --with-deps ${spec.engine}`,
-    browserSuiteCommand(spec),
-    // The suite step's own env and (for Firefox) the audio server are checked as steps, not as substrings: checkSuiteSteps.
-    TESTKIT_ENV,
-    "if: failure() && hashFiles('e2e/test-results/**') != ''",
-    // upload-artifact v4+ refuses a duplicate name within a run: one artifact name per job.
-    `name: browser-web-results-${job}`,
-    'path: e2e/test-results',
-  ];
-}
-
-/** L-CI-22: the seven web-2c story families, shot at 1280×800 and at 360×740, each command a whole step of its own. */
-const UI_PREFIXES_2C = 'trust-safetycompare-- trust-trustalert-- search-searchpalette-- status-typingindicator-- settings-diagnosticspanel-- shell-tabhand-over-- screens-trustandpolish--';
-export const UI_SHOTS_2C = [
-  `node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/desktop ${UI_PREFIXES_2C}`,
-  `node packages/ui/scripts/shoot-stories.mjs 6027 target/ui-screens/web-2c/phone ${UI_PREFIXES_2C} --viewport=360x740`,
-];
-
-/** web-3 task 11: the voice, ring and media-player story families at both viewports, uploaded from target/ui-screens/web-3. */
-const UI_PREFIXES_3 = 'voice- media-mediaplayer-- screens-voice--';
-export const UI_SHOTS_3 = [
-  `node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/desktop ${UI_PREFIXES_3}`,
-  `node packages/ui/scripts/shoot-stories.mjs 6038 target/ui-screens/web-3/phone ${UI_PREFIXES_3} --viewport=360x740`,
-];
-
 /** One load-bearing command per job, so a silently gutted job is caught; a job carries them in either workflow. */
 const REQUIRED_STEPS = {
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
@@ -191,13 +126,20 @@ const REQUIRED_STEPS = {
   ],
   // The cheap docs gates, for every change.
   // Their unit tests and the real checks against the real files; check:ci reads the Go tree for the race and Postgres rules.
-  docs: ['npm run test:docs-check', 'npm run test:brief-check', 'npm run test:copy-check', 'npm run check:docs', 'npm run check:brief', 'npm run check:copy', 'npm run check:docs-shots', 'npm run check:private-refs', 'npm run check:ci'],
+  docs: ['npm run test:docs-check', 'npm run test:brief-check', 'npm run test:copy-check', 'npm run check:docs', 'npm run check:brief', 'npm run check:copy', 'npm run check:docs-shots', 'npm run check:private-refs', 'npm run check:ci', 'npm run test:ci-check'],
   // release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow runs their tests (and
   // shellcheck, which the runner image carries) and the Bot operation drift guard.
-  'server-scripts': ['npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh'],
+  // Desktop merge security review M2: internal/desktopauth/browser.js (go:embed) is generated from
+  // internal/desktopauth/browser/*.ts, and a stale copy would ship passkey code its sources no longer have.
+  // The profile-text tables step regenerates them against the pinned Unicode inputs; it and their cache need the text area.
+  'server-scripts': [
+    'npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth',
+    'npm test -w @dilla/protocol-vectors',
+    "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",
+    "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\"",
+  ],
   // The final gate of each workflow runs regardless of dependency results, alongside its no-op completion barrier.
   'server-ok': ["contains(needs.*.result, 'failure')", "contains(needs.*.result, 'cancelled')"],
-  'desktop-ok': ["contains(needs.*.result, 'failure')", "contains(needs.*.result, 'cancelled')"],
   // The testkit artifact hand-off: rust-native builds and uploads it, go downloads it.
   'rust-native': [
     'cargo fmt --all --check',
@@ -213,24 +155,6 @@ const REQUIRED_STEPS = {
     "if: needs.changes.outputs.core != 'false'\n        run: cargo clippy --workspace",
     "if: needs.changes.outputs.core != 'false'\n        run: |\n          sudo prlimit --pid \"$$\" --memlock=268435456:268435456\n          cargo test --workspace",
   ],
-  'rust-wasm-node': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors',
-    // Ruling 40/task 26: lint wasm-only modules and typecheck the browser wrapper.
-    'cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings',
-    '- run: rustup show active-toolchain',
-    // Task 17 (dilla-media): the media worker's wasm-backed tests, the BaseE2EEManager type contract and the
-    // JS half of the signalling-schema contract (DEV-66) run where the web wasm is built.
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    // web-1 task 2, C16: the browser core is built with the size profile and gated by L-CI-02.
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg',
-    'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm',
-    'npm run typecheck -w @dilla/media',
-    'npm run typecheck -w @dilla/core-wasm',
-    'npm run test:wasm -w @dilla/media',
-    'npm run check:schema -w @dilla/media',
-  ],
   // Each entry must be a string the job carries and no other step of that job already contains.
   // `'dilla-core-wasi'` would be useless here: the cargo build line above already contains it, so the
   // artifact's `name:` would go unchecked. The three `with:` lines are named in full instead, which is
@@ -243,73 +167,11 @@ const REQUIRED_STEPS = {
     'path: target/wasm32-wasip1/release/dilla_core_wasi.wasm',
     'if-no-files-found: error',
   ],
-  // The repository's pattern is that every scripts/check-*.mjs gate runs its own unit tests in the
-  // `node` job (test:docs-check, test:brief-check, test:copy-check). This gate enforces that for
-  // itself, so it cannot silently rot.
-  // Task 26: exercise the manifest writer beside the other script gates.
-  // Desktop merge security review M2: internal/desktopauth/browser.js (go:embed) is generated from the web client's
-  // webauthn.ts, and a stale copy would ship passkey code the web client no longer has.
-  node: ["- if: needs.changes.outputs.web != 'false'\n        run: npm test\n        env:\n          DILLA_UCD_DIR: ${{ runner.temp }}/ucd", "name: vectors are up to date\n        if: needs.changes.outputs.web != 'false'", 'npm run test:css-check', 'npm run check:css', 'npm run check:desktop-auth', 'npm run test:ci-check', 'npm run test:wasm-size-check', 'npm run test:manifest-writer', "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.web != 'false' || needs.changes.outputs.text != 'false'", "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\""],
-  // Task 26/F16 (web-1), task 23 (web-2a), task 11 (web-2b): capture the seven story groups and three web-2b-only prefixes in all three themes.
-  // Task 11 (web-2c, L-CI-22): the web-2c families at both viewports go up as a second artifact, both directories named.
-  ui: [
-    'node packages/ui/scripts/shoot-stories.mjs 6016 target/ui-screens/web-2b form- ceremony- shell- conversation- settings- screens- primitives-channelrow-- conversation-messagetoolbar-- conversation-attachmentcard-- screens-conversation--', 'name: ui-screens', 'path: target/ui-screens/web-2b',
-    'name: ui-screens-web-2c', 'target/ui-screens/web-2c/desktop/**', 'target/ui-screens/web-2c/phone/**',
-    // web-3 task 11: the voice families go up as a third artifact, from the web-3 directory.
-    'name: ui-screens-web-3', 'path: target/ui-screens/web-3/**',
-  ],
   vectors: [
     'npm run vectors',
     'git diff --exit-code -- protocol/vectors',
     'cargo run -p dilla-testkit --bin dilla-testkit --locked -- vectors',
   ],
-  // Only the matrix run: it already includes the chromium project, so also running `test:e2e` would
-  // execute the 10-hand-over test twice per CI run for no added signal.
-  'browser-spike': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg',
-    'npm run test:e2e:matrix -w @dilla/e2e',
-    'timeout-minutes: 20',
-  ],
-  'browser-media': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
-    "if: failure() && hashFiles('e2e/test-results/**') != ''",
-    'name: browser-media-results',
-    'path: e2e/test-results',
-    'if-no-files-found: error',
-    'timeout-minutes: 25',
-    'name: dilla-core-wasi',
-    'path: internal/mlswasi/testdata',
-    'name: dilla-testkit',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-    'node packages/media/scripts/extract-rnnoise-wasm.mjs',
-    'npx playwright install --with-deps chromium',
-    'sh scripts/ci-audio-server.sh',
-    'npm run test:e2e:media -w @dilla/e2e',
-    'unsupported-sfu-codec.spec.ts',
-    "DILLA_MEDIA_SFU_AV1: '1'",
-    'DILLA_TESTKIT: ${{ github.workspace }}/artifacts/dilla-testkit',
-  ],
-  // Task 26/C9: the core-worker browser suite consumes this build artifact.
-  'core-harness': [
-    'bash scripts/install-ci-tool.sh wasm-bindgen',
-    'bash scripts/install-ci-tool.sh wasm-pack',
-    'timeout-minutes: 15',
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg',
-    'node scripts/check-wasm-size.mjs packages/core-wasm/pkg/dilla_core_wasm_bg.wasm',
-    'npm run typecheck -w @dilla/client-core',
-    'npm run typecheck -w @dilla/web',
-    'npm run typecheck:e2e',
-    'npm run build:harness -w @dilla/client-core',
-    'name: dilla-core-harness',
-    'path: packages/client-core/harness-dist/',
-  ],
-  // Task 26/C18: each engine and the native peer against the downloaded web and core builds, one job per engine.
-  ...Object.fromEntries(Object.entries(BROWSER_WEB_JOBS).map(([job, spec]) => [job, browserWebSteps(job, spec)])),
   deny: ['cargo deny --all-features check advisories bans licenses sources'],
   // Ruling M. The download lines are the hand-off from `rust-wasi`: without the download, or with it landing anywhere
   // but `internal/mlswasi/testdata`, the wazero tests skip themselves and the job is green having proved nothing. The
@@ -747,35 +609,6 @@ export function checkGoModuleDownloads(jobs, problems, file) {
   }
 }
 
-/**
- * Each browser job is a `run:` step of its own for its one suite, carrying the testkit binary in its own env, and it runs
- * no other `test:e2e` suite (a job folded back into several suites would hide a split job's budget). In Firefox an
- * audio-server `run:` step comes before the web and voice suites (headless Firefox's AudioContext stays suspended
- * without one, as in browser-media; web3.9 CI2: the web suite places calls too, and a suspended context reads no level, so
- * the fake microphone's tone counts as speech). Matched on steps, never on substrings, so a commented-out step or a
- * comment naming the command satisfies nothing.
- */
-function checkSuiteSteps(jobs, problems, file) {
-  for (const [job, spec] of Object.entries(BROWSER_WEB_JOBS)) {
-    if (!(job in jobs)) continue;
-    const steps = jobSteps(jobs[job]);
-    const command = browserSuiteCommand(spec);
-    const suiteAt = steps.findIndex((s) => s[0] === `run: ${command}`);
-    if (suiteAt < 0) problems.push(`${file}: job "${job}" is missing: ${command} (a run step of its own)`);
-    else if (!steps[suiteAt].includes(TESTKIT_ENV)) {
-      problems.push(`${file}: job "${job}" runs ${command} without its own env ${TESTKIT_ENV}`);
-    }
-    const suites = steps.filter((s) => /^run: .*test:e2e/.test(s[0]));
-    if (suites.length !== 1 || (suiteAt >= 0 && suites[0] !== steps[suiteAt])) {
-      problems.push(`${file}: job "${job}" must run exactly one Playwright suite, ${command}, and no other test:e2e step`);
-    }
-    if (spec.engine !== 'firefox' || spec.suite === 'core') continue;
-    const audioAt = steps.findIndex((s) => s[0] === 'run: sh scripts/ci-audio-server.sh');
-    if (audioAt < 0) problems.push(`${file}: job "${job}" is missing: sh scripts/ci-audio-server.sh (a run step of its own)`);
-    else if (suiteAt >= 0 && audioAt > suiteAt) problems.push(`${file}: ${job} audio server must start before the ${spec.suite} suite`);
-  }
-}
-
 /** Splits the `jobs:` mapping into `{ name: body }` by two-space job keys. */
 function splitJobs(text) {
   const lines = text.split('\n');
@@ -816,7 +649,7 @@ function checkActionReference(line, file, number, problems) {
 }
 
 /**
- * One CI workflow (server.yml or desktop-ci.yml) against its own job list, gates, watchdog barrier and ok
+ * The CI workflow (server.yml) against its own job list, gates, watchdog barrier and ok
  * check. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
  * reports.
  */
@@ -828,14 +661,14 @@ function checkCiWorkflow(root, workflow) {
   try { text = readFileSync(join(root, '.github', 'workflows', file), 'utf8'); } catch { return [`${file}: missing`]; }
   const problems = [];
   const gates = JOB_GATES[workflow];
-  const requiredJobs = [...REQUIRED_JOBS[workflow], ...(workflow === 'desktop' ? Object.keys(BROWSER_WEB_JOBS) : [])];
+  const requiredJobs = REQUIRED_JOBS[workflow];
 
   // The release gates and ci-rerun-starved.yml find this workflow by name; a paths filter would leave its required
   // check unreported on a pull request it skips.
   let doc = null;
   try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); }
   if (doc !== null && doc?.name !== workflowName) problems.push(`${file}: the workflow must be named "${workflowName}" (the release gates and ci-rerun-starved.yml read it)`);
-  // Only the nightly workflows (desktop) also run on a schedule (every area on, see scripts/ci-areas.mjs);
+  // A workflow WORKFLOWS marks `nightly` also runs on a schedule (every area on, see scripts/ci-areas.mjs);
   // server.yml has none.
   const { nightly } = WORKFLOWS[workflow];
   const triggers = { push: { branches: ['main'] }, pull_request: null, ...(nightly ? { schedule: [{ cron: NIGHTLY_CRON }] } : {}) };
@@ -966,17 +799,6 @@ function checkCiWorkflow(root, workflow) {
     }
   }
 
-  // The desktop command is a prefix of the phone one, so each must be a whole `- run:` line of the ui job.
-  if ('ui' in jobs) {
-    const runs = jobs.ui.split('\n').map((line) => line.trim());
-    for (const command of UI_SHOTS_2C) {
-      if (!runs.includes(`- run: ${command}`)) problems.push(`${file}: job "ui" is missing the web-2c screenshot step: ${command}`);
-    }
-    for (const command of UI_SHOTS_3) {
-      if (!runs.includes(`- run: ${command}`)) problems.push(`${file}: job "ui" is missing the web-3 screenshot step: ${command}`);
-    }
-  }
-
   // The Go shard sets and the Postgres filter are the server workflow's, so only it reports on them.
   if (workflow === 'server') {
     assertGoShards(jobs, problems, GO_SHARD_SETS, file);
@@ -1035,48 +857,15 @@ function checkCiWorkflow(root, workflow) {
     }
   }
 
-  if ('browser-media' in jobs) {
-    const extractAt = jobs['browser-media'].indexOf('node packages/media/scripts/extract-rnnoise-wasm.mjs');
-    const suiteAt = jobs['browser-media'].indexOf('npm run test:e2e:media -w @dilla/e2e');
-    if (extractAt !== -1 && suiteAt !== -1 && extractAt > suiteAt) {
-      problems.push(`${file}: browser-media RNNoise extraction must run before the media suite`);
-    }
-    // Firefox's AudioContext stays suspended on a runner with no audio server (first run of PR #7).
-    const audioAt = jobs['browser-media'].indexOf('sh scripts/ci-audio-server.sh');
-    if (audioAt !== -1 && suiteAt !== -1 && audioAt > suiteAt) {
-      problems.push(`${file}: browser-media audio server must start before the media suite`);
-    }
-    for (const need of ['rust-wasi', 'rust-native']) {
-      if (!new RegExp(`^\\s*needs:.*(?<![\\w-])${need}(?![\\w-])`, 'm').test(jobs['browser-media'])) {
-        problems.push(`${file}: job "browser-media" downloads the ${need} artifact but has no "needs: ${need}"`);
-      }
-    }
-  }
-
-  checkSuiteSteps(jobs, problems, file);
-
-  // Task 26: every artifact consumer waits for the producer in the same workflow run.
-  for (const [job, needs] of [
-    ...Object.keys(BROWSER_WEB_JOBS).map((job) => [job, ['rust-native', 'rust-wasi', 'core-harness']]),
-  ]) {
-    if (!(job in jobs)) continue;
-    for (const need of needs) {
-      if (!new RegExp(`^\\s*needs:.*(?<![\\w-])${need}(?![\\w-])`, 'm').test(jobs[job])) {
-        problems.push(`${file}: job "${job}" downloads the ${need} artifact but has no "needs: ${need}"`);
-      }
-    }
-  }
-
   return problems;
 }
 
 export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
-export const checkDesktopCiWorkflow = (root) => checkCiWorkflow(root, 'desktop');
 
 /**
  * The release workflow (install-release, 2026-10-14): a v* tag builds the assets deploy/install.sh downloads and
  * checks. It builds what it ships, so it is held to the CI workflows' rules for the same jobs (fail-closed lines, the
- * clang 23 pin, the size profile), and it uses only actions server.yml or desktop-ci.yml uses at
+ * clang 23 pin, the size profile), and it uses only actions server.yml uses at
  * the same versions. It
  * builds and pushes no container image: the release is the native install's (Jonas, 2026-10-14).
  */
@@ -1183,7 +972,7 @@ export function checkReleaseWorkflow(root) {
     }
     const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
     if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(ci)) {
-      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml or desktop-ci.yml uses at that version; pin actions as they do`);
+      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses at that version; pin actions as it does`);
     }
   });
   if (!/^ {2}push:\n {4}tags: \['v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*'`);
@@ -1310,7 +1099,7 @@ export const GPUI_PINNED_STEPS = {
   // The macOS CI plan's addendum: the nightly and release VideoToolbox decode check (its decode bugs are fixed, core/vendor/README.md).
   macVideoToolbox: ['# VideoToolbox (webrtc-sys `dilla-video-toolbox`, off by default) lost the last pictures of a file and mis-converted', '# full-range NV12; both are fixed in the glue (cause and fix: core/vendor/README.md). Nightly and release tiers only.', '- name: Decode with VideoToolbox (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: cargo test -p dilla-desktop --features webrtc-sys/dilla-video-toolbox --locked --lib -- --exact screens::attachments::video::tests::every_inline_format_decodes_its_frames_in_presentation_order'].join('\n'),
   tokens: '- run: node --test scripts/gen-gpui-tokens.test.mjs',
-  // The generated strings.rs matches packages/web/src/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
+  // The generated strings.rs matches clients/desktop/strings/*.ts (scripts/gen-gpui-strings.test.mjs, Task 6).
   strings: '- run: node --test scripts/gen-gpui-strings.test.mjs',
   // Every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
@@ -1435,6 +1224,28 @@ export const GPUI_PINNED_STEPS = {
     // install-ci-tool.sh adds its directory to GITHUB_PATH, which only the later steps see.
     '    export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"',
     '    wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
+  ].join('\n'),
+  // The wasm core's wasm32 tests and clippy (Ruling 40: native clippy never compiles the wasm-only modules) and
+  // packages/media's own checks, which ran in the removed desktop-ci.yml's rust-wasm-node job: they run where the
+  // media shard builds packages/media's wasm.
+  mediaChecks: [
+    "- name: The wasm core's and packages/media's checks (Linux, media)",
+    "  if: matrix.shard == 'media' && !cancelled()",
+    '  env:',
+    '    CC_wasm32_unknown_unknown: /usr/bin/clang-23',
+    '    AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23',
+    '  run: |',
+    "    want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name==\"wasm-bindgen\") | .version')",
+    "    have=$(wasm-bindgen --version | awk '{print $2}')",
+    '    test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }',
+    '    cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors',
+    '    cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors',
+    '    cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings',
+    '    npm run typecheck -w @dilla/media',
+    '    npm test -w @dilla/media',
+    '    npm run test:wasm -w @dilla/media',
+    '    npm run check:schema -w @dilla/media',
+    '    npm test -w @dilla/e2e',
   ].join('\n'),
   // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step. The
   // media tests' web peer reads the git-ignored WASI core from internal/mlswasi/testdata.
@@ -2366,9 +2177,8 @@ export function checkRerunStarvedWorkflow(root) {
 }
 
 /**
- * `npm run ci:local` derives its jobs from server.yml and desktop-ci.yml (scripts/ci-local-plan.mjs): a job, step,
- * action, service, `if:` or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall
- * behind either workflow.
+ * `npm run ci:local` derives its jobs from server.yml (scripts/ci-local-plan.mjs): a job, step, action, service, `if:`
+ * or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall behind the workflow.
  */
 export function checkLocalMirror(root) {
   return localMirrorProblems(Object.fromEntries(Object.entries(WORKFLOWS).map(([workflow, { file }]) => {
@@ -2377,7 +2187,7 @@ export function checkLocalMirror(root) {
 }
 
 /**
- * CI speed plan, Task 3: sccache on every Rust job of the three CI workflows, and no `target/` cache anywhere. A cold
+ * CI speed plan, Task 3: sccache on every Rust job of the CI workflows, and no `target/` cache anywhere. A cold
  * macOS `cargo build` took 13 minutes and a Windows `target/` cache save 10; a compiler cache keyed per crate and flags
  * restores what a whole-directory cache never could. The release builds start clean (checkDesktopGpuiReleaseWorkflow,
  * checkDesktopGpuiSignWorkflow, checkReleaseWorkflow): none of them may mention sccache.
@@ -2393,7 +2203,7 @@ export const SCCACHE_JOB_ENV = {
 };
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
-const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml', 'desktop-ci.yml'];
+const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
 const SCCACHE_CLEAN_FILES = ['desktop-gpui-release.yml', 'desktop-gpui-sign.yml', 'release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
@@ -2436,7 +2246,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkDesktopCiWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

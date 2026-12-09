@@ -5,17 +5,10 @@
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "test": "node --test unit/peer-seed.test.mjs unit/totp.test.mjs unit/media-fixtures.test.mjs unit/signal-lifecycle.test.mjs unit/signal-close-guard.test.mjs unit/axe-contrast.test.mjs unit/voice-fixture.test.mjs unit/wall-clock.test.mjs",
-    "test:e2e:matrix": "playwright test --config playwright.config.ts --project=chromium",
-    "test:e2e:media": "playwright test --config playwright.media.config.ts --project=chromium-media",
-    "test:e2e:spike": "playwright test --config playwright.media.config.ts --project=spike-chromium",
-    "test:e2e:core": "playwright test --config playwright.core.config.ts --project=chromium-core",
-    "test:e2e:core:chromium": "playwright test --config playwright.core.config.ts --project=chromium-core",
-    "test:e2e:core:firefox": "playwright test --config playwright.core.config.ts --project=firefox-core",
-    "test:layout-source": "node --test unit/conversation-layout.test.mjs"
+    "test": "node --test unit/media-fixtures.test.mjs",
+    "test:e2e:media": "playwright test --config playwright.media.config.ts --project=chromium-media"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
-    "axe-core": "4.13.0"
+    "@playwright/test": "1.63.0"
   }
 }

@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
-  BLOCK_SIZE, E2E_PORT_SPAN, EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, dependencyClosure, e2eBlockEnv, evalIf,
-  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
+  EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, classifyStep, dependencyClosure, evalIf,
+  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror } from './check-ci-workflow.mjs';
@@ -21,9 +21,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The CI workflows' texts, as localMirrorProblems takes them; a test edits one with `edit`.
 const REAL = {
   server: readFileSync(join(ROOT, '.github', 'workflows', 'server.yml'), 'utf8'),
-  desktop: readFileSync(join(ROOT, '.github', 'workflows', 'desktop-ci.yml'), 'utf8'),
 };
-const PARSED = { server: parseYaml(REAL.server), desktop: parseYaml(REAL.desktop) };
+const PARSED = { server: parseYaml(REAL.server) };
 const JOBS = mergeWorkflows(PARSED).jobs;
 const edit = (workflow, from, to) => {
   assert.ok(REAL[workflow].includes(from), `fixture sanity: ${workflow} has ${from}`);
@@ -84,7 +83,7 @@ test('the CI workflows parse exactly as js-yaml reads them (when js-yaml is inst
     return;
   }
   const strings = (v) => (v === null ? null : Array.isArray(v) ? v.map(strings) : typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strings(x)])) : String(v));
-  for (const file of ['server.yml', 'desktop-ci.yml', 'release.yml']) {
+  for (const file of ['server.yml', 'release.yml']) {
     const text = readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8');
     assert.deepEqual(parseYaml(text), strings(yaml.load(text)), file);
   }
@@ -95,47 +94,29 @@ test('the CI workflows parse exactly as js-yaml reads them (when js-yaml is inst
 test('every job of each workflow is mapped in its JOB_MAP and every JOB_MAP entry is a job of its workflow', () => {
   assert.deepEqual(localMirrorProblems(REAL), []);
   assert.deepEqual(checkLocalMirror(ROOT), []);
-  for (const workflow of ['server', 'desktop']) assert.deepEqual(new Set(Object.keys(PARSED[workflow].jobs)), new Set(Object.keys(JOB_MAP[workflow])), workflow);
+  for (const workflow of ['server']) assert.deepEqual(new Set(Object.keys(PARSED[workflow].jobs)), new Set(Object.keys(JOB_MAP[workflow])), workflow);
   assert.deepEqual(new Set(JOBS.map((j) => j.name)), new Set(Object.keys(LOCAL_JOB_MAP)));
 });
 
 test('a job a workflow gains without a JOB_MAP entry fails the sync check, and so does a stale entry', () => {
-  const added = edit('desktop', '\n  desktop-ok:\n', '\n  brand-new:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  desktop-ok:\n');
-  assert.ok(localMirrorProblems(added).some((p) => p.includes('desktop-ci.yml: job "brand-new" is neither mapped nor skipped in JOB_MAP.desktop')));
+  const added = edit('server', '\n  server-ok:\n', '\n  brand-new:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  server-ok:\n');
+  assert.ok(localMirrorProblems(added).some((p) => p.includes('server.yml: job "brand-new" is neither mapped nor skipped in JOB_MAP.server')));
   const removed = { ...REAL, server: REAL.server.replace(/\n {2}deny:\n[\s\S]*?(?=\n {2}go:\n)/, '') };
   assert.notEqual(removed.server, REAL.server);
   assert.ok(localMirrorProblems(removed).some((p) => p.includes('JOB_MAP.server maps "deny", which server.yml no longer has')));
-  // A job of one workflow is no job of the other: mapped in server only, it fails in desktop.
-  const moved = edit('desktop', '\n  desktop-ok:\n', '\n  deny:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n  desktop-ok:\n');
-  assert.ok(localMirrorProblems(moved).some((p) => p.includes('desktop-ci.yml: job "deny" is neither mapped nor skipped in JOB_MAP.desktop')));
-  assert.ok(localMirrorProblems({ ...REAL, desktop: null }).includes('ci-local: desktop-ci.yml is missing'));
+  assert.ok(localMirrorProblems({ ...REAL, server: null }).includes('ci-local: server.yml is missing'));
 });
 
-test('a job several workflows carry runs once: any workflow\'s gate runs it, and its steps must agree', () => {
-  const shared = JOBS.filter((j) => j.workflows.length >= 2).map((j) => j.id);
-  assert.deepEqual(shared.sort(), ['changes', 'ci-watchdog', 'rust-native', 'rust-wasi']);
-  // core-harness is desktop's alone: it builds the harness for core-integration.
-  const harness = JOBS.find((j) => j.id === 'core-harness');
-  assert.deepEqual(harness.workflows, ['desktop']);
-  assert.equal(harness.if, "needs.changes.outputs.e2e != 'false'");
-  assert.equal(evalIf(harness.if, { outputs: { e2e: true }, needResults: [] }), true);
-  assert.equal(evalIf(harness.if, { outputs: { e2e: false }, needResults: [] }), false);
-  // A shared job that drifted apart would prove only one of its copies locally.
-  const drifted = edit('desktop', 'cargo build -p dilla-testkit --release --locked', 'cargo build -p dilla-testkit --locked');
-  assert.ok(localMirrorProblems(drifted).some((p) => p.includes('job "rust-native" differs between server.yml and desktop-ci.yml')), localMirrorProblems(drifted).join('\n'));
-  // The watcher's barrier differs per workflow, but ci-local skips the watcher, so that is no drift.
-  assert.notEqual(PARSED.server.jobs['ci-watchdog'].steps.at(-1).env.CI_COMPLETION_JOBS, PARSED.desktop.jobs['ci-watchdog'].steps.at(-1).env.CI_COMPLETION_JOBS);
+test('server.yml is the only workflow ci-local mirrors, so no job is shared and none runs twice', () => {
+  assert.deepEqual(Object.keys(JOB_MAP), ['server']);
+  assert.deepEqual(JOBS.filter((j) => j.workflows.length >= 2).map((j) => j.id), []);
+  for (const j of JOBS) assert.deepEqual(j.workflows, ['server'], j.id);
 });
 
 test('--list shows every workflow\'s jobs and what ci-local does with each', () => {
   const lines = listJobs(PARSED, 'x64');
-  const server = lines.indexOf('server (.github/workflows/server.yml):');
-  const desktop = lines.indexOf('desktop (.github/workflows/desktop-ci.yml):');
-  assert.ok(server === 0 && desktop > server, lines.join('\n'));
-  const listed = (from, to) => lines.slice(from + 1, to).map((l) => l.trim().split(' ')[0]);
-  assert.deepEqual(listed(server, desktop), Object.keys(PARSED.server.jobs));
-  assert.deepEqual(listed(desktop, lines.length), Object.keys(PARSED.desktop.jobs));
-  assert.ok(lines.includes('  rust-wasi  (also in desktop: runs once)'), lines.join('\n'));
+  assert.equal(lines[0], 'server (.github/workflows/server.yml):', lines.join('\n'));
+  assert.deepEqual(lines.slice(1).map((l) => l.trim().split(' ')[0]), Object.keys(PARSED.server.jobs));
   assert.ok(lines.includes('  go  (legs go-1, go-2, go-3, go-4)'), lines.join('\n'));
   assert.equal(parseArgs(['--list']).list, true);
   assert.deepEqual(loadWorkflows(ROOT).parsed, PARSED);
@@ -170,9 +151,9 @@ test('a matrix job becomes one job per leg, and an arm64 leg is skipped with its
 });
 
 test('the needs graph: a job brings what it needs, in dependency order, and a cycle or unknown need throws', () => {
-  const order = dependencyClosure(JOBS, ['core-integration']);
-  assert.deepEqual(order.slice(-1), ['core-integration']);
-  assert.deepEqual(new Set(order), new Set(['changes', 'rust-native', 'rust-wasi', 'core-harness', 'core-integration']));
+  const order = dependencyClosure(JOBS, ['go-harness-1']);
+  assert.deepEqual(order.slice(-1), ['go-harness-1']);
+  assert.deepEqual(new Set(order), new Set(['changes', 'rust-native', 'rust-wasi', 'go-harness-1']));
   for (const id of order) for (const need of job(id).needs) assert.ok(order.indexOf(need) < order.indexOf(id), `${need} before ${id}`);
   const fake = [{ id: 'a', name: 'a', needs: ['b'] }, { id: 'b', name: 'b', needs: ['a'] }];
   assert.throws(() => dependencyClosure(fake, ['a']), /cycle/);
@@ -190,7 +171,7 @@ test('--only picks those jobs and their needs; --no-deps leaves the needs out; a
   assert.throws(() => selectJobs(JOBS, { only: ['nope'], outputs: EVERYTHING }), /unknown job "nope"; jobs:.*changes, docs/);
 });
 
-test('a full run covers every job of both workflows and the extra jobs', () => {
+test('a full run covers every job of the workflows and the extra jobs', () => {
   const all = selectJobs(JOBS, { only: null, outputs: EVERYTHING });
   assert.deepEqual(new Set(all), new Set([...JOBS.map((j) => j.id), ...Object.keys(EXTRA_JOBS)]));
 });
@@ -200,14 +181,14 @@ test('a full run covers every job of both workflows and the extra jobs', () => {
 test('--changed runs what the ci-areas gates would: a docs-only diff runs only changes, docs and the aggregates', () => {
   const outputs = changedOutputs('base', ['docs/user/x.md', 'README.md']);
   assert.equal(outputs.code, false);
-  assert.deepEqual(selectJobs(JOBS, { only: null, outputs }), ['changes', 'docs', 'ci-watchdog', 'server-work-complete', 'server-ok', 'desktop-work-complete', 'desktop-ok']);
+  assert.deepEqual(selectJobs(JOBS, { only: null, outputs }), ['changes', 'docs', 'ci-watchdog', 'server-work-complete', 'server-ok']);
 });
 
-test('--changed: a Go file runs the Go jobs and the release build, not the desktop suites, the Rust lint or ui', () => {
+test('--changed: a Go file runs the Go jobs and the release build, not the vectors or the Rust licence check', () => {
   const outputs = changedOutputs('base', ['internal/api/x.go']);
   const chosen = selectJobs(JOBS, { only: null, outputs });
   for (const id of ['go-1', 'go-checks', 'go-api-1', 'go-postgres-2', 'go-release', 'rust-wasi', 'rust-native', 'codeql']) assert.ok(chosen.includes(id), id);
-  for (const id of ['ui', 'vectors', 'deny', 'rust-wasm-node', 'core-integration', 'browser-media', 'browser-spike']) assert.ok(!chosen.includes(id), id);
+  for (const id of ['vectors', 'deny']) assert.ok(!chosen.includes(id), id);
   // rust-native runs for its artifact; its lint and test steps are core-gated.
   const fmt = job('rust-native').steps.find((s) => s.run === 'cargo fmt --all --check');
   assert.equal(evalIf(fmt.if, { outputs, steps: {} }), false);
@@ -239,37 +220,40 @@ test('if: expressions of the forms the CI workflows use', () => {
 
 test('step mapping: GitHub-only steps become local equivalents, the rest runs as written', () => {
   const steps = (id) => job(id).steps.map((s) => classifyStep(s, job(id)));
-  const core = steps('core-integration');
-  assert.deepEqual(core[0], { kind: 'noop', reason: 'the working tree is the checkout' });
-  assert.deepEqual(core.filter((m) => m.kind === 'prereq').map((m) => m.tool), ['go', 'node']);
-  assert.deepEqual(core.filter((m) => m.kind === 'download').map((m) => [m.name, m.path]), [
-    ['dilla-core-wasi', 'internal/mlswasi/testdata'], ['dilla-testkit', 'artifacts'], ['dilla-core-harness', 'packages/client-core/harness-dist'],
+  const harness = steps('go-harness-1');
+  assert.deepEqual(harness[0], { kind: 'noop', reason: 'the working tree is the checkout' });
+  assert.deepEqual(harness.filter((m) => m.kind === 'prereq').map((m) => m.tool), ['go']);
+  assert.deepEqual(harness.filter((m) => m.kind === 'download').map((m) => [m.name, m.path]), [
+    ['dilla-core-wasi', 'internal/mlswasi/testdata'], ['dilla-testkit', 'artifacts'],
   ]);
-  const pw = core.find((m) => m.memo === 'playwright install chromium');
-  assert.equal(pw.script, 'npx playwright install chromium');
-  assert.ok(core.some((m) => m.kind === 'run' && m.script === 'npm run test:e2e:core:chromium -w @dilla/e2e' && m.memo === null));
-  assert.match(core.at(-1).reason, /failure upload/);
-  assert.equal(core.filter((m) => m.kind === 'noop' && /apt cache/.test(m.reason)).length, 3);
-  // ui installs through the playwright CLI file; it shares the same once-per-run install.
-  assert.ok(steps('ui').some((m) => m.memo === 'playwright install chromium'));
+  // The step forms no server.yml job carries today: a playwright install, the apt cache, the clang step and a failure upload.
+  const one = (step) => classifyStep(step, job('docs'));
+  for (const run of ['npx playwright install --with-deps chromium', 'node node_modules/playwright/cli.js install --with-deps chromium']) {
+    const pw = one({ run });
+    assert.equal(pw.script, 'npx playwright install chromium');
+    assert.equal(pw.memo, 'playwright install chromium');
+  }
+  for (const run of ['bash scripts/ci-apt-cache.sh prepare', 'bash scripts/ci-apt-cache.sh stash', 'echo "suffix=$(bash scripts/ci-apt-cache.sh key)" >> "$GITHUB_OUTPUT"']) {
+    assert.match(one({ run }).reason, /apt cache/);
+  }
   // The clang step (scripts/ci-llvm.sh) checks the local LLVM line its name gives instead of apt-installing it.
-  const clang = steps('core-harness').find((m) => m.tool === 'llvm');
+  const clang = one({ id: 'clang23', name: 'clang 23 for the wasm C build', run: 'bash scripts/ci-llvm.sh install' });
+  assert.equal(clang.tool, 'llvm');
   assert.equal(clang.version, '23');
+  assert.match(one({ if: 'failure()', uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', with: { name: 'r', path: 'e2e/test-results' } }).reason, /failure upload/);
   // install-ci-tool runs as written (pinned, hash-checked downloads), once per run.
   assert.ok(steps('go-lint').some((m) => m.memo === 'bash scripts/install-ci-tool.sh golangci-lint'));
   // sudo prlimit becomes an unprivileged prlimit; the cargo test still runs.
   const prl = steps('rust-native').find((m) => m.kind === 'run' && /cargo test --workspace/.test(m.script));
   assert.doesNotMatch(prl.script, /sudo/);
   assert.match(prl.script, /^prlimit --pid "\$\$" --memlock=268435456:268435456 /);
-  // The audio server is a prerequisite, the rest of browser-media runs.
-  assert.ok(steps('browser-media').some((m) => m.tool === 'audio'));
   // Uploads keep their paths and the if-no-files-found rule.
   assert.deepEqual(steps('rust-wasi').find((m) => m.kind === 'upload'), { kind: 'upload', name: 'dilla-core-wasi', paths: ['target/wasm32-wasip1/release/dilla_core_wasi.wasm'], required: true });
 });
 
-test('the node job runs test:ci-check on a clean tree, and a cleanTree entry that is no step fails the sync check', () => {
-  assert.deepEqual(JOB_MAP.desktop.node.cleanTree, ['npm run test:ci-check']);
-  const gone = edit('desktop', '      - run: npm run test:ci-check\n', '');
+test('the docs job runs test:ci-check on a clean tree, and a cleanTree entry that is no step fails the sync check', () => {
+  assert.deepEqual(JOB_MAP.server.docs.cleanTree, ['npm run test:ci-check']);
+  const gone = edit('server', '      - run: npm run test:ci-check\n', '');
   assert.ok(localMirrorProblems(gone).some((p) => p.includes('cleanTree names "npm run test:ci-check"')));
 });
 
@@ -307,70 +291,17 @@ test('CodeQL: error-level results and security severity 7 or more would fail the
   assert.match(r.blocking[0], /^hi \(warning, severity 7\.5\) a\.go:3: m$/);
 });
 
-// ---------------------------------------------------------------- ports
-
-test('port blocks: block k moves the suites by k*1000 and the ui job by k*50, within 0..MAX_BLOCK', () => {
-  assert.deepEqual(blockPorts(0), { block: 0, offset: 0, uiOffset: 0 });
-  assert.deepEqual(blockPorts(3), { block: 3, offset: 3000, uiOffset: 150 });
-  assert.throws(() => blockPorts(MAX_BLOCK + 1), /outside/);
-  const env = e2eBlockEnv(2, 'chromium-web-1', '/repo', '/tmp/x');
-  assert.deepEqual(env, { DILLA_E2E_PORT_OFFSET: '2000', DILLA_E2E_HOST_DATA_ROOT: '/tmp/x/dw-2', DILLA_E2E_OUTPUT_DIR: '/repo/target/ci-local/e2e/chromium-web-1' });
-});
-
-test('the ui job: every Storybook port moves with the block, and blocks never reach the browser suites', () => {
-  const ui = job('ui').steps.filter((s) => s.run).map((s) => s.run).join('\n');
-  const ports = (text) => [...text.matchAll(/(?:--port |127\.0\.0\.1:|shoot-stories\.mjs )(\d{4,5})\b/g)].map((m) => Number(m[1]));
-  const base = ports(ui);
-  assert.ok(base.length >= 6);
-  const moved = ports(moveUiPorts(ui, blockPorts(MAX_BLOCK).uiOffset));
-  assert.deepEqual(moved, base.map((p) => p + MAX_BLOCK * 50));
-  assert.ok(Math.max(...moved) < E2E_PORT_SPAN[0], 'the highest ui block stays under the lowest browser-suite port');
-  for (const p of base) assert.ok(p >= UI_PORT_SPAN[0] && p <= UI_PORT_SPAN[1], `ui port ${p} is outside UI_PORT_SPAN, so the block probe misses it`);
-});
-
-/** The suites' sources the port blocks move: the core config and the e2e/web specs and support. */
-function suiteSources() {
-  const e2e = join(ROOT, 'e2e');
-  const files = ['playwright.core.config.ts'].map((f) => join(e2e, f));
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(join(dir, entry.name));
-      else if (entry.name.endsWith('.ts')) files.push(join(dir, entry.name));
-    }
-  };
-  walk(join(e2e, 'web'));
-  return files.map((f) => [f, readFileSync(f, 'utf8')]);
-}
-
-test('every host, control and SFU port of the core and web suites goes through e2ePort, within one block', () => {
-  const used = [];
-  for (const [file, text] of suiteSources()) {
-    for (const [n, line] of text.split('\n').entries()) {
-      if (/^\s*(\/\/|\*)/.test(line)) continue;
-      assert.doesNotMatch(line, /\b(?:port|control|udpPort): \d{4,5}\b/, `${file}:${n + 1} binds a fixed port; use e2ePort(...)`);
-      assert.doesNotMatch(line, /\?\? \d{4,5}\)/, `${file}:${n + 1} defaults to a fixed port; use e2ePort(...)`);
-      assert.doesNotMatch(line, /['"](?:https?|wss?):\/\/(?:127\.0\.0\.1|localhost):\d{4,5}['"]/, `${file}:${n + 1} names a fixed origin; build it from e2ePort(...)`);
-      for (const m of line.matchAll(/e2ePort\((\d{4,5})\)/g)) used.push(Number(m[1]));
-    }
-  }
-  const low = Math.min(...used);
-  const high = Math.max(...used) + 2; // an SFU's UDP port is its signalling port + 2
-  assert.ok(high - low < BLOCK_SIZE, `the suites span ${low}..${high}, more than one block of ${BLOCK_SIZE}`);
-  assert.ok(low >= E2E_PORT_SPAN[0] && high <= E2E_PORT_SPAN[1], `the suites span ${low}..${high}, outside E2E_PORT_SPAN, so the block probe misses ports`);
-  assert.ok(high + MAX_BLOCK * BLOCK_SIZE < 32768, 'the highest block stays under the ephemeral port range');
-});
-
 // ---------------------------------------------------------------- the command line
 
 test('the command line', () => {
   const d = parseArgs([]);
   assert.equal(d.only, null);
   assert.equal(d.keepGoing, false);
-  assert.equal(d.base, 1);
-  const a = parseArgs(['--only', 'node,docs', '--keep-going', '--base=4', '--stress', '--e2e-jobs', '2', '--no-deps']);
-  assert.deepEqual([a.only, a.keepGoing, a.base, a.stress, a.e2eJobs, a.deps], [['node', 'docs'], true, 4, true, 2, false]);
+  const a = parseArgs(['--only', 'go,docs', '--keep-going', '--stress', '--jobs=4', '--no-deps']);
+  assert.deepEqual([a.only, a.keepGoing, a.stress, a.jobs, a.deps], [['go', 'docs'], true, true, 4, false]);
   assert.equal(parseArgs(['--changed']).changed, true);
-  assert.throws(() => parseArgs(['--base', '25']), /--base takes an integer from 0 to 24/);
+  assert.throws(() => parseArgs(['--jobs', '0']), /--jobs takes an integer from 1 to 1024/);
+  assert.throws(() => parseArgs(['--base', '4']), /unknown option --base/);
   assert.throws(() => parseArgs(['--only', 'go', '--changed']), /do not combine/);
   assert.throws(() => parseArgs(['--no-deps']), /needs --only/);
   assert.throws(() => parseArgs(['--frobnicate']), /unknown option/);
@@ -547,13 +478,13 @@ test('F8: the clean tree holds the listed files, not local build output, with a 
   const root = scratch();
   mkdirSync(join(root, 'scripts'));
   writeFileSync(join(root, 'scripts/a.mjs'), 'a');
-  mkdirSync(join(root, 'packages/web/dist'), { recursive: true });
-  writeFileSync(join(root, 'packages/web/dist/index.html'), 'built');
+  mkdirSync(join(root, 'build/dist'), { recursive: true });
+  writeFileSync(join(root, 'build/dist/index.html'), 'built');
   mkdirSync(join(root, 'node_modules'));
   const dir = join(root, 'clean');
   buildCleanTree(root, dir, ['scripts/a.mjs', 'deleted-but-tracked.txt']);
   assert.equal(readFileSync(join(dir, 'scripts/a.mjs'), 'utf8'), 'a');
-  assert.equal(existsSync(join(dir, 'packages')), false, 'build output stays out');
+  assert.equal(existsSync(join(dir, 'build')), false, 'build output stays out');
   assert.ok(lstatSync(join(dir, 'node_modules')).isSymbolicLink());
   const ls = spawnSync('git', ['ls-files'], { cwd: dir, encoding: 'utf8' });
   assert.deepEqual(ls.stdout.trim().split('\n'), ['scripts/a.mjs']);
@@ -683,15 +614,12 @@ test('ci_local_never_tells_a_test_it_runs_on_github', () => {
 
 // ---------------------------------------------------------------- the loopback-only namespace
 
-test('browser_media_runs_its_suites_in_one_loopback_namespace', () => {
-  const j = job('browser-media');
-  const inside = [...netnsStepIndexes(j, JOB_MAP.desktop['browser-media'])].map((n) => j.steps[n].run?.trim());
-  assert.ok(inside.includes('sh scripts/ci-audio-server.sh'));
-  assert.ok(inside.includes('npm run test:e2e:media -w @dilla/e2e'));
-  assert.ok(inside.some((r) => r?.includes('unsupported-sfu-codec.spec.ts')));
-  for (const outside of ['go mod download', 'wasm-pack build', 'npx playwright install']) {
-    assert.ok(!inside.some((r) => r?.includes(outside)), `${outside} needs the network and runs outside`);
-  }
+test('a_job_with_netnsFrom_runs_from_that_step_to_its_end_in_the_loopback_namespace', () => {
+  // No server.yml job uses the namespace today (the browser-media suite left with the web client); the machinery stays
+  // for the next suite that must not reach the network.
+  const j = { name: 'x', steps: [{ run: 'go mod download' }, { run: 'sh scripts/ci-audio-server.sh' }, { run: 'npm test' }] };
+  const inside = [...netnsStepIndexes(j, { netnsFrom: 'sh scripts/ci-audio-server.sh' })].map((n) => j.steps[n].run);
+  assert.deepEqual(inside, ['sh scripts/ci-audio-server.sh', 'npm test']);
   assert.equal(netnsStepIndexes(j, {}).size, 0);
 });
 
@@ -714,8 +642,14 @@ test('a_missing_user_namespace_names_the_sysctls', () => {
 });
 
 test('the_namespace_start_step_must_exist', () => {
-  const problems = localMirrorProblems(edit('desktop', '      - run: sh scripts/ci-audio-server.sh\n', ''));
-  assert.ok(problems.some((p) => p.includes('browser-media') && p.includes('netnsFrom')));
+  const docs = JOB_MAP.server.docs;
+  docs.netnsFrom = 'sh scripts/ci-audio-server.sh';
+  try {
+    const problems = localMirrorProblems(REAL);
+    assert.ok(problems.some((p) => p.includes('docs') && p.includes('netnsFrom')), problems.join('\n'));
+  } finally {
+    delete docs.netnsFrom;
+  }
 });
 
 test('the_namespace_holder_brings_up_loopback_and_a_dummy_without_a_host_route', () => {

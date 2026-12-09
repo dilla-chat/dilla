@@ -14,7 +14,7 @@ committed files differ from the generator output.
 | `permissions.json` | `09-http-api.md` | `community` and `channel` per case: the resolved community-wide and channel bits of `user` (§ Permissions) |
 | `bot.json` | `2026-10-21-dilla-bot.md` | strict structural encoding, body, removal preimage, context validation, and refusal of every bot protocol case; `helper_event_pages`: the native helper's Bot event page (group sub-op 18), each `accepts` entry produced by dilla-core (`tests/client_bot_events.rs`) and decoded by Go (`internal/bot/native`) to its `next` and `high_water`, each `rejects` entry refused with `error` |
 
-`permissions.json` is not generated: it is frozen from the Go resolver (`internal/api/perm.go`), which is the reference, and is checked by `internal/api/perm_vectors_test.go` and `packages/client-core/src/admin/perm.test.ts`.
+`permissions.json` is not generated: it is frozen from the Go resolver (`internal/api/perm.go`), which is the reference, and is checked by `internal/api/perm_vectors_test.go` and the desktop client's port (`clients/desktop/dilla-client/src/features/server_admin.rs`).
 
 All byte strings are lowercase hex. Integers larger than 2^53 are decimal strings. `kid` and `ctr`
 in `sframe.json` are always decimal strings, even when the value is small enough to fit safely in a

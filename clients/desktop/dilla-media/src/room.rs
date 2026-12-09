@@ -181,7 +181,7 @@ impl Default for CallOptions {
 pub type RemoteLevels = BTreeMap<String, f32>;
 
 /// The decoded volume of a remote device that counts as heard: an RMS over one 10 ms frame above this (the web call
-/// tests' `AUDIBLE_RMS`, e2e/voice/support/voice.ts).
+/// tests' `AUDIBLE_RMS`).
 pub const AUDIBLE_RMS: f32 = 0.005;
 
 /// The most [`AudioEdge`]s a call keeps (the oldest go first).

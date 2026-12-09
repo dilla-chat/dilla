@@ -1,3 +1,0 @@
-/* The dot's fill is data (--d-swatch, set inline as #rrggbb); the text beside it keeps its token colour for contrast. */
-.d-role-dot { flex: none; width: 0.5rem; height: 0.5rem; background: var(--d-swatch); border-radius: var(--r-pill); }
-.d-role-dot--inline { display: inline-block; margin-right: 0.25rem; }

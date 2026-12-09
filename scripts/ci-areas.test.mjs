@@ -16,7 +16,6 @@ const REPO_ROOT = join(dirname(SCRIPT), '..');
 
 const NONE = { go: false, core: false, web: false, e2e: false, text: false, code: false };
 const ALL = { go: true, core: true, web: true, e2e: true, text: true, code: true };
-const BROWSERS = ['core-integration'];
 const WFS = Object.keys(WORKFLOWS);
 // The gated jobs of one workflow that run for a set of outputs.
 const ranJobs = (workflow, outputs) => Object.keys(JOB_GATES[workflow]).filter((job) => jobRuns(workflow, job, outputs));
@@ -59,11 +58,10 @@ test('Markdown that a test or a build reads is code of the area that reads it', 
   assert.equal(areasFor(['README.md', 'docs/design/flows/07-create.md']).web, true);
 });
 
-test('a UI-only change runs the web jobs and the browsers, no Go jobs', () => {
-  const outputs = areasFor(['packages/ui/src/Button.tsx', 'packages/web/package.json']);
+test('a packages-only change runs no Go jobs', () => {
+  const outputs = areasFor(['packages/media/src/x.ts', 'packages/media/package.json']);
   assert.deepEqual(outputs, { go: false, core: false, web: true, e2e: true, text: false, code: true });
-  assert.deepEqual(ranJobs('desktop', outputs), Object.keys(JOB_GATES.desktop));
-  // The release binaries embed no web client any more, so a UI-only change builds none of the Go jobs.
+  // The release binaries embed no web client, so a packages-only change builds none of the Go jobs.
   assert.deepEqual(ranJobs('server', outputs).sort(), ['rust-native', 'rust-wasi', 'server-scripts']);
 });
 
@@ -87,11 +85,10 @@ test('the desktop brand tray icon is read by a Go test (internal/web/downloads_t
   assert.ok(PATH_RULES.some((rule) => rule.areas.includes('go') && rule.patterns.includes('clients/desktop/assets/brand/tray.png')));
 });
 
-test('the LiveKit schema golden is read by the media checks, which run with web', () => {
+test('the LiveKit schema golden is read by the media checks, so it turns web on', () => {
   const outputs = areasFor(['internal/sfu/testdata/livekit-signal-schema.json']);
   assert.deepEqual(outputs, { go: true, core: false, web: true, e2e: true, text: false, code: true });
-  assert.ok(jobRuns('desktop', 'rust-wasm-node', outputs));
-  assert.ok(jobRuns('desktop', 'rust-wasm-node', areasFor(['packages/media/src/worker/x.ts'])));
+  assert.equal(areasFor(['packages/media/src/worker/x.ts']).web, true);
 });
 
 test('a Go-only change runs the Go jobs and the release build, no rust lint or ui unit jobs', () => {
@@ -108,13 +105,9 @@ test('a Go-only PR turns no desktop area on except through core', () => {
     const outputs = areasFor(files);
     assert.equal(outputs.go, true, files.join(' '));
     assert.deepEqual(desktopAreas.filter((area) => outputs[area]), [], files.join(' '));
-    // Only the code-gated jobs run (the script gates and the two Rust artifact builds): no ui, wasm, browser or desktop job.
-    assert.deepEqual(ranJobs('desktop', outputs), ['node', 'rust-native', 'rust-wasi'], files.join(' '));
   }
-  // core drags the desktop lane in: the wasm core is the desktop app's.
   const core = areasFor(['internal/api/messages.go', 'core/dilla-core/src/lib.rs']);
   assert.deepEqual(desktopAreas.filter((area) => core[area]), desktopAreas);
-  assert.deepEqual(ranJobs('desktop', core), Object.keys(JOB_GATES.desktop));
 });
 
 test('a core change runs everything', () => {
@@ -125,23 +118,21 @@ test('a core change runs everything', () => {
 });
 
 test('a workflow or script change runs everything', () => {
-  for (const file of ['.github/workflows/server.yml', '.github/workflows/desktop-ci.yml', 'scripts/ci-areas.mjs', 'scripts/install-ci-tool.sh']) {
+  for (const file of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml', 'scripts/ci-areas.mjs', 'scripts/install-ci-tool.sh']) {
     assert.deepEqual(areasFor([file]), ALL, file);
     for (const wf of WFS) assert.deepEqual(ranJobs(wf, areasFor([file])), Object.keys(JOB_GATES[wf]), `${wf}: ${file}`);
   }
 });
 
-test('an e2e-only change runs the browsers and the persistence matrix, not the unit jobs', () => {
-  const outputs = areasFor(['e2e/tests/voice.spec.ts']);
+test('an e2e-only change runs no Go jobs', () => {
+  const outputs = areasFor(['e2e/media/x.spec.ts']);
   assert.deepEqual(outputs, { go: false, core: false, web: false, e2e: true, text: false, code: true });
-  assert.ok(BROWSERS.every((job) => jobRuns('desktop', job, outputs)));
-  assert.ok(jobRuns('desktop', 'browser-spike', outputs));
-  assert.ok(!jobRuns('desktop', 'ui', outputs) && !jobRuns('server', 'go', outputs));
+  assert.ok(!jobRuns('server', 'go', outputs));
 });
 
 test('a mixed change is the union of its files, and docs files add nothing', () => {
-  assert.deepEqual(areasFor(['docs/a.md', 'packages/web/src/a.ts']), { go: false, core: false, web: true, e2e: true, text: false, code: true });
-  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'packages/web/src/a.ts']), { go: true, core: false, web: true, e2e: true, text: false, code: true });
+  assert.deepEqual(areasFor(['docs/a.md', 'packages/media/src/a.ts']), { go: false, core: false, web: true, e2e: true, text: false, code: true });
+  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'packages/media/src/a.ts']), { go: true, core: false, web: true, e2e: true, text: false, code: true });
   assert.deepEqual(areasFor(['deploy/install.sh']), { go: true, core: false, web: false, e2e: false, text: false, code: true });
 });
 
@@ -166,29 +157,22 @@ test('only a pull request is narrowed, and a failing diff fails safe', () => {
   assert.deepEqual(computeAreas({ eventName: 'pull_request', baseSha: 'abc', diff: () => [] }), ALL);
 });
 
-test('both workflows get every area on for a push to main', () => {
+test('every workflow gets every area on for a push to main', () => {
   const outputs = computeAreas({ eventName: 'push', baseSha: '', diff: () => ['docs/a.md'] });
   assert.deepEqual(outputs, ALL);
   for (const wf of WFS) assert.deepEqual(ranJobs(wf, outputs), Object.keys(JOB_GATES[wf]), wf);
 });
 
-test('a scheduled run turns every desktop area on', () => {
-  // The nightly run has no base to diff against; whatever the diff would say, nothing is narrowed.
+test('a scheduled run turns every area on', () => {
+  // A scheduled run has no base to diff against; whatever the diff would say, nothing is narrowed.
   const outputs = computeAreas({ eventName: 'schedule', baseSha: '', diff: () => ['docs/a.md'] });
   assert.deepEqual(outputs, ALL);
   assert.deepEqual(computeAreas({ eventName: 'schedule', baseSha: 'abc', diff: () => ['docs/a.md'] }), ALL);
-  assert.deepEqual(ranJobs('desktop', outputs), Object.keys(JOB_GATES.desktop));
 });
 
 test('a path with a newline in it stays one path', () => {
   // docs/x\nrun.go is one file under docs/; split on newlines it would be the code file run.go.
   assert.deepEqual(computeAreas({ eventName: 'pull_request', baseSha: 'abc', diff: () => ['docs/x\nrun.go'] }), NONE);
-});
-
-test('every browser job runs together, whenever any does', () => {
-  for (const outputs of reachableOutputs()) {
-    assert.equal(new Set(BROWSERS.map((job) => jobRuns('desktop', job, outputs))).size, 1, JSON.stringify(outputs));
-  }
 });
 
 test('a gate fails safe: a job whose output is missing or empty runs', () => {
@@ -223,7 +207,6 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
     const { name, on, jobs } = readWorkflow(wf);
     assert.equal(name, WORKFLOWS[wf].name);
     // Triggered for every pull request and push to main, so its checks exist whatever the change touched.
-    // The desktop workflow also runs nightly (the schedule test above).
     assert.deepEqual(on, { push: { branches: ['main'] }, pull_request: null, ...(WORKFLOWS[wf].nightly ? { schedule: [{ cron: '17 2 * * *' }] } : {}) }, wf);
     assert.deepEqual(ranJobs(wf, outputs), [], wf);
     for (const job of WORKFLOWS[wf].always) {
@@ -368,7 +351,7 @@ test('the profile-text tables are regenerated only when the generator, the table
   ];
   for (const file of touching) {
     assert.equal(areasFor([file]).text, true, file);
-    assert.equal(jobRuns('desktop', 'node', areasFor([file])), true, file);
+    assert.equal(jobRuns('server', 'server-scripts', areasFor([file])), true, file);
   }
   for (const file of ['internal/api/accounts.go', 'packages/web/src/screens/Settings.tsx', 'packages/client-core/src/profile-text.test.ts', 'core/dilla-core/src/lib.rs', 'e2e/tests/voice.spec.ts', 'internal/auth/handle.go']) {
     assert.equal(areasFor([file]).text, false, file);

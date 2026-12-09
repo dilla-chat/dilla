@@ -118,7 +118,7 @@ As of 2026-10-22, in the client:
   different role views, though it cannot read or change messages. One permission, manage nicknames, has no effect yet
   (no route changes another member's nickname).
 - People who gain a channel see only messages sent after they join it.
-- Enhanced noise suppression comparable to Krisp. DeepFilterNet3 is an unqualified local experiment; see [evaluation findings](experiments/noise/results/FINDINGS.md).
+- Enhanced noise suppression comparable to Krisp. DeepFilterNet3 was evaluated as a local experiment and not qualified.
 - Native iPhone and Android apps (planned, no date yet) and push notifications on phones. The recovery key adds another device
   or phone with the account password; it does not restore messages sent before that device joined.
 - A dedicated operator command that resets an account's recovery data, which the recovery-data warning asks for.

@@ -34,7 +34,7 @@ func (d Deps) RegisterPublicInvites(m *server.Mux) {
 // the same-origin download page, and the code to paste. It is one card a human reads
 // before following a link or pasting the code into the app, and anything more is a
 // phishing surface an instance hands out to strangers by construction. The colours use
-// the sole supported Signal palette (packages/design-tokens/dist/tokens.css, pinned by
+// the sole supported Signal palette (clients/desktop/design/tokens.css, pinned by
 // TestLandingTokensMatchSignal). The font is dillad's embedded JetBrains Mono
 // (Deps.LandingFont = web.FontPath, R43; font-src 'self' is the only thing the CSP
 // widens), else the system monospace.

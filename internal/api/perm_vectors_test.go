@@ -12,8 +12,8 @@ import (
 )
 
 // permVectors mirrors protocol/vectors/permissions.json, which is hand-frozen from
-// this resolver (Go is the reference); packages/client-core/src/admin/perm.test.ts
-// checks the TypeScript port against the same file.
+// this resolver (Go is the reference); the desktop client checks its port against the
+// same file.
 type permVectors struct {
 	Bits  map[string]uint64 `json:"bits"`
 	Cases []struct {

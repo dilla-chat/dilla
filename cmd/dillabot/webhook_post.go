@@ -114,7 +114,7 @@ func neutralizeEveryone(text string) string {
 
 var (
 	everyoneMention = regexp.MustCompile(`(?i)@(everyone|here)`)
-	// memberMention is a client's user or role mention token (packages/client-core/src/state/mentions.ts TOKEN).
+	// memberMention is a client's user or role mention token (the desktop client's mention token, as the retired web client's was).
 	memberMention = regexp.MustCompile(`<@([0-9a-f]{32})>`)
 )
 

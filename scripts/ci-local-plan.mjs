@@ -4,29 +4,25 @@ import { AREAS, WORKFLOWS } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 
 /**
- * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the CI workflows (.github/workflows/server.yml,
- * desktop-ci.yml, WORKFLOWS in scripts/ci-areas.mjs) read into one set of jobs, each step mapped onto what this
- * machine does instead of the GitHub runner, the needs graph, the job selection of --only and --changed, and the port
- * blocks the browser jobs bind. A job both workflows carry (changes, rust-native, rust-wasi) runs once
- * locally. Nothing here touches the tree, spawns a process or reads the environment, so scripts/check-ci-workflow.mjs
- * runs `localMirrorProblems` in the docs job: a job, a step, an action, an `if:` or an expression that ci-local cannot
- * map fails `npm run check:ci`, and the mirror cannot drift from either workflow.
+ * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the CI workflows (WORKFLOWS in
+ * scripts/ci-areas.mjs: .github/workflows/server.yml) read into one set of jobs, each step mapped onto what this machine
+ * does instead of the GitHub runner, the needs graph and the job selection of --only and --changed. A job several
+ * workflows carry runs once locally. Nothing here touches the tree, spawns a process or reads the environment, so
+ * scripts/check-ci-workflow.mjs runs `localMirrorProblems` in the docs job: a job, a step, an action, an `if:` or an
+ * expression that ci-local cannot map fails `npm run check:ci`, and the mirror cannot drift from the workflows.
  */
 
 /**
  * Every job of each workflow, by name. A job missing here (or listed here but gone from its workflow) is a problem, and
- * a job both workflows carry has the same entry in both. Fields:
+ * a job several workflows carry has the same entry in each. Fields:
  * - weight: the cores it keeps busy (a GitHub runner has 4); the scheduler runs jobs while their sum fits the CPU budget.
- * - kind: 'areas' (the `changes` job: ci-local computes the areas itself), 'aggregate' (server-ok, desktop-ok and the
- *   barriers: the summary is their verdict) or 'steps' (default: the steps run).
+ * - kind: 'areas' (the `changes` job: ci-local computes the areas itself), 'aggregate' (server-ok and the barrier: the
+ *   summary is their verdict) or 'steps' (default: the steps run).
  * - group: 'go' and 'e2e' jobs are the ones --stress squeezes.
- * - ports: 'block' (the core, web and voice suites: each run gets its own DILLA_E2E_PORT_OFFSET block), 'fixed' (suites
- *   whose ports are hard-coded: one per-user lock, so lanes queue instead of clashing) or 'ui' (Storybook's servers,
- *   moved by the block's ui offset).
  * - locks: named locks held for the whole job (jobs that regenerate or check tracked files serialise on 'tracked-tree').
  * - exclusive: nothing else runs beside it; snapshot: paths copied aside before it and put back after it, as it was.
  * - cleanTree: run steps (exact commands) that run in a copy of the tracked and untracked-unignored files, as on a fresh
- *   checkout: a test that looks at the disk must not see build output (packages/web/dist, …) the runner never has.
+ *   checkout: a test that looks at the disk must not see build output the runner never has.
  */
 const SHARED_JOBS = {
   changes: { kind: 'areas', weight: 0 },
@@ -39,7 +35,8 @@ export const JOB_MAP = {
     changes: SHARED_JOBS.changes,
     'ci-watchdog': SHARED_JOBS['ci-watchdog'],
     'server-work-complete': { kind: 'aggregate', weight: 0 },
-    docs: { weight: 1 },
+    // ci-areas.test.mjs's reader scan skips targets that do not exist: on a runner no build output does when it runs.
+    docs: { weight: 1, cleanTree: ['npm run test:ci-check'] },
     'server-scripts': { weight: 1 },
     'rust-native': SHARED_JOBS['rust-native'],
     'rust-wasi': SHARED_JOBS['rust-wasi'],
@@ -58,24 +55,6 @@ export const JOB_MAP = {
     'go-postgres': { weight: 3, group: 'go' },
     'go-release': { weight: 4, group: 'go' },
     'server-ok': { kind: 'aggregate', weight: 0 },
-  },
-  desktop: {
-    changes: SHARED_JOBS.changes,
-    'ci-watchdog': SHARED_JOBS['ci-watchdog'],
-    'desktop-work-complete': { kind: 'aggregate', weight: 0 },
-    'core-integration': { weight: 2, group: 'e2e', ports: 'block' },
-    // ci-areas.test.mjs's reader scan skips targets that do not exist: on a runner packages/web/dist never does when it runs.
-    node: { weight: 2, locks: ['tracked-tree'], cleanTree: ['npm run test:ci-check'] },
-    ui: { weight: 3, ports: 'ui' },
-    'rust-wasm-node': { weight: 4 },
-    'rust-native': SHARED_JOBS['rust-native'],
-    'rust-wasi': SHARED_JOBS['rust-wasi'],
-    'browser-spike': { weight: 3, group: 'e2e', ports: 'fixed' },
-    // netnsFrom: from this step to the job's end, ci-local runs the steps in a user + network namespace with loopback and a dummy interface up, so
-    // this host's network flaps cannot reach Chromium (the earlier setup steps need the network and run outside).
-    'browser-media': { weight: 3, group: 'e2e', ports: 'fixed', netnsFrom: 'sh scripts/ci-audio-server.sh' },
-    'core-harness': { weight: 4 },
-    'desktop-ok': { kind: 'aggregate', weight: 0 },
   },
 };
 
@@ -158,43 +137,8 @@ export const ACTION_MAP = {
   'actions/download-artifact': { kind: 'download' },
 };
 
-/** The ports ci-local moves (for the sync test): the web, core and voice suites read e2e/web/support/ports.ts. */
-export const BLOCK_SIZE = 1000;
-export const UI_BLOCK_SIZE = 50;
-/** Ports a block may reach stay under Linux's ephemeral range (32768): the suites span 7884..8615. */
-export const MAX_BLOCK = 24;
-export const DEFAULT_BASE = 1;
-
-/** The port offsets of block `k`: e2e ports (DILLA_E2E_PORT_OFFSET) and the ui job's Storybook ports. */
-export function blockPorts(k) {
-  if (!Number.isInteger(k) || k < 0 || k > MAX_BLOCK) throw new Error(`port block ${k} is outside 0..${MAX_BLOCK}`);
-  return { block: k, offset: k * BLOCK_SIZE, uiOffset: k * UI_BLOCK_SIZE };
-}
-
-/** The env a block-ported browser job runs with: its own port offset, host data root and Playwright output dir. */
-export function e2eBlockEnv(k, job, root, tmp) {
-  const { offset } = blockPorts(k);
-  return {
-    DILLA_E2E_PORT_OFFSET: String(offset),
-    DILLA_E2E_HOST_DATA_ROOT: join(tmp, `dw-${k}`),
-    DILLA_E2E_OUTPUT_DIR: join(root, 'target', 'ci-local', 'e2e', job),
-  };
-}
-
-/**
- * The ports a block covers before its offset, probed free before the block is handed out: the browser suites' host,
- * control and SFU ports (TCP and UDP) and the ui job's Storybook ports (TCP). The sync test holds the sources to them.
- */
-export const E2E_PORT_SPAN = [7884, 8616];
-export const UI_PORT_SPAN = [6006, 6038];
-
 /** The workflow-level keys ci-local reads or knows to be inert locally; any other (`defaults:`, …) fails the sync check. */
 export const TOP_LEVEL_KEYS = ['name', 'on', 'permissions', 'concurrency', 'env', 'jobs'];
-
-/** The ui job's fixed Storybook ports (`--port N`, `127.0.0.1:N`, `shoot-stories.mjs N`) moved by the block's ui offset. */
-export function moveUiPorts(script, uiOffset) {
-  return script.replace(/(--port |127\.0\.0\.1:|shoot-stories\.mjs )(\d{4,5})\b/g, (_, lead, port) => `${lead}${Number(port) + uiOffset}`);
-}
 
 const MEMO_RUNS = [
   /^npm ci$/,
@@ -456,7 +400,7 @@ export function resolveNames(jobs, names) {
  * - `only`: those jobs, plus what they need unless `deps` is false (then their artifacts must exist from an earlier run);
  * - otherwise every job whose `if:` holds for `outputs` (the areas: everything for a full run, the diff's for --changed)
  *   and the extra jobs.
- * The aggregates (server-ok, desktop-ok, the barriers) and changes are always in, as in CI.
+ * The aggregates (server-ok, the barrier) and changes are always in, as in CI.
  */
 export function selectJobs(jobs, { only = null, outputs, deps = true }) {
   let chosen;

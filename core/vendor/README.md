@@ -416,8 +416,7 @@ database (`.superpowers/sdd/2026-10-08-dilla-web-2c/opfs-report.md`).
 
 sqlite-wasm-vfs 0.3.0 answers from the handle's own lock level (`self.lock_level >=
 LockLevel::Reserved`), so a fresh connection reports no RESERVED lock and plays the journal back.
-Still covered by `e2e/tests/mls-store.spec.ts` ("a write interrupted by a reload rolls back on the
-next open"), and across the upgrade by `core/dilla-core-wasm/tests/sqlite_compat.rs` (a hot journal
+Covered across the upgrade by `core/dilla-core-wasm/tests/sqlite_compat.rs` (a hot journal
 written by the 0.5.5 build is played back by the current one).
 
 ## gpui-pre 0.3.12

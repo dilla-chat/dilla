@@ -505,9 +505,9 @@ class WatchdogTests(unittest.TestCase):
     def test_the_desktop_barrier_completes_without_a_docs_job(self):
         api, transport, clock = self.client([
             {"total_count": 4, "jobs": [job("changes"), job("desktop / client", "in_progress", None),
-                                        job("ci-watchdog", "in_progress", None), job("desktop-ok", "queued", None)]},
+                                        job("ci-watchdog", "in_progress", None), job("desktop-gpui-ok", "queued", None)]},
             {"total_count": 5, "jobs": [job("changes"), job("desktop / client"), job("desktop-work-complete"),
-                                        job("ci-watchdog", "in_progress", None), job("desktop-ok", "queued", None)]},
+                                        job("ci-watchdog", "in_progress", None), job("desktop-gpui-ok", "queued", None)]},
         ])
         api.completion_jobs = DESKTOP_BARRIER
         result = watchdog.watch(api, sleep=clock.sleep, monotonic=lambda: clock.now, max_seconds=100)
@@ -526,7 +526,7 @@ class WatchdogTests(unittest.TestCase):
 
     def test_the_aggregate_checks_are_never_watched(self):
         # Each *-ok job needs the watcher, so its result is never the watcher's business.
-        for aggregate in ["server-ok", "desktop-ok"]:
+        for aggregate in ["server-ok", "desktop-gpui-ok"]:
             with self.subTest(aggregate=aggregate):
                 result, transport, _ = self.watch([
                     {"total_count": 4, "jobs": [job("changes"), job("docs"), job("server-work-complete"),

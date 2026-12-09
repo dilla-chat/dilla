@@ -29,7 +29,7 @@ const maxManifestBytes = 1 << 20
 const maxFileBytes = 64 << 20
 
 // The served tree's policy (the test-only seam): the core harness page runs wasm and a worker and
-// talks to the gateway, and e2e/web/support.spec.ts pins these exact values.
+// talks to the gateway; the retired browser suite pinned these exact values.
 const permissionsPolicy = "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
 const cspHead = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'"
 const cspTail = "; worker-src 'self'; media-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

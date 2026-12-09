@@ -3,14 +3,14 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Which parts of the tree a change touches, and so which jobs of the two CI workflows (WORKFLOWS: server.yml and
- * desktop-ci.yml) it runs. Each workflow's `changes` job runs this file and writes one boolean output per area; every
- * other job is gated on the outputs named for it in JOB_GATES[workflow] (scripts/check-ci-workflow.mjs holds each file
- * to its table). A skipped job counts as passed for a required check, so branch protection keeps working: every
- * workflow runs on every pull request, and their aggregate checks (server-ok, desktop-ok) always report.
+ * Which parts of the tree a change touches, and so which jobs of the CI workflow (WORKFLOWS: server.yml) it runs. Its
+ * `changes` job runs this file and writes one boolean output per area; every other job is gated on the outputs named
+ * for it in JOB_GATES[workflow] (scripts/check-ci-workflow.mjs holds the file to its table). A skipped job counts as
+ * passed for a required check, so branch protection keeps working: the workflow runs on every pull request, and its
+ * aggregate check (server-ok) always reports.
  *
  * Areas: go, core, web, e2e, text (the profile-text tables: the generator, the tables and the rule, which the
- * `node` job's step that regenerates them against unicode.org runs for). `code` is true when anything other than docs changed. Docs-only changes (every file
+ * server-scripts step that regenerates them against unicode.org runs for). `code` is true when anything other than docs changed. Docs-only changes (every file
  * under docs/ or a *.md at any depth, README.md and protocol/*.md included) set no area, so only each workflow's
  * infrastructure (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier and the ok check) runs.
  *
@@ -82,7 +82,6 @@ export const FORCES = {
  */
 export const WORKFLOWS = {
   server: { file: 'server.yml', name: 'server', ok: 'server-ok', nightly: false, always: ['ci-watchdog', 'changes', 'docs', 'server-work-complete', 'server-ok'] },
-  desktop: { file: 'desktop-ci.yml', name: 'desktop', ok: 'desktop-ok', nightly: true, always: ['ci-watchdog', 'changes', 'desktop-work-complete', 'desktop-ok'] },
 };
 
 /**
@@ -112,17 +111,6 @@ export const JOB_GATES = {
     'go-sqlc': ['go'],
     'go-postgres': ['go'],
     'go-release': ['go'],
-  },
-  desktop: {
-    node: ['code'],
-    ui: ['web'],
-    // Besides the wasm core's tests it runs packages/media's typecheck, wasm tests and the LiveKit schema check.
-    'rust-wasm-node': ['web'],
-    ...RUST_ARTIFACTS,
-    'browser-spike': ['e2e'],
-    'browser-media': ['e2e'],
-    'core-harness': ['e2e'],
-    'core-integration': ['e2e'],
   },
 };
 

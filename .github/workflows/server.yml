@@ -32,8 +32,8 @@ jobs:
 
   # Decides which parts of the tree the change touches (scripts/ci-areas.mjs holds the path table and its tests) and
   # writes one output per area: go, core, web, e2e, text (the profile-text tables), and code for anything but docs. This
-  # workflow and its sibling (desktop-ci.yml) both run on every pull request and push to main, so both
-  # ok checks always report. A pull request whose changed files all sit under docs/ or are *.md is docs-only: it runs
+  # workflow runs on every pull request and push to main, so its ok check always
+  # reports. A pull request whose changed files all sit under docs/ or are *.md is docs-only: it runs
   # this job, `docs` and workflow infrastructure; test/build jobs are skipped (a skipped job counts as passed for a
   # required check). A push to main, and any diff that cannot be computed, turn every area on. Every other job carries
   # `needs: changes` and an `if:` on the outputs it depends on (JOB_GATES.server in scripts/ci-areas.mjs).
@@ -82,9 +82,12 @@ jobs:
       # The workflow checker against the real tree; it reads the Go tests for the race and Postgres rules, so it
       # must run whatever the change was.
       - run: npm run check:ci
+      # The CI and release scripts' own tests (the checker above, the release gates, the area table, ci:local).
+      - run: npm run test:ci-check
 
   # The scripts release.yml ships (deploy/install.sh, deploy/install-bot.sh) and the Bot operation drift guard, with
-  # their tests, so a server release is cut only from a commit whose installers passed here. deploy/** is go, scripts/**
+  # their tests, so a server release is cut only from a commit whose installers passed here; beside them the generated
+  # desktop-auth bundle and profile-text tables, each against its sources. deploy/** is go, scripts/**
   # forces everything and the drift guard reads Go and client sources, so `code` is the one gate that covers them all.
   server-scripts:
     needs: [changes]
@@ -101,6 +104,21 @@ jobs:
       - run: npm run check:bot-ops
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
+      # internal/desktopauth/browser.js (go:embed) is generated from internal/desktopauth/browser/*.ts; a stale copy
+      # would ship passkey code its sources no longer have.
+      - run: npm run check:desktop-auth
+      # protocol/vectors' TypeScript generator's own tests.
+      - run: npm test -w @dilla/protocol-vectors
+      # The Unicode inputs are cached under a key of the generator file, which holds their pinned checksums: they are
+      # downloaded once per pin change, so the tables step below reaches unicode.org only on a cache miss.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.changes.outputs.text != 'false'
+        with:
+          path: ${{ runner.temp }}/ucd
+          key: ucd-${{ hashFiles('scripts/gen-profile-text-tables.mjs') }}
+      - name: profile-text tables are current
+        if: needs.changes.outputs.text != 'false'
+        run: node scripts/gen-profile-text-tables.mjs --download --check "$RUNNER_TEMP/ucd"
 
   rust-native:
     needs: [changes]
@@ -339,14 +357,12 @@ jobs:
           name: dilla-bot-core
           path: target/release
       - run: chmod +x target/release/dilla-bot-core
-      # TestClientMusicControlsEndToEnd bundles the real web client with esbuild from node_modules.
+      # Node runs the retried module download (scripts/retry-on.mjs); no test here needs node_modules.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
-          cache: npm
       - name: Download Go modules (retried only on known network errors)
         run: node scripts/retry-on.mjs --pattern 'proxy\.golang\.org[^\n]*:\s(50[0-4]|429)\b|stream error|INTERNAL_ERROR|TLS handshake timeout|connection reset|i/o timeout' -- go mod download
-      - run: npm ci
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback

@@ -8,13 +8,12 @@
     "node": ">=24"
   },
   "workspaces": [
-    "packages/*",
-    "core/dilla-core-wasm/spike",
+    "packages/media",
+    "packages/protocol-vectors",
     "e2e"
   ],
   "scripts": {
-    "test": "npm run check:docs && npm run check:brief && npm run check:copy && npm run check:css && npm run check:ci && npm run test:bot-ops-check && npm run check:bot-ops && npm run test:socket-routes-check && npm run check:socket-routes && npm run check:docs-shots && npm run check:private-refs && node scripts/test-workspaces.mjs && npm run lint",
-    "lint": "eslint --max-warnings 0 --no-error-on-unmatched-pattern packages/client-core packages/web",
+    "test": "npm run check:docs && npm run check:brief && npm run check:copy && npm run check:ci && npm run test:bot-ops-check && npm run check:bot-ops && npm run test:socket-routes-check && npm run check:socket-routes && npm run check:docs-shots && npm run check:private-refs",
     "check:docs": "node scripts/check-protocol-docs.mjs",
     "test:docs-check": "node --test scripts/check-protocol-docs.test.mjs",
     "docs:shots:desktop": "node scripts/docs-shots-desktop.mjs",
@@ -25,8 +24,6 @@
     "check:brief": "node scripts/check-design-brief.mjs",
     "test:brief-check": "node --test scripts/check-design-brief.test.mjs",
     "check:copy": "node scripts/check-ui-copy.mjs",
-    "check:css": "node scripts/check-css-vars.mjs",
-    "test:css-check": "node --test scripts/check-css-vars.test.mjs",
     "test:copy-check": "node --test scripts/check-ui-copy.test.mjs",
     "check:ci": "node scripts/check-ci-workflow.mjs",
     "check:bot-ops": "node scripts/check-bot-operations.mjs",
@@ -34,34 +31,20 @@
     "test:bot-ops-check": "node --test scripts/check-bot-operations.test.mjs",
     "check:socket-routes": "node scripts/check-socket-routes.mjs",
     "test:socket-routes-check": "node --test scripts/check-socket-routes.test.mjs",
-    "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
-    "test:ci-check": "python3 scripts/ci-watchdog.test.py && node --test scripts/check-ci-workflow.test.mjs scripts/ci-rerun-starved.test.mjs scripts/server-release-gate.test.mjs scripts/ci-same-tree.test.mjs scripts/go-shard.test.mjs scripts/ci-areas.test.mjs scripts/ci-local.test.mjs scripts/install-ci-tool.test.mjs scripts/fetch-libwebrtc.test.mjs scripts/check-desktop-release-binary.test.mjs scripts/desktop-third-party.test.mjs scripts/desktop-gpui-aur.test.mjs scripts/desktop-gpui-linux-deps.test.mjs scripts/desktop-gpui-package-linux.test.mjs scripts/desktop-gpui-package-mac.test.mjs scripts/desktop-gpui-release-notes.test.mjs scripts/desktop-gpui-feed.test.mjs scripts/desktop-gpui-pages.test.mjs scripts/releases-feed.test.mjs scripts/desktop-gpui-gate.test.mjs scripts/ci-llvm.test.mjs scripts/ci-nightly-issue.test.mjs scripts/fetch-retry.test.mjs scripts/retry-on.test.mjs scripts/e2e-test-tools.test.mjs scripts/test-workspaces.test.mjs scripts/check-docs-shots.test.mjs scripts/check-private-refs.test.mjs scripts/server-release-notes.test.mjs",
-    "test:manifest-writer": "node --test scripts/write-manifest.test.mjs",
-    "test:wasm-size-check": "node --test scripts/check-wasm-size.test.mjs",
+    "test:ci-check": "python3 scripts/ci-watchdog.test.py && node --test scripts/check-ci-workflow.test.mjs scripts/ci-rerun-starved.test.mjs scripts/server-release-gate.test.mjs scripts/ci-same-tree.test.mjs scripts/go-shard.test.mjs scripts/ci-areas.test.mjs scripts/ci-local.test.mjs scripts/install-ci-tool.test.mjs scripts/fetch-libwebrtc.test.mjs scripts/check-desktop-release-binary.test.mjs scripts/desktop-third-party.test.mjs scripts/desktop-gpui-aur.test.mjs scripts/desktop-gpui-linux-deps.test.mjs scripts/desktop-gpui-package-linux.test.mjs scripts/desktop-gpui-package-mac.test.mjs scripts/desktop-gpui-release-notes.test.mjs scripts/desktop-gpui-feed.test.mjs scripts/desktop-gpui-pages.test.mjs scripts/releases-feed.test.mjs scripts/desktop-gpui-gate.test.mjs scripts/ci-llvm.test.mjs scripts/ci-nightly-issue.test.mjs scripts/fetch-retry.test.mjs scripts/retry-on.test.mjs scripts/check-docs-shots.test.mjs scripts/check-private-refs.test.mjs scripts/server-release-notes.test.mjs",
     "test:install": "bash deploy/install_test.sh",
     "vectors": "[ ! -d packages ] || npm run vectors --workspaces --if-present",
-    "noise:prepare": "node experiments/noise/prepare.mjs",
-    "noise:test": "node --test experiments/noise/test/*.test.mjs experiments/noise/*.test.mjs",
-    "noise:build": "DILLA_NOISE_MODE=evaluation npm run build -w @dilla/web",
-    "noise:build:beta": "DILLA_NOISE_MODE=beta npm run build -w @dilla/web",
     "ci:local": "node scripts/ci-local.mjs",
-    "ci:local:changed": "node scripts/ci-local.mjs --changed",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "ci:local:changed": "node scripts/ci-local.mjs --changed"
   },
   "devDependencies": {
-    "eslint": "10.14.0",
-    "eslint-plugin-jsx-a11y": "6.10.2",
-    "eslint-plugin-react-hooks": "7.1.1",
+    "esbuild": "0.28.2",
     "js-yaml": "4.3.2",
-    "typescript-eslint": "8.72.1"
+    "playwright": "1.64.1",
+    "typescript": "5.9.3"
   },
   "overrides": {
-    "uuid": "11.1.1",
     "@vitest/mocker": "4.1.12",
-    "axe-core": "4.13.0",
-    "typescript": "5.9.3",
-    "@typescript-eslint/typescript-estree": { "minimatch": "11.0.4" },
-    "eslint": { "minimatch": "11.0.4", "@eslint/config-array": { "minimatch": "11.0.4" } },
-    "eslint-plugin-jsx-a11y": { "eslint": "$eslint" }
+    "typescript": "5.9.3"
   }
 }

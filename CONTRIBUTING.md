@@ -69,20 +69,17 @@ Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, 
 
 ## Continuous integration
 
-CI is two workflows, both run on every pull request and every push to main: `server` (`.github/workflows/server.yml`:
-the docs gates, the installer and Bot operation scripts that a release ships, the Go jobs, the Rust core checks and the
-release build), `desktop` (`.github/workflows/desktop-ci.yml`: the script gates, the UI, the wasm core, the
-integration suites; the native client has its own workflow, `desktop-gpui.yml`). Each reports one check, `server-ok` and `desktop-ok`,
-so a failure in one never blocks a change to the other. `server-ok` and `desktop-ok` are the required checks for `main`.
+CI is two workflows: `server` (`.github/workflows/server.yml`, on every pull request and every push to main: the docs
+gates, the CI scripts' own tests, the installer and Bot operation scripts that a release ships, the Go jobs, the Rust core
+checks and the release build) and `desktop-gpui` (`.github/workflows/desktop-gpui.yml`: the native desktop client, the
+wasm core and `packages/media`). `server-ok` is the server workflow's one check, so a failure in the desktop lane never
+blocks a server change.
 
-`npm run ci:local` runs these two workflows on your machine, reading the jobs from the workflow files, so a failure shows up
+`npm run ci:local` runs the server workflow (and the desktop crates' Linux commands) on your machine, reading the jobs from the workflow files, so a failure shows up
 before the push. `npm run ci:local -- --changed` runs only the jobs your branch's diff touches, which is what the pull
 request template asks for; `npm run ci:local -- --doctor` checks the prerequisites (Docker for Postgres, Playwright and
 the Rust toolchain among them). If you cannot run some of it, say which parts in the pull request. See
 `docs/dev/ci-local.md`.
-
-The `desktop` workflow also runs nightly on main at 02:17 UTC with every area on, so test drift surfaces
-within a day.
 
 A pull request runs only the parts of CI it touches. Each workflow's `changes` job
 (`scripts/ci-areas.mjs`, which holds the path table and has its own tests) reads the changed paths and sets one output
@@ -93,13 +90,10 @@ per area:
 | docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job runs (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
 | go | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `clients/desktop/design/tokens.css` (a Go test reads its CSS), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not run the desktop lane |
 | core | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `Cargo.*`, `protocol/vectors/**` | go, web, e2e |
-| web | `packages/**`, `package*.json`, `.nvmrc`, `docs/design/flows/**` (tests compare the copy tables with `en.ts`), `internal/sfu/testdata/**` (the LiveKit schema check) | e2e |
 | e2e | `e2e/**` | |
 | ci | `.github/**`, `scripts/**` | everything |
 
-The browser jobs in CI (`browser-spike`, `browser-media` and `core-integration`) run only Chromium projects; the
-browser jobs are the only browser lanes. The Firefox and WebKit projects stay in the Playwright configs for local runs. A push to
-main runs everything, and so does a pull request whose diff cannot be computed or touches a path no rule names. A gate
+A push to main runs everything, and so does a pull request whose diff cannot be computed or touches a path no rule names. A gate
 tests `!= 'false'`, so a missing output runs the job.
 Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
 when any failed or was cancelled. No container image is built or published. A new
@@ -108,11 +102,8 @@ job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`)
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
 `scripts/ci-areas.test.mjs` scans the sources for such reads.
 
-Each workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
-build does not keep the other jobs busy, except the desktop e2e shards (`desktop / desktop-client-*` and
-`desktop / desktop-voice-*`): they run to the end, so one round shows every failing test, and `desktop-ok` still fails
-on any failed shard. The client and voice matrices have `fail-fast: false` with no `--max-failures`; the build matrices
-keep `fail-fast: true`. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API
+The server workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
+build does not keep the other jobs busy. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API
 calls fail, it stops watching with a warning and never cancels a run.
 
 `scripts/retry-on.mjs` retries a command, at most three attempts, only when its output matches a known network error.

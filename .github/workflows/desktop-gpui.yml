@@ -1,7 +1,7 @@
 name: desktop-gpui
 run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}]
-# The native GPUI desktop client (clients/desktop). desktop-ci.yml (check desktop-ok) runs the shared web, UI and core
-# checks; this one builds, lints and tests only the GPUI crates and the parity harness.
+# The native GPUI desktop client (clients/desktop). server.yml (check server-ok) runs the shared core checks; this one
+# builds, lints and tests the GPUI crates, the parity harness and the web media stack the desktop calls interoperate with.
 # Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:00 UTC on main, or a manual run) and release (a manual
 # run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps and the Linux Bot shard run outside pr.
 on:
@@ -14,9 +14,6 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'deny.toml'
-      - 'packages/design-tokens/src/tokens.ts'
-      - 'packages/ui/src/Icon/icons.ts'
-      - 'packages/web/src/strings/**'
       - 'packages/media/**'
       - 'scripts/gen-gpui-*.mjs'
       - 'scripts/check-glibc-max.sh'
@@ -40,9 +37,6 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'deny.toml'
-      - 'packages/design-tokens/src/tokens.ts'
-      - 'packages/ui/src/Icon/icons.ts'
-      - 'packages/web/src/strings/**'
       - 'packages/media/**'
       - 'scripts/gen-gpui-*.mjs'
       - 'scripts/check-glibc-max.sh'
@@ -223,7 +217,7 @@ jobs:
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       # Token freshness: the generated Rust tokens match the design tokens they come from.
       - run: node --test scripts/gen-gpui-tokens.test.mjs
-      # Strings freshness: dilla-desktop's generated strings.rs matches packages/web/src/strings/*.ts.
+      # Strings freshness: dilla-desktop's generated strings.rs matches clients/desktop/strings/*.ts.
       - run: node --test scripts/gen-gpui-strings.test.mjs
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
@@ -419,7 +413,7 @@ jobs:
           } >> "$GITHUB_ENV"
       # dilla-media's live and web-interop call tests: dilla-testhost's in-process LiveKit SFU (no separate server), the
       # WASI core built above, packages/media's wasm and Playwright's Chromium (the e2e media suite's prerequisites).
-      # The wasm C build (sqlite-wasm-rs) uses clang 23, as the browser jobs of desktop-ci.yml do.
+      # The wasm C build (sqlite-wasm-rs) uses clang 23, the dev box's LLVM line.
       - id: clang23-cache
         if: runner.os == 'Linux' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -447,6 +441,26 @@ jobs:
           bash scripts/install-ci-tool.sh binaryen
           export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"
           wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
+      # The wasm core and packages/media against the wasm built above: the core's wasm32 tests and lint (clippy alone never
+      # compiles the wasm-only modules), and the media worker's typecheck, unit, wasm-backed and LiveKit schema checks,
+      # and the e2e media fixtures' unit test.
+      - name: The wasm core's and packages/media's checks (Linux, media)
+        if: matrix.shard == 'media' && !cancelled()
+        env:
+          CC_wasm32_unknown_unknown: /usr/bin/clang-23
+          AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23
+        run: |
+          want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name=="wasm-bindgen") | .version')
+          have=$(wasm-bindgen --version | awk '{print $2}')
+          test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }
+          cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors
+          cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors
+          cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings
+          npm run typecheck -w @dilla/media
+          npm test -w @dilla/media
+          npm run test:wasm -w @dilla/media
+          npm run check:schema -w @dilla/media
+          npm test -w @dilla/e2e
       # The runner has no sound card, and a call's media opens the default speaker (dilla-media's Speaker): without one
       # the desktop's join fails (MediaFailed) and the call tests' peer never sees the other in the call. ALSA's null
       # device stands in, for the ignored-tests step only (its ALSA_CONFIG_PATH): it never paces, so a Chromium
