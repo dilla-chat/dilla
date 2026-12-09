@@ -172,7 +172,7 @@ Calls from one area into another, declared as stubs and implemented by the calle
 ## Gateway frames (`C/sync/route.rs`)
 
 The sync engine consumes ops 16 to 21 and 54. Every other op the TS client dispatches on goes to one area, and
-`route_table_covers_ts_ops` checks this against `packages/client-core`:
+`route_table_covers_ts_ops` checks this against `clients/desktop/reference/web-client/client-core`:
 
 | Op | Area (task): feature |
 |---|---|

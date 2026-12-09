@@ -118,7 +118,7 @@ export const TEXT_PAIRS: ReadonlyArray<readonly [ColorKey, ColorKey]> = [
 /** UI component and large-text pairs (≥ 3:1). */
 /**
  * Task 7 fix round 1: the conversation's quiet text. Signal draws it in the prototype's exact colours below 4.5:1 (Ruling Y,
- * listed in packages/ui/scripts/prototype-contrast.ts); light and high-contrast must still pass 4.5:1.
+ * listed in the retired web client's prototype contrast table); light and high-contrast must still pass 4.5:1.
  */
 export const ACCESSIBLE_THEMES_TEXT_PAIRS: ReadonlyArray<readonly [ColorKey, ColorKey]> = [
   ['fgQuiet', 'bg'], ['fgQuiet', 'surfaceHi'], ['fgFaint', 'bg'], ['fgFaint', 'bg3'], ['codeComment', 'bg2'],

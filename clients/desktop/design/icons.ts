@@ -3,7 +3,7 @@
  * https://github.com/lucide-icons/lucide/tree/1.57.0/icons
  * Generated from the upstream SVG files; only the child elements are kept. Every icon is drawn on a 24 × 24
  * viewBox with fill none, stroke currentColor, stroke width 2 and round caps and joins (the Icon component sets these).
- * Do not edit by hand: re-fetch at a pinned tag and regenerate with packages/ui/scripts/vendor-icons.mjs.
+ * Do not edit by hand: re-fetch at a pinned tag and regenerate by hand (the vendoring script went with the web client).
  *
  * SHA-256 of each upstream file at 1.57.0 (the Signal wave A icons, from smile on, are hashed from the lucide-static@1.57.0
  * package files, which carry a licence banner the GitHub files lack; the geometry is the same). An icon marked "exception"

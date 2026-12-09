@@ -55,7 +55,7 @@ brings them up to date in the same pull request:
 
 1. update the README's "What works today" table and "What is not there yet" list, and their date;
 2. update `docs/user/` for every screen, string or limit the plan changed (quote the strings from
-   `packages/web/src/strings/en.ts`);
+   `clients/desktop/strings/en.ts`);
 3. re-shoot the screenshots from the desktop app: `npm run docs:shots:desktop` (`scripts/docs-shots-desktop.mjs`).
    Add a shot to its manifest when the plan adds a screen worth showing. `npm run check:docs-shots` verifies every doc
    image is linked and made. The script is not part of CI.
@@ -91,7 +91,7 @@ per area:
 | Area | Paths | Also forces |
 | --- | --- | --- |
 | docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job runs (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
-| go | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `packages/design-tokens/**` (a Go test reads its CSS), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not run the desktop lane |
+| go | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `clients/desktop/design/tokens.css` (a Go test reads its CSS), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not run the desktop lane |
 | core | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `Cargo.*`, `protocol/vectors/**` | go, web, e2e |
 | web | `packages/**`, `package*.json`, `.nvmrc`, `docs/design/flows/**` (tests compare the copy tables with `en.ts`), `internal/sfu/testdata/**` (the LiveKit schema check) | e2e |
 | e2e | `e2e/**` | |
