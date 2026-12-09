@@ -693,17 +693,56 @@ fn add_value(cx: &mut VisualTestContext) -> Option<String> {
 fn typing_goes_through_the_input_handler(cx: &mut TestAppContext) {
     let (_host, cx) = picker_host(cx);
     open_add(cx);
-    cx.simulate_input("mo");
+    cx.simulate_input("an");
     let tree = draw(cx);
     assert_eq!(
         tree.find("ComboBox", "Add").unwrap().value.as_deref(),
-        Some("mo")
+        Some("an")
     );
-    // No option of the fixture holds "mo": the list is open and empty.
-    assert!(tree.find("ListBox", "Add").is_some());
-    for key in ["ana", "staff", "bo", "admins"] {
+    assert!(tree.find("ListBoxOption", "ana").is_some());
+    for key in ["staff", "bo", "admins"] {
         assert!(tree.find("ListBoxOption", key).is_none(), "{key}");
     }
+}
+
+#[gpui::test]
+fn a_long_paste_is_capped_and_the_field_still_draws(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("x".repeat(10_000)));
+    cx.simulate_keystrokes("secondary-v");
+    assert_eq!(add_value(cx).unwrap().chars().count(), 100);
+}
+
+#[gpui::test]
+fn altgr_v_types_its_character_and_does_not_paste(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    open_add(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+    dispatch(
+        cx,
+        Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            },
+            key: "v".into(),
+            key_char: Some("@".into()),
+        },
+    );
+    assert_eq!(add_value(cx).as_deref(), Some("@"));
+}
+
+#[gpui::test]
+fn a_closed_field_takes_no_typed_text(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab tab tab");
+    cx.simulate_input("a");
+    let tree = draw(cx);
+    let add = tree.find("ComboBox", "Add").unwrap();
+    assert_eq!(add.expanded, Some(false));
+    assert_eq!(add.value.as_deref().unwrap_or(""), "");
 }
 
 #[gpui::test]

@@ -202,8 +202,33 @@ struct AddMemory {
 impl AddMemory {
     /// Types `text` into the search: a line break is one space, other control characters are dropped.
     fn commit(&mut self, text: &str) {
-        let text = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
-        self.query.extend(text.chars().filter(|c| !c.is_control()));
+        self.query.push_str(&one_line(text));
+        self.settle();
+    }
+
+    /// Replaces the committed text in the UTF-16 `range` with `text` (the macOS accent menu, a reconversion).
+    fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let byte = |units: usize| {
+            let mut seen = 0;
+            for (i, c) in self.query.char_indices() {
+                if seen >= units {
+                    return i;
+                }
+                seen += c.len_utf16();
+            }
+            self.query.len()
+        };
+        let (start, end) = (byte(range.start), byte(range.end));
+        self.query
+            .replace_range(start..end.max(start), &one_line(text));
+        self.settle();
+    }
+
+    /// After a commit: no composition, the search open on its first hit, the query within [`QUERY_MAX`].
+    fn settle(&mut self) {
+        if let Some((i, _)) = self.query.char_indices().nth(QUERY_MAX) {
+            self.query.truncate(i);
+        }
         self.marked = None;
         self.open = true;
         self.cursor = 0;
@@ -218,6 +243,18 @@ impl AddMemory {
     fn shown(&self) -> String {
         format!("{}{}", self.query, self.marked.as_deref().unwrap_or(""))
     }
+}
+
+/// The longest search, in characters: far beyond any member or role name.
+const QUERY_MAX: usize = 100;
+
+/// `text` as one line: each line break is a space, other control characters are dropped.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\n', '\r'], " ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 fn utf16_len(s: &str) -> usize {
@@ -269,12 +306,15 @@ impl gpui::EntityInputHandler for AddMemory {
 
     fn replace_text_in_range(
         &mut self,
-        _range: Option<std::ops::Range<usize>>,
+        range: Option<std::ops::Range<usize>>,
         text: &str,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit(text);
+        match range {
+            Some(r) if r.end <= utf16_len(&self.query) => self.replace(r, text),
+            _ => self.commit(text),
+        }
         cx.notify();
     }
 
@@ -663,6 +703,7 @@ impl AccessPicker {
         };
 
         let key_memory = memory.clone();
+        let composing = !marked.is_empty();
         let (click_set, key_set, key_pick, key_field, query_key) = (
             set.clone(),
             set.clone(),
@@ -753,9 +794,12 @@ impl AccessPicker {
                     }
                     "backspace" => {
                         cx.stop_propagation();
-                        let mut q = query_key.clone();
-                        q.pop();
-                        key_set(true, q, 0, cx);
+                        // A composition in progress is the input method's to edit.
+                        if !composing {
+                            let mut q = query_key.clone();
+                            q.pop();
+                            key_set(true, q, 0, cx);
+                        }
                     }
                     "up" | "down" | "home" | "end" => {
                         if let Some(next) = menu_next(key, Some(cursor), count) {
@@ -764,7 +808,9 @@ impl AccessPicker {
                         }
                     }
                     // Everything else (a character, Space, AltGr, an IME commit) reaches the input handler.
-                    "v" if event.keystroke.modifiers.secondary(cx) => {
+                    "v" if event.keystroke.modifiers.secondary(cx)
+                        && !event.keystroke.modifiers.alt =>
+                    {
                         cx.stop_propagation();
                         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                             key_memory.update(cx, |m, cx| {
@@ -907,6 +953,64 @@ mod tests {
             assert_eq!(m.marked, None);
             m.commit("mo\r\nds\n");
             assert_eq!(m.query, "日本mo ds ");
+        });
+    }
+
+    /// A window's root, for the tests of the memory's input handler.
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn the_query_is_capped_and_replace_counts_utf16(cx: &mut gpui::TestAppContext) {
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: false,
+            query: String::new(),
+            marked: None,
+            cursor: 0,
+        });
+        m.update(cx, |m, _| {
+            m.commit(&"é".repeat(10_000));
+            assert_eq!(m.query.chars().count(), QUERY_MAX);
+            m.query = "😀ab".into();
+            // The emoji is two UTF-16 units: 2..3 is the "a".
+            m.replace(2..3, "X");
+            assert_eq!(m.query, "😀Xb");
+        });
+    }
+
+    #[gpui::test]
+    fn compose_marks_and_unmark_clears(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: true,
+            query: "😀a".into(),
+            marked: None,
+            cursor: 0,
+        });
+        m.update_in(cx, |m, window, cx| {
+            m.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert_eq!(m.marked_text_range(window, cx), Some(3..4));
+            assert_eq!(m.query, "😀a", "the committed query is untouched");
+            let mut adjusted = None;
+            assert_eq!(
+                m.text_for_range(2..4, &mut adjusted, window, cx).as_deref(),
+                Some("aに")
+            );
+            m.unmark_text(window, cx);
+            assert_eq!(m.marked_text_range(window, cx), None);
+            // A replace over committed text takes the range; an offset past it appends.
+            m.replace_text_in_range(Some(2..3), "b", window, cx);
+            m.replace_text_in_range(Some(9..9), "c", window, cx);
+            assert_eq!(m.query, "😀bc");
         });
     }
 }
