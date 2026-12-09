@@ -1,5 +1,5 @@
-name: release
-# A GitHub release for a v* tag: dillad, dillabot, its native helper for linux/amd64 and linux/arm64,
+name: server release
+# A GitHub release for a server tag: dillad, dillabot, its native helper for linux/amd64 and linux/arm64,
 # the wasm32-wasip1 core, deploy/install.sh, deploy/install-bot.sh
 # and SHA256SUMS over all assets. The two installers handle dillad and dillabot independently. No container image is built or pushed here.
 #
@@ -10,13 +10,21 @@ name: release
 # leave an unpublished draft, which must be deleted (`gh release delete TAG --yes`) before a rerun. This workflow has
 # no environment and reads no secret.
 #
-# Once the release is published, the releases-feed job starts main's desktop-gpui-sign.yml with releases_only=true,
-# which re-signs releases.json (the release notes dillad's Bot posts) and deploys it to Pages. That job holds only
-# actions: write and signs nothing; the key stays in desktop-gpui-sign.yml's desktop-release environment.
+# Tags (release split, 2026-12-09): server-v<version> from 0.2.0 on, v<version> below 0.2.0 (the old format, which
+# internal/releasefeed ServerTag still names for a 0.1.x release). The tag job refuses a server-v tag below 0.2.0 and a
+# v tag at 0.2.0 or above, so each version has exactly one tag. The version is the tag without its prefix; the release
+# is a prerelease exactly when the version holds a "-".
+#
+# This workflow starts no other workflow. The releases feed (releases.json, the release notes dillad's Bot posts) is
+# re-signed by its own workflow when this one completes; the key never comes near a tag run.
+#
+# Dry run: a version 0.0.0-dryrun.<n> (tag v0.0.0-dryrun.<n>) runs every job and creates the GitHub release as a
+# DRAFT, then stops. Nothing is published, so the releases feed (which lists published releases only) lists nothing
+# new; delete the draft afterwards (gh release delete TAG --yes).
 #
 # Each attached installer has the tag stamped into its release tag variable, so it installs this release by
-# default: there is no "latest" (GitHub never serves a prerelease as latest, and every hyphenated tag
-# is a prerelease here).
+# default, never "latest". GitHub marks a release without a "-" (server-v0.2.0) as Latest; that is harmless, because
+# nothing here reads releases/latest (every hyphenated tag is a prerelease and is never Latest).
 #
 # Only a tag on a commit of main is released: main is what server.yml gates, and the tag job below
 # refuses a commit without a green server run on main. Workflow actions are
@@ -28,11 +36,11 @@ name: release
 # refuses a mismatch. A release that already exists is refused.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'server-v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: the existing tag to release, e.g. v0.1.0 (run the workflow from that tag)
+        description: the existing tag to release, e.g. server-v0.2.0 (run the workflow from that tag)
         required: true
         type: string
 concurrency:
@@ -53,6 +61,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
       version: ${{ steps.tag.outputs.version }}
+      dry_run: ${{ steps.tag.outputs.dry_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -64,21 +73,31 @@ jobs:
         run: |
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
           case "$tag" in
-            v[0-9]*) ;;
-            *) echo "release tags look like v1.2.3, got: $tag"; exit 1 ;;
-          esac
-          case "$tag" in
             *[!A-Za-z0-9.+_-]*) echo "the tag holds a character a release tag must not: $tag"; exit 1 ;;
           esac
+          case "$tag" in
+            server-v[0-9]*) version="${tag#server-v}" ;;
+            v[0-9]*) version="${tag#v}" ;;
+            *) echo "server release tags look like server-v0.2.0 (v0.1.x below 0.2.0), got: $tag"; exit 1 ;;
+          esac
+          # The version the releases feed and dillad read (internal/releasefeed): X.Y.Z without leading zeros, then an
+          # optional prerelease of dot-separated identifiers.
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "not a release version: $version"; exit 1; }
+          # The split at 0.2.0, as internal/releasefeed ServerTag: v below 0.2.0, server-v from 0.2.0 on.
+          if [ "${BASH_REMATCH[1]}" = 0 ] && [ "${BASH_REMATCH[2]}" -lt 2 ]; then want="v$version"; else want="server-v$version"; fi
+          test "$tag" = "$want" || { echo "version $version is released under the tag $want, not $tag"; exit 1; }
           test "$GITHUB_REF" = "refs/tags/$tag" || { echo "run the workflow from the tag $tag itself, not from $GITHUB_REF"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$tag points at $GITHUB_SHA, which is not on main; only main, which server.yml gates, is released"; exit 1; }
-          case "$tag" in
+          case "$version" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
+          dry_run=false
+          if [[ "$version" =~ ^0\.0\.0-dryrun\.(0|[1-9][0-9]*)$ ]]; then dry_run=true; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
       - name: The tagged commit's tree has a green server run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,7 +182,7 @@ jobs:
           cache: false
       - name: Download Go modules (retried only on known network errors)
         run: node scripts/retry-on.mjs --pattern 'proxy\.golang\.org[^\n]*:\s(50[0-4]|429)\b|stream error|INTERNAL_ERROR|TLS handshake timeout|connection reset|i/o timeout' -- go mod download
-      # The tag job's version (the tag, its leading v dropped) is the binary's version (cmd/dillad main.Version);
+      # The tag job's version (the tag without its server-v or v prefix) is the binary's version (cmd/dillad main.Version);
       # every other build keeps 0.0.0-dev. It reaches the shell only through env, and the tag job allows only
       # [A-Za-z0-9.+_-] in the tag, so it is one word in the flags.
       - name: linux/amd64
@@ -246,9 +265,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
           set -euo pipefail
           node scripts/server-release-notes.mjs check
+          node scripts/check-release-notes.mjs
           LIMIT=100
           PREV=$(gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt | node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT")
           args=(--tag "$TAG" --previous "$PREV" --sums release/SHA256SUMS --out "$RUNNER_TEMP/notes.md")
@@ -256,13 +277,18 @@ jobs:
             gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"
             args+=(--previous-sums "$RUNNER_TEMP/prev/SHA256SUMS")
           fi
-          if [ -f "docs/deploy/releases/$TAG.md" ]; then args+=(--notes "docs/deploy/releases/$TAG.md"); fi
+          # The notes of a release: docs/releases/server/<version>.md, or the old folder's <tag>.md for a tag from before the split.
+          for notes_file in "docs/releases/server/$VERSION.md" "docs/deploy/releases/$TAG.md"; do
+            if [ -f "$notes_file" ]; then args+=(--notes "$notes_file"); break; fi
+          done
           node scripts/server-release-notes.mjs section "${args[@]}"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
           PRERELEASE: ${{ needs.tag.outputs.prerelease }}
+          DRY_RUN: ${{ needs.tag.outputs.dry_run }}
         run: |
           if d=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$d" = true ]; then echo "::error::a draft of $TAG exists (left by a cancelled run); delete it with gh release delete $TAG --yes and rerun"; else echo "::error::release $TAG is already published (immutable)"; fi
@@ -270,21 +296,10 @@ jobs:
           fi
           flags=""
           if [ "$PRERELEASE" = true ]; then flags="--prerelease"; fi
+          # The dry run stops at a draft: nothing is published.
+          if [ "$DRY_RUN" = true ]; then flags="$flags --draft"; fi
           # The generated section is already appended to the repository notes; without notes it comes first, then GitHub's.
           notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")
-          if [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          if [ -f "docs/releases/server/$VERSION.md" ] || [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           gh release create "$TAG" --verify-tag --title "$TAG" "${notes[@]}" $flags \
             release/dillad-linux-amd64 release/dillad-linux-arm64 release/dillabot-linux-amd64 release/dillabot-linux-arm64 release/dilla-bot-core-linux-amd64 release/dilla-bot-core-linux-arm64 release/dilla_core_wasi.wasm release/install.sh release/install-bot.sh release/SHA256SUMS
-
-  # The releases channel (Task 13): main's desktop-gpui-sign.yml re-signs releases.json now that this release is public.
-  releases-feed:
-    runs-on: ubuntu-latest
-    needs: [tag, release]
-    permissions:
-      actions: write
-    steps:
-      - name: Start the releases-only run of desktop-gpui-sign.yml on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh workflow run desktop-gpui-sign.yml --ref main -f releases_only=true

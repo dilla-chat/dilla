@@ -62,7 +62,7 @@ replaced after 200 lookups, 3 failures in a row, half its egress budget, or 1 h.
 
 `FixtureResolver` (`-tags dilla_testhost`, `fixture_testhost.go`) serves `.opus`
 files from `DILLA_BOT_MUSIC_FIXTURES` through the same ffmpeg arguments. A build
-without the tag refuses to start while the variable is set, and release.yml and
+without the tag refuses to start while the variable is set, and server-release.yml and
 server.yml fail a release whose dillad or dillabot carries the tag.
 
 The tests launch fake extractor and FFmpeg processes in the real local

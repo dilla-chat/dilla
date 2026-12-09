@@ -1,184 +1,55 @@
-// Tests for scripts/desktop-gpui-pages.mjs (GPUI release plan, Task 10). The live site is a fake fetch; every key is a
-// throwaway generated here.
+// Tests for scripts/desktop-gpui-pages.mjs (GPUI release plan, Task 10; release split, Task 9). The live site is a fake
+// fetch; every key is a throwaway generated in pages-test-fixtures.mjs.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { assetNames, build as buildFeed, parseTrust } from './desktop-gpui-feed.mjs';
-import { BETA_FILES, BETA5_SPARKLE_KEY, SITE, build, checkBeta, gpuiFiles, verify } from './desktop-gpui-pages.mjs';
-import { FEED_FILES as RELEASES_FILES, build as buildReleases, entriesFrom } from './releases-feed.mjs';
+import { parseTrust } from './desktop-gpui-feed.mjs';
+import { BETA_FILES, BETA5_SPARKLE_KEY, PAGES_FOLDERS, checkBeta, checkLiveGpui, checkTruth, fetchLive, gpuiFiles, releasesFolder, verify } from './desktop-gpui-pages.mjs';
+import * as pages from './desktop-gpui-pages.mjs';
+import { NOW, betaFiles, cleanTemps, fakeSite, gpuiFeed, releasesFeed, sparkleKey, tempDir, trust } from './pages-test-fixtures.mjs';
+import { FEED_FILES as RELEASES_FILES } from './releases-feed.mjs';
 
-const NOW = Date.parse('2026-11-16T00:00:00.000Z');
-const ZIP = 'https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-mac-arm64.zip';
+after(cleanTemps);
 
-const temps = [];
-after(async () => { for (const dir of temps) await rm(dir, { recursive: true, force: true }); });
-async function tempDir() {
-  const dir = await mkdtemp(join(tmpdir(), 'gpui-pages-'));
-  temps.push(dir);
-  return dir;
-}
-
-const metadata = generateKeyPairSync('ed25519');
-const sparkle = generateKeyPairSync('ed25519');
-const sparkleKey = Buffer.from(sparkle.publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
-const trust = parseTrust(JSON.stringify({ metadataKeys: [metadata.publicKey.export({ type: 'spki', format: 'pem' })], channel: 'alpha' }));
-
-/** beta.5-shaped live files: a pretty-printed signed feed and a Sparkle-signed appcast. */
-function betaFiles({ publishedAt = '2026-11-12T03:10:00.359Z', expiresAt = '2027-02-10T03:10:00.359Z', channel = 'beta', key = metadata.privateKey, appcastUrl = ZIP } = {}) {
-  const sparkleSignature = Buffer.alloc(64, 7).toString('base64');
-  const doc = {
-    format: 1, version: '0.1.0-beta.5', channel, publishedAt, expiresAt,
-    assets: [{ name: 'dilla-0.1.0-beta.5-mac-arm64.zip', size: 1234, sha512: Buffer.alloc(64, 1).toString('base64') }],
-    artifacts: [{ platform: 'darwin', arch: 'arm64', url: ZIP, size: 1234, sha512: Buffer.alloc(64, 1).toString('base64'), sparkleSignature }],
-  };
-  const json = Buffer.from(JSON.stringify(doc, null, 2) + '\n');
-  const sig = Buffer.from(sign(null, json, key).toString('base64') + '\n');
-  const body = Buffer.from('<?xml version="1.0" encoding="utf-8"?>\n<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Dilla desktop beta</title><item><title>Dilla 0.1.0-beta.5</title><sparkle:version>0.1.0b5</sparkle:version><sparkle:shortVersionString>0.1.0-beta.5</sparkle:shortVersionString>'
-    + `<enclosure url="${appcastUrl}" sparkle:edSignature="${sparkleSignature}" length="1234" type="application/octet-stream" /></item></channel></rss>\n`);
-  const appcast = Buffer.concat([body, Buffer.from(`<!-- sparkle-signatures:\nedSignature: ${sign(null, body, sparkle.privateKey).toString('base64')}\nlength: ${body.length}\n-->\n`)]);
-  return new Map([[BETA_FILES[0], json], [BETA_FILES[1], sig], [BETA_FILES[2], appcast]]);
-}
-
-/** A fake live site serving `files` (path -> bytes, or a status number); records the requests. */
-function fakeSite(files) {
-  const requests = [];
-  const fetchImpl = async (href, options) => {
-    requests.push({ href, options });
-    const url = new URL(href);
-    assert.equal(url.origin + '/dilla/', SITE);
-    assert.ok(url.searchParams.has('t'), 'every request busts the cache');
-    const entry = files.get(url.pathname.slice('/dilla/'.length));
-    if (typeof entry === 'number') return new Response('error', { status: entry });
-    if (!entry) return new Response('not found', { status: 404 });
-    return new Response(entry, { status: 200 });
-  };
-  return { fetchImpl, requests };
-}
-
-/** A signed GPUI feed. */
-async function gpuiFeed({ version = '0.2.0-alpha.1', now = NOW, key = metadata.privateKey, pins = trust } = {}) {
-  const assets = await tempDir();
-  for (const name of assetNames(version)) await writeFile(join(assets, name), `asset ${name}\n`);
-  return buildFeed(assets, version, 'alpha', { privateKey: key, trust: pins, now: new Date(now) });
-}
-
-/** A signed releases feed listing `tag`, signed at `now`. */
-function releasesFeed({ tag = 'v0.1.0-gpui14', now = NOW } = {}) {
-  const release = { tag_name: tag, name: tag, body: `notes of ${tag}\n`, draft: false, published_at: '2026-11-15T00:00:00Z' };
-  return buildReleases(entriesFrom([release]), { privateKey: metadata.privateKey, trust, now: new Date(now) });
-}
-
-/** The signed directory of a run: the releases feed and, unless releases only, the GPUI feed. */
-async function signedDir({ releasesOnly = false, releases = releasesFeed() } = {}) {
-  const dir = await tempDir();
-  await writeFile(join(dir, 'releases.json'), releases.json);
-  await writeFile(join(dir, 'releases.json.sig'), releases.sig);
-  if (releasesOnly) return { dir, releases };
-  const { json, sig } = await gpuiFeed();
-  await writeFile(join(dir, 'desktop-gpui-alpha.json'), json);
-  await writeFile(join(dir, 'desktop-gpui-alpha.json.sig'), sig);
-  return { dir, json, sig, releases };
-}
-
-const options = (fetchImpl) => ({ trust, fetchImpl, now: NOW, sparkleKey });
+const DESKTOP_FILES = ['desktop/desktop-alpha.json', 'desktop/desktop-alpha.json.sig'];
 
 test('the beta file list is beta.5 pages-feed.mjs channelFiles("beta") and the Sparkle pin is beta.5\'s', () => {
   assert.deepEqual(BETA_FILES, ['beta/desktop-beta.json', 'beta/desktop-beta.json.sig', 'beta/appcast-arm64.xml']);
   assert.equal(Buffer.from(BETA5_SPARKLE_KEY, 'base64').length, 32);
   assert.deepEqual(gpuiFiles('alpha'), ['gpui-alpha/desktop-gpui-alpha.json', 'gpui-alpha/desktop-gpui-alpha.json.sig']);
   assert.deepEqual(RELEASES_FILES, ['releases/releases.json', 'releases/releases.json.sig']);
+  assert.deepEqual(Object.keys(PAGES_FOLDERS), ['gpui-alpha', 'desktop', 'releases']);
+  assert.deepEqual(PAGES_FOLDERS.desktop.files('alpha'), DESKTOP_FILES);
 });
 
-test('build copies the live beta files byte for byte and adds the signed GPUI and releases feeds', async () => {
-  const beta = betaFiles();
-  const { fetchImpl, requests } = fakeSite(beta);
-  const signed = await signedDir();
-  const site = join(await tempDir(), 'site');
-  const result = await build(signed.dir, site, options(fetchImpl));
-  assert.deepEqual(result.beta, { version: '0.1.0-beta.5', expiresAt: '2027-02-10T03:10:00.359Z', expired: false });
-  assert.deepEqual(result.gpui, { channel: 'alpha', version: '0.2.0-alpha.1', carried: false, expired: false });
-  assert.deepEqual(result.releases, { publishedAt: new Date(NOW).toISOString(), count: 1, live: false });
-  assert.deepEqual(result.files.sort(), [...BETA_FILES, ...gpuiFiles('alpha'), ...RELEASES_FILES].sort());
-  for (const [path, bytes] of beta) assert.ok((await readFile(join(site, path))).equals(bytes), path);
-  assert.ok((await readFile(join(site, 'gpui-alpha/desktop-gpui-alpha.json'))).equals(signed.json));
-  assert.ok((await readFile(join(site, 'gpui-alpha/desktop-gpui-alpha.json.sig'))).equals(signed.sig));
-  assert.ok((await readFile(join(site, 'releases/releases.json'))).equals(signed.releases.json));
-  assert.ok((await readFile(join(site, 'releases/releases.json.sig'))).equals(signed.releases.sig));
-  assert.deepEqual((await readdir(site)).sort(), ['beta', 'gpui-alpha', 'releases']);
-  // The three beta files and the live releases feed (none yet).
-  assert.equal(requests.length, 5);
-  for (const { options: init } of requests) {
-    assert.equal(init.redirect, 'error');
-    assert.equal(init.cache, 'no-store');
-  }
+// The release split: Pages is the gh-pages branch, one folder per workflow, so no whole-site build is left.
+test('the whole-site builds are gone', () => {
+  assert.equal(pages.build, undefined);
+  assert.equal(pages.buildReleases, undefined);
 });
 
-async function refuses(files, pattern, { signed, releasesOnly = false } = {}) {
-  const { fetchImpl } = fakeSite(files);
-  const site = join(await tempDir(), 'site');
-  await assert.rejects(build((signed ?? (await signedDir({ releasesOnly }))).dir, site, { ...options(fetchImpl), releasesOnly }), pattern);
-  await assert.rejects(readdir(site), { code: 'ENOENT' }, 'nothing is written on refusal');
-}
-
-test('build refuses a tampered beta feed, signature or appcast', async () => {
+test('checkBeta passes beta.5\'s files and refuses a tampered feed, signature or appcast', () => {
+  const opts = { keys: trust.keys, sparkleKey, now: NOW };
+  assert.deepEqual(checkBeta(betaFiles(), opts), { version: '0.1.0-beta.5', expiresAt: '2027-02-10T03:10:00.359Z', expired: false });
   const flip = (path, edit) => { const files = betaFiles(); files.set(path, edit(Buffer.from(files.get(path)))); return files; };
-  await refuses(flip(BETA_FILES[0], (b) => Buffer.from(b.toString().replace('0.1.0-beta.5', '0.1.0-beta.6'))), /signature does not verify/);
-  await refuses(flip(BETA_FILES[0], (b) => Buffer.concat([b, Buffer.from(' ')])), /signature does not verify/);
-  await refuses(flip(BETA_FILES[1], (b) => { b[3] = b[3] === 65 ? 66 : 65; return b; }), /signature does not verify|malformed/);
-  await refuses(flip(BETA_FILES[1], () => Buffer.from('not a signature\n')), /malformed beta feed signature/);
-  await refuses(flip(BETA_FILES[2], (b) => Buffer.from(b.toString().replace('length="1234"', 'length="1235"'))), /Sparkle signature/);
-  await refuses(flip(BETA_FILES[2], (b) => Buffer.from(b.toString().replace(/<!-- sparkle-signatures:[\s\S]*$/, ''))), /not signed/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[0], (b) => Buffer.from(b.toString().replace('0.1.0-beta.5', '0.1.0-beta.6'))), opts), /signature does not verify/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[0], (b) => Buffer.concat([b, Buffer.from(' ')])), opts), /signature does not verify/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[1], (b) => { b[3] = b[3] === 65 ? 66 : 65; return b; }), opts), /signature does not verify|malformed/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[1], () => Buffer.from('not a signature\n')), opts), /malformed beta feed signature/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[2], (b) => Buffer.from(b.toString().replace('length="1234"', 'length="1235"'))), opts), /Sparkle signature/);
+  assert.throws(() => checkBeta(flip(BETA_FILES[2], (b) => Buffer.from(b.toString().replace(/<!-- sparkle-signatures:[\s\S]*$/, ''))), opts), /not signed/);
 });
 
-test('build refuses a beta feed signed by another key or for another channel', async () => {
-  await refuses(betaFiles({ key: generateKeyPairSync('ed25519').privateKey }), /signature does not verify/);
-  await refuses(betaFiles({ channel: 'alpha' }), /not a beta release/);
-  await refuses(betaFiles({ appcastUrl: 'https://example.invalid/evil.zip' }), /does not point at the signed feed's macOS update/);
-  await refuses(betaFiles({ publishedAt: '2026-12-01T00:00:00.000Z', expiresAt: '2027-01-01T00:00:00.000Z' }), /dates are invalid/);
-});
-
-test('build reports an expired but authentic beta feed and keeps its bytes', async () => {
-  const beta = betaFiles({ publishedAt: '2026-08-01T00:00:00.000Z', expiresAt: '2026-10-30T00:00:00.000Z' });
-  const { fetchImpl } = fakeSite(beta);
-  const site = join(await tempDir(), 'site');
-  const result = await build((await signedDir()).dir, site, options(fetchImpl));
-  assert.deepEqual(result.beta, { version: '0.1.0-beta.5', expiresAt: '2026-10-30T00:00:00.000Z', expired: true });
-  for (const [path, bytes] of beta) assert.ok((await readFile(join(site, path))).equals(bytes), path);
-});
-
-test('build refuses a missing or unreadable live file', async () => {
-  for (const path of BETA_FILES) {
-    const files = betaFiles();
-    files.delete(path);
-    await refuses(files, new RegExp(`does not serve ${path}`));
-  }
-  const failing = betaFiles();
-  failing.set(BETA_FILES[2], 503);
-  await refuses(failing, /HTTP 503/);
-});
-
-test('build refuses when the fetch fails (a redirect is an error)', async () => {
-  const site = join(await tempDir(), 'site');
-  const fetchImpl = async () => { throw new TypeError('fetch failed: redirect mode is set to error'); };
-  await assert.rejects(build((await signedDir()).dir, site, options(fetchImpl)), /cannot read beta\/desktop-beta.json from the live site: fetch failed/);
-});
-
-test('build refuses a missing or tampered signed GPUI feed and a non-empty site directory', async () => {
-  const empty = await tempDir();
-  await refuses(betaFiles(), /lacks desktop-gpui-alpha.json/, { signed: { dir: empty } });
-  const signed = await signedDir();
-  const json = await readFile(join(signed.dir, 'desktop-gpui-alpha.json'));
-  await writeFile(join(signed.dir, 'desktop-gpui-alpha.json'), Buffer.from(json.toString().replace('0.2.0-alpha.1', '0.2.0-alpha.2')));
-  await refuses(betaFiles(), /signature does not verify/, { signed });
-
-  const site = await tempDir();
-  await writeFile(join(site, 'stale'), 'x');
-  const { fetchImpl } = fakeSite(betaFiles());
-  await assert.rejects(build((await signedDir()).dir, site, options(fetchImpl)), /not empty/);
+test('checkBeta refuses a beta feed signed by another key or for another channel, and reports an expired one', () => {
+  const opts = { keys: trust.keys, sparkleKey, now: NOW };
+  assert.throws(() => checkBeta(betaFiles({ key: generateKeyPairSync('ed25519').privateKey }), opts), /signature does not verify/);
+  assert.throws(() => checkBeta(betaFiles({ channel: 'alpha' }), opts), /not a beta release/);
+  assert.throws(() => checkBeta(betaFiles({ appcastUrl: 'https://example.invalid/evil.zip' }), opts), /does not point at the signed feed's macOS update/);
+  assert.throws(() => checkBeta(betaFiles({ publishedAt: '2026-12-01T00:00:00.000Z', expiresAt: '2027-01-01T00:00:00.000Z' }), opts), /dates are invalid/);
+  assert.deepEqual(checkBeta(betaFiles({ publishedAt: '2026-08-01T00:00:00.000Z', expiresAt: '2026-10-30T00:00:00.000Z' }), opts), { version: '0.1.0-beta.5', expiresAt: '2026-10-30T00:00:00.000Z', expired: true });
 });
 
 test('checkBeta needs every file and a pinned key', () => {
@@ -188,175 +59,256 @@ test('checkBeta needs every file and a pinned key', () => {
   assert.throws(() => checkBeta(files, { keys: trust.keys, sparkleKey, now: NOW }), /missing beta\/appcast-arm64.xml/);
 });
 
-test('verify passes once the live site serves the built site, and fails while it does not', async () => {
-  const beta = betaFiles();
-  const signed = await signedDir();
-  const site = join(await tempDir(), 'site');
-  await build(signed.dir, site, options(fakeSite(beta).fetchImpl));
-
-  const live = new Map(beta);
-  live.set('gpui-alpha/desktop-gpui-alpha.json', signed.json);
-  live.set('gpui-alpha/desktop-gpui-alpha.json.sig', signed.sig);
-  live.set(RELEASES_FILES[0], signed.releases.json);
-  live.set(RELEASES_FILES[1], signed.releases.sig);
-  let sleeps = 0;
-  const report = await verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(live).fetchImpl, sleep: async () => { sleeps++; } });
-  assert.equal(report.version, '0.1.0-beta.5');
-  assert.equal(sleeps, 0);
-
-  // Not deployed yet (the GPUI feed is missing), then deployed: verify waits.
-  let calls = 0;
-  const pending = fakeSite(live).fetchImpl;
-  const delayed = async (href, init) => (++calls <= 5 && href.includes('gpui-alpha') ? new Response('', { status: 404 }) : pending(href, init));
-  await verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: delayed, sleep: async () => { sleeps++; } });
-  assert.equal(sleeps, 1);
-
-  const stale = new Map(live);
-  stale.set('gpui-alpha/desktop-gpui-alpha.json.sig', Buffer.from('stale\n'));
-  await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(stale).fetchImpl, attempts: 3, sleep: async () => {} }), /does not serve the built gpui-alpha\/desktop-gpui-alpha.json.sig/);
-
-  const defaced = new Map(live);
-  defaced.set(BETA_FILES[0], Buffer.concat([beta.get(BETA_FILES[0]), Buffer.from('\n')]));
-  await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(defaced).fetchImpl, attempts: 2, sleep: async () => {} }), /signature does not verify/);
+test('fetchLive reads with no redirect and no cache, and refuses a missing, failing or unreachable file', async () => {
+  const { fetchImpl, requests } = fakeSite(betaFiles());
+  const files = await fetchLive(BETA_FILES, { fetchImpl, now: NOW });
+  assert.deepEqual([...files.keys()], BETA_FILES);
+  for (const { options } of requests) {
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+  }
+  for (const path of BETA_FILES) {
+    const missing = betaFiles();
+    missing.delete(path);
+    await assert.rejects(fetchLive(BETA_FILES, { fetchImpl: fakeSite(missing).fetchImpl }), new RegExp(`does not serve ${path}`));
+  }
+  const failing = betaFiles();
+  failing.set(BETA_FILES[2], 503);
+  await assert.rejects(fetchLive(BETA_FILES, { fetchImpl: fakeSite(failing).fetchImpl }), /HTTP 503/);
+  const throwing = async () => { throw new TypeError('fetch failed: redirect mode is set to error'); };
+  await assert.rejects(fetchLive(BETA_FILES, { fetchImpl: throwing }), /cannot read beta\/desktop-beta.json from the live site: fetch failed/);
 });
 
-/** The live site after a desktop release: beta, a GPUI feed and a releases feed, all signed. */
-async function liveSite({ gpui, releases = releasesFeed({ now: NOW - 86400000 }) } = {}) {
-  const live = betaFiles();
-  const feed = gpui ?? (await gpuiFeed({ now: NOW - 86400000 }));
-  live.set('gpui-alpha/desktop-gpui-alpha.json', feed.json);
-  live.set('gpui-alpha/desktop-gpui-alpha.json.sig', feed.sig);
-  live.set(RELEASES_FILES[0], releases.json);
-  live.set(RELEASES_FILES[1], releases.sig);
-  return live;
-}
-
-test('releases-only build keeps gpui-alpha and beta byte for byte', async () => {
-  const live = await liveSite();
-  const { fetchImpl } = fakeSite(live);
-  const signed = await signedDir({ releasesOnly: true, releases: releasesFeed({ tag: 'v0.1.0-gpui15' }) });
-  const site = join(await tempDir(), 'site');
-  const result = await build(signed.dir, site, { ...options(fetchImpl), releasesOnly: true });
-  assert.deepEqual(result.gpui, { channel: 'alpha', version: '0.2.0-alpha.1', carried: true, expired: false });
-  assert.deepEqual(result.releases, { publishedAt: new Date(NOW).toISOString(), count: 1, live: false });
-  assert.deepEqual(result.files.sort(), [...BETA_FILES, ...gpuiFiles('alpha'), ...RELEASES_FILES].sort());
-  for (const path of [...BETA_FILES, ...gpuiFiles('alpha')]) assert.ok((await readFile(join(site, path))).equals(live.get(path)), path);
-  assert.ok((await readFile(join(site, RELEASES_FILES[0]))).equals(signed.releases.json));
-  assert.ok((await readFile(join(site, RELEASES_FILES[1]))).equals(signed.releases.sig));
-
-  // The live site then serves exactly the built one.
-  const after = new Map(live);
-  after.set(RELEASES_FILES[0], signed.releases.json);
-  after.set(RELEASES_FILES[1], signed.releases.sig);
-  await verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(after).fetchImpl, sleep: async () => {} });
-  await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(live).fetchImpl, attempts: 2, sleep: async () => {} }), /does not serve the built releases\/releases.json/);
-});
-
-test('refuses a live gpui-alpha that does not verify', async () => {
+test('checkLiveGpui verifies a live gpui-alpha, reports an expired but authentic one and refuses a forged or future one', async () => {
+  const at = (feed) => new Map([[gpuiFiles('alpha')[0], feed.json], [gpuiFiles('alpha')[1], feed.sig]]);
+  assert.deepEqual(checkLiveGpui(at(await gpuiFeed({ now: NOW - 86400000 })), trust, NOW), { version: '0.2.0-alpha.1', expired: false });
+  assert.deepEqual(checkLiveGpui(at(await gpuiFeed({ now: NOW - 91 * 86400000 })), trust, NOW), { version: '0.2.0-alpha.1', expired: true });
   const other = generateKeyPairSync('ed25519');
   const otherTrust = parseTrust(JSON.stringify({ metadataKeys: [other.publicKey.export({ type: 'spki', format: 'pem' })], channel: 'alpha' }));
-  await refuses(await liveSite({ gpui: await gpuiFeed({ key: other.privateKey, pins: otherTrust }) }), /signature does not verify/, { releasesOnly: true });
-  const tampered = await liveSite();
-  tampered.set('gpui-alpha/desktop-gpui-alpha.json', Buffer.from(tampered.get('gpui-alpha/desktop-gpui-alpha.json').toString().replace('0.2.0-alpha.1', '0.2.0-alpha.2')));
-  await refuses(tampered, /signature does not verify/, { releasesOnly: true });
-  const missing = await liveSite();
-  missing.delete('gpui-alpha/desktop-gpui-alpha.json.sig');
-  await refuses(missing, /does not serve gpui-alpha\/desktop-gpui-alpha.json.sig/, { releasesOnly: true });
-  const future = await liveSite({ gpui: await gpuiFeed({ now: NOW + 3600000 }) });
-  await refuses(future, /expired or its dates are invalid/, { releasesOnly: true });
+  const forged = at(await gpuiFeed({ key: other.privateKey, pins: otherTrust }));
+  assert.throws(() => checkLiveGpui(forged, trust, NOW), /signature does not verify/);
+  const future = at(await gpuiFeed({ now: NOW + 3600000 }));
+  assert.throws(() => checkLiveGpui(future, trust, NOW), /expired or its dates are invalid/);
 });
 
-test('releases-only build reports an expired but authentic gpui-alpha and keeps its bytes', async () => {
-  const old = await gpuiFeed({ now: NOW - 91 * 86400000 });
-  const live = await liveSite({ gpui: old });
-  const site = join(await tempDir(), 'site');
-  const result = await build((await signedDir({ releasesOnly: true })).dir, site, { ...options(fakeSite(live).fetchImpl), releasesOnly: true });
-  assert.deepEqual(result.gpui, { channel: 'alpha', version: '0.2.0-alpha.1', carried: true, expired: true });
-  assert.ok((await readFile(join(site, 'gpui-alpha/desktop-gpui-alpha.json'))).equals(old.json));
-});
+/** A signed directory holding a releases feed. */
+async function signedReleases(feed = releasesFeed()) {
+  const dir = await tempDir();
+  await writeFile(join(dir, 'releases.json'), feed.json);
+  await writeFile(join(dir, 'releases.json.sig'), feed.sig);
+  return dir;
+}
 
-test('build keeps the live releases feed when it was signed later, and ignores a live one that does not verify', async () => {
+test('releasesFolder commits this run\'s feed, or the branch\'s when it verifies and was signed later', async () => {
+  const ours = releasesFeed({ tag: 'v0.1.0-gpui15' });
+  const signed = await signedReleases(ours);
+  // No releases/ on the branch yet, or an older one: this run's.
+  for (const branch of [join(await tempDir(), 'releases'), await signedReleases(releasesFeed({ now: NOW - 60000 }))]) {
+    const out = join(await tempDir(), 'out');
+    assert.deepEqual(await releasesFolder(signed, branch, out, { trust, now: NOW }), { publishedAt: new Date(NOW).toISOString(), count: 1, kept: false });
+    assert.ok((await readFile(join(out, 'releases.json'))).equals(ours.json));
+    assert.ok((await readFile(join(out, 'releases.json.sig'))).equals(ours.sig));
+    assert.deepEqual((await readdir(out)).sort(), ['releases.json', 'releases.json.sig']);
+  }
+  // The branch's, signed later.
   const newer = releasesFeed({ tag: 'v0.1.0-gpui16', now: NOW + 60000 });
-  const live = await liveSite({ releases: newer });
-  const signed = await signedDir();
-  const site = join(await tempDir(), 'site');
-  const result = await build(signed.dir, site, { ...options(fakeSite(live).fetchImpl), now: NOW + 120000 });
-  assert.deepEqual(result.releases, { publishedAt: new Date(NOW + 60000).toISOString(), count: 1, live: true });
-  assert.ok((await readFile(join(site, RELEASES_FILES[0]))).equals(newer.json));
-  assert.ok((await readFile(join(site, RELEASES_FILES[1]))).equals(newer.sig));
-
-  const forged = await liveSite({ releases: newer });
-  forged.set(RELEASES_FILES[1], Buffer.from(sign(null, newer.json, generateKeyPairSync('ed25519').privateKey).toString('base64') + '\n'));
-  const site2 = join(await tempDir(), 'site');
-  const result2 = await build(signed.dir, site2, { ...options(fakeSite(forged).fetchImpl), now: NOW + 120000 });
-  assert.equal(result2.releases.live, false);
-  assert.ok((await readFile(join(site2, RELEASES_FILES[0]))).equals(signed.releases.json));
+  const out = join(await tempDir(), 'out');
+  assert.deepEqual(await releasesFolder(signed, await signedReleases(newer), out, { trust, now: NOW + 120000 }), { publishedAt: new Date(NOW + 60000).toISOString(), count: 1, kept: true });
+  assert.ok((await readFile(join(out, 'releases.json'))).equals(newer.json));
+  // A later branch feed that does not verify is replaced.
+  const forged = await signedReleases({ json: newer.json, sig: Buffer.from(sign(null, newer.json, generateKeyPairSync('ed25519').privateKey).toString('base64') + '\n') });
+  const out2 = join(await tempDir(), 'out');
+  assert.equal((await releasesFolder(signed, forged, out2, { trust, now: NOW + 120000 })).kept, false);
+  assert.ok((await readFile(join(out2, 'releases.json'))).equals(ours.json));
 });
 
-test('build refuses a missing or tampered signed releases feed', async () => {
-  const signed = await signedDir();
-  await writeFile(join(signed.dir, 'releases.json'), Buffer.from((await readFile(join(signed.dir, 'releases.json'))).toString().replace('gpui14', 'gpui99')));
-  await refuses(betaFiles(), /feed signature does not verify/, { signed });
-  const only = await signedDir();
-  await rm(join(only.dir, 'releases.json.sig'));
-  await refuses(betaFiles(), /lacks releases.json/, { signed: only });
+test('releasesFolder refuses a missing or tampered signed feed and a non-empty output', async () => {
+  const tampered = await signedReleases();
+  await writeFile(join(tampered, 'releases.json'), Buffer.from((await readFile(join(tampered, 'releases.json'))).toString().replace('gpui14', 'gpui99')));
+  await assert.rejects(releasesFolder(tampered, join(await tempDir(), 'none'), join(await tempDir(), 'out'), { trust, now: NOW }), /feed signature does not verify/);
+  await assert.rejects(releasesFolder(await tempDir(), join(await tempDir(), 'none'), join(await tempDir(), 'out'), { trust, now: NOW }), /lacks releases.json/);
+  const busy = await tempDir();
+  await writeFile(join(busy, 'stale'), 'x');
+  await assert.rejects(releasesFolder(await signedReleases(), join(await tempDir(), 'none'), busy, { trust, now: NOW }), /not empty/);
 });
 
-/**
- * The site as a releases-only run built and deployed it: the live gpui-alpha 0.2.0-alpha.1 kept, releases listing
- * v0.1.0-gpui15 (published 2026-11-15), signed at NOW. `check(truth)` verifies it against that API answer.
- */
-async function deployedReleasesOnly() {
-  const live = await liveSite();
-  const signed = await signedDir({ releasesOnly: true, releases: releasesFeed({ tag: 'v0.1.0-gpui15' }) });
-  const site = join(await tempDir(), 'site');
-  await build(signed.dir, site, { ...options(fakeSite(live).fetchImpl), releasesOnly: true });
-  const deployed = new Map(live);
-  deployed.set(RELEASES_FILES[0], signed.releases.json);
-  deployed.set(RELEASES_FILES[1], signed.releases.sig);
+/** A gh-pages checkout holding `files` (path -> bytes). */
+async function pagesDir(files) {
+  const dir = await tempDir();
+  for (const [path, bytes] of files) {
+    await mkdir(join(dir, path, '..'), { recursive: true });
+    await writeFile(join(dir, path), bytes);
+  }
+  return dir;
+}
+
+/** The files of a desktop release's commit: desktop/ (format 2) and, for a desktop-gpui-v tag, gpui-alpha/ (format 1). */
+async function desktopCommit({ version = '0.2.0-alpha.28', gpui = true } = {}) {
+  const tag = gpui ? `desktop-gpui-v${version}` : `desktop-v${version}`;
+  const two = await gpuiFeed({ version, format: 2, tag });
+  const files = new Map([[DESKTOP_FILES[0], two.json], [DESKTOP_FILES[1], two.sig]]);
+  if (gpui) {
+    const one = await gpuiFeed({ version });
+    files.set(gpuiFiles('alpha')[0], one.json).set(gpuiFiles('alpha')[1], one.sig);
+  }
+  return files;
+}
+
+const quiet = { trust, now: NOW, sleep: async () => {} };
+
+test('verify checks only the caller\'s folders, byte for byte, and waits for the push to be served', async () => {
+  const files = await desktopCommit({ version: '0.2.0-alpha.29', gpui: false });
+  const dir = await pagesDir(files);
+  const { fetchImpl, requests } = fakeSite(files);
+  assert.deepEqual(await verify(dir, ['desktop'], { ...quiet, fetchImpl }), { versions: { desktop: '0.2.0-alpha.29' } });
+  // Only desktop/ is read from the live site: not beta/, gpui-alpha/ or releases/.
+  assert.deepEqual([...new Set(requests.map(({ href }) => new URL(href).pathname))].sort(), DESKTOP_FILES.map((path) => `/dilla/${path}`).sort());
+
+  // Not served yet, then served: verify waits.
+  let calls = 0;
+  let sleeps = 0;
+  const delayed = async (href, init) => (++calls <= 1 ? new Response('', { status: 404 }) : fetchImpl(href, init));
+  await verify(dir, ['desktop'], { ...quiet, fetchImpl: delayed, sleep: async () => { sleeps++; } });
+  assert.equal(sleeps, 1);
+
+  // A stale file fails once the attempts run out.
+  const stale = new Map(files).set(DESKTOP_FILES[1], Buffer.from('stale\n'));
+  await assert.rejects(verify(dir, ['desktop'], { ...quiet, fetchImpl: fakeSite(stale).fetchImpl, attempts: 3 }), /does not serve the committed desktop\/desktop-alpha.json.sig/);
+});
+
+test('verify checks desktop/ and gpui-alpha/ for a desktop-gpui-v release, and releases/ alone for the releases feed', async () => {
+  const files = await desktopCommit();
+  assert.deepEqual(await verify(await pagesDir(files), ['desktop', 'gpui-alpha'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl }), { versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.28' } });
+
+  const feed = releasesFeed();
+  const releases = new Map([[RELEASES_FILES[0], feed.json], [RELEASES_FILES[1], feed.sig]]);
+  assert.deepEqual(await verify(await pagesDir(releases), ['releases'], { ...quiet, fetchImpl: fakeSite(releases).fetchImpl }), { versions: {}, releaseTags: ['v0.1.0-gpui14'], signedAt: new Date(NOW).toISOString() });
+});
+
+test('verify refuses an unknown or incomplete folder and a served feed that does not verify', async () => {
+  const files = await desktopCommit({ gpui: false });
+  const dir = await pagesDir(files);
+  for (const folder of ['beta', '.', '../desktop']) await assert.rejects(verify(dir, [folder], { ...quiet, fetchImpl: fakeSite(files).fetchImpl }), /no workflow commits the folder/);
+  await assert.rejects(verify(dir, [], quiet), /at least one folder/);
+  await assert.rejects(verify(dir, ['gpui-alpha'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl }), /committed gpui-alpha\/ does not hold exactly/);
+  const extra = await pagesDir(new Map(files).set('desktop/stray', Buffer.from('x')));
+  await assert.rejects(verify(extra, ['desktop'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl }), /committed desktop\/ does not hold exactly/);
+  // Committed and served alike, but signed by a key the pins do not hold.
+  const other = generateKeyPairSync('ed25519');
+  const otherTrust = parseTrust(JSON.stringify({ metadataKeys: [other.publicKey.export({ type: 'spki', format: 'pem' })], channel: 'alpha' }));
+  const forged = await gpuiFeed({ version: '0.2.0-alpha.29', format: 2, tag: 'desktop-v0.2.0-alpha.29', key: other.privateKey, pins: otherTrust });
+  const bad = new Map([[DESKTOP_FILES[0], forged.json], [DESKTOP_FILES[1], forged.sig]]);
+  await assert.rejects(verify(await pagesDir(bad), ['desktop'], { ...quiet, fetchImpl: fakeSite(bad).fetchImpl, attempts: 2 }), /signature does not verify/);
+});
+
+/** The releases feed a releases-feed run committed: v0.1.0-gpui15 (published 2026-11-15), signed at NOW. */
+async function committedReleases() {
+  const feed = releasesFeed({ tag: 'v0.1.0-gpui15' });
+  const files = new Map([[RELEASES_FILES[0], feed.json], [RELEASES_FILES[1], feed.sig]]);
+  const dir = await pagesDir(files);
   const warnings = [];
-  const check = (truth) => verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => truth, warn: (line) => warnings.push(line) });
-  return { signed, site, deployed, check, warnings };
+  const check = (truth) => verify(dir, ['releases'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl, truth: async () => truth, warn: (line) => warnings.push(line) });
+  return { check, warnings };
 }
 
 test('a_release_published_after_the_signed_list_warns_not_fails', async () => {
-  const { check, warnings } = await deployedReleasesOnly();
+  const { check, warnings } = await committedReleases();
   const AFTER = new Date(NOW + 60000).toISOString(); // published after this run signed its list (NOW)
   const OLD = '2026-11-15T00:00:00Z';
-  // A server release landed mid-run: its own releases-only feed job follows and checks again.
+  // A server release landed mid-run: its own releases-feed run follows and checks again.
   await check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui16': AFTER, 'v0.1.0-gpui15': OLD } });
-  // A desktop release landed mid-run: its own feed job deploys its gpui-alpha and checks again.
-  await check({ releaseTags: ['desktop-gpui-v0.2.0-alpha.2', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2', desktopTag: 'desktop-gpui-v0.2.0-alpha.2', publishedAt: { 'desktop-gpui-v0.2.0-alpha.2': AFTER, 'v0.1.0-gpui15': OLD } });
+  // The releases job checks the releases list only: a newer desktop release is desktop-sign's to check.
+  await check({ releaseTags: ['desktop-v0.2.0-alpha.29', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.29', desktopTag: 'desktop-v0.2.0-alpha.29', publishedAt: { 'desktop-v0.2.0-alpha.29': AFTER, 'v0.1.0-gpui15': OLD } });
   assert.deepEqual(warnings, [
-    'v0.1.0-gpui16 was published after this run signed its releases list; the feed job queued after this one checks it',
-    'desktop release 0.2.0-alpha.2 was published after this run signed its releases list; its own feed job deploys and checks it',
-    'desktop-gpui-v0.2.0-alpha.2 was published after this run signed its releases list; the feed job queued after this one checks it',
+    'v0.1.0-gpui16 was published after this run signed its releases list; the releases-feed run queued after this one checks it',
+    'desktop-v0.2.0-alpha.29 was published after this run signed its releases list; the releases-feed run queued after this one checks it',
   ]);
 });
 
-test('a stale older entry still fails the deploy check', async () => {
-  const { check } = await deployedReleasesOnly();
+test('a stale older entry still fails the releases check', async () => {
+  const { check } = await committedReleases();
   const AFTER = new Date(NOW + 60000).toISOString();
   const BEFORE = '2026-11-15T12:00:00Z'; // published before this run signed its list, yet missing from it
-  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui16': BEFORE, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } }), /missing v0\.1\.0-gpui16/);
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui16': BEFORE, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } }), /missing v0\.1\.0-gpui16.*re-run the releases feed workflow/);
   // A newer release does not excuse an older one missing.
   await assert.rejects(check({ releaseTags: ['v0.1.0-gpui17', 'v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui17': AFTER, 'v0.1.0-gpui16': BEFORE, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } }), /missing v0\.1\.0-gpui16/);
-  // A desktop release published before the list was signed, but not served: its feed was dropped.
-  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2', desktopTag: 'desktop-gpui-v0.2.0-alpha.2', publishedAt: { 'desktop-gpui-v0.2.0-alpha.2': BEFORE } }), /re-run the cancelled feed job/);
   // An entry the API no longer lists as vetted still fails.
   await assert.rejects(check({ releaseTags: [], desktopVersion: null, publishedAt: {} }), /not vetted or no longer newest: v0\.1\.0-gpui15/);
 });
 
-test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
-  const { signed, site, deployed, check } = await deployedReleasesOnly();
-
-  // The API agrees: it passes.
-  await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' });
-  await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: null });
-  // A newer desktop release is published, but its feed job was cancelled: gpui-alpha is stale.
-  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2' }), /gpui-alpha serves 0\.2\.0-alpha\.1, but the newest vetted desktop release is 0\.2\.0-alpha\.2.*re-run the cancelled feed job/);
-  // A server release is missing from the deployed list: a releases-only feed was cancelled.
-  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' }), /releases\.json does not list the newest vetted releases \(missing v0\.1\.0-gpui16\).*releases_only=true/);
+test('verify fails loudly when a cancelled feed job dropped a desktop feed', async () => {
+  const files = await desktopCommit({ version: '0.2.0-alpha.29', gpui: false });
+  const dir = await pagesDir(files);
+  const check = (truth) => verify(dir, ['desktop'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl, truth: async () => truth });
+  // The API agrees, or lists no desktop release: it passes.
+  await check({ releaseTags: ['desktop-v0.2.0-alpha.29'], desktopVersion: '0.2.0-alpha.29', desktopTag: 'desktop-v0.2.0-alpha.29' });
+  await check({ releaseTags: [], desktopVersion: null, desktopTag: null });
+  // A newer desktop release is published, but its feed job was cancelled: desktop/ is stale.
+  await assert.rejects(check({ releaseTags: ['desktop-v0.2.0-alpha.30'], desktopVersion: '0.2.0-alpha.30', desktopTag: 'desktop-v0.2.0-alpha.30', publishedAt: { 'desktop-v0.2.0-alpha.30': '2026-11-15T00:00:00Z' } }), /desktop\/ serves 0\.2\.0-alpha\.29, but the newest vetted desktop release is 0\.2\.0-alpha\.30.*re-run the cancelled feed job/);
   // A truth check that cannot reach the API fails too.
-  await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => { throw new Error('GitHub API GET /repos failed (500)'); } }), /failed \(500\)/);
+  await assert.rejects(verify(dir, ['desktop'], { ...quiet, fetchImpl: fakeSite(files).fetchImpl, truth: async () => { throw new Error('GitHub API GET /repos failed (500)'); } }), /failed \(500\)/);
+});
+
+// Fix round 2: a desktop-sign feed job cancelled in the pages group (its run then ends cancelled and starts no
+// releases-feed run) leaves desktop/ stale; the next releases-feed pages job's --watch-desktop check catches it.
+test('the releases job also checks the live desktop feed it does not commit: stale fails, published after warns', async () => {
+  const feed = releasesFeed({ tag: 'v0.1.0-gpui15' }); // signed at NOW
+  const releases = new Map([[RELEASES_FILES[0], feed.json], [RELEASES_FILES[1], feed.sig]]);
+  const dir = await pagesDir(releases);
+  const live = new Map([...releases, ...(await desktopCommit({ version: '0.2.0-alpha.29', gpui: false }))]);
+  const warnings = [];
+  const check = (truth, site = live) => verify(dir, ['releases'], { ...quiet, watchDesktop: true, fetchImpl: fakeSite(site).fetchImpl, truth: async () => truth, warn: (line) => warnings.push(line) });
+  const BEFORE = '2026-11-15T12:00:00Z';
+  const AFTER = new Date(NOW + 60000).toISOString();
+  const truth = (desktop, at) => ({ releaseTags: [`desktop-v${desktop}`, 'v0.1.0-gpui15'].slice(desktop === '0.2.0-alpha.29' ? 1 : 0), desktopVersion: desktop, desktopTag: `desktop-v${desktop}`, publishedAt: { [`desktop-v${desktop}`]: at, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } });
+
+  // The live desktop/ is the newest desktop release: it passes, and reports the version.
+  const ok = await check({ ...truth('0.2.0-alpha.29', BEFORE), releaseTags: ['v0.1.0-gpui15'] });
+  assert.deepEqual(ok.versions, { desktop: '0.2.0-alpha.29' });
+  // A newer desktop release published before this run signed its list, but desktop/ still serves the older one: a
+  // cancelled feed job. It fails loudly, naming the recovery.
+  await assert.rejects(check(truth('0.2.0-alpha.30', BEFORE)), /desktop\/ serves 0\.2\.0-alpha\.29, but the newest vetted desktop release is 0\.2\.0-alpha\.30.*re-run the cancelled feed job/);
+  // Published after the list was signed: its own feed job is still on its way, so it only warns.
+  await check(truth('0.2.0-alpha.30', AFTER));
+  assert.ok(warnings.some((w) => w.startsWith('desktop release 0.2.0-alpha.30 was published after this run signed')), warnings.join('\n'));
+  // Without --watch-desktop the stale desktop/ is not this job's to see.
+  await verify(dir, ['releases'], { ...quiet, fetchImpl: fakeSite(live).fetchImpl, truth: async () => ({ ...truth('0.2.0-alpha.30', BEFORE), releaseTags: ['v0.1.0-gpui15'] }), warn: () => {} });
+
+  // Before the first desktop/ commit (the bridge), gpui-alpha/ stands in; an expired but authentic one counts.
+  const bridge = new Map(releases);
+  const old = await gpuiFeed({ version: '0.2.0-alpha.27', now: NOW - 91 * 86400000 });
+  bridge.set(gpuiFiles('alpha')[0], old.json).set(gpuiFiles('alpha')[1], old.sig);
+  const before = await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.27', desktopTag: 'desktop-gpui-v0.2.0-alpha.27', publishedAt: {} }, bridge);
+  assert.deepEqual(before.versions, { 'gpui-alpha': '0.2.0-alpha.27' });
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.28', desktopTag: 'desktop-gpui-v0.2.0-alpha.28', publishedAt: { 'desktop-gpui-v0.2.0-alpha.28': BEFORE } }, bridge), /gpui-alpha\/ serves 0\.2\.0-alpha\.27/);
+
+  // A desktop/ feed without its signature, or one the pins do not hold, is refused.
+  const half = new Map(live);
+  half.delete(DESKTOP_FILES[1]);
+  await assert.rejects(check(truth('0.2.0-alpha.29', BEFORE), half), /without its signature/);
+  const other = generateKeyPairSync('ed25519');
+  const otherTrust = parseTrust(JSON.stringify({ metadataKeys: [other.publicKey.export({ type: 'spki', format: 'pem' })], channel: 'alpha' }));
+  const forged = await gpuiFeed({ version: '0.2.0-alpha.29', format: 2, tag: 'desktop-v0.2.0-alpha.29', key: other.privateKey, pins: otherTrust });
+  await assert.rejects(check(truth('0.2.0-alpha.29', BEFORE), new Map(live).set(DESKTOP_FILES[0], forged.json).set(DESKTOP_FILES[1], forged.sig)), /signature does not verify/);
+});
+
+test('checkTruth checks gpui-alpha against the newest desktop release too', () => {
+  const truth = { releaseTags: [], desktopVersion: '0.2.0-alpha.28', desktopTag: 'desktop-gpui-v0.2.0-alpha.28', publishedAt: {} };
+  checkTruth({ versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.28' } }, truth);
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.27' } }, truth), /gpui-alpha\/ serves 0\.2\.0-alpha\.27/);
+  // No releases list given: the releases rule is not checked.
+  checkTruth({ versions: {} }, { releaseTags: ['v0.1.0-gpui15'], desktopVersion: null, publishedAt: {} });
+});
+
+test('checkTruth wants the frozen gpui-alpha beside desktop/ once the newest desktop release is a desktop-v one', () => {
+  const truth = { releaseTags: [], desktopVersion: '0.2.0-alpha.29', desktopTag: 'desktop-v0.2.0-alpha.29', publishedAt: {} };
+  // A desktop-v run's feed job: desktop/ is the new release, gpui-alpha/ the re-signed bridge document.
+  checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.28' } }, truth);
+  // gpui-alpha/ never names a desktop-v release, nor an older one than the bridge.
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.29' } }, truth), /gpui-alpha\/ serves 0\.2\.0-alpha\.29, but after the bridge it is the frozen 0\.2\.0-alpha\.28/);
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.29', 'gpui-alpha': '0.2.0-alpha.27' } }, truth), /frozen 0\.2\.0-alpha\.28/);
+  // --watch-desktop falls back to gpui-alpha/ only when desktop/ is missing: after the bridge that fails.
+  assert.throws(() => checkTruth({ versions: { 'gpui-alpha': '0.2.0-alpha.28' } }, truth), /serves no desktop\/ feed.*re-run the cancelled feed job/);
+  // desktop/ itself is still checked against the newest release.
+  assert.throws(() => checkTruth({ versions: { desktop: '0.2.0-alpha.28', 'gpui-alpha': '0.2.0-alpha.28' } }, truth), /desktop\/ serves 0\.2\.0-alpha\.28/);
 });

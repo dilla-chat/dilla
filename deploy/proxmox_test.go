@@ -55,18 +55,29 @@ func TestTheProxmoxHelperRefusesAnExistingContainer(t *testing.T) {
 	bin := t.TempDir()
 	writeStub(t, bin, bash, "id", "echo 0")
 	writeStub(t, bin, bash, "pct", "exit 0") // `pct status 101` succeeds: the CTID is taken
-	cmd := exec.CommandContext(t.Context(), bash, "proxmox-lxc.sh", "--ctid=101", "--domain=chat.example.org", "--public-ip=192.0.2.10", "--agree-tos", "--version=v0.1.0")
+	// Both server tag formats pass install.sh --check-args and reach the CTID check (release split).
+	for _, version := range []string{"v0.1.0", "server-v0.2.0"} {
+		cmd := exec.CommandContext(t.Context(), bash, "proxmox-lxc.sh", "--ctid=101", "--domain=chat.example.org", "--public-ip=192.0.2.10", "--agree-tos", "--version="+version)
+		cmd.Env = []string{"PATH=" + bin}
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("%s: the helper went ahead with a CTID that is already used", version)
+		}
+		if !strings.Contains(stderr.String(), "already exists") {
+			t.Errorf("%s: stderr = %q, want the already-exists refusal", version, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s: stdout = %q, want nothing", version, stdout.String())
+		}
+	}
+	// A desktop tag is no server release: install.sh refuses it before any container is looked at.
+	cmd := exec.CommandContext(t.Context(), bash, "proxmox-lxc.sh", "--ctid=101", "--domain=chat.example.org", "--public-ip=192.0.2.10", "--agree-tos", "--version=desktop-v0.2.0-alpha.29")
 	cmd.Env = []string{"PATH=" + bin}
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err == nil {
-		t.Fatal("the helper went ahead with a CTID that is already used")
-	}
-	if !strings.Contains(stderr.String(), "already exists") {
-		t.Errorf("stderr = %q, want the already-exists refusal", stderr.String())
-	}
-	if stdout.Len() != 0 {
-		t.Errorf("stdout = %q, want nothing", stdout.String())
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), "release tag such as server-v0.2.0 or v0.1.0") {
+		t.Errorf("a desktop tag: err %v, stderr = %q, want the release-tag refusal", err, stderr.String())
 	}
 }
 

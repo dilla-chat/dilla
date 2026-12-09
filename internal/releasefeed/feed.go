@@ -8,6 +8,12 @@
 // the document must be byte for byte the signer's canonical form (JSON.stringify of format 1, channel "releases", its
 // fields in the signer's order, then "\n"). Domain separation from the desktop feeds, which share the key: their
 // channel is "beta" or "alpha" and their fields differ, so neither verifies as the other.
+//
+// Tags (release split, 2026-12-09): a server release is tagged v<version> below 0.2.0 and server-v<version> from 0.2.0
+// on (ServerTag), a desktop release desktop-gpui-v<version>, or desktop-v<version> from 0.2.0 on (Electron's
+// desktop-v0.1.0-beta.5 is none). An
+// entry whose kind or tag no rule knows is skipped, so a newer signer may list releases an older dillad cannot read;
+// scripts/releases-feed.mjs KINDS is the same table.
 package releasefeed
 
 import (
@@ -42,26 +48,45 @@ const (
 	channel           = "releases"
 )
 
-// Release is one verified entry. Kind is "server" (tag v<Version>) or "desktop" (tag desktop-gpui-v<Version>).
+// Release is one verified entry. Kind is "server" (tag ServerTag(Version)) or "desktop" (tag
+// desktop-gpui-v<Version>, or desktop-v<Version> at 0.2.0 or later).
 type Release struct {
 	Tag, Kind, Version, Title, Body string
 	PublishedAt                     time.Time
 }
 
-// Feed is a verified feed: its dates and its releases, newest first.
+// Feed is a verified feed: its dates and its releases, newest first. Skipped counts the entries Verify skipped (a kind
+// or tag no rule knows); they are counted, never named.
 type Feed struct {
 	PublishedAt, ExpiresAt time.Time
 	Releases               []Release
+	Skipped                int
 }
 
 // version is the signer's VERSION: X.Y.Z without leading zeros, then an optional prerelease of dot-separated
 // [0-9A-Za-z-] identifiers.
 const version = `((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`
 
+// version02 is version at 0.2.0 or later by its X.Y.Z (so every prerelease of 0.2.0 too): a major above 0, or major 0
+// and a minor of 2 or more.
+const version02 = `((?:[1-9][0-9]*\.(?:0|[1-9][0-9]*)|0\.(?:[2-9]|[1-9][0-9]+))\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`
+
+// versionBelow02 is version below 0.2.0 by its X.Y.Z: major 0 and a minor of 0 or 1. With version02 it splits the
+// versions exactly as ServerTag does.
+const versionBelow02 = `(0\.[01]\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)`
+
 var (
-	tagPatterns = map[string]*regexp.Regexp{
-		"server":  regexp.MustCompile(`^v` + version + `$`),
-		"desktop": regexp.MustCompile(`^desktop-gpui-v` + version + `$`),
+	// tagPatterns are each kind's tag rules; the first group of a match is the version. The server's mirror ServerTag:
+	// v below 0.2.0, server-v from 0.2.0 on, so v0.2.0 and server-v0.1.1 are no server tags.
+	tagPatterns = map[string][]*regexp.Regexp{
+		"server": {
+			regexp.MustCompile(`^v` + versionBelow02 + `$`),
+			regexp.MustCompile(`^server-v` + version02 + `$`),
+		},
+		"desktop": {
+			regexp.MustCompile(`^desktop-gpui-v` + version + `$`),
+			regexp.MustCompile(`^desktop-v` + version02 + `$`),
+		},
 	}
 	signaturePattern = regexp.MustCompile(`^[A-Za-z0-9+/]{86}==$`)
 	utcPattern       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$`)
@@ -100,9 +125,14 @@ var (
 // It refuses a bad, missing or unpinned signature; a document other than the signer's canonical bytes; a format other
 // than 1 or a channel other than "releases"; a publication more than 5 minutes in the future, an expiry at or before
 // now or before publication, or one more than 93 days after it; more than MaxReleases entries; and an entry whose
-// kind is not server or desktop, whose tag is not its kind's, whose version is not its tag's, whose title is empty or
-// over MaxTitleBytes, whose body is over MaxBodyBytes or not UTF-8, which repeats a tag, or which is out of the
-// newest-first order.
+// version is not its tag's, whose title is empty or over MaxTitleBytes, whose body is over MaxBodyBytes or not UTF-8,
+// whose publishedAt is not a UTC timestamp, which repeats a tag, or which is out of the newest-first order against the
+// entry before it in the document.
+//
+// An entry whose kind is not server or desktop, or whose tag matches no rule of its kind, is skipped: it is absent
+// from Feed.Releases and counted in Feed.Skipped, and nothing names it (a caller logs the count, never a tag). The
+// signature over the whole document is still checked first, and every rule above but the version's still applies to
+// a skipped entry, so skipping never admits an unsigned, altered or malformed feed.
 func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, error) {
 	if len(keys) == 0 {
 		return Feed{}, errNoKey
@@ -156,14 +186,11 @@ func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, er
 	}
 	out := Feed{PublishedAt: published, ExpiresAt: expires, Releases: make([]Release, 0, len(doc.Releases))}
 	tags := map[string]bool{}
+	var prevAt time.Time
 	for i, e := range doc.Releases {
-		pattern, known := tagPatterns[e.Kind]
-		if !known {
-			return Feed{}, fmt.Errorf("releasefeed: entry %d: unknown kind", i)
-		}
-		match := pattern.FindStringSubmatch(e.Tag)
-		if match == nil || match[1] != e.Version {
-			return Feed{}, fmt.Errorf("releasefeed: entry %d: tag or version is not a %s release", i, e.Kind)
+		match := tagMatch(e.Kind, e.Tag)
+		if match != nil && match[1] != e.Version {
+			return Feed{}, fmt.Errorf("releasefeed: entry %d: version is not its %s tag's", i, e.Kind)
 		}
 		if tags[e.Tag] {
 			return Feed{}, fmt.Errorf("releasefeed: entry %d repeats a tag", i)
@@ -179,8 +206,14 @@ func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, er
 		if !ok {
 			return Feed{}, fmt.Errorf("releasefeed: entry %d: publishedAt is not a UTC timestamp", i)
 		}
-		if i > 0 && !newestFirst(out.Releases[i-1], at, e.Tag) {
+		// Against the entry before it in the document, skipped or not, as the signer orders them.
+		if i > 0 && !newestFirst(prevAt, doc.Releases[i-1].Tag, at, e.Tag) {
 			return Feed{}, errors.New("releasefeed: feed releases are not newest first")
+		}
+		prevAt = at
+		if match == nil {
+			out.Skipped++ // a kind or tag this dillad does not know
+			continue
 		}
 		out.Releases = append(out.Releases, Release{
 			Tag: e.Tag, Kind: e.Kind, Version: e.Version, Title: e.Title, Body: e.Body, PublishedAt: at,
@@ -189,14 +222,25 @@ func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, er
 	return out, nil
 }
 
-// newestFirst is the signer's byNewest order: by publication, newest first, in whole milliseconds as Date.parse reads
-// it, then by tag, descending.
-func newestFirst(prev Release, at time.Time, tag string) bool {
-	p, n := prev.PublishedAt.UnixMilli(), at.UnixMilli()
+// tagMatch is the match of tag against kind's rules (its first group the version), or nil when kind is unknown or no
+// rule of it matches.
+func tagMatch(kind, tag string) []string {
+	for _, pattern := range tagPatterns[kind] {
+		if m := pattern.FindStringSubmatch(tag); m != nil {
+			return m
+		}
+	}
+	return nil
+}
+
+// newestFirst is the signer's byNewest order of the entry (prevAt, prevTag) before (at, tag): by publication, newest
+// first, in whole milliseconds as Date.parse reads it, then by tag, descending.
+func newestFirst(prevAt time.Time, prevTag string, at time.Time, tag string) bool {
+	p, n := prevAt.UnixMilli(), at.UnixMilli()
 	if p != n {
 		return p > n
 	}
-	return prev.Tag > tag
+	return prevTag > tag
 }
 
 func parseUTC(value string) (time.Time, bool) {

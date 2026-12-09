@@ -157,7 +157,7 @@ func (p *Poller) poll(ctx context.Context) {
 		return
 	}
 	p.o.Log.LogAttrs(ctx, slog.LevelInfo, "releases feed polled",
-		slog.String("outcome", outcomeOK), slog.Int("releases", len(verified.Releases)))
+		slog.String("outcome", outcomeOK), slog.Int("releases", len(verified.Releases)), slog.Int("skipped", verified.Skipped))
 	if p.o.OnFeed != nil {
 		p.o.OnFeed(ctx, verified)
 	}

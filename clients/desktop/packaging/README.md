@@ -1,6 +1,6 @@
 # Packaging inputs of the native desktop app
 
-`scripts/desktop-gpui-package-linux.sh` builds the Linux release assets from these files (see `../RELEASING.md`).
+`scripts/desktop-gpui-package-linux.sh` builds the Linux release assets from these files (see `../../../RELEASING.md`).
 
 ## linux/
 

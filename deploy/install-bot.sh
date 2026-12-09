@@ -97,7 +97,7 @@ for seconds in "$BOT_START_SECONDS" "$BOT_HEALTH_SECONDS"; do
 	[ "${#seconds}" -le 4 ] || die "DILLA_BOT_START_SECONDS and DILLA_BOT_HEALTH_SECONDS must be below 10000"
 done
 if [ -n "$VERSION" ]; then
-	case "$VERSION" in v[0-9]*) ;; *) die "--version must be a release tag such as v0.1.0" ;; esac
+	case "$VERSION" in v[0-9]* | server-v[0-9]*) ;; *) die "--version must be a release tag such as server-v0.2.0 or v0.1.0" ;; esac
 	case "$VERSION" in *[!A-Za-z0-9.+_-]*) die "--version contains unsupported characters" ;; esac
 fi
 DOWNLOAD=0

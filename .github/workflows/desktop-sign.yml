@@ -1,15 +1,16 @@
-# The keyed half of a native desktop release (GPUI release plan, Milestone 2, Task 14a). desktop-gpui-release.yml
-# (a desktop-gpui-v* tag run, keyless) leaves the release a DRAFT with the five Linux assets and SHA256SUMS. When it
-# succeeds, this workflow builds and notarizes the macOS app, builds the Windows installer, signs the update feed over
-# every asset, attaches the new files to the draft, publishes it and deploys the feed to Pages.
+# The keyed half of a native desktop release (GPUI release plan, Milestone 2, Task 14a). desktop-release.yml
+# (a desktop-v* or desktop-gpui-v* tag run, keyless) leaves the release a DRAFT with the five Linux assets and
+# SHA256SUMS. When it succeeds, this workflow builds and notarizes the macOS app, builds the Windows installer, signs
+# the update feed over every asset, attaches the new files to the draft, publishes it and commits the feed to the
+# gh-pages branch, which Pages serves (release split, Task 9).
 #
-# It also signs the releases feed (releases channel plan, Task 13): releases.json, the newest 20 published server
-# (v*) and desktop (desktop-gpui-v*) releases with their notes, which dillad polls so the Bot can post them
-# (scripts/releases-feed.mjs). It is re-signed in two ways:
-#   - after a desktop release is published (releases-sign needs publish: a draft is never listed);
-#   - releases only: release.yml dispatches this workflow on main with releases_only=true after it publishes a server
-#     release. Then only releases-gate, releases-sign and feed run; the gate is skipped, and every build job with it.
-#     releases-gate admits only a dispatch of main's file on main (C10), so the key never signs a branch's code.
+# The update feed is signed with the release's tag (release split, Task 7): the format-2 desktop/desktop-alpha.json
+# always, and the format-1 gpui-alpha/desktop-gpui-alpha.json: a new one for an old-format desktop-gpui-v tag, or for a
+# desktop-v tag the frozen bridge document (desktop-gpui-v0.2.0-alpha.28) re-signed with fresh dates, so the format-1
+# feed that apps on alpha.27 or older and gpui16 dillads read never expires (release split, final review I4).
+#
+# The releases feed (releases.json, the release notes dillad's Bot posts) is no longer signed here: its own workflow
+# re-signs it when a server or desktop release completes (release split, Task 9).
 #
 # Why a separate workflow: a tag run uses the workflow file at the tagged commit, which anyone who can push a tag can
 # edit. GitHub always runs main's copy of a workflow_run workflow, so only main's code ever enters the desktop-release
@@ -19,8 +20,8 @@
 # Secrets (Review Focus 3): each is named in exactly one step's env, in a job that enters `environment: desktop-release`:
 #   build-mac  "Package, sign and notarize ..."  CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
 #   sign            "Sign the feed ..."              DESKTOP_METADATA_KEY_A
-#   releases-sign   "Sign the releases feed ..."     DESKTOP_METADATA_KEY_A
-# DESKTOP_METADATA_KEY_A lives in the environment; the Apple and certificate secrets are repository secrets today (as
+#   feed            "Push gh-pages with the deploy key ..."  GH_PAGES_DEPLOY_KEY (the write deploy key, gh-pages' only updater)
+# DESKTOP_METADATA_KEY_A and GH_PAGES_DEPLOY_KEY live in the environment; the Apple and certificate secrets are repository secrets today (as
 # beta.5 left them) and work the same if they move into the environment. Pinned by scripts/check-ci-workflow.mjs
 # (checkDesktopGpuiSignWorkflow).
 #
@@ -31,37 +32,26 @@
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
 #   build-win  windows-latest, keyless: the static-CRT release binary and the Inno Setup installer (unsigned, D10)
-#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs)
+#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs), and for a
+#              desktop-v tag the frozen gpui-alpha/ feed, read from gh-pages in its own step, re-signed
 #   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed, then takes the release out of draft
-#   releases-gate   releases only: a first-attempt dispatch of main's file on main, with releases_only=true
-#   releases-sign   desktop-release: after publish (never on the dry run), or after releases-gate: a keyless step
-#              vets the published releases through the API (made by github-actions[bot], commit on main, green release
-#              run), then a network-free step signs releases.json over them (scripts/releases-feed.mjs)
-#   feed       github-pages: the Pages site keeping beta.5's beta/ files byte for byte plus gpui-alpha/ (on releases only,
-#              the live gpui-alpha/ files byte for byte) and releases/ (scripts/desktop-gpui-pages.mjs), then the live
-#              site is checked
+#   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ and gpui-alpha/
+#              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
+#              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
+#              and releases/ are not this workflow's.
 # No AUR job: the recipe is a release asset only (D4).
 #
-# Only the first attempt runs (every job but releases-sign and feed refuses a re-run: a partial re-run would reuse the
-# gate's outputs without re-running it; releases-sign re-derives everything from the API). Recovery and the dry-run tag
-# desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are in
-# clients/desktop/RELEASING.md. A releases-only run is recovered by dispatching it again.
-name: desktop gpui sign
+# Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
+# without re-running it). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step
+# and the feed job) are in RELEASING.md.
+name: desktop sign
 on:
   workflow_run:
-    workflows: ['desktop gpui release']
+    workflows: ['desktop release']
     types: [completed]
-  workflow_dispatch:
-    inputs:
-      releases_only:
-        description: re-sign and deploy the releases feed only (beta/ and gpui-alpha/ are kept byte for byte)
-        required: true
-        type: boolean
-        default: true
 # No workflow concurrency group: GitHub keeps one pending run per group and silently cancels it when a third arrives.
-# Every run starts, and the gate fails loudly while another desktop run of this workflow is queued or in progress
-# (a releases-only run does not count: it releases nothing, and its feed job shares the feed group below).
+# Every run starts, and the gate fails loudly while another run of this workflow is queued or in progress.
 permissions: {}
 jobs:
   gate:
@@ -290,6 +280,7 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.gate.outputs.version }}
+      TAG: ${{ needs.gate.outputs.tag }}
     steps:
       - name: First attempt only
         run: test "$GITHUB_RUN_ATTEMPT" = 1
@@ -332,12 +323,39 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           printf '%s  %s\n' "$DMG_SHA256" "dilla-$VERSION-mac-arm64.dmg" "$ZIP_SHA256" "dilla-$VERSION-mac-arm64.zip" \
             "$SETUP_SHA256" "dilla-$VERSION-win-x64-setup.exe" | sha256sum --check --strict
+      # The frozen format-1 feed (release split, final review I4): a desktop-v tag re-signs the bridge's gpui-alpha/
+      # document with fresh dates, so apps on alpha.27 or older and gpui16 dillads' /download never see it expire. It is
+      # read from the branch here, in its own step: the signing step never touches the network. The token reads only
+      # (contents: read) and reaches git only through the credential helper.
+      - name: Fetch the frozen gpui-alpha feed (a desktop-v tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+        run: |
+          case "$TAG" in
+            desktop-gpui-v*) ;;
+            *)
+              git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
+              mkdir "$RUNNER_TEMP/frozen"
+              cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"
+              ;;
+          esac
+      # A desktop-gpui-v tag signs a new format-1 feed and has no frozen folder; a desktop-v tag re-signs the frozen one.
       - name: Sign the feed (the only step with DESKTOP_METADATA_KEY_A)
         env:
           DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
-        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed"
-      - name: The signed feed verifies and lists these files
-        run: node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets
+        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"
+      # The format-2 feed always; the format-1 feed over these files for an old-format desktop-gpui-v tag, or the frozen
+      # one with only its dates changed for a desktop-v tag.
+      - name: The signed feeds verify and list these files
+        run: |
+          node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$VERSION" assets --tag "$TAG"
+          case "$TAG" in
+            desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;
+            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-gpui-signed-feed
@@ -401,7 +419,7 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           printf '%s  %s\n' "$DMG_SHA256" "dilla-$VERSION-mac-arm64.dmg" "$ZIP_SHA256" "dilla-$VERSION-mac-arm64.zip" \
             "$SETUP_SHA256" "dilla-$VERSION-win-x64-setup.exe" | sha256sum --check --strict
-          node ../scripts/desktop-gpui-gate.mjs check-feed ../signed/desktop-gpui-alpha.json ../signed/desktop-gpui-alpha.json.sig "$VERSION" .
+          node ../scripts/desktop-gpui-gate.mjs check-feed ../signed/desktop-alpha.json ../signed/desktop-alpha.json.sig "$VERSION" . --tag "$TAG"
       - name: The draft is still the gated one
         env:
           GH_TOKEN: ${{ github.token }}
@@ -436,7 +454,7 @@ jobs:
           test "$(ls | wc -l)" -eq 9
           cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"
           sha256sum --check --strict SHA256SUMS
-          node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-gpui-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-gpui-alpha.json.sig" "$VERSION" .
+          node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"
       # D9: the dry-run tag stops here, its draft complete; delete the draft and the tag afterwards (RELEASING.md).
       - name: Publish the release
         if: needs.gate.outputs.dry_run == 'false'
@@ -444,80 +462,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
 
-  # Releases only: main's file, dispatched on main (C10). The input reaches the shell through env only.
-  releases-gate:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+  feed:
+    needs: [gate, publish]
+    if: needs.gate.outputs.dry_run == 'false'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: First attempt only
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
-      - name: Releases only, main's workflow file on main
-        env:
-          RELEASES_ONLY: ${{ inputs.releases_only }}
-        run: |
-          test "$RELEASES_ONLY" = true
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/desktop-gpui-sign.yml@refs/heads/main"
-
-  # One job in both modes (P25): on a desktop release it follows publish, so the release it lists is public; on releases
-  # only it follows releases-gate. It reads the published releases from the API with a read-only token.
-  releases-sign:
-    needs: [gate, publish, releases-gate]
-    if: ${{ !cancelled() && ((needs.publish.result == 'success' && needs.gate.outputs.dry_run == 'false') || needs.releases-gate.result == 'success') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
+    # Every job that pushes gh-pages holds this group (releases-feed.yml's pages job too), so pushes never overlap and
+    # each is a fast-forward. A newly queued job cancels the pending one: the last step checks this push against the
+    # API, and when this job is the one cancelled (its run then ends cancelled and starts no releases-feed run), the
+    # next releases-feed run's pages job finds desktop/ behind the newest desktop release and fails loudly.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    # gh-pages is pushed with the deploy key GH_PAGES_DEPLOY_KEY, a secret of desktop-release (the protected main-only
+    # environment every gh-pages push runs in, checkPagesPushes), so the token only reads: contents: read, and no
+    # pages or id-token permission (Pages builds the branch itself).
     environment: desktop-release
     permissions:
       contents: read
-    # No first-attempt rule: this job reuses no gate output but dry_run and re-derives the list from the API, so
-    # "Re-run failed jobs" recovers it (and feed after it) when it failed after publish (clients/desktop/RELEASING.md).
-    steps:
-      # main's code: the default checkout of a workflow_run, and of a dispatch releases-gate held to main.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      # Keyless: lists only releases made by a release workflow, from a commit on main, whose run succeeded.
-      - name: Vet the published releases (no key)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"
-      # No network: signs the vetted list only.
-      - name: Sign the releases feed (the only step in this job with DESKTOP_METADATA_KEY_A)
-        env:
-          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
-        run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"
-      - name: The signed releases feed verifies
-        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: releases-signed-feed
-          path: ${{ runner.temp }}/releases
-          if-no-files-found: error
-          retention-days: 3
-
-  feed:
-    needs: [gate, releases-sign]
-    if: ${{ !cancelled() && needs.releases-sign.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: github-pages
-    # Pages deploys never overlap (beta.5's feed job used the same group). A newly queued feed job cancels the pending
-    # one, so the last step checks the deploy against the API and fails loudly when a feed was dropped.
-    concurrency:
-      group: desktop-release-feed
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
     env:
       VERSION: ${{ needs.gate.outputs.version }}
+      TAG: ${{ needs.gate.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -526,47 +491,69 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      # A desktop release (workflow_run) deploys its new gpui-alpha/; releases only (workflow_dispatch) keeps the live one.
       - name: Fetch the signed feed
-        if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           digest-mismatch: error
-      - name: The signed feed verifies and is this release's
-        if: github.event_name == 'workflow_run'
+      - name: The signed feeds verify and are this release's
         run: |
+          node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2
+          test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$VERSION"
+          test "$(jq -r .tag "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$TAG"
           node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"
-          test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION"
-      - name: Fetch the signed releases feed
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: releases-signed-feed
-          path: ${{ runner.temp }}/signed
-          digest-mismatch: error
-      - name: The signed releases feed verifies
-        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/signed/releases.json" "$RUNNER_TEMP/signed/releases.json.sig"
-      - name: Build the Pages site (beta.5's beta/ files byte for byte, plus gpui-alpha/ and releases/)
-        if: github.event_name == 'workflow_run'
-        run: node scripts/desktop-gpui-pages.mjs build "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
-      - name: Build the Pages site, releases only (the live beta/ and gpui-alpha/ files byte for byte, plus releases/)
-        if: github.event_name == 'workflow_dispatch'
-        run: node scripts/desktop-gpui-pages.mjs build-releases "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
-      # The artifact is named per run attempt: a rerun of this job found two `github-pages` artifacts and failed, so each
-      # attempt uploads and deploys its own.
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          name: github-pages-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/site
-      - name: Deploy the feed to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
-      # Feed jobs share one concurrency group, where a queued job cancels the pending one: this fails loudly when the
-      # deploy lacks the newest vetted desktop feed or releases (a cancelled feed job), naming the recovery.
-      - name: The live site serves the built files and the newest vetted releases
+          case "$TAG" in
+            desktop-gpui-v*) test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION" ;;
+          esac
+      # One folder per workflow (scripts/pages-branch.mjs): desktop/ and gpui-alpha/, for every tag (gpui-alpha/ is the
+      # frozen bridge document, re-signed, for a desktop-v tag).
+      - name: The folders to commit
+        run: |
+          mkdir -p "$RUNNER_TEMP/folders/desktop" "$RUNNER_TEMP/folders/gpui-alpha"
+          cp "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$RUNNER_TEMP/folders/desktop/"
+          cp "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/folders/gpui-alpha/"
+      # The token reaches git only through a credential helper reading this step's env: never in a URL, an argument or
+      # the clone's .git/config.
+      - name: Check out gh-pages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+        run: git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
+      # A desktop-v tag's format-1 feed replaces the branch's only as that document re-signed: same version and assets,
+      # dates no earlier (a re-run of this job finds its own re-sign there and passes). It runs before the commit, which
+      # replaces gpui-alpha/: after it, the check would compare the new document with itself (pinned by check-ci).
+      - name: The re-signed gpui-alpha feed is the branch's, re-dated (a desktop-v tag)
+        run: |
+          case "$TAG" in
+            desktop-gpui-v*) ;;
+            *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
+          esac
+      - name: Commit desktop/ and gpui-alpha/
+        run: |
+          node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" desktop "$RUNNER_TEMP/folders/desktop" "desktop: $TAG"
+          node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"
+      # Only the deploy key can update gh-pages (the branch ruleset's one bypass): it lives in this environment, reaches
+      # only this step, is written under $RUNNER_TEMP with umask 077 and deleted when the step ends, and is never
+      # echoed. github.com's host keys are pinned (.github/github-known-hosts), never scanned at run time.
+      - name: Push gh-pages with the deploy key (a fast-forward, never --force)
+        working-directory: ${{ runner.temp }}/pages
+        env:
+          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}
+        run: |
+          set +x
+          [ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/gh-pages-deploy-key"
+          trap 'rm -f "$key"' EXIT INT TERM
+          printf '%s\n' "$GH_PAGES_DEPLOY_KEY" > "$key"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github-known-hosts\""
+          git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
+      # Only this job's folders: the live site serves the committed files, desktop/ the newest vetted desktop release,
+      # and gpui-alpha/ that release too or, after the bridge, the frozen one (checkTruth).
+      - name: The live site serves the committed feeds and the newest vetted desktop release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha

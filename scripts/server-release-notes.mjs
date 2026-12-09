@@ -6,12 +6,13 @@
 // Usage: server-release-notes.mjs check
 //        server-release-notes.mjs previous --tag T            (gh release list JSON on stdin; prints the tag or "none")
 //        server-release-notes.mjs section --tag T --previous P|none --previous-sums F --sums F [--notes F] --out F
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const RELEASES = 'docs/deploy/releases';
+/** Where hand-written server notes live: the old folder (tags below 0.2.0) and, from server-v0.2.0 on, docs/releases/server. */
+export const RELEASES = ['docs/deploy/releases', 'docs/releases/server'];
 
 /** `<64 hex>  <name>` lines to name -> hash. Any other line is an error. */
 export function parseSums(text) {
@@ -68,9 +69,12 @@ export function byteIdentitySection(previousTag, rows) {
   ].join('\n');
 }
 
-/** The newest published server (v<digit>...) release by publishedAt, never a draft and never `tag` itself. */
+/**
+ * The newest published server release (v<digit>... below 0.2.0, server-v<digit>... from 0.2.0 on: release split) by
+ * publishedAt, never a draft and never `tag` itself.
+ */
 export function previousServerRelease(releases, tag) {
-  const cands = releases.filter((r) => !r.isDraft && /^v\d/.test(r.tagName) && r.tagName !== tag);
+  const cands = releases.filter((r) => !r.isDraft && /^(v|server-v)\d/.test(r.tagName) && r.tagName !== tag);
   cands.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   return cands.length ? cands[0].tagName : null;
 }
@@ -131,13 +135,15 @@ export const HISTORIC_NOTES = [
 
 /** Each hand-written notes file after gpui7 that talks about byte identity, with its first line number. */
 export function byteIdentityProblems(root) {
-  const dir = join(root, RELEASES);
   const problems = [];
-  for (const name of readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
-    if (HISTORIC_NOTES.includes(name)) continue;
-    const lines = readFileSync(join(dir, name), 'utf8').split('\n');
-    const at = lines.findIndex((l) => /byte[- ]identical/i.test(l));
-    if (at >= 0) problems.push(`${RELEASES}/${name}:${at + 1}: notes state byte identity by hand; the release workflow generates it from SHA256SUMS`);
+  for (const rel of RELEASES) {
+    if (!existsSync(join(root, rel))) continue;
+    for (const name of readdirSync(join(root, rel)).filter((n) => n.endsWith('.md')).sort()) {
+      if (rel === RELEASES[0] && HISTORIC_NOTES.includes(name)) continue;
+      const lines = readFileSync(join(root, rel, name), 'utf8').split('\n');
+      const at = lines.findIndex((l) => /byte[- ]identical/i.test(l));
+      if (at >= 0) problems.push(`${rel}/${name}:${at + 1}: notes state byte identity by hand; the release workflow generates it from SHA256SUMS`);
+    }
   }
   return problems;
 }

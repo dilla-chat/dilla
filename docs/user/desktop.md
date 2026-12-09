@@ -1,7 +1,7 @@
 # Dilla desktop
 
 The desktop client is the native Rust/GPUI program in `clients/desktop`. It is released as an **alpha**
-(`desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
+(tags `desktop-v0.2.0-alpha.N`; up to alpha.28 they were `desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
 hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows an installer ([Install on macOS and
 Windows](#install-on-macos-and-windows)). From the first signed alpha on it checks for updates itself (the tray's
 "Check for updates").
@@ -121,7 +121,7 @@ thread's pane has **Load earlier** for a long thread.
 ### Install the Linux alpha
 
 Download the files from the newest
-[`desktop-gpui-v…` release](https://github.com/dilla-chat/dilla/releases?q=desktop-gpui&expanded=true) (the release
+[`desktop-v…` release](https://github.com/dilla-chat/dilla/releases?q=desktop-v0.2&expanded=true) (the release
 notes carry the same table). `<v>` is the release's version, for example `0.2.0-alpha.2`.
 
 | System | File | Install |
@@ -335,7 +335,7 @@ what the client still does not do.
   Developer ID signature) and offer "Restart to update"; the restart asks first when a call or unsent text would be
   lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it with your package
   manager or from the release page. An alpha before the first signed one does not check: download the next alpha by
-  hand. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
+  hand. From alpha.28 on, Dilla gets its updates from the new feed. Older versions update to alpha.28 first. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
 - **Screen capture and camera:** sharing a screen or a window works. Share opens the share panel above the Share button
   (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm

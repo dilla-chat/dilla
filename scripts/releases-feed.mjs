@@ -5,18 +5,21 @@
 // The document is format 1 of its own channel, "releases":
 //   { format: 1, channel: "releases", publishedAt, expiresAt (publishedAt + 90 days),
 //     releases: [{ tag, kind, version, title, publishedAt, body }] }
-// `releases` holds the newest 20 vetted releases of dilla-chat/dilla, newest first (by publishedAt, then tag):
-//   - kind "server"  for a tag v<X.Y.Z>[-<pre>]             (release.yml), version = the tag without "v";
-//   - kind "desktop" for a tag desktop-gpui-v<X.Y.Z>[-<pre>] (desktop-gpui-release.yml), version = the tag without the prefix;
-//   - every other tag (beta.5's desktop-v*, anything else) and every draft is skipped.
+// `releases` holds the newest 20 vetted releases of dilla-chat/dilla, newest first (by publishedAt, then tag). The tag
+// rules are internal/releasefeed's exactly (release split, 2026-12-09), and version = the tag without its prefix:
+//   - kind "server"  for a tag v<X.Y.Z>[-<pre>] below 0.2.0, or server-v<X.Y.Z>[-<pre>] from 0.2.0 on (ServerTag);
+//   - kind "desktop" for a tag desktop-gpui-v<X.Y.Z>[-<pre>], or desktop-v<X.Y.Z>[-<pre>] from 0.2.0 on (so beta.5's
+//     Electron desktop-v0.1.0-beta.5 is none);
+//   - every other tag and every draft is skipped. dillad skips an entry no rule knows, so build refuses one: the signer
+//     never lists a release a reader drops.
 // Vetted (provenance, `vet`): a release is listed only when all of these hold, else it is skipped with a warning
 // naming its tag:
 //   - it was made by github-actions[bot] (a release workflow, never by hand);
 //   - its tag's commit, resolved through the API, is on main (so the release workflow that ran was main's reviewed
 //     file, whose tag job also refuses a commit off main);
-//   - that workflow succeeded for that tag and commit: release.yml's `release` job (server; the run itself is still
-//     finishing while it starts the releases-only run), or the desktop-gpui-release.yml run (desktop; its keyed half,
-//     desktop-gpui-sign.yml, is the run signing this feed).
+//   - a release workflow of its kind (PROVENANCE: the file before the rename or after it) succeeded for that tag and
+//     commit: the `release` job of release.yml or server-release.yml (server), or the whole desktop-gpui-release.yml or
+//     desktop-release.yml run (desktop). A workflow file GitHub does not know (a 404) lists no run.
 // Accepted trust assumption: anyone with write access can still edit a vetted release's notes after publication.
 // `title` is the release's name (its tag when it has none or the name is over 4 KiB, which dillad and the Bot refuse) and `body` its notes exactly as GitHub holds them (the REST
 // `body`, which is what `gh release view --json body` prints; none is ""). A body over 64 KiB of UTF-8 is cut at a
@@ -29,9 +32,8 @@
 // (internal/desktopdownload.Verify reads only "beta" and "alpha"), and the fields differ, so a desktop feed never
 // verifies as this one and this one never as a desktop feed.
 //
-// It is published at https://dilla-chat.github.io/dilla/releases/releases.json (+ .sig), a folder of its own, so the
-// beta/ and gpui-alpha/ files keep their bytes (desktop-gpui-pages.mjs). Only desktop-gpui-sign.yml's releases-sign job
-// signs it.
+// It is published at https://dilla-chat.github.io/dilla/releases/releases.json (+ .sig), a folder of its own on the
+// Pages branch that only releases-feed.yml commits (scripts/pages-branch.mjs), so no other folder changes a byte.
 //
 // Usage (two steps, so the key and the network never meet):
 //   GH_TOKEN=... GITHUB_REPOSITORY=owner/name releases-feed.mjs fetch <listFile>
@@ -70,16 +72,26 @@ const SIGNATURE = /^[A-Za-z0-9+/]{86}==$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 // X.Y.Z without leading zeros, then an optional prerelease of dot-separated [0-9A-Za-z-] identifiers.
 const VERSION = '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?';
-const KINDS = Object.freeze({ server: new RegExp(`^v(${VERSION})$`), desktop: new RegExp(`^desktop-gpui-v(${VERSION})$`) });
+// VERSION at 0.2.0 or later by its X.Y.Z (every prerelease of 0.2.0 too), and below it: together they split the
+// versions exactly as internal/releasefeed ServerTag does.
+const VERSION_02 = '(?:[1-9]\\d*\\.(?:0|[1-9]\\d*)|0\\.(?:[2-9]|[1-9]\\d+))\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?';
+const VERSION_BELOW_02 = '0\\.[01]\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?';
+/** Each kind's tag rules (internal/releasefeed tagPatterns); group 1 of a match is the version. */
+const KINDS = Object.freeze({
+  server: Object.freeze([new RegExp(`^v(${VERSION_BELOW_02})$`), new RegExp(`^server-v(${VERSION_02})$`)]),
+  desktop: Object.freeze([new RegExp(`^desktop-gpui-v(${VERSION})$`), new RegExp(`^desktop-v(${VERSION_02})$`)]),
+});
 const DOC_KEYS = ['format', 'channel', 'publishedAt', 'expiresAt', 'releases'];
 const ENTRY_KEYS = ['tag', 'kind', 'version', 'title', 'publishedAt', 'body'];
 
 /** `{ kind, version }` of a release tag, or null for a tag the feed does not list. */
 export function kindOf(tag) {
   if (typeof tag !== 'string') return null;
-  for (const [kind, pattern] of Object.entries(KINDS)) {
-    const match = pattern.exec(tag);
-    if (match) return { kind, version: match[1] };
+  for (const [kind, patterns] of Object.entries(KINDS)) {
+    for (const pattern of patterns) {
+      const match = pattern.exec(tag);
+      if (match) return { kind, version: match[1] };
+    }
   }
   return null;
 }
@@ -147,10 +159,13 @@ export function candidatesFrom(releases) {
 export const entriesFrom = (releases) => candidatesFrom(releases).slice(0, MAX_RELEASES).map(({ entry }) => entry);
 
 export const RELEASE_AUTHOR = 'github-actions[bot]';
-/** kind -> the workflow that must have succeeded for the tag and its commit, and its job that must have (null: the run). */
+/**
+ * kind -> the workflows, any of which must have succeeded for the tag and its commit, each with its job that must have
+ * (null: the run). The release split renamed both; a release made before the rename still vets by its old file.
+ */
 export const PROVENANCE = Object.freeze({
-  server: Object.freeze({ file: 'release.yml', job: 'release' }),
-  desktop: Object.freeze({ file: 'desktop-gpui-release.yml', job: null }),
+  server: Object.freeze([Object.freeze({ file: 'release.yml', job: 'release' }), Object.freeze({ file: 'server-release.yml', job: 'release' })]),
+  desktop: Object.freeze([Object.freeze({ file: 'desktop-gpui-release.yml', job: null }), Object.freeze({ file: 'desktop-release.yml', job: null })]),
 });
 const COMMIT = /^[a-f0-9]{40}$/;
 
@@ -172,19 +187,30 @@ export async function vet({ entry, release }, { repo, api }) {
   // base...head = the tag's commit...main: "ahead" or "identical" means main contains the commit.
   const compare = await api(`/repos/${repo}/compare/${sha}...main`);
   if (compare?.status !== 'ahead' && compare?.status !== 'identical') return 'its commit is not on main';
-  const { file, job } = PROVENANCE[entry.kind];
-  const runs = (await api(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${sha}&per_page=100`))?.workflow_runs;
-  if (!Array.isArray(runs)) throw new Error('malformed workflow run list');
-  for (const run of runs.filter((r) => isOwnRun(r, repo, { file }) && r.head_sha === sha && r.head_branch === entry.tag)) {
-    if (job === null) {
-      if (isGreen(run)) return null;
-      continue;
+  const provenance = PROVENANCE[entry.kind];
+  for (const { file, job } of provenance) {
+    let listing;
+    try {
+      listing = await api(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${sha}&per_page=100`);
+    } catch (error) {
+      // A workflow file GitHub does not know has made no release; any other failure is never a skip.
+      if (/failed \(404\)/.test(error.message)) continue;
+      throw error;
     }
-    const jobs = (await api(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs;
-    if (!Array.isArray(jobs)) throw new Error('malformed job list');
-    if (jobs.some((j) => j?.name === job && j.status === 'completed' && j.conclusion === 'success')) return null;
+    const runs = listing?.workflow_runs;
+    if (!Array.isArray(runs)) throw new Error('malformed workflow run list');
+    for (const run of runs.filter((r) => isOwnRun(r, repo, { file }) && r.head_sha === sha && r.head_branch === entry.tag)) {
+      if (job === null) {
+        if (isGreen(run)) return null;
+        continue;
+      }
+      const jobs = (await api(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs;
+      if (!Array.isArray(jobs)) throw new Error('malformed job list');
+      if (jobs.some((j) => j?.name === job && j.status === 'completed' && j.conclusion === 'success')) return null;
+    }
   }
-  return `no green ${file}${job ? ` ${job} job` : ''} for the tag and its commit`;
+  const { job } = provenance[0];
+  return `no green ${provenance.map((p) => p.file).join(' or ')} ${job ? `${job} job` : 'run'} for the tag and its commit`;
 }
 
 /** The newest 20 vetted entries, newest first. `warn` gets one line per skipped candidate, naming only its tag. */
@@ -213,7 +239,7 @@ function checkSigner(privateKey, trust) {
  */
 export function build(entries, { privateKey, trust, now = new Date() }) {
   checkSigner(privateKey, trust);
-  if (!Array.isArray(entries) || entries.length === 0) throw new Error('no release to list (no vetted v* or desktop-gpui-v* release)');
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error('no release to list (no vetted server or desktop release)');
   const doc = {
     format: 1,
     channel: CHANNEL,
@@ -262,10 +288,11 @@ export function verify(json, sig, trust, { now = new Date() } = {}) {
   const tags = new Set();
   doc.releases.forEach((entry, i) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).join() !== ENTRY_KEYS.join()) throw new Error(`feed entry ${i} does not have the entry fields`);
+    // Refused, never skipped: dillad skips an entry whose kind or tag no rule knows, so the signer never lists one.
     const kind = kindOf(entry.tag);
-    if (!kind || kind.kind !== entry.kind) throw new Error(`feed entry ${i}: tag ${JSON.stringify(entry.tag)} is not a ${entry.kind} release`);
+    if (!kind || kind.kind !== entry.kind) throw new Error(`feed entry ${i}: not a server or desktop release (its tag matches no rule of its kind)`);
     if (entry.version !== kind.version) throw new Error(`feed entry ${i}: version is not its tag's`);
-    if (tags.has(entry.tag)) throw new Error(`feed lists ${entry.tag} twice`);
+    if (tags.has(entry.tag)) throw new Error(`feed entry ${i} lists a tag twice`);
     tags.add(entry.tag);
     if (typeof entry.title !== 'string' || entry.title.length === 0 || !entry.title.isWellFormed() || Buffer.byteLength(entry.title) > MAX_TITLE_BYTES) throw new Error(`feed entry ${i}: invalid title`);
     if (!validDate(entry.publishedAt)) throw new Error(`feed entry ${i}: publishedAt is not a UTC timestamp`);
@@ -302,8 +329,8 @@ export async function fetchReleases({ repo, api }) {
 
 /**
  * What the live site must serve, from the API now: the tags of the newest 20 vetted releases and the newest vetted
- * desktop version and tag (null when none of the 20 is a desktop release), and each tag's publishedAt. desktop-gpui-pages.mjs verify checks the deploy
- * against it, so a feed a cancelled deploy dropped fails loudly.
+ * desktop version and tag (null when none of the 20 is a desktop release), and each tag's publishedAt. desktop-gpui-pages.mjs verify checks a
+ * Pages commit against it, so a feed a cancelled job dropped fails loudly.
  */
 export async function sourceOfTruth({ repo, api, warn }) {
   const entries = await vetReleases(await fetchReleases({ repo, api }), { repo, api, warn });

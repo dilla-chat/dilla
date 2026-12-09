@@ -94,8 +94,18 @@ async fn now(host: &Host) -> i64 {
         .unwrap()
 }
 
+/// A server release's tag: v up to 0.1.x, server-v from 0.2.0 on. It mirrors `ServerTag` in
+/// internal/releasefeed/tags.go, which names the running post's tag, and the feed's server tag rules in feed.go.
+fn server_tag(version: &str) -> String {
+    if version.starts_with("0.0.") || version.starts_with("0.1.") {
+        format!("v{version}")
+    } else {
+        format!("server-v{version}")
+    }
+}
+
 fn server(version: &str, at: i64, body: &str) -> Value {
-    json!({"tag": format!("v{version}"), "kind": "server", "version": version,
+    json!({"tag": server_tag(version), "kind": "server", "version": version,
         "title": format!("dilla {version}"), "published_at": at, "body": body})
 }
 
@@ -278,7 +288,7 @@ async fn turning_the_channel_on_posts_the_newest_server_and_desktop_release() {
         posts.iter().map(|p| &p.body).collect::<Vec<_>>()
     );
     for (title, tag) in [
-        ("dilla 1.2.0", "v1.2.0"),
+        ("dilla 1.2.0", "server-v1.2.0"),
         ("dilla desktop 0.9.0", "desktop-gpui-v0.9.0"),
     ] {
         let post = posts
@@ -364,7 +374,7 @@ async fn starting_a_new_version_posts_a_reply_to_its_release() {
         .filter(|p| p.body.starts_with(RUNNING))
         .collect();
     assert_eq!(running.len(), 1);
-    assert_eq!(running[0].body, format!("{RUNNING} v1.3.0"));
+    assert_eq!(running[0].body, format!("{RUNNING} server-v1.3.0"));
     assert_eq!(
         running[0].reply.as_ref().map(|r| r.msg_id),
         Some(release_id),
@@ -554,7 +564,7 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
             post.body.len()
         );
         assert!(
-            post.body.ends_with(&format!("{PAGE}v1.3.0)")),
+            post.body.ends_with(&format!("{PAGE}server-v1.3.0)")),
             "{who}: the link stays"
         );
         assert!(

@@ -1,0 +1,146 @@
+# The releases feed (releases channel plan, Task 13; its own workflow since the release split, Task 9): releases.json,
+# the newest 20 published server and desktop releases with their notes, which dillad polls so the Bot can post them
+# (scripts/releases-feed.mjs). It is shared by both products, not a desktop workflow: it re-signs the feed when either
+# product's release completes, so a server release starts no desktop workflow.
+#
+# Triggers:
+#   - workflow_run of 'server release' (server-release.yml) or 'desktop sign' (desktop-sign.yml), completed. GitHub
+#     always runs main's copy of a workflow_run workflow; sign runs only when the triggering run succeeded.
+#   - workflow_dispatch, for recovery: sign admits only main's file dispatched on main.
+# A desktop release is three workflow_run levels deep here (desktop release -> desktop sign -> releases feed), GitHub's
+# limit: nothing can chain off this workflow by workflow_run.
+#
+# Secrets (Review Focus 3): DESKTOP_METADATA_KEY_A, the metadata key of the desktop-release environment (deployment
+# policy: main only), named in exactly one step's env: sign's "Sign the releases feed ...". desktop-sign.yml's sign job
+# is the only other holder. GH_PAGES_DEPLOY_KEY, the gh-pages write deploy key of the same environment, is named only in
+# pages' "Push gh-pages with the deploy key ..." step (and desktop-sign.yml's feed push). Pinned by
+# scripts/check-ci-workflow.mjs (checkReleasesFeedWorkflow, checkPagesPushes, checkDeployKey).
+#
+# The jobs:
+#   sign   desktop-release: a keyless step vets the published releases through the API (made by github-actions[bot],
+#          commit on main, green release run), a network-free step signs releases.json over them, and the result
+#          verifies. No first-attempt rule: it re-derives everything from the API, so a re-run recovers it.
+#   pages  desktop-release (as every gh-pages push), in the `pages` concurrency group with every job that pushes
+#          gh-pages: commits releases/ to the gh-pages
+#          branch (scripts/pages-branch.mjs), keeping the branch's feed when it verifies and was signed later, pushes
+#          it without --force, then checks the live site serves it and lists the newest vetted releases, and that the
+#          live desktop feed (which it does not commit) is the newest vetted desktop release: a desktop-sign feed job
+#          cancelled in the pages group ends its run cancelled, so no releases-feed run follows it, and the next one
+#          catches the stale desktop/ here.
+name: releases feed
+on:
+  workflow_run:
+    workflows: ['server release', 'desktop sign']
+    types: [completed]
+  workflow_dispatch:
+# No workflow concurrency group: GitHub keeps one pending run per group and silently cancels it when a third arrives.
+# Signing may overlap; the pages job's group serialises the pushes, and its last step catches a dropped one.
+permissions: {}
+jobs:
+  sign:
+    if: (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: desktop-release
+    permissions:
+      contents: read
+    steps:
+      # main's code only: a workflow_run is always main's file; a dispatch must be main's file on main.
+      - name: Main's workflow file on main
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/releases-feed.yml@refs/heads/main"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # Keyless: lists only releases made by a release workflow, from a commit on main, whose run succeeded.
+      - name: Vet the published releases (no key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"
+      # No network: signs the vetted list only.
+      - name: Sign the releases feed (the only step with DESKTOP_METADATA_KEY_A)
+        env:
+          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
+        run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"
+      - name: The signed releases feed verifies
+        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: releases-signed-feed
+          path: ${{ runner.temp }}/releases
+          if-no-files-found: error
+          retention-days: 3
+
+  pages:
+    needs: [sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Every job that pushes gh-pages holds this group (desktop-sign.yml's feed job too), so pushes never overlap and
+    # each is a fast-forward. A newly queued job cancels the pending one, so the last step checks against the API both
+    # releases/ and the live desktop feed, and fails loudly when either was dropped.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    # gh-pages is pushed with the deploy key GH_PAGES_DEPLOY_KEY, a secret of desktop-release (the protected main-only
+    # environment every gh-pages push runs in, checkPagesPushes), so the token only reads: contents: read, and no
+    # pages or id-token permission (Pages builds the branch itself).
+    environment: desktop-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Fetch the signed releases feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: releases-signed-feed
+          path: ${{ runner.temp }}/signed
+          digest-mismatch: error
+      - name: The signed releases feed verifies
+        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/signed/releases.json" "$RUNNER_TEMP/signed/releases.json.sig"
+      # The token reaches git only through a credential helper reading this step's env: never in a URL, an argument or
+      # the clone's .git/config.
+      - name: Check out gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+        run: git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"
+      # Feed jobs run one at a time but not in signing order: the branch's feed stays when it was signed later.
+      - name: The releases feed to commit (this run's, or the branch's when signed later)
+        run: node scripts/desktop-gpui-pages.mjs releases-folder "$RUNNER_TEMP/signed" "$RUNNER_TEMP/pages/releases" "$RUNNER_TEMP/folders/releases"
+      - name: Commit releases/
+        run: node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" releases "$RUNNER_TEMP/folders/releases" "releases re-signed"
+      # Only the deploy key can update gh-pages (the branch ruleset's one bypass): it lives in this environment, reaches
+      # only this step, is written under $RUNNER_TEMP with umask 077 and deleted when the step ends, and is never
+      # echoed. github.com's host keys are pinned (.github/github-known-hosts), never scanned at run time.
+      - name: Push gh-pages with the deploy key (a fast-forward, never --force)
+        working-directory: ${{ runner.temp }}/pages
+        env:
+          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}
+        run: |
+          set +x
+          [ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/gh-pages-deploy-key"
+          trap 'rm -f "$key"' EXIT INT TERM
+          printf '%s\n' "$GH_PAGES_DEPLOY_KEY" > "$key"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github-known-hosts\""
+          git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
+      # releases/ byte for byte and the newest vetted releases; and the live desktop feed it did not commit is the
+      # newest vetted desktop release (a cancelled desktop-sign feed job is caught here).
+      - name: The live site serves the committed releases feed, the newest vetted releases and the newest desktop feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop

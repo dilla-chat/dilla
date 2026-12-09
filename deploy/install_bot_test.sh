@@ -202,6 +202,19 @@ done
 inst "$TMP/args" --upgrade --base-url=https://chat.example.org --check-args
 grep -q 'learns the instance from dillad' "$TMP/err" || fail "--base-url was not explained: $(cat "$TMP/err")"
 pass "the v1 first-install flags (--base-url, --instance-id, --module) and --keep-backups are refused"
+# Release split: a server tag is v* or server-v*; a desktop tag is no server release.
+for good in v0.1.0 server-v0.2.0; do
+	inst "$TMP/args" --upgrade --version="$good" --check-args
+	[ "$RC" = 0 ] || fail "--version=$good was refused: $(cat "$TMP/err")"
+	[ ! -s "$LOG" ] || fail "--version=$good ran a host command"
+done
+for bad in desktop-v0.2.0-alpha.29 desktop-gpui-v0.2.0-alpha.28 server-v; do
+	inst "$TMP/args" --upgrade --version="$bad" --check-args
+	[ "$RC" != 0 ] || fail "--version=$bad was accepted"
+	grep -q 'release tag such as server-v0.2.0 or v0.1.0' "$TMP/err" || fail "--version=$bad was not explained: $(cat "$TMP/err")"
+	[ ! -s "$LOG" ] || fail "--version=$bad ran a host command"
+done
+pass "--version takes a v* or server-v* tag and refuses a desktop tag"
 
 # ---------------------------------------------- upgrade moves dillabot under dillad ----
 R="$TMP/v1"

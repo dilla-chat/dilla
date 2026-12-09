@@ -27,7 +27,7 @@ const (
 	capSetpcap = 8
 )
 
-// buildStaticDillad builds this command with cgo off, as release.yml does: the serving process drops its capabilities
+// buildStaticDillad builds this command with cgo off, as server-release.yml does: the serving process drops its capabilities
 // on every thread with syscall.AllThreadsSyscall, which a cgo build (the race detector is one) cannot use.
 func buildStaticDillad(t *testing.T) string {
 	t.Helper()

@@ -36,7 +36,8 @@ import (
 //   - a verified feed queues, for every community whose channel is on and live, every entry published at or after
 //     the community's enabled_at, and the newest of each kind again (a no-op once queued; it is how a turn-on before
 //     the first fetch gets its newest posts);
-//   - a start on a release version queues "running" for tag "v"+version (a dev build queues nothing, C1).
+//   - a start on a release version queues "running" for its tag, releasefeed.ServerTag(version) (a dev build queues
+//     nothing, C1).
 //
 // Nothing is queued for a community whose channel is off, never on, or deleted, and nothing is handed over for a row
 // whose channel is no longer the community's live releases channel: those rows wait, and T16's turn-on retires them.
@@ -91,7 +92,7 @@ const maxReleaseTag = 64
 
 func isReleaseVersion(v string) bool {
 	m := releaseVersion.FindStringSubmatch(v)
-	return m != nil && !strings.Contains(strings.ToLower(m[1]), "dev") && len(v)+1 <= maxReleaseTag
+	return m != nil && !strings.Contains(strings.ToLower(m[1]), "dev") && len(releasefeed.ServerTag(v)) <= maxReleaseTag
 }
 
 // releaseKind is the release_posts kind of a feed entry's kind.
@@ -152,7 +153,7 @@ func (p *ReleasePosts) Enabled(ctx context.Context, community, channel id.ID) er
 	now := p.o.Clock.Now().Unix()
 	if isReleaseVersion(version) {
 		posted := now
-		if _, err := p.o.Repo.PutReleasePost(ctx, store.ReleasePostRow{CommunityID: community, ChannelID: channel, Tag: "v" + version,
+		if _, err := p.o.Repo.PutReleasePost(ctx, store.ReleasePostRow{CommunityID: community, ChannelID: channel, Tag: releasefeed.ServerTag(version),
 			Event: store.ReleaseEventRunning, Kind: store.ReleaseKindServer, CreatedAt: now, PostedAt: &posted}); err != nil {
 			return err
 		}
@@ -223,9 +224,9 @@ func (p *ReleasePosts) queue(ctx context.Context, row store.CommunityReleasesRow
 	return nil
 }
 
-// Started queues the running post for tag "v"+version in every community whose channel is on and live, once per
-// (channel, tag): a second start on the same version, or the version the channel was turned on under, queues nothing.
-// A dev build queues nothing. The composition root calls it once, at start-up.
+// Started queues the running post for tag releasefeed.ServerTag(version) in every community whose channel is on and
+// live, once per (channel, tag): a second start on the same version, or the version the channel was turned on under,
+// queues nothing. A dev build queues nothing. The composition root calls it once, at start-up.
 func (p *ReleasePosts) Started(ctx context.Context, version string) error {
 	p.mu.Lock()
 	p.version = version
@@ -246,7 +247,7 @@ func (p *ReleasePosts) Started(ctx context.Context, version string) error {
 		if !ok {
 			continue
 		}
-		inserted, err := p.o.Repo.PutReleasePost(ctx, store.ReleasePostRow{CommunityID: row.CommunityID, ChannelID: channel, Tag: "v" + version,
+		inserted, err := p.o.Repo.PutReleasePost(ctx, store.ReleasePostRow{CommunityID: row.CommunityID, ChannelID: channel, Tag: releasefeed.ServerTag(version),
 			Event: store.ReleaseEventRunning, Kind: store.ReleaseKindServer, CreatedAt: now})
 		if err != nil {
 			return err

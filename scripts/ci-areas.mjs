@@ -48,6 +48,9 @@ export const DOC_RULES = [
   { areas: ['server'], patterns: ['protocol/*.md'] },
   // core/**: a crate there may compile any file beside it (include_str!/include_bytes!, `#![doc = include_str!(...)]`).
   { areas: ['shared'], patterns: ['core/**'] },
+  // dilla-desktop's markdown.rs tests parse the gpui14 release notes (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))).
+  // The notes of new releases (docs/releases/**) are read only by scripts, which force every area.
+  { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
 ];
 export const PATH_RULES = [
   { areas: ['ci'], patterns: ['.github/**', 'scripts/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },

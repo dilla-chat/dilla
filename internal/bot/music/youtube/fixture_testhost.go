@@ -2,7 +2,7 @@
 
 package youtube
 
-// This file only exists in a test-host build (-tags dilla_testhost). release.yml
+// This file only exists in a test-host build (-tags dilla_testhost). server-release.yml
 // and server.yml read the shipped binaries' build info and fail the release if
 // that tag is in a dillad or a dillabot.
 

@@ -84,7 +84,7 @@ test('the CI workflows parse exactly as js-yaml reads them (when js-yaml is inst
     return;
   }
   const strings = (v) => (v === null ? null : Array.isArray(v) ? v.map(strings) : typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, strings(x)])) : String(v));
-  for (const file of ['server.yml', 'release.yml']) {
+  for (const file of ['server.yml', 'server-release.yml']) {
     const text = readFileSync(join(ROOT, '.github', 'workflows', file), 'utf8');
     assert.deepEqual(parseYaml(text), strings(yaml.load(text)), file);
   }

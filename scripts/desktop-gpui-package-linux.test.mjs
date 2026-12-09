@@ -1,5 +1,5 @@
 // scripts/desktop-gpui-package-linux.sh over a stand-in binary and stand-in tools: the asset set and its names, the
-// tarball's layout, the guards' order, and the refusals. The real appimagetool and nfpm run in desktop-gpui-release.yml
+// tarball's layout, the guards' order, and the refusals. The real appimagetool and nfpm run in desktop-release.yml
 // (and the smoke job installs what they make).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -40,9 +40,9 @@ const binary = join(dir, 'dilla-desktop');
 copyFileSync('/usr/bin/true', binary);
 
 let n = 0;
-function run({ version = V, bin = binary, out = join(dir, `out${n++}`), env = {} } = {}) {
+function run({ version = V, bin = binary, out = join(dir, `out${n++}`), env = {}, tag = `desktop-gpui-v${version}` } = {}) {
   rmSync(log, { force: true });
-  const result = spawnSync('bash', [script, version, bin, out], {
+  const result = spawnSync('bash', [script, version, bin, out, tag], {
     encoding: 'utf8',
     env: { ...process.env, DILLA_APPIMAGETOOL: join(tools, 'appimagetool'), DILLA_NFPM: join(tools, 'nfpm'), DILLA_APPIMAGE_RUNTIME: runtime, DILLA_WEBRTC_LICENSE: webrtcLicense, DILLA_CARGO_METADATA: metadata, ...env },
   });
@@ -83,8 +83,20 @@ test('nfpm gets each format\'s versions, and appimagetool the pinned runtime', (
 
 test('the AUR recipe in the assets pins the tarball', () => {
   const r = run();
-  const verify = spawnSync(process.execPath, [join(root, 'scripts', 'desktop-gpui-aur.mjs'), 'verify', V, join(r.out, `dilla-${V}-linux-x64.tar.gz`), join(r.out, `dilla-${V}-linux-x64.aur.tar.gz`)], { encoding: 'utf8' });
+  const verify = spawnSync(process.execPath, [join(root, 'scripts', 'desktop-gpui-aur.mjs'), 'verify', V, join(r.out, `dilla-${V}-linux-x64.tar.gz`), join(r.out, `dilla-${V}-linux-x64.aur.tar.gz`), `desktop-gpui-v${V}`], { encoding: 'utf8' });
   assert.equal(verify.status, 0, verify.stderr);
+});
+
+// The release split: the recipe downloads the tarball from the tag the release workflow names.
+test('the AUR recipe downloads from the tag it is given', () => {
+  const tag = `desktop-v0.2.0-alpha.29`;
+  const r = run({ version: '0.2.0-alpha.29', tag });
+  assert.equal(r.status, 0, r.stderr);
+  const cli = join(root, 'scripts', 'desktop-gpui-aur.mjs');
+  const args = ['verify', '0.2.0-alpha.29', join(r.out, 'dilla-0.2.0-alpha.29-linux-x64.tar.gz'), join(r.out, 'dilla-0.2.0-alpha.29-linux-x64.aur.tar.gz')];
+  assert.equal(spawnSync(process.execPath, [cli, ...args, tag], { encoding: 'utf8' }).status, 0);
+  assert.notEqual(spawnSync(process.execPath, [cli, ...args, 'desktop-gpui-v0.2.0-alpha.29'], { encoding: 'utf8' }).status, 0);
+  assert.notEqual(run({ version: '0.2.0-alpha.29', tag: 'desktop-v0.2.0-alpha.28' }).status, 0);
 });
 
 test('a binary with test-only code is refused before anything is packaged', () => {

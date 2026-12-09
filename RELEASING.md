@@ -1,0 +1,516 @@
+# Releasing dilla
+
+Dilla ships two products from this repository, each with its own tags, release notes, workflows and version line:
+
+| | Server | Desktop |
+|---|---|---|
+| What | `dillad`, `dillabot`, the Bot's native helper, the wasm core and the two installers | the native app `dilla-desktop` (Linux, macOS, Windows) |
+| Tag | `server-v0.2.0` (`v0.1.0-gpui17` and older keep the old `v` form) | `desktop-v0.2.0-alpha.29` (`desktop-gpui-v0.2.0-alpha.28` and older keep the old form) |
+| Notes | `docs/releases/server/<version>.md` | `docs/releases/desktop/<version>.md` |
+| Workflow | `server-release.yml` ("server release") | `desktop-release.yml` ("desktop release"), then `desktop-sign.yml` ("desktop sign") |
+| Needs a green | `server` run on the tagged tree | nightly or release `desktop-gpui` run on the tagged tree |
+
+`<version>` is the tag without its prefix. A version has exactly one tag: a server version below 0.2.0 is a `v` tag
+and 0.2.0 or later is a `server-v` tag. A desktop version must be 0.2.0 or later in either form, so Electron's
+`desktop-v0.1.0-beta.5` is never a native release. A release is a prerelease exactly when its version holds a `-`.
+
+Both products share two things: the releases feed (`releases.json`, the newest 20 releases with their notes, which
+`dillad` polls so the Bot can post them) and the Pages site that serves the feeds.
+
+Never edit a published release. Releases here are immutable once published; a mistake is fixed forward with the next
+version.
+
+## The notes and their Wire line
+
+Write the notes before you tag, as the pull request that ships the release:
+
+- `docs/releases/server/<version>.md` for the server, for example `0.2.0.md`;
+- `docs/releases/desktop/<version>.md` for the desktop, for example `0.2.0-alpha.29.md`.
+
+The notes are for the people who run or use the product, in plain words: what changes for them, what to do before
+upgrading and what to do to roll back. Notes for tags from before the split stay in `docs/deploy/releases/`, where the
+old tags find them.
+
+Every notes file has **exactly one line** that reads `Wire: <N>`, for example `Wire: 7`: the wire version that
+release speaks. The newest file of each product (by version, not by name) must state the wire the code speaks now,
+which is `WireVersion` in `internal/auth/session.go` and `WIRE_VERSION` in `core/dilla-core/src/lib.rs`; those two must
+agree. An older file keeps the wire it shipped. `npm run check:release-notes` checks this in CI, so a wire bump
+cannot merge with notes that still say the old number.
+
+What the GitHub release shows:
+
+- **Server:** the notes file, then a generated table of which files changed since the previous server release
+  (`changed`, `byte-identical`, `new`, `removed`, and whether `dillad.prev` and the other rollback files are real).
+  Never write that table, or the words "byte-identical", by hand: the check refuses them. Without a notes file the
+  release shows the generated table and then GitHub's own list of changes.
+- **Desktop:** the notes file, then the alpha banner, the install table for every Linux file, how to check a download,
+  and the pull requests merged since the previous desktop release. The workflow refuses a desktop tag whose notes file
+  is missing.
+
+## Server
+
+### Cut a release
+
+1. Write `docs/releases/server/<version>.md` (with its `Wire:` line) and merge the pull request. A server tag
+   without its notes file still releases, but with only the generated change table and GitHub's list of changes, and
+   a published release cannot be edited: write the notes first.
+2. Tag the merge commit and push the tag, once:
+
+   ```sh
+   git tag server-v0.2.0 <merge sha>
+   git push origin server-v0.2.0
+   ```
+
+3. Watch "server release". The `tag` job checks that the tag is the ref the run is on, that the commit is on `main`
+   and that the tree has a green `server` run on `main` (never a pull request run; the gate waits up to 150 minutes for
+   one that is still running: `scripts/server-release-gate.mjs`). The build jobs make `dillad` and `dillabot` for
+   amd64 and arm64, the Bot's native helper and the wasm core. The `release` job stamps the tag into
+   `install.sh` and `install-bot.sh`, writes `SHA256SUMS` over the nine files, builds the notes and creates the
+   release in one step, so an incomplete release is never public.
+4. When it succeeds, "releases feed" starts by itself and lists the new release (below).
+5. Tell the person who runs production to upgrade: `install.sh --upgrade` and then `install-bot.sh --upgrade` of the
+   same release, as `docs/deploy/README.md` describes.
+
+Nothing in a server release changes the desktop app, and no desktop workflow runs.
+
+### Dry run
+
+The tag `v0.0.0-dryrun.<n>` (for example `v0.0.0-dryrun.1`) runs every job and stops at a **draft** release: nothing
+is published and the releases feed lists nothing new. "server release" reads the version `0.0.0-dryrun.<n>` from that
+tag and treats exactly that version as a dry run. It is always the old `v` form: `server-v0.0.0-dryrun.<n>` is not
+a valid tag, because a `server-v` version must be 0.2.0 or later. The release-tag ruleset protects every `v*` tag
+from deletion but excludes `refs/tags/v0.0.0-dryrun.*`, so you can delete the draft and the tag afterwards:
+
+```sh
+gh release delete v0.0.0-dryrun.1 --yes
+git push origin :refs/tags/v0.0.0-dryrun.1
+```
+
+### When a server run fails
+
+- Failed before the release was created: fix the cause on `main`, then re-run the failed jobs. Or run the workflow by
+  hand (Actions, "server release", Run workflow, **Use workflow from: the tag itself**, and type the same tag). The
+  `tag` job refuses a mismatch.
+- Failed during the upload: it may have left a **draft**. Delete it (`gh release delete <tag> --yes`, keeping the tag)
+  and run the workflow by hand as above. A release that already exists, draft or published, is refused.
+- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A refused gate: an open `ci-nightly` issue, no green `server` run on the tree, or a tag on a `main` commit whose
+  `server` run was cancelled. `docs/dev/testing.md` has the recovery for each.
+
+## Desktop
+
+The native app is released as an **alpha**: `dilla-<v>-linux-x64.{AppImage,tar.gz,deb,rpm,aur.tar.gz}`,
+`dilla-<v>-mac-arm64.{dmg,zip}`, `dilla-<v>-win-x64-setup.exe` and `SHA256SUMS` over all eight, each with a GitHub
+build-provenance attestation. The AUR recipe is a release asset only: nobody publishes it to the AUR.
+
+A desktop release is two workflows. "desktop release" runs from the tag, uses no secret and leaves a **draft** with
+the Linux files. When it goes green, "desktop sign" starts by itself. GitHub always runs **main's** copy of it, never
+the tag's, and it is the only workflow that touches the Apple and update-signing keys.
+
+### Cut a release
+
+1. In the pull request that ships the release, set `version` in `clients/desktop/dilla-desktop/Cargo.toml` to the
+   release's version (`0.2.0-alpha.N`), with its `Cargo.lock` line, and write
+   `docs/releases/desktop/0.2.0-alpha.N.md` with its `Wire:` line. The tag must equal the Cargo version: the gate
+   refuses anything else.
+2. Merge it. You do not wait for a second CI run on the merge commit. The tag job needs a green `desktop-gpui`
+   `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
+   counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
+   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). The tiers, and what to do when the gate refuses, are in
+   `docs/dev/testing.md`.
+3. Tag the merge commit and push the tag, once:
+
+   ```sh
+   git tag desktop-v0.2.0-alpha.N <merge sha>
+   git push origin desktop-v0.2.0-alpha.N
+   ```
+
+4. Watch "desktop release": `tag` checks the tag and the notes file, `build-linux` builds and packages, `smoke`
+   installs every asset in clean Ubuntu, Debian, Fedora and Arch containers (and over beta.5's deb and rpm) and
+   launches the AppImage, and `publish` creates the **draft** prerelease with every Linux file and checks it against
+   `SHA256SUMS`.
+5. "desktop sign" then runs on its own:
+   - `gate` re-derives everything from the API: the tag and its commit, that the triggering run is the release run for
+     that tag, that the commit is on `main`, that the Cargo version is the tag's, that the tree still has a green
+     nightly or release run and no `ci-nightly` issue is open (this gate never starts a run), and that the draft holds
+     exactly the Linux files from `github-actions[bot]`. It checks them against `SHA256SUMS` and runs
+     `gh attestation verify` on each.
+   - `build-mac` (signed, notarized and stapled) and `build-win` (unsigned for the alpha) build the gated commit.
+   - `sign` signs the update feed over all eight files. For a `desktop-v` tag it also re-signs the frozen
+     `gpui-alpha/` feed (below).
+   - `publish` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything,
+     checks it against `SHA256SUMS` and the signed feed, and only then publishes the release.
+   - `feed` commits the signed feed to the Pages branch (below) and checks that the live site serves it.
+6. Check the published release:
+
+   ```sh
+   gh release download desktop-v0.2.0-alpha.N --dir check && cd check
+   sha256sum --check SHA256SUMS
+   gh attestation verify dilla-0.2.0-alpha.N-linux-x64.AppImage --repo dilla-chat/dilla
+   curl -fsSLO https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json
+   curl -fsSLO https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json.sig
+   node scripts/desktop-gpui-feed.mjs verify desktop-alpha.json desktop-alpha.json.sig --format 2
+   ```
+
+A desktop release has no server change, so no server upgrade follows it.
+
+### Signing keys
+
+| Secret | Where it lives | The only step that names it |
+|---|---|---|
+| `DESKTOP_METADATA_KEY_A` | `desktop-release` environment | "desktop sign", job `sign`: "Sign the feed". "releases feed", job `sign`: "Sign the releases feed" |
+| `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | "desktop sign", job `build-mac`: "Package, sign and notarize" |
+| `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | the same step |
+| `GH_PAGES_DEPLOY_KEY` | `desktop-release` environment | "desktop sign", job `feed`, and "releases feed", job `pages`: "Push gh-pages with the deploy key" |
+
+The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
+policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. Planned,
+not done yet (Jonas's decision, pending): the `CSC_*` and `APPLE_API_*` secrets move from the repository into the
+`desktop-release` environment too, so no job outside it can read them; `build-mac` already runs there, so the move
+needs no workflow change. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
+change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
+enters an environment or publishes. Windows is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
+disabled `signtool` hook for later.
+
+### Dry run
+
+The throwaway tag `desktop-gpui-v0.0.0-alpha.0` runs both workflows end to end except publishing: the tag run leaves
+its draft, the sign run notarizes and signs a feed (kept only as a 3-day workflow artifact) and completes the draft,
+but `publish` skips its last step and `feed` does not run. It needs no notes file.
+
+It needs `dilla-desktop` at version `0.0.0-alpha.0` in `Cargo.toml` on the tagged commit, and that commit must be on
+`main` (both gates check it). `main` never carries that version, so a dry run is not run against `main` as it is:
+make a throwaway branch whose only change sets the Cargo version (and its `Cargo.lock` line) to `0.0.0-alpha.0`, merge
+it for the purpose, tag that merge commit, and set the version back in the next pull request. The tag needs a green
+`desktop-gpui` `[nightly]` or `[release]` run on its tree like any desktop tag. It is the only desktop dry run, and
+only in the old tag form: the release-tag ruleset protects `desktop-v*` and `desktop-gpui-v*` tags from deletion but
+excludes exactly `refs/tags/desktop-gpui-v0.0.0-alpha.0`. Afterwards delete the draft and the tag:
+
+```sh
+gh release delete desktop-gpui-v0.0.0-alpha.0 --yes
+git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
+```
+
+### When a desktop run fails
+
+- A run that failed before `publish` left no release: fix the cause on `main`, then re-run the failed jobs, or run
+  "desktop release" by hand (Run workflow, **Use workflow from: the tag itself**, and type the same tag).
+- A run that failed inside `publish` may have left a **draft**. Delete it (`gh release delete <tag>`, keeping the tag)
+  and run the workflow by hand from the tag. A release that already exists, draft or published, is refused.
+- Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
+  outputs without checking them. `feed` may be re-run, because it commits the same signed files.
+- Anything that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
+  `main`, delete the draft (`gh release delete <tag> --yes`, keeping the tag), and run "desktop release" by hand from
+  the tag; its success starts a fresh sign run, which runs main's current file.
+- If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
+  job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
+- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A sign run that never started: the release run failed, or was not for a desktop tag. The gate's log says which check
+  refused.
+
+### Pins
+
+Everything the release downloads is pinned in the repository:
+
+- `scripts/fetch-libwebrtc.sh`: LiveKit's prebuilt libwebrtc per target (SHA-256). A `Cargo.lock` bump of
+  `webrtc-sys-build` fails `scripts/fetch-libwebrtc.test.mjs` until the tag and digests are re-reviewed.
+- `scripts/install-ci-tool.sh`: `appimagetool` 1.9.1, the AppImage `type2-runtime` 20251108 (dated releases, never
+  `continuous`) and `nfpm` 2.48.0.
+- `scripts/desktop-gpui-smoke-linux.sh`: beta.5's deb and rpm for the upgrade checks.
+- Actions by commit; `scripts/check-ci-workflow.mjs` pins each workflow's shape.
+
+`lintian` on the deb reports `dir-or-file-in-opt` (the app lives in `/opt/Dilla`, beta.5's layout),
+`malformed-contact` and `no-changelog` (the project has no maintainer address to put in either). `namcap` on the Arch
+package reports `ELF files outside of a valid path ('opt/')` for the same layout, and warns about libraries the app
+loads at run time (Vulkan, Wayland, X11). Those are accepted; anything else is a bug.
+
+## The feeds and the Pages site
+
+The site `https://dilla-chat.github.io/dilla/` is served from the **`gh-pages` branch**, one folder per workflow, so
+two workflows never overwrite each other's files:
+
+| Folder | Written by | What |
+|---|---|---|
+| `desktop/` | "desktop sign", job `feed` | the update feed the new apps read (`desktop-alpha.json` and `.sig`); its entries name the exact tag each download comes from |
+| `gpui-alpha/` | "desktop sign", job `feed`, every desktop release | the old feed; frozen at `desktop-gpui-v0.2.0-alpha.28`, so every older install updates to that release first, and re-signed by every later desktop release (below) |
+| `releases/` | "releases feed", job `pages` | `releases.json` and `.sig` |
+| `beta/` | nothing now | Electron beta.5's feed and appcast, kept byte for byte |
+
+These feed URLs, and each one's `.sig`, never change:
+
+- `https://dilla-chat.github.io/dilla/beta/desktop-beta.json` (frozen, with `beta/appcast-arm64.xml`)
+- `https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json` (frozen at alpha.28, re-signed by each
+  desktop release)
+- `https://dilla-chat.github.io/dilla/releases/releases.json`
+
+`https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json` is the current desktop feed, and the one `dillad`'s
+`gpui-alpha` download channel reads.
+
+A job that publishes a folder clones the branch, commits only its own folder as `github-actions[bot]`, pushes a plain
+fast-forward with the deploy key (below; never a force push, and the branch has rules that forbid it and forbid
+deleting it), and then waits for the live site to serve exactly those bytes. All of them run one at a time, in the
+`pages` concurrency group, so every push is a fast-forward and nothing retries.
+
+### The `gh-pages` deploy key
+
+Only one actor can update `gh-pages`: a write **deploy key** of the repository, whose private half is the secret
+`GH_PAGES_DEPLOY_KEY` of the `desktop-release` environment (deployment policy: `main` only). Two rulesets hold the
+branch:
+
+- "gh-pages: no deletion, no force push" (`deletion`, `non_fast_forward`), with no bypass at all, so not even the
+  deploy key or an admin can delete or rewrite the branch;
+- "gh-pages: only the deploy key updates" (`creation`, `update`), whose only bypass is deploy keys. A
+  `GITHUB_TOKEN` with `contents: write`, a maintainer's own credentials and any other workflow are refused.
+
+The two pushing jobs ("desktop sign" `feed`, "releases feed" `pages`) hold only `contents: read`. Their push step is
+the only step that names the secret: it writes the key with `umask 077` to a file under `$RUNNER_TEMP`, pushes over
+SSH to `git@github.com:dilla-chat/dilla.git` with github.com's host keys pinned in `.github/github-known-hosts`
+(never scanned at run time, and host-key checking is never switched off), and deletes the file when the step ends.
+`scripts/check-ci-workflow.mjs` fails if the secret appears anywhere else, if a pushing job holds `contents: write`,
+or if any workflow uses `StrictHostKeyChecking=no` or `ssh-keyscan`. Because any job in `desktop-release` receives
+every secret of it, it also fails if a job outside its list (the signing and publishing jobs) enters that
+environment, if any job names its environment through an expression, if any workflow reads `toJSON(secrets)` or
+`secrets[...]`, or if a workflow with a job in an environment runs on `pull_request_target`. If GitHub ever rotates
+its SSH host keys, replace the lines of `.github/github-known-hosts` and `GITHUB_KNOWN_HOSTS` in
+`scripts/check-ci-workflow.mjs` with the ones GitHub publishes, and check their fingerprints.
+
+#### Rotate the deploy key
+
+Do this whenever the key may have leaked, and otherwise once a year. Work in a fresh temporary directory and never
+copy the private key anywhere else:
+
+1. Generate a new key, with no passphrase (a workflow cannot type one):
+
+   ```sh
+   K=$(mktemp -d)
+   ssh-keygen -t ed25519 -N '' -C "gh-pages push $(date +%F)" -f "$K/key"
+   ```
+
+2. Add its public half as a deploy key **with write access**:
+
+   ```sh
+   gh repo deploy-key add "$K/key.pub" --repo dilla-chat/dilla --allow-write --title "gh-pages push $(date +%F)"
+   ```
+
+3. Replace the environment secret, then delete the private key:
+
+   ```sh
+   gh secret set GH_PAGES_DEPLOY_KEY --repo dilla-chat/dilla --env desktop-release < "$K/key"
+   rm -rf "$K"
+   ```
+
+4. Check that the new key pushes: run "releases feed" by hand on `main` (Actions, "releases feed", Run workflow) and
+   wait for its `pages` job to pass.
+5. Remove the old key: `gh repo deploy-key list --repo dilla-chat/dilla`, then
+   `gh repo deploy-key delete <old id> --repo dilla-chat/dilla`. There must be exactly one deploy key with write
+   access afterwards.
+
+#### If the deploy key may have leaked
+
+Cut the old key off first, then make a new one, then look at what it may have pushed:
+
+1. **Delete the old deploy key at once:** `gh repo deploy-key list --repo dilla-chat/dilla`, then
+   `gh repo deploy-key delete <old id> --repo dilla-chat/dilla`. From now on `gh-pages` cannot be updated, so a
+   release's feed job fails until step 2 is done; that is the safe failure.
+2. **Set up the new key:** steps 1 to 4 of "Rotate the deploy key" (generate, add with write access, set the secret,
+   delete the local private key, check with a "releases feed" run).
+3. **Audit what was pushed since the leak** (the earliest moment the key could have been out, not when you noticed):
+   - the branch: `git fetch origin gh-pages` and `git log --format='%H %an %cI %s' origin/gh-pages`; every commit must
+     be a workflow's (`github-actions[bot]`, a `desktop:`, `gpui-alpha:` or `releases re-signed` message) or a hand
+     fix you know of. Check the served feeds as in "Cut a release", step 6, and the releases feed with
+     `node scripts/releases-feed.mjs verify`;
+   - every other ref: `git ls-remote origin` and compare branches and tags with what you expect. The rulesets
+     "branches: only people create and update" and "tags: only admins create" should have refused the key everywhere
+     but `gh-pages`; check that both were active the whole time (`gh api repos/dilla-chat/dilla/rulesets`), and treat
+     any branch or tag you do not recognise as the key's;
+   - tags: `gh api repos/dilla-chat/dilla/tags --paginate --jq '.[].name'`, and for each release tag since the leak,
+     that its commit is on `main` and was tagged by you;
+   - release assets: for each release published since the leak, `gh release download <tag> --dir check` and
+     `sha256sum --check SHA256SUMS`, plus `gh attestation verify` on every asset (as in "Cut a release"), and that no
+     asset was added or replaced after publication (`gh release view <tag> --json assets`).
+
+   Fix anything wrong forward (a new commit on `gh-pages`, a deleted rogue branch or tag), and write down what was
+   found.
+
+GitHub builds the site from the branch as a deployment to the `github-pages` environment, so that environment's
+deployment-branch policy must include `gh-pages`; without it every build from the branch is refused and the live site
+never changes. It is set once, when the site is switched to the branch:
+
+```sh
+gh api -X POST repos/dilla-chat/dilla/environments/github-pages/deployment-branch-policies -f name=gh-pages -f type=branch
+gh api repos/dilla-chat/dilla/environments/github-pages/deployment-branch-policies --jq '[.branch_policies[].name]'
+```
+
+The second command must list `gh-pages`.
+
+### The frozen `gpui-alpha/` feed
+
+Apps on alpha.27 or older, and `dillad` gpui16's `/download`, read only the old feed at `gpui-alpha/`. Its last
+release is `desktop-gpui-v0.2.0-alpha.28`, the bridge: that app reads the new `desktop/` feed. A signed feed expires
+90 days after it is signed, and an expired feed is refused, so a frozen feed that nobody re-signed would strand those
+installs on their old version. Every `desktop-v` release therefore re-signs it:
+
+- `sign` reads `gpui-alpha/` from the `gh-pages` branch in a step of its own, and the signing step writes the same
+  document (the same version, alpha.28, and the same files and digests) with only `publishedAt` and `expiresAt` new.
+  It refuses a document whose signature does not verify under the pinned key, one that is missing or malformed, and
+  one that names any version but alpha.28. An authentic feed that has already expired is re-signed.
+- The next step checks that only the dates changed; `feed` checks it again against the branch it is about to commit
+  to (the dates may not go back), commits `gpui-alpha/` beside `desktop/`, and checks that the live site serves
+  alpha.28 there.
+
+So the old feed stays valid for 90 days after the newest desktop release. If no desktop release ships for 90 days,
+the old feed expires; ship a desktop release, and it is re-signed.
+
+### The releases feed
+
+"releases feed" (`releases-feed.yml`) signs `releases/releases.json`: dilla's newest 20 server and desktop releases
+and their notes. It runs by itself when "server release" or "desktop sign" completes, or by hand: **Actions, "releases
+feed", Run workflow, on `main`**. A hand run re-signs the list from the API and changes nothing else.
+
+- **What is listed.** A keyless step lists only vetted releases and skips any other with a warning that names its
+  tag. A release is vetted when `github-actions[bot]` made it, its tag's commit is on `main`, and its release
+  workflow succeeded for that tag and commit. A step that has only the key, and no network, then signs that list.
+- **Tags no rule knows.** An entry whose tag `dillad` does not recognise is skipped, never an error, and the rest of
+  the list is still read. That is why a server must be upgraded to a release that knows the new tag forms
+  (`v0.1.0-gpui17`) before `server-v0.2.0` is listed: an older server stops showing the releases channel.
+- **Accepted trust assumptions**, both at the trust level of write access: anyone with write access can still edit a
+  vetted release's notes after publication, and the next signing run lists the edit; and a maintainer who publishes a
+  bot-made draft by hand gets it listed.
+
+### When a feed is missing from the live site
+
+Every job that publishes a folder checks the live site after it pushes, and fails loudly when the bytes are not
+served. Find the message in the failed job and follow it:
+
+- **"desktop/ serves X, but the newest vetted desktop release is Y".** The desktop release's `feed` job was
+  cancelled, or never ran. Re-run that "desktop sign" run's `feed` job (Actions, that run, `feed`, Re-run) within 3
+  days. After that the only fix is the next desktop release.
+- **"gpui-alpha/ serves X, but after the bridge it is the frozen 0.2.0-alpha.28".** The old feed on the branch is not
+  the bridge's. Nothing re-signs any other version: restore alpha.28's signed `gpui-alpha/` files from the branch's
+  history (see "Fix a wrong file on `gh-pages` by hand"), and the next desktop release re-signs them.
+- **"releases.json does not list the newest vetted releases".** A "releases feed" run was cancelled, or a release
+  landed in between. Run "releases feed" by hand on `main` as above. If it fails because a desktop `feed` job has not
+  finished yet, run it again once that job is done.
+- **The live site still serves the old bytes and the job times out after about five minutes.** The push worked, but
+  GitHub did not build the site. Check that the `github-pages` environment admits `gh-pages` (above), ask for a
+  build, then re-run the failed job:
+
+  ```sh
+  gh api -X POST repos/dilla-chat/dilla/pages/builds
+  ```
+
+- **The push is refused.** Either the key is wrong or a rule blocks it.
+  - "GH_PAGES_DEPLOY_KEY is not set", or `Permission denied (publickey)`: the secret is missing from the
+    `desktop-release` environment or its deploy key was removed. Rotate the key (above), then re-run the failed job.
+  - `Host key verification failed`: GitHub changed its SSH host keys. Update `.github/github-known-hosts` (above).
+  - A rule refused it: the branch must carry exactly four rules, from the two rulesets above. Check them with
+    `gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'`, which must print
+    `["creation","deletion","non_fast_forward","update"]`, and check that "gh-pages: only the deploy key updates"
+    still lists deploy keys as its bypass.
+- **Never** switch the site back to a workflow deploy, delete `gh-pages` or force-push it: nothing else deploys the
+  site any more, and the feeds are what keeps installed apps updating.
+
+#### Fix a wrong file on `gh-pages` by hand
+
+Your own credentials cannot update `gh-pages`: only a deploy key can. Fix forward with a plain fast-forward commit that
+touches only the wrong files, in one of two ways.
+
+**With a temporary deploy key** (preferred: no ruleset changes):
+
+1. Make a temporary key and add it with write access:
+
+   ```sh
+   K=$(mktemp -d)
+   ssh-keygen -t ed25519 -N '' -C "gh-pages hand fix $(date +%F)" -f "$K/key"
+   gh repo deploy-key add "$K/key.pub" --repo dilla-chat/dilla --allow-write --title "gh-pages hand fix $(date +%F)"
+   ```
+
+2. Clone the tip, fix the files and commit:
+
+   ```sh
+   git clone --branch gh-pages --single-branch https://github.com/dilla-chat/dilla.git "$K/pages"
+   # fix only the wrong files under "$K/pages", then:
+   git -C "$K/pages" commit -am 'pages: fix <what>'
+   ```
+
+3. Push it with the temporary key, as a plain fast-forward:
+
+   ```sh
+   GIT_SSH_COMMAND="ssh -F /dev/null -i \"$K/key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$PWD/.github/github-known-hosts\"" \
+     git -C "$K/pages" push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
+   ```
+
+   Run it from the repository's top, so `$PWD/.github/github-known-hosts` is the pinned file.
+4. Remove the temporary key at once (`gh repo deploy-key list`, then `gh repo deploy-key delete <id>`), and delete
+   the private key: `rm -rf "$K"`.
+
+**With the ruleset lifted** (needs a repository admin):
+
+1. Find the ruleset's id:
+   `gh api repos/dilla-chat/dilla/rulesets --jq '.[] | select(.name == "gh-pages: only the deploy key updates") | .id'`.
+2. Disable it: `gh api -X PUT repos/dilla-chat/dilla/rulesets/<id> -f enforcement=disabled`.
+3. Clone, fix, commit and push the tip with your own credentials, as a plain fast-forward (`git push origin
+   HEAD:gh-pages`, never `--force`; the other ruleset refuses that anyway).
+4. Enable it again at once: `gh api -X PUT repos/dilla-chat/dilla/rulesets/<id> -f enforcement=active`, and check the
+   four rules as above.
+
+Either way, ask for a Pages build afterwards (`gh api -X POST repos/dilla-chat/dilla/pages/builds`) and re-check the
+live URLs.
+
+A "desktop sign" job that waits for a deployment reviewer or a wait timer would hold both pushing jobs; the
+`desktop-release` environment has neither today.
+
+### Setting up the Pages branch (once)
+
+These are the steps that moved the site to `gh-pages`, in order; the full commands and checks are in the release-split
+plan's Task 11 and its Task 9 landing steps. Do them all before the first release after the switch.
+
+1. Let the `github-pages` environment deploy from `gh-pages` (the deployment-branch policy above).
+2. Seed the branch: `node scripts/pages-branch.mjs seed "$SEED"` (it fetches and checks the live files), then commit
+   the seed and push it as the new orphan branch `gh-pages` **with your own credentials**, before any ruleset covers
+   the branch.
+3. Add the ruleset "gh-pages: no deletion, no force push" (`deletion`, `non_fast_forward`, no bypass).
+4. Create the deploy key: `ssh-keygen` into a temporary directory as in "Rotate the deploy key", add its public half
+   with **write access** (`gh repo deploy-key add ... --allow-write`), set it as the secret `GH_PAGES_DEPLOY_KEY` of the
+   `desktop-release` environment (`gh secret set GH_PAGES_DEPLOY_KEY --env desktop-release < key`), and delete the
+   local private key.
+5. Add the ruleset "gh-pages: only the deploy key updates" (`creation`, `update`), with deploy keys as its only
+   bypass:
+
+   ```sh
+   id=$(printf '%s' '{"name":"gh-pages: only the deploy key updates","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/gh-pages"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_type":"DeployKey","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_type, bypass_mode}]'
+   gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'
+   ```
+
+   Read the ruleset back: its bypass list must be exactly one actor, `{"actor_type":"DeployKey","bypass_mode":"always"}`.
+   The last command must print `["creation","deletion","non_fast_forward","update"]`.
+6. Switch Pages to the branch, and check that the live files did not change.
+7. A write deploy key can push any ref, so **every** tag gets a `creation` rule that only a repository admin
+   bypasses: the ruleset "tags: only admins create" on `~ALL` tags, with the rule `creation` and the bypass
+   `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}` (5 is the admin role). It covers every tag,
+   not only the release patterns, so the key can create none, and the dry-run tags too are pushed by an admin. It is a
+   ruleset of its own, so the admin bypass never lifts the release-tag ruleset's deletion rule:
+
+   ```sh
+   id=$(printf '%s' '{"name":"tags: only admins create","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"creation"}],"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}]'
+   ```
+
+   Read it back: the bypass list must be exactly one actor, `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}`,
+   the repository admin role. If it shows anything else, fix the ruleset before the next release.
+8. A write deploy key can also push any **branch**, and a branch's own workflow files run on its push with the
+   repository-level secrets. So every branch but `main` (its own protection) and `gh-pages` (above) gets the ruleset
+   "branches: only people create and update": the rules `creation` and `update`, bypassed only by the repository
+   roles maintain (2), write (4) and admin (5). People with write access push branches as before; a deploy key, or any
+   other actor without one of those roles, cannot:
+
+   ```sh
+   id=$(printf '%s' '{"name":"branches: only people create and update","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~ALL"],"exclude":["refs/heads/main","refs/heads/gh-pages"]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_id":2,"actor_type":"RepositoryRole","bypass_mode":"always"},{"actor_id":4,"actor_type":"RepositoryRole","bypass_mode":"always"},{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}]'
+   ```
+
+   Read it back: the bypass list must be exactly the three actors `{"actor_id":2,...}`, `{"actor_id":4,...}` and
+   `{"actor_id":5,...}`, each `"actor_type":"RepositoryRole","bypass_mode":"always"`. No bot or workflow pushes a branch
+   today; a future one that does (a GitHub App, a bot account) needs its own bypass entry here, and must not be a deploy
+   key.

@@ -16,15 +16,15 @@ import (
 
 const alphaVersion = "0.2.0-alpha.1"
 
-// alphaDoc is a GPUI feed document as scripts/desktop-gpui-feed.mjs writes it: beta.5 format 1,
-// channel "alpha", JSON.stringify bytes plus a newline.
+// alphaDoc is a GPUI feed document as scripts/desktop-gpui-feed.mjs writes it: format 2 (release
+// split, Task 7) with the release tag, channel "alpha", JSON bytes plus a newline.
 func alphaDoc(mutate func(map[string]any)) []byte {
 	var assets []map[string]any
 	for _, suffix := range gpuiFeedSuffixes {
 		assets = append(assets, map[string]any{"name": "dilla-" + alphaVersion + "-" + suffix, "size": 1, "sha512": "x"})
 	}
 	doc := map[string]any{
-		"format": 1, "channel": "alpha", "version": alphaVersion,
+		"format": 2, "channel": "alpha", "version": alphaVersion, "tag": "desktop-gpui-v" + alphaVersion,
 		"publishedAt": now.Add(-time.Hour).Format(time.RFC3339), "expiresAt": now.Add(89 * 24 * time.Hour).Format(time.RFC3339),
 		"assets": assets,
 	}
@@ -131,7 +131,7 @@ func TestGPUIAlphaRefusesForeignVersions(t *testing.T) {
 		"version with a path":     func(d map[string]any) { d["version"] = "0.2.0-alpha.1/../../evil" },
 		"lifetime past 93 days":   func(d map[string]any) { d["expiresAt"] = now.Add(93 * 24 * time.Hour).Format(time.RFC3339) },
 		"published in the future": func(d map[string]any) { d["publishedAt"] = now.Add(time.Hour).Format(time.RFC3339) },
-		"format 2":                func(d map[string]any) { d["format"] = 2 },
+		"format 1":                func(d map[string]any) { d["format"] = 1 },
 		"empty channel":           func(d map[string]any) { d["channel"] = "" },
 		"setup.exe listed twice": func(d map[string]any) {
 			d["assets"] = append(d["assets"].([]map[string]any), map[string]any{"name": "dilla-" + alphaVersion + "-win-x64-setup.exe"})
@@ -181,7 +181,7 @@ func TestEachChannelReadsItsPinnedFeed(t *testing.T) {
 	}{
 		"zero value": {desktopdownload.Options{}, "https://dilla-chat.github.io/dilla/beta/desktop-beta.json"},
 		"beta":       {desktopdownload.Options{Channel: desktopdownload.Beta}, "https://dilla-chat.github.io/dilla/beta/desktop-beta.json"},
-		"gpui-alpha": {desktopdownload.Options{Channel: desktopdownload.GPUIAlpha}, "https://dilla-chat.github.io/dilla/gpui-alpha/desktop-gpui-alpha.json"},
+		"gpui-alpha": {desktopdownload.Options{Channel: desktopdownload.GPUIAlpha}, "https://dilla-chat.github.io/dilla/desktop/desktop-alpha.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := &recordingTransport{}
@@ -210,5 +210,121 @@ func TestChannelFlagNames(t *testing.T) {
 		if _, err := desktopdownload.ChannelNamed(flag); err == nil {
 			t.Fatalf("ChannelNamed(%q) accepted", flag)
 		}
+	}
+}
+
+// A signed format-2 document whose tag does not name its version is refused (release split Review
+// Focus 3), so a signed typo can never send a download to another release. desktop-v is a GPUI tag
+// only from 0.2.0 on, as internal/releasefeed's rule; beta.5's desktop-v0.1.0-beta.5 never is one.
+func TestFormat2TagMustNameItsVersion(t *testing.T) {
+	pub, priv := newKey(t)
+	keys := []ed25519.PublicKey{pub}
+	const v = "0.2.0-alpha.29"
+	at := func(version, tag string) []byte {
+		return alphaDoc(func(d map[string]any) {
+			d["version"] = version
+			d["tag"] = tag
+			for _, a := range d["assets"].([]map[string]any) {
+				a["name"] = strings.Replace(a["name"].(string), alphaVersion, version, 1)
+			}
+		})
+	}
+	for name, feed := range map[string][]byte{
+		"another version's tag":    at(v, "desktop-v0.2.0-alpha.30"),
+		"the Electron beta.5 tag":  at(v, "desktop-v0.1.0-beta.5"),
+		"a server tag":             at(v, "server-v"+v),
+		"a bare v tag":             at(v, "v"+v),
+		"an empty tag":             at(v, ""),
+		"a tag with a path":        at(v, "desktop-v"+v+"/../x"),
+		"desktop-v below 0.2.0":    at("0.1.0-alpha.3", "desktop-v0.1.0-alpha.3"),
+		"no tag":                   alphaDoc(func(d map[string]any) { delete(d, "tag") }),
+		"a tag that is not a text": alphaDoc(func(d map[string]any) { d["tag"] = 29 }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sig := sign(priv, feed)
+			if _, err := desktopdownload.Verify(desktopdownload.GPUIAlpha, feed, sig, keys, now); err == nil {
+				t.Fatal("Verify accepted a tag that does not name the version")
+			}
+			refused(t, channelHandler(t, desktopdownload.GPUIAlpha, &served{feed: feed, sig: sig}, keys))
+		})
+	}
+	// The same documents with a tag that names the version verify: the refusals above are the tag's.
+	for _, feed := range [][]byte{at(v, "desktop-v"+v), at(v, "desktop-gpui-v"+v), at("0.1.0-alpha.3", "desktop-gpui-v0.1.0-alpha.3")} {
+		if _, err := desktopdownload.Verify(desktopdownload.GPUIAlpha, feed, sign(priv, feed), keys, now); err != nil {
+			t.Fatalf("a tag that names its version was refused: %v", err)
+		}
+	}
+}
+
+// A format-2 feed downloads from the tag it carries: a desktop-v release from desktop-v<version>/.
+func TestFormat2AssetURLUsesTheFeedTag(t *testing.T) {
+	pub, priv := newKey(t)
+	const v = "0.2.0-alpha.29"
+	feed := alphaDoc(func(d map[string]any) {
+		d["version"] = v
+		d["tag"] = "desktop-v" + v
+		for _, a := range d["assets"].([]map[string]any) {
+			a["name"] = strings.Replace(a["name"].(string), alphaVersion, v, 1)
+		}
+	})
+	verified, err := desktopdownload.Verify(desktopdownload.GPUIAlpha, feed, sign(priv, feed), []ed25519.PublicKey{pub}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := verified.AssetURL("linux-appimage")
+	const want = "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.2.0-alpha.29/dilla-0.2.0-alpha.29-linux-x64.AppImage"
+	if err != nil || got != want {
+		t.Fatalf("AssetURL = %q %v, want %q", got, err, want)
+	}
+	h := channelHandler(t, desktopdownload.GPUIAlpha, &served{feed: feed, sig: sign(priv, feed)}, []ed25519.PublicKey{pub})
+	if rec := get(h, "/download/win-x64"); rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://github.com/dilla-chat/dilla/releases/download/desktop-v"+v+"/dilla-"+v+"-win-x64-setup.exe" {
+		t.Fatalf("win-x64 = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// A Feed that was never verified has no tag and no download.
+	if _, err := (desktopdownload.Feed{Version: v}).AssetURL("linux-appimage"); err == nil {
+		t.Fatal("an unverified Feed built a download")
+	}
+}
+
+// Beta stays beta.5's format 1: its redirects are TagPrefix + version, and a format-2 document
+// (with or without a tag) is refused on it.
+func TestBetaStaysFormat1(t *testing.T) {
+	if desktopdownload.Beta.Format != 1 || desktopdownload.Beta.TagPrefix != "desktop-v" || desktopdownload.GPUIAlpha.Format != 2 {
+		t.Fatalf("Beta format %d prefix %q, GPUIAlpha format %d", desktopdownload.Beta.Format, desktopdownload.Beta.TagPrefix, desktopdownload.GPUIAlpha.Format)
+	}
+	pub, priv := newKey(t)
+	keys := []ed25519.PublicKey{pub}
+	feed := feedDoc(nil)
+	verified, err := desktopdownload.Verify(desktopdownload.Beta, feed, sign(priv, feed), keys, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := verified.AssetURL("linux-appimage")
+	if want := "https://github.com/dilla-chat/dilla/releases/download/desktop-v" + version + "/dilla-" + version + "-linux-x64.AppImage"; err != nil || got != want {
+		t.Fatalf("Beta AssetURL = %q %v, want %q", got, err, want)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"format 2 with a tag":     func(d map[string]any) { d["format"] = 2; d["tag"] = "desktop-v" + version },
+		"format 2 without a tag":  func(d map[string]any) { d["format"] = 2 },
+		"format 1 with a tag":     func(d map[string]any) { d["tag"] = "desktop-v" + version },
+		"format 1 with a bad tag": func(d map[string]any) { d["tag"] = "desktop-v0.1.0-beta.9" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			feed := feedDoc(mutate)
+			verified, err := desktopdownload.Verify(desktopdownload.Beta, feed, sign(priv, feed), keys, now)
+			if d := map[string]any{}; json.Unmarshal(feed, &d) == nil && d["format"] == float64(1) {
+				// A tag in a format-1 document is not read: the redirect is still TagPrefix + version.
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, _ := verified.AssetURL("linux-appimage"); !strings.Contains(got, "/download/desktop-v"+version+"/") {
+					t.Fatalf("Beta AssetURL = %q", got)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Beta accepted a format-2 document")
+			}
+		})
 	}
 }

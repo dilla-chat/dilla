@@ -1071,9 +1071,9 @@ expect_refusal "a downloaded core is checked even when the binary is local" "che
 
 # I1: no "latest". An unstamped copy (the one in git) needs --version or --release-url.
 if [ "$(grep -c '^DILLA_RELEASE_TAG=""$' "$INSTALL")" = 1 ]; then
-	pass "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for release.yml to stamp"
+	pass "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for server-release.yml to stamp"
 else
-	fail "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for release.yml to stamp"
+	fail "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for server-release.yml to stamp"
 fi
 run $PUBLIC_ARGS
 expect_refusal "an unstamped install.sh without --version or --release-url is refused" "--version"
@@ -1101,6 +1101,18 @@ if has "$(cat "$LOG")" "curl https://github.com/dilla-chat/dilla/releases/downlo
 else
 	fail "--version TAG downloads from releases/download/TAG" "log: $(cat "$LOG")" "stderr: $ERR"
 fi
+# Release split: the server's new tags are server-v*, and the old v* tags stay valid; a desktop tag is no server's.
+seed_root
+EXTRA_PATH="$CURLSTUB" KEEP_ROOT=1 run $PUBLIC_ARGS --version server-v0.2.0
+if has "$(cat "$LOG")" "curl https://github.com/dilla-chat/dilla/releases/download/server-v0.2.0/dillad-linux-amd64"; then
+	pass "--version server-v0.2.0 downloads from releases/download/server-v0.2.0"
+else
+	fail "--version server-v0.2.0 downloads from releases/download/server-v0.2.0" "log: $(cat "$LOG")" "stderr: $ERR"
+fi
+for tag in desktop-v0.2.0-alpha.29 desktop-gpui-v0.2.0-alpha.28 server-0.2.0 server-v; do
+	run $PUBLIC_ARGS --version "$tag"
+	expect_refusal "--version $tag is refused" "release tag such as server-v0.2.0 or v0.1.0"
+done
 
 # M1: local files without --sums are refused unless --insecure-skip-verify.
 run $PUBLIC_ARGS --binary "$REL/dillad-linux-amd64" --core "$REL/dilla_core_wasi.wasm"

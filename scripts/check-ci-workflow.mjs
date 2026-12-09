@@ -22,7 +22,7 @@ export const REQUIRED_JOBS = {
     'server-work-complete',
     // The aggregator: one check that is red when any job failed or was cancelled and green when the rest passed or were skipped by design.
     'server-ok',
-    // The installers release.yml publishes and the Bot operation drift guard, with their tests.
+    // The installers server-release.yml publishes and the Bot operation drift guard, with their tests.
     'server-scripts',
     'rust-native',
     'rust-wasi',
@@ -130,7 +130,7 @@ const REQUIRED_STEPS = {
   // The cheap docs gates, for every change.
   // Their unit tests and the real checks against the real files; check:ci reads the Go tree for the race and Postgres rules.
   docs: ['npm run test:docs-check', 'npm run test:brief-check', 'npm run test:copy-check', 'npm run check:docs', 'npm run check:brief', 'npm run check:copy', 'npm run check:docs-shots', 'npm run check:private-refs', 'npm run check:ci', 'npm run test:ci-check'],
-  // release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow runs their tests (and
+  // server-release.yml publishes deploy/install.sh and deploy/install-bot.sh, so the server workflow runs their tests (and
   // shellcheck, which the runner image carries) and the Bot operation drift guard.
   // Desktop merge security review M2: internal/desktopauth/browser.js (go:embed) is generated from
   // internal/desktopauth/browser/*.ts, and a stale copy would ship passkey code its sources no longer have.
@@ -530,16 +530,16 @@ function assertWasmJobsUseClang23(text, jobs, problems, file) {
     const envLines = envAt === -1 ? [] : lines.slice(envAt, lines.findIndex((l, i) => i > envAt && !/^ {6,}\S/.test(l)));
     // The CI workflows' Rust jobs also carry the four sccache variables (SCCACHE_JOB_ENV, held exactly by checkSccache);
     // what remains must still be exactly the clang 23 pair. A release build carries no sccache line at all.
-    const clangEnv = file === 'release.yml' ? envLines : envLines.filter((l) => !SCCACHE_ENV_LINES.includes(l));
+    const clangEnv = file === 'server-release.yml' ? envLines : envLines.filter((l) => !SCCACHE_ENV_LINES.includes(l));
     if (lines.filter((l) => /^ {4}env:/.test(l)).length !== 1 || clangEnv.join('\n') !== WASM_CLANG_ENV_BLOCK) {
       problems.push(`${file}: job "${name}" builds for wasm32-unknown-unknown; its job-level env must be exactly:\n${WASM_CLANG_ENV_BLOCK}`);
     } else {
       for (let i = envAt + 1; i < envAt + envLines.length; i++) allowedEnvLines.add(`${name}:${i}`);
     }
     const steps = stepItems(lines);
-    // A release build starts clean (no build cache in release.yml), so it runs the install step alone: an archive
+    // A release build starts clean (no build cache in server-release.yml), so it runs the install step alone: an archive
     // that cannot be reached fails that build closed.
-    const expected = file === 'release.yml' ? [WASM_CLANG_STEPS[1]] : WASM_CLANG_STEPS;
+    const expected = file === 'server-release.yml' ? [WASM_CLANG_STEPS[1]] : WASM_CLANG_STEPS;
     if (lines.filter((l) => /^ {4}steps:/.test(l)).length !== 1 || steps[0] !== '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7' || steps.slice(1, 1 + expected.length).join('\n') !== expected.join('\n')) {
       problems.push(`${file}: job "${name}" builds for wasm32-unknown-unknown; its ${expected.length === 1 ? 'second step' : 'second to fourth steps'}, right after actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, must be exactly the pinned clang 23 ${expected.length === 1 ? 'install step (WASM_CLANG_STEPS[1]; a release build starts clean, without the cache steps)' : 'steps (WASM_CLANG_STEPS)'}`);
     }
@@ -694,9 +694,9 @@ function checkCiWorkflow(root, workflow) {
       if (what === 'if: always()' && line === '        if: always()' && workflowLines[i + 1] === '        run: sccache --show-stats') continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — CI is fail-closed (R22)`);
     }
-    // v0.1.0-web3.1: only release.yml stamps a version; a ci build is 0.0.0-dev, so it is never mistaken for a release.
+    // v0.1.0-web3.1: only server-release.yml stamps a version; a ci build is 0.0.0-dev, so it is never mistaken for a release.
     // A quoted symbol (-X 'main.Version=…', -X "main.Version=…") and the -X= spelling stamp it all the same.
-    if (/-X[\s=]*['"]?main\.Version/.test(line)) problems.push(`${file}:${i + 1}: stamps main.Version; ci builds keep 0.0.0-dev (release.yml stamps the tag)`);
+    if (/-X[\s=]*['"]?main\.Version/.test(line)) problems.push(`${file}:${i + 1}: stamps main.Version; ci builds keep 0.0.0-dev (server-release.yml stamps the tag)`);
   });
 
   if (!/^concurrency:$/m.test(text) || !/cancel-in-progress: true/.test(text)) {
@@ -871,36 +871,45 @@ function checkCiWorkflow(root, workflow) {
 export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
 
 /**
- * The release workflow (install-release, 2026-10-14): a v* tag builds the assets deploy/install.sh downloads and
- * checks. It builds what it ships, so it is held to the CI workflows' rules for the same jobs (fail-closed lines, the
+ * The server release workflow (install-release, 2026-10-14; server-release.yml since the release split): a server tag
+ * (server-v from 0.2.0 on, v below it) builds the assets deploy/install.sh downloads and checks. It builds what it ships, so it is held to the CI workflows' rules for the same jobs (fail-closed lines, the
  * clang 23 pin, the size profile), and it uses only actions server.yml uses at
  * the same versions. It
  * builds and pushes no container image: the release is the native install's (Jonas, 2026-10-14).
  */
-export const RELEASE_JOBS = ['tag', 'rust-wasi', 'bot-release', 'go-release', 'release', 'releases-feed'];
-/**
- * releases-feed (releases channel plan, Task 13): after the release, one step starts main's desktop-gpui-sign.yml with
- * releases_only=true. It holds exactly actions: write and the workflow token, and signs nothing itself.
- */
-export const RELEASES_FEED_STEP = {
-  name: 'Start the releases-only run of desktop-gpui-sign.yml on main',
-  env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' },
-  run: 'gh workflow run desktop-gpui-sign.yml --ref main -f releases_only=true',
-};
+export const RELEASE_JOBS = ['tag', 'rust-wasi', 'bot-release', 'go-release', 'release'];
+/** The release split: a server release starts no other workflow (the releases feed re-signs on its own completion). */
+const STARTS_A_WORKFLOW = /\bgh\s+workflow\s+run\b|\/dispatches\b/;
+/** The only actions server-release.yml may use, each pinned to a commit: no action that could start a workflow. */
+const SERVER_RELEASE_ACTIONS = /^actions\/(?:checkout|upload-artifact|download-artifact|setup-[a-z]+)@[0-9a-f]{40}$/;
+/** A permissions block granting actions: write (write-all included). */
+const writesActions = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.actions === 'write');
+/** The dry run (version 0.0.0-dryrun.<n>) creates its release as a draft: the one --draft the workflow may hold. */
+export const RELEASE_DRY_RUN_DRAFT = 'if [ "$DRY_RUN" = true ]; then flags="$flags --draft"; fi';
 export const RELEASE_ASSETS = ['dillad-linux-amd64', 'dillad-linux-arm64', 'dillabot-linux-amd64', 'dillabot-linux-arm64', 'dilla-bot-core-linux-amd64', 'dilla-bot-core-linux-arm64', 'dilla_core_wasi.wasm', 'install.sh', 'install-bot.sh'];
 const RELEASE_STEPS = {
   tag: [
     'test "$GITHUB_REF" = "refs/tags/$tag"',
     'INPUT_TAG: ${{ inputs.tag }}',
+    // The release split: server-v from 0.2.0 on, v below it (internal/releasefeed ServerTag), the version the tag without
+    // whichever prefix it has, and a prerelease exactly when the version (never the tag: server-v holds a "-") does.
+    'server-v[0-9]*) version="${tag#server-v}" ;;',
+    'v[0-9]*) version="${tag#v}" ;;',
+    '[[ "$version" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$ ]]',
+    'if [ "${BASH_REMATCH[1]}" = 0 ] && [ "${BASH_REMATCH[2]}" -lt 2 ]; then want="v$version"; else want="server-v$version"; fi',
+    'test "$tag" = "$want"',
+    'case "$version" in',
     '*-*) prerelease=true ;;',
+    'if [[ "$version" =~ ^0\\.0\\.0-dryrun\\.(0|[1-9][0-9]*)$ ]]; then dry_run=true; fi',
+    'echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"',
     // Only a commit on main, which the CI workflows have gated, is released (review M6).
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
     // The server release gates on its own workflow: a green server run on the tagged commit's tree (CI speed, Task 5).
     "name: The tagged commit's tree has a green server run",
     'TAG_SHA: ${{ github.sha }}',
     'run: node scripts/server-release-gate.mjs "$TAG_SHA"',
-    // v0.1.0-web3.1: the version go-release stamps into dillad is the validated tag without its leading v.
-    'echo "version=${tag#v}" >> "$GITHUB_OUTPUT"',
+    // v0.1.0-web3.1: the version go-release stamps into dillad is the validated tag without its prefix.
+    'echo "version=$version" >> "$GITHUB_OUTPUT"',
   ],
   'rust-wasi': REQUIRED_STEPS['rust-wasi'],
   'bot-release': [
@@ -944,10 +953,14 @@ const RELEASE_STEPS = {
     // Task 8 (polish 3): the byte-identity section is generated from the previous release's SHA256SUMS, fail closed.
     'node-version-file: .nvmrc',
     'node scripts/server-release-notes.mjs check',
+    'node scripts/check-release-notes.mjs',
     'gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt',
     'node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT"',
     'gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"',
+    'for notes_file in "docs/releases/server/$VERSION.md" "docs/deploy/releases/$TAG.md"; do',
+    'if [ -f "$notes_file" ]; then args+=(--notes "$notes_file"); break; fi',
     'node scripts/server-release-notes.mjs section "${args[@]}"',
+    'if [ -f "docs/releases/server/$VERSION.md" ] || [ -f "docs/deploy/releases/$TAG.md" ]; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi',
     'notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")',
     'notes=(--notes-file "$RUNNER_TEMP/notes.md")',
     `sha256sum ${RELEASE_ASSETS.join(' ')} > SHA256SUMS`,
@@ -955,14 +968,16 @@ const RELEASE_STEPS = {
     // Published in one step, after every asset and SHA256SUMS exist (releases are immutable); checkReleaseWorkflow refuses a draft.
     'gh release create "$TAG" --verify-tag',
     'flags="--prerelease"',
+    'DRY_RUN: ${{ needs.tag.outputs.dry_run }}',
+    RELEASE_DRY_RUN_DRAFT,
     `${RELEASE_ASSETS.map((a) => `release/${a}`).join(' ')} release/SHA256SUMS`,
   ],
 };
 const RELEASE_VERSION_ENV = 'VERSION: ${{ needs.tag.outputs.version }}';
-const RELEASE_NEEDS = { 'rust-wasi': ['tag'], 'bot-release': ['tag', 'rust-wasi'], 'go-release': ['tag'], release: ['tag', 'go-release', 'rust-wasi', 'bot-release'], 'releases-feed': ['tag', 'release'] };
+const RELEASE_NEEDS = { 'rust-wasi': ['tag'], 'bot-release': ['tag', 'rust-wasi'], 'go-release': ['tag'], release: ['tag', 'go-release', 'rust-wasi', 'bot-release'] };
 
 export function checkReleaseWorkflow(root) {
-  const file = 'release.yml';
+  const file = 'server-release.yml';
   const text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
   const ci = [WORKFLOWS.server].map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
   const problems = [];
@@ -983,7 +998,7 @@ export function checkReleaseWorkflow(root) {
       problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses at that version; pin actions as it does`);
     }
   });
-  if (!/^ {2}push:\n {4}tags: \['v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*'`);
+  if (!/^ {2}push:\n {4}tags: \['v\*', 'server-v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*' and 'server-v*'`);
   if (!/^ {2}workflow_dispatch:\n {4}inputs:\n {6}tag:$/m.test(text)) problems.push(`${file}: must offer workflow_dispatch with a tag input`);
   if (!/^permissions:\n {2}contents: read$/m.test(text)) problems.push(`${file}: the workflow-level token must be read-only (permissions: contents: read)`);
   if (/docker\/|ghcr\.io|packages: write/.test(text)) problems.push(`${file}: builds or pushes a container image; the release carries only the native assets`);
@@ -1025,10 +1040,13 @@ export function checkReleaseWorkflow(root) {
     problems.push(`${file}: job "tag" needs exactly permissions: contents: read, actions: read for the server release gate`);
   }
   for (const [name, body] of Object.entries(jobs)) {
-    if (name !== 'tag' && name !== 'releases-feed' && /actions: (?:read|write)/.test(body)) problems.push(`${file}: job "${name}" asks for actions access; only the tag job reads workflow runs (and releases-feed starts the releases feed)`);
+    if (name !== 'tag' && /actions: (?:read|write)/.test(body)) problems.push(`${file}: job "${name}" asks for actions access; only the tag job reads workflow runs`);
   }
   if ('tag' in jobs && !/^ {6}version: \$\{\{ steps\.tag\.outputs\.version \}\}$/m.test(jobs.tag)) {
     problems.push(`${file}: job "tag" must output version: \${{ steps.tag.outputs.version }}`);
+  }
+  if ('tag' in jobs && !/^ {6}dry_run: \$\{\{ steps\.tag\.outputs\.dry_run \}\}$/m.test(jobs.tag)) {
+    problems.push(`${file}: job "tag" must output dry_run: \${{ steps.tag.outputs.dry_run }}`);
   }
   if ('go-release' in jobs) {
     const body = jobs['go-release'];
@@ -1061,28 +1079,33 @@ export function checkReleaseWorkflow(root) {
   let doc;
   try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); return problems; }
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
-    if (Object.hasOwn(job ?? {}, 'environment')) problems.push(`${file}: job "${name}" enters an environment; a tag run's workflow file is the tag's, so release.yml holds no environment`);
+    if (Object.hasOwn(job ?? {}, 'environment')) problems.push(`${file}: job "${name}" enters an environment; a tag run's workflow file is the tag's, so server-release.yml holds no environment`);
     if (typeof job?.if === 'string' && STATUS_CHECK.test(job.if)) problems.push(`${file}: job "${name}" has a job-level if: with a status check (${job.if}), which runs it past a failed need`);
     for (const step of job?.steps ?? []) {
       if (isCheckout(step) && Object.hasOwn(step.with ?? {}, 'ref')) problems.push(`${file}: job "${name}" checks out ref ${step.with.ref}; a release builds the tagged commit only`);
     }
   }
   for (const expr of expressions(text)) {
-    if (/\bsecrets\b/.test(expr)) problems.push(`${file}: names secrets (\${{${expr}}}); release.yml reads no secret`);
+    if (/\bsecrets\b/.test(expr)) problems.push(`${file}: names secrets (\${{${expr}}}); server-release.yml reads no secret`);
   }
-  // releases-feed: exactly actions: write and the one step that starts main's releases-only sign run; no other job
-  // starts a workflow.
-  const feedJob = doc?.jobs?.['releases-feed'];
-  if (feedJob && !drSame(feedJob.permissions, { actions: 'write' })) problems.push(`${file}: job "releases-feed" needs exactly permissions: actions: write (to start desktop-gpui-sign.yml), and nothing else`);
-  if (feedJob && (!Array.isArray(feedJob.steps) || feedJob.steps.length !== 1 || !drSame(feedJob.steps[0], RELEASES_FEED_STEP))) {
-    problems.push(`${file}: job "releases-feed" runs exactly one step, ${JSON.stringify(RELEASES_FEED_STEP)}`);
-  }
+  // The release split: a server release starts no other workflow (no `gh workflow run`, no dispatch). The releases feed
+  // follows it on its own.
+  // Nor by any other means: no actions: write (at the workflow or a job) and no action but the pinned checkout,
+  // artifact and setup ones.
+  if (writesActions(doc?.permissions)) problems.push(`${file}: the workflow asks for actions: write; server-release.yml must start no other workflow`);
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
-    if (name !== 'releases-feed' && (job?.steps ?? []).some((step) => /\bgh\s+workflow\b|\/dispatches\b/.test(String(step?.run ?? '')))) problems.push(`${file}: job "${name}" starts a workflow; only releases-feed does`);
+    if ((job?.steps ?? []).some((step) => STARTS_A_WORKFLOW.test(String(step?.run ?? '')))) problems.push(`${file}: job "${name}" starts a workflow; server-release.yml must start no other workflow`);
+    if (writesActions(job?.permissions)) problems.push(`${file}: job "${name}" asks for actions: write; server-release.yml must start no other workflow`);
+    for (const step of job?.steps ?? []) {
+      if (typeof step?.uses === 'string' && !SERVER_RELEASE_ACTIONS.test(step.uses)) {
+        problems.push(`${file}: job "${name}" uses ${step.uses}; server-release.yml uses only the pinned actions/checkout, upload-artifact, download-artifact and setup-* actions`);
+      }
+    }
   }
   // Releases are immutable once published: the release is created published, in one step, with every asset and
-  // SHA256SUMS. A draft, or an edit or upload after the create, would be a second step that nothing can follow.
-  if (/--draft\b/.test(text)) problems.push(`${file}: the release must not be a draft; it is created published, with every asset`);
+  // SHA256SUMS. A draft, or an edit or upload after the create, would be a second step that nothing can follow. The
+  // one exception is the dry run (0.0.0-dryrun.<n>), created as a draft and never published.
+  if (/--draft\b/.test(text.split(RELEASE_DRY_RUN_DRAFT).join(''))) problems.push(`${file}: the release must not be a draft; it is created published, with every asset (only the dry run's pinned flag makes a draft)`);
   if (/gh release (edit|upload)\b/.test(text)) problems.push(`${file}: no step may change a release after "gh release create"; releases are immutable`);
   return problems;
 }
@@ -1422,7 +1445,7 @@ function gpuiIgnoredRunLines(text) {
 /**
  * The gpui-mac-package job (GPUI release plan, Task 12): an unsigned PR build of the macOS bundle on macos-15. Each fragment must
  * appear in one of the job's run blocks, so the job cannot quietly stop building the release binary, packaging it, opening the DMG,
- * running the app or checking the signature and plists. It carries no secret and no environment (Apple keys are desktop-gpui-sign's).
+ * running the app or checking the signature and plists. It carries no secret and no environment (Apple keys are desktop-sign's).
  */
 export const GPUI_MAC_PACKAGE_RUNS = [
   'cargo build -p dilla-desktop --release --locked',
@@ -1449,7 +1472,7 @@ function gpuiMacPackageProblems(text, file) {
   const problems = [];
   if (job['runs-on'] !== 'macos-15') problems.push(`${file}: gpui-mac-package must run on macos-15`);
   if (!String(job.if ?? '').includes('!cancelled()')) problems.push(`${file}: gpui-mac-package must run with \`if: !cancelled()\` (independent of the Linux jobs)`);
-  if ('environment' in job || /secrets\./.test(JSON.stringify(job))) problems.push(`${file}: gpui-mac-package is a PR build: no secrets and no environment (the Apple keys belong to desktop-gpui-sign.yml)`);
+  if ('environment' in job || /secrets\./.test(JSON.stringify(job))) problems.push(`${file}: gpui-mac-package is a PR build: no secrets and no environment (the Apple keys belong to desktop-sign.yml)`);
   const runs = (Array.isArray(job.steps) ? job.steps : []).filter((s) => !/\bfalse\b/.test(String(s?.if ?? ''))).map((s) => String(s?.run ?? '')).join('\n');
   for (const fragment of GPUI_MAC_PACKAGE_RUNS) {
     if (!runs.includes(fragment)) problems.push(`${file}: gpui-mac-package must run \`${fragment}\``);
@@ -1745,7 +1768,7 @@ function gpuiAptInstallProblems(text, root, file) {
     }
   }
   if (steps === 0) problems.push(`${file}: no "Install the GPUI build dependencies" step`);
-  for (const other of ['desktop-gpui-release.yml', 'gpui-proofs.yml']) {
+  for (const other of ['desktop-release.yml', 'gpui-proofs.yml']) {
     let otherText = '';
     try { otherText = readFileSync(join(root, '.github', 'workflows', other), 'utf8'); } catch { /* absent in a fixture */ }
     if (otherText.includes('DILLA_APT_FETCH_TIMEOUT')) problems.push(`${other}: must not set DILLA_APT_FETCH_TIMEOUT (release installs stay the plain unbounded apt commands)`);
@@ -1815,11 +1838,12 @@ function gpuiWinPackageProblems(text, file) {
 }
 
 /**
- * desktop-gpui-release.yml (GPUI release plan, Milestone 1): a desktop-gpui-v* tag run, so the tag's own workflow file.
+ * desktop-release.yml (GPUI release plan, Milestone 1; renamed by the release split): a desktop-v* or desktop-gpui-v*
+ * tag run, so the tag's own workflow file.
  * Pinned: the tag gate (tag shape, ref, main ancestry, a green nightly or release desktop-gpui run on its tree, Cargo version, no release yet), a
  * clean build (no cache action or setup cache, `--locked`, default features only, pinned libwebrtc), the glibc and
  * release-binary guards, the pinned packaging tools, attestations over exactly the five assets, the smoke job before
- * publishing, and a draft release it never publishes (desktop-gpui-sign.yml completes and publishes it). No secret and
+ * publishing, and a draft release it never publishes (desktop-sign.yml completes and publishes it). No secret and
  * no environment anywhere (review focus 3).
  */
 export const GPUI_RELEASE_JOBS = ['tag', 'build-linux', 'smoke', 'publish'];
@@ -1828,13 +1852,18 @@ export const GPUI_RELEASE_ASSET_EXTS = ['AppImage', 'tar.gz', 'deb', 'rpm', 'aur
 export const GPUI_SMOKE_CHECKS = ['ubuntu-deb', 'debian-deb', 'fedora-rpm', 'arch-aur', 'ubuntu-upgrade', 'fedora-upgrade', 'launch'];
 export const GPUI_RELEASE_STEPS = {
   tag: [
-    '[[ "$tag" =~ ^desktop-gpui-v([0-9]+\\.[0-9]+\\.[0-9]+-alpha\\.[0-9]+)$ ]]',
+    // Both tag formats from 0.2.0 on; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0 (a desktop-v* tag cannot be deleted).
+    '[[ "$tag" =~ ^(desktop-gpui-v|desktop-v)((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-alpha\\.(0|[1-9][0-9]*))$ ]]',
+    'if [ "${BASH_REMATCH[3]}" = 0 ] && [[ "${BASH_REMATCH[4]}" = [01] ]] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then',
+    'echo "tag=$tag" >> "$GITHUB_OUTPUT"',
     'test "$GITHUB_REF" = "refs/tags/$tag"',
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
     'run: node scripts/server-release-gate.mjs --workflow=desktop-gpui "$TAG_SHA"',
     'cargo metadata --no-deps --format-version 1 --locked',
     'test "$cargo_version" = "$VERSION"',
     'if gh release view "$TAG" >/dev/null 2>&1; then',
+    // The notes are written first: every desktop release but the dry-run version has docs/releases/desktop/<version>.md.
+    'if [ "$VERSION" != 0.0.0-alpha.0 ] && [ ! -f "docs/releases/desktop/$VERSION.md" ]; then',
   ],
   'build-linux': [
     'test "$(git rev-parse HEAD)" = "$SHA"',
@@ -1847,16 +1876,17 @@ export const GPUI_RELEASE_STEPS = {
     'bash scripts/install-ci-tool.sh appimagetool',
     'bash scripts/install-ci-tool.sh appimage-runtime',
     'bash scripts/install-ci-tool.sh nfpm',
-    'bash scripts/desktop-gpui-package-linux.sh "$VERSION" target/release/dilla-desktop dist',
+    'bash scripts/desktop-gpui-package-linux.sh "$VERSION" target/release/dilla-desktop dist "$TAG"',
     'sha256sum --check --strict SHA256SUMS',
   ],
   smoke: [
     'sha256sum --check --strict SHA256SUMS',
-    'docker run --rm -v "$PWD:/w:ro" -w /w "$IMAGE" bash scripts/desktop-gpui-smoke-linux.sh "$CHECK" "$VERSION" dist beta5',
+    'docker run --rm -e DILLA_RELEASE_TAG -v "$PWD:/w:ro" -w /w "$IMAGE" bash scripts/desktop-gpui-smoke-linux.sh "$CHECK" "$VERSION" dist beta5',
   ],
   publish: [
     'sha256sum --check --strict SHA256SUMS',
-    'run: node scripts/desktop-gpui-release-notes.mjs "$VERSION" "$SHA" > "$RUNNER_TEMP/notes.md"',
+    'if [ -f "docs/releases/desktop/$VERSION.md" ]; then args+=("docs/releases/desktop/$VERSION.md"); fi',
+    'node scripts/desktop-gpui-release-notes.mjs "${args[@]}" > "$RUNNER_TEMP/notes.md"',
     'gh release create "$TAG" --verify-tag --draft --prerelease',
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cmp SHA256SUMS "$GITHUB_WORKSPACE/dist/SHA256SUMS"',
@@ -1869,8 +1899,11 @@ const GPUI_RELEASE_PERMISSIONS = {
   publish: { contents: 'write' },
 };
 
+/** The tag job's tag, which the build's AUR recipe and the smoke test's recipe check download from. */
+export const GPUI_RELEASE_TAG = '${{ needs.tag.outputs.tag }}';
+
 export function checkDesktopGpuiReleaseWorkflow(root) {
-  const file = 'desktop-gpui-release.yml';
+  const file = 'desktop-release.yml';
   const problems = [];
   const fail = (message) => problems.push(`${file}: ${message}`);
   let text, doc;
@@ -1889,7 +1922,7 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
-  if (!drSame(doc?.on?.push, { tags: ['desktop-gpui-v*'] })) fail("must run on a push of tags 'desktop-gpui-v*' only");
+  if (!drSame(doc?.on?.push, { tags: ['desktop-gpui-v*', 'desktop-v*'] })) fail("must run on a push of tags 'desktop-gpui-v*' and 'desktop-v*' only");
   if (Object.keys(doc?.on ?? {}).some((event) => !['push', 'workflow_dispatch'].includes(event))) fail('runs only on a tag push and workflow_dispatch');
   if (!drSame(doc?.on?.workflow_dispatch?.inputs?.tag?.required, true)) fail('workflow_dispatch takes a required tag input');
   if (!drSame(doc?.permissions, { contents: 'read' })) fail('the workflow permissions must be exactly contents: read');
@@ -1924,6 +1957,10 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
   // The gate step dispatches its release-tier run on the validated tag (CI speed, Task 5).
   const gateStep = (jobs.tag?.steps ?? []).find((s) => s?.run === 'node scripts/server-release-gate.mjs --workflow=desktop-gpui "$TAG_SHA"');
   if (gateStep && gateStep.env?.RELEASE_TAG !== '${{ steps.tag.outputs.tag }}') fail('the gate step must pass RELEASE_TAG: ${{ steps.tag.outputs.tag }} (the tag it dispatches the release-tier run on)');
+  // The release split: the AUR recipe downloads from the tag job's tag, never one rebuilt from a prefix.
+  if (jobs['build-linux']?.env?.TAG !== GPUI_RELEASE_TAG) fail(`build-linux must set env TAG: ${GPUI_RELEASE_TAG} (the AUR recipe's download tag)`);
+  const smokeRun = (jobs.smoke?.steps ?? []).find((s) => typeof s?.run === 'string' && s.run.includes('desktop-gpui-smoke-linux.sh'));
+  if (smokeRun?.env?.DILLA_RELEASE_TAG !== GPUI_RELEASE_TAG) fail(`the smoke step must pass env DILLA_RELEASE_TAG: ${GPUI_RELEASE_TAG} (the AUR check's tag)`);
   // The build: one cargo build, of dilla-desktop alone with its default features, --locked.
   const builds = (jobs['build-linux']?.steps ?? []).filter((s) => typeof s?.run === 'string' && /\bcargo (build|install|rustc)\b/.test(s.run));
   if (builds.length !== 1 || builds[0].run !== 'cargo build --release --locked -p dilla-desktop') fail('build-linux runs exactly one `cargo build --release --locked -p dilla-desktop` (default features only)');
@@ -1940,13 +1977,13 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
   const checks = (jobs.smoke?.strategy?.matrix?.include ?? []).map((m) => m?.check);
   if (!drSame([...checks].sort(), [...GPUI_SMOKE_CHECKS].sort())) fail(`smoke runs exactly the checks ${GPUI_SMOKE_CHECKS.join(', ')}`);
   if (jobs.smoke?.strategy?.['fail-fast'] !== false) fail('smoke runs every distribution to the end (fail-fast: false)');
-  // Publish: a draft holding every Linux asset, re-downloaded and checked, and left a draft. desktop-gpui-sign.yml
+  // Publish: a draft holding every Linux asset, re-downloaded and checked, and left a draft. desktop-sign.yml
   // (main's workflow_run workflow) adds the macOS and Windows files and publishes it (Task 14a).
   const publishRuns = (jobs.publish?.steps ?? []).map((s) => s?.run ?? '').join('\n');
   const create = publishRuns.indexOf('gh release create');
   const verify = publishRuns.indexOf('gh release download');
   if (!(create >= 0 && verify > create)) fail('publish creates a draft, then re-downloads and checks it');
-  if (/--draft[= ]+false|gh release edit|gh api\b[^\n]*releases/.test(code)) fail('takes the release out of draft; it stays a draft for desktop-gpui-sign.yml to complete and publish');
+  if (/--draft[= ]+false|gh release edit|gh api\b[^\n]*releases/.test(code)) fail('takes the release out of draft; it stays a draft for desktop-sign.yml to complete and publish');
   for (const ext of GPUI_RELEASE_ASSET_EXTS) {
     if (!publishRuns.includes(`"$base.${ext}"`)) fail(`publish does not attach the .${ext} asset`);
   }
@@ -1980,79 +2017,120 @@ export function aptPackages(text) {
   return [];
 }
 
+/** The gh-pages push of every job that pushes it (checkPagesPushes, below, pins the rest). */
+export const PAGES_CONCURRENCY = { group: 'pages', 'cancel-in-progress': false };
+/** Every gh-pages push runs in the key's protected, main-only environment (security review, Task 9). */
+export const PAGES_ENVIRONMENT = 'desktop-release';
+/** The release workflows: none grants contents: write at workflow level; each job asks for its own. */
+export const RELEASE_WORKFLOW_FILES = ['server-release.yml', 'desktop-release.yml', 'desktop-sign.yml', 'releases-feed.yml'];
+/** A permissions block granting contents: write (write-all included). */
+const writesContents = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.contents === 'write');
+/** The env of the steps that clone gh-pages over HTTPS: the read token reaches git only through this credential helper. */
+export const PAGES_GIT_ENV = {
+  GH_TOKEN: '${{ github.token }}',
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'credential.helper',
+  GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
+};
+export const PAGES_CLONE = 'git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"';
 /**
- * desktop-gpui-sign.yml (GPUI release plan, Task 14a; Review Focus 3): main's workflow_run workflow, the only place that
- * holds the release keys. Pinned: the trigger (completed runs of desktop-gpui-release.yml's workflow, by its name), no
- * workflow token and no workflow concurrency group, the six jobs and their needs, the environments, each job's
- * permissions, every secret named only in its one step's env (in a desktop-release job), first-attempt-only on every job
- * but feed (and releases-sign), the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a clean
- * --locked build, digest-checked artifact downloads, and a publish that attaches, re-checks and only then (never on the
- * D9 dry-run tag) takes the release out of draft. No AUR job (D4).
- *
- * The releases feed (releases channel plan, Task 13): a workflow_dispatch with exactly the boolean releases_only input
- * (release.yml starts it), whose releases-gate runs only on a dispatch on main (C10) and is the only job reading the
- * input; one releases-sign job in both modes, after publish (never on the dry run) or after releases-gate (P25), with
- * the feed job after it and building the site of its mode; DESKTOP_METADATA_KEY_A named exactly once in sign's and
- * once in releases-sign's signing step, nowhere else (P26), each signing step holding only the key and the vetting
- * step only the read token; releases-sign re-runnable; feed's verify checking the deploy against the API.
+ * The gh-pages push (Jonas, 2026-12-09): over SSH with the write deploy key GH_PAGES_DEPLOY_KEY, the only actor the
+ * gh-pages ruleset lets update the branch. The key is a desktop-release environment secret, named only in this step's
+ * env; it is written under $RUNNER_TEMP with umask 077, removed when the step ends (trap), never echoed, and used with
+ * github.com's pinned host keys (GITHUB_KNOWN_HOSTS_FILE), never a run-time ssh-keyscan. A plain fast-forward, never
+ * --force: the jobs clone the tip and add one commit inside the pages concurrency group, so there is nothing to retry.
  */
-export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'publish', 'releases-gate', 'releases-sign', 'feed'];
+export const PAGES_PUSH_STEP = 'Push gh-pages with the deploy key (a fast-forward, never --force)';
+export const PAGES_PUSH_TARGET = 'git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages';
+export const PAGES_PUSH = [
+  'set +x',
+  '[ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }',
+  'umask 077',
+  'key="$RUNNER_TEMP/gh-pages-deploy-key"',
+  `trap 'rm -f "$key"' EXIT INT TERM`,
+  `printf '%s\\n' "$GH_PAGES_DEPLOY_KEY" > "$key"`,
+  'export GIT_SSH_COMMAND="ssh -F /dev/null -i \\"$key\\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\\"$GITHUB_WORKSPACE/.github/github-known-hosts\\""',
+  PAGES_PUSH_TARGET,
+  '',
+].join('\n');
+export const PAGES_DEPLOY_KEY = 'GH_PAGES_DEPLOY_KEY';
+export const PAGES_PUSH_ENV = { GH_PAGES_DEPLOY_KEY: '${{ secrets.GH_PAGES_DEPLOY_KEY }}' };
+export const PAGES_PUSH_DIR = '${{ runner.temp }}/pages';
+/** github.com's published SSH host keys (docs: "GitHub's SSH key fingerprints"), pinned for the deploy-key push. */
+export const GITHUB_KNOWN_HOSTS_FILE = '.github/github-known-hosts';
+export const GITHUB_KNOWN_HOSTS = [
+  'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl',
+  'github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=',
+  'github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=',
+];
+/** Host-key checks switched off, or keys fetched at run time: never, in any workflow. */
+const SSH_TRUST_ON_FIRST_USE = /StrictHostKeyChecking\s*[= ]\s*(?!yes\b)\S|ssh-keyscan/i;
+/** `file:job` -> the gh-pages folders it commits (beta/ is nobody's). */
+export const PAGES_PUSHERS = { 'desktop-sign.yml:feed': ['desktop', 'gpui-alpha'], 'releases-feed.yml:pages': ['releases'] };
+const PAGES_ACTION = /^actions\/(?:deploy-pages|upload-pages-artifact|configure-pages)@/;
+const GIT_PUSH = /\bgit\b[^\n]*\bpush\b/;
+const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
+
+/**
+ * desktop-sign.yml (GPUI release plan, Task 14a; Review Focus 3; renamed by the release split): main's workflow_run
+ * workflow, the only place that holds the release keys. Pinned: the trigger (completed runs of desktop-release.yml's
+ * workflow, by its name, and nothing else: no dispatch), no workflow token and no workflow concurrency group, the six
+ * jobs and their needs, the environments, each job's permissions, every secret named only in its one step's env (in a
+ * desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
+ * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
+ * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1:
+ * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
+ * own step and checked after), and a publish that attaches, re-checks and only then (never on the D9 dry-run tag) takes
+ * the release out of draft, then the feed job after it (never on the dry run), which commits desktop/ and gpui-alpha/
+ * (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch (checkPagesPushes pins how). No AUR job (D4). The releases feed is
+ * signed in its own workflow (checkReleasesFeedWorkflow).
+ */
+export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'publish', 'feed'];
 export const GPUI_SIGN_NEEDS = {
   'build-mac': ['gate'], 'build-win': ['gate'], sign: ['gate', 'build-mac', 'build-win'], publish: ['gate', 'build-mac', 'build-win', 'sign'],
-  'releases-sign': ['gate', 'publish', 'releases-gate'], feed: ['gate', 'releases-sign'],
+  feed: ['gate', 'publish'],
 };
 export const GPUI_SIGN_IF = {
   gate: "github.event.workflow_run.conclusion == 'success'",
-  'releases-gate': "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
-  'releases-sign': "${{ !cancelled() && ((needs.publish.result == 'success' && needs.gate.outputs.dry_run == 'false') || needs.releases-gate.result == 'success') }}",
-  feed: "${{ !cancelled() && needs.releases-sign.result == 'success' }}",
+  feed: "needs.gate.outputs.dry_run == 'false'",
 };
-export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', 'releases-sign': 'desktop-release', feed: 'github-pages' };
-/** The dispatch trigger: release.yml's releases-only start, nothing else. */
-export const GPUI_SIGN_DISPATCH = {
-  inputs: { releases_only: { description: 're-sign and deploy the releases feed only (beta/ and gpui-alpha/ are kept byte for byte)', required: true, type: 'boolean', default: true } },
-};
+export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', feed: PAGES_ENVIRONMENT };
+/** The gated tag, which sign signs the feed with and publish checks it against. */
+export const GPUI_SIGN_TAG = '${{ needs.gate.outputs.tag }}';
 const GPUI_APPLE_SECRETS = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'];
 /** job -> the one step whose env may name secrets -> those secrets. No other step, and no job-level key, names one. */
 export const GPUI_SIGN_SECRET_STEPS = {
   'build-mac': { 'Package, sign and notarize Dilla.app and the DMG (the only step with the Apple secrets)': GPUI_APPLE_SECRETS },
   sign: { 'Sign the feed (the only step with DESKTOP_METADATA_KEY_A)': ['DESKTOP_METADATA_KEY_A'] },
-  'releases-sign': { 'Sign the releases feed (the only step in this job with DESKTOP_METADATA_KEY_A)': ['DESKTOP_METADATA_KEY_A'] },
+  feed: { [PAGES_PUSH_STEP]: [PAGES_DEPLOY_KEY] },
 };
 /** The jobs whose signing step names the metadata key, once each (P26). */
-export const GPUI_METADATA_KEY_JOBS = ['sign', 'releases-sign'];
+export const GPUI_METADATA_KEY_JOBS = ['sign'];
 const GPUI_SIGN_PERMISSIONS = {
   gate: { contents: 'write', actions: 'read', issues: 'read', attestations: 'read' },
   'build-mac': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   'build-win': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   sign: { contents: 'read' },
   publish: { contents: 'write' },
-  'releases-gate': {},
-  'releases-sign': { contents: 'read' },
-  feed: { contents: 'read', pages: 'write', 'id-token': 'write' },
+  feed: { contents: 'read' },
 };
+/** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
+export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
+/** sign's signing step: --frozen is the frozen gpui-alpha/ feed a desktop-v tag re-signs (absent for desktop-gpui-v). */
+export const GPUI_SIGN_BUILD = 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"';
+/** sign's fetch of the frozen gpui-alpha/ feed from gh-pages, for a desktop-v tag only, in a step without the key. */
+export const GPUI_FROZEN_FETCH = 'case "$TAG" in\n  desktop-gpui-v*) ;;\n  *)\n    ' + PAGES_CLONE + '\n    mkdir "$RUNNER_TEMP/frozen"\n    cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"\n    ;;\nesac\n';
 /**
- * job -> step run -> its exact env. The key and the network never meet: each signing step holds only the key, the
- * vetting step and feed's source-of-truth check only the read token.
+ * job -> step run -> its exact env. The key and the network never meet: the signing step holds only the key; feed's
+ * gh-pages clone and push hold only the token's credential helper, and its source-of-truth check only the token.
  */
 export const GPUI_SIGN_STEP_ENV = {
-  sign: { 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' } },
-  'releases-sign': {
-    'node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"': { GH_TOKEN: '${{ github.token }}' },
-    'node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' },
-  },
-  feed: { 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"': { GH_TOKEN: '${{ github.token }}' } },
-};
-/** feed's site build per mode: the step running it carries exactly this if. */
-export const GPUI_FEED_BUILD_IF = {
-  'run: node scripts/desktop-gpui-pages.mjs build "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"': "github.event_name == 'workflow_run'",
-  'run: node scripts/desktop-gpui-pages.mjs build-releases "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"': "github.event_name == 'workflow_dispatch'",
+  sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
+  feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
 export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
-/** The Pages artifact of one run attempt of feed: a rerun must not find another attempt's `github-pages`. */
-export const GPUI_FEED_PAGES_ARTIFACT = 'github-pages-${{ github.run_attempt }}';
 
 export const GPUI_SIGN_STEPS = {
   gate: [
@@ -2084,12 +2162,19 @@ export const GPUI_SIGN_STEPS = {
     'printf \'%s  SHA256SUMS\\n\' "$SUMS_SHA256" | sha256sum --check --strict',
     'sha256sum --check --strict SHA256SUMS',
     '"$SETUP_SHA256" "dilla-$VERSION-win-x64-setup.exe" | sha256sum --check --strict',
-    'run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed"',
-    'node scripts/desktop-gpui-gate.mjs check-feed',
+    // The release split (Task 7): the gated tag signs the format-2 feed, plus the format-1 feed: new for a desktop-gpui-v
+    // tag, the frozen one re-signed for a desktop-v tag (final review I4), checked to change only its dates.
+    `run: ${GPUI_SIGN_BUILD}`,
+    // The frozen fetch (its whole run is pinned with its env in GPUI_SIGN_STEP_ENV).
+    'cp "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/frozen/"',
+    'node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$VERSION" assets --tag "$TAG"',
+    'desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;',
+    '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
   ],
   publish: [
     'printf \'%s  SHA256SUMS\\n\' "$SUMS_SHA256" | sha256sum --check --strict',
-    'desktop-gpui-gate.mjs check-feed ../signed/desktop-gpui-alpha.json',
+    'desktop-gpui-gate.mjs check-feed ../signed/desktop-alpha.json ../signed/desktop-alpha.json.sig "$VERSION" . --tag "$TAG"',
+    'check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
     'for f in *; do cmp "$f" "$GITHUB_WORKSPACE/assets/$f"; done',
     'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"',
     'gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber',
@@ -2097,33 +2182,27 @@ export const GPUI_SIGN_STEPS = {
     'cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"',
     'run: gh release edit "$TAG" --draft=false',
   ],
-  'releases-gate': [
-    '${{ inputs.releases_only }}',
-    'test "$RELEASES_ONLY" = true',
-    'test "$GITHUB_REF" = refs/heads/main',
-    'test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/desktop-gpui-sign.yml@refs/heads/main"',
-  ],
-  'releases-sign': [
-    'run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"',
-    'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"',
-    'run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"',
-    'releases-signed-feed',
-  ],
   feed: [
-    'node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json"',
-    'test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION"',
-    'run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/signed/releases.json" "$RUNNER_TEMP/signed/releases.json.sig"',
-    'run: node scripts/desktop-gpui-pages.mjs build "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"',
-    'run: node scripts/desktop-gpui-pages.mjs build-releases "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"',
-    'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"',
+    'node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2',
+    'test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$VERSION"',
+    'test "$(jq -r .tag "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$TAG"',
+    'node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"',
+    'desktop-gpui-v*) test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION" ;;',
+    'cp "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" "$RUNNER_TEMP/folders/desktop/"',
+    'cp "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/folders/gpui-alpha/"',
+    // The release split (Task 9): one folder per workflow on gh-pages. gpui-alpha/ for every tag (final review I4): for
+    // a desktop-v tag only as the branch's frozen feed with fresh dates.
+    `run: ${PAGES_CLONE}`,
+    '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
+    'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" desktop "$RUNNER_TEMP/folders/desktop" "desktop: $TAG"',
+    'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"',
+    PAGES_PUSH_TARGET,
+    `run: ${GPUI_FEED_VERIFY}`,
   ],
 };
 
-/** The value of `key` in the env of the first step of `job` that sets it. */
-const jobStepEnv = (doc, job, key) => (doc?.jobs?.[job]?.steps ?? []).map((step) => step?.env?.[key]).find((value) => value !== undefined);
-
 export function checkDesktopGpuiSignWorkflow(root) {
-  const file = 'desktop-gpui-sign.yml';
+  const file = 'desktop-sign.yml';
   const problems = [];
   const fail = (message) => problems.push(`${file}: ${message}`);
   let text, doc;
@@ -2140,20 +2219,20 @@ export function checkDesktopGpuiSignWorkflow(root) {
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
   // The trigger: the release workflow by its own name, so renaming it cannot silently unhook this one.
-  let releaseName = 'desktop gpui release';
-  try { releaseName = yaml.load(readFileSync(join(root, '.github', 'workflows', 'desktop-gpui-release.yml'), 'utf8'))?.name ?? releaseName; } catch { /* checkDesktopGpuiReleaseWorkflow reports it */ }
-  if (!drSame(doc?.on, { workflow_run: { workflows: [releaseName], types: ['completed'] }, workflow_dispatch: GPUI_SIGN_DISPATCH })) {
-    fail(`must run only on workflow_run of ["${releaseName}"], types [completed] (GitHub then runs main's file), and on workflow_dispatch with exactly ${JSON.stringify(GPUI_SIGN_DISPATCH)}`);
+  let releaseName = 'desktop release';
+  try { releaseName = yaml.load(readFileSync(join(root, '.github', 'workflows', 'desktop-release.yml'), 'utf8'))?.name ?? releaseName; } catch { /* checkDesktopGpuiReleaseWorkflow reports it */ }
+  if (!drSame(doc?.on, { workflow_run: { workflows: [releaseName], types: ['completed'] } })) {
+    fail(`must run only on workflow_run of ["${releaseName}"], types [completed] (GitHub then runs main's file): no dispatch, no other trigger`);
   }
-  // The dispatch input reaches the shell only through releases-gate's env.
-  const inputUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => expressions(JSON.stringify(job ?? {})).filter((e) => /\binputs\b|github\.event\.inputs/.test(e)).map((e) => [name, e]));
-  if (!drSame(inputUses, [['releases-gate', ' inputs.releases_only ']]) || jobStepEnv(doc, 'releases-gate', 'RELEASES_ONLY') !== '${{ inputs.releases_only }}') {
-    fail('the dispatch input must be read once, as releases-gate\'s step env RELEASES_ONLY: ${{ inputs.releases_only }}, and nowhere else');
-  }
-  // P26: the metadata key is named exactly once in sign's and once in releases-sign's signing step; the per-step rules
-  // below refuse it anywhere else.
+  // No dispatch, so no input: nothing reads one.
+  if (expressions(text).some((e) => /\binputs\b|github\.event\.inputs/.test(e))) fail('reads a dispatch input; it runs only on workflow_run');
+  // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
   const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/.test(e)).map(() => name)));
-  if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once in sign and once in releases-sign (found in: ${keyUses.join(', ') || 'none'})`);
+  if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
+  // The release split: sign and publish read the gated tag from the gate, never one rebuilt from a prefix.
+  for (const name of ['sign', 'publish']) {
+    if (doc?.jobs?.[name] && doc.jobs[name].env?.TAG !== GPUI_SIGN_TAG) fail(`job "${name}" must set env TAG: ${GPUI_SIGN_TAG} (the gated tag)`);
+  }
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; the gate refuses overlapping runs instead');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
@@ -2175,15 +2254,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
     }
     if (job?.environment !== GPUI_SIGN_ENVIRONMENTS[name]) fail(`job "${name}" must ${GPUI_SIGN_ENVIRONMENTS[name] ? `run in environment: ${GPUI_SIGN_ENVIRONMENTS[name]}` : 'enter no environment'}`);
     if (!drSame(job?.permissions, GPUI_SIGN_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(GPUI_SIGN_PERMISSIONS[name])}`);
-    if (name === 'feed' ? !drSame(job?.concurrency, { group: 'desktop-release-feed', 'cancel-in-progress': false }) : Object.hasOwn(job ?? {}, 'concurrency')) {
-      fail(name === 'feed' ? 'job "feed" must hold concurrency group desktop-release-feed, cancel-in-progress: false' : `job "${name}" has a concurrency group`);
+    if (name === 'feed' ? !drSame(job?.concurrency, PAGES_CONCURRENCY) : Object.hasOwn(job ?? {}, 'concurrency')) {
+      fail(name === 'feed' ? 'job "feed" must hold concurrency group pages, cancel-in-progress: false (with every job that pushes gh-pages)' : `job "${name}" has a concurrency group`);
     }
-    // First attempt only: a partial re-run would reuse the gate's outputs without re-running it. feed may be re-run, and
-    // releases-sign must be re-runnable: it re-derives everything from the API, and re-running it (with feed) is the
-    // recovery when it failed after publish.
-    if (name === 'releases-sign') {
-      if (steps.some((s) => s?.run === FIRST_ATTEMPT)) fail('job "releases-sign" must not refuse a re-run: re-running it is how a failed one is recovered after publish');
-    } else if (name !== 'gate' && name !== 'feed' && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    // First attempt only: a partial re-run would reuse the gate's outputs without re-running it. feed may be re-run.
+    if (name !== 'gate' && name !== 'feed' && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
     for (const [run, env] of Object.entries(GPUI_SIGN_STEP_ENV[name] ?? {})) {
       const matching = steps.filter((s) => s?.run === run);
       if (matching.length !== 1 || !drSame(matching[0].env ?? {}, env)) fail(`job "${name}" step \`${run}\` must be one step and must have exactly env ${JSON.stringify(env)}`);
@@ -2239,18 +2314,324 @@ export function checkDesktopGpuiSignWorkflow(root) {
   const undraft = at('--draft=false');
   if (!(upload >= 0 && check > upload && undraft > check && undraft === publishSteps.length - 1)) fail('publish attaches the files, re-downloads and checks them, and only then, as its last step, publishes');
   if (undraft >= 0 && publishSteps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) fail(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
-  // feed builds the site of its mode: a desktop release's new gpui-alpha/, or (releases only) the live one.
+  // feed checks a desktop-v tag's re-signed gpui-alpha/ against the branch after the clone and before the commit:
+  // after the commit it would compare the new document with itself and always pass.
   const feedSteps = jobs.feed?.steps ?? [];
-  for (const [pin, condition] of Object.entries(GPUI_FEED_BUILD_IF)) {
-    const run = pin.replace(/^run: /, '');
-    const builds = feedSteps.filter((s) => s?.run === run);
-    if (builds.length !== 1 || builds[0].if !== condition) fail(`job "feed" builds the site with \`${run}\` in exactly one step, with exactly if: ${condition}`);
-  }
-  const pagesSteps = (prefix) => feedSteps.filter((s) => typeof s?.uses === 'string' && s.uses.startsWith(prefix));
-  const [pagesUpload, pagesDeploy] = [pagesSteps('actions/upload-pages-artifact@'), pagesSteps('actions/deploy-pages@')];
-  if (!(pagesUpload.length === 1 && pagesDeploy.length === 1 && pagesUpload[0].with?.name === GPUI_FEED_PAGES_ARTIFACT && pagesDeploy[0].with?.artifact_name === GPUI_FEED_PAGES_ARTIFACT)) fail(`job "feed" must upload and deploy the Pages artifact named ${GPUI_FEED_PAGES_ARTIFACT} (a rerun must not find another attempt's)`);
+  const feedAt = (test) => feedSteps.findIndex((s) => typeof s?.run === 'string' && test(s.run));
+  const feedClone = feedAt((run) => run === PAGES_CLONE);
+  const feedResign = feedAt((run) => run.includes('desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/'));
+  const feedCommit = feedAt((run) => /pages-branch\.mjs commit /.test(run));
+  if (!(feedClone >= 0 && feedResign > feedClone && feedCommit > feedResign)) fail('job "feed" must check the re-signed gpui-alpha/ against the gh-pages checkout after the clone and before the commit');
+  // feed commits to the gh-pages branch; no Pages artifact (checkPagesPushes pins the push).
+  if ((jobs.feed?.steps ?? []).some((s) => typeof s?.uses === 'string' && /^actions\/(?:deploy-pages|upload-pages-artifact)@/.test(s.uses))) fail('job "feed" deploys a Pages artifact; it commits desktop/ to the gh-pages branch');
   const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => /--draft[= ]+false|gh release edit/.test(stepText(s)));
   if (undrafts.length !== 1) fail('exactly one step, publish\'s last, may take the release out of draft');
+  return problems;
+}
+
+/**
+ * The release split (Task 9): Pages is served from the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs).
+ * A job that pushes the branch is one of PAGES_PUSHERS, commits only its own folders, holds the `pages` concurrency
+ * group (pushes never overlap, so each is a fast-forward), asks for contents: read and nothing else (never contents:
+ * write: only the deploy key updates the branch), enters no environment but desktop-release (the protected, main-only
+ * one that holds the deploy key), clones the branch into $RUNNER_TEMP/pages with the read token's credential helper
+ * (PAGES_GIT_ENV), pushes it with exactly PAGES_PUSH in the step PAGES_PUSH_STEP (SSH, the deploy key, pinned host
+ * keys, never --force) whose env is exactly PAGES_PUSH_ENV, then checks the live site. No workflow deploys a Pages
+ * artifact any more. Across every workflow: GH_PAGES_DEPLOY_KEY is named only in those push steps, never beside a
+ * DESKTOP_METADATA_KEY_* secret; no step switches off SSH host-key checking or runs ssh-keyscan; and the pinned
+ * known_hosts file holds exactly github.com's published keys.
+ */
+
+export function checkPagesPushes(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  for (const file of files) {
+    let doc;
+    try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; /* its own check reports invalid YAML */ }
+    if (RELEASE_WORKFLOW_FILES.includes(file) && writesContents(doc?.permissions)) problems.push(`${file}: the workflow grants contents: write; only the jobs that need it ask for it, at job level`);
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const fail = (message) => problems.push(`${file}: job "${name}" ${message}`);
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      if (steps.some((s) => typeof s?.uses === 'string' && PAGES_ACTION.test(s.uses))) fail('deploys a Pages artifact; Pages is served from the gh-pages branch (scripts/pages-branch.mjs)');
+      if (job?.environment === 'github-pages' || job?.environment?.name === 'github-pages') fail('enters the github-pages environment; Pages is served from the gh-pages branch');
+      const pushes = steps.filter((s) => GIT_PUSH.test(String(s?.run ?? '')));
+      const folders = [...new Set(steps.flatMap((s) => [...String(s?.run ?? '').matchAll(PAGES_COMMIT)].map((m) => m[1])))].sort();
+      if (pushes.length === 0 && folders.length === 0) continue;
+      const owned = PAGES_PUSHERS[`${file}:${name}`];
+      if (!owned) { fail(`pushes or commits gh-pages, but no gh-pages folder is its (${Object.keys(PAGES_PUSHERS).join(', ')} are the only ones)`); continue; }
+      if (!drSame(job?.concurrency, PAGES_CONCURRENCY)) fail('pushes gh-pages outside the pages concurrency group (concurrency: { group: pages, cancel-in-progress: false })');
+      if (!drSame(job?.permissions, { contents: 'read' })) fail('pushes gh-pages; its permissions must be exactly {"contents":"read"} (only the deploy key updates gh-pages, never contents: write)');
+      if (job?.environment !== PAGES_ENVIRONMENT) fail(`pushes gh-pages outside environment: ${PAGES_ENVIRONMENT} (the protected main-only environment every gh-pages push runs in)`);
+      if (!drSame(folders, [...owned].sort())) fail(`commits ${folders.join(', ') || 'no folder'}; it owns exactly ${owned.join(', ')}`);
+      const push = pushes.length === 1 ? steps.indexOf(pushes[0]) : -1;
+      if (push < 0 || pushes[0].run !== PAGES_PUSH || pushes[0].name !== PAGES_PUSH_STEP || !drSame(pushes[0].env, PAGES_PUSH_ENV) || pushes[0]['working-directory'] !== PAGES_PUSH_DIR) {
+        fail(`must push once, in the step "${PAGES_PUSH_STEP}", exactly PAGES_PUSH (\`${PAGES_PUSH_TARGET}\` with the deploy key, never --force) in ${PAGES_PUSH_DIR}, with env ${JSON.stringify(PAGES_PUSH_ENV)}`);
+      }
+      const clone = steps.findIndex((s) => s?.run === PAGES_CLONE && drSame(s?.env, PAGES_GIT_ENV));
+      const commit = steps.findIndex((s) => /pages-branch\.mjs commit /.test(String(s?.run ?? '')));
+      const verify = steps.findIndex((s) => /desktop-gpui-pages\.mjs verify "\$RUNNER_TEMP\/pages"/.test(String(s?.run ?? '')));
+      if (!(clone >= 0 && commit > clone && push > commit && verify > push)) fail(`must clone gh-pages (\`${PAGES_CLONE}\`), commit its folder, push, then verify the live site, in that order`);
+    }
+  }
+  return [...problems, ...checkDeployKey(root)];
+}
+
+/** Where a workflow names GH_PAGES_DEPLOY_KEY or switches off SSH host-key checks; and the pinned known_hosts file. */
+export function checkDeployKey(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  const named = (value) => new RegExp(PAGES_DEPLOY_KEY).test(JSON.stringify(value ?? {}));
+  for (const file of files) {
+    let text, doc;
+    try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
+    text.split('\n').forEach((line, i) => {
+      if (SSH_TRUST_ON_FIRST_USE.test(line)) problems.push(`${file}:${i + 1}: switches off SSH host-key checking or scans host keys at run time; github.com's keys are pinned in ${GITHUB_KNOWN_HOSTS_FILE}`);
+    });
+    if (named({ ...doc, jobs: undefined })) problems.push(`${file}: names ${PAGES_DEPLOY_KEY} at workflow level; only the gh-pages push steps may`);
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const { steps = [], ...jobKeys } = job ?? {};
+      if (named(jobKeys)) problems.push(`${file}: job "${name}" names ${PAGES_DEPLOY_KEY} at job level; only its gh-pages push step may`);
+      for (const step of Array.isArray(steps) ? steps : []) {
+        if (!named(step)) continue;
+        const label = step?.name ?? step?.uses ?? String(step?.run ?? '').split('\n')[0];
+        const pusher = Object.hasOwn(PAGES_PUSHERS, `${file}:${name}`) && job?.environment === PAGES_ENVIRONMENT;
+        if (!pusher || step?.name !== PAGES_PUSH_STEP || step?.run !== PAGES_PUSH || !drSame(step?.env, PAGES_PUSH_ENV)) {
+          problems.push(`${file}: job "${name}" step "${label}" names ${PAGES_DEPLOY_KEY}; only the gh-pages push steps (${Object.keys(PAGES_PUSHERS).join(', ')}, in environment: ${PAGES_ENVIRONMENT}) may, exactly as PAGES_PUSH`);
+        }
+        if (/DESKTOP_METADATA_KEY/.test(JSON.stringify(step))) problems.push(`${file}: job "${name}" step "${label}" holds ${PAGES_DEPLOY_KEY} beside a DESKTOP_METADATA_KEY secret; the two keys never share a step`);
+      }
+    }
+  }
+  let hosts = null;
+  try { hosts = readFileSync(join(root, GITHUB_KNOWN_HOSTS_FILE), 'utf8'); } catch { /* reported below */ }
+  if (hosts !== GITHUB_KNOWN_HOSTS.join('\n') + '\n') problems.push(`${GITHUB_KNOWN_HOSTS_FILE}: must hold exactly github.com's published SSH host keys (ed25519, ecdsa, rsa), one line each`);
+  return problems;
+}
+
+/**
+ * Who can reach the desktop-release environment's secrets (DESKTOP_METADATA_KEY_A, GH_PAGES_DEPLOY_KEY), across every
+ * workflow (security re-review of the deploy key): the per-workflow checks name the secrets they allow, but any job
+ * that enters the environment receives all of them, and `toJSON(secrets)` or `secrets[...]` reads one without naming
+ * it. So only the `file:job` pairs of DESKTOP_RELEASE_JOBS may enter desktop-release (as a string, as `{ name }`, in any
+ * case), no job anywhere names its environment through an expression, no workflow reads `toJSON(secrets)`,
+ * `secrets[...]` or `secrets.*`, no job calls a reusable workflow but a local ./.github/workflows/ file, and no
+ * workflow with a job in an environment runs on pull_request_target.
+ */
+export const DESKTOP_RELEASE_JOBS = Object.freeze([
+  'desktop-sign.yml:build-mac',
+  'desktop-sign.yml:sign',
+  'desktop-sign.yml:feed',
+  'releases-feed.yml:sign',
+  'releases-feed.yml:pages',
+]);
+const SECRETS_BY_EXPRESSION = [
+  { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
+  { re: /\bsecrets\s*\[/, what: 'secrets[...]' },
+  { re: /\bsecrets\s*\.\s*\*/, what: 'secrets.*' },
+];
+/** The trigger names of a workflow's `on:` (a string, a list or a map). */
+const triggerNames = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === 'object' ? Object.keys(on) : []);
+
+export function checkSecretsReach(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  for (const file of files) {
+    let text, doc;
+    try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
+    text.split('\n').forEach((line, i) => {
+      const code = line.replace(/^\s*#.*$/, '');
+      for (const { re, what } of SECRETS_BY_EXPRESSION) {
+        if (re.test(code)) problems.push(`${file}:${i + 1}: reads ${what}; a step names each secret it needs in its env`);
+      }
+    });
+    let environments = false;
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      // A reusable workflow from another repository runs code this repository does not pin or check.
+      if (job && typeof job === 'object' && Object.hasOwn(job, 'uses') && !(typeof job.uses === 'string' && /^\.\/\.github\/workflows\/[^/@]+\.ya?ml$/.test(job.uses))) {
+        problems.push(`${file}: job "${name}" calls a reusable workflow that is not a local ./.github/workflows/ file`);
+      }
+      if (!job || typeof job !== 'object' || !Object.hasOwn(job, 'environment')) continue;
+      environments = true;
+      const env = job.environment;
+      const envName = typeof env === 'string' ? env : env && typeof env === 'object' ? env.name : undefined;
+      if (typeof envName !== 'string' || envName.includes('${{') || JSON.stringify(env).includes('${{')) {
+        problems.push(`${file}: job "${name}" names its environment through an expression or not as a plain name; environments are named literally`);
+        continue;
+      }
+      if (envName.trim().toLowerCase() === PAGES_ENVIRONMENT && !DESKTOP_RELEASE_JOBS.includes(`${file}:${name}`)) {
+        problems.push(`${file}: job "${name}" enters environment: ${PAGES_ENVIRONMENT}, which holds the release keys; only ${DESKTOP_RELEASE_JOBS.join(', ')} may`);
+      }
+    }
+    if (environments && triggerNames(doc?.on).includes('pull_request_target')) {
+      problems.push(`${file}: runs on pull_request_target and has a job in an environment; a pull request's code must never reach an environment's secrets`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * releases-feed.yml (release split, Task 9): the releases feed, re-signed when either product's release completes. A
+ * shared workflow, so a server release starts no desktop workflow. Pinned: the triggers (completed runs of the server
+ * release and the desktop sign workflows, by their names, plus a plain dispatch for recovery), no workflow token,
+ * concurrency or env, the two jobs, sign's condition (a successful triggering run, or a dispatch on main) and its
+ * main-file check, sign in desktop-release with DESKTOP_METADATA_KEY_A named once, in its network-free signing step,
+ * pages in the pages concurrency group (checkPagesPushes), and the old releases-sign steps. Across every workflow, only
+ * desktop-sign.yml's and this workflow's sign jobs name the key.
+ */
+export const RELEASES_FEED_FILE = 'releases-feed.yml';
+export const RELEASES_FEED_JOBS = ['sign', 'pages'];
+export const RELEASES_FEED_SIGN_IF = "(github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')";
+/** The jobs, across every workflow, that may name DESKTOP_METADATA_KEY_A. */
+export const METADATA_KEY_HOLDERS = ['desktop-sign.yml:sign', 'releases-feed.yml:sign'];
+const RELEASES_FEED_PERMISSIONS = { sign: { contents: 'read' }, pages: { contents: 'read' } };
+const RELEASES_FEED_KEY_STEP = 'Sign the releases feed (the only step with DESKTOP_METADATA_KEY_A)';
+export const RELEASES_FEED_STEP_ENV = {
+  sign: {
+    'node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"': { GH_TOKEN: '${{ github.token }}' },
+    'node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' },
+  },
+  pages: {
+    [PAGES_CLONE]: PAGES_GIT_ENV,
+    [PAGES_PUSH]: PAGES_PUSH_ENV,
+    'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop': { GH_TOKEN: '${{ github.token }}' },
+  },
+};
+export const RELEASES_FEED_STEPS = {
+  sign: [
+    'test "$GITHUB_REF" = refs/heads/main',
+    'test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/releases-feed.yml@refs/heads/main"',
+    'run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"',
+    'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"',
+    'run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"',
+    'releases-signed-feed',
+  ],
+  pages: [
+    'releases-signed-feed',
+    'run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/signed/releases.json" "$RUNNER_TEMP/signed/releases.json.sig"',
+    `run: ${PAGES_CLONE}`,
+    'run: node scripts/desktop-gpui-pages.mjs releases-folder "$RUNNER_TEMP/signed" "$RUNNER_TEMP/pages/releases" "$RUNNER_TEMP/folders/releases"',
+    'run: node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" releases "$RUNNER_TEMP/folders/releases" "releases re-signed"',
+    PAGES_PUSH_TARGET,
+    // Also the live desktop feed it does not commit: a desktop-sign feed job cancelled in the pages group is caught here.
+    'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop',
+  ],
+};
+
+/** Every `file:job` that names DESKTOP_METADATA_KEY_A anywhere in the job. */
+function metadataKeyHolders(root) {
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
+  const holders = [];
+  for (const file of files) {
+    let doc;
+    try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; }
+    if (expressions(JSON.stringify({ ...doc, jobs: undefined })).some((e) => /DESKTOP_METADATA_KEY_A/.test(e))) holders.push(`${file}:(workflow)`);
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      if (/DESKTOP_METADATA_KEY_A/.test(JSON.stringify(job ?? {}))) holders.push(`${file}:${name}`);
+    }
+  }
+  return holders;
+}
+
+export function checkReleasesFeedWorkflow(root) {
+  const file = RELEASES_FEED_FILE;
+  const problems = [];
+  const fail = (message) => problems.push(`${file}: ${message}`);
+  let text, doc;
+  try {
+    text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
+    doc = yaml.load(text);
+  } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
+  text.split('\n').forEach((line, i) => {
+    checkActionReference(line, file, i + 1, problems);
+    for (const { re, what } of FORBIDDEN) {
+      if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
+    }
+    if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
+  });
+  // Both products' release workflows, by their own names, so renaming one cannot silently unhook this one.
+  const nameOf = (other, fallback) => { try { return yaml.load(readFileSync(join(root, '.github', 'workflows', other), 'utf8'))?.name ?? fallback; } catch { return fallback; } };
+  const triggers = [nameOf('server-release.yml', 'server release'), nameOf('desktop-sign.yml', 'desktop sign')];
+  if (doc?.name !== 'releases feed') fail('must be named "releases feed"');
+  if (!drSame(doc?.on, { workflow_run: { workflows: triggers, types: ['completed'] }, workflow_dispatch: null })) {
+    fail(`must run only on workflow_run of ${JSON.stringify(triggers)}, types [completed], and a plain workflow_dispatch (no inputs)`);
+  }
+  if (expressions(text).some((e) => /\binputs\b|github\.event\.inputs/.test(e))) fail('reads a dispatch input; the dispatch takes none');
+  if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
+  if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; only the pages job holds a group');
+  if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
+  for (const expr of expressions(text)) {
+    if (/toJSON\s*\(\s*secrets\b/i.test(expr)) fail('toJSON(secrets) exposes every secret');
+    if (/\bgithub\.event\.workflow_run\.(head_sha|head_branch|head_repository|pull_requests|head_commit)/.test(expr)) fail(`trusts the triggering run's ${expr.trim()}; it re-derives everything from the API`);
+  }
+  const jobs = doc?.jobs ?? {};
+  if (!drSame(Object.keys(jobs), RELEASES_FEED_JOBS)) fail(`jobs must be exactly ${RELEASES_FEED_JOBS.join(', ')}, in that order`);
+  const sign = jobs.sign ?? {};
+  const pages = jobs.pages ?? {};
+  if (sign.if !== RELEASES_FEED_SIGN_IF) fail(`job "sign" must carry exactly if: ${RELEASES_FEED_SIGN_IF}`);
+  if (Object.hasOwn(sign, 'needs')) fail('job "sign" needs nothing');
+  if (sign.environment !== 'desktop-release') fail('job "sign" must run in environment: desktop-release (the key\'s main-only environment)');
+  if (Object.hasOwn(sign, 'concurrency')) fail('job "sign" has a concurrency group');
+  if (!drSame([pages.needs ?? []].flat(), ['sign'])) fail('job "pages" must need exactly sign');
+  if (Object.hasOwn(pages, 'if')) fail('job "pages" must carry no job-level if: (it runs only when sign succeeded)');
+  if (pages.environment !== PAGES_ENVIRONMENT) fail(`job "pages" must run in environment: ${PAGES_ENVIRONMENT} (every gh-pages push does)`);
+  if (!drSame(pages.concurrency, PAGES_CONCURRENCY)) fail('job "pages" must hold concurrency group pages, cancel-in-progress: false');
+  const stepText = (step) => [step?.name, step?.run, step?.uses, ...Object.values(step?.with ?? {}), ...Object.values(step?.env ?? {})].filter((v) => typeof v === 'string').join('\n');
+  for (const [name, job] of Object.entries(jobs)) {
+    const steps = Array.isArray(job?.steps) ? job.steps : [];
+    if (!drSame(job?.permissions, RELEASES_FEED_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(RELEASES_FEED_PERMISSIONS[name])}`);
+    for (const [run, env] of Object.entries(RELEASES_FEED_STEP_ENV[name] ?? {})) {
+      const matching = steps.filter((s) => s?.run === run);
+      if (matching.length !== 1 || !drSame(matching[0].env ?? {}, env)) fail(`job "${name}" step \`${run}\` must be one step and must have exactly env ${JSON.stringify(env)}`);
+    }
+    // The one secret, only in the env of sign's signing step; nowhere at job level, in a with:, or in a script.
+    const { steps: _steps, ...jobKeys } = job ?? {};
+    for (const expr of expressions(JSON.stringify(jobKeys))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
+    steps.forEach((step, index) => {
+      const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
+      const { env = {}, ...rest } = step ?? {};
+      for (const expr of expressions(JSON.stringify(rest))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
+      for (const [key, value] of Object.entries(env ?? {})) {
+        for (const expr of expressions(String(value))) {
+          if (!/\bsecrets\b/.test(expr)) continue;
+          const signing = name === 'sign' && step?.name === RELEASES_FEED_KEY_STEP && key === 'DESKTOP_METADATA_KEY_A' && /^\s*secrets\.DESKTOP_METADATA_KEY_A\s*$/.test(expr);
+          const pushing = name === 'pages' && step?.name === PAGES_PUSH_STEP && key === PAGES_DEPLOY_KEY && /^\s*secrets\.GH_PAGES_DEPLOY_KEY\s*$/.test(expr);
+          if (!signing && !pushing) {
+            fail(`job "${name}" step "${label}" names a secret it may not (${key}: \${{${expr}}}); only sign's "${RELEASES_FEED_KEY_STEP}" holds DESKTOP_METADATA_KEY_A and pages' "${PAGES_PUSH_STEP}" GH_PAGES_DEPLOY_KEY`);
+          }
+        }
+      }
+      if (isCheckout(step)) {
+        if (step.with?.['persist-credentials'] !== false) fail(`job "${name}" keeps the checkout's credentials; set persist-credentials: false`);
+        if (step.with?.ref !== undefined) fail(`job "${name}" checks out ref ${step.with.ref}; it runs main's code only`);
+      }
+      if (typeof step?.uses === 'string' && /^actions\/setup-(node|go)@/.test(step.uses) && (Object.hasOwn(step.with ?? {}, 'cache') || step.with?.['package-manager-cache'] !== false)) {
+        fail(`job "${name}" must set package-manager-cache: false and no cache on ${step.uses.split('@')[0]}`);
+      }
+      if (typeof step?.uses === 'string' && step.uses.startsWith('actions/download-artifact@') && (step.with?.['digest-mismatch'] !== 'error' || Object.hasOwn(step.with ?? {}, 'run-id') || Object.hasOwn(step.with ?? {}, 'github-token'))) fail(`job "${name}" downloads an artifact without digest-mismatch: error, or another run's`);
+      if (typeof step?.uses === 'string' && step.uses.startsWith('actions/upload-artifact@') && step.with?.['if-no-files-found'] !== 'error') fail(`job "${name}" uploads an artifact without if-no-files-found: error`);
+    });
+    const all = steps.map(stepText).join('\n');
+    for (const pin of RELEASES_FEED_STEPS[name] ?? []) {
+      if (!all.includes(pin.replace(/^run: /, '')) || (pin.startsWith('run: ') && !steps.some((s) => s?.run === pin.slice(5)))) fail(`job "${name}" lost its pinned step: ${pin}`);
+    }
+  }
+  // sign: the main-file check first, then the keyless vet, the network-free signing step, and the check of its result.
+  const signSteps = sign.steps ?? [];
+  const at = (needle) => signSteps.findIndex((s) => String(s?.run ?? '').includes(needle));
+  const [main, vet, signing, check] = ['$GITHUB_WORKFLOW_REF', 'releases-feed.mjs fetch', 'releases-feed.mjs build', 'releases-feed.mjs verify'].map(at);
+  if (!(main === 0 && vet > main && signing > vet && check > signing)) fail('job "sign" must check main\'s file on main first, then vet (no key), sign (no network) and verify, in that order');
+  if (signSteps.filter((s) => s?.name === RELEASES_FEED_KEY_STEP).length !== 1) fail(`job "sign" lost its signing step "${RELEASES_FEED_KEY_STEP}"`);
+  // Across every workflow: the key is desktop-sign.yml's sign job's and this workflow's sign job's alone.
+  const holders = metadataKeyHolders(root);
+  if (!drSame(holders, METADATA_KEY_HOLDERS)) fail(`DESKTOP_METADATA_KEY_A must be named only in ${METADATA_KEY_HOLDERS.join(' and ')} (found in: ${holders.join(', ') || 'none'})`);
   return problems;
 }
 
@@ -2328,7 +2709,7 @@ export const SCCACHE_JOB_ENV = {
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
 const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
-const SCCACHE_CLEAN_FILES = ['desktop-gpui-release.yml', 'desktop-gpui-sign.yml', 'release.yml'];
+const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
 /** A step that compiles: cargo or wasm-pack on a command line (the install-ci-tool.sh downloads are prebuilt binaries). */
@@ -2370,7 +2751,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

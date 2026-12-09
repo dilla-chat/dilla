@@ -29,7 +29,7 @@ func TestTheTestFeedVerifiesUnderItsOwnKey(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	const notes = "## Fixes\n\n- <b> & \"quotes\""
 	entries := []feedEntry{
-		{Tag: "v1.1.0", Kind: "server", Version: "1.1.0", Title: "dilla 1.1.0", PublishedAt: now.Add(-time.Hour).Unix(), Body: notes},
+		{Tag: "server-v1.1.0", Kind: "server", Version: "1.1.0", Title: "dilla 1.1.0", PublishedAt: now.Add(-time.Hour).Unix(), Body: notes},
 		{Tag: "desktop-gpui-v0.9.0", Kind: "desktop", Version: "0.9.0", Title: "dilla desktop 0.9.0", PublishedAt: now.Unix(), Body: ""},
 	}
 	if err := f.publish(entries, now); err != nil {

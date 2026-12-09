@@ -53,7 +53,7 @@ case "$tool" in
     prefix=
     binaries=(sqlc)
     ;;
-  # The GPUI desktop release (desktop-gpui-release.yml). appimagetool is itself an AppImage (a single file, run with
+  # The GPUI desktop release (desktop-release.yml). appimagetool is itself an AppImage (a single file, run with
   # APPIMAGE_EXTRACT_AND_RUN=1 where there is no FUSE). Its 1.9.1 release asset reports "continuous build (git version
   # 8c8c91f)" but is the dated 1.9.1 release, never the moving `continuous` tag. appimagetool would fetch the AppImage
   # runtime from type2-runtime's `continuous` release at build time; appimage-runtime pins the dated one instead, and

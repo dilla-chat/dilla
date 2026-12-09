@@ -112,7 +112,7 @@ const GO = shippedPatterns('go mod download');
 const retried = async (patterns, output) => (await retryOn({ patterns, attempts: 3, waitMs: 0, run: sequence({ code: 1, output }, { code: 0, output: '' }).run, sleep: noSleep })).attempts > 1;
 
 test('the shipped pattern sets come from the workflows that run the wrapped commands', () => {
-  assert.deepEqual(GO.files, ['desktop-gpui.yml', 'release.yml', 'server.yml']);
+  assert.deepEqual(GO.files, ['desktop-gpui.yml', 'server-release.yml', 'server.yml']);
 });
 
 test('the Go download retries a proxy 5xx, a rate limit and transport errors', async () => {

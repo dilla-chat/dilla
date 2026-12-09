@@ -29,7 +29,7 @@ test('a changed publisher archive is refused before extraction', () => {
   }
 });
 
-// The GPUI desktop release's packaging tools (desktop-gpui-release.yml): each refuses a changed asset.
+// The GPUI desktop release's packaging tools (desktop-release.yml): each refuses a changed asset.
 for (const tool of ['appimagetool', 'appimage-runtime', 'nfpm']) {
   test(`a changed ${tool} asset is refused before it is installed`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'dilla-tool-test-'));

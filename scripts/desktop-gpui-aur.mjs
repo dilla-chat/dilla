@@ -4,24 +4,25 @@
 // (`git show desktop-v0.1.0-beta.5:packages/desktop/scripts/build-native-linux-packages.mjs`).
 //
 // The recipe is `dilla-bin` (provides and conflicts `dilla`, as beta.5's did) and installs the release's own tar.gz,
-// pinned by its SHA-256, into the same layout as the deb and rpm: /opt/Dilla/dilla-desktop, /usr/bin/dilla-desktop,
+// downloaded from the release's tag (desktop-v<version>, or desktop-gpui-v<version> in the old format: the caller names
+// it, release split) and pinned by its SHA-256, into the same layout as the deb and rpm: /opt/Dilla/dilla-desktop, /usr/bin/dilla-desktop,
 // the desktop entry, metainfo and icons under /usr/share.
 //
 // The release version also maps to the deb and rpm versions here, so each orders above beta.5's (0.1.0-beta.5):
 //   0.2.0-alpha.N -> deb 0.2.0~alpha.N-1, rpm 0.2.0-0.alpha.N.1, AUR 0.2.0alphaN-1
 //
 // Usage:
-//   desktop-gpui-aur.mjs versions <version>                 prints DEB_VERSION, DEB_RELEASE, RPM_VERSION, RPM_RELEASE
-//   desktop-gpui-aur.mjs recipe <version> <tarball> <out-dir>  writes <out-dir>/dilla-<v>-linux-x64.aur.tar.gz
-//   desktop-gpui-aur.mjs verify <version> <tarball> <recipe>   checks a recipe archive pins exactly that tarball
+//   desktop-gpui-aur.mjs versions <version>                       prints DEB_VERSION, DEB_RELEASE, RPM_VERSION, RPM_RELEASE
+//   desktop-gpui-aur.mjs recipe <version> <tarball> <out-dir> <tag>  writes <out-dir>/dilla-<v>-linux-x64.aur.tar.gz
+//   desktop-gpui-aur.mjs verify <version> <tarball> <recipe> <tag>   checks a recipe archive pins exactly that tarball and tag
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { lstat, open, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { checkTag } from './desktop-gpui-feed.mjs';
 
 export const REPOSITORY = 'https://github.com/dilla-chat/dilla';
-export const TAG_PREFIX = 'desktop-gpui-v';
 export const DEPENDS = ['glibc', 'gcc-libs', 'libxcb', 'libxkbcommon', 'libxkbcommon-x11', 'alsa-lib', 'libpipewire', 'glib2', 'vulkan-icd-loader', 'wayland', 'libx11', 'libdrm', 'mesa', 'xdg-utils', 'hicolor-icon-theme'];
 export const OPTDEPENDS = [
   'gnome-keyring: the Secret Service Dilla stores its database key in (required unless kwallet or keepassxc provides it)',
@@ -46,11 +47,16 @@ export function linuxPackageVersion(version) {
 export const tarballName = (version) => `dilla-${version}-linux-x64.tar.gz`;
 export const recipeName = (version) => `dilla-${version}-linux-x64.aur.tar.gz`;
 
-export function aurRecipe(version, sha256) {
+/** The release tag, which must name `version` (desktop-gpui-v<version>, or desktop-v<version> from 0.2.0 on). */
+function releaseTag(tag, version) {
+  try { return checkTag(tag, version); } catch { throw new Error('the release tag does not name the version'); }
+}
+
+export function aurRecipe(version, sha256, tag) {
   const v = linuxPackageVersion(version);
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('invalid tarball SHA-256');
   const name = tarballName(version);
-  const url = `${REPOSITORY}/releases/download/${TAG_PREFIX}${version}/${name}`;
+  const url = `${REPOSITORY}/releases/download/${releaseTag(tag, version)}/${name}`;
   const q = (s) => `'${s}'`;
   const pkgbuild = `# Generated from the exact Dilla release tarball by scripts/desktop-gpui-aur.mjs. A release asset only:
 # nothing publishes it to the AUR. Review before you build it.
@@ -144,8 +150,8 @@ export function recipeArchive(files) {
 
 // Observe only the two bounded regular tar members; never extract or execute a recipe from a candidate. Canonical
 // content pins the accepted release tarball.
-export async function verifyAurRecipe(version, tarball, archive) {
-  const expected = aurRecipe(version, await sha256Of(tarball));
+export async function verifyAurRecipe(version, tarball, archive, tag) {
+  const expected = aurRecipe(version, await sha256Of(tarball), tag);
   const info = await lstat(archive);
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size < 1 || info.size > 65536) throw new Error('invalid AUR recipe archive');
   const handle = await open(archive, 'r');
@@ -185,12 +191,13 @@ export async function verifyAurRecipe(version, tarball, archive) {
 }
 
 // Takes the release's own tarball; never downloads anything or pushes anywhere.
-export async function writeAurRecipe(version, tarball, outDir) {
+export async function writeAurRecipe(version, tarball, outDir, tag) {
   linuxPackageVersion(version);
+  releaseTag(tag, version);
   if (basename(tarball) !== tarballName(version)) throw new Error('tarball file name does not match the version');
   const archive = join(outDir, recipeName(version));
-  await writeFile(archive, recipeArchive(aurRecipe(version, await sha256Of(tarball))), { flag: 'wx' });
-  await verifyAurRecipe(version, tarball, archive);
+  await writeFile(archive, recipeArchive(aurRecipe(version, await sha256Of(tarball), tag)), { flag: 'wx' });
+  await verifyAurRecipe(version, tarball, archive, tag);
   return archive;
 }
 
@@ -200,13 +207,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (command === 'versions' && args.length === 1) {
     const v = linuxPackageVersion(args[0]);
     console.log(`DEB_VERSION=${v.deb.version}\nDEB_RELEASE=${v.deb.release}\nRPM_VERSION=${v.rpm.version}\nRPM_RELEASE=${v.rpm.release}\nAUR_PKGVER=${v.aur.pkgver}`);
-  } else if (command === 'recipe' && args.length === 3) {
-    console.log(await writeAurRecipe(args[0], resolve(args[1]), resolve(args[2])));
-  } else if (command === 'verify' && args.length === 3) {
-    await verifyAurRecipe(args[0], resolve(args[1]), resolve(args[2]));
+  } else if (command === 'recipe' && args.length === 4) {
+    console.log(await writeAurRecipe(args[0], resolve(args[1]), resolve(args[2]), args[3]));
+  } else if (command === 'verify' && args.length === 4) {
+    await verifyAurRecipe(args[0], resolve(args[1]), resolve(args[2]), args[3]);
     console.log('the AUR recipe pins the release tarball');
   } else {
-    console.error('usage: desktop-gpui-aur.mjs versions VERSION | recipe VERSION TARBALL OUT_DIR | verify VERSION TARBALL RECIPE');
+    console.error('usage: desktop-gpui-aur.mjs versions VERSION | recipe VERSION TARBALL OUT_DIR TAG | verify VERSION TARBALL RECIPE TAG');
     process.exit(1);
   }
 }
