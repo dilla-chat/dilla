@@ -3,8 +3,9 @@
 # and nothing else: the out-dir must be empty, and the script fails if the setup is missing at the end.
 #
 # Order: check the binary is a release build with no test-only code, that its CRT is linked statically (no
-# VCRUNTIME140.dll in `dumpbin /dependents`; build with RUSTFLAGS="-C target-feature=+crt-static") and that --version
-# names the release, stage the binary, the icon and the licence bundle, then run iscc.
+# VCRUNTIME140.dll in `dumpbin /dependents`; build with RUSTFLAGS="-C target-feature=+crt-static"), that it is a GUI
+# program (PE subsystem 2, no console window) and that --version names the release (read through a pipe, which a GUI
+# program writes to as a console one does), stage the binary, the icon and the licence bundle, then run iscc.
 #
 # Usage: desktop-gpui-package-win.ps1 -Version <version> -Binary <dilla-desktop.exe> -OutDir <dir>
 # Environment:
@@ -88,9 +89,28 @@ if ($LASTEXITCODE -ne 0) { Fail "dumpbin /dependents failed (exit $LASTEXITCODE)
 $dependents | ForEach-Object { Write-Host $_ }
 if ($dependents -match '(?i)VCRUNTIME|MSVCP|api-ms-win-crt') { Fail "$Binary depends on the dynamic C runtime; build with RUSTFLAGS='-C target-feature=+crt-static'" }
 
+# 2b: a GUI program (main.rs's windows_subsystem): a console-subsystem binary opens a console window beside Dilla, and
+# closing it closes the app. The PE optional header's Subsystem field (offset 68, the same in PE32 and PE32+) must be
+# 2, IMAGE_SUBSYSTEM_WINDOWS_GUI; 3 is the console.
+$pe = [System.IO.File]::ReadAllBytes($Binary)
+$peOffset = [System.BitConverter]::ToInt32($pe, 0x3C)
+if ($pe[0] -ne 0x4D -or $pe[1] -ne 0x5A -or [System.BitConverter]::ToUInt32($pe, $peOffset) -ne 0x00004550) { Fail "$Binary is not a PE image" }
+$subsystem = [System.BitConverter]::ToUInt16($pe, $peOffset + 24 + 68)
+if ($subsystem -ne 2) { Fail "$Binary has PE subsystem $subsystem, not 2 (GUI): a console window would open beside Dilla" }
+Write-Host "desktop-gpui-package-win: PE subsystem $subsystem (GUI)"
+
 # 3: --version names this release ("Dilla <version> (<commit>)").
-$reported = (& $Binary --version) -join "`n"
-if ($LASTEXITCODE -ne 0) { Fail "$Binary --version failed (exit $LASTEXITCODE)" }
+# Through Start-Process -Wait and files: PowerShell's `& $Binary` does not wait for a GUI program, closes the pipe
+# early and leaves $LASTEXITCODE stale.
+$versionOut = [System.IO.Path]::GetTempFileName()
+$versionErr = [System.IO.Path]::GetTempFileName()
+try {
+  $run = Start-Process -FilePath $Binary -ArgumentList '--version' -Wait -NoNewWindow -PassThru -RedirectStandardOutput $versionOut -RedirectStandardError $versionErr
+  if ($run.ExitCode -ne 0) { Fail "$Binary --version failed (exit $($run.ExitCode)): $(Get-Content -Raw -LiteralPath $versionErr)" }
+  $reported = "$(Get-Content -Raw -LiteralPath $versionOut)".Trim()
+} finally {
+  Remove-Item -Force -LiteralPath $versionOut, $versionErr -ErrorAction SilentlyContinue
+}
 if ($reported -notmatch "^Dilla $([regex]::Escape($Version)) ") { Fail "--version says '$reported', not Dilla $Version" }
 
 # 4: the stage folder iscc packs: the binary, the icon, the licence bundle.

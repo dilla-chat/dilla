@@ -7,6 +7,9 @@
 //!   `pulseaudio` crate.
 //! - File: [`log_path`] per OS; rotated to `<name>.1` past [`ROTATE_BYTES`] (one old file kept). When the file can't be
 //!   opened the logger keeps stderr alone.
+//! - Stderr: best effort. On Windows the release binary is a GUI program (`main.rs`'s `windows_subsystem`): launched
+//!   from the Start menu or at login it has no stderr, std's writes to the missing handle succeed as no-ops, and the
+//!   file is the log. A failed stderr write (a closed pipe) is ignored, never a panic.
 //! - Lines: `<RFC 3339 local time> <LEVEL> <target>: <message>`.
 //!
 //! PRIVACY: dilla is end-to-end encrypted. A log call never carries message text, keys, tokens, passwords or recovery
@@ -596,7 +599,9 @@ impl Logger {
         let file = path.and_then(|p| match FileSink::open(p) {
             Ok(sink) => Some(Mutex::new(sink)),
             Err(e) => {
-                eprintln!("{}", unopened_line(&e));
+                // Not `eprintln!`, which panics when the write fails (a closed pipe). A Windows GUI launch has no
+                // stderr at all; std reports those writes as done.
+                let _ = writeln!(std::io::stderr().lock(), "{}", unopened_line(&e));
                 None
             }
         });
