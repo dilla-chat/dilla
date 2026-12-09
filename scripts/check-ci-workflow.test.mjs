@@ -2851,6 +2851,10 @@ test('the releases-only dispatch skips the build jobs', () => {
   // The feed job builds the site of its mode: a desktop run's new gpui-alpha/, or the live one on a dispatch.
   assertReported(gpuiSignProblems(inJob('feed', "        if: github.event_name == 'workflow_dispatch'\n        run: node scripts/desktop-gpui-pages.mjs build-releases", '        run: node scripts/desktop-gpui-pages.mjs build-releases')), 'job "feed" builds');
   assertReported(gpuiSignProblems(inJob('feed', "        if: github.event_name == 'workflow_run'\n        run: node scripts/desktop-gpui-pages.mjs build ", "        if: github.event_name == 'workflow_dispatch'\n        run: node scripts/desktop-gpui-pages.mjs build ")), 'job "feed" builds');
+  // A rerun of feed must not find the first attempt's artifact: both steps name the artifact per run attempt.
+  assertReported(gpuiSignProblems(inJob('feed', '          name: github-pages-${{ github.run_attempt }}\n', '')), 'job "feed" must upload and deploy the Pages artifact');
+  assertReported(gpuiSignProblems(inJob('feed', '          artifact_name: github-pages-${{ github.run_attempt }}\n', '')), 'job "feed" must upload and deploy the Pages artifact');
+  assertReported(gpuiSignProblems(inJob('feed', '          artifact_name: github-pages-${{ github.run_attempt }}\n', '          artifact_name: github-pages\n')), 'job "feed" must upload and deploy the Pages artifact');
   // And nothing reported on the real file.
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
 });

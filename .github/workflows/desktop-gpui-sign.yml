@@ -553,12 +553,17 @@ jobs:
       - name: Build the Pages site, releases only (the live beta/ and gpui-alpha/ files byte for byte, plus releases/)
         if: github.event_name == 'workflow_dispatch'
         run: node scripts/desktop-gpui-pages.mjs build-releases "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
+      # The artifact is named per run attempt: a rerun of this job found two `github-pages` artifacts and failed, so each
+      # attempt uploads and deploys its own.
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/site
       - name: Deploy the feed to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
       # Feed jobs share one concurrency group, where a queued job cancels the pending one: this fails loudly when the
       # deploy lacks the newest vetted desktop feed or releases (a cancelled feed job), naming the recovery.
       - name: The live site serves the built files and the newest vetted releases

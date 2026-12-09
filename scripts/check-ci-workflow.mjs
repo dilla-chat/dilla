@@ -2116,6 +2116,9 @@ export const GPUI_FEED_BUILD_IF = {
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
 export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
+/** The Pages artifact of one run attempt of feed: a rerun must not find another attempt's `github-pages`. */
+export const GPUI_FEED_PAGES_ARTIFACT = 'github-pages-${{ github.run_attempt }}';
+
 export const GPUI_SIGN_STEPS = {
   gate: [
     'run: node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"',
@@ -2308,6 +2311,9 @@ export function checkDesktopGpuiSignWorkflow(root) {
     const builds = feedSteps.filter((s) => s?.run === run);
     if (builds.length !== 1 || builds[0].if !== condition) fail(`job "feed" builds the site with \`${run}\` in exactly one step, with exactly if: ${condition}`);
   }
+  const pagesSteps = (prefix) => feedSteps.filter((s) => typeof s?.uses === 'string' && s.uses.startsWith(prefix));
+  const [pagesUpload, pagesDeploy] = [pagesSteps('actions/upload-pages-artifact@'), pagesSteps('actions/deploy-pages@')];
+  if (!(pagesUpload.length === 1 && pagesDeploy.length === 1 && pagesUpload[0].with?.name === GPUI_FEED_PAGES_ARTIFACT && pagesDeploy[0].with?.artifact_name === GPUI_FEED_PAGES_ARTIFACT)) fail(`job "feed" must upload and deploy the Pages artifact named ${GPUI_FEED_PAGES_ARTIFACT} (a rerun must not find another attempt's)`);
   const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => /--draft[= ]+false|gh release edit/.test(stepText(s)));
   if (undrafts.length !== 1) fail('exactly one step, publish\'s last, may take the release out of draft');
   return problems;
