@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dilla_client::state::{ChannelId, MessageId};
 use gpui::{
@@ -18,8 +19,10 @@ use crate::strings::t;
 
 /// A run of glyphs that are text: chars `start..start + len` of the copy text, one `advance` apart from `x`, on a line
 /// box `top..top + height` (body-local px). `scroller`: the index of the scroll box it sits in (T8), `None` in the body.
-/// A run of spaces hung at a soft wrap has `advance` 0: it is text, but takes no room.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A run of spaces hung at a soft wrap has `advance` 0: it is text, but takes no room. `offsets`: where the run's text
+/// has a glyph the mono face lacks (emoji, CJK), the x of each char boundary from `x` as the line paints it
+/// (`text::run_offsets`, `len + 1` entries); `None`: the mono arithmetic.
+#[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
     pub start: usize,
     pub len: usize,
@@ -27,7 +30,57 @@ pub struct GlyphRun {
     pub top: f32,
     pub height: f32,
     pub advance: f32,
+    pub offsets: Option<Arc<[f32]>>,
     pub scroller: Option<usize>,
+}
+
+impl GlyphRun {
+    /// The x of the boundary before the run's char `i` (`i` clamped to the run's end).
+    pub fn x_at(&self, i: usize) -> f32 {
+        let i = i.min(self.len);
+        match &self.offsets {
+            Some(o) => self.x + o.get(i).or(o.last()).copied().unwrap_or(0.0),
+            None => self.x + i as f32 * self.advance,
+        }
+    }
+
+    /// How wide the run is drawn.
+    pub fn width(&self) -> f32 {
+        self.span(0, self.len)
+    }
+
+    /// How wide the run's chars `a..b` are drawn (the mono arithmetic exactly as before, where there are no offsets).
+    fn span(&self, a: usize, b: usize) -> f32 {
+        match &self.offsets {
+            None => self.advance * b.min(self.len).saturating_sub(a) as f32,
+            Some(_) => self.x_at(b) - self.x_at(a),
+        }
+    }
+
+    /// Whether the run takes room on its line (a hung space or a hidden code row takes none).
+    pub fn takes_room(&self) -> bool {
+        self.width() > 0.0
+    }
+
+    /// The boundary nearest `dx` px from the run's x; a tie goes to the later one (the mono half-cell rounding).
+    pub fn index_at(&self, dx: f32) -> usize {
+        match &self.offsets {
+            None => ((dx / self.advance + 0.5).floor().max(0.0) as usize).min(self.len),
+            Some(_) => {
+                // The first boundary at or past the point, or the one before it when that is strictly nearer.
+                let after = (0..=self.len)
+                    .find(|&i| self.x_at(i) - self.x >= dx)
+                    .unwrap_or(self.len);
+                if after > 0
+                    && dx - (self.x_at(after - 1) - self.x) < (self.x_at(after) - self.x) - dx
+                {
+                    after - 1
+                } else {
+                    after
+                }
+            }
+        }
+    }
 }
 
 /// A body's copy text and where its glyphs are. `Debug` prints the run count only: the text is a message's.
@@ -50,9 +103,10 @@ pub fn selection_rects(runs: &[GlyphRun], range: &Range<usize>) -> Vec<Bounds<Pi
         .filter_map(|r| {
             let a = r.start.max(range.start);
             let b = (r.start + r.len).min(range.end);
-            let w = r.advance * b.saturating_sub(a) as f32;
+            let (ia, ib) = (a.saturating_sub(r.start), b.saturating_sub(r.start));
+            let w = r.span(ia, ib);
             (a < b && w > 0.0).then(|| Bounds {
-                origin: point(px(r.x + (a - r.start) as f32 * r.advance), px(r.top)),
+                origin: point(px(r.x_at(ia)), px(r.top)),
                 size: size(px(w), px(r.height)),
             })
         })
@@ -261,10 +315,10 @@ pub fn line_at(text: &str, offset: usize) -> Range<usize> {
 
 impl TextMap {
     /// The map of a plain paragraph as `text::paragraph` draws it: `text` is the copy text, and each wrapped line is one
-    /// run at `top = k * lh`, `x = 0`, `advance = size * MONO_ADVANCE`. Spaces hung at a soft wrap are in the copy text
-    /// and are a run of no advance at the end of their line (R9), as in the log.
+    /// run at `top = k * lh`, `x = 0`, `advance = size * MONO_ADVANCE`, its offsets those of the line as drawn. Spaces
+    /// hung at a soft wrap are in the copy text and are a run of no advance at the end of their line (R9), as in the log.
     pub fn paragraph(text: &str, size: Pixels, lh: f32, width: f32) -> TextMap {
-        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, wrap_mono_ranges};
+        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, run_offsets, wrap_mono_ranges};
         let chars: Vec<char> = text.chars().collect();
         let advance = f32::from(size) * MONO_ADVANCE;
         let mut runs = Vec::new();
@@ -272,21 +326,30 @@ impl TextMap {
             .into_iter()
             .enumerate()
         {
-            let run = |start: usize, len: usize, advance: f32| GlyphRun {
+            let run = |start: usize, len: usize, advance: f32, offsets| GlyphRun {
                 start,
                 len,
                 x: 0.0,
                 top: k as f32 * lh,
                 height: lh,
                 advance,
+                offsets,
                 scroller: None,
             };
             if !line.is_empty() {
-                runs.push(run(line.start, line.len(), advance));
+                // The line as `text::paragraph` draws it (its colour shapes nothing).
+                let shown: String = chars[line.clone()].iter().collect();
+                let offsets = run_offsets(&dilla_desktop_ui::text::line(
+                    shown,
+                    size,
+                    lh,
+                    gpui::black(),
+                ));
+                runs.push(run(line.start, line.len(), advance, offsets));
             }
             let hung = chars[line.end..].iter().take_while(|c| **c == ' ').count();
             if hung > 0 {
-                runs.push(run(line.end, hung, 0.0));
+                runs.push(run(line.end, hung, 0.0, None));
             }
         }
         TextMap {
@@ -343,15 +406,9 @@ impl TextMap {
                 .filter(|p| (p.2 - best_top).abs() < 0.5)
                 .collect();
             line.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let visible: Vec<_> = line.iter().filter(|p| p.0.advance > 0.0).collect();
-            match visible
-                .iter()
-                .find(|p| x < p.1 + p.0.advance * p.0.len as f32)
-            {
-                Some(&&&(r, rx, _)) => {
-                    let cells = ((x - rx) / r.advance + 0.5).floor().max(0.0) as usize;
-                    r.start + cells.min(r.len)
-                }
+            let visible: Vec<_> = line.iter().filter(|p| p.0.takes_room()).collect();
+            match visible.iter().find(|p| x < p.1 + p.0.width()) {
+                Some(&&&(r, rx, _)) => r.start + r.index_at(x - rx),
                 None => match visible.last() {
                     Some(&&&(r, ..)) => r.start + r.len,
                     None => best.start,
@@ -765,8 +822,9 @@ fn drag_to(ui: &Entity<MessageUi>, at: Point<Pixels>, cx: &mut App) {
     });
 }
 
-/// While the pointer of a drag is past its pane's top or bottom: that pane's scroll moves toward it by
-/// [`autoscroll_step`] and the head is resolved again at the pointer; another frame is asked for while it moves.
+/// While the pointer of a drag is above the top of its pane's scroll box (held inside the pane) or past the pane's bottom:
+/// that pane's scroll moves toward it by [`autoscroll_step`] and the head is resolved again at the pointer; another frame
+/// is asked for while it moves.
 fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
     let (pane, at) = {
         let u = ui.read(cx);
@@ -784,8 +842,11 @@ fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
     else {
         return;
     };
-    let by = if at.y < bounds.top() {
-        autoscroll_step(f32::from(bounds.top() - at.y))
+    // The upper edge is the top of the box that scrolls, held inside the pane: in the log both are one, in the thread pane
+    // the root sits above the replies' box, so a pointer over the root scrolls the replies up.
+    let top = bounds.top().max(scroll.bounds().top()).min(bounds.bottom());
+    let by = if at.y < top {
+        autoscroll_step(f32::from(top - at.y))
     } else if at.y >= bounds.bottom() {
         -autoscroll_step(f32::from(at.y - bounds.bottom()))
     } else {
@@ -911,20 +972,17 @@ fn point_in_row(
     let g = ui.read(cx).geometry.clone();
     let g = g.borrow();
     let r = g.rows.iter().find(|r| which(r))?;
-    let visible = || r.map.runs.iter().filter(|run| run.advance > 0.0);
+    let visible = || r.map.runs.iter().filter(|run| run.takes_room());
     let (run, x) = match visible().find(|run| (run.start..run.start + run.len).contains(&offset)) {
-        Some(run) => (
-            run,
-            run.x + ((offset - run.start) as f32 + 0.25) * run.advance,
-        ),
+        Some(run) => {
+            let i = offset - run.start;
+            (run, run.x_at(i) + 0.25 * (run.x_at(i + 1) - run.x_at(i)))
+        }
         None => {
             let run = visible()
                 .filter(|run| run.start + run.len <= offset)
                 .max_by_key(|run| run.start)?;
-            (
-                run,
-                run.x + run.len as f32 * run.advance + 0.25 * run.advance,
-            )
+            (run, run.x_at(run.len) + 0.25 * run.advance)
         }
     };
     // A run in a scrolled table sits where the table is scrolled to (its offset is 0 or negative).
@@ -941,6 +999,30 @@ pub fn pane_bounds(window: &Window, cx: &App, pane: Pane) -> Option<Bounds<Pixel
     let ui = super::ui::handle(window, cx)?;
     let g = ui.read(cx).geometry.clone();
     g.borrow().pane(pane).map(|p| p.bounds)
+}
+
+/// Test seam (automation builds): log row `key`'s body box (window px) in the last frame.
+#[cfg(feature = "automation")]
+pub fn row_body(window: &Window, cx: &App, key: &str) -> Option<Bounds<Pixels>> {
+    let ui = super::ui::handle(window, cx)?;
+    let g = ui.read(cx).geometry.clone();
+    let g = g.borrow();
+    g.rows
+        .iter()
+        .find(|r| r.key == key && r.pane == Pane::Log)
+        .map(|r| r.body)
+}
+
+/// Test seam (automation builds): the thread pane's replies' scroll offset (0 at their top) in the last frame.
+#[cfg(feature = "automation")]
+pub fn thread_scroll_y(window: &Window, cx: &App) -> Option<f32> {
+    let ui = super::ui::handle(window, cx)?;
+    let g = ui.read(cx).geometry.clone();
+    let g = g.borrow();
+    g.panes
+        .iter()
+        .find(|p| matches!(p.pane, Pane::Thread(_)))
+        .map(|p| f32::from(p.scroll.offset().y))
 }
 
 /// Test seam (automation builds): the keys of the rows the last frame drew, in every pane.
@@ -1253,6 +1335,7 @@ mod tests {
             top,
             height: 10.0,
             advance: 10.0,
+            offsets: None,
             scroller: None,
         };
         TextMap {
@@ -1287,6 +1370,7 @@ mod tests {
                 top: 0.0,
                 height: 10.0,
                 advance: 10.0,
+                offsets: None,
                 scroller: None,
             }],
         };
@@ -1305,6 +1389,7 @@ mod tests {
             top: 0.0,
             height: 10.0,
             advance,
+            offsets: None,
             scroller: None,
         };
         // "ab" then a hung space (1 char, no advance) at the end of the line.
@@ -1492,6 +1577,7 @@ mod tests {
                     top: 0.0,
                     height: 20.0,
                     advance: 10.0,
+                    offsets: None,
                     scroller: None,
                 }],
             }),
@@ -1722,5 +1808,118 @@ mod tests {
         assert_eq!((hung[0].start, hung[0].len), (2, 2));
         // A point past the first line's glyphs lands after "b", not after the hung spaces.
         assert_eq!(map.offset_at(100.0, 2.0, &[]), 2);
+    }
+
+    /// A run whose glyphs were shaped: four chars at boundaries 0, 7.5, 25, 32.5 and 40 from x 10.
+    fn shaped_run() -> GlyphRun {
+        GlyphRun {
+            start: 0,
+            len: 4,
+            x: 10.0,
+            top: 0.0,
+            height: 10.0,
+            advance: 7.5,
+            offsets: Some([0.0, 7.5, 25.0, 32.5, 40.0].into()),
+            scroller: None,
+        }
+    }
+
+    #[test]
+    fn a_shaped_run_fills_its_shaped_boxes() {
+        let run = shaped_run();
+        let rects = selection_rects(std::slice::from_ref(&run), &(1..3));
+        assert_eq!(rects.len(), 1);
+        assert_eq!(f32::from(rects[0].origin.x), 17.5);
+        assert_eq!(f32::from(rects[0].size.width), 25.0);
+        assert_eq!(run.x_at(4), 50.0);
+        assert_eq!(run.x_at(9), 50.0, "clamped to the run's end");
+    }
+
+    #[test]
+    fn a_point_lands_on_the_nearest_shaped_boundary() {
+        let m = TextMap {
+            text: "a😀bc".into(),
+            chars: 4,
+            runs: vec![shaped_run()],
+        };
+        // The emoji's box is 7.5..25 from the run's x (17.5 wide): its middle is 8.75 in.
+        assert_eq!(m.offset_at(10.0 + 7.5 + 8.0, 5.0, &[]), 1);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 2.0, 5.0, &[]), 1);
+        // The middle is a tie: it goes to the later boundary, as anything past the middle does.
+        assert_eq!(m.offset_at(10.0 + 7.5 + 8.75, 5.0, &[]), 2);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 9.0, 5.0, &[]), 2);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 12.0, 5.0, &[]), 2);
+        assert_eq!(m.offset_at(10.0 + 44.0, 5.0, &[]), 4);
+    }
+
+    #[test]
+    fn a_mono_run_hits_exactly_as_before() {
+        let (rx, adv, len) = (3.0_f32, 7.5_f32, 6_usize);
+        let m = TextMap {
+            text: "abcdef".into(),
+            chars: len,
+            runs: vec![GlyphRun {
+                start: 0,
+                len,
+                x: rx,
+                top: 0.0,
+                height: 10.0,
+                advance: adv,
+                offsets: None,
+                scroller: None,
+            }],
+        };
+        let run = &m.runs[0];
+        let mut x = 0.0_f32;
+        while x < 60.0 {
+            let old = if x < rx + adv * len as f32 {
+                (((x - rx) / adv + 0.5).floor().max(0.0) as usize).min(len)
+            } else {
+                len
+            };
+            assert_eq!(m.offset_at(x, 5.0, &[]), old, "x {x}");
+            assert_eq!(run.x_at(old), rx + old as f32 * adv);
+            x += 0.25;
+        }
+        assert_eq!(run.width(), adv * len as f32);
+        let hung = GlyphRun {
+            advance: 0.0,
+            ..run.clone()
+        };
+        assert!(run.takes_room() && !hung.takes_room());
+    }
+
+    /// Test advances: a char the mono face lacks takes two mono cells.
+    struct Wide;
+
+    impl dilla_desktop_ui::text::Advances for Wide {
+        fn offsets(&self, line: &dilla_desktop_ui::text::Line) -> Option<std::sync::Arc<[f32]>> {
+            use dilla_desktop_ui::text::{MONO_ADVANCE, mono_covers};
+            let adv = line.size() * MONO_ADVANCE;
+            let mut x = 0.0;
+            let mut out = vec![0.0];
+            for c in line.text().chars() {
+                x += if mono_covers(c) { adv } else { 2.0 * adv };
+                out.push(x);
+            }
+            Some(out.into())
+        }
+    }
+
+    #[test]
+    fn a_paragraph_map_follows_shaped_offsets() {
+        use dilla_desktop_ui::text::{MONO_ADVANCE, with_advances};
+        let adv = f32::from(PANE_SIZE) * MONO_ADVANCE;
+        let map = with_advances(Rc::new(Wide), || {
+            TextMap::paragraph("ab日本", PANE_SIZE, 18.0, 400.0)
+        });
+        assert_eq!(map.runs.len(), 1);
+        assert_eq!(map.runs[0].x_at(4), 2.0 * adv + 2.0 * 2.0 * adv);
+        // A pure-ASCII paragraph keeps the mono arithmetic.
+        let ascii = with_advances(Rc::new(Wide), || {
+            TextMap::paragraph("abcd", PANE_SIZE, 18.0, 400.0)
+        });
+        assert_eq!(ascii.runs[0].offsets, None);
+        assert_eq!(ascii.runs[0].x_at(4), 4.0 * adv);
     }
 }

@@ -123,6 +123,10 @@ pub fn install(cx: &mut App) {
     format::pin_locale("en-US");
     dilla_client::features::collate::set_locale(&format::date_locale());
     dilla_desktop_ui::theme::install(cx);
+    // Text selection hit-tests and highlights on the glyphs as shaped (an emoji or a CJK char is not a mono cell).
+    dilla_desktop_ui::text::install_advances(std::rc::Rc::new(
+        dilla_desktop_ui::text::ShapedAdvances::new(cx.text_system().clone()),
+    ));
     gpui_component::init(cx);
     signal_theme(cx);
     keys::bind_all(cx);

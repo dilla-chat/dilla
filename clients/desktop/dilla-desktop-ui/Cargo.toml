@@ -14,6 +14,8 @@ workspace = true
 # The automation build's text report (`text-bounds`): every `Line` reports itself as it paints. The shipping build never
 # enables it, so a line's painter does no probe work there (text.rs).
 probe = ["gpui/test-support"]
+# `text::with_advances` for another crate's unit tests (dilla-desktop's `test-hooks`): a test's own glyph advances.
+advances-seam = []
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12" }

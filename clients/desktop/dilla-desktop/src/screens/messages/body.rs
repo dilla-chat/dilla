@@ -13,7 +13,7 @@
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
 
 use dilla_desktop_ui::text::{
-    Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height,
+    Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height, run_offsets,
 };
 use dilla_desktop_ui::tokens::{color, font, motion as token, radius, text};
 
@@ -477,14 +477,40 @@ struct LineMap<'a> {
 
 /// A selection's fill: a rectangle of `rect` in `color`.
 fn fill_rect(rect: gpui::Bounds<gpui::Pixels>, color: Hsla) -> AnyElement {
-    div()
+    let fill = div()
         .absolute()
         .left(rect.origin.x)
         .top(rect.origin.y)
         .w(rect.size.width)
         .h(rect.size.height)
-        .bg(color)
-        .into_any_element()
+        .bg(color);
+    // Automation builds name each fill of a keyed body (`message-fill-<key>-<n>`, in drawing order) for a test's bounds.
+    #[cfg(feature = "automation")]
+    let fill = match FILL_KEY.with(|k| {
+        k.borrow_mut().as_mut().map(|(key, n)| {
+            *n += 1;
+            format!("message-fill-{key}-{}", *n - 1)
+        })
+    }) {
+        Some(id) => gpui::InteractiveElement::debug_selector(fill, move || id),
+        None => fill,
+    };
+    fill.into_any_element()
+}
+
+#[cfg(feature = "automation")]
+thread_local! {
+    /// The row whose body is being laid out ([`with_fill_key`]) and how many fills it has drawn.
+    static FILL_KEY: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` (a body's layout) with its selection fills named after row `key` (automation builds).
+#[cfg(feature = "automation")]
+pub fn with_fill_key<T>(key: &str, f: impl FnOnce() -> T) -> T {
+    let before = FILL_KEY.with(|k| k.borrow_mut().replace((key.to_owned(), 0)));
+    let out = f();
+    FILL_KEY.with(|k| *k.borrow_mut() = before);
+    out
 }
 
 /// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes, and a
@@ -558,6 +584,8 @@ fn draw_line(
                 ascent + descent,
             ));
         }
+        let own_lh = line_height(gpui::px(sz), 1.55);
+        let shown = || line(text.clone(), px(sz), own_lh, st.color).weight(st.weight);
         if let Some(m) = map.as_mut() {
             let len = text.chars().count();
             if len > 0 {
@@ -568,6 +596,8 @@ fn draw_line(
                     top,
                     height: lh,
                     advance: sz * MONO_ADVANCE,
+                    // Where the glyphs of the line drawn below are.
+                    offsets: run_offsets(&shown()),
                     scroller: None,
                 };
                 if let Some((range, color)) = m.selected {
@@ -579,14 +609,8 @@ fn draw_line(
             }
         }
         if !text.is_empty() {
-            let own_lh = line_height(gpui::px(sz), 1.55);
             let own_top = parent_baseline - chromium_baseline(Face::Mono, sz, own_lh);
-            out.push(
-                line(text, px(sz), own_lh, st.color)
-                    .weight(st.weight)
-                    .group(group)
-                    .exact(x + pad_left, own_top),
-            );
+            out.push(shown().group(group).exact(x + pad_left, own_top));
         }
         if st.underline {
             out.push(rule(
@@ -632,6 +656,7 @@ fn draw_line(
             top,
             height: lh,
             advance: 0.0,
+            offsets: None,
             scroller: None,
         });
     }
@@ -956,6 +981,13 @@ fn layout_list(
                 top: y,
                 height: lh,
                 advance: adv,
+                // The marker as drawn below, and its space.
+                offsets: run_offsets(&line(
+                    format!("{marker} "),
+                    px(body_size()),
+                    lh,
+                    color::FG_2,
+                )),
                 scroller: None,
             };
             if indent > 0 {
@@ -963,7 +995,8 @@ fn layout_list(
                     start: start_at,
                     len: indent,
                     advance: 0.0,
-                    ..run
+                    offsets: None,
+                    ..run.clone()
                 });
             }
             if let Some((range, c)) = &d.selected {
@@ -1430,6 +1463,7 @@ fn code_card(
                     top: *at_y + 1.0 + top,
                     height: ui_lh,
                     advance: ui_adv,
+                    offsets: run_offsets(&line(tok.text.clone(), ui, ui_lh, c).weight(weight)),
                     scroller: None,
                 };
                 if let Some((range, fill)) = &d.selected {
@@ -1474,6 +1508,7 @@ fn code_card(
                     top: *at_y + 1.0 + last_end.1,
                     height: ui_lh,
                     advance: 0.0,
+                    offsets: None,
                     scroller: None,
                 });
             }
@@ -2139,7 +2174,7 @@ mod tests {
                         assert_eq!(*c, want, "every char but the separators in exactly one run");
                     }
                     for r in &map.runs {
-                        assert!(r.advance >= 0.0 && r.height > 0.0);
+                        assert!(r.width() >= 0.0 && r.height > 0.0);
                     }
                 }
             }
@@ -2173,12 +2208,12 @@ mod tests {
         let text = &laid.map.text;
         let run_of = |ch: char| {
             let at = text.chars().position(|c| c == ch).expect("the cell");
-            *laid
-                .map
+            laid.map
                 .runs
                 .iter()
                 .find(|r| r.start == at)
                 .expect("a run for the cell")
+                .clone()
         };
         let (a, b, one, c) = (run_of('a'), run_of('b'), run_of('1'), run_of('c'));
         assert_eq!((a.scroller, c.scroller), (Some(0), Some(1)));
@@ -2232,7 +2267,7 @@ mod tests {
         assert_eq!((hung.len, hung.advance), (1, 0.0));
         let first = map.runs.iter().find(|r| r.start == 0).expect("the word");
         assert_eq!(hung.top, first.top);
-        assert!((hung.x - (first.x + 10.0 * first.advance)).abs() < 0.01);
+        assert!((hung.x - first.x_at(10)).abs() < 0.01);
     }
 
     #[test]

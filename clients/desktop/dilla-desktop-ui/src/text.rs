@@ -29,7 +29,7 @@ use gpui::{
 use crate::tokens::font;
 
 /// A font family the Signal design uses, with its vertical metrics (hhea/OS2 typo, per em).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
     /// JetBrains Mono: ascent 1.02, descent 0.3, advance 0.6 em.
     Mono,
@@ -50,6 +50,106 @@ pub fn mono_covers(c: char) -> bool {
     FACE.get_or_init(|| ttf_parser::Face::parse(crate::theme::JETBRAINS_MONO_REGULAR, 0).ok())
         .as_ref()
         .is_some_and(|f| f.glyph_index(c).is_some())
+}
+
+/// Where a line's characters are drawn: the x of every char boundary of `line`'s text, from 0 to its width (one more
+/// entry than its chars), as the line paints it. Text selection hit-tests and highlights on these where the text has a
+/// glyph the mono face lacks (emoji, CJK): such a glyph comes from a fallback face with its own advance. Line breaking and
+/// the place of the next run stay on the mono advance.
+pub trait Advances {
+    fn offsets(&self, line: &Line) -> Option<std::sync::Arc<[f32]>>;
+}
+
+thread_local! {
+    /// The UI thread's [`Advances`] ([`install_advances`]).
+    static ADVANCES: std::cell::RefCell<Option<std::rc::Rc<dyn Advances>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the UI thread's [`Advances`] (the app's [`ShapedAdvances`]), which [`run_offsets`] asks.
+pub fn install_advances(a: std::rc::Rc<dyn Advances>) {
+    ADVANCES.with(|s| *s.borrow_mut() = Some(a));
+}
+
+/// Runs `f` with `a` installed, then puts back what was installed before (a test's own advances).
+#[cfg(any(test, feature = "probe", feature = "advances-seam"))]
+pub fn with_advances<T>(a: std::rc::Rc<dyn Advances>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::rc::Rc<dyn Advances>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            ADVANCES.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(ADVANCES.with(|s| s.borrow_mut().replace(a)));
+    f()
+}
+
+/// The char boundaries of `line` as drawn ([`Advances`]): `None` where the mono arithmetic is exact (every char is the
+/// mono face's, or a letter-spaced line, whose painter puts each char on its own mono cell) or when nothing is installed.
+pub fn run_offsets(line: &Line) -> Option<std::sync::Arc<[f32]>> {
+    if line.face != Face::Mono || line.spacing != 0.0 || line.text.chars().all(mono_covers) {
+        return None;
+    }
+    let a = ADVANCES.with(|s| s.borrow().clone())?;
+    a.offsets(line)
+}
+
+/// [`Advances`] from the app's text system: a line is shaped with the exact run its painter uses, and each boundary is
+/// the shaped line's `x_for_index`. Cached by text, size, weight and family (at most [`ShapedAdvances::CAP`] entries,
+/// all dropped when full).
+pub struct ShapedAdvances {
+    text_system: std::sync::Arc<gpui::TextSystem>,
+    cache: std::cell::RefCell<std::collections::HashMap<AdvancesKey, std::sync::Arc<[f32]>>>,
+}
+
+type AdvancesKey = (SharedString, u32, u32, Face, Option<&'static str>);
+
+impl ShapedAdvances {
+    /// The most lines the cache holds.
+    pub const CAP: usize = 2048;
+
+    pub fn new(text_system: std::sync::Arc<gpui::TextSystem>) -> Self {
+        Self {
+            text_system,
+            cache: std::cell::RefCell::default(),
+        }
+    }
+}
+
+impl Advances for ShapedAdvances {
+    fn offsets(&self, line: &Line) -> Option<std::sync::Arc<[f32]>> {
+        let key = (
+            line.text.clone(),
+            line.size.to_bits(),
+            line.weight.0.to_bits(),
+            line.face,
+            line.fallback,
+        );
+        if let Some(hit) = self.cache.borrow().get(&key) {
+            return Some(hit.clone());
+        }
+        // A fresh one per miss: a kept window text system grows its frame cache with every line it shapes.
+        let shaped = gpui::WindowTextSystem::new(self.text_system.clone()).shape_line(
+            line.text.clone(),
+            px(line.size),
+            &[line.run(line.text.len())],
+            None,
+        );
+        let offsets: std::sync::Arc<[f32]> = line
+            .text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(line.text.len()))
+            .map(|i| f32::from(shaped.x_for_index(i)))
+            .collect();
+        let mut cache = self.cache.borrow_mut();
+        if cache.len() >= Self::CAP {
+            cache.clear();
+        }
+        cache.insert(key, offsets.clone());
+        Some(offsets)
+    }
 }
 
 impl Face {
@@ -281,6 +381,16 @@ pub fn line(text: impl Into<SharedString>, size: Pixels, line_height: f32, color
 }
 
 impl Line {
+    /// The line's text, before any ellipsis cut.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The font size, in logical px.
+    pub fn size(&self) -> f32 {
+        self.size
+    }
+
     /// Files the line under `group` ([`next_group`]) in a test build's report: the wrapped lines of one paragraph.
     pub fn group(mut self, group: u64) -> Self {
         self.group = group;
@@ -341,7 +451,7 @@ impl Line {
         })
     }
 
-    fn run(&self, len: usize) -> TextRun {
+    pub(crate) fn run(&self, len: usize) -> TextRun {
         let mut font = gpui::font(self.face.family());
         font.weight = self.weight;
         if let Some(family) = self.fallback {
@@ -962,6 +1072,61 @@ impl gpui::Element for FlowParagraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::color::FG;
+
+    /// Test advances: a char the mono face lacks takes two mono cells, any other one.
+    struct Wide;
+
+    impl Advances for Wide {
+        fn offsets(&self, line: &Line) -> Option<std::sync::Arc<[f32]>> {
+            let adv = line.size * MONO_ADVANCE;
+            let mut x = 0.0;
+            let mut out = vec![0.0];
+            for c in line.text.chars() {
+                x += if mono_covers(c) { adv } else { 2.0 * adv };
+                out.push(x);
+            }
+            Some(out.into())
+        }
+    }
+
+    #[test]
+    fn all_mono_text_needs_no_shaping() {
+        with_advances(std::rc::Rc::new(Wide), || {
+            assert_eq!(run_offsets(&line("hello", px(14.0), 20.0, FG)), None);
+        });
+    }
+
+    #[test]
+    fn a_line_with_a_fallback_glyph_is_shaped() {
+        let offsets = with_advances(std::rc::Rc::new(Wide), || {
+            run_offsets(&line("a👍b", px(10.0), 20.0, FG))
+        })
+        .expect("shaped");
+        assert_eq!(&*offsets, &[0.0, 6.0, 18.0, 24.0]);
+        // Nothing installed: the arithmetic path.
+        assert_eq!(run_offsets(&line("a👍b", px(10.0), 20.0, FG)), None);
+    }
+
+    /// The app's advances follow the shaped line: an emoji (twice a mono cell in GPUI's test text system) moves every
+    /// boundary after it, and the cache answers a second ask with the same offsets.
+    #[gpui::test]
+    fn shaped_advances_follow_the_shaped_line(cx: &mut gpui::TestAppContext) {
+        let ts = cx.update(|cx| cx.text_system().clone());
+        let shaped = ShapedAdvances::new(ts);
+        let l = line("a😀b", px(10.0), 20.0, FG);
+        let offsets = shaped.offsets(&l).expect("shaped");
+        assert_eq!(offsets.len(), 4);
+        assert_eq!(offsets[0], 0.0);
+        assert!(
+            offsets[2] - offsets[1] > offsets[1] - offsets[0],
+            "{offsets:?}"
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &offsets,
+            &shaped.offsets(&l).unwrap()
+        ));
+    }
 
     /// The shipping build (no `probe` feature) does no probe work in a line's painter: its scope is no state at all, no line
     /// ever paints "under" one, and the hooks have no room for a report (a function pointer would make them bigger).
