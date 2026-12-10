@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2420] = [
+pub static STRINGS: [(&str, &str); 2422] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2216,6 +2216,8 @@ pub static STRINGS: [(&str, &str); 2420] = [
     ("thread.composer", "Reply in thread"),
     ("thread.list.empty", "No threads yet"),
     ("thread.list.emptyHint", "Reply to a message in a thread and it shows up here."),
+    ("thread.list.item", "{author}: {excerpt}, {meta}"),
+    ("thread.list.itemNoAuthor", "{excerpt}, {meta}"),
     ("thread.noReplies", "No replies yet."),
     ("thread.open", "reply in thread"),
     ("thread.rootMissing", "The message that started this thread cannot be shown here."),

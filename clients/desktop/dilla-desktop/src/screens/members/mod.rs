@@ -384,6 +384,15 @@ fn channel_viewers_of(
         .map(|v| v.into_iter().cloned().collect())
 }
 
+/// The channel header's member count: as the list, the people who can see `channel`, or the whole roster without a
+/// channel or while the roles or overwrites are not read (the list is loading then; its count follows once read).
+pub fn header_count(state: &AppState, community: CommunityId, channel: Option<ChannelId>) -> usize {
+    let roster = || state.members.get(&community).map_or(0, Vec::len);
+    channel
+        .and_then(|channel| channel_viewers_of(state, community, channel))
+        .map_or_else(roster, |v| v.len())
+}
+
 /// The list's groups for `community` (MemberPane.tsx): the client's grouping, the status line (a custom status, else
 /// the presence word; your own row has no custom status).
 /// With a `channel`, only the people who can see it are listed (`None` while the roles or overwrites are not read).
@@ -2502,6 +2511,11 @@ mod tests {
             groups(&state, c, Some(channel)).is_none(),
             "no list while the overwrites are not read"
         );
+        assert_eq!(
+            header_count(&state, c, Some(channel)),
+            6,
+            "the header counts the roster until the overwrites are read"
+        );
         let own = |target, allow, deny| OverwriteSummary {
             kind: 0,
             target_id: target,
@@ -2532,6 +2546,12 @@ mod tests {
             ]
         );
         assert_eq!(listed.iter().map(|g| g.members.len()).sum::<usize>(), 3);
+        assert_eq!(
+            header_count(&state, c, Some(channel)),
+            3,
+            "the header's count is the list's"
+        );
+        assert_eq!(header_count(&state, c, None), 6);
         // Without a channel (Server settings) the whole roster stays.
         let all = groups(&state, c, None).expect("the roster");
         assert_eq!(all.iter().map(|g| g.members.len()).sum::<usize>(), 6);

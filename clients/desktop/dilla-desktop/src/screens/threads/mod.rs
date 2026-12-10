@@ -397,9 +397,13 @@ pub fn close_thread(window: &mut Window, cx: &mut App) {
     if w.via_list.take() == Some(open.root) && w.list.is_some() {
         w.list_focus = Some(open.root);
     } else {
-        w.list = None;
+        // The list under a thread opened from a chip goes too: the client stops reading it once no window lists it.
+        let listed = w.list.take();
         if let Some(handle) = w.chips.get(&open.root).cloned() {
             window.focus(&handle, cx);
+        }
+        if let Some(channel) = listed {
+            unlist_if_unused(&ctx, channel, cx);
         }
     }
     cx.refresh_windows();

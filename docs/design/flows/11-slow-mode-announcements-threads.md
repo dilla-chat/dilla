@@ -85,3 +85,5 @@ Polite, through `useAnnouncer`: `slow.queued` when a send is queued behind slow 
 - `thread.rootMissing='The message that started this thread cannot be shown here.'`
 - `thread.list.empty='No threads yet'` (alpha.30: the Threads button's list of the channel's threads, when it has none)
 - `thread.list.emptyHint='Reply to a message in a thread and it shows up here.'`
+- `thread.list.item='{author}: {excerpt}, {meta}'` (Ruling T9-d: a list row's accessible name; `{meta}` is the reply count, the last reply's time and, when there are any, the new replies)
+- `thread.list.itemNoAuthor='{excerpt}, {meta}'` (the same, when this device does not hold the root and so does not know who wrote it)

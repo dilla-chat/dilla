@@ -2241,16 +2241,26 @@ fn list_row(
     );
     let mut parts = Vec::new();
     parts.extend(author.clone());
-    parts.push(count);
-    parts.push(last);
+    parts.push(count.clone());
+    parts.push(last.clone());
     let meta = parts.join(" · ");
-    let mut said = vec![excerpt.clone()];
-    said.extend(author);
-    said.push(meta.clone());
+    // The row's accessible name (Ruling T9-d): the author once, as the row's lead, then the excerpt and the meta
+    // without the author again.
+    let mut said = vec![count, last];
     if unread > 0 {
         said.push(tf("activity.newCount", &[("n", &unread.to_string())]));
     }
-    let label = said.join(", ");
+    let said = said.join(", ");
+    let label = match &author {
+        Some(author) => tf(
+            "thread.list.item",
+            &[("author", author), ("excerpt", &excerpt), ("meta", &said)],
+        ),
+        None => tf(
+            "thread.list.itemNoAuthor",
+            &[("excerpt", &excerpt), ("meta", &said)],
+        ),
+    };
     let (text_h, meta_h) = (line_height(text::SM, 1.4), line_height(text::META, 1.4));
     let weight = if unread > 0 {
         font::WEIGHT_DISPLAY

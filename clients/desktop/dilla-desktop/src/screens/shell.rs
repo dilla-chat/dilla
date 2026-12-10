@@ -1550,10 +1550,14 @@ impl Render for ShellView {
         } else {
             self.channel.and_then(|c| state.channel(c))
         };
-        let members = self
-            .community
-            .and_then(|c| state.members.get(&c))
-            .map_or(0, Vec::len);
+        // The header's count follows the member list: the people who can see the channel (Important 2, follow-ups 3).
+        let members = self.community.map_or(0, |c| {
+            crate::screens::members::header_count(
+                &state,
+                c,
+                if self.dm_view { None } else { self.channel },
+            )
+        });
         let online = usize::from(state.connection.status == ConnectionStatus::Online);
         let (me, status_msg) = self.me();
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
