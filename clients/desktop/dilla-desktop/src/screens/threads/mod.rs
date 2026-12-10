@@ -971,6 +971,64 @@ mod tests {
         }
     }
 
+    /// A name typed in the thread's composer is posted as its mention token, as the channel's composer posts it.
+    #[gpui::test]
+    fn the_thread_composer_posts_mentions_as_tokens(cx: &mut TestAppContext) {
+        use dilla_client::state::threads::SEND_MESSAGES;
+        use gpui_component::input::InputEvent;
+        cx.update(crate::install);
+        let (mut open_ctx, channel) = channel_ctx(Some(SEND_MESSAGES | 1));
+        let mira = UserId([9; 16]);
+        let community = open_ctx.community.expect("a server");
+        let mut state = (*open_ctx.state).clone();
+        state.members.insert(
+            community,
+            vec![Member {
+                user_id: mira,
+                username: "mira".into(),
+                display: String::new(),
+                kind: 0,
+                role_ids: Vec::new(),
+                status_msg: String::new(),
+                bio: String::new(),
+            }],
+        );
+        open_ctx.state = std::sync::Arc::new(state);
+        let root = MessageId([7; 16]);
+        let a = cx.add_window(|_, _| Blank);
+        a.update(cx, |_, window, cx| {
+            open_thread(channel, root, &open_ctx, cx);
+            sync(&open_ctx, window, cx);
+            pane(&Route::Root, window, cx).expect("the thread is open");
+        })
+        .unwrap();
+        let id = a.window_id();
+        let pane_a = a
+            .update(cx, |_, _, cx| {
+                ui(cx).windows.get(&id).unwrap().pane.clone().unwrap()
+            })
+            .unwrap();
+        let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        let _keep = cx.update(|cx| {
+            cx.subscribe(&pane_a, move |_, e: &view::Sent, _| {
+                log.borrow_mut().push(e.1.clone())
+            })
+        });
+        a.update(cx, |_, window, cx| {
+            pane_a.read(cx).input().update(cx, |s, cx| {
+                s.set_value("hej @mira", window, cx);
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().as_slice(), [format!("hej <@{}>", mira.hex())]);
+    }
+
     /// Review C2: each window's thread pane reads and sends through its own shell's view. Window A (may send) drawn
     /// first and window B (read-only) last: Enter in A's pane still sends, under A's view; Enter in B's is refused.
     #[gpui::test]

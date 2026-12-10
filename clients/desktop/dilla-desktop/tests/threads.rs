@@ -340,6 +340,46 @@ fn a_slash_in_the_thread_composer_opens_the_list_over_it() {
     assert!(app.element("command-picker").is_none(), "no list stays");
 }
 
+/// An `@` in the thread's composer opens the channel composer's mention list over it (the same probe), Escape closes it,
+/// and Tab chooses a name and closes it; the channel's composer stays without one.
+#[test]
+fn an_at_in_the_thread_composer_opens_the_mention_list() {
+    let mut app = launch("pane-open");
+    app.click("thread-chip");
+    app.wait_for("thread-composer", SOON);
+    assert!(app.element("mention-list").is_none());
+    app.type_text("thread-composer", "hej @m");
+    let list = app.wait_for("mention-list", SOON);
+    let composer = app.element("thread-composer").expect("the thread composer");
+    assert!(list.y + list.height <= composer.y, "{list:?} {composer:?}");
+    let channel = app.element("composer").expect("the channel composer");
+    assert!(
+        list.x >= channel.x + channel.width,
+        "the list is in the pane, beside the channel's composer: {list:?} {channel:?}"
+    );
+    assert!(app.element("command-picker").is_none());
+    app.press("escape");
+    app.wait_idle();
+    assert!(app.element("mention-list").is_none(), "Escape closes it");
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("thread-composer"),
+        "focus stays in the field"
+    );
+    app.type_focused(" @m");
+    app.wait_for("mention-list", SOON);
+    app.press("tab");
+    app.wait_idle();
+    assert!(
+        app.element("mention-list").is_none(),
+        "Tab chooses and closes it"
+    );
+    assert!(
+        app.element("thread-pane-box").is_some(),
+        "Escape did not close the pane"
+    );
+}
+
 /// Desktop polish 1, Task 7: in the thread pane too the list starts at the log's left edge (the pane's), not 16px in.
 #[test]
 fn the_thread_picker_covers_the_gutter() {

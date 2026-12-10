@@ -103,8 +103,7 @@ pub struct Composer {
     /// The channel whose draft the field holds.
     loaded: Option<ChannelId>,
     /// The mention list's chosen line, and the `@` whose list the person closed.
-    active: usize,
-    dismissed: Option<usize>,
+    mentions: MentionPicker,
     /// The pending draft write, and the one-second tick while slow mode counts down.
     /// The text `used` was worked out for, and the bytes of it as posted (mentions encoded).
     /// When this composer first drew (unix seconds): only own posts from then on start slow mode's wait.
@@ -179,7 +178,7 @@ pub(crate) fn encode_draft(
 }
 
 /// The members a mention can name in the open channel, without the viewer.
-fn candidates(slots: &SlotCx) -> Vec<Member> {
+pub(crate) fn candidates(slots: &SlotCx) -> Vec<Member> {
     let state = &slots.state;
     let me = state.account.user_id;
     slots
@@ -193,6 +192,165 @@ fn candidates(slots: &SlotCx) -> Vec<Member> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// What `raw` is posted as from a composer aimed at `slots`' channel: the channel's members, @everyone and @here when its
+/// bits allow, and its offered roles, encoded back to their tokens. The channel's composer and a thread's both send this.
+pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
+    let members: Vec<MentionMember> = candidates(slots)
+        .iter()
+        .filter(|m| !m.username.is_empty())
+        .map(|m| MentionMember {
+            user_id: m.user_id.hex(),
+            username: m.username.clone(),
+        })
+        .collect();
+    let (broadcast, roles) = mention_rights(&slots.state, slots.channel);
+    encode_draft(raw, &members, broadcast, &roles)
+}
+
+/// The mention list's state for one composer (the channel's, or a thread's): the chosen line and the `@` whose list the
+/// person closed. Both composers read their lines, take their keys and insert a choice through it, so the two lists
+/// behave alike. The list is drawn by [`mention_list`].
+#[derive(Default)]
+pub(crate) struct MentionPicker {
+    active: usize,
+    dismissed: Option<usize>,
+}
+
+impl MentionPicker {
+    /// Another conversation: nothing is chosen or closed.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The field changed: the choice goes back to the first line.
+    pub(crate) fn typed(&mut self) {
+        self.active = 0;
+    }
+
+    /// The chosen line among `n` (what the list highlights).
+    pub(crate) fn shown(&self, n: usize) -> usize {
+        self.active.min(n.saturating_sub(1))
+    }
+
+    /// The chosen line, for Enter.
+    pub(crate) fn chosen(&self, options: &[MentionOption]) -> Option<MentionOption> {
+        options.get(self.active).cloned()
+    }
+
+    /// The list's lines for the `@query` before the caret of `input`, over `slots`' channel: empty when it is closed.
+    pub(crate) fn options(
+        &self,
+        input: &Entity<TextareaState>,
+        slots: &SlotCx,
+        cx: &gpui::App,
+    ) -> Vec<MentionOption> {
+        let state = input.read(cx);
+        let value = state.value();
+        if !value.contains('@') {
+            return Vec::new();
+        }
+        let caret = chars_of_byte(&value, state.cursor());
+        let Some((start, query)) = mention_query(&value, caret) else {
+            return Vec::new();
+        };
+        if self.dismissed == Some(start) {
+            return Vec::new();
+        }
+        let (broadcast, roles) = mention_rights(&slots.state, slots.channel);
+        mention_options(
+            &query,
+            &candidates(slots),
+            broadcast,
+            &offered_roles(&roles, broadcast),
+        )
+    }
+
+    /// One navigation key for the open list `options` (arrows move, Tab chooses, Escape closes); false for any other key.
+    pub(crate) fn nav(
+        &mut self,
+        key: &str,
+        options: &[MentionOption],
+        input: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let n = options.len();
+        if n == 0 {
+            return false;
+        }
+        match key {
+            "down" => self.active = (self.active + 1) % n,
+            "up" => self.active = (self.active + n - 1) % n,
+            "tab" => {
+                let option = options[self.active.min(n - 1)].clone();
+                self.insert(&option, input, window, cx);
+            }
+            "escape" => {
+                let (value, caret) = {
+                    let s = input.read(cx);
+                    (s.value(), chars_of_byte(&s.value(), s.cursor()))
+                };
+                self.dismissed = mention_query(&value, caret).map(|(start, _)| start);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Replaces the `@query` before the caret with the option's text (`@name `).
+    pub(crate) fn insert(
+        &mut self,
+        option: &MentionOption,
+        input: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let (value, caret) = {
+            let s = input.read(cx);
+            (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
+        };
+        let Some((start, _)) = mention_query(&value, caret) else {
+            return;
+        };
+        let (a, b) = (byte_of_char(&value, start), byte_of_char(&value, caret));
+        let next = format!("{}{}{}", &value[..a], option.insert, &value[b..]);
+        let at = chars_of_byte(&next, a + option.insert.len());
+        self.dismissed = Some(start);
+        set_input_text(input, &next, Some(at), window, cx);
+    }
+}
+
+/// Sets `input`'s text and, when asked, the caret (in characters).
+fn set_input_text(
+    input: &Entity<TextareaState>,
+    text: &str,
+    caret: Option<usize>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let text = text.to_owned();
+    input.update(cx, |s, cx| {
+        s.set_value(text.clone(), window, cx);
+        if let Some(c) = caret {
+            let pos = text.chars().take(c).fold((0u32, 0u32), |(line, col), ch| {
+                if ch == '\n' {
+                    (line + 1, 0)
+                } else {
+                    (line, col + 1)
+                }
+            });
+            s.set_cursor_position(
+                gpui_component::input::Position {
+                    line: pos.0,
+                    character: pos.1,
+                },
+                window,
+                cx,
+            );
+        }
+    });
 }
 
 fn byte_of_char(s: &str, chars: usize) -> usize {
@@ -212,8 +370,7 @@ impl Composer {
             target: SharedString::default(),
             slots: SlotCx::default(),
             loaded: None,
-            active: 0,
-            dismissed: None,
+            mentions: MentionPicker::default(),
             opened_s: None,
             reply_seen: None,
             box_focus: cx.focus_handle(),
@@ -240,8 +397,7 @@ impl Composer {
         self.set_slots(SlotCx::default());
         self.save = None;
         self.loaded = None;
-        self.dismissed = None;
-        self.active = 0;
+        self.mentions.reset();
         let (input, window) = (self.input.clone(), self.window);
         // The field is the window's: emptied once the update that released the client is done.
         cx.defer(move |cx| {
@@ -313,8 +469,7 @@ impl Composer {
             ),
             _ => String::new(),
         };
-        self.dismissed = None;
-        self.active = 0;
+        self.mentions.reset();
         // Another conversation starts with an empty picker, as the web remounts its composer per target
         // (`<ComposerArea key={targetId}>`, Shell.tsx:1464): what was picked in the last one never runs here.
         let field = self.input.read(cx).focus_handle(cx);
@@ -356,7 +511,7 @@ impl Composer {
     ) {
         match event {
             InputEvent::Change => {
-                self.active = 0;
+                self.mentions.typed();
                 // Task 20's `/` list reads the draft the composer reports.
                 let draft = input.read(cx).value().to_string();
                 let focus = input.read(cx).focus_handle(cx);
@@ -388,8 +543,8 @@ impl Composer {
                 if composing {
                     return;
                 }
-                if let Some(option) = self.open_options(cx).get(self.active).cloned() {
-                    self.insert_option(&option, window, cx);
+                if let Some(option) = self.mentions.chosen(&self.open_options(cx)) {
+                    self.mentions.insert(&option, &self.input, window, cx);
                     return;
                 }
                 self.send(window, cx);
@@ -400,46 +555,10 @@ impl Composer {
 
     /// The mention list's lines for the field now: empty when it is closed.
     fn open_options(&self, cx: &gpui::App) -> Vec<MentionOption> {
-        if self.blocked().is_some() || !self.input.read(cx).value().contains('@') {
+        if self.blocked().is_some() {
             return Vec::new();
         }
-        let state = self.input.read(cx);
-        let value = state.value();
-        let caret = chars_of_byte(&value, state.cursor());
-        let Some((start, query)) = mention_query(&value, caret) else {
-            return Vec::new();
-        };
-        if self.dismissed == Some(start) {
-            return Vec::new();
-        }
-        let (broadcast, roles) = mention_rights(&self.slots.state, self.slots.channel);
-        mention_options(
-            &query,
-            &candidates(&self.slots),
-            broadcast,
-            &offered_roles(&roles, broadcast),
-        )
-    }
-
-    /// Replaces the `@query` before the caret with the option's text (`@name `).
-    fn insert_option(
-        &mut self,
-        option: &MentionOption,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (value, caret) = {
-            let s = self.input.read(cx);
-            (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
-        };
-        let Some((start, _)) = mention_query(&value, caret) else {
-            return;
-        };
-        let (a, b) = (byte_of_char(&value, start), byte_of_char(&value, caret));
-        let next = format!("{}{}{}", &value[..a], option.insert, &value[b..]);
-        let at = chars_of_byte(&next, a + option.insert.len());
-        self.dismissed = Some(start);
-        self.set_text(&next, Some(at), window, cx);
+        self.mentions.options(&self.input, &self.slots, cx)
     }
 
     /// Sets the field's text and, when asked, the caret (in characters).
@@ -450,27 +569,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = text.to_owned();
-        self.input.update(cx, |s, cx| {
-            s.set_value(text.clone(), window, cx);
-            if let Some(c) = caret {
-                let pos = text.chars().take(c).fold((0u32, 0u32), |(line, col), ch| {
-                    if ch == '\n' {
-                        (line + 1, 0)
-                    } else {
-                        (line, col + 1)
-                    }
-                });
-                s.set_cursor_position(
-                    gpui_component::input::Position {
-                        line: pos.0,
-                        character: pos.1,
-                    },
-                    window,
-                    cx,
-                );
-            }
-        });
+        set_input_text(&self.input, text, caret, window, cx);
     }
 
     /// Why nothing can be sent from here (a channel's or a DM's): Send, Enter, the code tool and the mention list are off
@@ -503,16 +602,7 @@ impl Composer {
 
     /// What the draft is posted as: names encoded back to their tokens (the web's `encodeMentions`).
     fn encoded(&self, raw: &str) -> String {
-        let members: Vec<MentionMember> = candidates(&self.slots)
-            .iter()
-            .filter(|m| !m.username.is_empty())
-            .map(|m| MentionMember {
-                user_id: m.user_id.hex(),
-                username: m.username.clone(),
-            })
-            .collect();
-        let (broadcast, roles) = mention_rights(&self.slots.state, self.slots.channel);
-        encode_draft(raw, &members, broadcast, &roles)
+        encode_for(&self.slots, raw)
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -608,7 +698,7 @@ impl Composer {
     /// The draft went (posted, or answered privately): the field empties, typing stops and the stored draft goes.
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.dismissed = None;
+        self.mentions.dismissed = None;
         if let (Some(client), Some(channel)) = (&self.slots.client, self.loaded) {
             client.messages().typing(channel, false);
         }
@@ -639,22 +729,8 @@ impl Composer {
     fn nav(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let options = self.open_options(cx);
         if !options.is_empty() {
-            let n = options.len();
-            match key {
-                "down" => self.active = (self.active + 1) % n,
-                "up" => self.active = (self.active + n - 1) % n,
-                "tab" => {
-                    let option = options[self.active.min(n - 1)].clone();
-                    self.insert_option(&option, window, cx);
-                }
-                "escape" => {
-                    let (value, caret) = {
-                        let s = self.input.read(cx);
-                        (s.value(), chars_of_byte(&s.value(), s.cursor()))
-                    };
-                    self.dismissed = mention_query(&value, caret).map(|(start, _)| start);
-                }
-                _ => return false,
+            if !self.mentions.nav(key, &options, &self.input, window, cx) {
+                return false;
             }
             cx.notify();
             return true;
@@ -772,7 +848,11 @@ fn tool(icon: IconName) -> impl IntoElement {
 
 /// The mention list over the box (MentionList.css): 340px (less the 32px sides) wide, the members title, 34px lines, the
 /// chosen one on `--surface-hi` with a 2px accent bar.
-fn mention_list(options: &[MentionOption], active: usize, cx: &gpui::App) -> gpui::AnyElement {
+pub(crate) fn mention_list(
+    options: &[MentionOption],
+    active: usize,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
     for (n, o) in options.iter().enumerate() {
         let lead = if let Some(user) = o.id.strip_prefix("m-") {
@@ -964,7 +1044,7 @@ impl Render for Composer {
             .and_then(|c| typing::text(&ctx.state, c, now_ms));
         let sweep = self.sweep_strip(typing_text.is_some(), cx);
         let options = self.open_options(cx);
-        let active = self.active.min(options.len().saturating_sub(1));
+        let active = self.mentions.shown(options.len());
         // The field is as high as the draft's lines (20px each), up to the cap; soft-wrapped lines are not counted.
         let rows = value.split('\n').count().clamp(1, max_rows());
         let placeholder = format!("Message {}", self.target);
