@@ -238,6 +238,8 @@ pub struct ShellView {
     deaf: bool,
     sidebar_splitter: FocusHandle,
     aside_splitter: FocusHandle,
+    /// The header's Threads button, which the thread list and the thread pane give the focus back to when they close.
+    threads_button: FocusHandle,
     /// The shipping window: the title bar draws the window's own controls.
     controls: bool,
     /// The text channel last opened in each server: the AFK page's Come back returns there (Shell.tsx `lastText`).
@@ -429,6 +431,7 @@ impl ShellView {
             deaf: false,
             sidebar_splitter: cx.focus_handle().tab_stop(true),
             aside_splitter: cx.focus_handle().tab_stop(true),
+            threads_button: cx.focus_handle().tab_stop(true),
             controls: false,
             last_text: HashMap::new(),
             access_asked: HashSet::new(),
@@ -1082,14 +1085,15 @@ impl ShellView {
     fn toggle_aside(&mut self, kind: AsideKind, window: &mut Window, cx: &mut Context<Self>) {
         let wid = window.window_handle().window_id();
         match kind {
-            // The open thread is the threads area's (11): it closes it, or reopens the last one.
-            AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), cx),
+            // The open thread and the thread list are the threads area's (11): the button closes what is shown, else
+            // lists the channel's threads.
+            AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), window, cx),
             // The member list's open state is the members area's (Task 14: open by default, as the web's).
             // An open thread hides the member list, so the button closes the thread and shows the list: toggling the hidden
             // flag would look dead and leave the list in the wrong state once the thread closes.
             AsideKind::Members => {
-                if crate::screens::threads::is_open(&self.slot_cx(), cx) {
-                    crate::screens::threads::close_thread(window, cx);
+                if crate::screens::threads::is_open(&self.slot_cx(), wid, cx) {
+                    crate::screens::threads::close_aside(window, cx);
                     crate::screens::members::open_pane(wid, cx);
                 } else {
                     crate::screens::members::toggle_pane(wid, cx);
@@ -1590,7 +1594,9 @@ impl Render for ShellView {
         // The threads area reads this shell's view (its pane, the header's toggle, the reply keys), and the Threads button
         // is pressed while a thread is open (11).
         crate::screens::threads::sync(&ctx, window, cx);
-        self.aside = crate::screens::threads::is_open(&ctx, cx).then_some(AsideKind::Threads);
+        crate::screens::threads::set_button(&self.threads_button, window, cx);
+        self.aside = crate::screens::threads::is_open(&ctx, self.window_id, cx)
+            .then_some(AsideKind::Threads);
         // What the viewer may do in the open channel, from the roles slice (14), gates reply and thread (11); told only
         // when it changes, so the publish does not loop.
         if let (Some(client), Some(open)) = (&self.client, self.channel.filter(|_| !self.dm_view)) {
@@ -2188,6 +2194,7 @@ impl Render for ShellView {
                                 ))
                             .then_some(AsideKind::Members)
                         }),
+                        threads_focus: Some(self.threads_button.clone()),
                         dm: self.dm_view.then(|| {
                             channel
                                 .and_then(|c| state.dms.get(c.id))
@@ -3109,7 +3116,11 @@ mod tests {
             let outcome = s.open_mention(&mention(4, Some(5), Some(8)), None, cx);
             assert!(matches!(outcome, NavOutcome::Done));
             assert_eq!(s.channel, Some(ChannelId([4; 16])));
-            assert!(crate::screens::threads::is_open(&s.slot_cx(), cx));
+            assert!(crate::screens::threads::is_open(
+                &s.slot_cx(),
+                s.window_id,
+                cx
+            ));
         });
     }
 

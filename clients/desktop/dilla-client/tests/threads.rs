@@ -194,7 +194,8 @@ async fn thread_reply_count_both_sides_aside_and_kept_after_restart() {
             root
         })
     );
-    // Q9: the header button reopens the last thread directly.
+    // `reopen_last` stays for its other callers; since alpha.30 the header button lists the channel's threads instead of
+    // reopening the last one (wave B's Q9, reversed: `the_list_shows_the_channels_threads_by_last_reply`).
     a.threads().reopen_last().await.unwrap().expect("reopens");
     wait_for(&a, WAIT, "the last thread again", |s| {
         thread_bodies(s, root) == ["ok", "go"]
@@ -235,6 +236,54 @@ async fn thread_reply_count_both_sides_aside_and_kept_after_restart() {
         a.threads().draft(root),
         "kept",
         "the draft survives the restart"
+    );
+}
+
+/// The header's Threads button lists the channel's threads from the local core, the one with the latest reply first, each
+/// with its root's excerpt and its reply count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn the_list_shows_the_channels_threads_by_last_reply() {
+    let (_host, pa, pb, c) = two_people("thread-list").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let plan = root_by(&a, &b, general, "plan").await;
+    let ship = root_by(&a, &b, general, "ship it").await;
+    a.threads().track(general);
+    assert!(
+        a.threads().list(general).await.unwrap().is_ok(),
+        "a read of no threads is fine"
+    );
+    assert!(a.state().borrow().threads.list_of(general).is_empty());
+
+    // A reply under "ship it" first, then two under "plan": the list orders by the latest reply, not by the roots. The
+    // replies are a second apart, as the core stamps them in seconds.
+    for (root, text, count) in [(ship, "one", 1), (plan, "two", 1), (plan, "three", 2)] {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        b.threads()
+            .send_in_thread(general, root, text.into())
+            .await
+            .unwrap()
+            .expect("queued");
+        wait_for(&a, WAIT, "the reply to be counted", |s| {
+            count_of(s, general, root) == count
+        })
+        .await;
+    }
+    a.threads().list(general).await.unwrap().expect("read");
+    let s = a.state().borrow().clone();
+    let list = s.threads.list_of(general);
+    assert_eq!(
+        list.iter().map(|e| (e.root, e.count)).collect::<Vec<_>>(),
+        [(plan, 2), (ship, 1)],
+        "the latest reply first, with counts"
+    );
+    assert_eq!(
+        list.iter().map(|e| e.excerpt.as_str()).collect::<Vec<_>>(),
+        ["plan", "ship it"]
     );
 }
 

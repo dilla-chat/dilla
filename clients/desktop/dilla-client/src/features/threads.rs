@@ -29,7 +29,7 @@ use crate::client::{Client, ClientError, Inner};
 use crate::gateway::frames::Value;
 use crate::read_order::ReadOrder;
 use crate::state::messages::{TimelineRow, build_timeline, decode_outbox, decode_timeline};
-use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadSummary};
+use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadListEntry, ThreadSummary};
 use crate::state::{
     AppState, ChannelGroupState, ChannelId, DividerKey, MessageId, TIMELINE_PAGE, TimelineItem,
 };
@@ -340,6 +340,7 @@ impl Threads {
         self.inner.publish(move |s| {
             s.threads.tracked.remove(&channel);
             s.threads.summaries.remove(&channel);
+            s.threads.list.remove(&channel);
         });
     }
 
@@ -481,6 +482,16 @@ impl Threads {
                     now.has_earlier = older.has_earlier;
                 }
             });
+            Ok(())
+        })
+    }
+
+    /// Reads `channel`'s thread list from the local core (the header's Threads button): latest reply first. Nothing
+    /// goes to the server, which has no thread concept.
+    pub fn list(&self, channel: ChannelId) -> Done<()> {
+        let inner = self.inner.clone();
+        self.inner.spawn(async move {
+            read_list(&inner, channel).await;
             Ok(())
         })
     }
@@ -828,6 +839,41 @@ fn decode_summaries(raw: &[u8]) -> Result<HashMap<MessageId, ThreadSummary>, Dec
     Ok(out)
 }
 
+/// The core's `threads`: `[[root, root_seq, count, last_ts, excerpt]]`.
+fn decode_list(raw: &[u8]) -> Result<Vec<ThreadListEntry>, DecodeError> {
+    Rows::of(raw)?
+        .iter()
+        .map(|row| {
+            let a = arr(row, 5)?;
+            Ok(ThreadListEntry {
+                root: MessageId(bin16(&a[0])?),
+                count: u32::try_from(u53(&a[2])?).unwrap_or(u32::MAX),
+                last_ts: i64::try_from(u53(&a[3])?).unwrap_or(i64::MAX),
+                excerpt: value::text(&a[4])?,
+            })
+        })
+        .collect()
+}
+
+/// Reads `channel`'s thread list and publishes it when it changed.
+async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
+    let Ok(group) = group_of(inner, channel).await else {
+        return;
+    };
+    let Ok(Ok(Ok(list))) = try_core(inner.engine().core(), move |c| {
+        c.threads(&group).map(|raw| decode_list(&raw))
+    })
+    .await
+    else {
+        return;
+    };
+    if inner.snapshot().threads.list.get(&channel) != Some(&list) {
+        inner.publish(move |s| {
+            s.threads.list.insert(channel, list);
+        });
+    }
+}
+
 /// core-port `threadActivity`: `[[root, unread, mentions, last_read_seq]...]`, the threads with an unread reply.
 fn decode_thread_activity(raw: &[u8]) -> Result<Vec<(MessageId, u32, u32, u64)>, DecodeError> {
     Rows::of(raw)?
@@ -1053,6 +1099,7 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
                 }
             });
         }
+        read_list(inner, channel).await;
         if snap.threads.summaries.get(&channel) != Some(&fresh) {
             inner.publish(move |s| {
                 s.threads.summaries.insert(channel, fresh);

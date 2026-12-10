@@ -206,7 +206,9 @@ fn pane_open_on(
 ) -> bool {
     let shell = shell_of(app, vcx);
     let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
-    let drawn = vcx.update(|_, cx| dilla_desktop::screens::threads::is_open(&ctx, cx));
+    let drawn = vcx.update(|window, cx| {
+        dilla_desktop::screens::threads::is_open(&ctx, window.window_handle().window_id(), cx)
+    });
     drawn && ctx.state.threads.open == Some(OpenThread { channel, root })
 }
 

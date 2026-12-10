@@ -9,5 +9,8 @@ export const thread = {
   'thread.close': 'close thread',
   'thread.composer': 'Reply in thread',
   'thread.noReplies': 'No replies yet.',
+  // Task 9 (alpha.30): the header's Threads button lists the channel's threads.
+  'thread.list.empty': 'No threads yet',
+  'thread.list.emptyHint': 'Reply to a message in a thread and it shows up here.',
   'thread.rootMissing': 'The message that started this thread cannot be shown here.',
 } as const;

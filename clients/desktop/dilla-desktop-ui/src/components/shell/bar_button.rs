@@ -30,6 +30,8 @@ pub struct BarButton {
     on_click: Option<ClickHandler>,
     /// The accessible name when the shown label is not one (the members button shows only its count).
     a11y_label: Option<SharedString>,
+    /// The handle a caller keeps to give the button the focus again (closing the pane it opened).
+    focus: Option<gpui::FocusHandle>,
 }
 
 impl BarButton {
@@ -41,7 +43,14 @@ impl BarButton {
             pressed: false,
             on_click: None,
             a11y_label: None,
+            focus: None,
         }
+    }
+
+    /// The button's own focus handle, so its caller can return the focus to it.
+    pub fn focus_handle(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
     }
 
     /// Names the button for a screen reader in place of its shown label.
@@ -99,7 +108,6 @@ impl RenderOnce for BarButton {
             .bg(bg)
             .rounded(radius::MD)
             .cursor_pointer()
-            .tab_index(0)
             .hover(move |s| s.text_color(hover_fg))
             .focus_visible(|s| s.shadow(focus_ring()))
             .child(Icon::new(self.icon).size(Pixels::from(GLYPH)).color(fg))
@@ -112,6 +120,10 @@ impl RenderOnce for BarButton {
                 )
                 .weight(font::WEIGHT_BTN),
             );
+        let base = match &self.focus {
+            Some(handle) => base.track_focus(handle).tab_stop(true),
+            None => base.tab_index(0),
+        };
         match self.on_click {
             Some(handler) => base.on_click(handler),
             None => base,

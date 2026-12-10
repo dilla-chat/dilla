@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use dilla_client::features::threads::THREAD_PAGE;
-use dilla_client::state::threads::{ThreadData, ThreadSummary};
+use dilla_client::state::threads::{ThreadData, ThreadListEntry, ThreadSummary};
 use dilla_client::state::{AppState, DividerKey, TimelineItemState};
 use dilla_client::testing::spec::WorldSpec;
 
@@ -26,6 +26,7 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
         return;
     }
     let mut summaries = HashMap::new();
+    let mut lists: HashMap<_, Vec<ThreadListEntry>> = HashMap::new();
     let mut threads = HashMap::new();
     let mut dividers = Vec::new();
     for (channel, timeline) in &mut state.timelines {
@@ -93,6 +94,17 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
                         mentions: 0,
                     },
                 );
+            // The channel's thread list: the core's `threads`, its excerpt empty for a deleted root.
+            lists.entry(*channel).or_default().push(ThreadListEntry {
+                root: root_id,
+                count,
+                last_ts: i64::try_from(last_ts).unwrap_or(i64::MAX),
+                excerpt: if root.state == TimelineItemState::Ok {
+                    root.body.clone()
+                } else {
+                    String::new()
+                },
+            });
             threads.insert(
                 root_id,
                 ThreadData {
@@ -105,6 +117,11 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
             );
         }
     }
+    // Latest reply first, as the core lists them.
+    for list in lists.values_mut() {
+        list.sort_by_key(|e| std::cmp::Reverse(e.last_ts));
+    }
+    state.threads.list = lists;
     state.dividers.extend(dividers);
     state.threads.summaries = summaries;
     state.threads.threads = threads;

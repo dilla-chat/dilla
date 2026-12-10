@@ -459,6 +459,8 @@ fn items_of(
                 key: m.key.clone(),
                 state: if m.gap {
                     TimelineItemState::CannotRead
+                } else if m.deleted {
+                    TimelineItemState::Deleted
                 } else {
                     TimelineItemState::Ok
                 },
@@ -472,7 +474,11 @@ fn items_of(
                 own: !m.gap && m.sender == viewer,
                 bot: world.people.iter().any(|p| p.id == m.sender && p.bot),
                 ts: m.ts + shift,
-                body: if m.gap { String::new() } else { m.body.clone() },
+                body: if m.gap || m.deleted {
+                    String::new()
+                } else {
+                    m.body.clone()
+                },
                 msg_id: Some(ids.message(&m.key)),
                 seq: None,
                 edited: m.edited,
