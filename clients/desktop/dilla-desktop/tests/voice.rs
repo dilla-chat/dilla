@@ -3244,6 +3244,12 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
     assert_eq!(toast_in(cx, wa), None);
     // T16-a: the move made by the real handover (leave, then join) sounded the join of each room, and no leave.
     use dilla_desktop::screens::voice_settings::sounds::SoundKind;
+    // The second join's sound may still be on its way when the media is up: a bounded poll, then the exact list.
+    let until_heard = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < until_heard {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     assert_eq!(
         *heard.lock().unwrap(),
         [SoundKind::Join, SoundKind::Join],
@@ -4164,8 +4170,8 @@ fn native_voice_speaking() {
 /// that rounds the ring's half-pixel inset to a whole pixel puts it a half pixel off the disc.
 #[test]
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
+    not(target_os = "linux"),
+    ignore = "the scan window is measured on the Linux layout; another platform's scale or fonts move the row"
 )]
 fn the_speaking_ring_in_the_voice_list_is_centred() {
     let mut driver =
@@ -4178,7 +4184,8 @@ fn the_speaking_ring_in_the_voice_list_is_centred() {
     driver.rest();
     driver.wait_idle();
     let shot = driver.screenshot();
-    // Mira's row of the sidebar's people list (device pixels): the ring is `--ok`, the disc her palette blue.
+    // Mira's row of the sidebar's people list in the `stage-group` fixture's Linux layout (device pixels, measured there, so
+    // this window is Linux's only): the ring is `--ok`, the disc her palette blue.
     let (mut ring, mut disc) = ([u32::MAX, u32::MAX, 0, 0], [u32::MAX, u32::MAX, 0, 0]);
     let grow = |b: &mut [u32; 4], x: u32, y: u32| {
         *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];

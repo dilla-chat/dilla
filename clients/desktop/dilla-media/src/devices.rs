@@ -1701,10 +1701,22 @@ mod slot_tests {
     }
 
     /// The next open fails at once, with no connection made: the slot is in its backoff.
+    /// The host is inside its backoff and an open fails at once: the check is on `hung_until`, not on a tight wall-clock
+    /// bound that a loaded CI runner can miss. The open still answers well inside an open's own timeout.
     fn assert_backing_off(host: &CpalHost) {
+        let until = host.slot.lock().unwrap().hung_until;
+        assert!(
+            until.is_some_and(|until| until > Instant::now() + Duration::from_secs(1)),
+            "the backoff runs: {until:?}"
+        );
         let started = Instant::now();
         let got = host.open_input(None, Box::new(|_| {}), Box::new(|| {}));
-        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(started.elapsed() < OPEN_TIMEOUT / 2);
+        assert_eq!(
+            host.slot.lock().unwrap().hung_until,
+            until,
+            "the open did not try the server again"
+        );
         let Err(err) = got else {
             panic!("an open during the backoff fails")
         };

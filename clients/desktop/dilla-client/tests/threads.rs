@@ -259,10 +259,8 @@ async fn the_list_shows_the_channels_threads_by_last_reply() {
     );
     assert!(a.state().borrow().threads.list_of(general).is_empty());
 
-    // A reply under "ship it" first, then two under "plan": the list orders by the latest reply, not by the roots. The
-    // replies are a second apart, as the core stamps them in seconds.
+    // A reply under "ship it", then two under "plan".
     for (root, text, count) in [(ship, "one", 1), (plan, "two", 1), (plan, "three", 2)] {
-        tokio::time::sleep(Duration::from_millis(1100)).await;
         b.threads()
             .send_in_thread(general, root, text.into())
             .await
@@ -336,8 +334,12 @@ async fn a_refresh_reads_the_list_only_while_one_is_shown() {
     assert_eq!(count_of_list(&a), 1);
     reply("two").await;
     wait_for(&a, WAIT, "the list follows", |_| count_of_list(&a) == 2).await;
-    // Closed: it is left alone again.
+    // Closed: it is left alone again, once the unlist is in the state a refresh reads.
     a.threads().unlist(general);
+    wait_for(&a, WAIT, "the unlist", |s| {
+        !s.threads.listing.contains(&general)
+    })
+    .await;
     reply("three").await;
     wait_for(&a, WAIT, "the count", |s| count_of(s, general, plan) == 3).await;
     assert_eq!(
@@ -366,9 +368,8 @@ async fn a_list_read_after_untrack_is_dropped() {
     a.threads().track(general);
     wait_for(&a, WAIT, "the count", |s| count_of(s, general, plan) == 1).await;
     a.threads().untrack(general);
+    // `list` answers once its publishes are in the state (publish_settled), so a wrong one would show here already.
     a.threads().list(general).await.unwrap().expect("answers");
-    // A publish is queued behind the read: give a wrong one time to land.
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let s = a.state().borrow().clone();
     assert!(
         s.threads.list.is_empty(),

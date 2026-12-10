@@ -489,6 +489,24 @@ fn a_thread_opened_from_a_chip_closes_to_the_chip_not_the_list() {
     );
 }
 
+/// A row's accessible name says its author once, as its lead (`thread.list.item`, Ruling T9-d), then the root's excerpt and
+/// the count and time: the visible meta line's author is not read a second time.
+#[test]
+fn a_rows_name_says_its_author_once() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-2", SOON);
+    let tree = app.a11y_tree();
+    let name = tree
+        .by_role("Button")
+        .filter_map(|n| n.name())
+        .find(|l| l.contains("I pushed"))
+        .expect("the row of Mira's root")
+        .to_owned();
+    assert!(name.starts_with("Mira: I pushed"), "{name}");
+    assert_eq!(name.matches("Mira").count(), 1, "{name}");
+}
+
 /// A channel with no threads says so.
 #[test]
 fn the_empty_list_says_so() {

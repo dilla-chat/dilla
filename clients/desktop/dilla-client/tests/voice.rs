@@ -1267,6 +1267,13 @@ async fn a_disconnected_room_that_is_not_restarted_settles_its_move() {
     })
     .await;
     assert_eq!(last.voice.call.channel, None);
+    // The recorder runs on its own task and may not have logged the settled state yet: a bounded poll for it.
+    for _ in 0..100 {
+        if seen.lock().unwrap().last() == Some(&(CallPhase::Idle, None)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let seen = seen.lock().unwrap().clone();
     assert!(
         seen.contains(&(CallPhase::Idle, Some(w.voice))),
