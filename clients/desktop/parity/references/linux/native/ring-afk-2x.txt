@@ -12,7 +12,7 @@ general
 AFK
 MC
 Nobody is away
-After 5 minutes idle in voice, a computer is	moved here. Phones are never moved.
+After 5 minutes without transmitting in voice,	a computer is moved here. Phones are never	moved.
 Go AFK
 Ada
 AD

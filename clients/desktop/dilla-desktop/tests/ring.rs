@@ -395,7 +395,7 @@ fn the_afk_page_says_who_is_away_and_the_servers_timeout() {
     );
     assert_eq!(
         afk_explainer(300),
-        "After 5 minutes idle in voice, a computer is moved here. Phones are never moved."
+        "After 5 minutes without transmitting in voice, a computer is moved here. Phones are never moved."
     );
     assert_eq!(afk_explainer(60), t("afk.explain.one"));
     assert_eq!(afk_explainer(89), t("afk.explain.one"), "Math.round");
