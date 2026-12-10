@@ -1245,7 +1245,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-desktop --features automation --locked --test members',
     '    cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
     '    cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_',
-    '    cargo test -p dilla-desktop --test integration --locked -- --ignored',
+    '    cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
     '    cargo test -p dilla-desktop --test slice --locked -- --ignored',
   ].join('\n'),
   // The media tests need the e2e media suite's prerequisites, which the steps before this one build on Linux.

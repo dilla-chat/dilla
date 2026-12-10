@@ -578,7 +578,9 @@ fn opening_a_dm_reads_it_and_a_list_focuses_none(cx: &mut TestAppContext) {
 }
 
 /// "PM's dont light up the PM tab": a DM from a second account lights the rail's DMs tile with a count (`rail-badge-home`),
-/// also while Home is the open screen; opening the DM reads it and the badge goes.
+/// also while Home is the open screen; opening the DM reads it and the badge goes. It reads the drawn badge through the
+/// automation probes, so it builds only with the `automation` feature (the desktop-gpui CI step runs this file with it).
+#[cfg(feature = "automation")]
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn an_unread_dm_lights_the_dms_tile_and_reading_it_clears_it(cx: &mut TestAppContext) {
