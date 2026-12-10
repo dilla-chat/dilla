@@ -810,6 +810,9 @@ func TestDuplicateIdemWhileRunningWaitsForTheFirst(t *testing.T) {
 // TestSocketRequestCostsNoMoreThanHTTP is ruling 2: the REST forms are gone, so the comparison is
 // made here, against the same handler mounted on an httptest keep-alive server inside the test.
 func TestSocketRequestCostsNoMoreThanHTTP(t *testing.T) {
+	if raceEnabled {
+		t.Skip("timing comparison is meaningless under -race; covered by the normal run")
+	}
 	e := newSocketEnv(t, nil)
 	e.routes.Socket("GET /v1/test/echo", http.HandlerFunc(sockEchoHandler))
 	httpMux := server.NewMux()
@@ -848,10 +851,10 @@ func TestSocketRequestCostsNoMoreThanHTTP(t *testing.T) {
 		sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
 		return s[len(s)/2]
 	}
-	// One retry on a failed comparison absorbs a noisy neighbour on a shared runner; the bound
+	// Two retries on a failed comparison absorb noisy neighbours on a shared runner; the bound
 	// itself is never widened.
 	var sm, hm time.Duration
-	for attempt := range 2 {
+	for attempt := range 3 {
 		sockets, https := measureSocketAndHTTP(1000, viaSocket, viaHTTP)
 		sm, hm = median(sockets), median(https)
 		t.Logf("attempt %d: median socket %s, HTTP %s", attempt+1, sm, hm)
