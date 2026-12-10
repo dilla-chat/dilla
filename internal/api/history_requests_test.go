@@ -385,6 +385,30 @@ func TestAReturningDeviceRaisesOneRequest(t *testing.T) {
 	}
 }
 
+// Task 12 (ruling T12-c): a channel made after mia joined, its group founded with her existing
+// phone in its first commit. She holds no other leaf of the new group, but her device is older than
+// the group: she is a founding member, not returning, and nothing is raised; nobody is told.
+func TestFoundingMembersOfANewChannelRaiseNothing(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	_, phone, _ := x.member("mia")
+	x.seedLeaf(x.group, phone)
+	x.Clk.Advance(24 * time.Hour)
+	fresh, _, status := newChannel(t, x.env, x.cid, x.ownerTok, 0, 0, 0, "ny")
+	if status != http.StatusCreated {
+		t.Fatalf("create channel = %d", status)
+	}
+	x.Clk.Advance(time.Second) // the creator's client registers the group after the channel exists
+	freshGroup := seedTextGroup(t, x.env, fresh, x.cid)
+	x.Clk.Advance(time.Minute)
+	x.commit(freshGroup, 1, x.sess[x.ownerTok].DeviceID, phone)
+	if rows := x.requests(); len(rows) != 0 {
+		t.Fatalf("a founding Add raised %+v", rows)
+	}
+	if n := len(x.gw.told(x.owner)); n != 0 {
+		t.Fatalf("the owner was told %d times, want never", n)
+	}
+}
+
 // privateChat is groupDM for either private kind: a DM (two participants) or a group DM.
 func (x *historyEnv) privateChat(kind uint8, participants ...id.ID) (id.ID, id.ID) {
 	x.t.Helper()

@@ -361,9 +361,10 @@ is a sibling device of a membership that already raised one), who is not a Bot a
 `view_channel` and `read_history` there, whose device was created no later than they gained the
 channel, and only when the channel's history policy is not `0`. A **returning device** (alpha.30)
 is the exception to the last three of those: in a community text channel (never a DM or group DM),
-a device of a person who holds `view_channel` and `read_history`, when no other unrevoked device of
-theirs held a leaf of the group before the commit, raises a request though the person's membership
-is older than the group or the device. It is raised only while no request of that device in the
+a device created after the group, of a person who holds `view_channel` and `read_history`, when no
+other unrevoked device of theirs held a leaf of the group before the commit, raises a request though
+the person's membership is older than the group or the device. A device older than the group (a
+founding member of a new channel) raises none. It is raised only while no request of that device in the
 channel is dated at or after the person's membership start, so its resyncs and re-sent `Add`s raise
 nothing more. At most one request exists per channel, device and membership. After the commit the frame goes to the connections of the members
 who may answer — in a community channel those who hold `share_history` there, in a DM or group DM

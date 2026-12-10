@@ -1434,8 +1434,9 @@ all of these hold (`02` § Gateway frames, op 22):
 
 **A returning device** (alpha.30) raises a request though its person's membership is older than
 the group or the device: in a community text channel, never a DM or group DM (there the sharer's
-own check that the joiner is new is the protection), the device is unrevoked and not quarantined,
-its person is not a Bot and holds `view_channel` and `read_history`, and no other unrevoked device
+own check that the joiner is new is the protection), the device is unrevoked, not quarantined and
+created after the group (a device older than the group is a founding member's of a new channel and
+raises none), its person is not a Bot and holds `view_channel` and `read_history`, and no other unrevoked device
 of theirs held a leaf of the group before the commit. It is the member who signs in on a fresh
 install and has no archive to restore. Its request is dated by the commit (the membership key is
 the time it was raised, not the membership start), and it is raised only while no request of that

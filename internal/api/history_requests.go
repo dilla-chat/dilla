@@ -47,8 +47,9 @@ import (
 // exception to the last three rules: in a community text channel (never a DM or group DM, where
 // the sharer's proof of newness, history_joined_at, is the protection), when U holds view_channel
 // and read_history and no unrevoked device of U other than those this commit added holds a leaf of
-// the group, D (unrevoked, not quarantined) raises one request though U's membership predates the
-// group or D. It is keyed at the commit's time (membership_added = created), so it never collides
+// the group, D (unrevoked, not quarantined, created after the group) raises one request though U's
+// membership predates the group or D. A device older than the group is a founding member's of a new
+// channel, never returning, and raises nothing (ruling T12-c). It is keyed at the commit's time (membership_added = created), so it never collides
 // with the membership's own key, and is raised only while no request of D in the channel is keyed
 // at or after the membership start: a resync or a re-sent Add raises nothing more. It holds while U
 // keeps a membership that started no later than the request, and its fingerprint window never
@@ -404,7 +405,7 @@ func isPrivateChannel(ch store.ChannelRow) bool {
 // communityChannel reports whether ch is a community text channel, never a DM or group DM: only
 // there is a device returning (Task 12, the package comment).
 func communityChannel(ch store.ChannelRow) bool {
-	return ch.CommunityID != nil && ch.Kind == ChannelText && !isPrivateChannel(ch)
+	return ch.CommunityID != nil && ch.Kind == ChannelText
 }
 
 // returningRequest reports whether req is a returning device's (Task 12): a community channel's,
@@ -573,8 +574,8 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 				return err
 			}
 			// Task 12: a person who may be shared the channel's history, holding no live sibling leaf
-			// of its group, is returning: their new device raises a request though they held the
-			// channel before the group or the device existed. Never in a DM or group DM.
+			// of its group, is returning: their device made after the group raises a request though
+			// they held the channel before the group or the device existed. Never in a DM or group DM.
 			v.returning = v.ok && communityChannel(ch) && !liveBefore[m.UserID]
 			if v.ok && v.start < g.Created {
 				v.ok = false // the person held the channel before its group existed
@@ -613,10 +614,12 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 		switch {
 		case v.ok && dev.Created <= v.start:
 			// The device existed when the person gained the channel: the membership's request.
-		case v.returning && dev.RevokedAt == nil && dev.QuarantinedAt == nil:
-			// A returning device: one request per device and membership, keyed at now (so it never
-			// collides with the membership's own key). A resync or a re-sent Add finds it, in any
-			// state, and raises nothing more.
+		case v.returning && dev.Created > g.Created && dev.RevokedAt == nil && dev.QuarantinedAt == nil:
+			// A returning device: one made after the group existed (ruling T12-c; a device older
+			// than the group is a founding member's of a new channel and raises nothing). One
+			// request per device and membership, keyed at now (so it never collides with the
+			// membership's own key). A resync or a re-sent Add finds it, in any state, and raises
+			// nothing more.
 			n, err := tx.CountDeviceHistoryRequests(ctx, ch.ID, m.DeviceID, v.start)
 			if err != nil {
 				return err
