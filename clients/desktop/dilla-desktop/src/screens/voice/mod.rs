@@ -1748,18 +1748,15 @@ fn is_bot_member(member: &dilla_client::state::members::Member) -> bool {
     member.kind == 1
 }
 
-/// The Bots among the members of the community of the call this device is in (silent in the join and leave sounds).
-pub(crate) fn call_bots(state: &AppState) -> std::collections::BTreeSet<UserId> {
-    state
+/// Whether a user is a Bot of the community of the call this device is in (silent in the join and leave sounds). It
+/// looks the member up only when asked, so a state change that moves no one costs nothing.
+pub(crate) fn call_bot_check(state: &AppState) -> impl Fn(UserId) -> bool + '_ {
+    let members = state
         .voice
         .call
         .community
-        .and_then(|c| state.members.get(&c))
-        .into_iter()
-        .flatten()
-        .filter(|m| is_bot_member(m))
-        .map(|m| m.user_id)
-        .collect()
+        .and_then(|c| state.members.get(&c));
+    move |user| members.is_some_and(|m| m.iter().any(|m| m.user_id == user && is_bot_member(m)))
 }
 
 /// One person of a voice channel, their devices grouped (VoiceChannelRow.tsx `groupPeople`).
@@ -2102,7 +2099,7 @@ fn after_leaving_other_calls_then(
     let own = client_of(window, cx).map(|c| c.state().borrow().clone());
     let own_leave = own
         .is_some_and(|s| own_call_before_join(&s, channel) == OwnFirst::Leave)
-        .then(|| voice.leave());
+        .then(|| voice.leave_to(channel));
     let rooms = rooms_open_for_join(window, channel, cx);
     let undo = voice.clone();
     handover_then(

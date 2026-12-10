@@ -89,6 +89,10 @@ pub enum VoiceNotice {
 pub struct OwnCall {
     pub phase: CallPhase,
     pub channel: Option<ChannelId>,
+    /// While `Idle`: the channel this device is about to join next, from a move (the leave that precedes a join, a
+    /// moderator's move, the rejoin after a given-up room). The call is only between two channels, so the join and
+    /// leave sounds wait: a join that then fails, or no join at all, clears it back to plain `Idle`.
+    pub next: Option<ChannelId>,
     pub community: Option<CommunityId>,
     pub call_id: Option<[u8; 16]>,
     pub group_id: Option<[u8; 16]>,

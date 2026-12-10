@@ -95,7 +95,12 @@ pub fn cue_samples(kind: SoundKind) -> &'static [i16] {
         SoundKind::Join => (&JOIN, JOIN_WAV),
         SoundKind::Leave => (&LEAVE, LEAVE_WAV),
     };
-    cell.get_or_init(|| decode_wav(wav).unwrap_or_default())
+    cell.get_or_init(|| {
+        decode_wav(wav).unwrap_or_else(|why| {
+            log::warn!("dilla: a join or leave sound cannot be read ({why}); it plays nothing");
+            Vec::new()
+        })
+    })
 }
 
 /// The ring: 2 pings of 120 ms at 1000 Hz, 40 ms apart, every 2 s, at most 15 times (30 s, R5) (sounds.ts `RING`).
@@ -500,7 +505,7 @@ mod tests {
     #[test]
     fn decode_wav_skips_other_chunks_and_refuses_other_formats() {
         let wav = |format: u16, channels: u16, rate: u32, bits: u16, extra: &[u8]| {
-            let mut v = b"RIFF    WAVEfmt ".to_vec();
+            let mut v = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
             v.extend(16u32.to_le_bytes());
             v.extend(format.to_le_bytes());
             v.extend(channels.to_le_bytes());
@@ -515,7 +520,7 @@ mod tests {
             v
         };
         assert_eq!(decode_wav(&wav(1, 1, RATE, 16, &[])), Ok(vec![1, i16::MAX]));
-        let list = b"LIST   abc ";
+        let list = b"LIST\x03\0\0\0abc\0";
         assert_eq!(
             decode_wav(&wav(1, 1, RATE, 16, list)),
             Ok(vec![1, i16::MAX]),

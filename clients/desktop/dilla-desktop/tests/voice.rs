@@ -3170,6 +3170,29 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
         (host, client, a, b)
     });
     let alice = Rc::new(alice);
+    // T16: what the join and leave sounds would play, decided as `ring::effects::watch_instance` decides them.
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (heard, mut rx) = (heard.clone(), alice.state());
+        rt.spawn(async move {
+            let mut cue_state = voice::cues::CueState::default();
+            loop {
+                let now = rx.borrow_and_update().clone();
+                let cues = voice::cues::voice_cues(
+                    &mut cue_state,
+                    &now.voice,
+                    now.account.user_id,
+                    &|_| false,
+                    true,
+                    false,
+                );
+                heard.lock().unwrap().extend(cues);
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &alice);
     let wa = a.window_id();
@@ -3219,6 +3242,28 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
         Some(dilla_client::state::voice::VoiceNotice::MediaFailed)
     );
     assert_eq!(toast_in(cx, wa), None);
+    // T16-a: the move made by the real handover (leave, then join) sounded the join of each room, and no leave.
+    use dilla_desktop::screens::voice_settings::sounds::SoundKind;
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Join],
+        "a move plays the join only"
+    );
+    // A real leave sounds once.
+    rt.block_on(alice.voice().leave()).unwrap().unwrap();
+    rt.block_on(async {
+        for _ in 0..100 {
+            if heard.lock().unwrap().len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Join, SoundKind::Leave],
+        "a real leave sounds once"
+    );
     drop(alice);
     drop(rt);
     drop(media);

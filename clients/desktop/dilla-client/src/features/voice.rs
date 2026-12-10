@@ -614,7 +614,7 @@ impl Voice {
             return Ok(());
         }
         if snap.voice.in_call() {
-            self.leave_inner().await?;
+            self.leave_inner(Some(channel)).await?;
         }
         let rt = self.rt();
         let (abort_tx, mut abort_rx) = oneshot::channel::<()>();
@@ -796,6 +796,7 @@ impl Voice {
             s.voice.call = OwnCall {
                 phase: CallPhase::In,
                 channel: Some(channel),
+                next: None,
                 community,
                 call_id: Some(call_id),
                 group_id: Some(group_id),
@@ -927,7 +928,7 @@ impl Voice {
                                 participants,
                             );
                             let _ = recorded.await;
-                            let _ = this.leave_inner().await;
+                            let _ = this.leave_inner(None).await;
                             return Ok(());
                         }
                         // controller.ts `rekey`: a changed identity's pause names the changed contact
@@ -972,7 +973,7 @@ impl Voice {
     pub fn leave(&self) -> oneshot::Receiver<Result<(), ClientError>> {
         let this = self.clone();
         self.inner.spawn(async move {
-            match this.leave_acknowledged().await? {
+            match this.leave_acknowledged(None).await? {
                 true => Ok(()),
                 false => Err(ClientError::Sync("E_LEAVE_UNACKNOWLEDGED".into())),
             }
@@ -992,12 +993,26 @@ impl Voice {
 
     /// [`Voice::leave`] for a caller that moves on whatever the instance answered (a join's own leave, a trust block,
     /// a lost room).
-    async fn leave_inner(&self) -> Result<(), ClientError> {
-        self.leave_acknowledged().await.map(|_| ())
+    async fn leave_inner(&self, next: Option<ChannelId>) -> Result<(), ClientError> {
+        self.leave_acknowledged(next).await.map(|_| ())
     }
 
-    /// The leave; answers whether the instance acknowledged it (no call to leave: yes).
-    async fn leave_acknowledged(&self) -> Result<bool, ClientError> {
+    /// [`Voice::leave`] for a move: the call is left to join `next`, and the Idle it publishes says so
+    /// ([`OwnCall::next`]), so a move does not sound as a leave. The join that follows, or the leave that undoes it,
+    /// ends the pending state.
+    pub fn leave_to(&self, next: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
+        let this = self.clone();
+        self.inner.spawn(async move {
+            match this.leave_acknowledged(Some(next)).await? {
+                true => Ok(()),
+                false => Err(ClientError::Sync("E_LEAVE_UNACKNOWLEDGED".into())),
+            }
+        })
+    }
+
+    /// The leave; answers whether the instance acknowledged it (no call to leave: yes). `next` is the channel a move
+    /// goes on to join, if any.
+    async fn leave_acknowledged(&self, next: Option<ChannelId>) -> Result<bool, ClientError> {
         let rt = self.rt();
         // Closed once this leave and every earlier one have finished: `_leaving` is held until this returns (however it
         // returns), and this returns only after the earlier leave's receiver closed. A second leave (a double click, a
@@ -1029,7 +1044,10 @@ impl Voice {
                 if let (Some(ch), Some(d)) = (s.voice.call.channel, own) {
                     s.voice.drop_device(ch, d);
                 }
-                s.voice.call = OwnCall::default();
+                s.voice.call = OwnCall {
+                    next,
+                    ..OwnCall::default()
+                };
                 s.voice.speaking.clear();
                 s.voice.sfu_remotes.clear();
                 s.voice.verified_peers.clear();
@@ -1085,7 +1103,9 @@ impl Voice {
             }
             let snap = this.inner.snapshot();
             let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
-            let _ = this.leave_inner().await;
+            // The room may give up and the call be started again, or a moderator's move follow: the leave is a move until
+            // `after_end` or a failed join says it was not.
+            let _ = this.leave_inner(channel).await;
             // The /rtc gate refuses a deafened member's old token, even on a signalling resume: the room gave up
             // (`E_DISCONNECTED`), and the call is started again with a token of the grant as it is now. The list is read
             // first: the nudge that says "deafened" may not have landed yet.
@@ -1152,6 +1172,12 @@ impl Voice {
             let _ = self.ring().load_afk(c).await;
             self.follow_move(c).await;
         }
+        // No join followed: the call is over for good, and it sounds as a leave.
+        self.inner.publish(|s| {
+            if s.voice.call.phase == CallPhase::Idle {
+                s.voice.call.next = None;
+            }
+        });
     }
 
     /// A moderator moved this device (AFK reason 4 with `moved_to`): the call it left ended, so it joins the destination,
@@ -1586,6 +1612,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
         s.voice.drop_device(channel, d);
     }
     s.voice.call = OwnCall {
+        next: Some(channel),
         error: Some("E_REMOVED".into()),
         ..OwnCall::default()
     };

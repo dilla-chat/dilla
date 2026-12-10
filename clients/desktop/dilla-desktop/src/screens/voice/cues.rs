@@ -5,7 +5,7 @@
 //! - The devices of the own call are diffed by device id, change by change. The first look at the call after joining
 //!   is only a baseline: the people already there make no sound.
 //! - A tick plays when another person's device joins or leaves, and when this device joins or leaves a call (T16: a
-//!   move plays the join only, a drop that comes back plays nothing). The own account's other devices never tick (R2),
+//!   move plays the join only, a resumed connection plays nothing). The own account's other devices never tick (R2),
 //!   nor does the Bot.
 //! - Nothing plays while deafened or with the "Join and leave sounds" switch off; the baseline still moves on, so a
 //!   change made meanwhile does not tick later.
@@ -14,7 +14,7 @@
 //! The decision is pure ([`voice_cues`]); `ring::effects::watch_instance` calls it on every state of a running client,
 //! window or not, and plays what it returns (`voice_settings::sounds::play`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dilla_client::calls::CallPhase;
 use dilla_client::state::voice::VoiceState;
@@ -29,8 +29,8 @@ pub struct CueState {
     call: Option<ChannelId>,
     /// That call's devices and their users; `None` until the first look after joining.
     devices: Option<BTreeMap<DeviceId, UserId>>,
-    /// The channel this device has joined and not yet left (T16): it stays set while the call is rejoining the same
-    /// channel (a transient drop), so only the first `In` of a stay sounds, and only `Idle` ends it.
+    /// The channel this device has joined and not yet left (T16): only the first `In` of a stay sounds, and only an
+    /// `Idle` that is not a move ends it.
     joined: Option<ChannelId>,
 }
 
@@ -40,7 +40,7 @@ pub fn voice_cues(
     prev: &mut CueState,
     voice: &VoiceState,
     me: Option<UserId>,
-    bots: &BTreeSet<UserId>,
+    is_bot: &dyn Fn(UserId) -> bool,
     sounds_on: bool,
     deafened: bool,
 ) -> Vec<SoundKind> {
@@ -69,9 +69,8 @@ pub fn voice_cues(
         return gated(own, sounds_on, deafened);
     };
     let other_new = |from: &BTreeMap<DeviceId, UserId>, to: &BTreeMap<DeviceId, UserId>| {
-        to.iter().any(|(device, user)| {
-            !from.contains_key(device) && Some(*user) != me && !bots.contains(user)
-        })
+        to.iter()
+            .any(|(device, user)| !from.contains_key(device) && Some(*user) != me && !is_bot(*user))
     };
     let joined = other_new(&before, &now);
     let left = other_new(&now, &before);
@@ -88,9 +87,11 @@ pub fn voice_cues(
     cues
 }
 
-/// The cue of this device's own join or leave, moving `prev.joined`. Joining (or a move) plays `Join` once; a drop
-/// that comes back `In` the same channel is silent (T16-b); a move plays `Join` only (T16-a); `Idle` after a stay
-/// plays `Leave`.
+/// The cue of this device's own join or leave, moving `prev.joined`. The first `In` of a channel plays `Join`. A move
+/// (the client's In, then Idle with `next`, then Joining, then In) plays that `Join` only (T16-a); a move whose join
+/// fails or never comes ends in a plain Idle, which plays the `Leave`. A resume after a dropped connection stays `In`
+/// (the LiveKit SDK resumes without a phase change), so it is silent (T16-b). Any other `Idle` after a stay plays
+/// `Leave`.
 fn own_cue(prev: &mut CueState, voice: &VoiceState) -> Option<SoundKind> {
     match (voice.call.phase, voice.call.channel) {
         (CallPhase::In, Some(c)) => {
@@ -98,7 +99,10 @@ fn own_cue(prev: &mut CueState, voice: &VoiceState) -> Option<SoundKind> {
             prev.joined = Some(c);
             first.then_some(SoundKind::Join)
         }
+        // The join of a move, between its Idle and its In.
         (CallPhase::Joining | CallPhase::WaitingForRemove, Some(_)) => None,
+        // The Idle between two channels of a move: the client says where it goes on (`OwnCall::next`).
+        _ if voice.call.next.is_some() => None,
         _ => prev.joined.take().map(|_| SoundKind::Leave),
     }
 }
@@ -141,7 +145,7 @@ mod tests {
     }
 
     fn cues(prev: &mut CueState, v: &VoiceState) -> Vec<SoundKind> {
-        voice_cues(prev, v, Some(ME), &BTreeSet::new(), true, false)
+        voice_cues(prev, v, Some(ME), &|_| false, true, false)
     }
 
     fn cues_with(
@@ -151,8 +155,7 @@ mod tests {
         on: bool,
         deaf: bool,
     ) -> Vec<SoundKind> {
-        let bots = bots.iter().map(|b| UserId([*b; 16])).collect();
-        voice_cues(prev, v, Some(ME), &bots, on, deaf)
+        voice_cues(prev, v, Some(ME), &|u| bots.contains(&u.0[0]), on, deaf)
     }
 
     fn phase(mut v: VoiceState, phase: CallPhase, channel: Option<ChannelId>) -> VoiceState {
@@ -224,7 +227,7 @@ mod tests {
             &mut prev,
             &in_call(&[(1, 10)]),
             Some(ME),
-            &BTreeSet::new(),
+            &|_| false,
             true,
             true,
         );
@@ -233,7 +236,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 true,
                 true
             )
@@ -245,7 +248,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 true,
                 false
             )
@@ -256,7 +259,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20), (3, 30)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 true,
                 false
             ),
@@ -271,7 +274,7 @@ mod tests {
             &mut prev,
             &in_call(&[(1, 10)]),
             Some(ME),
-            &BTreeSet::new(),
+            &|_| false,
             false,
             false,
         );
@@ -280,7 +283,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 false,
                 false
             )
@@ -291,7 +294,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 false,
                 false
             )
@@ -302,7 +305,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (3, 30)]),
                 Some(ME),
-                &BTreeSet::new(),
+                &|_| false,
                 true,
                 false
             ),
@@ -382,21 +385,47 @@ mod tests {
         assert!(cues(&mut prev, &gone).is_empty());
     }
 
+    /// A move as the client publishes it: Idle carrying `next`, Joining, then In.
+    fn move_to(next: ChannelId) -> [VoiceState; 3] {
+        let mut idle = phase(in_call(&[]), CallPhase::Idle, None);
+        idle.call.next = Some(next);
+        let mut joining = phase(in_call(&[]), CallPhase::Joining, Some(next));
+        joining.call.next = None;
+        let mut landed = in_call(&[(1, 10), (4, 40)]);
+        landed.place(next, Some(next.0), people(&[(1, 10), (4, 40)]));
+        landed.call.channel = Some(next);
+        [idle, joining, landed]
+    }
+
     #[test]
     fn a_move_between_channels_sounds_join_only() {
         let mut prev = CueState::default();
         cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
-        let mut other = in_call(&[(1, 10)]);
-        other.place(OTHER_ROOM, Some(OTHER_ROOM.0), people(&[(1, 10), (4, 40)]));
-        other.call.channel = Some(OTHER_ROOM);
-        assert_eq!(cues(&mut prev, &other), [SoundKind::Join]);
-        // Through Joining: still the join alone.
+        let [idle, joining, landed] = move_to(OTHER_ROOM);
+        assert!(cues(&mut prev, &idle).is_empty(), "no leave sound");
+        assert!(cues(&mut prev, &joining).is_empty());
+        assert_eq!(cues(&mut prev, &landed), [SoundKind::Join]);
+        // A leave afterwards sounds once again.
+        let gone = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &gone), [SoundKind::Leave]);
+    }
+
+    #[test]
+    fn a_move_whose_join_fails_sounds_the_leave() {
         let mut prev = CueState::default();
         cues(&mut prev, &in_call(&[(1, 10)]));
-        let mut mid = phase(other.clone(), CallPhase::Joining, Some(OTHER_ROOM));
-        assert!(cues(&mut prev, &mid).is_empty());
-        mid.call.phase = CallPhase::In;
-        assert_eq!(cues(&mut prev, &mid), [SoundKind::Join]);
+        let [idle, joining, _] = move_to(OTHER_ROOM);
+        assert!(cues(&mut prev, &idle).is_empty());
+        assert!(cues(&mut prev, &joining).is_empty());
+        // The refusal publishes a plain Idle.
+        let refused = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &refused), [SoundKind::Leave]);
+        // Or the join never starts: the pending move resolves to a plain Idle.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        assert!(cues(&mut prev, &idle).is_empty());
+        assert_eq!(cues(&mut prev, &refused), [SoundKind::Leave]);
+        assert!(cues(&mut prev, &refused).is_empty(), "once");
     }
 
     #[test]
@@ -440,15 +469,12 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_reconnect_is_silent() {
+    fn a_resumed_connection_is_silent() {
+        // The LiveKit SDK resumes without a phase change: the call stays In, and the roster may blink.
         let mut prev = CueState::default();
         cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
-        let dropped = phase(in_call(&[(2, 20)]), CallPhase::Joining, Some(ROOM));
-        assert!(cues(&mut prev, &dropped).is_empty(), "no leave sound");
-        assert!(
-            cues(&mut prev, &in_call(&[(1, 10), (2, 20)])).is_empty(),
-            "no join sound when it comes back"
-        );
+        assert!(cues(&mut prev, &in_call(&[(1, 10), (2, 20)])).is_empty());
+        assert!(cues(&mut prev, &in_call(&[(1, 10), (2, 20)])).is_empty());
     }
 
     #[test]
