@@ -193,9 +193,27 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
     }
     let mut out: Option<String> = None;
     let mut copied = 0;
+    // For each word and quote kind, the first word from there on that a quote of that kind closes: one pass per line.
+    let mut closes = vec![[usize::MAX; QUOTES.len()]; tokens.len()];
+    if message.contains(QUOTES) {
+        for j in (0..tokens.len()).rev() {
+            let next = closes
+                .get(j + 1)
+                .copied()
+                .unwrap_or([usize::MAX; QUOTES.len()]);
+            let word = &message[tokens[j].0..tokens[j].1];
+            closes[j] = std::array::from_fn(|q| {
+                if closing_quote(word, QUOTES[q]).is_some() {
+                    j
+                } else {
+                    next[q]
+                }
+            });
+        }
+    }
     let mut k = 0;
     while k < tokens.len() {
-        if let Some((text, last)) = redact_at(message, &tokens, k) {
+        if let Some((text, last)) = redact_at(message, &tokens, &closes, k) {
             let o = out.get_or_insert_with(String::new);
             o.push_str(&message[copied..tokens[k].0]);
             o.push_str(&text);
@@ -218,9 +236,17 @@ const LEADING: [char; 6] = ['(', '"', '\'', '<', '`', '['];
 /// What may open an address: `[` is not one, it is part of a bracketed IPv6 address.
 const ADDR_LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
 const QUOTES: [char; 3] = ['"', '\'', '`'];
+/// How many words after an opening quote may hold its closing quote.
+const QUOTE_WINDOW: usize = 32;
 
-/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
-fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(String, usize)> {
+/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden. `closes[j]`
+/// is, per quote kind, the first word from `j` on with a closing quote of that kind.
+fn redact_at(
+    message: &str,
+    tokens: &[(usize, usize)],
+    closes: &[[usize; QUOTES.len()]],
+    k: usize,
+) -> Option<(String, usize)> {
     let text = |i: usize| &message[tokens[i].0..tokens[i].1];
     let token = text(k);
     if token.contains("://") {
@@ -245,15 +271,33 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
     if is_path_like(body) {
         let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
         if let Some(q) = quote {
-            // A quoted path ends at its closing quote, in this word or a later one: a quote with only closing
-            // punctuation after it, so `'/home/Jane O'Neil/x'` is one path.
-            if let Some(i) = closing_quote(&token[from..], q) {
-                return Some((format!("{}<path>{}", &token[..from], &token[from + i..]), k));
-            }
-            for j in k + 1..tokens.len() {
-                if let Some(i) = closing_quote(text(j), q) {
-                    return Some((format!("{}<path>{}", &token[..from], &text(j)[i..]), j));
+            // A quoted path ends at its closing quote within the next `QUOTE_WINDOW` words: the first quote with only
+            // closing punctuation after it (`'/home/Jane O'Neil/x'`), else the first quote (`"/home/u/my docs"? no`).
+            // The window keeps a line of unclosed quotes linear.
+            let end = tokens.len().min(k + 1 + QUOTE_WINDOW);
+            let word = |j: usize| if j == k { &token[from..] } else { text(j) };
+            let qi = QUOTES.iter().position(|&c| c == q).unwrap_or(0);
+            let strict = closing_quote(word(k), q).map(|i| (k, i)).or_else(|| {
+                let j = closes.get(k + 1).map_or(usize::MAX, |c| c[qi]);
+                (j < end).then(|| (j, closing_quote(text(j), q).unwrap_or(0)))
+            });
+            let found = strict.or_else(|| (k..end).find_map(|j| word(j).find(q).map(|i| (j, i))));
+            let prefix = &token[..from];
+            match found {
+                Some((j, i)) => {
+                    let w = word(j);
+                    let rest = &w[i..];
+                    // A letter after the quote (`docs"s`, `"/a "/b`) is hidden with the path.
+                    let rest = if rest.chars().any(char::is_alphanumeric) {
+                        &w[w.trim_end_matches(TRAILING).len()..]
+                    } else {
+                        rest
+                    };
+                    return Some((format!("{prefix}<path>{rest}"), j));
                 }
+                // No quote in a full window: hide the window.
+                None if end < tokens.len() => return Some((format!("{prefix}<path>"), end - 1)),
+                None => {}
             }
         }
         let mut last = k;
@@ -319,11 +363,11 @@ fn has_separator(word: &str) -> bool {
     word.contains(['/', '\\'])
 }
 
-/// Where the closing quote `q` is in `word`: the first `q` with only closing punctuation after it.
+/// Where the closing quote `q` is in `word`: the first `q` with only closing punctuation after it, which is the
+/// first `q` in the closing punctuation at the end (quotes are closing punctuation).
 fn closing_quote(word: &str, q: char) -> Option<usize> {
-    word.match_indices(q)
-        .map(|(i, _)| i)
-        .find(|&i| word[i + 1..].chars().all(|c| TRAILING.contains(&c)))
+    let core = word.trim_end_matches(TRAILING).len();
+    word[core..].find(q).map(|i| core + i)
 }
 
 /// A path, or any word with a `\` in it (`Doe\x`): a backslash outside a path is rare in a log line.
@@ -1162,6 +1206,42 @@ mod tests {
             (r#""/home/a "/home/b/secret""#, r#""<path>""#),
         ] {
             assert_eq!(redact(input), want, "{input}");
+        }
+        // A quote that closes before other punctuation or a letter still ends the path.
+        for line in [
+            r#"did you mean "/home/u/my secret docs"? no"#,
+            "failed to open '/home/u/jane doe'! retry",
+            r#"opened "/home/u/my docs"s copy"#,
+        ] {
+            let out = redact(line);
+            for leak in ["home", "my", "secret", "docs", "jane", "doe"] {
+                assert!(
+                    !out.split_whitespace().any(|w| w.contains(leak)),
+                    "{leak} leaked from {line:?}: {out}"
+                );
+            }
+            assert!(
+                out.ends_with(" no") || out.ends_with(" retry") || out.ends_with(" copy"),
+                "{out}"
+            );
+        }
+    }
+
+    /// An opening quote that never closes looks at a bounded number of words, so a long line stays linear. A quadratic
+    /// scan took about 45 times as long as plain words of the same length; the bound is 200 ms or 5 times that.
+    #[test]
+    fn unclosed_quotes_stay_linear() {
+        let time = |line: &str| {
+            let started = std::time::Instant::now();
+            let out = redact(line).into_owned();
+            (out, started.elapsed())
+        };
+        let (_, plain) = time(&"a b c d ".repeat(16_000));
+        let bound = std::time::Duration::from_millis(200).max(plain * 5);
+        for unit in ["'/x/y a b c ", "\"/x/y\"z a b c "] {
+            let (out, took) = time(&unit.repeat(16_000));
+            assert!(!out.contains("/x/y"), "{unit}");
+            assert!(took < bound, "{unit}: {took:?}, plain words {plain:?}");
         }
     }
 
