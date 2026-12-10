@@ -234,9 +234,12 @@ impl AddMemory {
         self.cursor = 0;
     }
 
-    /// Shows `text` as the composition in progress (empty clears it).
+    /// Shows `text` as the composition in progress (empty clears it), cut so the query and the
+    /// composition together stay within [`QUERY_MAX`].
     fn compose(&mut self, text: &str) {
-        self.marked = (!text.is_empty()).then(|| text.to_owned());
+        let room = QUERY_MAX.saturating_sub(self.query.chars().count());
+        let kept: String = text.chars().take(room).collect();
+        self.marked = (!kept.is_empty()).then_some(kept);
     }
 
     /// What the field shows: the query, then the composition.
@@ -982,6 +985,27 @@ mod tests {
             // The emoji is two UTF-16 units: 2..3 is the "a".
             m.replace(2..3, "X");
             assert_eq!(m.query, "😀Xb");
+        });
+    }
+
+    #[gpui::test]
+    fn composition_is_capped_with_the_query(cx: &mut gpui::TestAppContext) {
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: true,
+            query: "a".repeat(95),
+            marked: None,
+            cursor: 0,
+        });
+        m.update(cx, |m, _| {
+            m.compose(&"あ".repeat(10));
+            assert_eq!(m.shown().chars().count(), QUERY_MAX);
+            assert_eq!(m.marked.as_deref(), Some("あああああ"));
+            m.commit("あああああ");
+            assert_eq!(m.query.chars().count(), QUERY_MAX);
+            m.compose("x");
+            assert_eq!(m.marked, None);
         });
     }
 
