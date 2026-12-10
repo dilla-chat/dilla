@@ -238,8 +238,19 @@ struct Slot {
 /// How long a sound server that timed out on a listing is left alone before the next try.
 const HUNG_BACKOFF: Duration = Duration::from_secs(5);
 
-/// How long opening a stream on the sound server may wait for it: cpal's own bound, which it has no default for.
+/// How long opening a stream on the sound server may wait for it: cpal's own bound on a build, which it has no default
+/// for, and ours on starting the stream, which cpal does not bound.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The message of cpal's sound-server build that hit [`OPEN_TIMEOUT`] (its kind is `DeviceNotAvailable`, as an unplug's is).
+const BUILD_TIMED_OUT: &str = "Stream creation timed out";
+
+// A started stream on the sound server comes back from a helper thread ([`CpalHost::start`]).
+#[cfg(target_os = "linux")]
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<cpal::Stream>();
+};
 
 /// A fallback to ALSA is tried against the sound server again after 10 s, then 20 s, 40 s, up to 60 s: a socket that
 /// accepts but never answers costs cpal a 2 s wait and a leaked handshake thread per attempt.
@@ -1147,6 +1158,54 @@ impl CpalHost {
         })
     }
 
+    /// The sound server stopped answering while a stream opened: drops the connection and starts [`HUNG_BACKOFF`], as
+    /// [`refresh_unless_hung`] does for a listing.
+    fn mark_hung(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.conn = None;
+        slot.hung_until = Some(Instant::now() + HUNG_BACKOFF);
+    }
+
+    /// A stream build's result. On the sound server a build that hit cpal's own bound marks the slot hung; an unplug
+    /// (the same kind, another message) does not.
+    fn built<S>(&self, pulse: bool, got: Result<S, cpal::Error>) -> Result<S, MediaError> {
+        got.map_err(|e| {
+            if pulse
+                && e.kind() == cpal::ErrorKind::DeviceNotAvailable
+                && e.message() == Some(BUILD_TIMED_OUT)
+            {
+                self.mark_hung();
+            }
+            cpal_err(e)
+        })
+    }
+
+    /// Starts `stream` with `play`. cpal's play waits on the sound server with no bound, so there it runs on a helper
+    /// thread given [`OPEN_TIMEOUT`]: on a timeout the stream and the thread are abandoned (the stream drops if the
+    /// play ever returns), the slot is marked hung, and the error is `HostUnavailable`. Other hosts play here.
+    #[cfg(target_os = "linux")]
+    fn start<S: Send + 'static>(
+        &self,
+        stream: S,
+        pulse: bool,
+        play: impl FnOnce(&S) -> Result<(), cpal::Error> + Send + 'static,
+    ) -> Result<S, MediaError> {
+        if !pulse {
+            play(&stream).map_err(cpal_err)?;
+            return Ok(stream);
+        }
+        match linux::off_thread(OPEN_TIMEOUT, move || {
+            let played = play(&stream);
+            (stream, played)
+        }) {
+            Some((stream, played)) => played.map(|()| stream).map_err(cpal_err),
+            None => {
+                self.mark_hung();
+                Err(audio_kind(cpal::ErrorKind::HostUnavailable))
+            }
+        }
+    }
+
     /// Wraps `on_lost` and, for a stream on the sound server, tracks it and starts the poller if none runs.
     fn follow(
         &self,
@@ -1253,8 +1312,11 @@ impl AudioHost for CpalHost {
                     pulse.then_some(OPEN_TIMEOUT),
                 )
             }
-        })
-        .map_err(cpal_err)?;
+        });
+        let stream = self.built(pulse, stream)?;
+        #[cfg(target_os = "linux")]
+        let stream = self.start(stream, pulse, |s: &cpal::Stream| s.play())?;
+        #[cfg(not(target_os = "linux"))]
         stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
@@ -1350,8 +1412,11 @@ impl AudioHost for CpalHost {
                     pulse.then_some(OPEN_TIMEOUT),
                 )
             }
-        })
-        .map_err(cpal_err)?;
+        });
+        let stream = self.built(pulse, stream)?;
+        #[cfg(target_os = "linux")]
+        let stream = self.start(stream, pulse, |s: &cpal::Stream| s.play())?;
+        #[cfg(not(target_os = "linux"))]
         stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
@@ -1621,6 +1686,87 @@ mod slot_tests {
         let held = host.slot.lock().unwrap();
         assert!(host.poll_now().is_none(), "no wait on a held slot");
         drop(held);
+    }
+
+    fn idle_host() -> CpalHost {
+        CpalHost {
+            slot: Mutex::new(Slot {
+                conn: None,
+                backoff: FIRST_RETRY,
+                hung_until: None,
+            }),
+            follower: DefaultFollower::default(),
+            me: Weak::new(),
+        }
+    }
+
+    /// The next open fails at once, with no connection made: the slot is in its backoff.
+    fn assert_backing_off(host: &CpalHost) {
+        let started = Instant::now();
+        let got = host.open_input(None, Box::new(|_| {}), Box::new(|| {}));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        let Err(err) = got else {
+            panic!("an open during the backoff fails")
+        };
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_play_that_never_answers_gives_up_and_backs_off() {
+        let host = idle_host();
+        // The play waits until the test ends (the sender drops), standing in for a server that never answers.
+        let (never, waits) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let got = host.start((), true, move |_| {
+            let _ = waits.recv();
+            Ok(())
+        });
+        assert!(started.elapsed() < OPEN_TIMEOUT + Duration::from_secs(1));
+        let Err(err) = got else {
+            panic!("a play that never answers fails")
+        };
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+        assert_backing_off(&host);
+        drop(never);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_play_that_answers_returns_its_stream() {
+        let host = idle_host();
+        assert_eq!(host.start(7, true, |_| Ok(())).unwrap(), 7);
+        let refused = host.start(7, true, |_| {
+            Err(cpal::Error::with_message(cpal::ErrorKind::DeviceBusy, "x"))
+        });
+        assert!(format!("{:?}", refused.err()).contains("DeviceBusy"));
+        assert!(host.slot.lock().unwrap().hung_until.is_none());
+    }
+
+    #[test]
+    fn a_build_timeout_backs_off_but_an_unplug_does_not() {
+        let timeout = || {
+            Err::<(), _>(cpal::Error::with_message(
+                cpal::ErrorKind::DeviceNotAvailable,
+                "Stream creation timed out",
+            ))
+        };
+        let unplug = || {
+            Err::<(), _>(cpal::Error::with_message(
+                cpal::ErrorKind::DeviceNotAvailable,
+                "the device was unplugged",
+            ))
+        };
+        let host = idle_host();
+        assert!(host.built(true, unplug()).is_err());
+        assert!(
+            host.built(false, timeout()).is_err(),
+            "not the sound server"
+        );
+        assert!(host.slot.lock().unwrap().hung_until.is_none());
+        assert!(host.built(true, timeout()).is_err());
+        assert!(host.slot.lock().unwrap().hung_until.is_some());
+        assert_backing_off(&host);
     }
 
     #[test]

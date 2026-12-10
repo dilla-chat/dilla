@@ -187,7 +187,7 @@ pub(crate) fn within<T: Send + 'static>(
 
 /// [`within`] for a blocking call.
 #[cfg(target_os = "linux")]
-fn off_thread<T: Send + 'static>(
+pub(crate) fn off_thread<T: Send + 'static>(
     dur: std::time::Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
