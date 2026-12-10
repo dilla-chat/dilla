@@ -346,7 +346,9 @@ func TestStopPeerFixtureReapsProcessGroup(t *testing.T) {
 	const childMode = "DILLA_TEST_STUBBORN_PEER_CHILD"
 	if os.Getenv(childMode) == "1" {
 		pidFile := os.Getenv("DILLA_TEST_STUBBORN_PEER_PID_FILE")
-		child := exec.CommandContext(t.Context(), "/bin/sh", "-c", `trap '' TERM; echo $$ > "$1"; while :; do sleep 1; done`, "stubborn-peer", pidFile)
+		// The pid file appears whole: "> file" creates it empty before echo writes, and the parent polls for its
+		// existence, so a direct write let the parent read "" on a fast runner (server-v0.2.0's arm64 bot job).
+		child := exec.CommandContext(t.Context(), "/bin/sh", "-c", `trap '' TERM; echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; while :; do sleep 1; done`, "stubborn-peer", pidFile)
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
 		}
