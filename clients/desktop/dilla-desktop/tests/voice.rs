@@ -1110,8 +1110,12 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     v.stream_volumes.insert(bob.hex(), 0);
     assert_eq!(voice::menu::volume_of(&v, bob, false), 50);
     assert_eq!(voice::menu::volume_of(&v, bob, true), 0);
-    v.volumes.insert(bob.hex(), 55);
-    assert_eq!(voice::menu::volume_of(&v, bob, false), 100, "not a volume");
+    v.volumes.insert(bob.hex(), 210);
+    assert_eq!(
+        voice::menu::volume_of(&v, bob, false),
+        100,
+        "not a volume: over 200"
+    );
 
     let mut s = (*state(3)).clone();
     let mut up = channel();
@@ -5433,13 +5437,20 @@ fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
         volume(&w.alice).is_some_and(|v| v > 100 && v < 200),
         "a press three quarters along: louder than 100 %"
     );
+    let pressed = volume(&w.alice).expect("the press set a volume");
+    press(&mut vcx, "right");
+    assert_eq!(
+        volume(&w.alice),
+        Some(pressed + 1),
+        "an arrow moves by 1 %, off the tens"
+    );
     press(&mut vcx, "home");
     assert_eq!(volume(&w.alice), Some(0), "Home: 0 %");
     press(&mut vcx, "right");
-    assert_eq!(volume(&w.alice), Some(10), "one step up");
+    assert_eq!(volume(&w.alice), Some(1), "one step up is 1 %");
     click(&mut vcx, "menu-item-mute-for-me");
     assert_eq!(volume(&w.alice), Some(0), "muted for alice");
     click(&mut vcx, "menu-item-mute-for-me");
-    assert_eq!(volume(&w.alice), Some(10), "back to what it was");
+    assert_eq!(volume(&w.alice), Some(1), "back to what it was");
     bob_media.quit();
 }
