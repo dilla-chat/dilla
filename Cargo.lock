@@ -2298,6 +2298,8 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "webrtc-sys",
  "windows-sys 0.61.2",
  "x11rb",

@@ -935,7 +935,9 @@ The bottom left of the app is yours, across the rail and the channel list:
 - there is no settings button here: settings is the button in the top bar;
 - **your status**: a small dot on your avatar shows it. Click your name (or Tab to it and press Enter) to open the status menu and choose online, idle, do not disturb or invisible; there is no status select in the sidebar. It follows your account to your other devices. online
   becomes idle after ten minutes without activity on any of your connected devices (a status you chose yourself
-  stays). do not disturb stops desktop notifications and the ring sound on every device; messages, badges and the
+  stays). On the desktop app, activity means using your computer, even with Dilla in the background, or being in a
+  call; the app learns only how long ago the computer last had input, never what it was. A Bot shows online while it
+  is connected. do not disturb stops desktop notifications and the ring sound on every device; messages, badges and the
   in-app banner for a call still show. invisible hides your status from other members, though not that you are typing
   or in a call. The member list groups people by role and shows who is online; offline and invisible people sit
   together at the bottom, and the headings of roles shown apart carry the role's colour.
