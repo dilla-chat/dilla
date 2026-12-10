@@ -368,6 +368,10 @@ pub struct Playback {
     _sink: Option<rodio::MixerDeviceSink>,
     player: rodio::Player,
     duration: Option<Duration>,
+    /// The file and its type, kept to build a fresh source when the file has played out (rodio drops a source at
+    /// its end, so a seek back finds an empty queue). The same shared buffer the decoder reads: memory only, wiped
+    /// when the last holder drops, so it goes with the player.
+    source: Option<(Arc<Zeroizing<Vec<u8>>>, String)>,
 }
 
 fn feed(decoder: Box<dyn MediaDecoder>) -> Result<Feed, MediaError> {
@@ -397,6 +401,7 @@ impl Playback {
             _sink: Some(sink),
             player,
             duration,
+            source: None,
         })
     }
 
@@ -414,9 +419,30 @@ impl Playback {
                 _sink: None,
                 player,
                 duration,
+                source: None,
             },
             out,
         ))
+    }
+
+    /// Keeps the file this plays, so [`Self::replay`] can start it again after its end.
+    pub fn with_source(mut self, bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Self {
+        self.source = Some((bytes, mime.to_owned()));
+        self
+    }
+
+    /// Starts the file again from its beginning, after it played out: a fresh decoder over the kept bytes, appended
+    /// to the emptied player (volume and speed stay on the player). Without a kept file it is a seek to the start.
+    pub fn replay(&self) -> Result<(), MediaError> {
+        let Some((bytes, mime)) = &self.source else {
+            self.seek(Duration::ZERO)?;
+            self.player.play();
+            return Ok(());
+        };
+        let source = feed(Box::new(open_audio(bytes.clone(), mime)?))?;
+        self.player.append(source);
+        self.player.play();
+        Ok(())
     }
 
     pub fn play(&self) {
@@ -573,6 +599,7 @@ pub fn write_for_system_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn decode_all(bytes: &[u8], mime: &str) -> (AudioDecoder, Vec<f32>) {
         let mut d = open_audio(Arc::new(Zeroizing::new(bytes.to_vec())), mime).expect("opens");
@@ -676,6 +703,36 @@ mod tests {
         d.seek(Duration::ZERO).unwrap();
         let all: usize = std::iter::from_fn(|| d.next_block()).map(|b| b.len()).sum();
         assert!(all > 44_100 * 3 / 4, "{all} samples from the start");
+    }
+
+    /// An ended file plays again: pulled to its end (`ended()`), `replay()` yields the tone from the start again.
+    #[test]
+    fn an_ended_file_plays_again_from_the_start() {
+        let bytes = Arc::new(Zeroizing::new(wav(0.25)));
+        let d = open_audio(bytes.clone(), "audio/wav").unwrap();
+        let (p, mut out) = Playback::start_detached(Box::new(d)).unwrap();
+        let p = p.with_source(bytes, "audio/wav");
+        p.set_volume(0.5);
+        let started = Instant::now();
+        while !p.ended() {
+            assert!(started.elapsed() < Duration::from_secs(10), "never ended");
+            out.next();
+        }
+        p.replay().expect("replays");
+        assert!(!p.ended(), "queued again");
+        assert_eq!(p.volume(), 0.5);
+        let again: Vec<f32> = out.by_ref().take(1000).collect();
+        assert!(rms(&again) > 0.05, "silent after replay: {}", rms(&again));
+        let mut n = 0;
+        while !p.ended() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "never ended again"
+            );
+            out.next();
+            n += 1;
+        }
+        assert!(n > 500, "{n} samples to the second end");
     }
 
     #[test]

@@ -306,6 +306,16 @@ fn playing_advances_the_pictures_and_reaches_the_end() {
     assert!(p.position() < Duration::from_millis(500));
 }
 
+/// The sound of a video that played out is queued again when it starts over (rodio drops an ended source).
+#[test]
+fn a_video_whose_sound_ended_has_sound_again_from_the_start() {
+    let mut p = playing(open(bytes(VP8), "video/webm").unwrap());
+    assert!(p.has_audio());
+    wait_for(|| p.audio.as_ref().unwrap().ended());
+    p.seek(Duration::ZERO);
+    assert!(!p.audio.as_ref().unwrap().ended(), "no sound queued");
+}
+
 #[test]
 fn volume_and_mute_reach_the_sound() {
     let mut p = playing(open(bytes(VP8), "video/webm").unwrap());
