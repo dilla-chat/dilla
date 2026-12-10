@@ -20,6 +20,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/testsupport/rustpeer"
 )
 
 // This test joins and receives real MLS traffic from the Rust peer fixture. The HTTP source is a
@@ -39,7 +40,9 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureDir := filepath.Join(t.TempDir(), "peer")
-	cmd := exec.CommandContext(t.Context(), "cargo", "test", "-p", "dilla-core", "--test", "native_bot_group_peer_fixture", "--", "--exact", "bridge_public_cbor_peer", "--nocapture")
+	// Build first: cargo may wait for the target-dir build lock, which must not eat the startup deadline below.
+	fixture := rustpeer.BuildFixture(t, root)
+	cmd := exec.CommandContext(t.Context(), fixture, "--exact", "bridge_public_cbor_peer", "--nocapture")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "DILLA_NATIVE_GROUP_FIXTURE_DIR="+fixtureDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -332,6 +335,7 @@ func exchangeSourcePeer(t *testing.T, dir string, request []byte) []byte {
 
 func waitPeerFile(t *testing.T, path string) {
 	t.Helper()
+	// Startup only: the fixture is built before this (rustpeer.BuildFixture), so cargo's build lock cannot eat it.
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {

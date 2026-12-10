@@ -16,6 +16,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/testsupport/rustpeer"
 )
 
 func TestCompiledHelperNativeGroupsIntegration(t *testing.T) {
@@ -149,7 +150,9 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 		t.Fatal(err)
 	}
 	fixtureDir := filepath.Join(t.TempDir(), "peer")
-	cmd := exec.CommandContext(t.Context(), "cargo", "test", "-p", "dilla-core", "--test", "native_bot_group_peer_fixture", "--", "--exact", "bridge_public_cbor_peer", "--nocapture")
+	// Build first: cargo may wait for the target-dir build lock, which must not eat the startup deadline below.
+	fixture := rustpeer.BuildFixture(t, root)
+	cmd := exec.CommandContext(t.Context(), fixture, "--exact", "bridge_public_cbor_peer", "--nocapture")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "DILLA_NATIVE_GROUP_FIXTURE_DIR="+fixtureDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -332,6 +335,7 @@ func TestKillProcessGroupAndWaitStopsChildren(t *testing.T) {
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
+	// Startup only: the fixture is built before this (rustpeer.BuildFixture), so cargo's build lock cannot eat it.
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
