@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use dilla_client::features::members::{
-    GroupKind, MemberTag, MenuAction, member_card, member_groups, menu_for, signal_palette,
+    GroupKind, MemberTag, MenuAction, channel_viewers, member_card, member_groups, menu_for,
+    signal_palette,
 };
 use dilla_client::features::moderation::{ReasonProblem, TimeoutLength, reason_problem};
 use dilla_client::features::roles::authority::{AuthorityChannel, AuthorityView, authority_for};
@@ -23,9 +24,11 @@ use dilla_client::features::roles::rank::{OWNER_TOP, access_of, can_moderate, to
 use dilla_client::features::roles::{
     Direction, RolePatch, create_position, create_problem, move_plan, update_problem,
 };
+use dilla_client::features::server_admin::PermContext;
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::roles::{CommunityAccess, RoleSummary};
-use dilla_client::state::{CommunityId, UserId};
+use dilla_client::state::server_admin::{AdminRole, Overwrite};
+use dilla_client::state::{ChannelId, CommunityId, UserId};
 
 fn id16(n: u8) -> [u8; 16] {
     [n; 16]
@@ -691,6 +694,89 @@ fn member_groups_by_highest_hoisted_role_then_the_rest_bots_and_offline() {
     assert_eq!(tags[&ME], [MemberTag::You]);
     assert_eq!(tags[&BOT], [MemberTag::Bot]);
     assert!(tags[&BOB].is_empty());
+}
+
+#[test]
+fn a_private_channel_lists_only_who_can_see_it() {
+    let everyone = hid(0xab);
+    let randy = hid(20);
+    let channel = ChannelId(hid(40));
+    let admin_role = |id, name: &str, position, allow| AdminRole {
+        id,
+        name: name.into(),
+        position,
+        allow,
+        deny: 0,
+    };
+    let roles = [
+        admin_role(everyone, "@everyone", 0, perm::VIEW_CHANNEL),
+        admin_role(randy, "randy", 3, 0),
+    ];
+    let (oli, on, off, out_on, out_off, bot) = (OWNER, 6, 7, 8, 9, BOT);
+    let members = vec![
+        member(oli, "olof", &[], 0, ""),
+        member(on, "ron", &[randy], 0, ""),
+        member(off, "rob", &[randy], 0, ""),
+        member(out_on, "barlesh", &[], 0, ""),
+        member(out_off, "nina", &[], 0, ""),
+        member(bot, "mrkim", &[], 1, ""),
+    ];
+    let own = [
+        Overwrite {
+            channel,
+            kind: 0,
+            target: everyone,
+            allow: 0,
+            deny: perm::VIEW_CHANNEL,
+        },
+        Overwrite {
+            channel,
+            kind: 0,
+            target: randy,
+            allow: perm::VIEW_CHANNEL,
+            deny: 0,
+        },
+    ];
+    let ctx = PermContext {
+        everyone,
+        owner: false,
+        top: 0,
+        community_owner: UserId(hid(oli)),
+        me: UserId(hid(on)),
+        roles: &roles,
+        members: &members,
+    };
+    let viewers = channel_viewers(&members, Some(&ctx), Some(&own), channel).unwrap();
+    let owned: Vec<Member> = viewers.into_iter().cloned().collect();
+    let hoisted = RoleSummary {
+        id: randy,
+        name: "randy".into(),
+        color: 0,
+        position: 3,
+        hoist: true,
+        mentionable: false,
+        allow: 0,
+        deny: 0,
+        members: 0,
+    };
+    let presence = HashMap::from([
+        (UserId(hid(oli)), Presence::Online),
+        (UserId(hid(on)), Presence::Online),
+        (UserId(hid(off)), Presence::Offline),
+    ]);
+    let groups = member_groups(&owned, &[hoisted], UserId(hid(oli)), None, Some(&presence));
+    assert_eq!(
+        ids(&groups),
+        vec![
+            (GroupKind::Role, vec![on]),
+            (GroupKind::Online, vec![oli]),
+            (GroupKind::Offline, vec![off]),
+        ]
+    );
+    assert_eq!(groups.iter().map(|g| g.members.len()).sum::<usize>(), 3);
+    // Unloaded overwrites or roles: no answer, never the whole roster.
+    assert!(channel_viewers(&members, Some(&ctx), None, channel).is_none());
+    assert!(channel_viewers(&members, None, Some(&own), channel).is_none());
 }
 
 #[test]

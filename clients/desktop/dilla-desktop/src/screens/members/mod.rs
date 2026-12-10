@@ -21,6 +21,7 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::ClientError;
 use dilla_client::features::members::block_action;
+use dilla_client::features::members::channel_viewers;
 use dilla_client::features::members::{
     GroupKind as Kind, MenuAction, member_card, member_groups, member_name, shown_presence,
 };
@@ -31,8 +32,10 @@ use dilla_client::features::roles::{
     AssignLock, AssignRefusal, PermLock, assign_lock, assign_refusal, assignable, held_bits,
     permission_lock, request_id,
 };
+use dilla_client::features::server_admin::PermContext;
 use dilla_client::state::members::{BanSummary, Member, Presence as Wire};
 use dilla_client::state::roles::{RoleId, RoleSummary};
+use dilla_client::state::server_admin::{AdminRole, Overwrite};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::sync::api::ApiError;
 use gpui::{
@@ -328,10 +331,76 @@ fn bans_error_text(code: &str) -> String {
     tf("admin.bans.error.load", &[("code", code)])
 }
 
+/// The members of `community` who can see `channel`, by the resolver Server settings' access picker uses. `None` while
+/// the roles, `@everyone`'s id or the channel overwrites are not read.
+fn channel_viewers_of(
+    state: &AppState,
+    community: CommunityId,
+    channel: ChannelId,
+) -> Option<Vec<Member>> {
+    let members = state.members.get(&community)?;
+    let access = state.roles.access.get(&community)?;
+    let everyone = access.everyone_id.filter(|_| access.loaded)?;
+    let by_channel = state.roles.overwrites.get(&community)?;
+    let owner = state.communities.iter().find(|c| c.id == community)?.owner;
+    let me = state.account.user_id?;
+    let roles: Vec<AdminRole> = state
+        .roles
+        .roles
+        .get(&community)?
+        .iter()
+        .map(|r| AdminRole {
+            id: r.id,
+            name: r.name.clone(),
+            position: u64::from(r.position),
+            allow: r.allow,
+            deny: r.deny,
+        })
+        .collect();
+    let own: Vec<Overwrite> = by_channel
+        .get(&channel)
+        .map(|rows| {
+            rows.iter()
+                .map(|o| Overwrite {
+                    channel,
+                    kind: o.kind,
+                    target: o.target_id,
+                    allow: o.allow,
+                    deny: o.deny,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let ctx = PermContext {
+        everyone,
+        owner: owner == me,
+        top: u64::from(access.top),
+        community_owner: owner,
+        me,
+        roles: &roles,
+        members,
+    };
+    channel_viewers(members, Some(&ctx), Some(&own), channel)
+        .map(|v| v.into_iter().cloned().collect())
+}
+
 /// The list's groups for `community` (MemberPane.tsx): the client's grouping, the status line (a custom status, else
 /// the presence word; your own row has no custom status).
-fn groups(state: &AppState, community: CommunityId) -> Option<Vec<ListGroup>> {
+/// With a `channel`, only the people who can see it are listed (`None` while the roles or overwrites are not read).
+fn groups(
+    state: &AppState,
+    community: CommunityId,
+    channel: Option<ChannelId>,
+) -> Option<Vec<ListGroup>> {
     let members = state.members.get(&community)?;
+    let viewers: Vec<Member>;
+    let listed: &[Member] = match channel {
+        Some(channel) => {
+            viewers = channel_viewers_of(state, community, channel)?;
+            &viewers
+        }
+        None => members,
+    };
     let presence = state.people.presence.get(&community);
     let roles = state.roles.roles_of(community);
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
@@ -348,7 +417,7 @@ fn groups(state: &AppState, community: CommunityId) -> Option<Vec<ListGroup>> {
         }
     };
     Some(
-        member_groups(members, roles, owner, me, presence)
+        member_groups(listed, roles, owner, me, presence)
             .into_iter()
             .map(|g| ListGroup {
                 id: g.role.as_ref().map_or_else(
@@ -436,6 +505,7 @@ fn user_of(hex: &str) -> Option<UserId> {
 fn list_with_overlays(
     ctx: &SlotCx,
     community: CommunityId,
+    channel: Option<ChannelId>,
     head: bool,
     window: &mut Window,
     cx: &mut App,
@@ -443,7 +513,7 @@ fn list_with_overlays(
     let w = window.window_handle().window_id();
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
-    let groups = groups(&state, community);
+    let groups = groups(&state, community, channel);
     let loading = groups.is_none() || !state.people.presence.contains_key(&community);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
     let open_row = ui(w, cx).open_row.clone();
@@ -1443,7 +1513,7 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
 /// This area's aside (`slots::aside`): `None` while it is closed.
 pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let w = window.window_handle().window_id();
-    let Route::Channel { community, .. } = route else {
+    let Route::Channel { community, channel } = route else {
         return None;
     };
     let community = *community;
@@ -1469,7 +1539,9 @@ pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyEleme
                 cx.propagate();
             }
         })
-        .child(list_with_overlays(&ctx, community, true, window, cx));
+        .child(list_with_overlays(
+            &ctx, community, *channel, true, window, cx,
+        ));
     #[cfg(feature = "automation")]
     let pane = pane.child(crate::automation::bounds_probe("members-pane"));
     Some(pane.into_any_element())
@@ -1944,7 +2016,7 @@ pub fn settings_section(
                     None,
                 ),
             )
-            .child(list_with_overlays(ctx, community, false, window, cx))
+            .child(list_with_overlays(ctx, community, None, false, window, cx))
             .into_any_element(),
         SectionId::Server(ServerSection::Roles) => roles::section(w, ctx, community, window, cx),
         SectionId::Server(ServerSection::SelfRoles) => {
@@ -2353,6 +2425,116 @@ mod tests {
             status_msg: String::new(),
             bio: String::new(),
         }
+    }
+
+    /// A private channel's list (@everyone denied, one role allowed): only the holders and the owner, with the section
+    /// headings and counts following; unloaded overwrites give no list at all.
+    #[test]
+    fn a_private_channels_list_has_only_who_can_see_it() {
+        use dilla_client::features::roles::perm::VIEW_CHANNEL;
+        use dilla_client::state::channels::Community;
+        use dilla_client::state::roles::{CommunityAccess, OverwriteSummary};
+        let c = CommunityId([7; 16]);
+        let channel = ChannelId([9; 16]);
+        let (everyone, randy) = ([0xab; 16], [20; 16]);
+        let person = |n: u8, name: &str, roles: &[RoleId], kind: u8| Member {
+            user_id: UserId([n; 16]),
+            username: name.to_owned(),
+            display: name.to_owned(),
+            kind,
+            role_ids: roles.to_vec(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let role = |id: RoleId, name: &str, position: u32, allow: u32| RoleSummary {
+            id,
+            name: name.to_owned(),
+            color: 0,
+            position,
+            hoist: position > 0,
+            mentionable: false,
+            allow,
+            deny: 0,
+            members: 0,
+        };
+        let mut state = AppState::default();
+        state.account.user_id = Some(UserId([1; 16]));
+        state.communities.push(Community {
+            id: c,
+            name: "dilla".to_owned(),
+            owner: UserId([1; 16]),
+            policy_version: 0,
+        });
+        state.members.insert(
+            c,
+            vec![
+                person(1, "olof", &[], 0),
+                person(6, "ron", &[randy], 0),
+                person(7, "rob", &[randy], 0),
+                person(8, "barlesh", &[], 0),
+                person(9, "nina", &[], 0),
+                person(5, "mrkim", &[], 1),
+            ],
+        );
+        state.people.presence.insert(
+            c,
+            [(1, Wire::Online), (6, Wire::Online), (7, Wire::Offline)]
+                .into_iter()
+                .map(|(n, p)| (UserId([n; 16]), p))
+                .collect(),
+        );
+        state.roles.roles.insert(
+            c,
+            vec![
+                role(everyone, "@everyone", 0, VIEW_CHANNEL),
+                role(randy, "randy", 3, 0),
+            ],
+        );
+        state.roles.access.insert(
+            c,
+            CommunityAccess {
+                loaded: true,
+                everyone_id: Some(everyone),
+                ..CommunityAccess::default()
+            },
+        );
+        assert!(
+            groups(&state, c, Some(channel)).is_none(),
+            "no list while the overwrites are not read"
+        );
+        let own = |target, allow, deny| OverwriteSummary {
+            kind: 0,
+            target_id: target,
+            allow,
+            deny,
+        };
+        state.roles.overwrites.insert(
+            c,
+            [(
+                channel,
+                vec![own(everyone, 0, VIEW_CHANNEL), own(randy, VIEW_CHANNEL, 0)],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let listed = groups(&state, c, Some(channel)).expect("the list");
+        let shape: Vec<(SharedString, usize)> = listed
+            .iter()
+            .filter(|g| !g.members.is_empty())
+            .map(|g| (g.title.clone(), g.members.len()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (SharedString::from("randy"), 1),
+                (t("layout.members.online").into(), 1),
+                (t("layout.members.offline").into(), 1),
+            ]
+        );
+        assert_eq!(listed.iter().map(|g| g.members.len()).sum::<usize>(), 3);
+        // Without a channel (Server settings) the whole roster stays.
+        let all = groups(&state, c, None).expect("the roster");
+        assert_eq!(all.iter().map(|g| g.members.len()).sum::<usize>(), 6);
     }
 
     fn ban(expires: Option<u64>) -> BanSummary {
