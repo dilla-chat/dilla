@@ -285,7 +285,14 @@ fn redact_at(
         .find('=')
         .filter(|i| is_path_like(&core[lead + i + 1..]))
         .map_or(0, |i| i + 1);
-    let from = lead + key;
+    let mut from = lead + key;
+    // A path that starts inside the word (`Some("/home/u/x")`, `{"path":"/x/y"}`, `path="/x/y"`, `Some(/x/y)`): its
+    // quote, if any, opens it.
+    if !is_path_like(&core[from..])
+        && let Some(p) = path_start(core, from)
+    {
+        from = p;
+    }
     let body = &core[from..];
     if is_path_like(body) {
         let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
@@ -386,6 +393,28 @@ fn redact_at(
         std::borrow::Cow::Owned(r) => Some((r, k)),
         std::borrow::Cow::Borrowed(_) => None,
     }
+}
+
+/// The first position after `from` that follows a quote, `(` or `=` and where [`is_path_like`] holds, in linear time:
+/// the separators' last positions are found once, so each candidate is checked in constant time.
+fn path_start(core: &str, from: usize) -> Option<usize> {
+    let b = core.as_bytes();
+    let last = |c: u8| b.iter().rposition(|&x| x == c);
+    let (slash, backslash) = (last(b'/'), last(b'\\'));
+    (from..b.len())
+        .filter(|&p| matches!(b[p], b'"' | b'\'' | b'`' | b'(' | b'='))
+        .map(|p| p + 1)
+        .find(|&s| {
+            let t = &b[s..];
+            // `is_path(t) || t.contains('\\')`, with "a `/` after the first byte" read off `slash`.
+            backslash.is_some_and(|i| i >= s)
+                || (t.first() == Some(&b'/') && slash.is_some_and(|i| i > s))
+                || t.starts_with(b"~/")
+                || (t.len() >= 3
+                    && t[0].is_ascii_alphabetic()
+                    && t[1] == b':'
+                    && (t[2] == b'\\' || t[2] == b'/'))
+        })
 }
 
 fn has_separator(word: &str) -> bool {
@@ -1316,6 +1345,27 @@ mod tests {
             assert!(!out.contains("/x/y"), "{unit}");
             assert!(took < bound, "{unit}: {took:?}, plain words {plain:?}");
         }
+    }
+
+    #[test]
+    fn paths_quoted_inside_a_word_are_hidden() {
+        for (line, prefix) in [
+            (r#"open Some("/home/u/x") failed"#, r#"open Some(""#),
+            ("call fn('/a/b') now", "call fn('"),
+            (r#"saved {"path":"/home/u/x"} ok"#, r#"saved {"path":""#),
+            (r#"saved path="/home/u/x" ok"#, r#"saved path=""#),
+            ("open Some(/home/u/x) failed", "open Some("),
+        ] {
+            let out = redact(line);
+            for leak in ["home", "u/x", "a/b"] {
+                assert!(!out.contains(leak), "{line} -> {out}");
+            }
+            assert!(out.starts_with(prefix), "{line} -> {out}");
+            assert!(out.contains("<path>"), "{line} -> {out}");
+        }
+        let err = r#"Err(Os { code: 2, kind: NotFound, message: "No such file" })"#;
+        assert_eq!(redact(err), err);
+        assert_eq!(redact("it's /x/y"), "it's <path>");
     }
 
     #[test]
