@@ -4008,6 +4008,57 @@ fn native_voice_speaking() {
     shoot_group("voice-speaking", &[ALL_MEDIA, &["speaking mira"]].concat());
 }
 
+/// The ring round a speaking person's avatar in the voice list is centred: the surface between the disc and the ring is as
+/// wide on the left as on the right, and as tall above as below (Jonas, 2026-12-10, "its not centered properly"). A layout
+/// that rounds the ring's half-pixel inset to a whole pixel puts it a half pixel off the disc.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn the_speaking_ring_in_the_voice_list_is_centred() {
+    let mut driver =
+        dilla_parity::Driver::launch_fixture(&parity_fixture("stage-group"), None, &[]);
+    driver.wait_idle();
+    for sim in [ALL_MEDIA, &["speaking mira"]].concat() {
+        let reply = driver.request(&format!("voice-sim {sim}"));
+        assert_eq!(reply, "ok", "voice-sim {sim}: {reply}");
+    }
+    driver.rest();
+    driver.wait_idle();
+    let shot = driver.screenshot();
+    // Mira's row of the sidebar's people list (device pixels): the ring is `--ok`, the disc her palette blue.
+    let (mut ring, mut disc) = ([u32::MAX, u32::MAX, 0, 0], [u32::MAX, u32::MAX, 0, 0]);
+    let grow = |b: &mut [u32; 4], x: u32, y: u32| {
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    for y in 290..380 {
+        for x in 140..300 {
+            let [r, g, b, _] = shot.get_pixel(x, y).0;
+            if g > 240 && r > 110 && r < 140 && b > 130 && b < 150 {
+                grow(&mut ring, x, y);
+            } else if (b > 140 && r < 70 && g < 80) || (r == 59 && g == 69) {
+                grow(&mut disc, x, y);
+            }
+        }
+    }
+    assert!(
+        ring[2] > ring[0] && disc[2] > disc[0],
+        "ring {ring:?}, disc {disc:?}"
+    );
+    // The ring paints over the disc's own edge pixels, so the gaps are compared as the ring's own offsets from the disc.
+    let (left, right) = (disc[0].abs_diff(ring[0]), ring[2].abs_diff(disc[2]));
+    let (top, bottom) = (disc[1].abs_diff(ring[1]), ring[3].abs_diff(disc[3]));
+    assert_eq!(
+        left, right,
+        "ring {ring:?} is off the disc {disc:?} sideways"
+    );
+    assert_eq!(
+        top, bottom,
+        "ring {ring:?} is off the disc {disc:?} vertically"
+    );
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
