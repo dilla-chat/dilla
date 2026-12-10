@@ -796,7 +796,10 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 /// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). The bar
 /// is the window's drag region (a double click maximises).
 fn manager_titlebar(menu_open: bool) -> impl IntoElement {
-    use crate::screens::titlebar::{CLOSE, MAXIMIZE, MINIMIZE, press_window_menu, window_button};
+    use crate::screens::titlebar::{
+        CLOSE, DragPress, MAXIMIZE, MINIMIZE, OS_CAPTION, drag_press, press_window_menu,
+        window_button,
+    };
     use gpui::{MouseButton, MouseDownEvent, Pixels, WindowControlArea};
     let mac = cfg!(target_os = "macos");
     let small = |s: &'static str, ink| {
@@ -870,15 +873,17 @@ fn manager_titlebar(menu_open: bool) -> impl IntoElement {
         .gap(Pixels::from(bar::GAP))
         .pl(Pixels::from(manager_bar_left(mac)))
         .pr(Pixels::from(bar::LEFT))
-        // Windows moves the window by the drag area (its caption hit test); `start_window_move` is Linux's and macOS's.
+        // A press moves the window, a double click maximises or restores it (`drag_press`: on Windows the caption does
+        // both).
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, _| {
-            if e.click_count == 2 {
-                window.zoom_window();
-            } else {
-                window.start_window_move();
-            }
-        })
+        .on_mouse_down(
+            MouseButton::Left,
+            |e: &MouseDownEvent, window, _| match drag_press(e.click_count, true, OS_CAPTION) {
+                DragPress::Zoom => window.zoom_window(),
+                DragPress::Move => window.start_window_move(),
+                DragPress::Os => {}
+            },
+        )
         .child(menu)
         .child(small(copy::TITLEBAR_SECTION, color::FG_2))
         .children(controls)
