@@ -375,42 +375,46 @@ impl CpalHost {
         refresh_unless_hung(
             conn,
             hung_until,
-            Instant::now(),
             || connect(backoff),
             |c, now| c.fell_back && now.duration_since(c.made) >= c.retry_after,
             Conn::timed_out,
+            Instant::now,
             use_,
         )
     }
 }
 
-/// [`refresh`], except that a connection whose server stopped answering (`timed_out`) starts [`HUNG_BACKOFF`]: until it
-/// ends, calls fail with `HostUnavailable` without connecting or asking the server anything. The call that timed out
-/// does reconnect (it may be a restarted server), but does not wait on the new connection as well.
+/// [`refresh`], except that a connection whose server stopped answering (`timed_out`) is dropped at once, with no retry,
+/// and starts [`HUNG_BACKOFF`] from `clock()` read after the slow wait: until it ends, calls fail with `HostUnavailable`
+/// without connecting or asking the server anything. The next call after it connects again.
 fn refresh_unless_hung<H, T>(
     slot: &mut Option<H>,
     hung_until: &mut Option<Instant>,
-    now: Instant,
     make: impl FnMut() -> Result<H, MediaError>,
     stale: impl Fn(&H, Instant) -> bool,
     timed_out: impl Fn(&H) -> bool,
+    clock: impl Fn() -> Instant,
     mut use_: impl FnMut(&H) -> Result<T, cpal::ErrorKind>,
 ) -> Result<T, MediaError> {
+    let now = clock();
     if hung_until.is_some_and(|until| now < until) {
         return Err(audio_kind(cpal::ErrorKind::HostUnavailable));
     }
     *hung_until = None;
     let mut hung = false;
     let got = refresh(slot, now, make, stale, |h| {
-        if hung {
-            return Err(cpal::ErrorKind::HostUnavailable);
-        }
         let got = use_(h);
         hung = got.is_err() && timed_out(h);
+        // `refresh` retries a dead connection only: another kind passes through, and is replaced below.
+        if hung {
+            return Err(cpal::ErrorKind::DeviceBusy);
+        }
         got
     });
     if hung {
-        *hung_until = Some(now + HUNG_BACKOFF);
+        *slot = None;
+        *hung_until = Some(clock() + HUNG_BACKOFF);
+        return Err(audio_kind(cpal::ErrorKind::HostUnavailable));
     }
     got
 }
@@ -1505,35 +1509,44 @@ mod slot_tests {
         let (mut make, made) = counter();
         let asked = std::cell::Cell::new(0);
         let t0 = Instant::now();
+        // The slow wait ends 2 s after the call began: the backoff runs from there.
+        let ended = t0 + Duration::from_secs(2);
+        // The clock reads the call's start, then (after the slow wait) 2 s later.
+        let reads = std::cell::Cell::new(0);
         let mut call = |now: Instant, slot: &mut Option<Fake>, hung_until: &mut Option<Instant>| {
+            reads.set(0);
             refresh_unless_hung(
                 slot,
                 hung_until,
-                now,
                 &mut make,
                 |_, _| false,
                 |_| true,
+                || {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 1 {
+                        now
+                    } else {
+                        now + Duration::from_secs(2)
+                    }
+                },
                 |_| -> Result<u32, _> {
                     asked.set(asked.get() + 1);
                     Err(cpal::ErrorKind::HostUnavailable)
                 },
             )
         };
-        assert!(call(t0, &mut slot, &mut hung_until).is_err());
-        assert_eq!(
-            asked.get(),
-            1,
-            "the retry on the new connection does not wait on the server again"
-        );
-        assert!(hung_until.is_some());
-        // Within the backoff: the same error, no connecting, no asking.
-        let made_before = made.get();
-        let err = call(t0 + Duration::from_secs(4), &mut slot, &mut hung_until).unwrap_err();
+        let err = call(t0, &mut slot, &mut hung_until).unwrap_err();
         assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
-        assert_eq!((asked.get(), made.get()), (1, made_before));
-        // After it: asked again.
-        assert!(call(t0 + Duration::from_secs(6), &mut slot, &mut hung_until).is_err());
-        assert_eq!(asked.get(), 2);
+        assert_eq!((asked.get(), made.get()), (1, 1), "one ask, no reconnect");
+        assert!(slot.is_none(), "the timed-out connection is dropped");
+        assert_eq!(hung_until, Some(ended + HUNG_BACKOFF));
+        // Within the backoff (measured from the end): no connecting, no asking.
+        let err = call(ended + Duration::from_secs(4), &mut slot, &mut hung_until).unwrap_err();
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+        assert_eq!((asked.get(), made.get()), (1, 1));
+        // After it: connects and asks again.
+        assert!(call(ended + Duration::from_secs(6), &mut slot, &mut hung_until).is_err());
+        assert_eq!((asked.get(), made.get()), (2, 2));
     }
 
     #[test]
@@ -1544,10 +1557,10 @@ mod slot_tests {
         let got = refresh_unless_hung(
             &mut slot,
             &mut hung_until,
-            Instant::now(),
             make,
             |_, _| false,
             |_| false,
+            Instant::now,
             |_| -> Result<u32, _> { Err(cpal::ErrorKind::HostUnavailable) },
         );
         assert!(got.is_err());
