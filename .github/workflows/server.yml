@@ -334,10 +334,11 @@ jobs:
       # the go job's untagged run never reaches their tests.
       - name: The test host's tagged seams
         run: go test -tags dilla_testhost ./cmd/dilla-testhost/...
-      # I8: these five video publishing tests are gated out of -race due to the pinned LiveKit race.
+      # I8: these five video publishing tests are gated out of -race due to the pinned LiveKit race; the
+      # socket-vs-HTTP timing test is gated out because race instrumentation distorts wall-clock medians.
       # scripts/check-ci-workflow.mjs finds every raceEnabled-gated test and requires it here.
       - name: Video publishing tests without the upstream LiveKit race detector conflict
-        run: go test -timeout 5m ./cmd/dilla-loadrig ./cmd/dilla-mediabot ./internal/media ./internal/sfu -run 'TestALoopbackCellDecryptsEverything|TestTwoBotsDecryptEachOtherThroughTheSFU|TestGoPublisherToGoSubscriberDecryptsThroughTheSFU|TestTheSFUOfferCarriesOnlyTheDillaCodecs|TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'
+        run: go test -timeout 5m ./cmd/dilla-loadrig ./cmd/dilla-mediabot ./internal/media ./internal/sfu ./internal/api -run 'TestSocketRequestCostsNoMoreThanHTTP|TestALoopbackCellDecryptsEverything|TestTwoBotsDecryptEachOtherThroughTheSFU|TestGoPublisherToGoSubscriberDecryptsThroughTheSFU|TestTheSFUOfferCarriesOnlyTheDillaCodecs|TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'
       - name: Static release build
         run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
 

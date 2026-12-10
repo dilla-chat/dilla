@@ -506,6 +506,7 @@ const GATED = [
   ['internal/media', 'TestGoPublisherToGoSubscriberDecryptsThroughTheSFU'],
   ['internal/sfu', 'TestTheSFUOfferCarriesOnlyTheDillaCodecs'],
   ['internal/sfu', 'TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'],
+  ['internal/api', 'TestSocketRequestCostsNoMoreThanHTTP'],
 ];
 
 function gatedTest(name) {
@@ -1011,7 +1012,7 @@ test('an upload-artifact step in any job without if-no-files-found: error is rep
 test('the video publishing tests retain a non-race CI step', () => {
   const problems = checkWorkflow(fixture(GOOD.replace(NON_RACE_STEP, 'go test ./cmd/dilla-mediabot')));
   assert.ok(problems.some((p) => p.includes('job "go-checks"') && p.includes(NON_RACE_STEP)), problems.join('\n'));
-  assert.ok(problems.some((p) => p.includes('no non-race') && p.includes('5 race-gated')), problems.join('\n'));
+  assert.ok(problems.some((p) => p.includes('no non-race') && p.includes('6 race-gated')), problems.join('\n'));
 });
 
 // Ruling I8, the CI run on main after PR #7: TestALoopbackCellDecryptsEverything published VP8 under
@@ -1023,10 +1024,10 @@ test('the repository gates exactly the tests the non-race step names', () => {
 });
 
 test('a race-gated test the non-race step does not name is reported', () => {
-  const extra = [...GATED, ['internal/api', 'TestANewVideoPublisher']];
+  const extra = [...GATED, ['internal/store', 'TestANewVideoPublisher']];
   const problems = checkWorkflow(fixture(GOOD, extra));
   assert.ok(problems.some((p) => p.includes('does not name race-gated TestANewVideoPublisher')), problems.join('\n'));
-  assert.ok(problems.some((p) => p.includes('does not run ./internal/api')), problems.join('\n'));
+  assert.ok(problems.some((p) => p.includes('does not run ./internal/store')), problems.join('\n'));
 });
 
 test('a non-race step that lost a gated package is reported', () => {
