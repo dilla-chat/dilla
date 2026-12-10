@@ -67,6 +67,17 @@ pub(crate) fn alsa_label(desc_first_line: &str) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) struct Server {
     client: pulseaudio::Client,
+    /// The last listing got no answer within [`NODES_TIMEOUT`].
+    timed_out: std::sync::atomic::AtomicBool,
+}
+
+/// The error for a sound server that did not answer in time: a dead connection to the caller.
+#[cfg(target_os = "linux")]
+fn unanswered() -> cpal::Error {
+    cpal::Error::with_message(
+        cpal::ErrorKind::HostUnavailable,
+        "the sound server did not answer",
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -82,13 +93,18 @@ impl Server {
             let _ = tx.send(pulseaudio::Client::from_env(&name));
         });
         match rx.recv_timeout(INIT_TIMEOUT) {
-            Ok(Ok(client)) => Ok(Self { client }),
+            Ok(Ok(client)) => Ok(Self {
+                client,
+                timed_out: false.into(),
+            }),
             Ok(Err(e)) => Err(e.into()),
-            Err(_) => Err(cpal::Error::with_message(
-                cpal::ErrorKind::HostUnavailable,
-                "the sound server did not answer",
-            )),
+            Err(_) => Err(unanswered()),
         }
+    }
+
+    /// A listing on this connection got no answer in time.
+    pub(crate) fn timed_out(&self) -> bool {
+        self.timed_out.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The inputs (`input`) or the outputs, in the server's order, before filtering. A server that stops answering
@@ -97,10 +113,9 @@ impl Server {
     pub(crate) fn nodes(&self, input: bool) -> Result<Vec<ServerNode>, cpal::Error> {
         let client = self.client.clone();
         let gone = || {
-            cpal::Error::with_message(
-                cpal::ErrorKind::HostUnavailable,
-                "the sound server did not answer",
-            )
+            self.timed_out
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            unanswered()
         };
         if input {
             let sources = within(NODES_TIMEOUT, async move { client.list_sources().await })

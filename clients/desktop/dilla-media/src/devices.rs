@@ -131,6 +131,7 @@ pub fn system() -> Arc<dyn AudioHost> {
                 slot: Mutex::new(Slot {
                     conn: None,
                     backoff: FIRST_RETRY,
+                    hung_until: None,
                 }),
                 follower: DefaultFollower::default(),
                 me: me.clone(),
@@ -230,7 +231,12 @@ struct Slot {
     conn: Option<Conn>,
     /// How long the next fallback connection is kept before pulse is tried again.
     backoff: Duration,
+    /// Until then a listing fails at once: the sound server stopped answering, and every wait on it costs the lock.
+    hung_until: Option<Instant>,
 }
+
+/// How long a sound server that timed out on a listing is left alone before the next try.
+const HUNG_BACKOFF: Duration = Duration::from_secs(5);
 
 /// A fallback to ALSA is tried against the sound server again after 10 s, then 20 s, 40 s, up to 60 s: a socket that
 /// accepts but never answers costs cpal a 2 s wait and a leaked handshake thread per attempt.
@@ -340,15 +346,73 @@ impl CpalHost {
         use_: impl FnMut(&Conn) -> Result<T, cpal::ErrorKind>,
     ) -> Result<T, MediaError> {
         let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        let Slot { conn, backoff } = &mut *guard;
-        refresh(
+        Self::run(&mut guard, use_)
+    }
+
+    /// [`with`](Self::with) that gives up at once when another caller holds the connection (`None`): the poller skips
+    /// that tick instead of queueing behind a call that may be waiting on a hung server.
+    fn try_with<T>(
+        &self,
+        use_: impl FnMut(&Conn) -> Result<T, cpal::ErrorKind>,
+    ) -> Option<Result<T, MediaError>> {
+        let mut guard = match self.slot.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        Some(Self::run(&mut guard, use_))
+    }
+
+    fn run<T>(
+        slot: &mut Slot,
+        use_: impl FnMut(&Conn) -> Result<T, cpal::ErrorKind>,
+    ) -> Result<T, MediaError> {
+        let Slot {
             conn,
+            backoff,
+            hung_until,
+        } = slot;
+        refresh_unless_hung(
+            conn,
+            hung_until,
             Instant::now(),
             || connect(backoff),
             |c, now| c.fell_back && now.duration_since(c.made) >= c.retry_after,
+            Conn::timed_out,
             use_,
         )
     }
+}
+
+/// [`refresh`], except that a connection whose server stopped answering (`timed_out`) starts [`HUNG_BACKOFF`]: until it
+/// ends, calls fail with `HostUnavailable` without connecting or asking the server anything. The call that timed out
+/// does reconnect (it may be a restarted server), but does not wait on the new connection as well.
+fn refresh_unless_hung<H, T>(
+    slot: &mut Option<H>,
+    hung_until: &mut Option<Instant>,
+    now: Instant,
+    make: impl FnMut() -> Result<H, MediaError>,
+    stale: impl Fn(&H, Instant) -> bool,
+    timed_out: impl Fn(&H) -> bool,
+    mut use_: impl FnMut(&H) -> Result<T, cpal::ErrorKind>,
+) -> Result<T, MediaError> {
+    if hung_until.is_some_and(|until| now < until) {
+        return Err(audio_kind(cpal::ErrorKind::HostUnavailable));
+    }
+    *hung_until = None;
+    let mut hung = false;
+    let got = refresh(slot, now, make, stale, |h| {
+        if hung {
+            return Err(cpal::ErrorKind::HostUnavailable);
+        }
+        let got = use_(h);
+        hung = got.is_err() && timed_out(h);
+        got
+    });
+    if hung {
+        *hung_until = Some(now + HUNG_BACKOFF);
+    }
+    got
 }
 
 /// A [`DeviceList`] and, from the sound server, the id of every node it has before the picker's filters (monitors,
@@ -421,6 +485,14 @@ impl Conn {
             self.host.devices().map_err(|e| e.kind())?;
         }
         Ok(())
+    }
+
+    /// The sound server did not answer the last listing on this connection.
+    fn timed_out(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.server.as_ref().is_some_and(linux::Server::timed_out);
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     /// This is the sound server's host: its default is resolved when a stream opens, and it takes a fixed buffer.
@@ -687,6 +759,10 @@ trait Follows: Send + Sync + 'static {
     fn follower(&self) -> &DefaultFollower;
     /// The host's current listing, without observing it.
     fn list_now(&self) -> Listing;
+    /// The poller's listing: `None` skips the tick (the host is busy, and the poller does not wait for it).
+    fn poll_now(&self) -> Option<Listing> {
+        Some(self.list_now())
+    }
 
     /// A listing outside the poller ([`AudioHost::list`], so Settings → Voice): it moves a System-default stream but
     /// counts no picked node's absence and starts no count over ([`Presence::Ignore`]).
@@ -713,7 +789,11 @@ enum Presence {
 /// listing moves a System-default stream whose default moved; only one with [`Presence::Count`] (the poller's) counts
 /// a picked node's absence.
 fn list_and_observe(host: &impl Follows, presence: Presence) -> DeviceList {
-    let Listing { list, present } = host.list_now();
+    observe_listing(host, host.list_now(), presence)
+}
+
+fn observe_listing(host: &impl Follows, listing: Listing, presence: Presence) -> DeviceList {
+    let Listing { list, present } = listing;
     let present = match presence {
         Presence::Count => present.as_ref(),
         Presence::Ignore => None,
@@ -744,7 +824,9 @@ fn poll_while<H: Follows>(me: Weak<H>, mut wait: impl FnMut() -> bool) {
         if !host.follower().keep_polling() {
             return;
         }
-        list_and_observe(&*host, Presence::Count);
+        if let Some(listing) = host.poll_now() {
+            observe_listing(&*host, listing, Presence::Count);
+        }
     }
 }
 
@@ -754,10 +836,19 @@ impl Follows for CpalHost {
     }
 
     fn list_now(&self) -> Listing {
-        self.with(Conn::listing).unwrap_or(Listing {
-            list: DeviceList::default(),
-            present: None,
-        })
+        self.with(Conn::listing).unwrap_or_else(|_| nothing())
+    }
+
+    fn poll_now(&self) -> Option<Listing> {
+        Some(self.try_with(Conn::listing)?.unwrap_or_else(|_| nothing()))
+    }
+}
+
+/// What a failed listing says: no devices, and nothing about presence.
+fn nothing() -> Listing {
+    Listing {
+        list: DeviceList::default(),
+        present: None,
     }
 }
 
@@ -1408,6 +1499,78 @@ mod slot_tests {
     }
 
     #[test]
+    fn a_hung_server_is_left_alone_for_the_backoff() {
+        let mut slot: Option<Fake> = None;
+        let mut hung_until = None;
+        let (mut make, made) = counter();
+        let asked = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        let mut call = |now: Instant, slot: &mut Option<Fake>, hung_until: &mut Option<Instant>| {
+            refresh_unless_hung(
+                slot,
+                hung_until,
+                now,
+                &mut make,
+                |_, _| false,
+                |_| true,
+                |_| -> Result<u32, _> {
+                    asked.set(asked.get() + 1);
+                    Err(cpal::ErrorKind::HostUnavailable)
+                },
+            )
+        };
+        assert!(call(t0, &mut slot, &mut hung_until).is_err());
+        assert_eq!(
+            asked.get(),
+            1,
+            "the retry on the new connection does not wait on the server again"
+        );
+        assert!(hung_until.is_some());
+        // Within the backoff: the same error, no connecting, no asking.
+        let made_before = made.get();
+        let err = call(t0 + Duration::from_secs(4), &mut slot, &mut hung_until).unwrap_err();
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+        assert_eq!((asked.get(), made.get()), (1, made_before));
+        // After it: asked again.
+        assert!(call(t0 + Duration::from_secs(6), &mut slot, &mut hung_until).is_err());
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
+    fn a_failure_without_a_timeout_does_not_start_the_backoff() {
+        let mut slot: Option<Fake> = None;
+        let mut hung_until = None;
+        let (make, _made) = counter();
+        let got = refresh_unless_hung(
+            &mut slot,
+            &mut hung_until,
+            Instant::now(),
+            make,
+            |_, _| false,
+            |_| false,
+            |_| -> Result<u32, _> { Err(cpal::ErrorKind::HostUnavailable) },
+        );
+        assert!(got.is_err());
+        assert!(hung_until.is_none());
+    }
+
+    #[test]
+    fn the_poller_skips_a_tick_while_the_slot_is_held() {
+        let host = CpalHost {
+            slot: Mutex::new(Slot {
+                conn: None,
+                backoff: FIRST_RETRY,
+                hung_until: None,
+            }),
+            follower: DefaultFollower::default(),
+            me: Weak::new(),
+        };
+        let held = host.slot.lock().unwrap();
+        assert!(host.poll_now().is_none(), "no wait on a held slot");
+        drop(held);
+    }
+
+    #[test]
     fn a_failure_that_is_not_the_connection_keeps_it() {
         let mut slot: Option<Fake> = None;
         let (mut make, made) = counter();
@@ -1751,6 +1914,8 @@ mod default_follower {
         /// Every node the server has, before the picker's filters (`None`: the listing said nothing about presence).
         present: Mutex<Option<Vec<&'static str>>>,
         panics: bool,
+        /// The host is busy: the poller's tick is skipped.
+        busy: std::sync::atomic::AtomicBool,
     }
 
     /// The panic the scripted list raises: the quiet hook swallows this one only.
@@ -1759,6 +1924,13 @@ mod default_follower {
     impl Follows for Scripted {
         fn follower(&self) -> &DefaultFollower {
             &self.follower
+        }
+
+        fn poll_now(&self) -> Option<Listing> {
+            if self.busy.load(Ordering::SeqCst) {
+                return None;
+            }
+            Some(self.list_now())
         }
 
         fn list_now(&self) -> Listing {
@@ -1782,6 +1954,7 @@ mod default_follower {
             default_input: Mutex::new("pulseaudio:a"),
             present: Mutex::new(Some(vec!["pulseaudio:a", "pulseaudio:x"])),
             panics,
+            busy: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1890,6 +2063,34 @@ mod default_follower {
                 .observe_with(&list("pulseaudio:a", "pulseaudio:x"), Some(&gone));
         }
         assert!(fired.try_recv().is_err(), "once");
+    }
+
+    #[test]
+    fn a_busy_host_skips_the_polling_tick() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        let ticker = Ticker::start(&host);
+        host.busy.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            ticker.step();
+        }
+        assert!(fired.try_recv().is_err(), "skipped ticks count no absence");
+        host.busy.store(false, Ordering::SeqCst);
+        ticker.step();
+        assert!(fired.try_recv().is_err(), "absent once");
+        ticker.step();
+        assert!(fired.try_recv().is_ok(), "two real listings in a row");
+        ticker.stop();
     }
 
     /// Task 2 review N1: a node the server recreates under the same name (WirePlumber restarting) is missing from one
