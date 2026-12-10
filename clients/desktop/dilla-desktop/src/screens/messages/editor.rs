@@ -53,11 +53,10 @@ pub fn counter_visible(remaining: i64) -> bool {
 }
 
 /// The rows of the text being edited in a field `width` px wide (the textarea grows with its soft-wrapped lines,
-/// `field-sizing: content`): each hard line takes as many rows as the mono pre-wrap breaks it into.
+/// `field-sizing: content`): each hard line takes as many rows as the pre-wrap breaks it into at its glyphs' widths.
 pub fn lines_of(value: &str, width: f32) -> usize {
     let inner = content_width(width);
-    let columns = dilla_desktop_ui::text::columns(text::INPUT, inner);
-    dilla_desktop_ui::text::wrap_mono(value, columns)
+    dilla_desktop_ui::text::wrap(value, text::INPUT, inner)
         .len()
         .max(1)
 }

@@ -348,18 +348,16 @@ pub fn line_at(text: &str, offset: usize) -> Range<usize> {
 }
 
 impl TextMap {
-    /// The map of a plain paragraph as `text::paragraph` draws it: `text` is the copy text, and each wrapped line is one
-    /// run at `top = k * lh`, `x = 0`, `advance = size * MONO_ADVANCE`, its offsets those of the line as drawn. Spaces
-    /// hung at a soft wrap are in the copy text and are a run of no advance at the end of their line (R9), as in the log.
+    /// The map of a plain paragraph as `text::paragraph` draws it, on its line breaks (`text::wrap_ranges`, the glyphs'
+    /// widths): `text` is the copy text, and each wrapped line is one run at `top = k * lh`, `x = 0`, its offsets those of
+    /// the line as drawn (where they are not shaped, `advance = size * MONO_ADVANCE` for mono text, else the line's drawn
+    /// width shared by its chars). Spaces hung at a soft wrap are in the copy text and are a run of no advance at the end
+    /// of their line (R9), as in the log.
     pub fn paragraph(text: &str, size: Pixels, lh: f32, width: f32) -> TextMap {
-        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, wrap_mono_ranges};
+        use dilla_desktop_ui::text::{MONO_ADVANCE, mono_covers, text_advance, wrap_ranges};
         let chars: Vec<char> = text.chars().collect();
-        let advance = f32::from(size) * MONO_ADVANCE;
         let mut runs = Vec::new();
-        for (k, line) in wrap_mono_ranges(text, columns(size, width))
-            .into_iter()
-            .enumerate()
-        {
+        for (k, line) in wrap_ranges(text, size, width).into_iter().enumerate() {
             let run = |start: usize, len: usize, advance: f32, offsets| GlyphRun {
                 start,
                 len,
@@ -373,6 +371,11 @@ impl TextMap {
             if !line.is_empty() {
                 // The line as `text::paragraph` draws it (its colour shapes nothing).
                 let shown: String = chars[line.clone()].iter().collect();
+                let advance = if shown.chars().all(mono_covers) {
+                    f32::from(size) * MONO_ADVANCE
+                } else {
+                    text_advance(&shown, f32::from(size)) / line.len() as f32
+                };
                 let offsets = glyph_offsets(&dilla_desktop_ui::text::line(
                     shown,
                     size,

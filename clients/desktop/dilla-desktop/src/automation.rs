@@ -546,8 +546,8 @@ pub fn gpui_quad_probe(window: &mut Window, bounds: Bounds<Pixels>, radii: gpui:
 }
 
 /// An invisible overlay over the box a textarea or input draws its typed `text` in (`size` px mono on `line` px lines,
-/// wrapped at the box's width as the mono pre-wrap breaks it): each line's own box (its advance wide, a line tall) is
-/// recorded as a text line with no string, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s. The component
+/// wrapped at the box's width as the pre-wrap breaks it at the glyphs' widths): each line's own box (as wide as its glyphs,
+/// a line tall) is recorded as a text line with no string, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s. The component
 /// draws that text itself and [`gpui_text_probe`] reports its string; these boxes are the text mask's model of where the
 /// glyphs go (the R13 mask counted typed text as chrome without them). Nothing wider than the glyphs' line boxes is
 /// recorded, and only the part inside the current clip.
@@ -569,16 +569,15 @@ pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
 }
 
 /// [`typed_text_probe`] for a one-line input: its `text` is one line box whatever its length (the editor scrolls it, it
-/// never wraps), its advance wide and clipped to the box. It too records a box and no string.
+/// never wraps), as wide as its glyphs ([`typed_width`]) and clipped to the box. It too records a box and no string.
 pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, _cx| {
-            let chars = text.trim_end().chars().count();
-            if chars == 0 {
+            let shown = text.trim_end();
+            if shown.is_empty() {
                 return;
             }
-            let advance = f32::from(size) * dilla_desktop_ui::text::MONO_ADVANCE;
-            let w = ((chars as f32 * advance) * 64.0 - 1e-3).ceil() / 64.0;
+            let w = typed_width(shown, size);
             let b = Bounds::new(
                 bounds.origin,
                 gpui::size(px(w.min(f32::from(bounds.size.width))), px(line)),
@@ -593,8 +592,15 @@ pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
     .size_full()
 }
 
+/// How wide typed `text` (one line) is drawn at `size`, its glyphs' widths ([`dilla_desktop_ui::text::text_advance`])
+/// ceiled onto Chromium's layout unit, as a `Line`'s natural width is.
+fn typed_width(text: &str, size: Pixels) -> f32 {
+    let w = dilla_desktop_ui::text::text_advance(text, f32::from(size));
+    (w * 64.0 - 1e-3).ceil() / 64.0
+}
+
 /// The line boxes of typed `text` in a box `width` wide (relative to the box), each with its string: one per wrapped line
-/// that has glyphs, its mono advance wide (ceiled onto Chromium's layout unit, as a `Line`'s natural width is) and `line`
+/// (broken at the glyphs' widths, `text::wrap`) that has glyphs, as wide as they are drawn ([`typed_width`]) and `line`
 /// tall.
 pub fn typed_line_boxes(
     text: &str,
@@ -602,16 +608,13 @@ pub fn typed_line_boxes(
     line: f32,
     width: f32,
 ) -> Vec<(Bounds<Pixels>, String)> {
-    let advance = f32::from(size) * dilla_desktop_ui::text::MONO_ADVANCE;
-    let columns = dilla_desktop_ui::text::columns(size, width);
-    dilla_desktop_ui::text::wrap_mono(text, columns)
+    dilla_desktop_ui::text::wrap(text, size, width)
         .iter()
         .enumerate()
         .filter_map(|(i, l)| {
             let shown = l.trim_end();
-            let chars = shown.chars().count();
-            (chars > 0).then(|| {
-                let w = ((chars as f32 * advance) * 64.0 - 1e-3).ceil() / 64.0;
+            (!shown.is_empty()).then(|| {
+                let w = typed_width(shown, size);
                 (
                     Bounds::new(
                         gpui::point(px(0.), px(i as f32 * line)),

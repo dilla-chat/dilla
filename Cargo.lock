@@ -2312,6 +2312,7 @@ dependencies = [
  "gpui-pre",
  "qrcodegen",
  "ttf-parser",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -4,16 +4,18 @@
 //! A body is a vertical stack of blocks: runs of inline text (strong, em, strike, code spans, links, mention pills), quotes
 //! (a 2px left rule, 12px padding, 2px above and below) and fenced code cards. When a body holds a code card the web's
 //! body is a grid with a 6px gap between its items; otherwise it is one flow. Inline text is `white-space: pre-wrap;
-//! overflow-wrap: anywhere` in a mono face, so every glyph advances 0.6 em: a code span is 0.9 em with a 1px frame and
+//! overflow-wrap: anywhere` in a mono face, so every glyph the mono face covers advances 0.6 em (an emoji or a CJK char its
+//! fallback glyph's width): a code span is 0.9 em with a 1px frame and
 //! 4px padding, a mention pill has 4px padding, and the line breaks at spaces and, for a word longer than a line, inside
-//! it (the way [`dilla_desktop_ui::text::wrap_mono`] does, but in pixels).
+//! it (the way [`dilla_desktop_ui::text::wrap`] does), never inside a grapheme cluster.
 //!
 //! Em is drawn upright: the embedded mono family has no italic face.
 
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
 
 use dilla_desktop_ui::text::{
-    Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height,
+    Face, MONO_ADVANCE, ascent_descent, char_advance, chromium_baseline, line, line_height,
+    mono_covers, text_advance,
 };
 use dilla_desktop_ui::tokens::{color, font, motion as token, radius, text};
 
@@ -216,12 +218,41 @@ impl Flow {
         out
     }
 
-    fn width(&self, c: &Cell) -> f32 {
-        match c {
-            Cell::Ch(_, s) => self.styles[usize::from(*s)].size * MONO_ADVANCE,
-            Cell::Pad(w, _) => *w,
-            Cell::Break => 0.0,
+    /// Each cell's width as drawn: a grapheme cluster's ([`char_advance`]: a mono cell a char the mono face covers, else
+    /// its fallback glyph's width) on the cell of its first char and none on the rest, so a line never breaks inside it;
+    /// a pad its own width; a break none.
+    fn widths(&self) -> Vec<f32> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut out = Vec::with_capacity(self.cells.len());
+        let mut i = 0;
+        while i < self.cells.len() {
+            match self.cells[i] {
+                Cell::Ch(_, s) => {
+                    // The chars of one style measured together, so a cluster is whole.
+                    let mut run = String::new();
+                    while let Some(Cell::Ch(c, t)) = self.cells.get(i)
+                        && *t == s
+                    {
+                        run.push(*c);
+                        i += 1;
+                    }
+                    let size = self.styles[usize::from(s)].size;
+                    for g in run.graphemes(true) {
+                        out.push(char_advance(g, size));
+                        out.extend(std::iter::repeat_n(0.0, g.chars().count() - 1));
+                    }
+                }
+                Cell::Pad(w, _) => {
+                    out.push(w);
+                    i += 1;
+                }
+                Cell::Break => {
+                    out.push(0.0);
+                    i += 1;
+                }
+            }
         }
+        out
     }
 }
 
@@ -398,9 +429,10 @@ fn pill_look(p: &Pill) -> (PillStyle, Hsla, Option<FontWeight>) {
     }
 }
 
-/// The cells broken into lines of at most `avail` px (spaces hang at a line's end; a word wider than a line breaks inside):
-/// each line as the range of cell indices it holds. A break cell belongs to no line.
-fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
+/// The cells broken into lines of at most `avail` px, each cell `widths` wide (spaces hang at a line's end; a word wider
+/// than a line breaks inside, between grapheme clusters): each line as the range of cell indices it holds. A break cell
+/// belongs to no line.
+fn break_lines(flow: &Flow, widths: &[f32], avail: f32) -> Vec<Range<usize>> {
     let eps = 0.01;
     let mut lines: Vec<Range<usize>> = Vec::new();
     // The current line: its cells are contiguous, so a range is enough.
@@ -424,7 +456,7 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
                 i += 1;
             }
             c if is_space(&c) => {
-                cur_w += flow.width(&c);
+                cur_w += widths[i];
                 take(&mut cur, i..i + 1);
                 i += 1;
             }
@@ -432,7 +464,7 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
                 let mut j = i;
                 let mut w = 0.0;
                 while j < cells.len() && !is_space(&cells[j]) && !matches!(cells[j], Cell::Break) {
-                    w += flow.width(&cells[j]);
+                    w += widths[j];
                     j += 1;
                 }
                 if cur_w + w <= avail + eps {
@@ -448,9 +480,9 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
                         cur_w = w;
                     } else {
                         // Longer than a line: fill each line to its edge.
-                        for (k, c) in cells.iter().enumerate().take(j).skip(i) {
-                            let cw = flow.width(c);
-                            if cur_w + cw > avail + eps && cur.start != cur.end {
+                        for (k, cw) in widths.iter().copied().enumerate().take(j).skip(i) {
+                            // A cluster's later chars take no room and never start a line.
+                            if cw > 0.0 && cur_w + cw > avail + eps && cur.start != cur.end {
                                 lines.push(std::mem::replace(&mut cur, 0..0));
                                 cur_w = 0.0;
                             }
@@ -465,6 +497,17 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
     }
     lines.push(cur);
     lines
+}
+
+/// The advance of a run of `text` at `size` px where its offsets are not shaped (`GlyphRun::advance`): the mono cell for
+/// text the mono face covers, else the run's drawn width ([`text_advance`]) shared by its chars, so the run ends where its
+/// glyphs do (a right-to-left run, whose boundaries keep the mono arithmetic).
+fn run_advance(text: &str, size: f32) -> f32 {
+    let chars = text.chars().count();
+    if chars == 0 || text.chars().all(mono_covers) {
+        return size * MONO_ADVANCE;
+    }
+    text_advance(text, size) / chars as f32
 }
 
 /// Where a line's glyphs go in the copy text: the runs to add to, the selection to fill, and the copy-text offset of each
@@ -513,15 +556,17 @@ pub fn with_fill_key<T>(key: &str, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes, and a
-/// link's press area when the body acts (`frags` counts the lines each link has been drawn on so far). With `map`, the
-/// line's glyphs are added to it as runs (the spaces hung at its end too, as runs of no width) and the selection's part
-/// of each run is filled behind its glyphs.
+/// One line of cells (each `widths` wide, [`Flow::widths`]) as elements at (`x0`, `top`): glyph runs, code frames, pill
+/// fills, underlines and strikes, and a link's press area when the body acts (`frags` counts the lines each link has been
+/// drawn on so far). Each run starts where the one before it ends as drawn. With `map`, the line's glyphs are added to it
+/// as runs (the spaces hung at its end too, as runs of no width) and the selection's part of each run is filled behind
+/// its glyphs.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
     out: &mut Vec<AnyElement>,
     flow: &Flow,
     cells: &[Cell],
+    widths: &[f32],
     x0: f32,
     top: f32,
     lh: f32,
@@ -552,7 +597,7 @@ fn draw_line(
         }
         let st = flow.styles[usize::from(s)];
         let run = &cells[i..j];
-        let width: f32 = run.iter().map(|c| flow.width(c)).sum();
+        let width: f32 = widths[i..j].iter().sum();
         let pad_left: f32 = match run.first() {
             Some(Cell::Pad(w, _)) => *w,
             _ => 0.0,
@@ -595,7 +640,7 @@ fn draw_line(
                     x: x + pad_left,
                     top,
                     height: lh,
-                    advance: sz * MONO_ADVANCE,
+                    advance: run_advance(&text, sz),
                     // Where the glyphs of the line drawn below are.
                     offsets: glyph_offsets(&shown()),
                     scroller: None,
@@ -775,7 +820,8 @@ fn layout_inline(
     d: &mut Draw<'_>,
 ) -> f32 {
     let lh = flow.lh;
-    let lines = break_lines(flow, avail);
+    let widths = flow.widths();
+    let lines = break_lines(flow, &widths, avail);
     // The inline run's lines are one wrapped text: its spans share a group in the automation build's text report.
     let group = dilla_desktop_ui::text::next_group();
     let mut frags = std::collections::HashMap::new();
@@ -790,6 +836,7 @@ fn layout_inline(
             out,
             flow,
             &flow.cells[l.clone()],
+            &widths[l.clone()],
             x,
             top + n as f32 * lh,
             lh,
@@ -1065,7 +1112,7 @@ fn table_box(head: &[Vec<Body>], rows: &[Vec<Vec<Body>>], avail: f32) -> TableBo
                 .chain(rows.iter().filter_map(|r| r.get(k)))
                 .map(|cell| {
                     let flow = cell_flow(cell, 0, base);
-                    flow.cells.iter().map(|c| flow.width(c)).sum::<f32>()
+                    flow.widths().iter().sum::<f32>()
                 })
                 .fold(0.0, f32::max)
                 + 2.0 * CELL_PAD_X
@@ -2341,5 +2388,44 @@ mod tests {
     #[test]
     fn a_body_with_no_text_has_no_height() {
         assert_eq!(layout(&[], 300.0, color::FG_BODY).height, 0.0);
+    }
+
+    /// Test advances in em: 👍🏽 is drawn 1.9 em wide and 日 1 em, anything the mono face covers a mono cell a char. Each
+    /// grapheme is one glyph, its inner boundaries at its end.
+    struct Em;
+
+    impl dilla_desktop_ui::text::Advances for Em {
+        fn offsets(&self, line: &dilla_desktop_ui::text::Line) -> Option<std::sync::Arc<[f32]>> {
+            use dilla_desktop_ui::text::mono_covers;
+            use unicode_segmentation::UnicodeSegmentation;
+            let em = line.size();
+            let mut x = 0.0;
+            let mut out = vec![0.0];
+            for g in line.text().graphemes(true) {
+                x += match g {
+                    "\u{1F44D}\u{1F3FD}" => 1.9 * em,
+                    "\u{65E5}" => em,
+                    _ if g.chars().all(mono_covers) => g.chars().count() as f32 * em * MONO_ADVANCE,
+                    _ => 2.0 * em * MONO_ADVANCE,
+                };
+                out.extend(std::iter::repeat_n(x, g.chars().count()));
+            }
+            Some(out.into())
+        }
+    }
+
+    #[test]
+    fn break_lines_uses_shaped_widths() {
+        // "👍🏽日👍🏽日" is 5.8 em and its space 0.6: "👍🏽👍🏽" (3.8 em) no longer fits a 10-em line. On the mono rule the
+        // whole text is 11 cells (6.6 em) and one line.
+        let text = "\u{1F44D}\u{1F3FD}\u{65E5}\u{1F44D}\u{1F3FD}\u{65E5} \u{1F44D}\u{1F3FD}\u{1F44D}\u{1F3FD}";
+        let lines = dilla_desktop_ui::text::with_advances(std::rc::Rc::new(Em), || {
+            let mut flow = Flow::new(0);
+            let st = flow.style(Style::base(color::FG_BODY));
+            flow.text(text, st);
+            break_lines(&flow, &flow.widths(), 10.0 * body_size())
+        });
+        // The break comes after the 4th wide glyph (cells 0..6) and its hung space.
+        assert_eq!(lines, [0..7, 7..11]);
     }
 }

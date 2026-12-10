@@ -1933,16 +1933,22 @@ const WIDE: &str = "ok 👍🏽 then 日本語 done";
 
 /// The x (from the line's start) of char `offset` of [`WIDE`], shaped with the body's run.
 fn shaped_x(vcx: &mut VisualTestContext, offset: usize) -> f32 {
+    shaped_x_of(vcx, WIDE, offset)
+}
+
+/// The x (from the line's start) of char `offset` of `line`, shaped with the body's run.
+fn shaped_x_of(vcx: &mut VisualTestContext, line: &str, offset: usize) -> f32 {
     use dilla_desktop_ui::tokens::{font, text};
-    let byte = WIDE
+    let byte = line
         .char_indices()
         .nth(offset)
-        .map_or(WIDE.len(), |(b, _)| b);
+        .map_or(line.len(), |(b, _)| b);
+    let line = line.to_owned();
     vcx.update(|window, _| {
         let mut f = gpui::font(font::MONO);
         f.weight = font::WEIGHT_BODY;
         let run = gpui::TextRun {
-            len: WIDE.len(),
+            len: line.len(),
             font: f,
             color: gpui::black(),
             background_color: None,
@@ -1951,9 +1957,125 @@ fn shaped_x(vcx: &mut VisualTestContext, offset: usize) -> f32 {
         };
         let shaped = window
             .text_system()
-            .shape_line(WIDE.into(), text::INPUT, &[run], None);
+            .shape_line(line.into(), text::INPUT, &[run], None);
         f32::from(shaped.x_for_index(byte))
     })
+}
+
+// Follow-ups batch 3, Task 1: a body wraps at the width its glyphs are drawn, so a line of emoji and CJK never draws past
+// its column.
+
+/// The column a [`WideColumn`] lays its body out in.
+const COLUMN: f32 = 240.0;
+
+/// A body of `text` laid out in a [`COLUMN`]-wide box 20 px in from the window's left, with chars `selected` filled.
+struct WideColumn {
+    text: String,
+    selected: std::ops::Range<usize>,
+}
+
+impl gpui::Render for WideColumn {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use dilla_desktop::screens::messages::{body, markdown::Body};
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        let parts = [Body::Text(self.text.clone())];
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let laid = body::with_fill_key("wide", || {
+            body::layout_selecting(
+                &parts,
+                COLUMN,
+                gpui::black(),
+                0.0,
+                None,
+                None,
+                Some((self.selected.clone(), fill)),
+            )
+        });
+        gpui::div().size_full().pl(px(20.)).child(
+            gpui::div()
+                .relative()
+                .w(px(COLUMN))
+                .h(px(laid.height))
+                .debug_selector(|| "wide-column".to_owned())
+                .children(laid.elements),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_wide_line_never_draws_past_the_column(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::messages::{body, markdown::Body};
+    cx.update(dilla_desktop::install);
+    dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+        report: Some(dilla_desktop::automation::text_probe),
+        ..Default::default()
+    });
+    let text = [WIDE; 4].join(" ");
+    let parts = [Body::Text(text.clone())];
+    let map = cx.update(|_| body::layout(&parts, COLUMN, gpui::black()).map);
+    let mut tops: Vec<f32> = map
+        .runs
+        .iter()
+        .filter(|r| r.takes_room())
+        .map(|r| r.top)
+        .collect();
+    tops.dedup();
+    assert!(tops.len() >= 3, "the text takes 3 lines or more: {tops:?}");
+    // The second line's first emoji, and the five chars after it ("ok 👍🏽 then": its space and "then").
+    let chars: Vec<char> = text.chars().collect();
+    let second = map
+        .runs
+        .iter()
+        .find(|r| r.top == tops[1] && r.takes_room())
+        .expect("the second line")
+        .clone();
+    let shown: String = chars[second.start..second.start + second.len]
+        .iter()
+        .collect();
+    let emoji = shown
+        .chars()
+        .position(|c| c == '\u{1F44D}')
+        .expect("an emoji on the second line");
+    let from = second.start + emoji + 2;
+    let (_, vcx) = cx.add_window_view(|_, _| WideColumn {
+        text: text.clone(),
+        selected: from..from + 5,
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let column = vcx
+        .debug_bounds("wide-column")
+        .expect("the column is drawn");
+    let window = vcx.update(|window, _| window.window_handle().window_id());
+    let drawn: Vec<_> = dilla_desktop::automation::text_lines(window)
+        .into_iter()
+        .filter(|l| !l.text.is_empty())
+        .collect();
+    assert!(drawn.len() >= 3, "{drawn:?}");
+    for l in &drawn {
+        assert!(
+            f32::from(l.bounds.right()) <= f32::from(column.right()) + 0.5,
+            "{:?} ends at {:?}, past the column's {:?}",
+            l.text,
+            l.bounds.right(),
+            column.right()
+        );
+    }
+    // The highlight after the second line's emoji starts where its glyph is drawn.
+    let fill = vcx
+        .debug_bounds("message-fill-wide-0")
+        .expect("a selection fill is drawn");
+    let want = f32::from(column.left()) + second.x + shaped_x_of(vcx, &shown, emoji + 2);
+    assert!(
+        (f32::from(fill.left()) - want).abs() < 0.5,
+        "the fill starts at {:?}, the glyph at {want}",
+        fill.left()
+    );
 }
 
 /// Log row `key`'s body box in the last frame.
