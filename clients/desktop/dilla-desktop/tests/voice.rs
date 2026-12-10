@@ -3269,6 +3269,112 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
     drop(media);
 }
 
+/// T16: a move whose join never starts (here: a newer join of this device took the handover, so the first is
+/// cancelled once its own leave answered) still ends: the pending move settles and the leave sounds, once.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_move_whose_join_is_cancelled_sounds_the_leave(cx: &mut TestAppContext) {
+    let media = media_slot();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let tag = "cf-move-cancel";
+    let (_host, alice, voice_a, voice_b) = rt.block_on(async {
+        let host = tokio::task::spawn_blocking(move || call_world::start_host_reachable(tag))
+            .await
+            .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let alice = call_world::sign_up(&host, &invite, "alice", tag).await;
+        let (host, alice, a, b) = tokio::task::spawn_blocking(move || {
+            let (c, a) = call_world::voice_community(&host, &alice, &[]);
+            let (b, _, _) = call_world::ds_of(&host, &alice)
+                .create_channel(&c, 1, "upstairs")
+                .unwrap();
+            call_world::clear_session(&alice);
+            (host, alice, ChannelId(a), ChannelId(b))
+        })
+        .await
+        .unwrap();
+        let client = call_world::start(&alice).await;
+        call_world::connected(&client).await;
+        client.voice().start();
+        until(&client, "both voice channels are listed", |s| {
+            s.channel(a).is_some() && s.channel(b).is_some()
+        })
+        .await;
+        (host, client, a, b)
+    });
+    let alice = Rc::new(alice);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (heard, mut rx) = (heard.clone(), alice.state());
+        rt.spawn(async move {
+            let mut cue_state = voice::cues::CueState::default();
+            loop {
+                let now = rx.borrow_and_update().clone();
+                let cues = voice::cues::voice_cues(
+                    &mut cue_state,
+                    &now.voice,
+                    now.account.user_id,
+                    &|_| false,
+                    true,
+                    false,
+                );
+                heard.lock().unwrap().extend(cues);
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    cx.update(dilla_desktop::install);
+    let a = window_for(cx, &alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(voice_a, wa, cx));
+    cx.run_until_parked();
+    rt.block_on(until(&alice, "alice's media is up", |s| {
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.channel == Some(voice_a)
+            && s.voice.call.ping_ms.is_some()
+    }));
+    let (_reached, release) = alice.voice().hold_next_leave();
+    cx.update(|cx| voice::join(voice_b, wa, cx));
+    pump(
+        cx,
+        &rt,
+        &alice,
+        "the move's leave publishes its Idle",
+        |s| s.voice.call.phase == CallPhase::Idle && s.voice.call.next == Some(voice_b),
+    );
+    // A newer join of the device (to a channel that does not exist, so nothing it publishes ends the move) takes the
+    // handover: the first join is cancelled and never starts.
+    cx.update(|cx| voice::join(ChannelId([77; 16]), wa, cx));
+    cx.run_until_parked();
+    drop(release);
+    pump(cx, &rt, &alice, "the pending move settles", |s| {
+        s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none()
+    });
+    rt.block_on(async {
+        for _ in 0..100 {
+            if heard.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    use dilla_desktop::screens::voice_settings::sounds::SoundKind;
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Leave],
+        "the call really ended: the leave sounds once"
+    );
+    drop(alice);
+    drop(rt);
+    drop(media);
+}
+
 /// Call fix round B1: what a join does first about its own window's call. A call elsewhere is left before the join
 /// starts, so its room's close can be waited for; a join of the call it is already in leaves nothing (it is a no-op).
 #[test]

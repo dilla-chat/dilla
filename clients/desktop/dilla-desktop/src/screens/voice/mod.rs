@@ -2102,6 +2102,17 @@ fn after_leaving_other_calls_then(
         .then(|| voice.leave_to(channel));
     let rooms = rooms_open_for_join(window, channel, cx);
     let undo = voice.clone();
+    // A join that never starts or fails (cancelled by a newer one, timed out, a closed window) ends the move its own leave
+    // began: the leave sounds ([`Voice::leave_to`]).
+    let settle = voice.clone();
+    let done: Option<JoinDone> = Some(Box::new(move |result, cx| {
+        if result.is_err() {
+            settle.settle_move();
+        }
+        if let Some(done) = done {
+            done(result, cx);
+        }
+    }));
     handover_then(
         window,
         (own_leave, leaves),

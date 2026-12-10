@@ -613,8 +613,12 @@ impl Voice {
             drop(given);
             return Ok(());
         }
-        if snap.voice.in_call() {
-            self.leave_inner(Some(channel)).await?;
+        if snap.voice.in_call()
+            && let Err(e) = self.leave_inner(Some(channel)).await
+        {
+            // The join never starts: the move is over, and the leave sounds.
+            self.settle_move();
+            return Err(e);
         }
         let rt = self.rt();
         let (abort_tx, mut abort_rx) = oneshot::channel::<()>();
@@ -1010,6 +1014,16 @@ impl Voice {
         })
     }
 
+    /// Ends a pending move ([`OwnCall::next`]) that no join will follow: the call stays `Idle`, and the leave it
+    /// stands for sounds. A call that is joining or joined is left alone.
+    pub fn settle_move(&self) {
+        self.inner.publish(|s| {
+            if s.voice.call.phase == CallPhase::Idle {
+                s.voice.call.next = None;
+            }
+        });
+    }
+
     /// The leave; answers whether the instance acknowledged it (no call to leave: yes). `next` is the channel a move
     /// goes on to join, if any.
     async fn leave_acknowledged(&self, next: Option<ChannelId>) -> Result<bool, ClientError> {
@@ -1103,9 +1117,11 @@ impl Voice {
             }
             let snap = this.inner.snapshot();
             let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
-            // The room may give up and the call be started again, or a moderator's move follow: the leave is a move until
-            // `after_end` or a failed join says it was not.
-            let _ = this.leave_inner(channel).await;
+            // A given-up room may start the call again: the leave is a move until the rejoin decision below. Any other
+            // end is a plain leave, which sounds at once.
+            let _ = this
+                .leave_inner(channel.filter(|_| code == "E_DISCONNECTED"))
+                .await;
             // The /rtc gate refuses a deafened member's old token, even on a signalling resume: the room gave up
             // (`E_DISCONNECTED`), and the call is started again with a token of the grant as it is now. The list is read
             // first: the nudge that says "deafened" may not have landed yet.
@@ -1127,6 +1143,8 @@ impl Voice {
                     return Ok(());
                 }
             }
+            // No rejoin: the call is over for good, and it sounds as a leave now, not after the reads below.
+            this.settle_move();
             this.after_end(community, Some(code)).await;
             Ok(())
         })

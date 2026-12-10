@@ -469,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_into_the_same_channel_is_silent() {
+        // A given-up room (`lost`, E_DISCONNECTED) that starts the call again: Idle(next = the same channel), Joining, In.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
+        let [idle, joining, landed] = move_to(ROOM);
+        assert!(cues(&mut prev, &idle).is_empty(), "no leave sound");
+        assert!(cues(&mut prev, &joining).is_empty());
+        assert!(
+            cues(&mut prev, &landed).is_empty(),
+            "the same channel again: no join sound either"
+        );
+        // The restart that is not made settles to a plain Idle: the leave sounds once.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        assert!(cues(&mut prev, &idle).is_empty());
+        let plain = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &plain), [SoundKind::Leave]);
+    }
+
+    #[test]
     fn a_resumed_connection_is_silent() {
         // The LiveKit SDK resumes without a phase change: the call stays In, and the roster may blink.
         let mut prev = CueState::default();
