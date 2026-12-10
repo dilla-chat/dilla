@@ -250,36 +250,35 @@ fn chip_tooltip(r: &Reaction, chip: &Chip, ctx: &SlotCx) -> TipBuilder {
     Rc::new(reaction_tooltip(chip.display.clone(), text, faces))
 }
 
-/// The reaction bar under a message, with its height, and the open grid of this message.
-pub fn reaction_bar(
-    item: &TimelineItem,
-    ctx: &SlotCx,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Extra> {
-    let grid = picker::grid_for(
-        &Target::Message {
-            key: item.key.clone(),
-        },
-        window,
-        cx,
-    );
-    // A reaction taken down is a chip gone, and the web's chip pops again when it comes back: what the pops remember of this
-    // message's chips is cut to the reactions it has now (none: the bar is not drawn, so it could not do this itself).
-    let scope = dilla_desktop_ui::motion::scope(cx);
-    let bar_id = SharedString::from(format!("reactions-{}", item.key));
-    let pop_prefix =
-        dilla_desktop_ui::components::reactions::bar::pop_prefix(&scope, &bar_id.clone().into());
-    dilla_desktop_ui::motion::forget_entered(cx, &pop_prefix, |k| {
-        item.reactions
-            .iter()
-            .any(|r| k.strip_prefix(&pop_prefix) == Some(r.emoji.as_str()))
-    });
-    if item.reactions.is_empty() && grid.is_none() {
-        return None;
+/// Where a reaction bar is drawn: the channel's log or the thread pane. The same message can be on both, so each surface
+/// has its own picker target and its own element names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Log,
+    Thread,
+}
+
+impl Surface {
+    fn target(self, key: &str) -> Target {
+        let key = key.to_owned();
+        match self {
+            Surface::Log => Target::Message { key },
+            Surface::Thread => Target::Thread { key },
+        }
     }
-    let chips: Vec<Chip> = item
-        .reactions
+
+    /// The element-name prefix: the log's names are the ones the tests and the automation know.
+    fn prefix(self) -> &'static str {
+        match self {
+            Surface::Log => "",
+            Surface::Thread => "thread-",
+        }
+    }
+}
+
+/// The chips of a message's reactions, named as the log names them.
+pub(crate) fn chips_of(item: &TimelineItem, ctx: &SlotCx) -> Vec<Chip> {
+    item.reactions
         .iter()
         .map(|r| {
             let members = members_of(&ctx.state, ctx.community);
@@ -292,23 +291,76 @@ pub fn reaction_bar(
                 emoji: r.emoji.clone().into(),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The bar's height when its chips (their widths) and the add button wrap in `width`; none without chips.
+pub(crate) fn extent(chip_widths: &[f32], width: f32) -> f32 {
+    if chip_widths.is_empty() {
+        return 0.0;
+    }
+    let mut widths = chip_widths.to_vec();
+    widths.push(dilla_desktop_ui::components::reactions::bar::ADD_WIDTH);
+    bar_height(wrap_lines(&widths, width))
+}
+
+/// The reaction bar under a message, with its height, and the open grid of this message.
+pub fn reaction_bar(
+    item: &TimelineItem,
+    ctx: &SlotCx,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Extra> {
+    let width = column_width(window, cx);
+    bar_in(item, ctx, Surface::Log, width, window, cx)
+}
+
+/// [`reaction_bar`] for a row of the thread pane, wrapped in the pane's text column `width`.
+pub fn thread_reaction_bar(
+    item: &TimelineItem,
+    ctx: &SlotCx,
+    width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Extra> {
+    // Only a stored message takes a reaction, as the React action's own rule.
+    if message_actions(item).is_empty() {
+        return None;
+    }
+    bar_in(item, ctx, Surface::Thread, width, window, cx)
+}
+
+fn bar_in(
+    item: &TimelineItem,
+    ctx: &SlotCx,
+    surface: Surface,
+    width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Extra> {
+    let grid = picker::grid_for(&surface.target(&item.key), window, cx);
+    // A reaction taken down is a chip gone, and the web's chip pops again when it comes back: what the pops remember of this
+    // message's chips is cut to the reactions it has now (none: the bar is not drawn, so it could not do this itself).
+    let scope = dilla_desktop_ui::motion::scope(cx);
+    let bar_id = SharedString::from(format!("{}reactions-{}", surface.prefix(), item.key));
+    let pop_prefix =
+        dilla_desktop_ui::components::reactions::bar::pop_prefix(&scope, &bar_id.clone().into());
+    dilla_desktop_ui::motion::forget_entered(cx, &pop_prefix, |k| {
+        item.reactions
+            .iter()
+            .any(|r| k.strip_prefix(&pop_prefix) == Some(r.emoji.as_str()))
+    });
+    if item.reactions.is_empty() && grid.is_none() {
+        return None;
+    }
+    let chips = chips_of(item, ctx);
 
     // The height: the chips and the add button wrapped in the column, as `flex-wrap` does.
-    let width = column_width(window, cx);
-    let mut widths: Vec<f32> = chips
+    let widths: Vec<f32> = chips
         .iter()
         .map(|c| chip_width(emoji_width(window, &c.display), c.count))
         .collect();
-    if !chips.is_empty() {
-        widths.push(dilla_desktop_ui::components::reactions::bar::ADD_WIDTH);
-    }
-    let lines = wrap_lines(&widths, width);
-    let height = if chips.is_empty() {
-        0.0
-    } else {
-        bar_height(lines)
-    };
+    let height = extent(&widths, width);
 
     let key = item.key.clone();
     // The timeline places the extras under the row's attachments slot, so the chips start right here.
@@ -337,22 +389,20 @@ pub fn reaction_bar(
         .on_toggle(move |emoji, _window, _cx| picker::toggle(&toggle_ctx, &toggle_key, emoji))
         .on_add(move |window, cx| {
             let back = window.focused(cx);
-            picker::open(
-                Target::Message {
-                    key: add_key.clone(),
-                },
-                &add_ctx,
-                back,
-                None,
-                window,
-                cx,
-            );
+            picker::open(surface.target(&add_key), &add_ctx, back, None, window, cx);
         })
         .decorate(Rc::new(move |slot, handle, element| match slot {
             Slot::Chip(i) => {
                 let tip = tooltips.get(i).cloned();
-                let tracked = tag(format!("reaction-{id_key}-{i}"), handle, element);
-                let wrapper = div().id(SharedString::from(format!("reaction-tip-{id_key}-{i}")));
+                let tracked = tag(
+                    format!("{}reaction-{id_key}-{i}", surface.prefix()),
+                    handle,
+                    element,
+                );
+                let wrapper = div().id(SharedString::from(format!(
+                    "{}reaction-tip-{id_key}-{i}",
+                    surface.prefix()
+                )));
                 match tip {
                     Some(tip) => wrapper
                         .tooltip(move |window, cx| tip(window, cx))
@@ -362,7 +412,11 @@ pub fn reaction_bar(
                     None => wrapper.child(tracked).into_any_element(),
                 }
             }
-            Slot::Add => tag(format!("reaction-{id_key}-add"), handle, element),
+            Slot::Add => tag(
+                format!("{}reaction-{id_key}-add", surface.prefix()),
+                handle,
+                element,
+            ),
         }));
         column = column.child(bar);
     }
@@ -388,6 +442,15 @@ pub fn reaction_bar(
 
 /// The toolbar's and the context menu's `react`: it opens the message's grid.
 pub fn message_actions(item: &TimelineItem) -> Vec<MessageAction> {
+    react_actions(item, Surface::Log)
+}
+
+/// The thread pane's `react` for `item`: it opens the grid of the pane's own target.
+pub fn thread_message_actions(item: &TimelineItem) -> Vec<MessageAction> {
+    react_actions(item, Surface::Thread)
+}
+
+fn react_actions(item: &TimelineItem, surface: Surface) -> Vec<MessageAction> {
     // MessageItem.tsx L134: only a stored message (a seq) takes a reaction, not an outbox row.
     if item.state != TimelineItemState::Ok || item.msg_id.is_none() || item.seq.is_none() {
         return Vec::new();
@@ -400,14 +463,7 @@ pub fn message_actions(item: &TimelineItem) -> Vec<MessageAction> {
         area: Area::Reactions,
         run: Rc::new(move |ctx, window, cx| {
             let back = window.focused(cx);
-            picker::open(
-                Target::Message { key: key.clone() },
-                ctx,
-                back,
-                None,
-                window,
-                cx,
-            );
+            picker::open(surface.target(&key), ctx, back, None, window, cx);
         }),
     }]
 }

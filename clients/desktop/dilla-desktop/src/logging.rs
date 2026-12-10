@@ -170,8 +170,9 @@ pub fn format_line(time: &str, record: &Record<'_>) -> String {
 
 /// The message with every URL (`<url>`), file path (`<path>`), network address (`<addr>`) and id (`<id>`: 32 or more hex
 /// digits in a row, or a hyphenated UUID) replaced; whitespace and everything else stay as written. Closing punctuation
-/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on over following words that hold a `/` or `\`
-/// (`C:\Users\Jane Doe\x` is one path), and a quoted path to its closing quote. Text without any of these is returned
+/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on to a word within the next three that holds a `/`
+/// or `\` (`C:\Program Files (x86)\x` is one path), then to a file name within the next three words
+/// (`/home/u/My Big File.txt`), and a quoted path to its closing quote. Text without any of these is returned
 /// borrowed. Names (a device, a person) are not recognisable by shape: log a kind or a code for those.
 pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
     let mut tokens: Vec<(usize, usize)> = Vec::new();
@@ -192,9 +193,39 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
     }
     let mut out: Option<String> = None;
     let mut copied = 0;
+    // For each word and quote kind, the first word from there on that a quote of that kind closes: one pass per line.
+    let mut closes = vec![[usize::MAX; QUOTES.len()]; tokens.len()];
+    if message.contains(QUOTES) {
+        for j in (0..tokens.len()).rev() {
+            let next = closes
+                .get(j + 1)
+                .copied()
+                .unwrap_or([usize::MAX; QUOTES.len()]);
+            let word = &message[tokens[j].0..tokens[j].1];
+            closes[j] = std::array::from_fn(|q| {
+                if closing_quote(word, QUOTES[q]).is_some() {
+                    j
+                } else {
+                    next[q]
+                }
+            });
+        }
+    }
+    // For each word and quote kind, the last word up to there that holds a quote of that kind.
+    let mut holds = vec![[usize::MAX; QUOTES.len()]; tokens.len()];
+    if message.contains(QUOTES) {
+        for j in 0..tokens.len() {
+            let prev = j
+                .checked_sub(1)
+                .map_or([usize::MAX; QUOTES.len()], |p| holds[p]);
+            let word = &message[tokens[j].0..tokens[j].1];
+            holds[j] = std::array::from_fn(|q| if word.contains(QUOTES[q]) { j } else { prev[q] });
+        }
+    }
+    let quotes = QuoteIndex { closes, holds };
     let mut k = 0;
     while k < tokens.len() {
-        if let Some((text, last)) = redact_at(message, &tokens, k) {
+        if let Some((text, last)) = redact_at(message, &tokens, &quotes, k) {
             let o = out.get_or_insert_with(String::new);
             o.push_str(&message[copied..tokens[k].0]);
             o.push_str(&text);
@@ -217,9 +248,24 @@ const LEADING: [char; 6] = ['(', '"', '\'', '<', '`', '['];
 /// What may open an address: `[` is not one, it is part of a bracketed IPv6 address.
 const ADDR_LEADING: [char; 5] = ['(', '"', '\'', '<', '`'];
 const QUOTES: [char; 3] = ['"', '\'', '`'];
+/// How many words after an opening quote may hold its closing quote.
+const QUOTE_WINDOW: usize = 32;
+
+/// Where the quotes of a line are, per word and quote kind (`usize::MAX`: none), built in linear time.
+struct QuoteIndex {
+    /// The first word from this one on with a closing quote: one with only closing punctuation after it.
+    closes: Vec<[usize; QUOTES.len()]>,
+    /// The last word up to this one that holds a quote.
+    holds: Vec<[usize; QUOTES.len()]>,
+}
 
 /// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
-fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(String, usize)> {
+fn redact_at(
+    message: &str,
+    tokens: &[(usize, usize)],
+    quotes: &QuoteIndex,
+    k: usize,
+) -> Option<(String, usize)> {
     let text = |i: usize| &message[tokens[i].0..tokens[i].1];
     let token = text(k);
     if token.contains("://") {
@@ -237,32 +283,103 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
     // `key=/home/x`: the value is the path.
     let key = core[lead..]
         .find('=')
-        .filter(|i| is_path(&core[lead + i + 1..]))
+        .filter(|i| is_path_like(&core[lead + i + 1..]))
         .map_or(0, |i| i + 1);
-    let from = lead + key;
+    let mut from = lead + key;
+    // A path that starts inside the word (`Some("/home/u/x")`, `{"path":"/x/y"}`, `path="/x/y"`, `Some(/x/y)`): its
+    // quote, if any, opens it.
+    if !is_path_like(&core[from..])
+        && let Some(p) = path_start(core, from)
+    {
+        from = p;
+    }
     let body = &core[from..];
-    if is_path(body) {
+    if is_path_like(body) {
         let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
         if let Some(q) = quote {
-            // A quoted path ends at its closing quote, in this word or a later one.
-            if let Some(i) = token[from..].find(q) {
-                return Some((format!("{}<path>{}", &token[..from], &token[from + i..]), k));
-            }
-            for j in k + 1..tokens.len() {
-                if let Some(i) = text(j).find(q) {
-                    return Some((format!("{}<path>{}", &token[..from], &text(j)[i..]), j));
-                }
-            }
+            // A quoted path ends at its closing quote: the first quote with only closing punctuation after it
+            // (`'/home/Jane O'Neil/x'`), wherever it is; else the last quote of its kind in the next `QUOTE_WINDOW`
+            // words (`'/home/u/Jane's docs'? no`); else the line's end. The lookups keep a line of quotes linear.
+            let end = tokens.len().min(k + 1 + QUOTE_WINDOW);
+            let word = |j: usize| if j == k { &token[from..] } else { text(j) };
+            let qi = QUOTES.iter().position(|&c| c == q).unwrap_or(0);
+            let strict = closing_quote(word(k), q).map(|i| (k, i)).or_else(|| {
+                let j = quotes.closes.get(k + 1).map_or(usize::MAX, |c| c[qi]);
+                (j < tokens.len()).then(|| (j, closing_quote(text(j), q).unwrap_or(0)))
+            });
+            let loose = || {
+                let j = quotes.holds[end - 1][qi];
+                (k..end)
+                    .contains(&j)
+                    .then(|| word(j).rfind(q).map(|i| (j, i)))
+                    .flatten()
+            };
+            let prefix = &token[..from];
+            let Some((j, i)) = strict.or_else(loose) else {
+                let last = tokens.len() - 1;
+                let t = text(last);
+                let tail = &t[t.trim_end_matches(TRAILING).len()..];
+                let tail = if last == k {
+                    &token[core.len()..]
+                } else {
+                    tail
+                };
+                return Some((format!("{prefix}<path>{tail}"), last));
+            };
+            let w = word(j);
+            let rest = &w[i..];
+            // A letter after the quote (`docs"s`, `"/a "/b`) is hidden with the path.
+            let rest = if rest.chars().any(char::is_alphanumeric) {
+                &w[w.trim_end_matches(TRAILING).len()..]
+            } else {
+                rest
+            };
+            return Some((format!("{prefix}<path>{rest}"), j));
         }
         let mut last = k;
         let mut tail = &token[core.len()..];
-        while tail.is_empty() && last + 1 < tokens.len() && has_separator(text(last + 1)) {
+        let tail_of = |t: &str| t.len() - t.trim_end_matches(TRAILING).len();
+        let mut capitalised = 0;
+        // A word with a separator in the next three goes on the path, with the words before it
+        // (`C:\Program Files (x86)\x`, `/home/u/My Documents/x`), also after closing punctuation
+        // (`C:\Users\Smith, John\x`, `C:\Users\J. Doe\x`) unless that word starts a path of its own (`/a, /b`).
+        while let Some(j) = (last + 1..tokens.len().min(last + 4)).find(|&j| has_separator(text(j)))
+        {
+            if !tail.is_empty() && is_path(text(j).trim_start_matches(LEADING)) {
+                break;
+            }
+            last = j;
+            let t = text(j);
+            tail = &t[t.len() - tail_of(t)..];
+        }
+        // Then a file name within the next three words ends it (`/home/u/My Big File.txt`).
+        if tail.is_empty()
+            && let Some(j) = (last + 1..tokens.len().min(last + 4))
+                .rev()
+                .find(|&j| is_file_name(text(j)))
+        {
+            last = j;
+            let t = text(j);
+            tail = &t[t.len() - tail_of(t)..];
+        }
+        // Then up to three capitalised words, for a last part without an extension (`C:\Users\Jane Doe`).
+        while tail.is_empty()
+            && last + 1 < tokens.len()
+            && text(last + 1).starts_with(|c: char| c.is_uppercase())
+            && capitalised < 3
+        {
+            capitalised += 1;
             last += 1;
             let t = text(last);
-            tail = &t[t.trim_end_matches(TRAILING).len()..];
+            tail = &t[t.len() - tail_of(t)..];
         }
         return Some((format!("{}<path>{tail}", &token[..from]), last));
     }
+    // `fe80::` ends in colons that the closing punctuation would take off.
+    let core = match token.trim_end_matches(|c| c != ':' && TRAILING.contains(&c)) {
+        t if t.ends_with("::") => t,
+        _ => core,
+    };
     let addr_lead = core.len() - core.trim_start_matches(ADDR_LEADING).len();
     let addr_key = core[addr_lead..].find('=').map_or(0, |i| i + 1);
     let addr_from = addr_lead + addr_key;
@@ -278,8 +395,56 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
     }
 }
 
+/// The first position after `from` that follows a quote, `(` or `=` and where [`is_path_like`] holds, in linear time:
+/// the separators' last positions are found once, so each candidate is checked in constant time.
+fn path_start(core: &str, from: usize) -> Option<usize> {
+    let b = core.as_bytes();
+    let last = |c: u8| b.iter().rposition(|&x| x == c);
+    let (slash, backslash) = (last(b'/'), last(b'\\'));
+    (from..b.len())
+        .filter(|&p| matches!(b[p], b'"' | b'\'' | b'`' | b'(' | b'='))
+        .map(|p| p + 1)
+        .find(|&s| {
+            let t = &b[s..];
+            // `is_path(t) || t.contains('\\')`, with "a `/` after the first byte" read off `slash`.
+            backslash.is_some_and(|i| i >= s)
+                || (t.first() == Some(&b'/') && slash.is_some_and(|i| i > s))
+                || t.starts_with(b"~/")
+                || (t.len() >= 3
+                    && t[0].is_ascii_alphabetic()
+                    && t[1] == b':'
+                    && (t[2] == b'\\' || t[2] == b'/'))
+        })
+}
+
 fn has_separator(word: &str) -> bool {
     word.contains(['/', '\\'])
+}
+
+/// Where the closing quote `q` is in `word`: the first `q` with only closing punctuation after it, which is the
+/// first `q` in the closing punctuation at the end (quotes are closing punctuation).
+fn closing_quote(word: &str, q: char) -> Option<usize> {
+    let core = word.trim_end_matches(TRAILING).len();
+    word[core..].find(q).map(|i| core + i)
+}
+
+/// A path, or any word with a `\` in it (`Doe\x`): a backslash outside a path is rare in a log line.
+fn is_path_like(t: &str) -> bool {
+    is_path(t) || t.contains('\\')
+}
+
+/// A word shaped like a file name (`File.txt`, `notes.tar.gz`), without its closing punctuation: no separator, and
+/// an extension after the last dot that holds a letter, so a version (`1.2`) or a source location (`main.rs:12`) is not.
+fn is_file_name(word: &str) -> bool {
+    let w = word.trim_end_matches(TRAILING);
+    !has_separator(w)
+        && !w.contains(char::is_whitespace)
+        && w.rsplit_once('.').is_some_and(|(name, ext)| {
+            !name.is_empty()
+                && !ext.is_empty()
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                && ext.bytes().any(|b| b.is_ascii_alphabetic())
+        })
 }
 
 fn is_path(t: &str) -> bool {
@@ -299,6 +464,19 @@ fn is_address(t: &str) -> bool {
     let port = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = t.strip_prefix('[') {
         return rest.split_once(']').is_some_and(|(ip, after)| {
+            // A scope id (`[fe80::1%2]:443`, a Rust `SocketAddrV6`) may follow the address.
+            let ip = match ip.split_once('%') {
+                Some((a, zone))
+                    if !zone.is_empty()
+                        && zone.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        }) =>
+                {
+                    a
+                }
+                Some(_) => return false,
+                None => ip,
+            };
             ip.contains(':')
                 && ip
                     .bytes()
@@ -334,8 +512,9 @@ fn is_address(t: &str) -> bool {
 }
 
 /// An unbracketed IPv6 address, with an optional `/prefix`, a port after a compressed form (`2001:db8::1:50000`), or a
-/// `%zone`. It holds a decimal digit, and has 8 groups or exactly one `::`; a lone `x::y` needs a decimal `y`. So times
-/// (`10:05:00`), module paths (`db::add`, `e2e::a`), MAC addresses and hex words (`dead:beef`) are not addresses.
+/// `%zone`. With exactly one `::`, each other group is 1 to 4 hex digits, so hex-only module paths (`db::add`,
+/// `e2e::a`) are hidden too; without one, it holds a decimal digit and has 8 groups. So times (`10:05:00`), module
+/// paths with other letters (`std::io::Error`), MAC addresses and hex words (`dead:beef`) are not addresses.
 fn is_bare_ipv6(t: &str) -> bool {
     let t = match t.rsplit_once('/') {
         Some((a, n)) if (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => a,
@@ -364,7 +543,8 @@ fn is_ipv6(t: &str) -> bool {
         Some(_) => return false,
         None => t,
     };
-    if !t.bytes().any(|b| b.is_ascii_digit()) || t.contains(":::") {
+    let compressed = t.contains("::");
+    if !compressed && !t.bytes().any(|b| b.is_ascii_digit()) {
         return false;
     }
     // A trailing dotted IPv4 address counts as two groups.
@@ -398,17 +578,17 @@ fn is_ipv6(t: &str) -> bool {
         let gs: Vec<&str> = s.split(':').collect();
         gs.iter().all(|g| group(g)).then_some(gs.len())
     };
-    match t.split_once("::") {
-        // `x::y` alone is also a module path's shape (`e2e::a`): it is an address only with a decimal last group
-        // (`fe80::1`, `::1`). A single `:` or an IPv4 tail (`2001:db8::a`, `::ffff:1.2.3.4`) is never a module path.
-        Some((l, r)) => {
-            let path_shaped = v4 == 0 && !l.contains(':') && !r.contains(':');
-            !r.contains("::")
-                && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 7)
-                && (!path_shaped || (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())))
-        }
-        None => side(t).is_some_and(|n| n + v4 == 8),
+    if compressed {
+        // With one `::`, hex groups are enough (`fe80::`, `cafe::babe`, `e2e::1`): a Rust path with a non-hex letter
+        // or a long segment (`std::io`, `tests::bridge`) is kept, a hex-only one is hidden. `:::`, a second `::` or
+        // more than 8 groups is not an address.
+        return !t.contains(":::")
+            && t.split_once("::").is_some_and(|(l, r)| {
+                !r.contains("::")
+                    && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 8)
+            });
     }
+    side(t).is_some_and(|n| n + v4 == 8)
 }
 
 /// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
@@ -992,7 +1172,7 @@ mod tests {
     }
 
     /// An unbracketed IPv6 address (an ICE candidate, a socket error) is an address, with or without a port, zone or
-    /// prefix length. Times, ratios, module paths, MAC addresses and hex words in prose are not.
+    /// prefix length. Times, ratios, module paths with a non-hex letter, MAC addresses and hex words in prose are not.
     #[test]
     fn bare_ipv6_addresses_are_hidden_and_look_alikes_kept() {
         for (input, want) in [
@@ -1011,27 +1191,199 @@ mod tests {
             ("addr=2001:db8::5", "addr=<addr>"),
             ("(fe80::1c2b:3a4f)", "(<addr>)"),
             ("route 2001:db8::/32 added", "route <addr> added"),
+            // V6: with a `::`, all-hex groups are an address, even where they spell a module path or a word.
+            ("db::add and std::io::Error", "<addr> and std::io::Error"),
+            ("a::b, then cafe::babe", "<addr>, then <addr>"),
+            (
+                "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
+                "<addr> and dilla_e2e::mls, then <addr> or <addr>",
+            ),
+            ("the :: operator", "the <addr> operator"),
+            ("peer [fe80::1%2]:443 up", "peer <addr> up"),
         ] {
             assert_eq!(redact(input), want, "{input}");
         }
         for kept in [
             "at 10:05:00, ratio 1:2, main.rs:147:9",
             "dilla_client::calls::join failed",
-            "db::add and std::io::Error",
-            "a::b, then cafe::babe",
-            "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
             "short dead:beef, dead:beef:cafe",
             "mac aa:bb:cc:dd:ee:ff",
-            "the :: operator",
             "2026-11-16T10:00:00.000+01:00",
             "1:2:3:4:5:6:7 is seven groups",
             "mac 00:1a:2b:3c:4d:5e",
+            "12345::1 has a five-digit group",
             "fe80:::1 has three colons",
             "1::2::3 has two gaps",
-            "12345::1 has a five-digit group",
         ] {
             assert_eq!(redact(kept), kept, "{kept}");
         }
+    }
+
+    #[test]
+    fn multi_word_paths_are_hidden_whole() {
+        for line in [
+            r"opened C:\Program Files (x86)\dilla\dilla.exe ok",
+            "opened /home/u/My Documents/notes.txt ok",
+            "opened /home/u/My Big File.txt ok",
+        ] {
+            let out = redact(line);
+            for leak in [
+                "Program",
+                "Files",
+                "(x86)",
+                "Documents",
+                "Big",
+                "File.txt",
+                "notes.txt",
+            ] {
+                assert!(!out.contains(leak), "{leak} leaked from {line:?}: {out}");
+            }
+            assert!(out.starts_with("opened ") && out.ends_with(" ok"), "{out}");
+        }
+    }
+
+    /// Known limit: a lowercase multi-word last part without an extension (`/home/u/my docs`) still shows its last
+    /// words, as nothing tells them from the prose after the path.
+    #[test]
+    fn path_ends_with_spaces_punctuation_and_quotes_are_hidden() {
+        for (input, want) in [
+            (r"opened C:\Users\Jane Doe ok", "opened <path> ok"),
+            ("/home/u/My Documents", "<path>"),
+            (r"\\server\share\My Folder", "<path>"),
+            (r"C:\x\My File", "<path>"),
+            ("opened /home/u/My Big File.txt.", "opened <path>."),
+            ("opened /home/u/My Big File.txt).", "opened <path>)."),
+            (
+                r#"opened "/home/u/My Big File.txt","#,
+                r#"opened "<path>","#,
+            ),
+            ("opened /home/u/My Big File.txt\",", "opened <path>\","),
+            (r"C:\Users\Smith, John\Documents\x", "<path>"),
+            (r"C:\Users\J. Doe\x", "<path>"),
+            ("'/home/Jane O'Neil/x'", "'<path>'"),
+            (r#""/home/a "/home/b/secret""#, r#""<path>""#),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        // A quote that closes before other punctuation or a letter still ends the path.
+        for line in [
+            r#"did you mean "/home/u/my secret docs"? no"#,
+            "failed to open '/home/u/jane doe'! retry",
+            r#"opened "/home/u/my docs"s copy"#,
+        ] {
+            let out = redact(line);
+            for leak in ["home", "my", "secret", "docs", "jane", "doe"] {
+                assert!(
+                    !out.split_whitespace().any(|w| w.contains(leak)),
+                    "{leak} leaked from {line:?}: {out}"
+                );
+            }
+            assert!(
+                out.ends_with(" no") || out.ends_with(" retry") || out.ends_with(" copy"),
+                "{out}"
+            );
+        }
+    }
+
+    /// A quoted path hides on to its closing quote however far it is, to the last quote of its kind when none closes
+    /// cleanly, and to the line's end when there is no quote at all.
+    #[test]
+    fn long_and_loosely_closed_quoted_paths_are_hidden() {
+        let words = |n: usize| {
+            (1..=n)
+                .map(|i| format!("w{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (input, want) in [
+            (
+                format!("\"/home/u/x {} secret pw\" done", words(32)),
+                "\"<path>\" done",
+            ),
+            (
+                format!("\"/home/u/x {} secret pw\" done", words(40)),
+                "\"<path>\" done",
+            ),
+            (
+                format!("'/home/u/x {} secret/x pw' done", words(33)),
+                "'<path>' done",
+            ),
+            (
+                "open '/home/u/Jane's secret docs'? no".to_owned(),
+                "open '<path>'? no",
+            ),
+            ("\"/home/u/a\"b secret c\"? no".to_owned(), "\"<path>\"? no"),
+            (format!("\"/home/u/x {}", words(40)), "\"<path>"),
+        ] {
+            let out = redact(&input);
+            for leak in ["pw", "secret", "w34", "Jane", "docs", "home"] {
+                assert!(!out.contains(leak), "{leak} leaked from {input:?}: {out}");
+            }
+            assert_eq!(out, want, "{input}");
+        }
+    }
+
+    /// An opening quote that never closes looks at a bounded number of words, so a long line stays linear. A quadratic
+    /// scan took about 45 times as long as plain words of the same length; the bound is 200 ms or 5 times that.
+    #[test]
+    fn unclosed_quotes_stay_linear() {
+        // The best of three runs, so one slow run on a busy machine does not fail the test.
+        let time = |line: &str| {
+            let mut best = std::time::Duration::MAX;
+            let mut out = String::new();
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                out = redact(line).into_owned();
+                best = best.min(started.elapsed());
+            }
+            (out, best)
+        };
+        let (_, plain) = time(&"a b c d ".repeat(16_000));
+        let bound = std::time::Duration::from_millis(200).max(plain * 5);
+        for unit in ["'/x/y a b c ", "\"/x/y\"z a b c "] {
+            let (out, took) = time(&unit.repeat(16_000));
+            assert!(!out.contains("/x/y"), "{unit}");
+            assert!(took < bound, "{unit}: {took:?}, plain words {plain:?}");
+        }
+    }
+
+    #[test]
+    fn paths_quoted_inside_a_word_are_hidden() {
+        for (line, prefix) in [
+            (r#"open Some("/home/u/x") failed"#, r#"open Some(""#),
+            ("call fn('/a/b') now", "call fn('"),
+            (r#"saved {"path":"/home/u/x"} ok"#, r#"saved {"path":""#),
+            (r#"saved path="/home/u/x" ok"#, r#"saved path=""#),
+            ("open Some(/home/u/x) failed", "open Some("),
+        ] {
+            let out = redact(line);
+            for leak in ["home", "u/x", "a/b"] {
+                assert!(!out.contains(leak), "{line} -> {out}");
+            }
+            assert!(out.starts_with(prefix), "{line} -> {out}");
+            assert!(out.contains("<path>"), "{line} -> {out}");
+        }
+        let err = r#"Err(Os { code: 2, kind: NotFound, message: "No such file" })"#;
+        assert_eq!(redact(err), err);
+        assert_eq!(redact("it's /x/y"), "it's <path>");
+    }
+
+    #[test]
+    fn short_ipv6_forms_are_hidden_and_rust_paths_kept() {
+        for addr in ["fe80::abcd", "fe80::", "fe80::/10", "e2e::1"] {
+            assert!(!redact(&format!("peer {addr} up")).contains(addr), "{addr}");
+        }
+        for keep in [
+            "dilla_core::client::sync",
+            "tests::bridge",
+            "std::io::Error",
+        ] {
+            assert!(
+                redact(&format!("at {keep} failed")).contains(keep),
+                "{keep}"
+            );
+        }
+        assert_eq!(redact("version 1.2 and more"), "version 1.2 and more");
     }
 
     #[test]

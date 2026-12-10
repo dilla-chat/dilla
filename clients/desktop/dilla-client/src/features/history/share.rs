@@ -1568,4 +1568,129 @@ mod tests {
         .unwrap();
         assert!(opt_ins_now(&core, &[7; 16]).is_err());
     }
+
+    const OPT_GROUP: [u8; 16] = [0x41; 16];
+    const OPT_ME: [u8; 16] = [0x42; 16];
+
+    /// An in-memory store holding the group `OPT_GROUP` (when `group`) and, when `identity`, a signed-in account
+    /// `OPT_ME`, with the connection the core reads through. The identity is written the way the core stores one, so
+    /// the core's own reads accept it.
+    fn opt_in_store(identity: bool, group: bool) -> (ClientCore, Arc<Mutex<rusqlite::Connection>>) {
+        use dilla_core::identity::{CredentialIdentity, Kind, SignerTier, Tier};
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let core = ClientCore::open(conn.clone()).unwrap();
+        let c = conn.lock().unwrap();
+        if identity {
+            let credential = CredentialIdentity {
+                v: 1,
+                umk_pub: [3; 32],
+                user_id: dilla_core::ids::UserId::from_bytes(OPT_ME),
+                device_id: DeviceId::from_bytes([4; 16]),
+                kind: Kind::User,
+                tier: Tier::Native,
+                signer_tier: SignerTier::Native,
+                ssk_pub: [5; 32],
+                sig_umk_ssk: [6; 64],
+                sig_ssk_dev: [7; 64],
+            }
+            .encode();
+            let mut e = Encoder::new();
+            e.array(13)
+                .uint(2)
+                .bytes(&[1; 16])
+                .bytes(&OPT_ME)
+                .bytes(&[4; 16])
+                .bytes(&[8; 32])
+                .bytes(&[3; 32])
+                .bytes(&[5; 32])
+                .text("me")
+                .bytes(&credential)
+                .bytes(&[])
+                .uint(0)
+                .bytes(&[])
+                .uint(0);
+            c.execute(
+                "INSERT INTO app_meta (k, v) VALUES ('identity', ?1)",
+                rusqlite::params![e.into_vec()],
+            )
+            .unwrap();
+        }
+        if group {
+            c.execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+                 VALUES (?1, 1, ?2, ?3, 2, 1)",
+                rusqlite::params![
+                    OPT_GROUP.as_slice(),
+                    [9u8; 16].as_slice(),
+                    [10u8; 16].as_slice()
+                ],
+            )
+            .unwrap();
+        }
+        drop(c);
+        (core, conn)
+    }
+
+    /// A stored type 8 saying "on" in the group, `sender` being the raw `sender_user` column.
+    fn opt_in_message(conn: &Mutex<rusqlite::Connection>, seq: i64, sender: &[u8]) {
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, sender_device, \
+                 type, body, franking_tag) VALUES (?1, ?2, 1, 1, 0, ?3, ?4, 8, 'on', ?5)",
+                rusqlite::params![
+                    OPT_GROUP.as_slice(),
+                    seq,
+                    sender,
+                    [4u8; 16].as_slice(),
+                    [0u8; 32].as_slice()
+                ],
+            )
+            .unwrap();
+    }
+
+    /// The test store itself reads: with an identity and the group, a stored opt-in comes back in a list.
+    #[test]
+    fn opt_ins_read_on_a_complete_store() {
+        let (core, conn) = opt_in_store(true, true);
+        assert!(opt_ins_now(&core, &OPT_GROUP).unwrap().is_empty());
+        opt_in_message(&conn, 1, &[0x43; 16]);
+        let rows = opt_ins_now(&core, &OPT_GROUP).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].on);
+    }
+
+    /// Check 5 fails closed: a store without an identity reads no opt-ins, though it holds the group and a row.
+    #[test]
+    fn opt_ins_fail_closed_without_an_identity() {
+        let (core, conn) = opt_in_store(false, true);
+        opt_in_message(&conn, 1, &[0x43; 16]);
+        assert!(opt_ins_now(&core, &OPT_GROUP).is_err());
+    }
+
+    /// Check 5 fails closed: an opt-in row that does not read (a sender that is no 16-byte user id) gives `Err`, not
+    /// the list of the rows around it.
+    #[test]
+    fn opt_ins_fail_closed_on_an_undecodable_row() {
+        let (core, conn) = opt_in_store(true, true);
+        opt_in_message(&conn, 1, &[0x43; 16]);
+        opt_in_message(&conn, 2, &[0x44; 3]);
+        assert!(opt_ins_now(&core, &OPT_GROUP).is_err());
+    }
+
+    /// Check 5 fails closed: an outbox row that does not decode gives `Err` too, though the opt-ins read.
+    #[test]
+    fn opt_ins_fail_closed_on_an_undecodable_outbox_row() {
+        let (core, conn) = opt_in_store(true, true);
+        opt_in_message(&conn, 1, &[0x43; 16]);
+        assert!(opt_ins_now(&core, &OPT_GROUP).is_ok());
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_outbox (msg_id, group_id, envelope, created, state) VALUES (?1, ?2, x'00', 1, 0)",
+                rusqlite::params![[0x51u8; 16].as_slice(), OPT_GROUP.as_slice()],
+            )
+            .unwrap();
+        assert!(opt_ins_now(&core, &OPT_GROUP).is_err());
+    }
 }

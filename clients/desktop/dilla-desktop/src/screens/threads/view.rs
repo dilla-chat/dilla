@@ -23,10 +23,13 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, Styled, Subscription, Window, div, px,
 };
-use gpui_component::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 
 use super::{close_thread, current, name_of, open_of, time_of};
+use crate::screens::FocusNext;
+use crate::screens::composer::{MentionPicker, mention_list};
 use crate::screens::messages::composing::{self, Blocked};
+use crate::screens::messages::mentions::MentionOption;
 use crate::screens::messages::row_menu;
 use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
@@ -110,6 +113,8 @@ pub fn row_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<&'static str> 
     };
     // Mark unread is on every stored message (the pane leaves it off the root, which is no reply of the thread).
     out.push(crate::screens::messages::actions::MARK_UNREAD);
+    // React is on every stored message, the root's too (the log's own rule, `reactions::message_actions`).
+    out.push(REACT);
     out
 }
 
@@ -163,6 +168,22 @@ fn tool(selector: String, button: IconButton) -> impl IntoElement {
         .id(id)
         .debug_selector(move || selector.clone())
         .child(button)
+}
+
+/// The pane's React action (the toolbar's button and the menu's entry).
+pub(super) const REACT: &str = "react";
+
+/// The thread pane's React on `item`: the emoji grid of the pane's own target opens, and Escape returns the focus to what
+/// asked.
+pub fn react_row(
+    ctx: &crate::slots::SlotCx,
+    item: &TimelineItem,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    if let Some(action) = crate::screens::reactions::thread_message_actions(item).first() {
+        (action.run)(ctx, window, cx);
+    }
 }
 
 /// The thread pane's Edit on `item`: the messages area's editor opens on it (one editor per window), in its place.
@@ -233,6 +254,8 @@ pub struct PaneView {
     active: Option<String>,
     /// The latch's focus-in subscription is made.
     latched: bool,
+    /// The mention list's chosen line and closed `@`: the channel composer's own picker, over this thread's channel.
+    mentions: MentionPicker,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -262,6 +285,7 @@ impl PaneView {
             row_focus: Default::default(),
             active: None,
             latched: false,
+            mentions: MentionPicker::default(),
             _subscriptions: vec![sub],
         }
     }
@@ -304,6 +328,7 @@ impl PaneView {
         let wid = window.window_handle().window_id();
         match event {
             InputEvent::Change => {
+                self.mentions.typed();
                 // A thread's draft is its own, apart from the channel's (`threads.draft.<root>`).
                 if !self.in_flight
                     && let Some(client) = &ctx.client
@@ -327,6 +352,14 @@ impl PaneView {
                     .is_some();
                 // A picked command's chips are what is sent (composer.rs `send`), while this composer's own are shown.
                 let focus = input.read(cx).focus_handle(cx);
+                // An open mention list takes Enter first: it inserts the chosen name (composer.rs).
+                if !composing {
+                    let lines = self.mention_lines(&ctx, open, window, cx);
+                    if let Some(option) = self.mentions.chosen(&lines) {
+                        self.mentions.insert(&option, input, window, cx);
+                        return;
+                    }
+                }
                 if crate::screens::commands::chips::hold_unnamed_member(&ctx, &focus, wid, cx) {
                     window.refresh();
                     return;
@@ -343,19 +376,22 @@ impl PaneView {
                 }
                 // The Bot area decides first, as for the channel's composer: a literal text or `//x` is posted into the
                 // thread, a built-in answers privately or runs in it, and a command still lacking arguments keeps its
-                // draft. The thread composer encodes no mentions, so the encoder is the identity.
+                // draft. Names are encoded back to their tokens after, as the channel's composer does (`encode_for`).
                 let at_thread = at_thread(&ctx, open);
                 let draft = match crate::screens::commands::on_send_in(
                     &at_thread,
                     Some(open.root),
                     Some(&focus),
                     &draft,
-                    &|t| t.to_owned(),
+                    &|t| crate::screens::composer::encode_for(&at_thread, t),
                     wid,
                     cx,
                 ) {
-                    crate::screens::commands::SendDecision::Post(text) => text,
+                    crate::screens::commands::SendDecision::Post(text) => {
+                        crate::screens::composer::encode_for(&at_thread, &text)
+                    }
                     crate::screens::commands::SendDecision::Handled => {
+                        self.mentions.reset();
                         input.update(cx, |s, cx| s.set_value("", window, cx));
                         if let Some(client) = &ctx.client {
                             client.threads().set_draft(open.root, "");
@@ -366,13 +402,16 @@ impl PaneView {
                     crate::screens::commands::SendDecision::Keep => return,
                 };
                 self.in_flight = true;
+                // A failed send puts back what was typed (`@name`), never the encoded tokens it was posted as.
+                let typed = input.read(cx).value().to_string();
+                self.mentions.reset();
                 input.update(cx, |s, cx| s.set_value("", window, cx));
                 if let Some(client) = ctx.client.clone() {
                     let done =
                         client
                             .threads()
                             .send_in_thread(open.channel, open.root, draft.clone());
-                    let (root, text) = (open.root, draft.clone());
+                    let (root, text) = (open.root, typed);
                     // The draft is cleared when the send has succeeded; a failed send puts the text back (ThreadView `send`).
                     cx.spawn_in(window, async move |this, cx| {
                         let sent = matches!(done.await, Ok(Ok(_)));
@@ -396,6 +435,51 @@ impl PaneView {
         }
     }
 
+    /// The mention list's lines for the field now, over the thread's channel: empty while it is closed, while the composer is
+    /// blocked, and while the `/` command list or a picked command's chips have the field (the two lists never show
+    /// together).
+    pub(super) fn mention_lines(
+        &self,
+        ctx: &crate::slots::SlotCx,
+        open: OpenThread,
+        window: &Window,
+        cx: &mut gpui::App,
+    ) -> Vec<MentionOption> {
+        let at = at_thread(ctx, open);
+        let draft = self.input.read(cx).value();
+        let command = draft.starts_with('/') && !draft.starts_with("//");
+        let focus = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        if command
+            || thread_block(&at.state, open.channel, at.clock.now()).is_some()
+            || crate::screens::commands::chips::draft(&at, &focus, wid, cx).is_some()
+        {
+            return Vec::new();
+        }
+        self.mentions.options(&self.input, &at, cx)
+    }
+
+    /// One navigation key offered to the mention list first; true when it was used (the caller stops the key there).
+    pub(super) fn mention_nav(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ctx) = current(self.window, cx) else {
+            return false;
+        };
+        let Some(open) = open_of(&ctx, cx) else {
+            return false;
+        };
+        let lines = self.mention_lines(&ctx, open, window, cx);
+        if !self.mentions.nav(key, &lines, &self.input, window, cx) {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     /// The field holds the open thread's draft, not the previous thread's.
     ///
     /// Task 31 (Task 30's memory): the draft of an uncertain command of this thread comes back before the stored draft, as
@@ -406,6 +490,7 @@ impl PaneView {
             return;
         }
         self.shown = Some(root);
+        self.mentions.reset();
         // Another thread starts with an empty picker, as the web's `key={rootMsgId}` remounts its composer.
         let focus = self.input.read(cx).focus_handle(cx);
         crate::screens::commands::reset_composer(self.window, &focus, cx);
@@ -638,10 +723,19 @@ impl PaneView {
         }
         // A Bot's poll post has its card under the body (MessageItem mounts `PollCard` in a thread as in the log).
         let column = dilla_desktop_ui::components::threads::thread_row::body_width(pane_width);
-        if let Some(e) =
-            crate::screens::commands::poll_card_in_width(item, ctx, thread, column, window, cx)
-        {
-            row = row.extra(e.element, e.height);
+        let poll =
+            crate::screens::commands::poll_card_in_width(item, ctx, thread, column, window, cx);
+        // The reactions under it (and the open grid), wrapped in the pane's text column.
+        let reactions =
+            crate::screens::reactions::thread_reaction_bar(item, ctx, column, window, cx);
+        if poll.is_some() || reactions.is_some() {
+            // The row's own gap sits above the first part, so that part is the slot and the next one follows it.
+            let (slot, rest) = match poll {
+                Some(poll) => (Some(poll), reactions),
+                None => (reactions, None),
+            };
+            let (element, height) = crate::slots::stack_after(slot, rest);
+            row = row.extra(element, height);
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
         let editing = ui.as_ref().and_then(|ui| {
@@ -756,6 +850,21 @@ impl PaneView {
                     }),
                 ));
             }
+            if actions.contains(&REACT) {
+                let (react_ctx, react_item) = (ctx.clone(), item.clone());
+                let react = format!("thread-react-{}", item.key);
+                toolbar = toolbar.child(tool(
+                    react.clone(),
+                    IconButton::new(
+                        SharedString::from(react),
+                        IconName::SmilePlus,
+                        t("shell.message.react"),
+                    )
+                    .size(IconButtonSize::S28)
+                    .tab_stop(focused_in)
+                    .on_click(move |_, window, cx| react_row(&react_ctx, &react_item, window, cx)),
+                ));
+            }
             // Over the body's first line: a press on a button is the button's, not a selection's.
             toolbar.child(selection::not_text(&ui, cx))
         });
@@ -859,19 +968,29 @@ impl PaneView {
 }
 
 /// What a pane row says: how it is drawn and the text it shows (also what Copy text copies). A stored row's body is
-/// [`thread_body`]; a pending or failed one's is its own; a note stands for a message that cannot be shown.
+/// [`thread_body`]; a pending or failed one's is its own; a note stands for a message that cannot be shown. A body's
+/// mentions read as names, as a reply quote's do (`messages::mentions::preview_text`): the pane is plain text (Ruling R38),
+/// so `@name` is text, not the log's chip. The row, its text map, its height and its copy text all read this one string.
 pub(super) fn row_text(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> (ThreadRowKind, String) {
+    let named = |body: &str| {
+        crate::screens::messages::mentions::preview_text(
+            &ctx.state,
+            ctx.channel,
+            ctx.community,
+            body,
+        )
+    };
     match item.state {
         TimelineItemState::Ok => (
             ThreadRowKind::Ok,
-            thread_body(item, ctx, ctx.client.is_some(), thread),
+            named(&thread_body(item, ctx, ctx.client.is_some(), thread)),
         ),
-        TimelineItemState::Pending => (ThreadRowKind::Pending, item.body.clone()),
-        TimelineItemState::Failed => (ThreadRowKind::Failed, item.body.clone()),
+        TimelineItemState::Pending => (ThreadRowKind::Pending, named(&item.body)),
+        TimelineItemState::Failed => (ThreadRowKind::Failed, named(&item.body)),
         TimelineItemState::CannotRead => (
             ThreadRowKind::Note,
             t("shell.message.cannotRead").to_owned(),
@@ -1604,6 +1723,11 @@ impl Render for PaneView {
         // composer is the one that reported the draft. Only the command list is drawn here: the emoji grid of
         // `slots::composer_popup` belongs to the channel's composer.
         let popup = crate::screens::commands::picker(&ctx, &focus, window, cx);
+        let mention_options = if popup.is_some() {
+            Vec::new()
+        } else {
+            self.mention_lines(&ctx, open, window, cx)
+        };
         let (chips_bar, chips) = match crate::slots::composer_chips(&ctx, &focus, window, cx) {
             Some(v) => (Some(v.bar), Some(v.row)),
             None => (None, None),
@@ -1655,6 +1779,28 @@ impl Render for PaneView {
         let composer = div()
             .relative()
             .on_action(cx.listener(|_, _: &Enter, _, _| {}))
+            // The mention list takes the arrows, Tab and Escape while it is open (composer.rs).
+            // Escape is the pane's `ClosePane` binding: with the list open it closes the list, not the thread.
+            .capture_action(cx.listener(|this, _: &super::keys::ClosePane, window, cx| {
+                if this.mention_nav("escape", window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.mention_nav("up", window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.mention_nav("down", window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                if this.mention_nav("tab", window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .px(px(thread_row::SIDE - 2.0))
             .pt(px(COMPOSER_TOP))
             .pb(px(COMPOSER_BOTTOM))
@@ -1712,6 +1858,20 @@ impl Render for PaneView {
                     .bottom_full()
                     .mb(px(POPUP_GAP))
                     .child(popup)
+            }))
+            // The channel composer's own list, with its probe and look, over this composer.
+            .children((!mention_options.is_empty()).then(|| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_full()
+                    .mb(px(POPUP_GAP))
+                    .child(mention_list(
+                        &mention_options,
+                        self.mentions.shown(mention_options.len()),
+                        cx,
+                    ))
+                    .child(crate::screens::messages::probe("mention-list"))
             }))
             .into_any_element();
         let close_focus = self.close_focus.clone();
@@ -2196,6 +2356,40 @@ mod tests {
             role_ids: Vec::new(),
             status_msg: String::new(),
             bio: String::new(),
+        }
+    }
+
+    /// A mention in a thread's root or reply, or in a pending or failed send, reads as `@name`, never as its token.
+    #[test]
+    fn a_mention_in_a_thread_row_reads_as_a_name() {
+        use dilla_client::state::{CommunityId, UserId};
+        let (community, channel) = (CommunityId([7; 16]), ChannelId([8; 16]));
+        let mut state = dilla_client::state::AppState::default();
+        let mut thim = member_of(5, 0);
+        thim.username = "thim".into();
+        state.members.insert(community, vec![thim]);
+        let ctx = view_of(
+            community,
+            channel,
+            crate::slots::SlotCx {
+                state: std::sync::Arc::new(state),
+                ..crate::slots::SlotCx::default()
+            },
+        );
+        let body = format!("Hej <@{}>", UserId([5; 16]).hex());
+        for (n, state_of) in [
+            TimelineItemState::Ok,
+            TimelineItemState::Pending,
+            TimelineItemState::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut item = post(9, false, n as u8 + 1, &body);
+            item.state = state_of;
+            let (_, text) = row_text(&item, &ctx, Some(MessageId([1; 16])));
+            assert_eq!(text, "Hej @thim");
+            assert!(!text.contains("<@"));
         }
     }
 
