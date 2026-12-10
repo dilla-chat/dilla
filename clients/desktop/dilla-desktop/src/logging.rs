@@ -211,9 +211,21 @@ pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
             });
         }
     }
+    // For each word and quote kind, the last word up to there that holds a quote of that kind.
+    let mut holds = vec![[usize::MAX; QUOTES.len()]; tokens.len()];
+    if message.contains(QUOTES) {
+        for j in 0..tokens.len() {
+            let prev = j
+                .checked_sub(1)
+                .map_or([usize::MAX; QUOTES.len()], |p| holds[p]);
+            let word = &message[tokens[j].0..tokens[j].1];
+            holds[j] = std::array::from_fn(|q| if word.contains(QUOTES[q]) { j } else { prev[q] });
+        }
+    }
+    let quotes = QuoteIndex { closes, holds };
     let mut k = 0;
     while k < tokens.len() {
-        if let Some((text, last)) = redact_at(message, &tokens, &closes, k) {
+        if let Some((text, last)) = redact_at(message, &tokens, &quotes, k) {
             let o = out.get_or_insert_with(String::new);
             o.push_str(&message[copied..tokens[k].0]);
             o.push_str(&text);
@@ -239,12 +251,19 @@ const QUOTES: [char; 3] = ['"', '\'', '`'];
 /// How many words after an opening quote may hold its closing quote.
 const QUOTE_WINDOW: usize = 32;
 
-/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden. `closes[j]`
-/// is, per quote kind, the first word from `j` on with a closing quote of that kind.
+/// Where the quotes of a line are, per word and quote kind (`usize::MAX`: none), built in linear time.
+struct QuoteIndex {
+    /// The first word from this one on with a closing quote: one with only closing punctuation after it.
+    closes: Vec<[usize; QUOTES.len()]>,
+    /// The last word up to this one that holds a quote.
+    holds: Vec<[usize; QUOTES.len()]>,
+}
+
+/// The replacement for tokens `k..=last` (their gaps included), when something in them is to be hidden.
 fn redact_at(
     message: &str,
     tokens: &[(usize, usize)],
-    closes: &[[usize; QUOTES.len()]],
+    quotes: &QuoteIndex,
     k: usize,
 ) -> Option<(String, usize)> {
     let text = |i: usize| &message[tokens[i].0..tokens[i].1];
@@ -271,34 +290,44 @@ fn redact_at(
     if is_path_like(body) {
         let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
         if let Some(q) = quote {
-            // A quoted path ends at its closing quote within the next `QUOTE_WINDOW` words: the first quote with only
-            // closing punctuation after it (`'/home/Jane O'Neil/x'`), else the first quote (`"/home/u/my docs"? no`).
-            // The window keeps a line of unclosed quotes linear.
+            // A quoted path ends at its closing quote: the first quote with only closing punctuation after it
+            // (`'/home/Jane O'Neil/x'`), wherever it is; else the last quote of its kind in the next `QUOTE_WINDOW`
+            // words (`'/home/u/Jane's docs'? no`); else the line's end. The lookups keep a line of quotes linear.
             let end = tokens.len().min(k + 1 + QUOTE_WINDOW);
             let word = |j: usize| if j == k { &token[from..] } else { text(j) };
             let qi = QUOTES.iter().position(|&c| c == q).unwrap_or(0);
             let strict = closing_quote(word(k), q).map(|i| (k, i)).or_else(|| {
-                let j = closes.get(k + 1).map_or(usize::MAX, |c| c[qi]);
-                (j < end).then(|| (j, closing_quote(text(j), q).unwrap_or(0)))
+                let j = quotes.closes.get(k + 1).map_or(usize::MAX, |c| c[qi]);
+                (j < tokens.len()).then(|| (j, closing_quote(text(j), q).unwrap_or(0)))
             });
-            let found = strict.or_else(|| (k..end).find_map(|j| word(j).find(q).map(|i| (j, i))));
+            let loose = || {
+                let j = quotes.holds[end - 1][qi];
+                (k..end)
+                    .contains(&j)
+                    .then(|| word(j).rfind(q).map(|i| (j, i)))
+                    .flatten()
+            };
             let prefix = &token[..from];
-            match found {
-                Some((j, i)) => {
-                    let w = word(j);
-                    let rest = &w[i..];
-                    // A letter after the quote (`docs"s`, `"/a "/b`) is hidden with the path.
-                    let rest = if rest.chars().any(char::is_alphanumeric) {
-                        &w[w.trim_end_matches(TRAILING).len()..]
-                    } else {
-                        rest
-                    };
-                    return Some((format!("{prefix}<path>{rest}"), j));
-                }
-                // No quote in a full window: hide the window.
-                None if end < tokens.len() => return Some((format!("{prefix}<path>"), end - 1)),
-                None => {}
-            }
+            let Some((j, i)) = strict.or_else(loose) else {
+                let last = tokens.len() - 1;
+                let t = text(last);
+                let tail = &t[t.trim_end_matches(TRAILING).len()..];
+                let tail = if last == k {
+                    &token[core.len()..]
+                } else {
+                    tail
+                };
+                return Some((format!("{prefix}<path>{tail}"), last));
+            };
+            let w = word(j);
+            let rest = &w[i..];
+            // A letter after the quote (`docs"s`, `"/a "/b`) is hidden with the path.
+            let rest = if rest.chars().any(char::is_alphanumeric) {
+                &w[w.trim_end_matches(TRAILING).len()..]
+            } else {
+                rest
+            };
+            return Some((format!("{prefix}<path>{rest}"), j));
         }
         let mut last = k;
         let mut tail = &token[core.len()..];
@@ -1227,14 +1256,58 @@ mod tests {
         }
     }
 
+    /// A quoted path hides on to its closing quote however far it is, to the last quote of its kind when none closes
+    /// cleanly, and to the line's end when there is no quote at all.
+    #[test]
+    fn long_and_loosely_closed_quoted_paths_are_hidden() {
+        let words = |n: usize| {
+            (1..=n)
+                .map(|i| format!("w{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (input, want) in [
+            (
+                format!("\"/home/u/x {} secret pw\" done", words(32)),
+                "\"<path>\" done",
+            ),
+            (
+                format!("\"/home/u/x {} secret pw\" done", words(40)),
+                "\"<path>\" done",
+            ),
+            (
+                format!("'/home/u/x {} secret/x pw' done", words(33)),
+                "'<path>' done",
+            ),
+            (
+                "open '/home/u/Jane's secret docs'? no".to_owned(),
+                "open '<path>'? no",
+            ),
+            ("\"/home/u/a\"b secret c\"? no".to_owned(), "\"<path>\"? no"),
+            (format!("\"/home/u/x {}", words(40)), "\"<path>"),
+        ] {
+            let out = redact(&input);
+            for leak in ["pw", "secret", "w34", "Jane", "docs", "home"] {
+                assert!(!out.contains(leak), "{leak} leaked from {input:?}: {out}");
+            }
+            assert_eq!(out, want, "{input}");
+        }
+    }
+
     /// An opening quote that never closes looks at a bounded number of words, so a long line stays linear. A quadratic
     /// scan took about 45 times as long as plain words of the same length; the bound is 200 ms or 5 times that.
     #[test]
     fn unclosed_quotes_stay_linear() {
+        // The best of three runs, so one slow run on a busy machine does not fail the test.
         let time = |line: &str| {
-            let started = std::time::Instant::now();
-            let out = redact(line).into_owned();
-            (out, started.elapsed())
+            let mut best = std::time::Duration::MAX;
+            let mut out = String::new();
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                out = redact(line).into_owned();
+                best = best.min(started.elapsed());
+            }
+            (out, best)
         };
         let (_, plain) = time(&"a b c d ".repeat(16_000));
         let bound = std::time::Duration::from_millis(200).max(plain * 5);
