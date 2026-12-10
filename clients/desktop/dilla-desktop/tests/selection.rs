@@ -2014,7 +2014,8 @@ fn a_wide_line_never_draws_past_the_column(cx: &mut TestAppContext) {
         report: Some(dilla_desktop::automation::text_probe),
         ..Default::default()
     });
-    let text = [WIDE; 4].join(" ");
+    // Then a word of five ZWJ families, longer than a line: it breaks inside, between whole families.
+    let text = format!("{} {}", [WIDE; 4].join(" "), FAMILY.repeat(5));
     let parts = [Body::Text(text.clone())];
     let map = cx.update(|_| body::layout(&parts, COLUMN, gpui::black()).map);
     let mut tops: Vec<f32> = map
@@ -2076,7 +2077,60 @@ fn a_wide_line_never_draws_past_the_column(cx: &mut TestAppContext) {
         "the fill starts at {:?}, the glyph at {want}",
         fill.left()
     );
+    // The families' word spans lines, and no line starts or ends inside a family (its ZWJ chars take no room).
+    let boundaries: Vec<usize> = {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut at = 0;
+        let mut out = vec![0];
+        for g in text.graphemes(true) {
+            at += g.chars().count();
+            out.push(at);
+        }
+        out
+    };
+    let word = chars.len() - FAMILY.chars().count() * 5;
+    let family_lines: Vec<_> = map
+        .runs
+        .iter()
+        .filter(|r| r.takes_room() && r.start + r.len > word)
+        .cloned()
+        .collect();
+    assert!(family_lines.len() >= 2, "{family_lines:?}");
+    for r in &map.runs {
+        assert!(
+            boundaries.contains(&r.start) && boundaries.contains(&(r.start + r.len)),
+            "a line splits a cluster at {}..{}",
+            r.start,
+            r.start + r.len
+        );
+    }
+    // A family on the word's second line, selected whole, fills exactly its glyph.
+    let r = &family_lines[1];
+    let line: String = chars[r.start..r.start + r.len].iter().collect();
+    let n = FAMILY.chars().count();
+    let (_, vcx) = cx.add_window_view(|_, _| WideColumn {
+        text: text.clone(),
+        selected: r.start..r.start + n,
+    });
+    vcx.run_until_parked();
+    let column = vcx
+        .debug_bounds("wide-column")
+        .expect("the column is drawn");
+    let fill = vcx
+        .debug_bounds("message-fill-wide-0")
+        .expect("a selection fill is drawn");
+    let left = f32::from(column.left()) + r.x;
+    let width = shaped_x_of(vcx, &line, n);
+    assert!(width > 0.0);
+    assert!(
+        (f32::from(fill.left()) - left).abs() < 0.5
+            && (f32::from(fill.size.width) - width).abs() < 0.5,
+        "the fill {fill:?}, the family at {left} {width} wide"
+    );
 }
+
+/// A ZWJ family (man, woman, girl): one grapheme cluster of five chars.
+const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
 
 /// Log row `key`'s body box in the last frame.
 fn body_of(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
