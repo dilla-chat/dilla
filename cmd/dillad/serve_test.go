@@ -165,10 +165,12 @@ func TestServeDoesNotReturnUntilTheDrainFinishes(t *testing.T) {
 }
 
 // waitForListenAddr reads the address runServe prints when server.listen ends
-// in :0.
+// in :0. Start-up takes 0.6 s plainly but 8.7 s under -race, and more beside a
+// parallel build (20 s timed out in ci:local), so the wait allows 60 s: a start
+// that hangs still fails, and an instrumented one on a busy machine does not.
 func waitForListenAddr(t *testing.T, stdout *syncBuffer, served <-chan error) string {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-served:
