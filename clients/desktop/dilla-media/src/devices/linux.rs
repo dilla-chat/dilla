@@ -91,11 +91,20 @@ impl Server {
         }
     }
 
-    /// The inputs (`input`) or the outputs, in the server's order, before filtering.
+    /// The inputs (`input`) or the outputs, in the server's order, before filtering. A server that stops answering
+    /// reads as `HostUnavailable` after [`NODES_TIMEOUT`], which the caller treats as a dead connection: it drops this
+    /// one and connects again.
     pub(crate) fn nodes(&self, input: bool) -> Result<Vec<ServerNode>, cpal::Error> {
-        use futures::executor::block_on;
+        let client = self.client.clone();
+        let gone = || {
+            cpal::Error::with_message(
+                cpal::ErrorKind::HostUnavailable,
+                "the sound server did not answer",
+            )
+        };
         if input {
-            let sources = block_on(self.client.list_sources())?;
+            let sources = within(NODES_TIMEOUT, async move { client.list_sources().await })
+                .ok_or_else(gone)??;
             Ok(sources
                 .iter()
                 .map(|s| {
@@ -109,7 +118,8 @@ impl Server {
                 })
                 .collect())
         } else {
-            let sinks = block_on(self.client.list_sinks())?;
+            let sinks = within(NODES_TIMEOUT, async move { client.list_sinks().await })
+                .ok_or_else(gone)??;
             Ok(sinks
                 .iter()
                 .map(|s| {
@@ -124,6 +134,24 @@ impl Server {
                 .collect())
         }
     }
+}
+
+/// How long a listing waits for the sound server before the connection counts as dead.
+#[cfg(target_os = "linux")]
+const NODES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `fut` on a helper thread and waits up to `dur` for its value; `None` is a timeout. The thread is abandoned
+/// if the future never finishes, as in [`Server::connect`].
+#[cfg(target_os = "linux")]
+fn within<T: Send + 'static>(
+    dur: std::time::Duration,
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(futures::executor::block_on(fut));
+    });
+    rx.recv_timeout(dur).ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -161,6 +189,27 @@ fn node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn within_gives_up_on_a_future_that_never_finishes() {
+        let started = std::time::Instant::now();
+        let got = within(
+            std::time::Duration::from_millis(50),
+            futures::future::pending::<()>(),
+        );
+        assert!(got.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn within_returns_a_ready_value() {
+        assert_eq!(
+            within(std::time::Duration::from_secs(1), async { 7 }),
+            Some(7)
+        );
+    }
 
     fn node(name: &str, description: Option<&str>) -> ServerNode {
         ServerNode {
