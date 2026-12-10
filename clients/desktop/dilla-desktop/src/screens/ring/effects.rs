@@ -274,6 +274,7 @@ pub fn watch_instance(
                 &mut heard,
                 &now.voice,
                 now.account.user_id,
+                &crate::screens::voice::call_bots(&now),
                 settings.voice_sounds_on(),
                 now.voice.self_deaf,
             );

@@ -1740,7 +1740,26 @@ fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
     channel
         .and_then(|c| state.members.get(&c.community_id))
         .and_then(|m| m.iter().find(|m| m.user_id == user))
-        .is_some_and(|m| m.kind == 1)
+        .is_some_and(is_bot_member)
+}
+
+/// The one Bot rule: a member of kind 1.
+fn is_bot_member(member: &dilla_client::state::members::Member) -> bool {
+    member.kind == 1
+}
+
+/// The Bots among the members of the community of the call this device is in (silent in the join and leave sounds).
+pub(crate) fn call_bots(state: &AppState) -> std::collections::BTreeSet<UserId> {
+    state
+        .voice
+        .call
+        .community
+        .and_then(|c| state.members.get(&c))
+        .into_iter()
+        .flatten()
+        .filter(|m| is_bot_member(m))
+        .map(|m| m.user_id)
+        .collect()
 }
 
 /// One person of a voice channel, their devices grouped (VoiceChannelRow.tsx `groupPeople`).
