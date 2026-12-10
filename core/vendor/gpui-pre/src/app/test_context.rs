@@ -919,6 +919,15 @@ impl VisualTestContext {
             .clone()
     }
 
+    /// DILLA PATCH (core/vendor/README.md, "gpui-pre 0.3.12"): what the window answers the platform's window-control
+    /// hit test (Windows' `WM_NCHITTEST`) with at the pointer's last position: the area of the first window-control
+    /// hitbox under it, or `None`.
+    pub fn hit_test_window_control(&mut self) -> Option<crate::WindowControlArea> {
+        self.cx
+            .test_window(self.window)
+            .simulate_hit_test_window_control()
+    }
+
     /// Simulate a sequence of keystrokes `cx.simulate_keystrokes("cmd-p escape")`
     /// Automatically runs until parked.
     pub fn simulate_keystrokes(&mut self, keystrokes: &str) {

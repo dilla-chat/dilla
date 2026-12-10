@@ -305,6 +305,15 @@ impl TestWindow {
         !result.propagate
     }
 
+    /// DILLA PATCH (core/vendor/README.md, "gpui-pre 0.3.12"): runs the window-control hit test the window registered
+    /// (`on_hit_test_window_control`), as Windows' `WM_NCHITTEST` handler does.
+    pub fn simulate_hit_test_window_control(&self) -> Option<WindowControlArea> {
+        let mut callback = self.0.lock().hit_test_window_control_callback.take()?;
+        let area = callback();
+        self.0.lock().hit_test_window_control_callback = Some(callback);
+        area
+    }
+
     pub fn external_drag_files(&self) -> Vec<(PathBuf, bool)> {
         self.0.lock().external_drag_files.clone()
     }

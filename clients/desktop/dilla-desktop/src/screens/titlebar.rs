@@ -6,7 +6,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas,
+    div,
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
@@ -270,12 +271,16 @@ const MENU: &str = "Dilla menu";
 const CLOSE_LOGIN: &str = "Close login window";
 
 /// The bar is the window's drag region except where the web excludes it (`button, input, a, .d-topbar__search`): an
-/// interactive child takes its own press, so a click on it is a click and not the start of a window move.
+/// interactive child takes its own press, so a click on it is a click and not the start of a window move. It also
+/// occludes the bar behind it: Windows moves the window by its own hit test (the bar's `WindowControlArea::Drag`
+/// answers `HTCAPTION`), which would otherwise take a press on the child before the app sees it.
 fn interactive<E: InteractiveElement>(element: E) -> E {
-    element.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
-        window.prevent_default();
-        cx.stop_propagation();
-    })
+    element
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
 }
 
 pub struct TitlebarModel {
@@ -659,8 +664,11 @@ pub fn render(
     #[cfg(feature = "automation")]
     let bar = bar.child(crate::automation::bounds_probe("shell-topbar"));
     if model.controls {
-        // The bar is the window's drag region: a press moves the window, a double click maximises it.
+        // The bar is the window's drag region: a press moves the window, a double click maximises it. Windows moves it
+        // by the drag area (its caption hit test, which also maximises and restores on a double click);
+        // `start_window_move` is Linux's and macOS's.
         return bar
+            .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, _| {
                 if e.click_count == 2 {
                     window.zoom_window();
@@ -685,7 +693,8 @@ pub fn compact_chrome() -> impl IntoElement {
         .right(Pixels::from(css::CARD_DRAG_RIGHT))
         .h(Pixels::from(css::CARD_DRAG_H))
         // A compact window is not maximisable (beta.5 `setMaximizable(false)`): a press moves it, a double click does
-        // nothing more.
+        // nothing more. Windows moves it by the drag area, the other platforms by `start_window_move`.
+        .window_control_area(WindowControlArea::Drag)
         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             window.start_window_move();

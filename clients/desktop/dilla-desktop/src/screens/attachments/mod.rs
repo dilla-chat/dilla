@@ -973,7 +973,9 @@ impl gpui::Render for PipView {
             .id("video-pip")
             .size_full()
             .bg(gpui::black())
-            // Dragging the picture moves the window, where the platform lets an app move its own.
+            // Dragging the picture moves the window, where the platform lets an app move its own: Windows by the drag
+            // area (its caption hit test), the others by `start_window_move`.
+            .window_control_area(gpui::WindowControlArea::Drag)
             .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.start_window_move())
             .child(video_fullscreen(
                 view,
