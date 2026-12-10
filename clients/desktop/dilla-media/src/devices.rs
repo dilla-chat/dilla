@@ -1107,13 +1107,67 @@ fn on_error(
     }
 }
 
-/// The two sample formats the adapters convert; anything else fails the open before a build is tried.
-fn float_format(format: cpal::SampleFormat, what: &str) -> Result<bool, MediaError> {
-    match format {
-        cpal::SampleFormat::F32 => Ok(true),
-        cpal::SampleFormat::I16 => Ok(false),
-        other => Err(audio_err(format!("{what} sample format {other:?}"))),
+/// The format to open a device in. The default config when it is F32 or I16 (the two the adapters convert); else a
+/// supported range in F32, then I16, that holds the default's rate, with the default's channel count first and then
+/// the fewest channels. With no range holding that rate, the rate nearest 48 kHz. `None` when nothing is F32 or I16.
+/// The resampler and the channel mix handle any rate and channel count.
+fn stream_config(
+    default: cpal::SupportedStreamConfig,
+    supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+) -> Option<(cpal::StreamConfig, bool)> {
+    use cpal::SampleFormat::{F32, I16};
+    match default.sample_format() {
+        F32 => return Some((default.config(), true)),
+        I16 => return Some((default.config(), false)),
+        _ => {}
     }
+    let want = default.sample_rate();
+    supported
+        .filter(|r| matches!(r.sample_format(), F32 | I16))
+        .map(|r| {
+            let held = r.min_sample_rate() <= want && want <= r.max_sample_rate();
+            let rate = if held {
+                want
+            } else {
+                RATE.clamp(r.min_sample_rate(), r.max_sample_rate())
+            };
+            let key = (
+                !held,
+                u32::from(r.sample_format() == I16),
+                u32::from(r.channels() != default.channels()),
+                r.channels().max(1),
+                rate.abs_diff(RATE),
+            );
+            (key, r, rate)
+        })
+        .min_by_key(|(key, ..)| *key)
+        .and_then(|(_, r, rate)| {
+            let float = r.sample_format() == F32;
+            r.try_with_sample_rate(rate).map(|c| (c.config(), float))
+        })
+}
+
+/// [`stream_config`] for a device, falling back to the default-only check when its ranges cannot be listed. The error
+/// names the formats offered, never a device.
+fn open_config(
+    default: cpal::SupportedStreamConfig,
+    ranges: Result<impl Iterator<Item = cpal::SupportedStreamConfigRange>, cpal::Error>,
+    what: &str,
+) -> Result<(cpal::StreamConfig, bool), MediaError> {
+    let ranges: Vec<_> = ranges.map(Iterator::collect).unwrap_or_default();
+    let mut offered = vec![default.sample_format()];
+    for r in &ranges {
+        if !offered.contains(&r.sample_format()) {
+            offered.push(r.sample_format());
+        }
+    }
+    stream_config(default, ranges.into_iter()).ok_or_else(|| {
+        let names: Vec<String> = offered.iter().map(|f| format!("{f:?}")).collect();
+        audio_err(format!(
+            "{what} sample format {} (no 16-bit or float alternative)",
+            names.join(", ")
+        ))
+    })
 }
 
 impl CpalHost {
@@ -1246,8 +1300,7 @@ impl AudioHost for CpalHost {
             })
         })?;
         let supported = dev.default_input_config().map_err(cpal_err)?;
-        let float = float_format(supported.sample_format(), "microphone")?;
-        let config = supported.config();
+        let (config, float) = open_config(supported, dev.supported_input_configs(), "microphone")?;
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
             (config.sample_rate != RATE).then(|| Linear::new(config.sample_rate, RATE));
@@ -1343,8 +1396,7 @@ impl AudioHost for CpalHost {
             })
         })?;
         let supported = dev.default_output_config().map_err(cpal_err)?;
-        let float = float_format(supported.sample_format(), "speaker")?;
-        let config = supported.config();
+        let (config, float) = open_config(supported, dev.supported_output_configs(), "speaker")?;
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
             (config.sample_rate != RATE).then(|| Linear::new(RATE, config.sample_rate));
@@ -2733,5 +2785,79 @@ mod default_follower {
             None,
             "the state went to the first callback that ran"
         );
+    }
+}
+
+#[cfg(test)]
+mod stream_config_tests {
+    use super::stream_config;
+    use cpal::SampleFormat as F;
+    use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
+
+    fn default(format: F, rate: u32, channels: u16) -> SupportedStreamConfig {
+        SupportedStreamConfig::new(channels, rate, SupportedBufferSize::Unknown, format)
+    }
+
+    fn range(format: F, min: u32, max: u32, channels: u16) -> SupportedStreamConfigRange {
+        SupportedStreamConfigRange::new(channels, min, max, SupportedBufferSize::Unknown, format)
+    }
+
+    #[test]
+    fn a_24_bit_default_falls_back_to_float() {
+        let ranges = vec![
+            range(F::I24, 48_000, 48_000, 2),
+            range(F::F32, 48_000, 48_000, 2),
+            range(F::I16, 48_000, 48_000, 2),
+        ];
+        let (config, float) =
+            stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).unwrap();
+        assert!(float);
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
+    }
+
+    #[test]
+    fn a_24_bit_default_falls_back_to_16_bit() {
+        let ranges = vec![
+            range(F::I24, 48_000, 48_000, 2),
+            range(F::I16, 48_000, 48_000, 2),
+        ];
+        let (config, float) =
+            stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).unwrap();
+        assert!(!float);
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
+    }
+
+    #[test]
+    fn a_float_default_is_kept() {
+        let d = default(F::F32, 44_100, 1);
+        let (config, float) = stream_config(d, std::iter::empty()).unwrap();
+        assert!(float);
+        assert_eq!(config, d.config());
+    }
+
+    #[test]
+    fn a_device_with_only_24_bit_is_refused() {
+        let ranges = vec![range(F::I24, 44_100, 48_000, 2)];
+        assert!(stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).is_none());
+    }
+
+    #[test]
+    fn the_default_rate_is_kept_when_offered() {
+        let ranges = vec![
+            range(F::F32, 48_000, 48_000, 2),
+            range(F::F32, 44_100, 44_100, 2),
+        ];
+        let (config, _) = stream_config(default(F::I24, 44_100, 2), ranges.into_iter()).unwrap();
+        assert_eq!(config.sample_rate, 44_100);
+    }
+
+    #[test]
+    fn the_nearest_rate_to_48k_is_taken_when_the_default_is_not_offered() {
+        let ranges = vec![
+            range(F::I16, 8_000, 44_100, 1),
+            range(F::I16, 8_000, 96_000, 2),
+        ];
+        let (config, _) = stream_config(default(F::I24, 192_000, 2), ranges.into_iter()).unwrap();
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
     }
 }
