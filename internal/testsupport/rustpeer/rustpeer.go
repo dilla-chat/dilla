@@ -15,9 +15,10 @@ const stderrTail = 4000
 // is bound only by the test's context: it may wait for cargo's target-dir build lock and compile dilla-core, so
 // callers run it before starting any startup deadline. Running the returned binary directly avoids a second
 // cargo invocation, which would take the build lock again for its freshness check.
+// Diagnostics are rendered to stderr (json-render-diagnostics) so a failed compile shows them; artifacts stay on stdout.
 func BuildFixture(t testing.TB, repoRoot string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "cargo", "test", "-p", "dilla-core", "--test", "native_bot_group_peer_fixture", "--no-run", "--locked", "--message-format=json")
+	cmd := exec.CommandContext(t.Context(), "cargo", "test", "-p", "dilla-core", "--test", "native_bot_group_peer_fixture", "--no-run", "--locked", "--message-format=json-render-diagnostics")
 	cmd.Dir = repoRoot
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

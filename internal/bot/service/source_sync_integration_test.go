@@ -319,7 +319,6 @@ func exchangeSourcePeer(t *testing.T, dir string, request []byte) []byte {
 	if err := os.WriteFile(requestPath, request, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Startup only: the fixture is built before this (rustpeer.BuildFixture), so cargo's build lock cannot eat it.
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if response, err := os.ReadFile(responsePath); err == nil {
