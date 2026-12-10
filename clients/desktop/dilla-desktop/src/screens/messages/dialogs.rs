@@ -411,12 +411,14 @@ mod tests {
     use super::*;
 
     const PIN: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
+    /// The previews' font size in these tests: 10px, so a mono cell is 6px.
+    const PREVIEW_PX: f32 = 10.0;
 
     /// Task 9: a pin's preview keeps the message's line breaks and shows at most three lines, the last ending in "…".
     #[test]
     fn a_pin_preview_keeps_line_breaks_up_to_three_lines() {
         // At 10px a mono cell is 6px: 20 columns in 120px, 10 in 60px.
-        let at = |s: &str, cols: f32| pin_preview(s, gpui::px(10.0), cols * 6.0);
+        let at = |s: &str, cols: f32| pin_preview(s, gpui::px(PREVIEW_PX), cols * 6.0);
         assert_eq!(at("one\ntwo", 20.0), ["one", "two"]);
         assert_eq!(at("one\r\ntwo\r\n", 20.0), ["one", "two"]);
         assert_eq!(at("a\n\nb", 20.0), ["a", "", "b"], "a blank line stays");
@@ -433,7 +435,7 @@ mod tests {
     #[test]
     fn a_wide_pin_preview_stays_inside_its_width_and_cuts_whole_clusters() {
         use unicode_segmentation::UnicodeSegmentation;
-        let size = gpui::px(10.0);
+        let size = gpui::px(PREVIEW_PX);
         let wide = |l: &str| text_advance(l, 10.0);
         // Ten mono columns; with no shaper a CJK char is two cells (12px), so five a line.
         let cjk = pin_preview(&"\u{65E5}".repeat(30), size, 60.0);
