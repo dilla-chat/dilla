@@ -969,20 +969,17 @@ impl PaneView {
 
 /// What a pane row says: how it is drawn and the text it shows (also what Copy text copies). A stored row's body is
 /// [`thread_body`]; a pending or failed one's is its own; a note stands for a message that cannot be shown. A body's
-/// mentions read as names, as a reply quote's do (`messages::mentions::preview_text`): the pane is plain text (Ruling R38),
-/// so `@name` is text, not the log's chip. The row, its text map, its height and its copy text all read this one string.
+/// mentions read as names, as a reply quote's do, while the rest of its text stays as written, as the log's body keeps it
+/// (`messages::mentions::body_text`, not the preview's filter, which would split a joined emoji): the pane is plain text
+/// (Ruling R38), so `@name` is text, not the log's chip. The row, its text map, its height and its copy text all read this
+/// one string.
 pub(super) fn row_text(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> (ThreadRowKind, String) {
     let named = |body: &str| {
-        crate::screens::messages::mentions::preview_text(
-            &ctx.state,
-            ctx.channel,
-            ctx.community,
-            body,
-        )
+        crate::screens::messages::mentions::body_text(&ctx.state, ctx.channel, ctx.community, body)
     };
     match item.state {
         TimelineItemState::Ok => (
@@ -2390,6 +2387,42 @@ mod tests {
             let (_, text) = row_text(&item, &ctx, Some(MessageId([1; 16])));
             assert_eq!(text, "Hej @thim");
             assert!(!text.contains("<@"));
+        }
+    }
+
+    /// A row's body is the message's text with only its tokens named, as the log's body is: a joined emoji (ZWJ), a
+    /// ZWNJ and a ZWSP stay as written, while a bidi control in a member's name is left out of the name put in.
+    #[test]
+    fn a_thread_row_keeps_its_bodys_own_characters() {
+        use dilla_client::state::{CommunityId, UserId};
+        let (community, channel) = (CommunityId([7; 16]), ChannelId([8; 16]));
+        let mut state = dilla_client::state::AppState::default();
+        let mut thim = member_of(5, 0);
+        thim.username = "thim".into();
+        thim.display = "\u{202e}Thim".into();
+        state.members.insert(community, vec![thim]);
+        let ctx = view_of(
+            community,
+            channel,
+            crate::slots::SlotCx {
+                state: std::sync::Arc::new(state),
+                ..crate::slots::SlotCx::default()
+            },
+        );
+        let own = "shipped 👩\u{200d}💻 on time, \u{645}\u{200c}\u{6cc} a\u{200b}b";
+        let body = format!("<@{}> {own}", UserId([5; 16]).hex());
+        for (n, state_of) in [
+            TimelineItemState::Ok,
+            TimelineItemState::Pending,
+            TimelineItemState::Failed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut item = post(9, false, n as u8 + 1, &body);
+            item.state = state_of;
+            let (_, text) = row_text(&item, &ctx, Some(MessageId([1; 16])));
+            assert_eq!(text, format!("@Thim {own}"));
         }
     }
 
