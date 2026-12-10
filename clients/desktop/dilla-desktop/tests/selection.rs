@@ -2383,17 +2383,15 @@ fn a_reacted_reply_grows_its_row(cx: &mut TestAppContext) {
     );
 }
 
-/// Focus t2's row, open its menu with Shift+F10 and choose React.
+/// Focus t2's row, open its menu with Shift+F10 and choose React with the keys alone (Up wraps to the last entry).
 fn react_on_t2_by_keyboard(vcx: &mut VisualTestContext) {
     let at = pane_row(vcx, "t2");
     click(vcx, at);
     press(vcx, "shift-f10");
     assert!(has_item(vcx, "react"), "the menu offers React");
-    let react = vcx
-        .debug_bounds("menu-item-react")
-        .expect("React is drawn")
-        .center();
-    click(vcx, react);
+    press(vcx, "up");
+    press(vcx, "enter");
+    release(vcx, "enter");
     assert!(thread_grid_open(vcx, "t2"), "the grid is open");
 }
 
@@ -2411,14 +2409,58 @@ fn react_in_the_pane_by_keyboard_returns_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn closing_the_pane_closes_its_grid(cx: &mut TestAppContext) {
+fn closing_the_pane_by_its_header_button_closes_its_grid(cx: &mut TestAppContext) {
     let vcx = pane_app(cx);
     react_on_t2_by_keyboard(vcx);
-    press(vcx, "escape");
-    press(vcx, "escape");
-    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+    // By keyboard: a press outside the grid would close it by itself and hide whether the pane's close does.
+    let mut presses = 0;
+    while !focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")) && presses < 60 {
+        press(vcx, "tab");
+        presses += 1;
+    }
+    assert!(
+        focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")),
+        "Tab reached the header's Threads button: {:?}",
+        focused_node(vcx)
+    );
+    press(vcx, "enter");
+    release(vcx, "enter");
     assert!(
         vcx.debug_bounds("thread-row-t2").is_none(),
         "the pane is closed"
+    );
+    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+}
+
+#[gpui::test]
+fn closing_the_thread_closes_its_grid(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    // Not a press (it would close the grid by itself): the close path the pane's close button and Escape share.
+    vcx.update(dilla_desktop::screens::threads::close_thread);
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the pane is closed"
+    );
+    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+}
+
+#[gpui::test]
+fn escape_closes_the_grid_first_and_then_the_pane(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    press(vcx, "escape");
+    assert!(
+        !thread_grid_open(vcx, "t2"),
+        "the first Escape closed the grid"
+    );
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_some(),
+        "the pane is still open"
+    );
+    press(vcx, "escape");
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the second closed the pane"
     );
 }

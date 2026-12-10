@@ -718,18 +718,21 @@ fn named_body_inner(
         match token {
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
-            Some(id) => out.extend(
-                known(id)
-                    .chars()
-                    .map(|c| {
-                        if names_on_one_line && matches!(c, '\n' | '\r') {
-                            ' '
-                        } else {
-                            c
+            Some(id) => {
+                let name = known(id);
+                let mut chars = name.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if names_on_one_line && matches!(c, '\n' | '\r') {
+                        // A CRLF pair is one break, so one space.
+                        if c == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
                         }
-                    })
-                    .filter(|c| !preview_hostile(*c)),
-            ),
+                        out.push(' ');
+                    } else if !preview_hostile(c) {
+                        out.push(c);
+                    }
+                }
+            }
             None if cut_token(after) => {
                 rest = "";
                 break;
@@ -1837,18 +1840,18 @@ mod tests {
     #[test]
     fn a_name_with_a_newline_stays_on_its_row() {
         let mut state = world();
-        state.members.get_mut(&COMMUNITY).unwrap()[1].display = "Ada\nLovelace".into();
+        state.members.get_mut(&COMMUNITY).unwrap()[1].display = "Ada\r\nLove\nlace".into();
         let t = text();
         let body = format!("hi <@{}>\nbye", BOB.hex());
         let none = |_: &str| None;
         assert_eq!(
             named_body_with(&body, &state, Some(COMMUNITY), &t, &none),
-            "hi @Ada Lovelace\nbye",
+            "hi @Ada Love lace\nbye",
             "the pane's row keeps the name on one line and the body's own break"
         );
         assert_eq!(
             plain_body_with(&body, &state, Some(COMMUNITY), &t, &none),
-            "hi @Ada\nLovelace\nbye",
+            "hi @Ada\r\nLove\nlace\nbye",
             "a preview is byte for byte what it was"
         );
     }
