@@ -170,8 +170,9 @@ pub fn format_line(time: &str, record: &Record<'_>) -> String {
 
 /// The message with every URL (`<url>`), file path (`<path>`), network address (`<addr>`) and id (`<id>`: 32 or more hex
 /// digits in a row, or a hyphenated UUID) replaced; whitespace and everything else stay as written. Closing punctuation
-/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on over following words that hold a `/` or `\`
-/// (`C:\Users\Jane Doe\x` is one path), and a quoted path to its closing quote. Text without any of these is returned
+/// (`.,:;)"'`}]>`) stays outside the replaced token. A path goes on to a word within the next three that holds a `/`
+/// or `\` (`C:\Program Files (x86)\x` is one path), then to a file name within the next three words
+/// (`/home/u/My Big File.txt`), and a quoted path to its closing quote. Text without any of these is returned
 /// borrowed. Names (a device, a person) are not recognisable by shape: log a kind or a code for those.
 pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
     let mut tokens: Vec<(usize, usize)> = Vec::new();
@@ -256,13 +257,35 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
         }
         let mut last = k;
         let mut tail = &token[core.len()..];
-        while tail.is_empty() && last + 1 < tokens.len() && has_separator(text(last + 1)) {
-            last += 1;
-            let t = text(last);
-            tail = &t[t.trim_end_matches(TRAILING).len()..];
+        let tail_of = |t: &str| t.len() - t.trim_end_matches(TRAILING).len();
+        // A word with a separator in the next three goes on the path, with the words before it
+        // (`C:\Program Files (x86)\x`, `/home/u/My Documents/x`).
+        while tail.is_empty() {
+            let Some(j) = (last + 1..tokens.len().min(last + 4)).find(|&j| has_separator(text(j)))
+            else {
+                break;
+            };
+            last = j;
+            let t = text(j);
+            tail = &t[t.len() - tail_of(t)..];
+        }
+        // Then a file name within the next three words ends it (`/home/u/My Big File.txt`).
+        if tail.is_empty()
+            && let Some(j) = (last + 1..tokens.len().min(last + 4))
+                .rev()
+                .find(|&j| is_file_name(text(j)))
+        {
+            last = j;
+            let t = text(j);
+            tail = &t[t.len() - tail_of(t)..];
         }
         return Some((format!("{}<path>{tail}", &token[..from]), last));
     }
+    // `fe80::` ends in colons that the closing punctuation would take off.
+    let core = match token.trim_end_matches(|c| c != ':' && TRAILING.contains(&c)) {
+        t if t.ends_with("::") => t,
+        _ => core,
+    };
     let addr_lead = core.len() - core.trim_start_matches(ADDR_LEADING).len();
     let addr_key = core[addr_lead..].find('=').map_or(0, |i| i + 1);
     let addr_from = addr_lead + addr_key;
@@ -280,6 +303,22 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
 
 fn has_separator(word: &str) -> bool {
     word.contains(['/', '\\'])
+}
+
+/// A word shaped like a file name (`File.txt`, `notes.tar.gz`), after one closing `)],:;'"`: no separator, and an
+/// extension after the last dot that holds a letter, so a version (`1.2`) or a source location (`main.rs:12`) is not.
+fn is_file_name(word: &str) -> bool {
+    let w = word
+        .strip_suffix([')', ']', ',', ':', ';', '\'', '"'])
+        .unwrap_or(word);
+    !has_separator(w)
+        && !w.contains(char::is_whitespace)
+        && w.rsplit_once('.').is_some_and(|(name, ext)| {
+            !name.is_empty()
+                && !ext.is_empty()
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                && ext.bytes().any(|b| b.is_ascii_alphabetic())
+        })
 }
 
 fn is_path(t: &str) -> bool {
@@ -334,8 +373,9 @@ fn is_address(t: &str) -> bool {
 }
 
 /// An unbracketed IPv6 address, with an optional `/prefix`, a port after a compressed form (`2001:db8::1:50000`), or a
-/// `%zone`. It holds a decimal digit, and has 8 groups or exactly one `::`; a lone `x::y` needs a decimal `y`. So times
-/// (`10:05:00`), module paths (`db::add`, `e2e::a`), MAC addresses and hex words (`dead:beef`) are not addresses.
+/// `%zone`. With a `::`, each `:`-separated group is empty or 1 to 4 hex digits, so hex-only module paths (`db::add`,
+/// `e2e::a`) are hidden too; without one, it holds a decimal digit and has 8 groups. So times (`10:05:00`), module
+/// paths with other letters (`std::io::Error`), MAC addresses and hex words (`dead:beef`) are not addresses.
 fn is_bare_ipv6(t: &str) -> bool {
     let t = match t.rsplit_once('/') {
         Some((a, n)) if (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) => a,
@@ -364,7 +404,8 @@ fn is_ipv6(t: &str) -> bool {
         Some(_) => return false,
         None => t,
     };
-    if !t.bytes().any(|b| b.is_ascii_digit()) || t.contains(":::") {
+    let compressed = t.contains("::");
+    if !compressed && !t.bytes().any(|b| b.is_ascii_digit()) {
         return false;
     }
     // A trailing dotted IPv4 address counts as two groups.
@@ -398,17 +439,12 @@ fn is_ipv6(t: &str) -> bool {
         let gs: Vec<&str> = s.split(':').collect();
         gs.iter().all(|g| group(g)).then_some(gs.len())
     };
-    match t.split_once("::") {
-        // `x::y` alone is also a module path's shape (`e2e::a`): it is an address only with a decimal last group
-        // (`fe80::1`, `::1`). A single `:` or an IPv4 tail (`2001:db8::a`, `::ffff:1.2.3.4`) is never a module path.
-        Some((l, r)) => {
-            let path_shaped = v4 == 0 && !l.contains(':') && !r.contains(':');
-            !r.contains("::")
-                && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 7)
-                && (!path_shaped || (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())))
-        }
-        None => side(t).is_some_and(|n| n + v4 == 8),
+    if compressed {
+        // With a `::`, every group being empty or hex is enough (`fe80::`, `cafe::babe`, `e2e::1`): a Rust path
+        // with a non-hex letter or a long segment (`std::io`, `tests::bridge`) is kept, a hex-only one is hidden.
+        return t.split(':').all(|g| g.is_empty() || group(g));
     }
+    side(t).is_some_and(|n| n + v4 == 8)
 }
 
 /// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
@@ -992,7 +1028,7 @@ mod tests {
     }
 
     /// An unbracketed IPv6 address (an ICE candidate, a socket error) is an address, with or without a port, zone or
-    /// prefix length. Times, ratios, module paths, MAC addresses and hex words in prose are not.
+    /// prefix length. Times, ratios, module paths with a non-hex letter, MAC addresses and hex words in prose are not.
     #[test]
     fn bare_ipv6_addresses_are_hidden_and_look_alikes_kept() {
         for (input, want) in [
@@ -1011,27 +1047,72 @@ mod tests {
             ("addr=2001:db8::5", "addr=<addr>"),
             ("(fe80::1c2b:3a4f)", "(<addr>)"),
             ("route 2001:db8::/32 added", "route <addr> added"),
+            // V6: with a `::`, all-hex groups are an address, even where they spell a module path or a word.
+            ("db::add and std::io::Error", "<addr> and std::io::Error"),
+            ("a::b, then cafe::babe", "<addr>, then <addr>"),
+            (
+                "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
+                "<addr> and dilla_e2e::mls, then <addr> or <addr>",
+            ),
+            ("the :: operator", "the <addr> operator"),
+            ("fe80:::1 has three colons", "<addr> has three colons"),
+            ("1::2::3 has two gaps", "<addr> has two gaps"),
         ] {
             assert_eq!(redact(input), want, "{input}");
         }
         for kept in [
             "at 10:05:00, ratio 1:2, main.rs:147:9",
             "dilla_client::calls::join failed",
-            "db::add and std::io::Error",
-            "a::b, then cafe::babe",
-            "e2e::a and dilla_e2e::mls, then e2e::ab12 or b2b::c",
             "short dead:beef, dead:beef:cafe",
             "mac aa:bb:cc:dd:ee:ff",
-            "the :: operator",
             "2026-11-16T10:00:00.000+01:00",
             "1:2:3:4:5:6:7 is seven groups",
             "mac 00:1a:2b:3c:4d:5e",
-            "fe80:::1 has three colons",
-            "1::2::3 has two gaps",
             "12345::1 has a five-digit group",
         ] {
             assert_eq!(redact(kept), kept, "{kept}");
         }
+    }
+
+    #[test]
+    fn multi_word_paths_are_hidden_whole() {
+        for line in [
+            r"opened C:\Program Files (x86)\dilla\dilla.exe ok",
+            "opened /home/u/My Documents/notes.txt ok",
+            "opened /home/u/My Big File.txt ok",
+        ] {
+            let out = redact(line);
+            for leak in [
+                "Program",
+                "Files",
+                "(x86)",
+                "Documents",
+                "Big",
+                "File.txt",
+                "notes.txt",
+            ] {
+                assert!(!out.contains(leak), "{leak} leaked from {line:?}: {out}");
+            }
+            assert!(out.starts_with("opened ") && out.ends_with(" ok"), "{out}");
+        }
+    }
+
+    #[test]
+    fn short_ipv6_forms_are_hidden_and_rust_paths_kept() {
+        for addr in ["fe80::abcd", "fe80::", "fe80::/10", "e2e::1"] {
+            assert!(!redact(&format!("peer {addr} up")).contains(addr), "{addr}");
+        }
+        for keep in [
+            "dilla_core::client::sync",
+            "tests::bridge",
+            "std::io::Error",
+        ] {
+            assert!(
+                redact(&format!("at {keep} failed")).contains(keep),
+                "{keep}"
+            );
+        }
+        assert_eq!(redact("version 1.2 and more"), "version 1.2 and more");
     }
 
     #[test]
