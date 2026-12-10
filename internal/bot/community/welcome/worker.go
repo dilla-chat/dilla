@@ -297,14 +297,15 @@ func (p *Processor) Process(ctx context.Context, event protocol.Event) error {
 	if group.IsZero() || group != p.expectedGroup {
 		return errors.New("welcome channel destination is missing or changed")
 	}
-	member, name, err := p.members.ResolveCurrentMember(ctx, user)
+	member, _, err := p.members.ResolveCurrentMember(ctx, user)
 	if err != nil {
 		return err
 	}
 	if !member {
 		return p.save(ctx, key, revision, next(StatusLeft))
 	}
-	text, err := Preview(p.template, name, p.serverName, p.channelName)
+	// {member} is always the mention token (<@ + 32 lower-case hex + >) the clients render as a name pill and notify on.
+	text, err := Preview(p.template, "<@"+user.String()+">", p.serverName, p.channelName)
 	if err != nil {
 		return err
 	}

@@ -177,7 +177,7 @@ func TestDuplicateJoinSendsOneEpisode(t *testing.T) {
 	if s.calls != 1 {
 		t.Fatalf("send calls = %d", s.calls)
 	}
-	if s.text[0] != "Welcome Ada to Dilla in general" {
+	if want := "Welcome <@" + u.String() + "> to Dilla in general"; s.text[0] != want || len(u.String()) != 32 {
 		t.Fatalf("rendered %q", s.text[0])
 	}
 	if s.groups[0] == testID(6) || s.groups[0] != testID(12) || s.receipt.GroupID != s.groups[0] {
@@ -399,7 +399,7 @@ func TestMemberProfileFailureLeavesWelcomePendingAndRetries(t *testing.T) {
 	if err := p.Process(context.Background(), ev); err != nil {
 		t.Fatal(err)
 	}
-	if members.calls != 2 || s.calls != 1 || s.text[0] != "Welcome Ada to Dilla in general" {
+	if members.calls != 2 || s.calls != 1 || s.text[0] != "Welcome <@"+u.String()+"> to Dilla in general" {
 		t.Fatalf("profile calls=%d sends=%d text=%v", members.calls, s.calls, s.text)
 	}
 }
