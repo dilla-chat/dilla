@@ -134,6 +134,11 @@ required-features = ["automation"]
 name = "density"
 required-features = ["automation"]
 
+# build.rs embeds the Windows icon (windows/dilla.rc) when the target is Windows; the version is the one GPUI already
+# locks, so the lock gains no package. A build dependency runs on the host, so it is not cfg-gated here.
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 # The slice test and the parity world (tests/support/world.rs) run a real dillad and headless clients, made the way
