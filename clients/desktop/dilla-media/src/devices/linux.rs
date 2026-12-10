@@ -107,19 +107,37 @@ impl Server {
         self.timed_out.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The ids (as [`ServerNode::id`]) of the default source and the default sink, from the server itself: cpal's
+    /// `default_*_device` waits on the server with no timeout. `None` for a default the server does not name.
+    pub(crate) fn defaults(&self) -> Result<(Option<String>, Option<String>), cpal::Error> {
+        let client = self.client.clone();
+        let info = answered(
+            &self.timed_out,
+            within(NODES_TIMEOUT, async move { client.server_info().await }),
+        )??;
+        let id = |name: Option<std::ffi::CString>| name.map(|n| node_id(&n.to_string_lossy()));
+        Ok((id(info.default_source_name), id(info.default_sink_name)))
+    }
+
+    /// Runs `f` (cpal calls that wait on this server) on a helper thread, giving up after [`NODES_TIMEOUT`] as a
+    /// listing does: the thread is abandoned, the connection counts as timed out, and the error is `HostUnavailable`.
+    pub(crate) fn ask<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, cpal::Error> {
+        answered(&self.timed_out, off_thread(NODES_TIMEOUT, f))
+    }
+
     /// The inputs (`input`) or the outputs, in the server's order, before filtering. A server that stops answering
     /// reads as `HostUnavailable` after [`NODES_TIMEOUT`], which the caller treats as a dead connection: it drops this
     /// one and connects again.
     pub(crate) fn nodes(&self, input: bool) -> Result<Vec<ServerNode>, cpal::Error> {
         let client = self.client.clone();
-        let gone = || {
-            self.timed_out
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            unanswered()
-        };
         if input {
-            let sources = within(NODES_TIMEOUT, async move { client.list_sources().await })
-                .ok_or_else(gone)??;
+            let sources = answered(
+                &self.timed_out,
+                within(NODES_TIMEOUT, async move { client.list_sources().await }),
+            )??;
             Ok(sources
                 .iter()
                 .map(|s| {
@@ -133,8 +151,10 @@ impl Server {
                 })
                 .collect())
         } else {
-            let sinks = within(NODES_TIMEOUT, async move { client.list_sinks().await })
-                .ok_or_else(gone)??;
+            let sinks = answered(
+                &self.timed_out,
+                within(NODES_TIMEOUT, async move { client.list_sinks().await }),
+            )??;
             Ok(sinks
                 .iter()
                 .map(|s| {
@@ -158,15 +178,72 @@ const NODES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Runs `fut` on a helper thread and waits up to `dur` for its value; `None` is a timeout. The thread is abandoned
 /// if the future never finishes, as in [`Server::connect`].
 #[cfg(target_os = "linux")]
-fn within<T: Send + 'static>(
+pub(crate) fn within<T: Send + 'static>(
     dur: std::time::Duration,
     fut: impl std::future::Future<Output = T> + Send + 'static,
 ) -> Option<T> {
+    off_thread(dur, move || futures::executor::block_on(fut))
+}
+
+/// [`within`] for a blocking call.
+#[cfg(target_os = "linux")]
+fn off_thread<T: Send + 'static>(
+    dur: std::time::Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(futures::executor::block_on(fut));
+        let _ = tx.send(f());
     });
     rx.recv_timeout(dur).ok()
+}
+
+/// A wait's value, or (for `None`, a timeout) [`unanswered`] with `timed_out` set, so the caller starts its backoff.
+#[cfg(target_os = "linux")]
+pub(crate) fn answered<T>(
+    timed_out: &std::sync::atomic::AtomicBool,
+    got: Option<T>,
+) -> Result<T, cpal::Error> {
+    got.ok_or_else(|| {
+        timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+        unanswered()
+    })
+}
+
+/// [`ServerNode::id`] for a node's server name: cpal's `pulseaudio:<name>`.
+#[cfg(target_os = "linux")]
+fn node_id(name: &str) -> String {
+    cpal::DeviceId::new(cpal::HostId::PulseAudio, name).to_string()
+}
+
+/// A listing through the sound server: the defaults first, then the sources and the sinks. Any failure (a timeout
+/// included) fails the whole listing with its kind. A default is the listed node of that id, named as cpal names it
+/// (its description, else its name); `None` when the server names no default or one it did not list.
+pub(crate) fn server_listing(
+    defaults: impl FnOnce() -> Result<(Option<String>, Option<String>), cpal::Error>,
+    nodes: impl Fn(bool) -> Result<Vec<ServerNode>, cpal::Error>,
+) -> Result<super::Listing, cpal::ErrorKind> {
+    let (default_source, default_sink) = defaults().map_err(|e| e.kind())?;
+    let sources = nodes(true).map_err(|e| e.kind())?;
+    let sinks = nodes(false).map_err(|e| e.kind())?;
+    let default = |id: Option<String>, among: &[ServerNode]| {
+        let id = id?;
+        among.iter().find(|n| n.id == id).map(|n| Device {
+            id: n.id.clone(),
+            name: n.description.clone().unwrap_or_else(|| n.name.clone()),
+        })
+    };
+    let present = sources.iter().chain(&sinks).map(|n| n.id.clone()).collect();
+    Ok(super::Listing {
+        list: super::DeviceList {
+            inputs: visible(&sources),
+            outputs: visible(&sinks),
+            default_input: default(default_source, &sources),
+            default_output: default(default_sink, &sinks),
+            fallback: false,
+        },
+        present: Some(present),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -192,7 +269,7 @@ fn node(
         .get_bytes(c"node.virtual")
         .is_some_and(|v| v.strip_suffix(&[0]).unwrap_or(v) == b"true");
     ServerNode {
-        id: cpal::DeviceId::new(cpal::HostId::PulseAudio, &name).to_string(),
+        id: node_id(&name),
         description: description.map(|d| d.to_string_lossy().into_owned()),
         name,
         monitor,
@@ -235,6 +312,76 @@ mod tests {
             port_available: None,
             virtual_node: false,
         }
+    }
+
+    #[test]
+    fn a_server_listing_takes_its_defaults_from_the_server() {
+        let got = server_listing(
+            || {
+                Ok((
+                    Some("pulseaudio:mic".to_owned()),
+                    Some("pulseaudio:gone".to_owned()),
+                ))
+            },
+            |input| {
+                Ok(if input {
+                    vec![node("mic", Some("Mic"))]
+                } else {
+                    vec![node("spk", None)]
+                })
+            },
+        )
+        .unwrap();
+        let default_input = got.list.default_input.unwrap();
+        assert_eq!(
+            (default_input.id.as_str(), default_input.name.as_str()),
+            ("pulseaudio:mic", "Mic")
+        );
+        assert!(
+            got.list.default_output.is_none(),
+            "a default the server did not list"
+        );
+        assert_eq!(got.present.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_server_listing_fails_whole_when_the_defaults_fail() {
+        let asked = std::cell::Cell::new(0);
+        let got = server_listing(
+            || {
+                Err(cpal::Error::with_message(
+                    cpal::ErrorKind::HostUnavailable,
+                    "no answer",
+                ))
+            },
+            |_| {
+                asked.set(asked.get() + 1);
+                Ok(Vec::new())
+            },
+        );
+        assert!(matches!(got, Err(cpal::ErrorKind::HostUnavailable)));
+        assert_eq!(asked.get(), 0, "no node listing after a failed default");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wait_that_times_out_is_unanswered_and_marks_the_connection() {
+        let timed_out = std::sync::atomic::AtomicBool::new(false);
+        let got = answered(
+            &timed_out,
+            within(
+                std::time::Duration::from_millis(50),
+                futures::future::pending::<()>(),
+            ),
+        );
+        assert!(matches!(
+            got.map_err(|e| e.kind()),
+            Err(cpal::ErrorKind::HostUnavailable)
+        ));
+        assert!(timed_out.load(std::sync::atomic::Ordering::Relaxed));
+        let fine = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(answered(&fine, Some(3)).unwrap(), 3);
+        assert!(!fine.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

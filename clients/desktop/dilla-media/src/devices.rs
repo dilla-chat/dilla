@@ -238,6 +238,9 @@ struct Slot {
 /// How long a sound server that timed out on a listing is left alone before the next try.
 const HUNG_BACKOFF: Duration = Duration::from_secs(5);
 
+/// How long opening a stream on the sound server may wait for it: cpal's own bound, which it has no default for.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A fallback to ALSA is tried against the sound server again after 10 s, then 20 s, 40 s, up to 60 s: a socket that
 /// accepts but never answers costs cpal a 2 s wait and a leaked handshake thread per attempt.
 const FIRST_RETRY: Duration = Duration::from_secs(10);
@@ -262,7 +265,8 @@ fn is_fallback(pulse_host: bool, socket_exists: bool) -> bool {
 }
 
 struct Conn {
-    host: cpal::Host,
+    /// Shared so a lookup on the sound server can run on a helper thread that is abandoned if the server never answers.
+    host: Arc<cpal::Host>,
     /// The sound server's socket exists but this host is not its host: cpal fell back to ALSA while the server was down
     /// or slow. Such a connection is made again on the next call.
     fell_back: bool,
@@ -289,7 +293,7 @@ fn connect(backoff: &mut Duration) -> Result<Conn, MediaError> {
     #[cfg(not(target_os = "linux"))]
     let fell_back = false;
     Ok(Conn {
-        host,
+        host: Arc::new(host),
         fell_back,
         made: Instant::now(),
         retry_after: fallback_retry(backoff, fell_back),
@@ -429,27 +433,14 @@ pub(crate) struct Listing {
 
 impl Conn {
     fn listing(&self) -> Result<Listing, cpal::ErrorKind> {
+        // Every wait on the sound server is timed: cpal's `default_*_device` is not, so the server names its defaults.
+        #[cfg(target_os = "linux")]
+        if let Some(server) = &self.server {
+            return linux::server_listing(|| server.defaults(), |input| server.nodes(input));
+        }
         let host = &self.host;
         let default_input = host.default_input_device().and_then(|d| describe(&d));
         let default_output = host.default_output_device().and_then(|d| describe(&d));
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(server) = &self.server {
-                let nodes = |input| server.nodes(input).map_err(|e| e.kind());
-                let (sources, sinks) = (nodes(true)?, nodes(false)?);
-                let present = sources.iter().chain(&sinks).map(|n| n.id.clone()).collect();
-                return Ok(Listing {
-                    list: DeviceList {
-                        inputs: linux::visible(&sources),
-                        outputs: linux::visible(&sinks),
-                        default_input,
-                        default_output,
-                        fallback: false,
-                    },
-                    present: Some(present),
-                });
-            }
-        }
         let list = |devices: Result<_, cpal::Error>| -> Vec<Device> {
             let devices: Vec<cpal::Device> = devices.map(Iterator::collect).unwrap_or_default();
             devices.iter().filter_map(describe).collect()
@@ -479,16 +470,6 @@ impl Conn {
             },
             present: None,
         })
-    }
-
-    /// A dead connection reads as "no device" through cpal's `default_*_device`: list once to see it. Only the sound
-    /// server's host can die this way; the others behave as they did before.
-    fn probe(&self) -> Result<(), cpal::ErrorKind> {
-        #[cfg(target_os = "linux")]
-        if self.server.is_some() {
-            self.host.devices().map_err(|e| e.kind())?;
-        }
-        Ok(())
     }
 
     /// The sound server did not answer the last listing on this connection.
@@ -1132,17 +1113,32 @@ impl CpalHost {
         input: bool,
     ) -> Result<(Option<cpal::Device>, bool, Option<String>), MediaError> {
         self.with(|c| {
-            let dev = match device {
-                Some(id) => find(&c.host, id)?,
-                None => {
-                    c.probe()?;
-                    if input {
-                        c.host.default_input_device()
-                    } else {
-                        c.host.default_output_device()
+            let (host, wanted, pulse) = (c.host.clone(), device.cloned(), c.pulse());
+            let lookup = move || -> Result<Option<cpal::Device>, cpal::ErrorKind> {
+                match wanted {
+                    Some(id) => find(&host, &id),
+                    None => {
+                        // On the sound server a dead connection reads as "no device" through `default_*_device`:
+                        // list once first to see it.
+                        if pulse {
+                            host.devices().map_err(|e| e.kind())?;
+                        }
+                        Ok(if input {
+                            host.default_input_device()
+                        } else {
+                            host.default_output_device()
+                        })
                     }
                 }
             };
+            // cpal waits on the sound server with no timeout: there the lookup is timed, as a listing is.
+            #[cfg(target_os = "linux")]
+            let dev = match &c.server {
+                Some(server) => server.ask(lookup).map_err(|e| e.kind())??,
+                None => lookup()?,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let dev = lookup()?;
             let opened = dev
                 .as_ref()
                 .and_then(|d| d.id().ok())
@@ -1241,7 +1237,7 @@ impl AudioHost for CpalHost {
                         }
                     },
                     on_err,
-                    None,
+                    pulse.then_some(OPEN_TIMEOUT),
                 )
             } else {
                 dev.build_input_stream::<i16, _, _>(
@@ -1254,7 +1250,7 @@ impl AudioHost for CpalHost {
                         }
                     },
                     on_err,
-                    None,
+                    pulse.then_some(OPEN_TIMEOUT),
                 )
             }
         })
@@ -1333,7 +1329,7 @@ impl AudioHost for CpalHost {
                         }
                     },
                     on_err,
-                    None,
+                    pulse.then_some(OPEN_TIMEOUT),
                 )
             } else {
                 dev.build_output_stream::<i16, _, _>(
@@ -1351,7 +1347,7 @@ impl AudioHost for CpalHost {
                         }
                     },
                     on_err,
-                    None,
+                    pulse.then_some(OPEN_TIMEOUT),
                 )
             }
         })
@@ -1549,6 +1545,50 @@ mod slot_tests {
         assert_eq!((asked.get(), made.get()), (2, 2));
     }
 
+    /// Review I1: a server that never says what its defaults are fails the whole listing, without listing nodes, and
+    /// starts the backoff.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_that_never_names_its_defaults_fails_the_listing_and_backs_off() {
+        let mut slot: Option<AtomicBool> = None;
+        let mut hung_until = None;
+        let nodes_asked = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let got = refresh_unless_hung(
+            &mut slot,
+            &mut hung_until,
+            || Ok(AtomicBool::new(false)),
+            |_, _| false,
+            |timed_out| timed_out.load(Ordering::Relaxed),
+            Instant::now,
+            |timed_out| {
+                linux::server_listing(
+                    || {
+                        linux::answered(
+                            timed_out,
+                            linux::within(
+                                Duration::from_millis(50),
+                                futures::future::pending::<()>(),
+                            ),
+                        )
+                        .map(|()| (None, None))
+                    },
+                    |_| {
+                        nodes_asked.set(nodes_asked.get() + 1);
+                        Ok(Vec::new())
+                    },
+                )
+                .map(|_| ())
+            },
+        );
+        let err = got.unwrap_err();
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+        assert_eq!(nodes_asked.get(), 0);
+        assert!(slot.is_none(), "the timed-out connection is dropped");
+        assert!(hung_until.is_some_and(|until| until >= started + HUNG_BACKOFF));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
     #[test]
     fn a_failure_without_a_timeout_does_not_start_the_backoff() {
         let mut slot: Option<Fake> = None;
@@ -1693,7 +1733,7 @@ mod slot_tests {
             }
         };
         Some(Conn {
-            host,
+            host: Arc::new(host),
             fell_back,
             made: Instant::now(),
             retry_after: FIRST_RETRY,
