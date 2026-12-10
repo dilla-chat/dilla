@@ -406,6 +406,29 @@ pub fn preview_text(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> String {
+    named(state, channel, community, body, true)
+}
+
+/// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,
+/// and the rest of the text stays as written, as the log's body keeps it (a joined emoji's ZWJ included).
+pub fn body_text(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+) -> String {
+    named(state, channel, community, body, false)
+}
+
+/// `body` with its tokens named from `channel`'s (or `community`'s) members and roles: a `preview` line also loses its
+/// bidi and control characters ([`preview_text`]), a body keeps its own ([`body_text`]).
+fn named(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+    preview: bool,
+) -> String {
     let community = community.or_else(|| {
         channel
             .and_then(|c| state.channel(c))
@@ -413,9 +436,12 @@ pub fn preview_text(
     });
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
-    dilla_client::features::notify::plain_body_with(body, state, community, &text, &|id| {
-        roles.iter().find(|r| r.id == id).map(|r| r.name.clone())
-    })
+    let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    if preview {
+        dilla_client::features::notify::plain_body_with(body, state, community, &text, &role_name)
+    } else {
+        dilla_client::features::notify::named_body_with(body, state, community, &text, &role_name)
+    }
 }
 
 /// The first `max` characters of `value`, line breaks as spaces (`excerpt`).

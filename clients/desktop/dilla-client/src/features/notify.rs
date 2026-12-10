@@ -646,6 +646,21 @@ pub fn plain_body_with(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
 ) -> String {
+    let mut out = named_body_with(body, state, community, text, role_name);
+    out.retain(|c| !preview_hostile(c));
+    out
+}
+
+/// [`plain_body_with`]'s names only: each `<@id>` reads as its name (with no bidi or control character in it) and a cut
+/// token is dropped, while the rest of the body stays as written, a joined emoji's ZWJ included. For a body that is
+/// shown as a body (the thread pane's rows), not as a one-line preview.
+pub fn named_body_with(
+    body: &str,
+    state: &AppState,
+    community: Option<CommunityId>,
+    text: &Text,
+    role_name: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let known = |id: &str| {
         let members: Vec<&crate::state::Member> = match community {
             Some(c) => state.members.get(&c).into_iter().flatten().collect(),
@@ -690,7 +705,7 @@ pub fn plain_body_with(
         match token {
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
-            Some(id) => out.push_str(&known(id)),
+            Some(id) => out.extend(known(id).chars().filter(|c| !preview_hostile(*c))),
             None if cut_token(after) => {
                 rest = "";
                 break;
@@ -704,7 +719,6 @@ pub fn plain_body_with(
         rest = &after[token.map_or(0, str::len) + 1..];
     }
     out.push_str(rest);
-    out.retain(|c| !preview_hostile(c));
     out
 }
 
