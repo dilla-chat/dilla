@@ -484,7 +484,10 @@ allowance cache admits at most 8192 devices in a five-second window and refuses 
 without refreshing presence. No activity is queued for reconnect. Heartbeat's legacy `active`
 field is ignored for presence; current clients send zero. Wire 5 starts Idle until real input;
 legacy connections retain their initial Online behavior. Ten minutes without accepted input
-means Idle; DND and invisible choices retain precedence. AFK voice admission/speech/activity
+means Idle; DND and invisible choices retain precedence. A Bot sends no activity: an account
+with a live Bot connection is Online, unless its choice is Idle, DND or invisible. The desktop
+client reports activity for input anywhere on the computer, and while the account is in a call,
+at most once per 30 seconds from that probe. AFK voice admission/speech/activity
 and away-roster rules are unchanged.
 
 `call_stats` carries the existing six-element report from `09` § Call stats, with payload at most

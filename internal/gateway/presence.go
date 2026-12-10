@@ -105,6 +105,15 @@ func (g *Gateway) PresenceStatus(user id.ID, choice uint8) uint8 {
 	if choice == 2 || choice == 3 {
 		return choice
 	}
+	// A Bot has no input to report, so a live Bot connection is online for as long as it lasts.
+	for _, c := range connections {
+		c.mu.Lock()
+		bot := c.isBot
+		c.mu.Unlock()
+		if bot {
+			return 1
+		}
+	}
 	g.presence.mu.Lock()
 	defer g.presence.mu.Unlock()
 	now := g.opts.Clock.Now()
