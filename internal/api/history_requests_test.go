@@ -282,9 +282,10 @@ func TestGainingAChannelRaisesARequestPerDevice(t *testing.T) {
 	}
 }
 
-// A device created after its person gained the channel is a new device of a member: it restores
-// from its own archive, and raises nothing.
-func TestANewDeviceOfAMemberRaisesNoRequest(t *testing.T) {
+// A device created after its person gained the channel, beside a sibling device that still holds a
+// leaf of the group, is a new device of a member: the sibling has the history, and nothing is
+// raised (Task 12 raises a request only for a returning device, one with no live sibling leaf).
+func TestANewDeviceBesideALiveSiblingRaisesNoRequest(t *testing.T) {
 	x := newHistoryEnv(t, api.DefaultHistoryLimits())
 	mia, phone, _ := x.member("mia")
 	x.commit(x.group, 7, phone)
@@ -304,6 +305,223 @@ func TestANewDeviceOfAMemberRaisesNoRequest(t *testing.T) {
 	x.commit(x.group, 9, watch)
 	if n := len(x.requests()); n != 1 {
 		t.Fatalf("%d requests after a newer device joined, want still 1", n)
+	}
+}
+
+// Task 12 (alpha.30, Jonas 2026-12-10 "Yes, share up to depth"): a member returning on a new
+// device, with no other live device holding a leaf of a community channel's group, raises exactly one
+// request per channel they can read, though their membership predates the device and, for a channel
+// made after they joined, the group. The old device is revoked with its leaves not yet removed: a
+// revoked leaf is no live sibling. The request is listed, claimable and kept by the sweep.
+func TestAReturningDeviceRaisesOneRequest(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	ctx := t.Context()
+	mia, phone, _ := x.member("mia")
+	x.seedLeaf(x.group, phone) // mia's phone, in the group since before Task 20
+	x.Clk.Advance(24 * time.Hour)
+	later, _, status := newChannel(t, x.env, x.cid, x.ownerTok, 0, 0, 0, "senare")
+	if status != http.StatusCreated {
+		t.Fatalf("create channel = %d", status)
+	}
+	laterGroup := seedTextGroup(t, x.env, later, x.cid) // younger than mia's membership
+	hidden, _, status := newChannel(t, x.env, x.cid, x.ownerTok, 0, 0, 0, "dolt")
+	if status != http.StatusCreated {
+		t.Fatalf("create channel = %d", status)
+	}
+	if err := x.Repo.PutOverwrite(ctx, store.OverwriteRow{ChannelID: hidden, TargetKind: 1, TargetID: mia,
+		Deny: uint64(api.PermReadHistory)}); err != nil {
+		t.Fatalf("PutOverwrite: %v", err)
+	}
+	hiddenGroup := seedTextGroup(t, x.env, hidden, x.cid)
+	x.seedLeaf(laterGroup, phone)
+	x.seedLeaf(hiddenGroup, phone)
+	x.Clk.Advance(60 * 24 * time.Hour)
+	if err := x.Repo.RevokeDevice(ctx, phone, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	laptop, laptopTok := x.device(mia)
+	x.Clk.Advance(time.Minute)
+	x.commit(x.group, 7, laptop)
+	x.commit(laterGroup, 3, laptop)
+	x.commit(hiddenGroup, 3, laptop)
+
+	rows := x.requests()
+	if len(rows) != 2 {
+		t.Fatalf("%d requests, want one per channel mia can read: %+v", len(rows), rows)
+	}
+	now := x.Clk.Now().Unix()
+	got := map[id.ID]store.HistoryRequestRow{}
+	for _, r := range rows {
+		if r.JoinerUser != mia || r.JoinerDevice != laptop || r.MembershipAdded != now || r.Created != now ||
+			r.State != store.HistoryRequestOpen {
+			t.Fatalf("request = %+v, want an open request of mia's laptop keyed at now %d", r, now)
+		}
+		got[r.ChannelID] = r
+	}
+	if _, ok := got[x.ch]; !ok {
+		t.Fatalf("no request in the first channel: %+v", rows)
+	}
+	if r, ok := got[later]; !ok || r.GroupID != laterGroup {
+		t.Fatalf("no request in the younger channel's group: %+v", rows)
+	}
+	if n := len(x.gw.told(x.owner)); n != 2 {
+		t.Fatalf("the owner was told %d times, want twice", n)
+	}
+	if open := x.listOpen(x.ownerTok); len(open) != 2 {
+		t.Fatalf("the owner lists %d requests, want 2", len(open))
+	}
+	if err := x.h.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n := len(x.requests()); n != 2 {
+		t.Fatalf("%d requests after the sweep, want the 2 kept", n)
+	}
+	r := got[x.ch]
+	if status, body := x.claim(r.RequestID, x.ownerTok); status != http.StatusOK {
+		t.Fatalf("the owner's claim = %d (%x), want 200", status, body)
+	}
+	if status, st := x.state(r.RequestID, laptopTok); status != http.StatusOK || st.State != uint64(store.HistoryRequestClaimed) || st.DepthDays != 30 {
+		t.Fatalf("the laptop reads its request: %d %+v, want 200, claimed, depth 30", status, st)
+	}
+}
+
+// privateChat is groupDM for either private kind: a DM (two participants) or a group DM.
+func (x *historyEnv) privateChat(kind uint8, participants ...id.ID) (id.ID, id.ID) {
+	x.t.Helper()
+	ctx := x.t.Context()
+	now := x.Clk.Now().Unix()
+	ch := id.New()
+	if err := x.Repo.CreateChannel(ctx, store.ChannelRow{ID: ch, Kind: kind, Mode: api.ModeE2EE,
+		Visibility: api.VisPrivate, SettingsJSON: []byte("{}"), HostPolicyVersion: 1, Created: now}); err != nil {
+		x.t.Fatalf("CreateChannel: %v", err)
+	}
+	for _, u := range participants {
+		if err := x.Repo.PutChannelMember(ctx, ch, u, now); err != nil {
+			x.t.Fatalf("PutChannelMember: %v", err)
+		}
+	}
+	g := store.GroupRow{GroupID: id.New(), Binding: []byte{0x80}, Kind: 0, TargetID: ch, Ciphersuite: 1,
+		ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: now}
+	if err := x.Repo.CreateGroup(ctx, g); err != nil {
+		x.t.Fatalf("CreateGroup: %v", err)
+	}
+	return ch, g.GroupID
+}
+
+// Task 12: a returning device of a DM or group DM raises nothing. There the sharer's proof of
+// newness (history_joined_at, JOINER_NOT_NEW) is the protection, and an existing participant is not
+// new.
+func TestAReturningDeviceGetsNoRequestInADM(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	ctx := t.Context()
+	alice, aliceTok := x.NewUser("alice")
+	bob, bobTok := x.NewUser("bob")
+	carol, carolTok := x.NewUser("carol")
+	aliceDevice, bobDevice, carolDevice := x.sess[aliceTok].DeviceID, x.sess[bobTok].DeviceID, x.sess[carolTok].DeviceID
+	groupDM, groupDMGroup := x.privateChat(api.ChannelGroupDM, alice, bob)
+	_, dmGroup := x.privateChat(api.ChannelDM, alice, carol)
+	x.seedLeaf(groupDMGroup, aliceDevice, bobDevice)
+	x.seedLeaf(dmGroup, aliceDevice, carolDevice)
+	x.Clk.Advance(time.Hour)
+	// Carol joins the group DM later: her device raises the usual request.
+	if err := x.Repo.PutChannelMember(ctx, groupDM, carol, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("PutChannelMember: %v", err)
+	}
+	x.commit(groupDMGroup, 1, carolDevice)
+	first := x.onlyRequest()
+	x.Clk.Advance(30 * 24 * time.Hour)
+	// Bob and carol come back on new devices; their old ones are revoked.
+	for _, d := range []id.ID{bobDevice, carolDevice} {
+		if err := x.Repo.RevokeDevice(ctx, d, x.Clk.Now().Unix()); err != nil {
+			t.Fatalf("RevokeDevice: %v", err)
+		}
+	}
+	bobNew, _ := x.device(bob)
+	carolNew, _ := x.device(carol)
+	x.Clk.Advance(time.Minute)
+	x.commit(groupDMGroup, 2, bobNew, carolNew)
+	x.commit(dmGroup, 1, carolNew)
+	if r := x.onlyRequest(); r.RequestID != first.RequestID {
+		t.Fatalf("a returning device in a DM or group DM raised %+v", r)
+	}
+}
+
+// Task 12: a returning device's fingerprint window starts at the later of the depth and the member's
+// real membership start: rows from before mia joined the community are never served to it.
+func TestAReturningDevicesWindowStopsAtTheMembershipStart(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits()) // depth 30
+	ctx := t.Context()
+	day := int64(24 * 60 * 60)
+	sam, samDevice, samTok := x.member("sam")
+	x.grantRole(sam, "sharers", 2, api.PermShareHistory)
+	x.Clk.Advance(20 * 24 * time.Hour)
+	mia, phone, _ := x.member("mia")
+	start := x.Clk.Now().Unix()
+	x.seedLeaf(x.group, phone)
+	x.Clk.Advance(10 * 24 * time.Hour)
+	if err := x.Repo.RevokeDevice(ctx, phone, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	laptop, laptopTok := x.device(mia)
+	x.Clk.Advance(time.Minute)
+	x.commit(x.group, 7, laptop)
+	r := x.onlyRequest()
+	if r.JoinerDevice != laptop || r.Created-30*day >= start {
+		t.Fatalf("request = %+v; the case needs the depth to reach before mia's start %d", r, start)
+	}
+	if status, body := x.claim(r.RequestID, samTok); status != http.StatusOK {
+		t.Fatalf("claim = %d (%x)", status, body)
+	}
+	x.print(x.group, 1, 2, sam, samDevice, start-day, 0) // inside the depth, before mia joined
+	x.print(x.group, 2, 3, sam, samDevice, start-1, 0)
+	x.print(x.group, 3, 4, sam, samDevice, start, 0) // her membership's first second
+	x.print(x.group, 4, 5, sam, samDevice, r.Created-60, 0)
+	if status, rows := x.fingerprints(r.RequestID, x.group, laptopTok, ""); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{3, 4}) {
+		t.Fatalf("depth 30: %d %v, want seqs 3 and 4", status, seqsOf(rows))
+	}
+	if err := x.Repo.SetChannelHistoryPolicy(ctx, x.ch, -1, x.owner, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("SetChannelHistoryPolicy: %v", err)
+	}
+	if status, rows := x.fingerprints(r.RequestID, x.group, laptopTok, ""); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{3, 4}) {
+		t.Fatalf("all history: %d %v, want seqs 3 and 4", status, seqsOf(rows))
+	}
+}
+
+// Task 12: a returning device raises one request per membership. Its resyncs, the request done, and
+// a later commit of the device again raise nothing more; nobody is told again.
+func TestAResyncOfAReturningDeviceRaisesNothingMore(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	ctx := t.Context()
+	mia, phone, _ := x.member("mia")
+	x.seedLeaf(x.group, phone)
+	x.Clk.Advance(24 * time.Hour)
+	if err := x.Repo.RevokeDevice(ctx, phone, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	laptop, _ := x.device(mia)
+	x.Clk.Advance(time.Minute)
+	x.commit(x.group, 7, laptop)
+	first := x.onlyRequest()
+	for epoch := uint64(8); epoch < 11; epoch++ {
+		x.Clk.Advance(time.Minute)
+		x.commit(x.group, epoch, laptop)
+	}
+	if r := x.onlyRequest(); r.RequestID != first.RequestID {
+		t.Fatalf("the request is %s after the resyncs, want the first %s", r.RequestID, first.RequestID)
+	}
+	if status, body := x.claim(first.RequestID, x.ownerTok); status != http.StatusOK {
+		t.Fatalf("claim = %d (%x)", status, body)
+	}
+	if status, _ := x.Do(http.MethodPost, requestPath(first.RequestID, "done"), x.ownerTok, []any{uint64(10)}); status != http.StatusNoContent {
+		t.Fatalf("done = %d", status)
+	}
+	x.Clk.Advance(time.Hour)
+	x.commit(x.group, 11, laptop)
+	if rows := x.requests(); len(rows) != 0 {
+		t.Fatalf("a resync after the share raised %+v", rows)
+	}
+	if n := len(x.gw.told(x.owner)); n != 1 {
+		t.Fatalf("the owner was told %d times, want once", n)
 	}
 }
 

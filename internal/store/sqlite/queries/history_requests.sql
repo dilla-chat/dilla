@@ -131,6 +131,13 @@ SELECT COUNT(*) FROM history_requests
 WHERE channel_id = sqlc.arg(channel_id) AND joiner_user = sqlc.arg(joiner_user)
   AND membership_added = sqlc.arg(membership_added);
 
+-- name: CountDeviceHistoryRequests :one
+-- Task 12 (alpha.30): the requests, in any state, the device raised in the channel for a
+-- membership added at or after since: a returning device's resync raises nothing more.
+SELECT COUNT(*) FROM history_requests
+WHERE channel_id = sqlc.arg(channel_id) AND joiner_device = sqlc.arg(joiner_device)
+  AND membership_added >= sqlc.arg(since);
+
 -- name: ExpireChannelHistoryRequests :execrows
 UPDATE history_requests SET state = 3 WHERE channel_id = sqlc.arg(channel_id) AND state IN (0, 1);
 

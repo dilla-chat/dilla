@@ -218,6 +218,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"FinishHistoryRequest", "GetChannelMemberAdded", "GetHistoryRequest", "HistoryShareUsage",
 			"ListJoinHistoryRequests", "ListOpenHistoryRequests", "ListPendingHistoryRequests", "PutHistoryRequest",
 			"LockHistoryChannel", "PutHistoryClaim", "PruneHistoryClaims", "CountMembershipHistoryRequests",
+			// Task 12 (alpha.30): a returning device raises one request per membership.
+			"CountDeviceHistoryRequests",
 			"ExpireChannelHistoryRequests",
 			"ReopenLapsedHistoryClaims",
 			// Task 21: the measured bytes of a claim, a device's live claim, and the history blobs.

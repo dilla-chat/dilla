@@ -170,6 +170,13 @@ func (r *Repo) CountMembershipHistoryRequests(ctx context.Context, channelID, us
 	return n, wrap(err)
 }
 
+func (r *Repo) CountDeviceHistoryRequests(ctx context.Context, channelID, device id.ID, since int64) (int64, error) {
+	n, err := r.r.CountDeviceHistoryRequests(ctx, sqlitedb.CountDeviceHistoryRequestsParams{
+		ChannelID: channelID, JoinerDevice: device, Since: since,
+	})
+	return n, wrap(err)
+}
+
 func (r *Repo) ExpireChannelHistoryRequests(ctx context.Context, channelID id.ID) (int64, error) {
 	n, err := r.w.ExpireChannelHistoryRequests(ctx, sqlitedb.ExpireChannelHistoryRequestsParams{ChannelID: channelID})
 	return n, wrap(err)

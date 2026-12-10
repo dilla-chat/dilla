@@ -44,6 +44,9 @@ type Querier interface {
 	ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCodeParams) (int64, error)
 	ConsumeTOTPCounter(ctx context.Context, arg ConsumeTOTPCounterParams) (int64, error)
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
+	// Task 12 (alpha.30): the requests, in any state, the device raised in the channel for a
+	// membership added at or after since: a returning device's resync raises nothing more.
+	CountDeviceHistoryRequests(ctx context.Context, arg CountDeviceHistoryRequestsParams) (int64, error)
 	CountForkReporters(ctx context.Context, arg CountForkReportersParams) (int64, error)
 	CountGivenUpReleasePosts(ctx context.Context) (int64, error)
 	CountKeyPackages(ctx context.Context, arg CountKeyPackagesParams) (int64, error)

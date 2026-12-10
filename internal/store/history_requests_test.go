@@ -286,6 +286,16 @@ func TestHistoryClaimCountsAndShareUsage(t *testing.T) {
 			if n, err := repo.CountMembershipHistoryRequests(ctx, f.channel, f.joiner, 99); err != nil || n != 0 {
 				t.Fatalf("CountMembershipHistoryRequests of another membership = %d, %v", n, err)
 			}
+			// Task 12: a device's requests in the channel from a membership start on, in any state.
+			if n, err := repo.CountDeviceHistoryRequests(ctx, f.channel, rs[0].JoinerDevice, 100); err != nil || n != 1 {
+				t.Fatalf("CountDeviceHistoryRequests(100) = %d, %v; want the first device's one", n, err)
+			}
+			if n, err := repo.CountDeviceHistoryRequests(ctx, f.channel, rs[0].JoinerDevice, 101); err != nil || n != 0 {
+				t.Fatalf("CountDeviceHistoryRequests(101) = %d, %v; want none from a later start", n, err)
+			}
+			if n, err := repo.CountDeviceHistoryRequests(ctx, f.channel, id.New(), 0); err != nil || n != 0 {
+				t.Fatalf("CountDeviceHistoryRequests of another device = %d, %v; want none", n, err)
+			}
 			if n, err := repo.ExpireChannelHistoryRequests(ctx, f.channel); err != nil || n != 3 {
 				t.Fatalf("ExpireChannelHistoryRequests = %d, %v; want the three not done", n, err)
 			}

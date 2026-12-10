@@ -40,7 +40,21 @@ import (
 //     before this commit, or this membership already raised a request (a sibling device joining
 //     later);
 //   - D existed when U gained the channel: devices.created at or before the membership start (a new
-//     device of a member restores from its own archive instead).
+//     device of a member beside a live sibling has the history there, or restores from its own
+//     archive).
+//
+// A returning device (Task 12, alpha.30; Jonas 2026-12-10, "Yes, share up to depth") is the
+// exception to the last three rules: in a community text channel (never a DM or group DM, where
+// the sharer's proof of newness, history_joined_at, is the protection), when U holds view_channel
+// and read_history and no unrevoked device of U other than those this commit added holds a leaf of
+// the group, D (unrevoked, not quarantined) raises one request though U's membership predates the
+// group or D. It is keyed at the commit's time (membership_added = created), so it never collides
+// with the membership's own key, and is raised only while no request of D in the channel is keyed
+// at or after the membership start: a resync or a re-sent Add raises nothing more. It holds while U
+// keeps a membership that started no later than the request, and its fingerprint window never
+// reaches before that start. An account that predates archives has no other way back to its
+// history; the cost Jonas accepted is that a stolen password and second factor that enrol a device
+// get the same.
 //
 // The membership start is the person's channel_members.added when they hold a row for the channel,
 // taken no earlier than their community membership; else, for a community channel, when they joined
@@ -283,7 +297,8 @@ type fingerprintItem struct {
 // it was raised for; any other caller, and a channel whose policy is 0, gets 404. group is the
 // request's group, bounded below the join commit's epoch, or an earlier text group of the channel
 // that closed before the request; anything else is 404, a malformed or missing one 400. Rows start
-// at the channel's depth counted back from the request (all of them for −1), from seq `from`, at
+// at the channel's depth counted back from the request (all of them for −1), for a returning
+// device's request (Task 12) never before the joiner's membership start, from seq `from`, at
 // most limit (1 to 1000, default 1000) in seq order, and leave out history envelopes (class 2,
 // ruling R80). The rows outlive the ciphertext: retention never removes them.
 func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +330,7 @@ func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "read history fingerprints", notFound(err))
 		return
 	}
-	holds, err := h.joinerHolds(ctx, NewResolver(h.repo), ch, req)
+	holds, start, err := h.joinerHolds(ctx, NewResolver(h.repo), ch, req)
 	if err != nil {
 		h.fail(w, r, "read history fingerprints", err)
 		return
@@ -360,6 +375,11 @@ func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
 	if depth > 0 {
 		since = req.Created - depth*86400
 	}
+	if returningRequest(ch, req, start) {
+		// Task 12: a returning device's window never reaches before its person's real membership
+		// start. A newcomer's request (keyed at that start) keeps the depth before the join.
+		since = max(since, start)
+	}
 	limit := min(max(queryLimit(r, "limit", historyFingerprintsMax), 1), historyFingerprintsMax)
 	rows, err := h.repo.ListHistoryFingerprints(ctx, gid, queryFrom(r, "from"), since, below, limit)
 	if err != nil {
@@ -379,6 +399,19 @@ func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
 // isPrivateChannel reports whether ch is a DM or a group DM: its participants answer its requests.
 func isPrivateChannel(ch store.ChannelRow) bool {
 	return ch.CommunityID == nil && (ch.Kind == ChannelDM || ch.Kind == ChannelGroupDM)
+}
+
+// communityChannel reports whether ch is a community text channel, never a DM or group DM: only
+// there is a device returning (Task 12, the package comment).
+func communityChannel(ch store.ChannelRow) bool {
+	return ch.CommunityID != nil && ch.Kind == ChannelText && !isPrivateChannel(ch)
+}
+
+// returningRequest reports whether req is a returning device's (Task 12): a community channel's,
+// keyed at its own creation (MembershipAdded == Created), after start, the membership start the
+// joiner holds now. A membership's own request is keyed at that start instead.
+func returningRequest(ch store.ChannelRow, req store.HistoryRequestRow, start int64) bool {
+	return communityChannel(ch) && req.MembershipAdded == req.Created && start < req.MembershipAdded
 }
 
 // historyCapable reports whether ch is a channel whose history can be shared: a live E2EE
@@ -446,6 +479,8 @@ type joinerVerdict struct {
 	ok      bool
 	start   int64
 	fromRow bool
+	// returning is a returning device's person (Task 12, the package comment).
+	returning bool
 }
 
 // verdictOf answers whether user may be shared the channel's history, and their membership start.
@@ -505,6 +540,28 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 			heldBefore[m.UserID] = true
 		}
 	}
+	// The people whose unrevoked device, not one this commit added, holds a leaf: a live sibling.
+	// Only a community channel's joiners are looked at (a returning device, the package comment).
+	liveBefore := map[id.ID]bool{}
+	if communityChannel(ch) {
+		joiners := make(map[id.ID]bool, len(devices))
+		for _, m := range devices {
+			joiners[m.UserID] = true
+		}
+		for _, m := range current {
+			if added[m.DeviceID] || !joiners[m.UserID] || liveBefore[m.UserID] {
+				continue
+			}
+			dev, err := tx.GetDevice(ctx, m.DeviceID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+			case err != nil:
+				return err
+			case dev.RevokedAt == nil:
+				liveBefore[m.UserID] = true
+			}
+		}
+	}
 	res := NewResolver(tx)
 	now := h.clk.Now().Unix()
 	users := map[id.ID]joinerVerdict{}
@@ -515,6 +572,10 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 			if err != nil {
 				return err
 			}
+			// Task 12: a person who may be shared the channel's history, holding no live sibling leaf
+			// of its group, is returning: their new device raises a request though they held the
+			// channel before the group or the device existed. Never in a DM or group DM.
+			v.returning = v.ok && communityChannel(ch) && !liveBefore[m.UserID]
 			if v.ok && v.start < g.Created {
 				v.ok = false // the person held the channel before its group existed
 			}
@@ -535,7 +596,7 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 			}
 			users[m.UserID] = v
 		}
-		if !v.ok {
+		if !v.ok && !v.returning {
 			continue
 		}
 		dev, err := tx.GetDevice(ctx, m.DeviceID)
@@ -545,7 +606,26 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 		if err != nil {
 			return err
 		}
-		if dev.UserID != m.UserID || dev.Created > v.start {
+		if dev.UserID != m.UserID {
+			continue
+		}
+		key := v.start
+		switch {
+		case v.ok && dev.Created <= v.start:
+			// The device existed when the person gained the channel: the membership's request.
+		case v.returning && dev.RevokedAt == nil && dev.QuarantinedAt == nil:
+			// A returning device: one request per device and membership, keyed at now (so it never
+			// collides with the membership's own key). A resync or a re-sent Add finds it, in any
+			// state, and raises nothing more.
+			n, err := tx.CountDeviceHistoryRequests(ctx, ch.ID, m.DeviceID, v.start)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				continue
+			}
+			key = now
+		default:
 			continue
 		}
 		if !v.fromRow {
@@ -558,7 +638,7 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 		}
 		if _, err := tx.PutHistoryRequest(ctx, store.HistoryRequestRow{
 			RequestID: id.New(), ChannelID: ch.ID, GroupID: g.GroupID, JoinerUser: m.UserID,
-			JoinerDevice: m.DeviceID, JoinEpoch: epoch, MembershipAdded: v.start, Created: now,
+			JoinerDevice: m.DeviceID, JoinEpoch: epoch, MembershipAdded: key, Created: now,
 		}); err != nil {
 			return err
 		}
@@ -762,23 +842,25 @@ func (h *HistoryRequests) sharerRequest(r *http.Request) (store.HistoryRequestRo
 }
 
 // joinerHolds answers whether the request's joiner still holds the channel under the membership
-// the request was raised for (the same membership start), with view_channel and read_history.
-func (h *HistoryRequests) joinerHolds(ctx context.Context, res *Resolver, ch store.ChannelRow, req store.HistoryRequestRow) (bool, error) {
+// the request was raised for, with view_channel and read_history: the same membership start, or,
+// for a returning device's request (Task 12), a start no later than the request. It also answers
+// that start.
+func (h *HistoryRequests) joinerHolds(ctx context.Context, res *Resolver, ch store.ChannelRow, req store.HistoryRequestRow) (bool, int64, error) {
 	if !historyCapable(ch) {
-		return false, nil
+		return false, 0, nil
 	}
 	start, member, _, err := membershipStart(ctx, h.repo, ch, req.JoinerUser)
 	if err != nil || !member {
-		return false, err
+		return false, 0, err
 	}
-	if start != req.MembershipAdded {
-		return false, nil // a lost and regained channel is a newer membership, with its own request
+	if start != req.MembershipAdded && !returningRequest(ch, req, start) {
+		return false, 0, nil // a lost and regained channel is a newer membership, with its own request
 	}
 	bits, err := res.Resolve(ctx, req.JoinerUser, ch)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return bits.Has(PermViewChannel | PermReadHistory), nil
+	return bits.Has(PermViewChannel | PermReadHistory), start, nil
 }
 
 // claim is POST /v1/history/requests/{id}/claim -> 200 [claim_expires]. 409 E_CONFLICT when
@@ -807,7 +889,7 @@ func (h *HistoryRequests) claim(w http.ResponseWriter, r *http.Request) {
 	}
 	holds := depth != 0
 	if holds {
-		if holds, err = h.joinerHolds(ctx, NewResolver(h.repo), ch, req); err != nil {
+		if holds, _, err = h.joinerHolds(ctx, NewResolver(h.repo), ch, req); err != nil {
 			h.fail(w, r, "claim history request", err)
 			return
 		}
@@ -979,7 +1061,7 @@ func (h *HistoryRequests) get(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "read history request", notFound(err))
 		return
 	}
-	holds, err := h.joinerHolds(ctx, NewResolver(h.repo), ch, req)
+	holds, _, err := h.joinerHolds(ctx, NewResolver(h.repo), ch, req)
 	if err != nil {
 		h.fail(w, r, "read history request", err)
 		return
@@ -1048,7 +1130,7 @@ func (h *HistoryRequests) Sweep(ctx context.Context) error {
 			}
 			holds := false
 			if ch != nil {
-				if holds, err = h.joinerHolds(ctx, res, *ch, req); err != nil {
+				if holds, _, err = h.joinerHolds(ctx, res, *ch, req); err != nil {
 					return err
 				}
 			}
