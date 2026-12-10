@@ -971,11 +971,21 @@ mod tests {
         }
     }
 
-    /// A name typed in the thread's composer is posted as its mention token, as the channel's composer posts it.
-    #[gpui::test]
-    fn the_thread_composer_posts_mentions_as_tokens(cx: &mut TestAppContext) {
+    /// A window with a thread open in a channel whose only other member is "mira": its pane, the view it draws, the thread,
+    /// her id, and what the pane sends.
+    #[allow(clippy::type_complexity)]
+    fn mira_pane(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<Blank>,
+        Entity<view::PaneView>,
+        SlotCx,
+        OpenThread,
+        UserId,
+        Rc<std::cell::RefCell<Vec<String>>>,
+        gpui::Subscription,
+    ) {
         use dilla_client::state::threads::SEND_MESSAGES;
-        use gpui_component::input::InputEvent;
         cx.update(crate::install);
         let (mut open_ctx, channel) = channel_ctx(Some(SEND_MESSAGES | 1));
         let mira = UserId([9; 16]);
@@ -1010,11 +1020,27 @@ mod tests {
             .unwrap();
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = sent.clone();
-        let _keep = cx.update(|cx| {
+        let keep = cx.update(|cx| {
             cx.subscribe(&pane_a, move |_, e: &view::Sent, _| {
                 log.borrow_mut().push(e.1.clone())
             })
         });
+        (
+            a,
+            pane_a,
+            open_ctx,
+            OpenThread { channel, root },
+            mira,
+            sent,
+            keep,
+        )
+    }
+
+    /// A name typed in the thread's composer is posted as its mention token, as the channel's composer posts it.
+    #[gpui::test]
+    fn the_thread_composer_posts_mentions_as_tokens(cx: &mut TestAppContext) {
+        use gpui_component::input::InputEvent;
+        let (a, pane_a, _, _, mira, sent, _keep) = mira_pane(cx);
         a.update(cx, |_, window, cx| {
             pane_a.read(cx).input().update(cx, |s, cx| {
                 s.set_value("hej @mira", window, cx);
@@ -1027,6 +1053,77 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(sent.borrow().as_slice(), [format!("hej <@{}>", mira.hex())]);
+    }
+
+    /// A member picked from the thread's list, with Enter or with Tab, reads `@mira ` in the field and is posted as her
+    /// token; the send then leaves the list free to open for the next reply's `@` (the closed `@` of the pick is forgotten).
+    #[gpui::test]
+    fn a_picked_member_is_posted_as_a_token_and_the_list_opens_again(cx: &mut TestAppContext) {
+        use gpui_component::input::InputEvent;
+        let (a, pane_a, ctx, open, mira, sent, _keep) = mira_pane(cx);
+        let lines = |cx: &mut TestAppContext| {
+            a.update(cx, |_, window, cx| {
+                pane_a.update(cx, |p, cx| p.mention_lines(&ctx, open, window, cx).len())
+            })
+            .unwrap()
+        };
+        let value = |cx: &mut TestAppContext| {
+            a.update(cx, |_, _, cx| {
+                pane_a.read(cx).input().read(cx).value().to_string()
+            })
+            .unwrap()
+        };
+        let set = |cx: &mut TestAppContext, text: &'static str| {
+            a.update(cx, |_, window, cx| {
+                pane_a.read(cx).input().update(cx, |s, cx| {
+                    s.set_value(text, window, cx);
+                    // The caret follows the typing, at the end of the one line.
+                    s.set_cursor_position(
+                        gpui_component::input::Position {
+                            line: 0,
+                            character: text.chars().count() as u32,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        };
+        let enter = |cx: &mut TestAppContext| {
+            a.update(cx, |_, _, cx| {
+                pane_a.read(cx).input().update(cx, |_, cx| {
+                    cx.emit(InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    })
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // Enter picks the open list's line, and a second Enter sends it as her token.
+        set(cx, "hej @mi");
+        assert_eq!(lines(cx), 1, "the list is open");
+        enter(cx);
+        assert_eq!(value(cx), "hej @mira ", "Enter picks");
+        assert!(sent.borrow().is_empty(), "the pick sent nothing");
+        enter(cx);
+        assert_eq!(
+            sent.borrow().as_slice(),
+            [format!("hej <@{}> ", mira.hex())]
+        );
+        // The next reply's `@` opens the list again.
+        set(cx, "hej @mi");
+        assert_eq!(lines(cx), 1, "the list opens after the send");
+        // Tab picks as well.
+        let tabbed = a
+            .update(cx, |_, window, cx| {
+                pane_a.update(cx, |p, cx| p.mention_nav("tab", window, cx))
+            })
+            .unwrap();
+        assert!(tabbed);
+        assert_eq!(value(cx), "hej @mira ", "Tab picks");
     }
 
     /// Review C2: each window's thread pane reads and sends through its own shell's view. Window A (may send) drawn

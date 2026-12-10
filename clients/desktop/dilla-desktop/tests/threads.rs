@@ -375,6 +375,10 @@ fn an_at_in_the_thread_composer_opens_the_mention_list() {
         "Tab chooses and closes it"
     );
     assert!(
+        app.text_lines().iter().any(|l| l.text.contains("@mira ")),
+        "the field reads the chosen name"
+    );
+    assert!(
         app.element("thread-pane-box").is_some(),
         "Escape did not close the pane"
     );

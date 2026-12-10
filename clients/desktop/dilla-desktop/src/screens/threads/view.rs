@@ -373,6 +373,7 @@ impl PaneView {
                         crate::screens::composer::encode_for(&at_thread, &text)
                     }
                     crate::screens::commands::SendDecision::Handled => {
+                        self.mentions.reset();
                         input.update(cx, |s, cx| s.set_value("", window, cx));
                         if let Some(client) = &ctx.client {
                             client.threads().set_draft(open.root, "");
@@ -383,13 +384,16 @@ impl PaneView {
                     crate::screens::commands::SendDecision::Keep => return,
                 };
                 self.in_flight = true;
+                // A failed send puts back what was typed (`@name`), never the encoded tokens it was posted as.
+                let typed = input.read(cx).value().to_string();
+                self.mentions.reset();
                 input.update(cx, |s, cx| s.set_value("", window, cx));
                 if let Some(client) = ctx.client.clone() {
                     let done =
                         client
                             .threads()
                             .send_in_thread(open.channel, open.root, draft.clone());
-                    let (root, text) = (open.root, draft.clone());
+                    let (root, text) = (open.root, typed);
                     // The draft is cleared when the send has succeeded; a failed send puts the text back (ThreadView `send`).
                     cx.spawn_in(window, async move |this, cx| {
                         let sent = matches!(done.await, Ok(Ok(_)));
@@ -416,7 +420,7 @@ impl PaneView {
     /// The mention list's lines for the field now, over the thread's channel: empty while it is closed, while the composer is
     /// blocked, and while the `/` command list or a picked command's chips have the field (the two lists never show
     /// together).
-    fn mention_lines(
+    pub(super) fn mention_lines(
         &self,
         ctx: &crate::slots::SlotCx,
         open: OpenThread,
@@ -438,7 +442,12 @@ impl PaneView {
     }
 
     /// One navigation key offered to the mention list first; true when it was used (the caller stops the key there).
-    fn mention_nav(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mention_nav(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(ctx) = current(self.window, cx) else {
             return false;
         };
@@ -1291,17 +1300,6 @@ pub fn thread_body(
     }
 }
 
-/// Whether the composer whose field is `owner` shows a picked command's chips in place of its field.
-fn chips_open(
-    ctx: &crate::slots::SlotCx,
-    owner: &FocusHandle,
-    window: &Window,
-    cx: &mut gpui::App,
-) -> bool {
-    crate::screens::commands::chips::draft(ctx, owner, window.window_handle().window_id(), cx)
-        .is_some()
-}
-
 /// `ctx` aimed at `open`'s conversation: its channel, and the server that channel is in (a DM's thread has none). The pane
 /// is drawn only beside its own channel ([`super::open_of`]), so this is the shown server too; the community is still read
 /// from the thread's channel, so no command of the thread is planned or run under another server's roles and Bots. A
@@ -1683,7 +1681,7 @@ impl Render for PaneView {
         // composer is the one that reported the draft. Only the command list is drawn here: the emoji grid of
         // `slots::composer_popup` belongs to the channel's composer.
         let popup = crate::screens::commands::picker(&ctx, &focus, window, cx);
-        let mention_options = if popup.is_some() || chips_open(&ctx, &focus, window, cx) {
+        let mention_options = if popup.is_some() {
             Vec::new()
         } else {
             self.mention_lines(&ctx, open, window, cx)

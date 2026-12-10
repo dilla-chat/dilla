@@ -236,7 +236,7 @@ impl MentionPicker {
 
     /// The chosen line, for Enter.
     pub(crate) fn chosen(&self, options: &[MentionOption]) -> Option<MentionOption> {
-        options.get(self.active).cloned()
+        options.get(self.shown(options.len())).cloned()
     }
 
     /// The list's lines for the `@query` before the caret of `input`, over `slots`' channel: empty when it is closed.
