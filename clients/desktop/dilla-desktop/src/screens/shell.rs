@@ -1088,7 +1088,7 @@ impl ShellView {
             // An open thread hides the member list, so the button closes the thread and shows the list: toggling the hidden
             // flag would look dead and leave the list in the wrong state once the thread closes.
             AsideKind::Members => {
-                if false && crate::screens::threads::is_open(&self.slot_cx(), cx) {
+                if crate::screens::threads::is_open(&self.slot_cx(), cx) {
                     crate::screens::threads::close_thread(window, cx);
                     crate::screens::members::open_pane(wid, cx);
                 } else {

@@ -1452,27 +1452,27 @@ pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyEleme
         return None;
     }
     let ctx = u.ctx.clone()?;
-    Some(
-        div()
-            .id("members-pane")
-            // The shell's aside column is the pane's width and draws its border-left (`.d-app-shell__aside`).
-            .size_full()
-            .bg(color::BG_2)
-            .key_context("MembersPane")
-            .on_action(move |_: &keys::CloseCard, window, cx| {
-                let card = close_card(w, window, cx);
-                let menu = ui(w, cx).menu.take().is_some();
-                if menu && !card {
-                    cx.refresh_windows();
-                }
-                // Nothing here took the key: it goes on to the dialog drawn inside this pane (its Escape closes it).
-                if !card && !menu {
-                    cx.propagate();
-                }
-            })
-            .child(list_with_overlays(&ctx, community, true, window, cx))
-            .into_any_element(),
-    )
+    let pane = div()
+        .id("members-pane")
+        // The shell's aside column is the pane's width and draws its border-left (`.d-app-shell__aside`).
+        .size_full()
+        .bg(color::BG_2)
+        .key_context("MembersPane")
+        .on_action(move |_: &keys::CloseCard, window, cx| {
+            let card = close_card(w, window, cx);
+            let menu = ui(w, cx).menu.take().is_some();
+            if menu && !card {
+                cx.refresh_windows();
+            }
+            // Nothing here took the key: it goes on to the dialog drawn inside this pane (its Escape closes it).
+            if !card && !menu {
+                cx.propagate();
+            }
+        })
+        .child(list_with_overlays(&ctx, community, true, window, cx));
+    #[cfg(feature = "automation")]
+    let pane = pane.child(crate::automation::bounds_probe("members-pane"));
+    Some(pane.into_any_element())
 }
 
 /// Opens or closes this area's aside. The channel header's button (Task 8) calls it. Fixed signature.
@@ -1483,6 +1483,12 @@ pub fn toggle_pane(w: WindowId, cx: &mut App) {
         u.card = None;
         u.menu = None;
     }
+    cx.refresh_windows();
+}
+
+/// Opens this area's aside (never closes it): the header's Members button, pressed over an open thread.
+pub fn open_pane(w: WindowId, cx: &mut App) {
+    ui(w, cx).open = true;
     cx.refresh_windows();
 }
 

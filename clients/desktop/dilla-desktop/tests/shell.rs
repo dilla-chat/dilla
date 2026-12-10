@@ -826,3 +826,45 @@ fn parity_boot_store_lost() {
     )
     .unwrap_or_else(|e| panic!("boot/store-lost differs from its golden shot: {e}"));
 }
+
+/// The header's Members button shows the member list while a thread hides it: the thread closes and the list is drawn (an
+/// open thread used to leave the click looking dead).
+#[test]
+fn members_opens_over_an_open_thread() {
+    let mut app = launch("threads/selection-pane");
+    app.wait_idle();
+    app.click("thread-chip");
+    app.wait_idle();
+    assert!(
+        app.element("thread-pane-box").is_some(),
+        "the thread is open"
+    );
+    assert!(
+        app.element("members-pane").is_none(),
+        "the thread hides the member list"
+    );
+    app.click("header-members");
+    app.wait_idle();
+    assert!(
+        app.element("members-pane").is_some(),
+        "the member list is drawn"
+    );
+    assert!(
+        app.element("thread-pane-box").is_none(),
+        "the thread is closed"
+    );
+}
+
+/// The member list is open by default: its button closes it, then opens it again.
+#[test]
+fn members_toggles_closed_and_open() {
+    let mut app = launch("shell/categories");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "open by default");
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_none(), "closed");
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "open again");
+}
