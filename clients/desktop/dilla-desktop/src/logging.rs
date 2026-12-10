@@ -238,19 +238,20 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
     // `key=/home/x`: the value is the path.
     let key = core[lead..]
         .find('=')
-        .filter(|i| is_path(&core[lead + i + 1..]))
+        .filter(|i| is_path_like(&core[lead + i + 1..]))
         .map_or(0, |i| i + 1);
     let from = lead + key;
     let body = &core[from..];
-    if is_path(body) {
+    if is_path_like(body) {
         let quote = token[..from].chars().last().filter(|c| QUOTES.contains(c));
         if let Some(q) = quote {
-            // A quoted path ends at its closing quote, in this word or a later one.
-            if let Some(i) = token[from..].find(q) {
+            // A quoted path ends at its closing quote, in this word or a later one: a quote with only closing
+            // punctuation after it, so `'/home/Jane O'Neil/x'` is one path.
+            if let Some(i) = closing_quote(&token[from..], q) {
                 return Some((format!("{}<path>{}", &token[..from], &token[from + i..]), k));
             }
             for j in k + 1..tokens.len() {
-                if let Some(i) = text(j).find(q) {
+                if let Some(i) = closing_quote(text(j), q) {
                     return Some((format!("{}<path>{}", &token[..from], &text(j)[i..]), j));
                 }
             }
@@ -258,13 +259,15 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
         let mut last = k;
         let mut tail = &token[core.len()..];
         let tail_of = |t: &str| t.len() - t.trim_end_matches(TRAILING).len();
+        let mut capitalised = 0;
         // A word with a separator in the next three goes on the path, with the words before it
-        // (`C:\Program Files (x86)\x`, `/home/u/My Documents/x`).
-        while tail.is_empty() {
-            let Some(j) = (last + 1..tokens.len().min(last + 4)).find(|&j| has_separator(text(j)))
-            else {
+        // (`C:\Program Files (x86)\x`, `/home/u/My Documents/x`), also after closing punctuation
+        // (`C:\Users\Smith, John\x`, `C:\Users\J. Doe\x`) unless that word starts a path of its own (`/a, /b`).
+        while let Some(j) = (last + 1..tokens.len().min(last + 4)).find(|&j| has_separator(text(j)))
+        {
+            if !tail.is_empty() && is_path(text(j).trim_start_matches(LEADING)) {
                 break;
-            };
+            }
             last = j;
             let t = text(j);
             tail = &t[t.len() - tail_of(t)..];
@@ -277,6 +280,17 @@ fn redact_at(message: &str, tokens: &[(usize, usize)], k: usize) -> Option<(Stri
         {
             last = j;
             let t = text(j);
+            tail = &t[t.len() - tail_of(t)..];
+        }
+        // Then up to three capitalised words, for a last part without an extension (`C:\Users\Jane Doe`).
+        while tail.is_empty()
+            && last + 1 < tokens.len()
+            && text(last + 1).starts_with(|c: char| c.is_uppercase())
+            && capitalised < 3
+        {
+            capitalised += 1;
+            last += 1;
+            let t = text(last);
             tail = &t[t.len() - tail_of(t)..];
         }
         return Some((format!("{}<path>{tail}", &token[..from]), last));
@@ -305,12 +319,22 @@ fn has_separator(word: &str) -> bool {
     word.contains(['/', '\\'])
 }
 
-/// A word shaped like a file name (`File.txt`, `notes.tar.gz`), after one closing `)],:;'"`: no separator, and an
-/// extension after the last dot that holds a letter, so a version (`1.2`) or a source location (`main.rs:12`) is not.
+/// Where the closing quote `q` is in `word`: the first `q` with only closing punctuation after it.
+fn closing_quote(word: &str, q: char) -> Option<usize> {
+    word.match_indices(q)
+        .map(|(i, _)| i)
+        .find(|&i| word[i + 1..].chars().all(|c| TRAILING.contains(&c)))
+}
+
+/// A path, or any word with a `\` in it (`Doe\x`): a backslash outside a path is rare in a log line.
+fn is_path_like(t: &str) -> bool {
+    is_path(t) || t.contains('\\')
+}
+
+/// A word shaped like a file name (`File.txt`, `notes.tar.gz`), without its closing punctuation: no separator, and
+/// an extension after the last dot that holds a letter, so a version (`1.2`) or a source location (`main.rs:12`) is not.
 fn is_file_name(word: &str) -> bool {
-    let w = word
-        .strip_suffix([')', ']', ',', ':', ';', '\'', '"'])
-        .unwrap_or(word);
+    let w = word.trim_end_matches(TRAILING);
     !has_separator(w)
         && !w.contains(char::is_whitespace)
         && w.rsplit_once('.').is_some_and(|(name, ext)| {
@@ -338,6 +362,19 @@ fn is_address(t: &str) -> bool {
     let port = |p: &str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     if let Some(rest) = t.strip_prefix('[') {
         return rest.split_once(']').is_some_and(|(ip, after)| {
+            // A scope id (`[fe80::1%2]:443`, a Rust `SocketAddrV6`) may follow the address.
+            let ip = match ip.split_once('%') {
+                Some((a, zone))
+                    if !zone.is_empty()
+                        && zone.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        }) =>
+                {
+                    a
+                }
+                Some(_) => return false,
+                None => ip,
+            };
             ip.contains(':')
                 && ip
                     .bytes()
@@ -373,7 +410,7 @@ fn is_address(t: &str) -> bool {
 }
 
 /// An unbracketed IPv6 address, with an optional `/prefix`, a port after a compressed form (`2001:db8::1:50000`), or a
-/// `%zone`. With a `::`, each `:`-separated group is empty or 1 to 4 hex digits, so hex-only module paths (`db::add`,
+/// `%zone`. With exactly one `::`, each other group is 1 to 4 hex digits, so hex-only module paths (`db::add`,
 /// `e2e::a`) are hidden too; without one, it holds a decimal digit and has 8 groups. So times (`10:05:00`), module
 /// paths with other letters (`std::io::Error`), MAC addresses and hex words (`dead:beef`) are not addresses.
 fn is_bare_ipv6(t: &str) -> bool {
@@ -440,9 +477,14 @@ fn is_ipv6(t: &str) -> bool {
         gs.iter().all(|g| group(g)).then_some(gs.len())
     };
     if compressed {
-        // With a `::`, every group being empty or hex is enough (`fe80::`, `cafe::babe`, `e2e::1`): a Rust path
-        // with a non-hex letter or a long segment (`std::io`, `tests::bridge`) is kept, a hex-only one is hidden.
-        return t.split(':').all(|g| g.is_empty() || group(g));
+        // With one `::`, hex groups are enough (`fe80::`, `cafe::babe`, `e2e::1`): a Rust path with a non-hex letter
+        // or a long segment (`std::io`, `tests::bridge`) is kept, a hex-only one is hidden. `:::`, a second `::` or
+        // more than 8 groups is not an address.
+        return !t.contains(":::")
+            && t.split_once("::").is_some_and(|(l, r)| {
+                !r.contains("::")
+                    && matches!((side(l), side(r)), (Some(a), Some(b)) if a + b + v4 <= 8)
+            });
     }
     side(t).is_some_and(|n| n + v4 == 8)
 }
@@ -1055,8 +1097,7 @@ mod tests {
                 "<addr> and dilla_e2e::mls, then <addr> or <addr>",
             ),
             ("the :: operator", "the <addr> operator"),
-            ("fe80:::1 has three colons", "<addr> has three colons"),
-            ("1::2::3 has two gaps", "<addr> has two gaps"),
+            ("peer [fe80::1%2]:443 up", "peer <addr> up"),
         ] {
             assert_eq!(redact(input), want, "{input}");
         }
@@ -1069,6 +1110,8 @@ mod tests {
             "1:2:3:4:5:6:7 is seven groups",
             "mac 00:1a:2b:3c:4d:5e",
             "12345::1 has a five-digit group",
+            "fe80:::1 has three colons",
+            "1::2::3 has two gaps",
         ] {
             assert_eq!(redact(kept), kept, "{kept}");
         }
@@ -1094,6 +1137,31 @@ mod tests {
                 assert!(!out.contains(leak), "{leak} leaked from {line:?}: {out}");
             }
             assert!(out.starts_with("opened ") && out.ends_with(" ok"), "{out}");
+        }
+    }
+
+    /// Known limit: a lowercase multi-word last part without an extension (`/home/u/my docs`) still shows its last
+    /// words, as nothing tells them from the prose after the path.
+    #[test]
+    fn path_ends_with_spaces_punctuation_and_quotes_are_hidden() {
+        for (input, want) in [
+            (r"opened C:\Users\Jane Doe ok", "opened <path> ok"),
+            ("/home/u/My Documents", "<path>"),
+            (r"\\server\share\My Folder", "<path>"),
+            (r"C:\x\My File", "<path>"),
+            ("opened /home/u/My Big File.txt.", "opened <path>."),
+            ("opened /home/u/My Big File.txt).", "opened <path>)."),
+            (
+                r#"opened "/home/u/My Big File.txt","#,
+                r#"opened "<path>","#,
+            ),
+            ("opened /home/u/My Big File.txt\",", "opened <path>\","),
+            (r"C:\Users\Smith, John\Documents\x", "<path>"),
+            (r"C:\Users\J. Doe\x", "<path>"),
+            ("'/home/Jane O'Neil/x'", "'<path>'"),
+            (r#""/home/a "/home/b/secret""#, r#""<path>""#),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
         }
     }
 
