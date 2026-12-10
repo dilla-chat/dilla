@@ -521,3 +521,158 @@ fn a_thread_command_posts_into_the_thread() {
     member.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Task 8 (Jonas, 2026-12-10: "cant react to replies in a thread"): the thread pane shows a reply's reaction chip, and a
+/// click on it reacts, a second click takes the reaction back (the same flow as the log's
+/// `app_chip_click_toggles_the_reaction` in `reactions.rs`, on a reply).
+#[test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+fn a_chip_in_the_thread_pane_toggles_the_reaction() {
+    use dilla_client::state::CommunityId;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("t8-thread-react", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", "t8"));
+    let bea = rt.block_on(world::sign_up(&host, &invite, "bea", "Bea", "t8"));
+    let community = CommunityId(world::community(&host, &ada, "Midgard", &[&bea]));
+    world::clear_session(&ada);
+    world::clear_session(&bea);
+    let member = rt.block_on(world::start(&bea));
+    let state = rt.block_on(world::wait_for(
+        &member,
+        Duration::from_secs(30),
+        "bea's channel list",
+        |s| s.channel_named(community, "general").is_some(),
+    ));
+    let general = state.channel_named(community, "general").unwrap().id;
+    rt.block_on(member.open_channel(general)).unwrap().unwrap();
+    let dir = std::env::temp_dir().join(format!("t8-thread-react-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = Driver::launch(&dir);
+    app.wait_for("onboarding-signin", Duration::from_secs(30));
+    app.click("onboarding-signin");
+    app.wait_for("signin-server", Duration::from_secs(30));
+    app.type_text("signin-server", &host.public);
+    app.press("tab");
+    app.type_focused(&ada.username);
+    app.press("tab");
+    app.type_focused(world::PASSWORD);
+    app.press("enter");
+    app.wait_for("signin-code", Duration::from_secs(30));
+    let code = ada.next_code(&host);
+    app.type_text("signin-code", &code);
+    app.click("signin-verify");
+    app.wait_for("signin-key", Duration::from_secs(30));
+    app.type_text("signin-key", &ada.recovery_key);
+    app.click("signin-add");
+    app.wait_for("signin-open", Duration::from_secs(60));
+    app.click("signin-open");
+    app.wait_for("channel-general", Duration::from_secs(60));
+    app.click("channel-general");
+    app.wait_for("composer", Duration::from_secs(30));
+    // Bea posts once the app's device is in the group: a device reads nothing from before it joined.
+    rt.block_on(member.send_text(general, "root".to_owned()))
+        .unwrap()
+        .unwrap();
+    let state = rt.block_on(world::wait_for(
+        &member,
+        Duration::from_secs(30),
+        "the root stored",
+        |s| {
+            s.timelines
+                .get(&general)
+                .is_some_and(|t| t.items.iter().any(|i| i.body == "root" && i.seq.is_some()))
+        },
+    ));
+    let root = state.timelines[&general]
+        .items
+        .iter()
+        .find(|i| i.body == "root")
+        .and_then(|i| i.msg_id)
+        .unwrap();
+    rt.block_on(
+        member
+            .threads()
+            .send_in_thread(general, root, "first reply".to_owned()),
+    )
+    .unwrap()
+    .expect("queued");
+    drop(member.threads().open(general, root));
+    let state = rt.block_on(world::wait_for(
+        &member,
+        Duration::from_secs(60),
+        "the reply stored in bea's thread",
+        |s| {
+            s.threads
+                .threads
+                .get(&root)
+                .is_some_and(|d| d.replies.iter().any(|r| r.seq.is_some()))
+        },
+    ));
+    let reply = state.threads.threads[&root]
+        .replies
+        .iter()
+        .find(|r| r.seq.is_some())
+        .unwrap()
+        .clone();
+    // The app reads the stored reply under its sequence number (Bea's own copy still carries its outbox key).
+    let key = format!("s{}", reply.seq.unwrap());
+    let msg = reply.msg_id;
+    // Bea reacts to her own reply; the app's pane shows the chip.
+    rt.block_on(member.reactions().react(general, msg.unwrap(), "👍", true))
+        .unwrap()
+        .expect("queued");
+    app.wait_for("thread-chip", Duration::from_secs(60));
+    app.click("thread-chip");
+    app.wait_for("thread-composer", SOON);
+    let chip = format!("thread-reaction-{key}-0");
+    app.wait_for(&chip, Duration::from_secs(60));
+    let seen = |want: Vec<(String, u32, bool)>| {
+        let w = want.clone();
+        rt.block_on(world::wait_for(
+            &member,
+            Duration::from_secs(30),
+            &format!("bea to see {want:?}"),
+            move |s| {
+                s.threads
+                    .threads
+                    .get(&root)
+                    .and_then(|d| d.replies.iter().find(|r| r.msg_id == msg))
+                    .is_some_and(|i| {
+                        i.reactions
+                            .iter()
+                            .map(|r| (r.emoji.clone(), r.count, r.mine))
+                            .collect::<Vec<_>>()
+                            == w
+                    })
+            },
+        ));
+    };
+    app.click(&chip);
+    seen(vec![("👍".to_owned(), 2, true)]);
+    // The chip toggles on what the pane knows (`mine`): wait for it to show pressed, never a sleep.
+    let started = std::time::Instant::now();
+    loop {
+        let tree = app.a11y_tree();
+        if tree.by_role("Button").any(|n| {
+            n.toggled.as_deref() == Some("True") && n.name().is_some_and(|l| l.contains(", 2"))
+        }) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the pane never showed the chip pressed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.click(&chip);
+    seen(vec![("👍".to_owned(), 1, true)]);
+    drop(app);
+    member.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

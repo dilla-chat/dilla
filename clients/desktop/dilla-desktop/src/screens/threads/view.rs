@@ -113,6 +113,8 @@ pub fn row_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<&'static str> 
     };
     // Mark unread is on every stored message (the pane leaves it off the root, which is no reply of the thread).
     out.push(crate::screens::messages::actions::MARK_UNREAD);
+    // React is on every stored message, the root's too (the log's own rule, `reactions::message_actions`).
+    out.push(REACT);
     out
 }
 
@@ -166,6 +168,22 @@ fn tool(selector: String, button: IconButton) -> impl IntoElement {
         .id(id)
         .debug_selector(move || selector.clone())
         .child(button)
+}
+
+/// The pane's React action (the toolbar's button and the menu's entry).
+pub(super) const REACT: &str = "react";
+
+/// The thread pane's React on `item`: the emoji grid of the pane's own target opens, and Escape returns the focus to what
+/// asked.
+pub fn react_row(
+    ctx: &crate::slots::SlotCx,
+    item: &TimelineItem,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    if let Some(action) = crate::screens::reactions::thread_message_actions(item).first() {
+        (action.run)(ctx, window, cx);
+    }
 }
 
 /// The thread pane's Edit on `item`: the messages area's editor opens on it (one editor per window), in its place.
@@ -705,10 +723,19 @@ impl PaneView {
         }
         // A Bot's poll post has its card under the body (MessageItem mounts `PollCard` in a thread as in the log).
         let column = dilla_desktop_ui::components::threads::thread_row::body_width(pane_width);
-        if let Some(e) =
-            crate::screens::commands::poll_card_in_width(item, ctx, thread, column, window, cx)
-        {
-            row = row.extra(e.element, e.height);
+        let poll =
+            crate::screens::commands::poll_card_in_width(item, ctx, thread, column, window, cx);
+        // The reactions under it (and the open grid), wrapped in the pane's text column.
+        let reactions =
+            crate::screens::reactions::thread_reaction_bar(item, ctx, column, window, cx);
+        if poll.is_some() || reactions.is_some() {
+            // The row's own gap sits above the first part, so that part is the slot and the next one follows it.
+            let (slot, rest) = match poll {
+                Some(poll) => (Some(poll), reactions),
+                None => (reactions, None),
+            };
+            let (element, height) = crate::slots::stack_after(slot, rest);
+            row = row.extra(element, height);
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
         let editing = ui.as_ref().and_then(|ui| {
@@ -821,6 +848,21 @@ impl PaneView {
                             cx,
                         )
                     }),
+                ));
+            }
+            if actions.contains(&REACT) {
+                let (react_ctx, react_item) = (ctx.clone(), item.clone());
+                let react = format!("thread-react-{}", item.key);
+                toolbar = toolbar.child(tool(
+                    react.clone(),
+                    IconButton::new(
+                        SharedString::from(react),
+                        IconName::SmilePlus,
+                        t("shell.message.react"),
+                    )
+                    .size(IconButtonSize::S28)
+                    .tab_stop(focused_in)
+                    .on_click(move |_, window, cx| react_row(&react_ctx, &react_item, window, cx)),
                 ));
             }
             // Over the body's first line: a press on a button is the button's, not a selection's.

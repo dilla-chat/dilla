@@ -612,7 +612,7 @@ pub(crate) fn pane_entries(
     let Some(channel) = ctx.channel else {
         return out;
     };
-    for id in [MARK_UNREAD, "edit", "delete", MODERATE_REMOVE] {
+    for id in [MARK_UNREAD, "edit", "delete", MODERATE_REMOVE, "react"] {
         if !offered.contains(&id) {
             continue;
         }
@@ -639,6 +639,12 @@ pub(crate) fn pane_entries(
                 "shell.message.delete",
                 true,
                 Rc::new(move |window, cx| view::delete_row(channel, &item, window, cx)),
+            ),
+            "react" => entry(
+                id,
+                "shell.message.react",
+                false,
+                Rc::new(move |window, cx| view::react_row(&ctx, &item, window, cx)),
             ),
             _ => entry(
                 id,
@@ -800,17 +806,17 @@ mod tests {
         let (ctx, _) = channel_ctx(None);
         assert_eq!(
             ids_of(&pane_entries(&own, &ctx, Some(root))),
-            ["copy-text", "mark-unread", "edit", "delete"]
+            ["copy-text", "mark-unread", "edit", "delete", "react"]
         );
         // The root row (the thread's own message) has no Mark unread.
         assert_eq!(
             ids_of(&pane_entries(&own, &ctx, Some(MessageId([7; 16])))),
-            ["copy-text", "edit", "delete"]
+            ["copy-text", "edit", "delete", "react"]
         );
         let other = item(TimelineItemState::Ok, "hello there");
         assert_eq!(
             ids_of(&pane_entries(&other, &ctx, Some(root))),
-            ["copy-text", "mark-unread"]
+            ["copy-text", "mark-unread", "react"]
         );
         // The community's owner holds every bit, manage_messages included.
         let (mut moderator, _) = channel_ctx(None);
@@ -825,7 +831,7 @@ mod tests {
         moderator.state = Arc::new(state);
         assert_eq!(
             ids_of(&pane_entries(&other, &moderator, Some(root))),
-            ["copy-text", "mark-unread", "moderateRemove"]
+            ["copy-text", "mark-unread", "moderateRemove", "react"]
         );
         // Copy text is the row's text; a pending row offers only that.
         assert_eq!(
@@ -1364,12 +1370,12 @@ mod tests {
         own.own = true;
         assert_eq!(
             view::row_actions(&own, None),
-            ["edit", "delete", "mark-unread"]
+            ["edit", "delete", "mark-unread", "react"]
         );
         // Mark unread is on every stored message, another's included.
         assert_eq!(
             view::row_actions(&item(TimelineItemState::Ok, "theirs"), None),
-            ["mark-unread"]
+            ["mark-unread", "react"]
         );
         let mut pending = own.clone();
         pending.state = TimelineItemState::Pending;
@@ -1386,19 +1392,22 @@ mod tests {
         let theirs = item(TimelineItemState::Ok, "theirs");
         assert_eq!(
             view::row_actions(&theirs, Some(manage)),
-            ["moderateRemove", "mark-unread"]
+            ["moderateRemove", "mark-unread", "react"]
         );
         assert_eq!(
             view::row_actions(&theirs, None),
-            ["mark-unread"],
+            ["mark-unread", "react"],
             "unknown bits"
         );
-        assert_eq!(view::row_actions(&theirs, Some(0)), ["mark-unread"]);
+        assert_eq!(
+            view::row_actions(&theirs, Some(0)),
+            ["mark-unread", "react"]
+        );
         let mut own = theirs.clone();
         own.own = true;
         assert_eq!(
             view::row_actions(&own, Some(manage)),
-            ["edit", "delete", "mark-unread"]
+            ["edit", "delete", "mark-unread", "react"]
         );
     }
 
@@ -1741,5 +1750,105 @@ mod tests {
             pane.read_with(vcx, |p, _| p.log_remounts(root)),
             "closing the pane unmounts its log"
         );
+    }
+
+    /// A reply with reactions `👍 x2 (mine)` in the open thread `root` of `channel`, as `read_thread` fills it.
+    fn thread_with_reaction(channel: ChannelId, root: MessageId) -> (AppState, TimelineItem) {
+        let mut reply = item(TimelineItemState::Ok, "a reply");
+        reply.key = "s2".into();
+        reply.msg_id = Some(MessageId([8; 16]));
+        reply.seq = Some(2);
+        reply.reactions = vec![dilla_client::state::messages::Reaction {
+            emoji: "\u{1F44D}".into(),
+            count: 2,
+            mine: true,
+            reactors: Vec::new(),
+        }];
+        let mut s = AppState::default();
+        s.threads.open = Some(OpenThread { channel, root });
+        s.threads.threads.insert(
+            root,
+            dilla_client::state::threads::ThreadData {
+                channel,
+                root: None,
+                replies: vec![reply.clone()],
+                has_earlier: false,
+                count: 1,
+            },
+        );
+        (s, reply)
+    }
+
+    /// Task 8: a reply with a reaction has a bar in the pane: its chips are named as the log names them, and the bar's
+    /// height is counted in the row's extra height, in the pane's narrower column.
+    #[test]
+    fn a_reply_with_reactions_has_a_bar_counted_in_its_row() {
+        let (_, reply) = thread_with_reaction(ChannelId([3; 16]), MessageId([9; 16]));
+        let (ctx, _) = channel_ctx(None);
+        let chips = crate::screens::reactions::chips_of(&reply, &ctx);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].count, 2);
+        assert!(chips[0].mine);
+        assert_eq!(
+            chips[0].name.to_string(),
+            tf(
+                "shell.message.reaction",
+                &[
+                    (
+                        "name",
+                        crate::screens::reactions::emoji::reaction_name("\u{1F44D}").as_str()
+                    ),
+                    ("count", "2")
+                ]
+            )
+        );
+        let one_line = crate::screens::reactions::extent(&[40.0], 276.0);
+        assert!(one_line > 0.0);
+        assert_eq!(
+            crate::screens::reactions::extent(&[], 276.0),
+            0.0,
+            "no chips, no bar"
+        );
+        // Narrower than its chips: they wrap, so the bar is taller, and the row counts it with the 1px gap above.
+        let wrapped = crate::screens::reactions::extent(&[100.0, 100.0, 100.0], 150.0);
+        assert!(wrapped > one_line);
+        assert_eq!(
+            dilla_desktop_ui::components::threads::ThreadRow::extra_height(wrapped),
+            wrapped + 1.0
+        );
+    }
+
+    /// Task 8: a key held only by the open thread is found, and a chip the viewer already has turns off.
+    #[test]
+    fn a_reaction_on_a_reply_is_found_in_the_open_thread() {
+        let (channel, root) = (ChannelId([3; 16]), MessageId([9; 16]));
+        let (state, _) = thread_with_reaction(channel, root);
+        let change = crate::screens::reactions::picker::reaction_change;
+        assert_eq!(
+            change(&state, channel, "s2", "\u{1F44D}"),
+            Some((MessageId([8; 16]), false)),
+            "mine: turned off"
+        );
+        assert_eq!(
+            change(&state, channel, "s2", "\u{1F389}"),
+            Some((MessageId([8; 16]), true))
+        );
+        assert_eq!(change(&state, channel, "nope", "\u{1F44D}"), None);
+        assert_eq!(
+            change(&state, ChannelId([4; 16]), "s2", "\u{1F44D}"),
+            None,
+            "another channel's key"
+        );
+    }
+
+    /// Task 8: React is on a stored reply, not on a pending one.
+    #[test]
+    fn react_is_offered_on_a_stored_reply_only() {
+        let stored = item(TimelineItemState::Ok, "hi");
+        assert!(view::row_actions(&stored, None).contains(&"react"));
+        let mut pending = stored.clone();
+        pending.state = TimelineItemState::Pending;
+        pending.seq = None;
+        assert!(!view::row_actions(&pending, None).contains(&"react"));
     }
 }

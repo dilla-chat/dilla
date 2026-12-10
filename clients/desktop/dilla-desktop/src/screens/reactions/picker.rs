@@ -28,6 +28,9 @@ pub enum Target {
     Composer,
     /// A message's picker: a pick toggles that reaction on the message with this timeline key.
     Message { key: String },
+    /// A message's picker opened from the thread pane: the same toggle, but its own target, so the same message open in the
+    /// log and in the pane never holds two grids and Escape goes back to the surface that asked.
+    Thread { key: String },
 }
 
 struct Open {
@@ -176,7 +179,7 @@ pub fn close(window: &mut Window, cx: &mut App, restore: bool) {
 fn picked(target: &Target, ctx: &SlotCx, emoji: &str, window: &mut Window, cx: &mut App) {
     let open = picker(window, cx).open.take();
     match target {
-        Target::Message { key } => {
+        Target::Message { key } | Target::Thread { key } => {
             if let Some(back) = open.as_ref().and_then(|o| o.back.clone()) {
                 back.focus(window, cx);
             }
@@ -217,15 +220,32 @@ pub fn toggle(ctx: &SlotCx, key: &str, emoji: &str) {
 /// [`toggle`] for a client and channel.
 pub fn toggle_on(client: &Rc<dilla_client::Client>, channel: ChannelId, key: &str, emoji: &str) {
     let state = client.state().borrow().clone();
-    let Some(item) = state
-        .timelines
-        .get(&channel)
-        .and_then(|t| t.items.iter().find(|i| i.key == key))
-    else {
+    let Some((msg, on)) = reaction_change(&state, channel, key, emoji) else {
         return;
     };
-    let Some(msg) = item.msg_id else { return };
-    let on = !item.reactions.iter().any(|r| r.emoji == emoji && r.mine);
     // The answer arrives when the fold is queued; the chip moves when the core folds it. A refusal is the core's.
     drop(client.reactions().react(channel, msg, emoji, on));
+}
+
+/// The message of timeline key `key` in `channel` (the channel's log, or else the open thread's root and replies) and
+/// whether reacting with `emoji` turns it on (`false` when the viewer's own reaction is already there).
+pub fn reaction_change(
+    state: &dilla_client::state::AppState,
+    channel: ChannelId,
+    key: &str,
+    emoji: &str,
+) -> Option<(dilla_client::state::MessageId, bool)> {
+    let logged = state
+        .timelines
+        .get(&channel)
+        .and_then(|t| t.items.iter().find(|i| i.key == key));
+    let item = logged.or_else(|| {
+        let data = state.threads.open_data().filter(|d| d.channel == channel)?;
+        data.root.iter().chain(&data.replies).find(|i| i.key == key)
+    })?;
+    let msg = item.msg_id?;
+    Some((
+        msg,
+        !item.reactions.iter().any(|r| r.emoji == emoji && r.mine),
+    ))
 }
