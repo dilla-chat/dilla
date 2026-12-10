@@ -2005,28 +2005,69 @@ impl ListView {
 
     /// Where the focus goes as the list draws: the row a closed thread came from, else (a list just opened) its first row,
     /// or its close button when there is none.
-    fn place_focus(&mut self, roots: &[MessageId], window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// `answered` says the read of the list has answered (a list with no rows is then empty, not still being read).
+    fn place_focus(
+        &mut self,
+        roots: &[MessageId],
+        answered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (back, first) = {
             let w = super::per_window(self.window, cx);
-            (w.list_focus.take(), w.list_focus_first)
+            (w.list_focus, w.list_focus_first)
         };
-        if let Some(root) = back
-            && let Some(handle) = self.row_focus.get(&root)
-        {
-            self.active = Some(root);
-            window.focus(handle, cx);
+        let place = focus_place(back, first, roots, answered);
+        if matches!(place, Place::Wait | Place::Nothing) {
             return;
         }
-        if first {
-            super::per_window(self.window, cx).list_focus_first = false;
-            match roots.first().and_then(|r| self.row_focus.get(r)) {
-                Some(handle) => {
-                    self.active = roots.first().copied();
+        let w = super::per_window(self.window, cx);
+        w.list_focus = None;
+        w.list_focus_first = false;
+        match place {
+            Place::Row(root) => {
+                if let Some(handle) = self.row_focus.get(&root) {
+                    self.active = Some(root);
                     window.focus(handle, cx);
                 }
-                None => window.focus(&self.close_focus, cx),
             }
+            _ => window.focus(&self.close_focus, cx),
         }
+    }
+}
+
+/// Where a list takes the focus as it draws.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Nothing asked for it.
+    Nothing,
+    /// A row.
+    Row(MessageId),
+    /// The close button: the list is empty.
+    Close,
+    /// The list was opened before its read answered: the request is kept until its rows (or its emptiness) are known.
+    Wait,
+}
+
+/// A closed thread's row (`back`) takes the focus, else (a list just opened, `first`) the first row. A row that is gone
+/// falls back to the first, and a list with no rows to the close button once its read has answered.
+pub(super) fn focus_place(
+    back: Option<MessageId>,
+    first: bool,
+    roots: &[MessageId],
+    answered: bool,
+) -> Place {
+    if back.is_none() && !first {
+        return Place::Nothing;
+    }
+    if let Some(root) = back.filter(|r| roots.contains(r)) {
+        return Place::Row(root);
+    }
+    match roots.first() {
+        Some(root) => Place::Row(*root),
+        None if answered => Place::Close,
+        None => Place::Wait,
     }
 }
 
@@ -2057,7 +2098,8 @@ impl Render for ListView {
             .active
             .filter(|a| roots.contains(a))
             .or_else(|| roots.first().copied());
-        self.place_focus(&roots, window, cx);
+        let answered = ctx.client.is_none() || ctx.state.threads.list.contains_key(&channel);
+        self.place_focus(&roots, answered, window, cx);
         let rows: Vec<gpui::AnyElement> = entries
             .iter()
             .enumerate()
@@ -2296,6 +2338,34 @@ mod tests {
             has_earlier,
             count: 0,
         }
+    }
+
+    /// A closed thread's row takes the focus; a row that is gone falls back to the first, and a list with none to the close
+    /// button; a list opened before its read answered keeps asking until rows (or an empty answer) arrive.
+    #[test]
+    fn the_list_places_its_focus() {
+        let (a, b, gone) = (MessageId([1; 16]), MessageId([2; 16]), MessageId([3; 16]));
+        let rows = [a, b];
+        assert_eq!(focus_place(None, false, &rows, true), Place::Nothing);
+        assert_eq!(focus_place(Some(b), false, &rows, true), Place::Row(b));
+        assert_eq!(focus_place(None, true, &rows, true), Place::Row(a));
+        assert_eq!(
+            focus_place(Some(gone), false, &rows, true),
+            Place::Row(a),
+            "a gone row"
+        );
+        assert_eq!(focus_place(Some(gone), false, &[], true), Place::Close);
+        assert_eq!(
+            focus_place(None, true, &[], true),
+            Place::Close,
+            "answered empty"
+        );
+        assert_eq!(
+            focus_place(None, true, &[], false),
+            Place::Wait,
+            "not answered yet"
+        );
+        assert_eq!(focus_place(Some(a), true, &[], false), Place::Wait);
     }
 
     /// The button follows `has_earlier` and is disabled while a page is being read.

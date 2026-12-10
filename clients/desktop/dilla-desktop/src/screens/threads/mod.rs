@@ -165,10 +165,10 @@ pub fn sync(ctx: &SlotCx, window: &Window, cx: &mut App) {
     ui(cx).windows.retain(|w, _| *w == here || live.contains(w));
     let before = per_window(here, cx).ctx.as_ref().and_then(|c| c.channel);
     if before != ctx.channel {
-        // The list belongs to the channel it listed.
-        let w = per_window(here, cx);
-        w.list = None;
-        w.via_list = None;
+        // The list belongs to the channel it listed, and so do the focus the list and its thread were to take.
+        if let Some(listed) = reset_list(here, cx) {
+            unlist_if_unused(ctx, listed, cx);
+        }
         left_conversation(ctx, before, cx);
     }
     per_window(here, cx).ctx = Some(ctx.clone());
@@ -236,8 +236,36 @@ fn original_gone(ctx: &SlotCx, target: &ReplyTarget) -> bool {
 
 /// Lets go of `window`'s part as it closes (`windows::on_closed`): its pane and the view (with its client) it held.
 pub fn window_closed(window: WindowId, cx: &mut App) {
-    if cx.has_global::<Ui>() {
-        ui(cx).windows.remove(&window);
+    if cx.has_global::<Ui>()
+        && let Some(gone) = ui(cx).windows.remove(&window)
+        && let (Some(channel), Some(ctx)) = (gone.list, gone.ctx)
+    {
+        unlist_if_unused(&ctx, channel, cx);
+    }
+}
+
+/// Forgets what `window` shows of the list: the channel it listed, the thread opened from it and the focus either was to
+/// take. Answers the channel it listed.
+fn reset_list(window: WindowId, cx: &mut App) -> Option<ChannelId> {
+    let w = per_window(window, cx);
+    w.via_list = None;
+    w.list_focus = None;
+    w.list_focus_first = false;
+    w.pane_focus = false;
+    w.list.take()
+}
+
+/// No window of `ctx`'s client shows `channel`'s list any more: the client stops reading it on a refresh.
+fn unlist_if_unused(ctx: &SlotCx, channel: ChannelId, cx: &mut App) {
+    let Some(client) = &ctx.client else {
+        return;
+    };
+    let used = ui(cx)
+        .windows
+        .values()
+        .any(|w| w.list == Some(channel) && w.ctx.as_ref().is_some_and(|c| same_client(c, ctx)));
+    if !used {
+        client.threads().unlist(channel);
     }
 }
 
@@ -285,13 +313,22 @@ pub(crate) fn replying_of(ctx: &SlotCx, cx: &mut App) -> Option<ReplyTarget> {
 
 /// Opens the thread of `root` in `channel` (a chip, a search hit, a mention).
 pub fn open_thread(channel: ChannelId, root: MessageId, ctx: &SlotCx, cx: &mut App) {
-    // Whatever list was shown gives way, and the thread closes back to where it was opened from, not to the list.
-    for w in ui(cx).windows.values_mut() {
-        if w.ctx.as_ref().is_some_and(|c| same_client(c, ctx)) {
-            w.list = None;
-            w.via_list = None;
-        }
+    // The list this channel's windows showed gives way, and the thread closes back to where it was opened from, not to the
+    // list. A window of the same client on another channel keeps its own.
+    let windows: Vec<WindowId> = ui(cx)
+        .windows
+        .iter()
+        .filter(|(_, w)| {
+            w.ctx
+                .as_ref()
+                .is_some_and(|c| same_client(c, ctx) && c.channel == Some(channel))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in windows {
+        reset_list(id, cx);
     }
+    unlist_if_unused(ctx, channel, cx);
     show_thread(channel, root, ctx, cx);
 }
 
@@ -331,12 +368,11 @@ fn open_from_list(root: MessageId, window: &mut Window, cx: &mut App) {
 /// Closes the aside, a thread or the list, with no way back to a list: the Members button does.
 pub fn close_aside(window: &mut Window, cx: &mut App) {
     let here = wid(window);
-    {
-        let w = per_window(here, cx);
-        w.via_list = None;
-        w.list = None;
-    }
+    let listed = reset_list(here, cx);
     close_thread(window, cx);
+    if let (Some(channel), Some(ctx)) = (listed, current(here, cx)) {
+        unlist_if_unused(&ctx, channel, cx);
+    }
     cx.refresh_windows();
 }
 
@@ -371,10 +407,6 @@ pub fn close_thread(window: &mut Window, cx: &mut App) {
 
 /// The list's × and Escape: the list (or the thread shown over it) closes and the Threads button has the focus.
 fn close_list(window: &mut Window, cx: &mut App) {
-    close_list_for(window, cx);
-}
-
-fn close_list_for(window: &mut Window, cx: &mut App) {
     close_aside(window, cx);
     if let Some(button) = per_window(wid(window), cx).button.clone() {
         window.focus(&button, cx);
@@ -387,7 +419,7 @@ fn close_list_for(window: &mut Window, cx: &mut App) {
 pub fn toggle_pane(ctx: &SlotCx, window: &mut Window, cx: &mut App) {
     let here = wid(window);
     if is_open(ctx, here, cx) {
-        close_list_for(window, cx);
+        close_list(window, cx);
         return;
     }
     let Some(channel) = ctx.channel else {
@@ -1463,6 +1495,94 @@ mod tests {
             .expect("a chip handle")
         };
         assert_ne!(chip(a, cx), chip(b, cx), "each window has its own chip");
+    }
+
+    /// A window with the list open and focus requests pending, as the header button leaves it.
+    fn listing(window: WindowId, channel: ChannelId, cx: &mut App) {
+        let w = per_window(window, cx);
+        w.list = Some(channel);
+        w.via_list = Some(MessageId([5; 16]));
+        w.list_focus = Some(MessageId([5; 16]));
+        w.list_focus_first = true;
+        w.pane_focus = true;
+    }
+
+    fn quiet(window: WindowId, cx: &mut App) -> bool {
+        let w = per_window(window, cx);
+        w.list.is_none()
+            && w.via_list.is_none()
+            && w.list_focus.is_none()
+            && !w.list_focus_first
+            && !w.pane_focus
+    }
+
+    /// Moving to another channel closes the list (it belongs to the channel it listed) and drops the focus the list and its
+    /// thread were still to take, so the next list does not start with a stale request.
+    #[gpui::test]
+    fn a_channel_change_closes_the_list_and_forgets_its_focus(cx: &mut TestAppContext) {
+        let (ctx, x) = channel_ctx(None);
+        let other = SlotCx {
+            channel: Some(ChannelId([9; 16])),
+            ..ctx.clone()
+        };
+        let w = cx.add_window(|_, _| Blank);
+        w.update(cx, |_, window, cx| {
+            sync(&ctx, window, cx);
+            let id = wid(window);
+            listing(id, x, cx);
+            assert!(list_shown(&ctx, id, cx));
+            sync(&other, window, cx);
+            assert!(quiet(id, cx), "list and focus requests are gone");
+            assert!(!is_open(&other, id, cx));
+        })
+        .unwrap();
+    }
+
+    /// Closing the aside (the Members button, Escape, the header button) forgets the pending focus with the list.
+    #[gpui::test]
+    fn closing_the_aside_forgets_the_pending_focus(cx: &mut TestAppContext) {
+        let (ctx, x) = channel_ctx(None);
+        let w = cx.add_window(|_, _| Blank);
+        w.update(cx, |_, window, cx| {
+            sync(&ctx, window, cx);
+            let id = wid(window);
+            listing(id, x, cx);
+            close_aside(window, cx);
+            assert!(quiet(id, cx));
+        })
+        .unwrap();
+    }
+
+    /// Opening a thread (a chip, a hit) clears the list of this channel's windows only: another window of the same client
+    /// on another channel keeps its list.
+    #[gpui::test]
+    fn opening_a_thread_leaves_another_channels_window_its_list(cx: &mut TestAppContext) {
+        let (ctx_x, x) = channel_ctx(None);
+        let y = ChannelId([9; 16]);
+        let ctx_y = SlotCx {
+            channel: Some(y),
+            ..ctx_x.clone()
+        };
+        let a = cx.add_window(|_, _| Blank);
+        let b = cx.add_window(|_, _| Blank);
+        a.update(cx, |_, window, cx| sync(&ctx_x, window, cx))
+            .unwrap();
+        b.update(cx, |_, window, cx| sync(&ctx_y, window, cx))
+            .unwrap();
+        cx.update(|cx| {
+            listing(a.window_id(), x, cx);
+            listing(b.window_id(), y, cx);
+            open_thread(x, MessageId([7; 16]), &ctx_x, cx);
+            assert!(
+                quiet(a.window_id(), cx),
+                "the channel's own window gives way"
+            );
+            assert_eq!(
+                per_window(b.window_id(), cx).list,
+                Some(y),
+                "the other keeps its list"
+            );
+        });
     }
 
     /// Task 28 item 12 (ThreadView.tsx's MessageItem rows): an own, stored message of the thread offers Edit and Delete;

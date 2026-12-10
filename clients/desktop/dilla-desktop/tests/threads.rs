@@ -428,6 +428,50 @@ fn a_row_opens_its_thread_and_escape_returns_to_the_list() {
     assert_eq!(app.focused().as_deref(), Some("header-threads"));
 }
 
+/// The Threads button is pressed while the list is open, and again not once it is closed.
+#[test]
+fn the_threads_button_is_pressed_while_the_list_is_open() {
+    let mut app = launch("thread-list");
+    let pressed = |app: &mut Driver| {
+        app.a11y_tree()
+            .nodes
+            .iter()
+            .find(|n| n.role == "Button" && n.label.as_deref() == Some("Threads"))
+            .map(|n| n.toggled.clone())
+            .expect("the Threads button")
+    };
+    let before = pressed(&mut app);
+    app.click("header-threads");
+    app.wait_for("thread-list-row-0", SOON);
+    app.wait_idle();
+    let open = pressed(&mut app);
+    assert_ne!(
+        open, before,
+        "pressed while the list is open: {before:?} then {open:?}"
+    );
+    app.click("header-threads");
+    app.wait_idle();
+    assert_eq!(pressed(&mut app), before);
+}
+
+/// The button with a thread opened from the list closes both, and the focus is on the button.
+#[test]
+fn the_threads_button_closes_a_list_opened_thread_and_the_list() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-0", SOON);
+    app.press("enter");
+    app.wait_for("thread-close", SOON);
+    app.click("header-threads");
+    app.wait_idle();
+    assert!(app.element("thread-close").is_none(), "the thread closed");
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "and no list behind it"
+    );
+    assert_eq!(app.focused().as_deref(), Some("header-threads"));
+}
+
 /// A thread opened from a chip closes as before, back to its chip, with no list behind it.
 #[test]
 fn a_thread_opened_from_a_chip_closes_to_the_chip_not_the_list() {

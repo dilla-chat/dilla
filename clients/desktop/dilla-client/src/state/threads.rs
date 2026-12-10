@@ -100,11 +100,15 @@ pub struct ThreadState {
     /// The channel's thread list as the core gives it (latest reply first, at most 50), by channel; read for tracked
     /// channels ([`crate::features::threads::Threads::list`]).
     pub list: HashMap<ChannelId, Vec<ThreadListEntry>>,
+    /// The tracked channels whose list a window shows now: only these are read again on a refresh, since the list is a
+    /// GROUP BY over every reply of the channel ([`crate::features::threads::Threads::list`] and `unlist`).
+    pub listing: BTreeSet<ChannelId>,
     /// The threads read so far, by root: the open one, and (in a fixture) every one of the world.
     pub threads: HashMap<MessageId, ThreadData>,
     /// The open thread, or `None` while the aside is closed.
     pub open: Option<OpenThread>,
-    /// The thread the aside showed last: the header's "Threads" button reopens it directly (e2e Q9).
+    /// The thread the aside showed last ([`crate::features::threads::Threads::reopen_last`]; the header's Threads button
+    /// lists the channel's threads instead since alpha.30).
     pub last_open: Option<OpenThread>,
     /// The reply bar's target.
     pub replying: Option<ReplyTarget>,
