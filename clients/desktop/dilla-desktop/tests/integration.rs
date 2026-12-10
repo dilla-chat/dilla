@@ -609,6 +609,15 @@ fn an_unread_dm_lights_the_dms_tile_and_reading_it_clears_it(cx: &mut TestAppCon
         app.read_with(vcx, |a, _| a.shell().is_some())
     });
     let shell = shell_of(&app, vcx);
+    // Every line of text reports its box (the parity tests' probes), so the badge's text can be read.
+    gpui::set_paint_probe(gpui::PaintProbe {
+        text: Some(dilla_desktop::automation::gpui_text_probe),
+        opaque_quad: Some(dilla_desktop::automation::gpui_quad_probe),
+    });
+    dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+        report: Some(dilla_desktop::automation::text_probe),
+        ..Default::default()
+    });
     // Home is the open screen when the message lands: the tile still lights.
     shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
     pump(vcx);
@@ -622,6 +631,52 @@ fn an_unread_dm_lights_the_dms_tile_and_reading_it_clears_it(cx: &mut TestAppCon
     until(vcx, "the DMs tile's badge", |vcx| {
         vcx.debug_bounds("rail-badge-home").is_some()
     });
+    // The badge draws the count, and the tile's name (what a screen reader says) is `home.tileLabel` with both numbers.
+    let badge = vcx.debug_bounds("rail-badge-home").unwrap();
+    let window_id = vcx.update(|window, _| window.window_handle().window_id());
+    for _ in 0..20 {
+        vcx.executor().advance_clock(Duration::from_millis(50));
+        pump(vcx);
+    }
+    // The badge's wrapper is the tile's corner anchor (no height of its own): its text sits at the tile's bottom right.
+    let drawn: Vec<String> = dilla_desktop::automation::text_lines(window_id)
+        .into_iter()
+        .filter(|l| {
+            let c = l.bounds.center();
+            // Rows with no string are the text mask's boxes.
+            !l.text.is_empty()
+                && c.x >= badge.left()
+                && c.x <= badge.right() + gpui::px(8.)
+                && (c.y - badge.top()).abs() < gpui::px(14.)
+        })
+        .map(|l| l.text)
+        .collect();
+    assert_eq!(drawn, ["1"], "the badge draws one unread message");
+    let (unread, mentions) = {
+        let state = ada.state();
+        let state = state.borrow();
+        let b = state.unread.get(&dm).copied().unwrap_or_default();
+        (b.unread, b.mentions)
+    };
+    assert_eq!(
+        (unread, mentions),
+        (1, 0),
+        "what the core counts for the DM"
+    );
+    let name = format!("direct messages, unread {unread}, mentions {mentions}");
+    vcx.update(|window, _| window.activate_a11y_for_test());
+    pump(vcx);
+    let names: Vec<String> = vcx
+        .update(|window, _| window.a11y_tree_update())
+        .expect("a frame with accessibility on")
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().map(str::to_owned))
+        .collect();
+    assert!(
+        names.contains(&name),
+        "the DMs tile is named {name:?}: {names:?}"
+    );
     shell.update(vcx, |s, cx| s.navigate(Route::Dm(dm), cx));
     until(vcx, "the DM read and the badge gone", |vcx| {
         ada.state().borrow().unread_of(dm) == 0 && vcx.debug_bounds("rail-badge-home").is_none()
