@@ -286,6 +286,7 @@ pub fn close_thread(window: &mut Window, cx: &mut App) {
     };
     // Its selection goes with it (Ruling R27).
     view::forget_selection(window, cx);
+    crate::screens::reactions::picker::close_thread_grid(window, cx, false);
     match &ctx.client {
         Some(client) => client.threads().close(),
         None => ui(cx).local_open = None,

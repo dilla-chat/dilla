@@ -2333,3 +2333,92 @@ fn a_drag_below_the_pane_scrolls_the_replies_down(cx: &mut TestAppContext) {
     );
     up(vcx, below, 1);
 }
+
+// Task 4 (alpha.30): the pane's reply rows with reactions, and its React grid by keyboard.
+
+/// The pane of fixture `name`, opened by its chip.
+fn pane_of<'a>(cx: &'a mut TestAppContext, name: &str) -> &'a mut VisualTestContext {
+    let vcx = app_of(cx, name);
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    vcx.run_until_parked();
+    vcx
+}
+
+/// Pane row `key`'s bounds.
+fn row_bounds(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
+    let id: &'static str = Box::leak(format!("thread-row-{key}").into_boxed_str());
+    vcx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("pane row {key} is drawn"))
+}
+
+fn thread_grid_open(vcx: &mut VisualTestContext, key: &str) -> bool {
+    use dilla_desktop::screens::reactions::picker::{self, Target};
+    let target = Target::Thread {
+        key: key.to_owned(),
+    };
+    vcx.update(|window, cx| picker::is_open(&target, window, cx))
+}
+
+#[gpui::test]
+fn a_reacted_reply_grows_its_row(cx: &mut TestAppContext) {
+    let plain = {
+        let vcx = pane_of(cx, "threads/selection-pane");
+        f32::from(row_bounds(vcx, "t2").size.height)
+    };
+    let vcx = pane_of(cx, "threads/selection-pane-reactions");
+    let t2 = row_bounds(vcx, "t2");
+    let t3 = row_bounds(vcx, "t3");
+    let bar = dilla_desktop_ui::components::reactions::bar::bar_height(1);
+    let grew = f32::from(t2.size.height) - plain;
+    assert!(
+        (grew - bar).abs() <= 2.0,
+        "the reply grew by {grew}px, the bar is {bar}px"
+    );
+    assert!(
+        t3.origin.y >= t2.bottom(),
+        "t3 starts below t2 ({} vs {})",
+        t3.origin.y,
+        t2.bottom()
+    );
+}
+
+/// Focus t2's row, open its menu with Shift+F10 and choose React.
+fn react_on_t2_by_keyboard(vcx: &mut VisualTestContext) {
+    let at = pane_row(vcx, "t2");
+    click(vcx, at);
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "react"), "the menu offers React");
+    let react = vcx
+        .debug_bounds("menu-item-react")
+        .expect("React is drawn")
+        .center();
+    click(vcx, react);
+    assert!(thread_grid_open(vcx, "t2"), "the grid is open");
+}
+
+#[gpui::test]
+fn react_in_the_pane_by_keyboard_returns_focus(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    press(vcx, "escape");
+    assert!(!thread_grid_open(vcx, "t2"), "Escape closed the grid");
+    assert!(
+        focused_article(vcx).is_some_and(|n| n.starts_with("Ada, ") && !n.contains("release plan")),
+        "t2's row has the focus again: {:?}",
+        focused_article(vcx)
+    );
+}
+
+#[gpui::test]
+fn closing_the_pane_closes_its_grid(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    press(vcx, "escape");
+    press(vcx, "escape");
+    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the pane is closed"
+    );
+}

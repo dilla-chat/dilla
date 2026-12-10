@@ -1925,6 +1925,10 @@ impl Render for PaneView {
                     if this.close_row_menu(window, cx) {
                         return;
                     }
+                    // The pane's React grid is a layer of its own: Escape closes it and gives the row its focus back.
+                    if crate::screens::reactions::picker::close_thread_grid(window, cx, true) {
+                        return;
+                    }
                     if let Some(ui) = crate::screens::messages::ui::handle(window, cx)
                         && selection::clear_in(&ui, Pane::Thread(root_id), cx)
                     {

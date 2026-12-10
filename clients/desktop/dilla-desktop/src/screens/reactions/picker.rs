@@ -175,6 +175,19 @@ pub fn close(window: &mut Window, cx: &mut App, restore: bool) {
     cx.refresh_windows();
 }
 
+/// Closes the open grid when it is a thread pane's, and says whether there was one. With `restore`, focus goes back to
+/// the row that asked (Escape); without, it stays where it is (the pane is going away).
+pub fn close_thread_grid(window: &mut Window, cx: &mut App, restore: bool) -> bool {
+    let is_thread = picker(window, cx)
+        .open
+        .as_ref()
+        .is_some_and(|o| matches!(o.target, Target::Thread { .. }));
+    if is_thread {
+        close(window, cx, restore);
+    }
+    is_thread
+}
+
 /// What a pick does.
 fn picked(target: &Target, ctx: &SlotCx, emoji: &str, window: &mut Window, cx: &mut App) {
     let open = picker(window, cx).open.take();

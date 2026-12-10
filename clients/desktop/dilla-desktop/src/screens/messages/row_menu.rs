@@ -121,6 +121,11 @@ pub fn menu(
                 }
                 window.dispatch_action(Box::new(crate::screens::timeline::CopySelection), cx);
             } else if let Some(e) = entries.iter().find(|e| e.id.as_ref() == id) {
+                // The action runs from the row, not from the closing menu: what it opens (React's grid) remembers the
+                // focus it started from and gives it back there.
+                if let Some(back) = &back_to {
+                    window.focus(back, cx);
+                }
                 (e.run)(window, cx);
             }
         })

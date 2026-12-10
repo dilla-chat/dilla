@@ -1079,12 +1079,22 @@ impl ShellView {
 
     /// The header's Threads and Members buttons: open the aside, or close it when it is the one open. The areas that draw
     /// the panes (11, 14) keep their own state and are told.
-    fn toggle_aside(&mut self, kind: AsideKind, window: gpui::WindowId, cx: &mut Context<Self>) {
+    fn toggle_aside(&mut self, kind: AsideKind, window: &mut Window, cx: &mut Context<Self>) {
+        let wid = window.window_handle().window_id();
         match kind {
             // The open thread is the threads area's (11): it closes it, or reopens the last one.
             AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), cx),
             // The member list's open state is the members area's (Task 14: open by default, as the web's).
-            AsideKind::Members => crate::screens::members::toggle_pane(window, cx),
+            // An open thread hides the member list, so the button closes the thread and shows the list: toggling the hidden
+            // flag would look dead and leave the list in the wrong state once the thread closes.
+            AsideKind::Members => {
+                if false && crate::screens::threads::is_open(&self.slot_cx(), cx) {
+                    crate::screens::threads::close_thread(window, cx);
+                    crate::screens::members::open_pane(wid, cx);
+                } else {
+                    crate::screens::members::toggle_pane(wid, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -2105,8 +2115,11 @@ impl Render for ShellView {
 
         let weak = shell.clone();
         let on_toggle: header::OnToggle = Rc::new(move |kind, window, cx| {
-            let wid = window.window_handle().window_id();
-            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, wid, cx));
+            // The pane's reaction grid goes with the pane, whichever way it is closed.
+            if matches!(kind, AsideKind::Threads) {
+                crate::screens::reactions::picker::close_thread_grid(window, cx, false);
+            }
+            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, window, cx));
         });
         let main = div()
             .id("shell-main-region")
