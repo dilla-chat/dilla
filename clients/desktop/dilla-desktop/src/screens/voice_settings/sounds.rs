@@ -480,24 +480,23 @@ mod tests {
     }
 
     /// Dilla's files: mono, 16-bit PCM, 48 kHz (`decode_wav` refuses anything else, so it is checked here, never at run
-    /// time), about 0.4 s, played as authored: not silent, peaks 0.33 and 0.32, below full scale.
+    /// time), a short cue (0.25 to 0.45 s), played as authored: not silent, audible (peak at least 0.15) and below full
+    /// scale (peak under 0.5). The bounds are properties, not one file's numbers, so a new sound set (the pixel set is
+    /// 0.32 s and 0.35 s, peaks 0.24 and 0.26) passes as long as it is a short, audible cue with headroom.
     #[test]
     fn the_cue_buffers_come_from_the_files() {
-        for (kind, wav, expected_peak) in [
-            (SoundKind::Join, JOIN_WAV, 0.33),
-            (SoundKind::Leave, LEAVE_WAV, 0.32),
-        ] {
+        for (kind, wav) in [(SoundKind::Join, JOIN_WAV), (SoundKind::Leave, LEAVE_WAV)] {
             let decoded = decode_wav(wav).expect("the shipped file is mono 16-bit PCM at 48 kHz");
             assert_eq!(cue_samples(kind), decoded.as_slice(), "{kind:?}");
             assert!(
-                (ms(380)..=ms(420)).contains(&decoded.len()),
+                (ms(250)..=ms(450)).contains(&decoded.len()),
                 "{kind:?}: {} samples",
                 decoded.len()
             );
             assert!(rms(&decoded) > 0.0, "{kind:?} is not silent");
             let p = peak(&decoded);
-            assert!((p - expected_peak).abs() < 0.01, "{kind:?}: peak {p}");
-            assert!(p < 0.5, "headroom kept");
+            assert!(p >= 0.15, "{kind:?}: peak {p} is too quiet");
+            assert!(p < 0.5, "{kind:?}: peak {p}, headroom kept");
         }
         assert_ne!(cue_samples(SoundKind::Join), cue_samples(SoundKind::Leave));
     }
@@ -582,7 +581,8 @@ mod tests {
             total,
             cue_samples(SoundKind::Join).len().div_ceil(FRAME_SAMPLES) as u64
         );
-        assert!(played >= 38);
+        // Every frame of the cue sounds but at most its two edges (a fade in or out can round to silence).
+        assert!(played + 2 >= total, "played {played} of {total}");
         assert!(m.idle());
     }
 
