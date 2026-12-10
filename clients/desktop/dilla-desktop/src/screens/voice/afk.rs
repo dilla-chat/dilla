@@ -1,11 +1,11 @@
 //! Task 10: this device's call activity, reported so a live conversation is not moved to AFK (Shell.tsx's AFK activity
-//! effect). The clock lives on the server; this device reports only real input or its own speech: listening, another
-//! window and another device do not refresh this call's AFK timer.
+//! effect). The clock lives on the server; this device reports only its own speech (alpha.30 Task 21: window input no
+//! longer counts): listening, another window and another device do not refresh this call's AFK timer.
 //!
 //! Reports go out only while this device is in a call on a community voice channel that is not that community's AFK
 //! channel, and only when the community has one: once on joining (the tracking key `community:channel:afkChannel`
-//! changes), then while its microphone sends speech (Task 5's own speaking: `voice.speaking` holds this device), and on
-//! pointer and key input while the window is visible; never more than one per [`EVERY`]. The desktop never sends the
+//! changes), then while its microphone sends speech (Task 5's own speaking: `voice.speaking` holds this device); never
+//! more than one per [`EVERY`]. The desktop never sends the
 //! exempt report (phones and coarse pointers only).
 
 use std::time::{Duration, Instant};
@@ -85,14 +85,6 @@ impl AfkTracker {
     /// The speech tick: while this device speaks, a report (throttled).
     pub fn speech(&mut self, speaking: bool, now: Instant) -> Option<Target> {
         if !speaking {
-            return None;
-        }
-        self.report(now)
-    }
-
-    /// A pointer move, a press or a key in the window: a report while the window is visible (throttled).
-    pub fn input(&mut self, visible: bool, now: Instant) -> Option<Target> {
-        if !visible {
             return None;
         }
         self.report(now)
@@ -309,30 +301,12 @@ mod tests {
     }
 
     #[test]
-    fn input_while_visible_reports_but_not_more_than_once_per_5_s() {
-        let t0 = Instant::now();
-        let mut k = AfkTracker::default();
-        assert_eq!(k.follow(Some(t(VOICE)), t0), Some(t(VOICE)));
-        assert_eq!(k.input(true, at(t0, 2)), None);
-        assert_eq!(k.input(true, at(t0, 6)), Some(t(VOICE)));
-        assert_eq!(k.input(true, at(t0, 7)), None);
-        assert_eq!(
-            k.speech(true, at(t0, 8)),
-            None,
-            "speech shares the throttle"
-        );
-        assert_eq!(k.input(true, at(t0, 11)), Some(t(VOICE)));
-    }
-
-    #[test]
-    fn input_while_hidden_does_not_report() {
-        let t0 = Instant::now();
-        let mut k = AfkTracker::default();
-        assert_eq!(k.follow(Some(t(VOICE)), t0), Some(t(VOICE)));
-        assert_eq!(k.input(false, at(t0, 10)), None);
-        assert_eq!(k.input(false, at(t0, 30)), None);
-        // Hidden input does not take the throttle either.
-        assert_eq!(k.input(true, at(t0, 31)), Some(t(VOICE)));
+    fn window_input_does_not_hold_off_the_afk_move() {
+        // Ruling T21-a: only transmitting reports. The app root's input hooks and the voice screen have no AFK input path.
+        let app = include_str!("../../app.rs");
+        let voice = include_str!("mod.rs");
+        assert!(!app.contains("afk_input"), "app.rs reports AFK input");
+        assert!(!voice.contains("pub fn afk_input"), "voice has afk_input");
     }
 
     #[test]
@@ -361,7 +335,7 @@ mod tests {
         let mut k = AfkTracker::default();
         assert_eq!(k.follow(None, t0), None);
         assert_eq!(k.speech(true, at(t0, 10)), None);
-        assert_eq!(k.input(true, at(t0, 20)), None);
+        assert_eq!(k.speech(true, at(t0, 20)), None);
     }
 
     #[test]
@@ -371,10 +345,10 @@ mod tests {
         assert_eq!(k.follow(Some(t(VOICE)), t0), Some(t(VOICE)));
         // Another channel within 5 s: its join reports at once.
         assert_eq!(k.follow(Some(t(OTHER)), at(t0, 1)), Some(t(OTHER)));
-        assert_eq!(k.input(true, at(t0, 2)), None);
+        assert_eq!(k.speech(true, at(t0, 2)), None);
         // The call ends and the same channel is joined again within 5 s: a new call, a new join report.
         assert_eq!(k.follow(None, at(t0, 3)), None);
-        assert_eq!(k.input(true, at(t0, 3)), None, "no call, no report");
+        assert_eq!(k.speech(true, at(t0, 3)), None, "no call, no report");
         assert_eq!(k.follow(Some(t(OTHER)), at(t0, 4)), Some(t(OTHER)));
     }
 

@@ -336,7 +336,7 @@ pub static STRINGS: [(&str, &str); 2422] = [
     ("afk.timeout.3600", "1 hour"),
     ("afk.timeout.60", "1 minute"),
     ("afk.timeout.900", "15 minutes"),
-    ("afk.timeout.hint", "Members idle in voice this long are disconnected and listed as away in {channel}. Phones are not disconnected."),
+    ("afk.timeout.hint", "Members who don’t transmit in voice this long are disconnected and listed as away in {channel}. Phones are not disconnected."),
     ("afk.timeout.label", "inactive timeout"),
     ("afk.title.many", "{names} are away"),
     ("afk.title.nobody", "Nobody is away"),

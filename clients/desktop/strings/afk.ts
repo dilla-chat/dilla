@@ -5,7 +5,7 @@ export const afk = {
   'afk.timeout.900': '15 minutes',
   'afk.timeout.1800': '30 minutes',
   'afk.timeout.3600': '1 hour',
-  'afk.timeout.hint': 'Members idle in voice this long are disconnected and listed as away in {channel}. Phones are not disconnected.',
+  'afk.timeout.hint': 'Members who don’t transmit in voice this long are disconnected and listed as away in {channel}. Phones are not disconnected.',
   'afk.channel.note': 'This is the server’s AFK channel. Nobody is connected here; people who are away are listed.',
   'afk.moved': 'Moved to {channel} for inactivity',
   'afk.away': 'away',

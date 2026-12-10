@@ -351,12 +351,13 @@ row has no join icon when you point at it.
   Opening the AFK channel shows “Nobody is away”, “{name} is away” or “{names} are away”.
 - **Go AFK.** Click the AFK row to open it, then press **Go AFK**. You leave your call and are listed as
   away. It then says “You are away” and explains the server’s idle timeout.
-- **After the inactive timeout**, a computer that has sat in a voice channel with no keyboard, pointer, touch or
-  speech is disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". The notice goes away when you join a call, come back, press its
-  close button, or after 10 seconds with the window in front. If a moderator moved you, it stays up through the join the
-  move makes.
-  Quiet listening counts as idle, and activity on another of your devices does not count. The desktop app reports call
-  activity, so a live conversation is not moved to AFK. The owner or a manager sets
+- **After the inactive timeout**, a computer that has not transmitted in a voice channel for the server's AFK time is
+  disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". Only your own
+  speech counts: moving the mouse or typing in Dilla does not hold it off, and being muted means you transmit nothing.
+  The notice goes away when you join a call, come back, press its close button, or after 10 seconds with the window in
+  front. If a moderator moved you, it stays up through the join the move makes.
+  Quiet listening counts as idle, and activity on another of your devices does not count. You stay online while you are
+  in a call; only the move to AFK follows your voice. The owner or a manager sets
   the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings → overview
   ([Run your server](getting-started.md#run-your-server)).
 - **Another device takes over voice.** If you join voice on a second device while this one is in a call, the one that

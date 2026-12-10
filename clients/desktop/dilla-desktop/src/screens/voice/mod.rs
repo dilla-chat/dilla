@@ -1522,21 +1522,6 @@ fn afk_speech(window: WindowId, cx: &mut App) {
     }
 }
 
-/// Task 10: a pointer move, a press or a key in `window` (the app root's input hooks), `visible` when the window is the
-/// active one: its call reports activity (throttled, [`afk`]).
-pub fn afk_input(window: WindowId, visible: bool, cx: &mut App) {
-    if ui_of(window, cx).is_none() {
-        return;
-    }
-    let ui = ui_mut(window, cx);
-    let Some(client) = ui.client.clone() else {
-        return;
-    };
-    if let Some(t) = ui.afk.input(visible, std::time::Instant::now()) {
-        drop(client.ring().afk_activity(t.community, t.channel));
-    }
-}
-
 /// The audio host a call's media opens its devices on: the system's unless a test chose another.
 struct AudioHostChoice(Arc<dyn dilla_media::devices::AudioHost>);
 

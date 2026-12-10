@@ -4816,14 +4816,13 @@ fn native_voice_share_no_sound_strip() {
     );
 }
 
-/// Task 10 (Jonas, 2026-11-26: two people talking in a voice channel were both moved to AFK): the window's call reports
-/// activity (`POST …/afk/activity`), so a device in a call with input is not moved. The community's AFK timeout is 60 s;
-/// alice joins, her window reads the AFK snapshot, and 45 s (the host's clock) later her window has input: 90 s after the
-/// join, 45 s after that input, she is still in the call. Then, with only hidden input, 75 s past the last report, the
-/// sweep moves her (the host's clock and sweep are live).
+/// alpha.30 Task 21 (Jonas, 2026-12-10: "you need to go to afk channel if you dont transmit anything"): only transmitting
+/// holds off the AFK move; the window's input does not report (there is no input path to the instance's AFK clock), and
+/// a member who is muted sends nothing. The community's AFK timeout is 60 s; alice joins, her window reads the AFK
+/// snapshot, and 90 s (the host's clock) later, with window input throughout and no speech, the sweep moves her.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
+fn window_input_does_not_hold_off_the_afk_move(cx: &mut TestAppContext) {
     let tag = "t-afk-activity";
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -4880,23 +4879,10 @@ fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
     }));
     resync(cx);
     std::thread::sleep(std::time::Duration::from_secs(1));
+    // Window input is not a report: there is nothing to call, and a muted member does not speak.
     call_world::advance_clock(&host.control, 45, false);
-    // The report throttle is 5 s of real time.
-    std::thread::sleep(std::time::Duration::from_millis(5_200));
-    cx.update(|cx| voice::afk_input(wa, true, cx));
     std::thread::sleep(std::time::Duration::from_secs(1));
     call_world::advance_clock(&host.control, 45, false);
-    // A few of the host's sweep ticks.
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    assert_eq!(
-        phase_of(&alice),
-        CallPhase::In,
-        "90 s after the join and 45 s after input, alice is still in the call"
-    );
-    // Input while the window is hidden does not count: 75 s after the last report the sweep moves her.
-    std::thread::sleep(std::time::Duration::from_millis(5_200));
-    cx.update(|cx| voice::afk_input(wa, false, cx));
-    call_world::advance_clock(&host.control, 30, false);
     rt.block_on(until(
         &alice,
         "the sweep moves alice out of the call",
