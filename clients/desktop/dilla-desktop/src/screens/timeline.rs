@@ -1937,7 +1937,20 @@ fn draw_row(
             .map(|r| r.msg_id),
     );
     // The row's fill: the jump's flash first, which beats the row's own fill and `:hover` as a CSS animation does.
-    row = match row_fill(flash.is_some(), replying, item.mention, focused_in) {
+    let marker = cx_row
+        .state
+        .dividers
+        .get(&dilla_client::state::DividerKey {
+            channel: cx_row.channel,
+            thread: None,
+        })
+        .copied();
+    row = match row_fill(
+        flash.is_some(),
+        replying,
+        mention_unread(item, marker),
+        focused_in,
+    ) {
         RowFill::Flash => dilla_desktop_ui::motion::flash(
             row,
             ElementId::NamedInteger(
@@ -2025,6 +2038,11 @@ fn draw_row(
     row.children(placer.out).into_any_element()
 }
 
+/// A mention's tint lasts while it is unread: after the read marker the view opened with. No marker means read.
+fn mention_unread(item: &TimelineItem, marker: Option<u64>) -> bool {
+    item.mention && marker.is_some_and(|m| item.seq.is_some_and(|s| s > m))
+}
+
 /// What fills a message row's box (MessageRow.css, in the cascade's order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowFill {
@@ -2038,12 +2056,12 @@ enum RowFill {
     Hover,
 }
 
-fn row_fill(flash: bool, replying: bool, mention: bool, focused: bool) -> RowFill {
+fn row_fill(flash: bool, replying: bool, mention_unread: bool, focused: bool) -> RowFill {
     if flash {
         RowFill::Flash
     } else if replying {
         RowFill::Replying
-    } else if mention {
+    } else if mention_unread {
         RowFill::Mention
     } else if focused {
         RowFill::Focused
@@ -3014,6 +3032,23 @@ mod tests {
         assert_eq!(row_fill(false, true, true, true), RowFill::Replying);
         assert_eq!(row_fill(false, false, true, true), RowFill::Mention);
         assert_eq!(row_fill(false, false, false, true), RowFill::Focused);
+    }
+
+    /// A mention keeps its bar but is tinted only while unread: after the marker the view opened with.
+    #[test]
+    fn a_mention_is_tinted_only_while_unread() {
+        let mut m = item(2, 12);
+        m.mention = true;
+        let fill = |item: &TimelineItem, marker| {
+            row_fill(false, false, mention_unread(item, marker), false)
+        };
+        assert_eq!(fill(&m, Some(10)), RowFill::Mention);
+        m.seq = Some(9);
+        assert_eq!(fill(&m, Some(10)), RowFill::Hover);
+        m.seq = Some(12);
+        assert_eq!(fill(&m, None), RowFill::Hover);
+        // The bar follows `item.mention` alone, so all three keep it.
+        assert!(m.mention);
     }
 
     fn item(sender: u8, ts: u64) -> TimelineItem {
