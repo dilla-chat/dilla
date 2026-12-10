@@ -1637,6 +1637,15 @@ impl Render for ShellView {
             .iter()
             .filter(|c| notify::is_muted(settings, c.id, Some(c.community_id)))
             .map(|c| c.id.hex())
+            // A DM belongs to no server: only its own mute counts.
+            .chain(
+                state
+                    .dms
+                    .all()
+                    .iter()
+                    .filter(|d| notify::is_muted(settings, d.id, None))
+                    .map(|d| d.id.hex()),
+            )
             .collect();
         let rail_view = rail::render(
             &rail::RailModel {
