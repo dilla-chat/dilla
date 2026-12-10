@@ -920,6 +920,7 @@ impl CreateFlows {
             t("chperm.access.add").into(),
             t("chperm.access.except").into(),
         )
+        .limit_label(t("chperm.access.searchLimit").into())
         .on_remove({
             let this = cx.entity().downgrade();
             move |key: &SharedString, window: &mut Window, cx: &mut gpui::App| {

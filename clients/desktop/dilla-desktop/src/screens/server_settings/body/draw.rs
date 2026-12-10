@@ -890,6 +890,7 @@ impl Body {
                 t("chperm.access.add").into(),
                 t("chperm.access.except").into(),
             )
+            .limit_label(t("chperm.access.searchLimit").into())
             .except_add(
                 t("chperm.access.addExcept").into(),
                 t("chperm.access.addException").into(),

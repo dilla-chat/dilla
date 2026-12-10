@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2417] = [
+pub static STRINGS: [(&str, &str); 2418] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -579,6 +579,7 @@ pub static STRINGS: [(&str, &str); 2417] = [
     ("chperm.access.reason.member", "{name}: hidden from them here"),
     ("chperm.access.reason.server", "{name}: a server-wide role hides it"),
     ("chperm.access.removed", "{name} can no longer see #{channel}"),
+    ("chperm.access.searchLimit", "Search is limited to 100 characters"),
     ("chperm.access.title", "Who can access #{name}"),
     ("chperm.access.wouldHide", "Saving this would hide #{name} from you. Add a role you hold first."),
     ("chperm.add", "add a role or person"),
