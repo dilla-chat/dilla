@@ -2501,6 +2501,24 @@ test('the GPUI sign workflow runs main\'s file on the release workflow\'s comple
 const FEED_IF = "    if: needs.gate.outputs.dry_run == 'false'\n";
 const METADATA_KEY = '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n';
 
+test('the GPUI sign workflow attests both keyed builds twice, the second only after the first failed', () => {
+  const step = (name) => new RegExp(`      - name: ${name}\\n[\\s\\S]*?(?=      - uses: actions/upload-artifact)`);
+  // A: the macOS wait and retry are gone while the first step keeps continue-on-error.
+  assertReported(gpuiSignProblems((t) => t.replace(/      - name: Wait before retrying the attestation\n        if: steps\.attest-mac[\s\S]*?(?=      - uses: actions\/upload-artifact)/, '')), 'build-mac attests exactly');
+  // B: the Windows retry is fail-open.
+  assertReported(gpuiSignProblems((t) => t.replace("        if: steps.attest-win.outcome == 'failure'\n        uses: actions/attest", "        if: steps.attest-win.outcome == 'failure'\n        id: attest-win-retry\n        continue-on-error: true\n        uses: actions/attest")), 'build-win: the attestation retry runs only if');
+  assertReported(gpuiSignProblems((t) => t.replace("        if: steps.attest-win.outcome == 'failure'\n        uses: actions/attest", "        if: steps.attest-win.outcome == 'failure'\n        continue-on-error: true\n        uses: actions/attest")), 'build-win: the attestation retry runs only if');
+  // C: the Windows retry runs on the wrong outcome; the wait on none.
+  assertReported(gpuiSignProblems((t) => t.replace("(retry)\n        if: steps.attest-win.outcome == 'failure'", "(retry)\n        if: steps.attest-win.outcome == 'cancelled'")), 'build-win: the attestation retry runs only if');
+  assertReported(gpuiSignProblems((t) => t.replace("        if: steps.attest-mac.outcome == 'failure'\n        run: sleep 120", '        run: sleep 120')), 'build-mac: the step after the first attestation waits');
+  // D: the Windows attestation is gone; a macOS subject is dropped; the first step loses its escape hatch.
+  assertReported(gpuiSignProblems((t) => t.replace(step('Build-provenance attestation over the installer'), '')), 'build-win attests exactly');
+  assertReported(gpuiSignProblems((t) => t.replace(/ {12}\$\{\{ runner\.temp \}\}\/mac-dist\/dilla-\$\{\{ needs\.gate\.outputs\.version \}\}-mac-arm64\.zip\n/, '')), 'build-mac attests exactly');
+  assertReported(gpuiSignProblems((t) => t.replace('        id: attest-mac\n        continue-on-error: true\n', '        id: attest-mac\n')), 'build-mac: the first attestation step has id: attest-mac and continue-on-error: true');
+  // The escape hatch is the first attestation's alone: any other continue-on-error is still forbidden.
+  assertReported(gpuiSignProblems((t) => t.replace('        id: attest-mac\n', '        id: other\n')), 'forbidden "continue-on-error"');
+});
+
 test('the GPUI sign workflow signs no releases feed and commits a desktop release\'s folders to gh-pages', () => {
   assert.ok(REAL_GPUI_SIGN.includes(FEED_IF), FEED_IF);
   // The release split: the releases feed is signed in its own workflow; a releases job here does not belong.

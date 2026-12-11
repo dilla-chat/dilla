@@ -633,10 +633,29 @@ function splitJobs(text) {
   return Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v.join('\n')]));
 }
 
+/** The ids the first attestation step of each release job has; the one fail-open line a release may carry sits under them. */
+const ATTEST_IDS = ['attest', 'attest-mac', 'attest-win'];
 /** The one fail-open line a release may carry: the first attestation step's `continue-on-error: true`, which the retry step
- * (if: its outcome is failure, no continue-on-error) backs up. The rules above pin both steps. */
+ * (if: its outcome is failure, no continue-on-error) backs up. attestationProblems pins both steps. */
 function isFirstAttestation(lines, i) {
-  return lines[i] === '        continue-on-error: true' && /^        id: attest[a-z-]*$/.test(lines[i - 1] ?? '') && /^        uses: actions\/attest-build-provenance@/.test(lines[i + 1] ?? '');
+  const id = /^ {8}id: (attest[a-z-]*)$/.exec(lines[i - 1] ?? '')?.[1];
+  return lines[i] === '        continue-on-error: true' && ATTEST_IDS.includes(id) && /^ {8}uses: actions\/attest-build-provenance@/.test(lines[i + 1] ?? '');
+}
+
+/** Sigstore's log answers a 500 now and then, so a release attests twice: the first step may fail, the wait and the retry run
+ * only then, and the retry fails the job when it fails. `wanted` is the subject-path, one subject per line, of both steps. */
+function attestationProblems(steps, wanted, id, what) {
+  const attest = steps.filter((s) => typeof s?.uses === 'string' && s.uses.startsWith('actions/attest-build-provenance@'));
+  const names = (step) => String(step?.with?.['subject-path'] ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
+  if (attest.length !== 2 || !attest.every((step) => drSame([...names(step)].sort(), [...wanted].sort()))) return [`${what} attests exactly the ${wanted.length === 5 ? 'five' : wanted.length} asset${wanted.length === 1 ? '' : 's'} (${wanted.join(', ')}), twice (the second is the retry)`];
+  const [first, retry] = attest;
+  if (first.id !== id || first['continue-on-error'] !== true) return [`${what}: the first attestation step has id: ${id} and continue-on-error: true (a Sigstore 500 gets one retry)`];
+  const gate = `steps.${id}.outcome == 'failure'`;
+  const wait = steps[steps.indexOf(first) + 1];
+  const out = [];
+  if (retry.if !== gate || Object.hasOwn(retry, 'continue-on-error') || retry.id !== undefined) out.push(`${what}: the attestation retry runs only if: ${gate}, and has no continue-on-error or id (a second failure fails the job)`);
+  if (wait?.if !== gate || wait?.run !== 'sleep 120') out.push(`${what}: the step after the first attestation waits (run: sleep 120) only if: ${gate}`);
+  return out;
 }
 
 function checkActionReference(line, file, number, problems) {
@@ -1978,15 +1997,8 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
   if (uploads.length !== 1 || uploads[0].with?.path !== 'dist/' || uploads[0].with?.['if-no-files-found'] !== 'error') fail('build-linux uploads dist/ once, with if-no-files-found: error');
   // The build-provenance attestation names exactly the five assets. Sigstore's log answers a 500 now and then, so the
   // step runs twice: the first may fail, the retry (after a wait) runs only then and fails the job when it fails.
-  const attest = (jobs['build-linux']?.steps ?? []).filter((s) => typeof s?.uses === 'string' && s.uses.startsWith('actions/attest-build-provenance@'));
   const wanted = GPUI_RELEASE_ASSET_EXTS.map((ext) => `dist/dilla-\${{ needs.tag.outputs.version }}-linux-x64.${ext}`);
-  const names = (step) => String(step?.with?.['subject-path'] ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
-  if (attest.length !== 2 || !attest.every((step) => drSame([...names(step)].sort(), [...wanted].sort()))) fail(`build-linux attests exactly the five assets (${wanted.join(', ')}), twice (the second is the retry)`);
-  else {
-    const [first, retry] = attest;
-    if (typeof first.id !== 'string' || first['continue-on-error'] !== true) fail('the first attestation step has an id and continue-on-error: true (a Sigstore 500 gets one retry)');
-    else if (retry.if !== `steps.${first.id}.outcome == 'failure'` || Object.hasOwn(retry, 'continue-on-error')) fail(`the attestation retry runs only if: steps.${first.id}.outcome == 'failure', and has no continue-on-error (a second failure fails the job)`);
-  }
+  for (const message of attestationProblems(jobs['build-linux']?.steps ?? [], wanted, 'attest', 'build-linux')) fail(message);
   // Smoke runs every check, and publish only after it.
   const checks = (jobs.smoke?.strategy?.matrix?.include ?? []).map((m) => m?.check);
   if (!drSame([...checks].sort(), [...GPUI_SMOKE_CHECKS].sort())) fail(`smoke runs exactly the checks ${GPUI_SMOKE_CHECKS.join(', ')}`);
@@ -2322,6 +2334,15 @@ export function checkDesktopGpuiSignWorkflow(root) {
     const builds = (jobs[name]?.steps ?? []).filter((s) => typeof s?.run === 'string' && /\bcargo (build|install|rustc)\b/.test(s.run));
     if (builds.length !== 1 || builds[0].run !== 'cargo build --release --locked -p dilla-desktop' || builds[0].env?.DILLA_BUILD_SHA !== GATED_SHA) fail(`${name} runs exactly one \`cargo build --release --locked -p dilla-desktop\` with DILLA_BUILD_SHA: ${GATED_SHA}`);
   }
+  // Both keyed builds attest what they build, twice (the retry): a deleted, fail-open or mis-gated attestation is reported.
+  const signVersion = '\${{ needs.gate.outputs.version }}';
+  const signAttested = {
+    'build-mac': ['mac-arm64.dmg', 'mac-arm64.zip'].map((ext) => `\${{ runner.temp }}/mac-dist/dilla-${signVersion}-${ext}`),
+    'build-win': [`\${{ runner.temp }}/win-dist/dilla-${signVersion}-win-x64-setup.exe`],
+  };
+  for (const [name, id] of [['build-mac', 'attest-mac'], ['build-win', 'attest-win']]) {
+    for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
+  }
   // Publish: attach, re-download and check, and only then take the draft out of draft, never on the dry-run tag.
   const publishSteps = jobs.publish?.steps ?? [];
   const at = (needle) => publishSteps.findIndex((s) => typeof s?.run === 'string' && s.run.includes(needle));
@@ -2569,7 +2590,6 @@ export function checkReleasesFeedWorkflow(root) {
   allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
-      if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
