@@ -337,6 +337,9 @@ type Publisher struct {
 	catalog []byte
 	// forced is when Stale last forced a republish (fix round 2, N-3).
 	forced time.Time
+	// gen counts the times Forget or a forcing Stale cleared key and catalog. A Publish that sees it move
+	// while it sends does not record what it sent.
+	gen uint64
 }
 
 // StaleRepublishEvery throttles Stale: a forced republish at most once a minute per community, so commands sealed to
@@ -368,7 +371,9 @@ func (p *Publisher) Changed() {
 }
 
 // Publish asks the helper for the current key and sends the key, then the catalog, each only when its
-// bytes differ from the last ones dillad accepted. A new key bumps dillad's catalog revision itself.
+// bytes differ from the last ones dillad accepted. A Forget or forcing Stale during the sends wins: Publish
+// then leaves key and catalog unrecorded, so the next Publish sends both. A new key bumps dillad's catalog
+// revision itself.
 func (p *Publisher) Publish(ctx context.Context, community id.ID) error {
 	key, err := p.keys.CommandKey(ctx, community, p.clk.Now())
 	if err != nil {
@@ -377,13 +382,16 @@ func (p *Publisher) Publish(ctx context.Context, community id.ID) error {
 	catalog := Build(p.features())
 	p.mu.Lock()
 	keyChanged, catalogChanged := !slices.Equal(key, p.key), !slices.Equal(catalog, p.catalog)
+	gen := p.gen
 	p.mu.Unlock()
 	if keyChanged {
 		if err := p.session.PublishCommandKey(ctx, community, key); err != nil {
 			return err
 		}
 		p.mu.Lock()
-		p.key = key
+		if p.gen == gen {
+			p.key = key
+		}
 		p.mu.Unlock()
 	}
 	if catalogChanged {
@@ -391,7 +399,9 @@ func (p *Publisher) Publish(ctx context.Context, community id.ID) error {
 			return err
 		}
 		p.mu.Lock()
-		p.catalog = catalog
+		if p.gen == gen {
+			p.catalog = catalog
+		}
 		p.mu.Unlock()
 	}
 	return nil
@@ -407,6 +417,7 @@ func (p *Publisher) Stale() {
 	if force {
 		p.forced = now
 		p.key, p.catalog = nil, nil
+		p.gen++
 	}
 	p.mu.Unlock()
 	p.Changed()
@@ -416,6 +427,7 @@ func (p *Publisher) Stale() {
 func (p *Publisher) Forget() {
 	p.mu.Lock()
 	p.key, p.catalog = nil, nil
+	p.gen++
 	p.mu.Unlock()
 }
 

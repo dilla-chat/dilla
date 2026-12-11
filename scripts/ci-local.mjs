@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
-  buildCleanTree, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
+  buildCleanTree, goTmpDir, runTargetCap, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -282,6 +282,11 @@ export class Runner {
   baseEnv(job) {
     const env = {};
     Object.assign(env, scrubEnv(process.env));
+    const tmp = goTmpDir({ env: process.env, uid: process.getuid?.() ?? 0, exists: existsSync });
+    if (tmp) {
+      if (!this.goTmpMade) { mkdirSync(tmp, { recursive: true }); this.goTmpMade = true; }
+      env.GOTMPDIR = tmp;
+    }
     const ctx = { root: ROOT, runnerTemp: RUNNER_TEMP, jobName: job.name, matrix: job.matrix };
     Object.assign(env, {
       CI: 'true', GITHUB_WORKSPACE: ROOT, RUNNER_TEMP, RUNNER_OS: 'Linux', RUNNER_ARCH: process.arch === 'arm64' ? 'ARM64' : 'X64', GITHUB_JOB: job.name,
@@ -946,6 +951,9 @@ async function main() {
   if (dirty !== '') console.log('ci-local: the working tree has uncommitted changes; the jobs run on it as it is (go-sqlc and the vectors checks require a clean tree, as CI sees the pushed commit)');
 
   mkdirSync(OUT, { recursive: true });
+  const capLine = () => { try { return runTargetCap(ROOT); } catch (e) { return `target cap: failed (${e.code ?? 'error'})`; } };
+  const capNow = () => { const l = capLine(); if (l !== null) console.log(l); };
+  capNow();
   mkdirSync(RUNNER_TEMP, { recursive: true });
   for (const id of selection) rmSync(join(OUT, `${id}.log`), { force: true });
   const runner = new Runner(args, jobs, selection, outputs, workflowEnv);
@@ -966,6 +974,7 @@ async function main() {
     // The tree is restored only once every step's processes are gone, so a dying go build cannot write after it.
     runner.waitChildren().then(() => {
       runner.cleanupSync();
+      capNow();
       console.log(`\n${runner.summary()}`);
       process.exit(130);
     });
@@ -996,6 +1005,7 @@ async function main() {
 
   await runner.run();
   runner.cleanupSync();
+  capNow();
   console.log(`\n${runner.summary()}`);
   const failed = [...runner.state.entries()].filter(([, s]) => ['fail', 'cancelled'].includes(s.status));
   if (failed.length > 0) {

@@ -189,6 +189,18 @@ jobs:
           echo "dmg_sha256=$(shasum -a 256 "dilla-$VERSION-mac-arm64.dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "zip_sha256=$(shasum -a 256 "dilla-$VERSION-mac-arm64.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Build-provenance attestations over the macOS assets
+        id: attest-mac
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/mac-dist/dilla-${{ needs.gate.outputs.version }}-mac-arm64.dmg
+            ${{ runner.temp }}/mac-dist/dilla-${{ needs.gate.outputs.version }}-mac-arm64.zip
+      - name: Wait before retrying the attestation
+        if: steps.attest-mac.outcome == 'failure'
+        run: sleep 120
+      - name: Build-provenance attestations over the macOS assets (retry)
+        if: steps.attest-mac.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -261,6 +273,17 @@ jobs:
           test "$(ls | wc -l)" -eq 1
           echo "setup_sha256=$(sha256sum "dilla-$VERSION-win-x64-setup.exe" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Build-provenance attestation over the installer
+        id: attest-win
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
+      - name: Wait before retrying the attestation
+        if: steps.attest-win.outcome == 'failure'
+        shell: bash
+        run: sleep 120
+      - name: Build-provenance attestation over the installer (retry)
+        if: steps.attest-win.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe

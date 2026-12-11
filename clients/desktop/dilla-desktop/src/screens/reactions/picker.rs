@@ -188,6 +188,19 @@ pub fn close_thread_grid(window: &mut Window, cx: &mut App, restore: bool) -> bo
     is_thread
 }
 
+/// Closes the open grid when it belongs to a message row (the log's or a thread pane's), and says whether there was
+/// one. Focus stays where it is: the rows are going away. The composer's grid is left open.
+pub fn close_message_grid(window: &mut Window, cx: &mut App) -> bool {
+    let is_message = picker(window, cx)
+        .open
+        .as_ref()
+        .is_some_and(|o| matches!(o.target, Target::Message { .. } | Target::Thread { .. }));
+    if is_message {
+        close(window, cx, false);
+    }
+    is_message
+}
+
 /// What a pick does.
 fn picked(target: &Target, ctx: &SlotCx, emoji: &str, window: &mut Window, cx: &mut App) {
     let open = picker(window, cx).open.take();

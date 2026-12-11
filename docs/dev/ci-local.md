@@ -75,6 +75,8 @@ databases on, and the e2e port pins), `PG*`, `DATABASE_URL`, and the tool overri
 and `CARGO_TARGET_DIR`. A job then gets only what its workflow sets, so go-postgres's `DILLA_TEST_PG` points only at its own
 throwaway container. `CI=true` and the `GITHUB_*`/`RUNNER_*` variables are set as on a runner.
 
+Every job gets `GOTMPDIR=/var/tmp/dci-<uid>` (disk-backed and short) so parallel `-race` links do not fill a tmpfs `/tmp`; set `GOTMPDIR` yourself to override.
+
 `GITHUB_ACTIONS` is removed from every job (workflow and extra), even when your shell has it, and each job gets
 `DILLA_INCONCLUSIVE_FILE=target/ci-local/inconclusive/<job>.txt` (emptied before the job starts); the summary lists any
 `INCONCLUSIVE <test name>: <evidence>` lines found there (see Output). This is plumbing for a future calibrated stall
@@ -108,6 +110,13 @@ and locally alike. Tests never key on `CI`, which ci-local sets.
 The jobs run on the working tree as it is. go-sqlc and the vectors checks require a clean tree, as CI sees the pushed
 commit, so commit before the run that gates your push. go-release builds the release binaries; they embed no
 browser client, so it needs no `internal/web/dist` and has no snapshot step.
+
+The run keeps `target/` under a cap of 200 GiB, once before the first job and once when the run ends (or is
+interrupted). It removes `target/debug/incremental`, then superseded test binaries in `target/debug/deps` (all but the
+newest build of each name), then the oldest files in `deps` and `examples`, and stops as soon as the size fits. It never
+touches `target/ci-local` or `target/release`, and it skips the cap while a `cargo` or `rustc` runs under the repo.
+`DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns it off. `npm run target:cap` applies the same cap by hand; run it
+after your cargo work.
 
 The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.md`.
 

@@ -719,6 +719,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_message_grid_closes_on_a_channel_switch(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let target = Target::Message { key: "k".into() };
+            picker::open(target.clone(), &SlotCx::default(), None, None, window, cx);
+            assert!(picker::is_open(&target, window, cx));
+            assert!(picker::close_message_grid(window, cx));
+            assert!(!picker::is_open(&target, window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn the_composer_grid_survives_a_message_grid_close(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            picker::open(Target::Composer, &SlotCx::default(), None, None, window, cx);
+            assert!(!picker::close_message_grid(window, cx));
+            assert!(picker::is_open(&Target::Composer, window, cx));
+        });
+    }
+
+    #[gpui::test]
     fn the_shells_log_width_wins_over_the_window(cx: &mut gpui::TestAppContext) {
         let window = cx.add_empty_window();
         window.update(|window, cx| {

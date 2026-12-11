@@ -88,6 +88,28 @@ const NEW_RULE: f32 = 1.0;
 /// The hover toolbar's gap between its buttons (MessageRow.css `__toolbar` gap 2px).
 const TOOL_GAP: f32 = 2.0;
 
+/// What the pane does with its field once a send has answered.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterSend {
+    /// The reply went out: clear the stored draft.
+    ClearDraft,
+    /// The send failed and the field is still empty: put the typed text back.
+    Restore,
+    /// The send failed but something was typed since: leave the field alone.
+    Keep,
+}
+
+/// The choice after a send: a sent reply clears the draft; a failed one restores the typed text only into an empty field.
+fn after_send(sent: bool, field_now: &str) -> AfterSend {
+    if sent {
+        AfterSend::ClearDraft
+    } else if field_now.is_empty() {
+        AfterSend::Restore
+    } else {
+        AfterSend::Keep
+    }
+}
+
 fn max_rows() -> usize {
     ((FIELD_MAX - 2.0 * FIELD_PAD) / FIELD_LINE).floor() as usize
 }
@@ -419,10 +441,12 @@ impl PaneView {
                         let sent = matches!(done.await, Ok(Ok(_)));
                         let _ = this.update_in(cx, |this, window, cx| {
                             this.in_flight = false;
-                            if sent {
-                                client.threads().set_draft(root, "");
-                            } else if this.input.read(cx).value().is_empty() {
-                                this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                            match after_send(sent, this.input.read(cx).value().as_ref()) {
+                                AfterSend::ClearDraft => client.threads().set_draft(root, ""),
+                                AfterSend::Restore => {
+                                    this.input.update(cx, |s, cx| s.set_value(text, window, cx));
+                                }
+                                AfterSend::Keep => {}
                             }
                         });
                     })
@@ -2339,6 +2363,22 @@ fn list_row(
 mod tests {
     use super::*;
     use dilla_client::state::ChannelId;
+
+    #[test]
+    fn a_sent_reply_clears_the_draft() {
+        assert_eq!(after_send(true, ""), AfterSend::ClearDraft);
+        assert_eq!(after_send(true, "x"), AfterSend::ClearDraft);
+    }
+
+    #[test]
+    fn a_failed_send_puts_the_typed_text_back() {
+        assert_eq!(after_send(false, ""), AfterSend::Restore);
+    }
+
+    #[test]
+    fn a_failed_send_keeps_what_was_typed_since() {
+        assert_eq!(after_send(false, "new"), AfterSend::Keep);
+    }
 
     fn data(has_earlier: bool) -> ThreadData {
         ThreadData {

@@ -48,6 +48,8 @@ pub fn draft_key(channel: ChannelId) -> String {
 /// Why the composer cannot send, if it cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
+    /// The viewer lacks Send Messages in the channel, or the channel is a releases channel: `chperm.cannotSend`.
+    CannotSend,
     /// An announcement channel the viewer may not post in: `announce.readOnly`.
     ReadOnly,
     /// The viewer is timed out in the channel's community until this Unix second: `shell.composer.timedOut`.
@@ -98,10 +100,19 @@ pub fn trust_block(state: &AppState, channel: ChannelId) -> Option<Blocked> {
     crate::screens::dms::conversation::composer_block(state, channel).map(Blocked::Trust)
 }
 
-/// Whether the viewer may post in `channel`. Announcement channels (mode 1) take posts only from the roles the server
-/// names; until the roles slice (Task 14) says which, only the server's owner is known to post there, so every other
-/// viewer gets the read-only line (the instance decides in the end). Every other channel is open.
+/// Whether the viewer may post in `channel`, in this order: a releases channel, or resolved channel bits without Send
+/// Messages, is [`Blocked::CannotSend`] (bits not yet known allow). Then the announcement rule: a mode 1 channel takes
+/// posts only from the roles the server names, and until the roles slice says which, only the owner posts there; every
+/// other viewer gets the read-only line. Every other channel is open.
 pub fn may_send(state: &AppState, channel: &Channel) -> Result<(), Blocked> {
+    // The thread pane's `can_send` rule: a releases channel is the Bot's alone, and the viewer's resolved bits must hold
+    // Send Messages. Unknown bits (the roles slice still loading) allow, as the shell does.
+    let denied = state.threads.releases_channels.contains(&channel.id)
+        || dilla_client::features::roles::viewer_channel_bits(state, channel.id)
+            .is_some_and(|b| b & dilla_client::state::threads::SEND_MESSAGES == 0);
+    if denied {
+        return Err(Blocked::CannotSend);
+    }
     if channel.mode != 1 {
         return Ok(());
     }
@@ -251,6 +262,95 @@ mod tests {
         assert_eq!(may_send(&s, &channel(0, 0)), Ok(()));
         s.account.user_id = Some(UserId([7; 16]));
         assert_eq!(may_send(&s, &channel(1, 0)), Ok(()));
+    }
+
+    #[test]
+    fn a_channel_without_send_messages_is_cannot_send() {
+        use dilla_client::features::roles::perm;
+        use dilla_client::state::members::Member;
+        use dilla_client::state::roles::{CommunityAccess, OverwriteSummary, RoleSummary};
+        let (community, everyone, me) = (CommunityId([2; 16]), [3; 16], UserId([4; 16]));
+        let ch = channel(0, 0);
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        s.communities.push(Community {
+            id: community,
+            name: "c".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        s.channels.push(ch.clone());
+        s.members.insert(
+            community,
+            vec![Member {
+                user_id: me,
+                username: "me".into(),
+                display: String::new(),
+                kind: 0,
+                role_ids: Vec::new(),
+                status_msg: String::new(),
+                bio: String::new(),
+            }],
+        );
+        s.roles.roles.insert(
+            community,
+            vec![RoleSummary {
+                id: everyone,
+                name: "@everyone".into(),
+                color: 0,
+                position: 0,
+                hoist: false,
+                mentionable: false,
+                allow: perm::VIEW_CHANNEL | perm::SEND_MESSAGES,
+                deny: 0,
+                members: 1,
+            }],
+        );
+        s.roles.access.insert(
+            community,
+            CommunityAccess {
+                loaded: true,
+                everyone_id: Some(everyone),
+                ..CommunityAccess::default()
+            },
+        );
+        s.roles.overwrites.entry(community).or_default();
+        assert_eq!(may_send(&s, &ch), Ok(()), "the bits allow sending");
+        s.roles.overwrites.entry(community).or_default().insert(
+            ch.id,
+            vec![OverwriteSummary {
+                kind: 0,
+                target_id: everyone,
+                allow: 0,
+                deny: perm::SEND_MESSAGES,
+            }],
+        );
+        assert_eq!(may_send(&s, &ch), Err(Blocked::CannotSend));
+        assert_eq!(
+            blocked_at(&s, &ch, 0),
+            Some(Blocked::CannotSend),
+            "the composer reads it"
+        );
+    }
+
+    #[test]
+    fn a_releases_channel_is_cannot_send() {
+        let mut s = AppState::default();
+        s.communities.push(Community {
+            id: CommunityId([2; 16]),
+            name: "S".into(),
+            owner: UserId([7; 16]),
+            policy_version: 1,
+        });
+        s.account.user_id = Some(UserId([7; 16]));
+        s.threads.releases_channels.insert(ChannelId([1; 16]));
+        assert_eq!(may_send(&s, &channel(0, 0)), Err(Blocked::CannotSend));
+    }
+
+    #[test]
+    fn unknown_bits_do_not_block() {
+        let s = AppState::default();
+        assert_eq!(may_send(&s, &channel(0, 0)), Ok(()));
     }
 
     #[test]

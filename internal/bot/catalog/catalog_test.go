@@ -24,6 +24,9 @@ type fakeSession struct {
 	mu   sync.Mutex
 	puts []published
 	fail error
+	// keyEntered and keyRelease, when set, make PublishCommandKey signal and then wait before it records the put.
+	keyEntered chan struct{}
+	keyRelease chan struct{}
 }
 
 func (s *fakeSession) PublishCatalog(_ context.Context, _ id.ID, commands []byte) (uint64, error) {
@@ -37,6 +40,13 @@ func (s *fakeSession) PublishCatalog(_ context.Context, _ id.ID, commands []byte
 }
 
 func (s *fakeSession) PublishCommandKey(_ context.Context, _ id.ID, publication []byte) error {
+	s.mu.Lock()
+	entered, release := s.keyEntered, s.keyRelease
+	s.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+		<-release
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fail != nil {
@@ -503,4 +513,65 @@ func TestRolePanelOffersTheTypedCommand(t *testing.T) {
 	if rule.Permission != permManageRoles || rule.Read {
 		t.Fatalf("role panel rule = %+v", rule)
 	}
+}
+
+// blockedPublish publishes once, changes the key, and starts a Publish that waits inside PublishCommandKey. It
+// returns when that Publish is inside the send; during calls the publish is still in flight.
+func blockedPublish(t *testing.T, during func(p *Publisher)) (*Publisher, *fakeSession, id.ID) {
+	t.Helper()
+	community := id.New()
+	session := &fakeSession{}
+	keys := &fakeKeys{key: []byte("k1")}
+	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
+	p := NewPublisher(keys, session, clk, func() []Feature { return []Feature{FeatureReminders} })
+	if err := p.Publish(context.Background(), community); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(session.all()); n != 2 {
+		t.Fatalf("puts after the first publish = %d, want 2", n)
+	}
+	keys.set([]byte("k2"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	session.mu.Lock()
+	session.keyEntered, session.keyRelease = entered, release
+	session.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- p.Publish(context.Background(), community) }()
+	<-entered
+	during(p)
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	session.mu.Lock()
+	session.keyEntered, session.keyRelease = nil, nil
+	session.mu.Unlock()
+	if n := len(session.all()); n != 3 {
+		t.Fatalf("puts after the blocked publish = %d, want 3", n)
+	}
+	return p, session, community
+}
+
+func requireBothSentAgain(t *testing.T, p *Publisher, session *fakeSession, community id.ID) {
+	t.Helper()
+	if err := p.Publish(context.Background(), community); err != nil {
+		t.Fatal(err)
+	}
+	puts := session.all()
+	if len(puts) != 5 {
+		t.Fatalf("puts after the next publish = %d, want 5", len(puts))
+	}
+	if puts[3].kind != "key" || puts[4].kind != "catalog" {
+		t.Fatalf("the next publish sent %s then %s, want key then catalog", puts[3].kind, puts[4].kind)
+	}
+}
+
+func TestAForgetDuringAPublishIsNotOverwritten(t *testing.T) {
+	p, session, community := blockedPublish(t, func(p *Publisher) { p.Forget() })
+	requireBothSentAgain(t, p, session, community)
+}
+
+func TestAForcedStaleDuringAPublishIsNotOverwritten(t *testing.T) {
+	p, session, community := blockedPublish(t, func(p *Publisher) { p.Stale() })
+	requireBothSentAgain(t, p, session, community)
 }
