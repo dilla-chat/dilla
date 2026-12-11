@@ -15,7 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, buildCleanTree, busyPorts, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  SCRUBBED_ENV, buildCleanTree, busyPorts, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -624,6 +624,17 @@ test('ci_local_never_tells_a_test_it_runs_on_github', () => {
   } finally {
     if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
   }
+});
+
+test('go_temp_files_go_to_a_short_disk_backed_directory', () => {
+  assert.equal(goTmpDir({ env: {}, uid: 1000, exists: () => true }), '/var/tmp/dci-1000');
+  assert.equal(goTmpDir({ env: { GOTMPDIR: '/x/y' }, uid: 1000, exists: () => true }), '/x/y');
+  assert.equal(goTmpDir({ env: {}, uid: 1000, exists: () => false }), null);
+  assert.ok(Buffer.byteLength(goTmpDir({ env: {}, uid: 1000, exists: () => true })) <= 20, 'too long for a socket path');
+  assert.equal(scrubEnv({ GOTMPDIR: '/x' }).GOTMPDIR, '/x', 'scrubEnv removed GOTMPDIR');
+  const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'go', env: {}, matrix: {} });
+  assert.ok(jobEnv.GOTMPDIR, 'a Go job got no GOTMPDIR');
+  assert.ok(existsSync(jobEnv.GOTMPDIR), 'GOTMPDIR was not created');
 });
 
 // ---------------------------------------------------------------- the loopback-only namespace

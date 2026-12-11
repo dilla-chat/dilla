@@ -75,6 +75,8 @@ databases on, and the e2e port pins), `PG*`, `DATABASE_URL`, and the tool overri
 and `CARGO_TARGET_DIR`. A job then gets only what its workflow sets, so go-postgres's `DILLA_TEST_PG` points only at its own
 throwaway container. `CI=true` and the `GITHUB_*`/`RUNNER_*` variables are set as on a runner.
 
+Go jobs get `GOTMPDIR=/var/tmp/dci-<uid>` (disk-backed and short) so parallel `-race` links do not fill a tmpfs `/tmp`; set `GOTMPDIR` yourself to override.
+
 `GITHUB_ACTIONS` is removed from every job (workflow and extra), even when your shell has it, and each job gets
 `DILLA_INCONCLUSIVE_FILE=target/ci-local/inconclusive/<job>.txt` (emptied before the job starts); the summary lists any
 `INCONCLUSIVE <test name>: <evidence>` lines found there (see Output). This is plumbing for a future calibrated stall

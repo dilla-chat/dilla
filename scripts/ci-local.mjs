@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
-  buildCleanTree, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
+  buildCleanTree, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -282,6 +282,11 @@ export class Runner {
   baseEnv(job) {
     const env = {};
     Object.assign(env, scrubEnv(process.env));
+    const tmp = goTmpDir({ env: process.env, uid: process.getuid?.() ?? 0, exists: existsSync });
+    if (tmp) {
+      if (!this.goTmpMade) { mkdirSync(tmp, { recursive: true }); this.goTmpMade = true; }
+      env.GOTMPDIR = tmp;
+    }
     const ctx = { root: ROOT, runnerTemp: RUNNER_TEMP, jobName: job.name, matrix: job.matrix };
     Object.assign(env, {
       CI: 'true', GITHUB_WORKSPACE: ROOT, RUNNER_TEMP, RUNNER_OS: 'Linux', RUNNER_ARCH: process.arch === 'arm64' ? 'ARM64' : 'X64', GITHUB_JOB: job.name,

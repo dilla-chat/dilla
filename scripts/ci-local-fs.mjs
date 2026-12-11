@@ -36,6 +36,16 @@ export function scrubEnv(env) {
   return out;
 }
 
+/**
+ * Where Go puts its temp files: the caller's GOTMPDIR, else a short directory under /var/tmp (disk-backed; /tmp may be a
+ * small RAM disk that parallel -race links fill). Short, because a test's Unix socket path is limited to 108 bytes.
+ * Null leaves Go's default.
+ */
+export function goTmpDir({ env, uid, exists }) {
+  if (env.GOTMPDIR) return env.GOTMPDIR;
+  return exists('/var/tmp') ? `/var/tmp/dci-${uid}` : null;
+}
+
 // ---------------------------------------------------------------- per-user lane locks
 
 /** The start time of a process (clock ticks since boot, /proc/<pid>/stat field 22), or null when it is gone. */
