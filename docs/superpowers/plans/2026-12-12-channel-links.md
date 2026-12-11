@@ -217,6 +217,59 @@ makes the cap delete about 43 GiB of extra deps that then rebuild.
 - [ ] Run `node --test scripts/ci-local.test.mjs` and `npm run check:ci`.
 - [ ] Commit `ci: the target cap counts a hard-linked file once`.
 
+### Task 7: The alpha.31 release-tier failures, fixed at the root (opus; E2EE join path)
+
+The alpha.31 gate run 48794135767 failed three jobs. The diagnosis is in the SDD workspace, in
+`alpha31-release-failures.md`.
+
+**Files:** `scripts/ci-apt-install.sh`, `scripts/ci-llvm.sh`, `.github/workflows/desktop-gpui.yml` (~:686),
+`.github/workflows/desktop-sign.yml` (~:175), `scripts/check-ci-workflow.mjs` (~:1478 and its tests),
+`clients/desktop/dilla-client/src/sync/mod.rs` (~:2128-2152), `src/sync/tests.rs`, `clients/desktop/dilla-client/tests/history.rs`
+(~:779-790).
+
+- [ ] **apt:**
+  - Before `apt-get update`, remove the runner image's preinstalled `packages.microsoft.com` source, which returned 403
+    "no longer signed".
+  - Correct the message at `ci-llvm.sh:50` that blames apt.llvm.org.
+  - The `!cancelled()` steps must not run with `RUSTC_WRAPPER=sccache` when the sccache install steps were skipped.
+- [ ] **hdiutil:** retry `hdiutil attach` on "Resource temporarily unavailable", in desktop-gpui.yml and in
+  desktop-sign.yml. The checker keeps pinning it, and its tests cover the retry.
+- [ ] **Race:**
+  - A state-3 (needs resync) open goes through `join_named`, with its `join_retry` handling, not a single external
+    join. Unit test it in `src/sync/tests.rs`, RED first.
+  - The test `a_re_added_member_named_as_joiner_gets_nothing` waits for Dag's removal to apply before the PUT, and for
+    `epoch_past(..., eir_epoch)` before `open`.
+- [ ] Commit per part: `ci: …` and `client: …`.
+
+### Task 8: Your own speaking ring lights at once (sonnet)
+
+Jonas, 2026-12-11: "my own speaker ring is a bit laggy? Shouldn't that be instant?"
+
+Today the own ring is the RMS of each 100 ms block the mic sends (`room.rs` `LevelWindow`), sampled every 25 ms, run
+through `SpeakingDetector` (50 ms on, 300 ms hold), and published to the state at most every 100 ms. That is about
+200-300 ms to light and about 400 ms to go dark.
+
+**Files:** `clients/desktop/dilla-media/src/room.rs` (`feed_pcm`, `LevelWindow`, `Call::local_audio_level`),
+`clients/desktop/dilla-client/src/features/voice_prefs/speaking.rs`, `clients/desktop/dilla-desktop/src/screens/voice/session.rs`
+(`OwnSpeaking`), and wherever the desktop samples it (`SPEAK_TICK_MS` and `LEVEL_PUBLISH_MS` users).
+
+- [ ] **Interfaces:**
+  - `Call::local_speaking_level() -> watch::Receiver<f32>`: the RMS of each 20 ms the mic sends, after the voice gate
+    as today, so a closed gate reads 0.
+  - `local_audio_level`'s 100 ms window stays for the meters.
+  - `OwnSpeaking` uses `OWN_SPEAK_ON_MS = 20.0` and `OWN_SPEAK_HOLD_MS = 200.0`.
+  - The desktop wakes on that watch's change, not on the 25 ms tick, and an own-speaking flip reaches the state at
+    once, without the 100 ms publish throttle.
+  - Remote rings are unchanged.
+- [ ] **Tests (RED first):**
+  - `the_own_level_is_the_rms_of_each_20_ms_sent`;
+  - `own_speaking_lights_within_40_ms_of_voice`;
+  - `own_speaking_goes_dark_200_ms_after_the_voice_stops`;
+  - `a_click_shorter_than_20_ms_lights_nothing`;
+  - the existing remote-detector tests stay green.
+- [ ] Add an alpha.32 notes bullet: "**Your own speaking ring lights as you talk.**"
+- [ ] Commit `desktop: your own speaking ring lights at once`.
+
 ### Task 5: Release alpha.32 (haiku; last)
 
 - [ ] Bump `D/dilla-desktop/Cargo.toml` and the Cargo.lock `dilla-desktop` line to `0.2.0-alpha.32`.
