@@ -204,6 +204,21 @@ jobs:
           test "$(ls | wc -l)" -eq 6
           cat SHA256SUMS
       - name: Build-provenance attestations over the five assets
+        id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.AppImage
+            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.tar.gz
+            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.deb
+            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.rpm
+            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.aur.tar.gz
+      - name: Wait before retrying the attestation
+        if: steps.attest.outcome == 'failure'
+        run: sleep 120
+      - name: Build-provenance attestations over the five assets (retry)
+        if: steps.attest.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

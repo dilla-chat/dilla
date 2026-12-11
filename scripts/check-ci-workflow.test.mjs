@@ -2339,6 +2339,14 @@ test('the GPUI release attests exactly the five assets', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.rpm\n', '            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.rpm\n            dist/*\n')), 'attests exactly the five assets');
 });
 
+test('the GPUI release retries the attestation once, and only after the first failed', () => {
+  assertReported(gpuiReleaseProblems((t) => t.replace("        if: steps.attest.outcome == 'failure'\n        uses: actions/attest-build-provenance", '        uses: actions/attest-build-provenance')), "the attestation retry runs only if: steps.attest.outcome == 'failure'");
+  assertReported(gpuiReleaseProblems((t) => t.replace("        if: steps.attest.outcome == 'failure'\n        uses: actions/attest-build-provenance", "        if: steps.attest.outcome == 'failure'\n        continue-on-error: true\n        uses: actions/attest-build-provenance")), 'has no continue-on-error');
+  assertReported(gpuiReleaseProblems((t) => t.replace('        continue-on-error: true\n        uses: actions/attest-build-provenance', '        uses: actions/attest-build-provenance')), 'continue-on-error: true');
+  const rpm = '            dist/dilla-${{ needs.tag.outputs.version }}-linux-x64.rpm\n';
+  assertReported(gpuiReleaseProblems((t) => t.slice(0, t.lastIndexOf(rpm)) + t.slice(t.lastIndexOf(rpm) + rpm.length)), 'attests exactly the five assets');
+});
+
 test('the GPUI release publishes only after the smoke tests, from a checked draft', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('    needs: [tag, build-linux, smoke]\n', '    needs: [tag, build-linux]\n')), 'job "publish" must need exactly');
   assertReported(gpuiReleaseProblems((t) => t.replace("          - { check: arch-aur, image: 'archlinux:latest' }\n", '')), 'smoke runs exactly the checks');

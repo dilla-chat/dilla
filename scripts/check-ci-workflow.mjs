@@ -633,6 +633,12 @@ function splitJobs(text) {
   return Object.fromEntries(Object.entries(jobs).map(([k, v]) => [k, v.join('\n')]));
 }
 
+/** The one fail-open line a release may carry: the first attestation step's `continue-on-error: true`, which the retry step
+ * (if: its outcome is failure, no continue-on-error) backs up. The rules above pin both steps. */
+function isFirstAttestation(lines, i) {
+  return lines[i] === '        continue-on-error: true' && /^        id: attest[a-z-]*$/.test(lines[i - 1] ?? '') && /^        uses: actions\/attest-build-provenance@/.test(lines[i + 1] ?? '');
+}
+
 function checkActionReference(line, file, number, problems) {
   // The line-oriented checker supports block-style steps only. GitHub also
   // accepts flow-style YAML, so refuse it explicitly instead of silently
@@ -1912,9 +1918,11 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
     doc = yaml.load(text);
   } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
   const code = text.replace(/^\s*#.*$/gm, '');
-  text.split('\n').forEach((line, i) => {
+  const allLines = text.split('\n');
+  allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
+      if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/\$\{\{\s*(?:github\.event\.)?inputs\./.test(line) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
@@ -1968,11 +1976,17 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
   if (jobs['build-linux']?.['timeout-minutes'] !== 90) fail('build-linux has timeout-minutes: 90');
   const uploads = (jobs['build-linux']?.steps ?? []).filter((st) => typeof st?.uses === 'string' && st.uses.startsWith('actions/upload-artifact@'));
   if (uploads.length !== 1 || uploads[0].with?.path !== 'dist/' || uploads[0].with?.['if-no-files-found'] !== 'error') fail('build-linux uploads dist/ once, with if-no-files-found: error');
-  // The build-provenance attestation names exactly the five assets.
+  // The build-provenance attestation names exactly the five assets. Sigstore's log answers a 500 now and then, so the
+  // step runs twice: the first may fail, the retry (after a wait) runs only then and fails the job when it fails.
   const attest = (jobs['build-linux']?.steps ?? []).filter((s) => typeof s?.uses === 'string' && s.uses.startsWith('actions/attest-build-provenance@'));
-  const subjects = String(attest[0]?.with?.['subject-path'] ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
   const wanted = GPUI_RELEASE_ASSET_EXTS.map((ext) => `dist/dilla-\${{ needs.tag.outputs.version }}-linux-x64.${ext}`);
-  if (attest.length !== 1 || !drSame([...subjects].sort(), [...wanted].sort())) fail(`build-linux attests exactly the five assets (${wanted.join(', ')})`);
+  const names = (step) => String(step?.with?.['subject-path'] ?? '').split('\n').map((s) => s.trim()).filter(Boolean);
+  if (attest.length !== 2 || !attest.every((step) => drSame([...names(step)].sort(), [...wanted].sort()))) fail(`build-linux attests exactly the five assets (${wanted.join(', ')}), twice (the second is the retry)`);
+  else {
+    const [first, retry] = attest;
+    if (typeof first.id !== 'string' || first['continue-on-error'] !== true) fail('the first attestation step has an id and continue-on-error: true (a Sigstore 500 gets one retry)');
+    else if (retry.if !== `steps.${first.id}.outcome == 'failure'` || Object.hasOwn(retry, 'continue-on-error')) fail(`the attestation retry runs only if: steps.${first.id}.outcome == 'failure', and has no continue-on-error (a second failure fails the job)`);
+  }
   // Smoke runs every check, and publish only after it.
   const checks = (jobs.smoke?.strategy?.matrix?.include ?? []).map((m) => m?.check);
   if (!drSame([...checks].sort(), [...GPUI_SMOKE_CHECKS].sort())) fail(`smoke runs exactly the checks ${GPUI_SMOKE_CHECKS.join(', ')}`);
@@ -2211,9 +2225,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
     doc = yaml.load(text);
   } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
   const code = text.replace(/^\s*#.*$/gm, '');
-  text.split('\n').forEach((line, i) => {
+  const allLines = text.split('\n');
+  allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
+      if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
@@ -2549,9 +2565,11 @@ export function checkReleasesFeedWorkflow(root) {
     text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
     doc = yaml.load(text);
   } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
-  text.split('\n').forEach((line, i) => {
+  const allLines = text.split('\n');
+  allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
+      if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
