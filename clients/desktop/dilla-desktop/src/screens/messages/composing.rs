@@ -100,9 +100,10 @@ pub fn trust_block(state: &AppState, channel: ChannelId) -> Option<Blocked> {
     crate::screens::dms::conversation::composer_block(state, channel).map(Blocked::Trust)
 }
 
-/// Whether the viewer may post in `channel`. Announcement channels (mode 1) take posts only from the roles the server
-/// names; until the roles slice (Task 14) says which, only the server's owner is known to post there, so every other
-/// viewer gets the read-only line (the instance decides in the end). Every other channel is open.
+/// Whether the viewer may post in `channel`, in this order: a releases channel, or resolved channel bits without Send
+/// Messages, is [`Blocked::CannotSend`] (bits not yet known allow). Then the announcement rule: a mode 1 channel takes
+/// posts only from the roles the server names, and until the roles slice says which, only the owner posts there; every
+/// other viewer gets the read-only line. Every other channel is open.
 pub fn may_send(state: &AppState, channel: &Channel) -> Result<(), Blocked> {
     // The thread pane's `can_send` rule: a releases channel is the Bot's alone, and the viewer's resolved bits must hold
     // Send Messages. Unknown bits (the roles slice still loading) allow, as the shell does.
