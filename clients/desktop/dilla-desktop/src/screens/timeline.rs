@@ -574,6 +574,19 @@ fn channel_pill(state: &AppState, community: CommunityId, id: &str) -> Pill {
     }
 }
 
+/// Whether a `<#id>` pill's click may open `channel` now: it is listed and the reader may see it, by the rule the pill
+/// was drawn with ([`channel_pill`]). A pill drawn before the reader lost the view opens nothing.
+pub(crate) fn may_open_channel(state: &AppState, channel: ChannelId) -> bool {
+    state.channel(channel).is_some_and(|c| {
+        dilla_client::features::notify::visible_channel_name(
+            state,
+            Some(c.community_id),
+            &channel.hex(),
+        )
+        .is_some()
+    })
+}
+
 /// The pill a token of a message of `community` shows as: a `#`-prefixed target is a channel ([`channel_pill`]), any
 /// other a mention ([`mention_pill`]).
 fn pill_of(
@@ -3820,6 +3833,28 @@ mod tests {
         assert!(
             matches!(&parts[0], Body::Mention(p) if p.label == "#unknown" && p.channel.is_none())
         );
+    }
+
+    /// The click checks the view again: a pill drawn while the reader could see the channel opens nothing once the view is
+    /// gone (here the reader no longer owns the community and has no known bits), nor for a channel no longer listed or a
+    /// category.
+    #[test]
+    fn a_pill_click_after_the_view_is_revoked_opens_nothing() {
+        let (s, community) = channel_world(9);
+        let id = ChannelId([6; 16]);
+        let i = item_with_body(&format!("<#{}>", id.hex()));
+        let parts = body_parts(&s, &[], community, &i, false, &UTC);
+        assert!(matches!(&parts[0], Body::Mention(p) if p.channel == Some(id)));
+        assert!(may_open_channel(&s, id), "visible: the click opens it");
+        let mut revoked = s.clone();
+        revoked.communities[0].owner = UserId([1; 16]);
+        assert!(!may_open_channel(&revoked, id), "revoked since the draw");
+        let mut gone = s.clone();
+        gone.channels.retain(|c| c.id != id);
+        assert!(!may_open_channel(&gone, id), "no longer listed");
+        let mut category = s.clone();
+        category.channels[1].kind = 2;
+        assert!(!may_open_channel(&category, id), "a category");
     }
 
     /// A rename of a linked channel, or a change of what the viewer may see, changes the names a log's pills are made from,

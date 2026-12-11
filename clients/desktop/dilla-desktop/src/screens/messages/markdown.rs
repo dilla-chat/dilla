@@ -1259,8 +1259,9 @@ impl std::fmt::Debug for Body {
     }
 }
 
-/// A mention pill: `me` is the viewer, `broadcast` is @everyone and @here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A mention pill: `me` is the viewer, `broadcast` is @everyone and @here. Its Debug gives only whether it opens a
+/// channel, never which one.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pill {
     pub label: String,
     pub me: bool,
@@ -1269,6 +1270,18 @@ pub struct Pill {
     pub user: Option<String>,
     /// A `<#id>` pill's channel, only when the reader may open it (`notify::visible_channel_name`): a click opens it.
     pub channel: Option<dilla_client::state::ChannelId>,
+}
+
+impl std::fmt::Debug for Pill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pill")
+            .field("label", &self.label)
+            .field("me", &self.me)
+            .field("broadcast", &self.broadcast)
+            .field("user", &self.user)
+            .field("channel", &self.channel.is_some())
+            .finish()
+    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1853,6 +1866,10 @@ mod tests {
                 Body::Code(tok.clone()),
             ]
         );
+        // The pill's Debug says it opens a channel, never which one.
+        let shown = format!("{:?}", parts[1]);
+        assert!(shown.contains("channel: true"), "{shown}");
+        assert!(!shown.contains("abab") && !shown.contains("171"), "{shown}");
         assert_eq!(
             parse_markdown(&format!("```\n{tok}\n```"), &resolve),
             vec![Body::CodeBlock {

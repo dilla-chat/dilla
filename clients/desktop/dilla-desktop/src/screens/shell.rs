@@ -2104,12 +2104,12 @@ impl Render for ShellView {
                     window.window_handle().window_id(),
                 );
                 // A `<#id>` pill in the log opens its channel as its row in the list does. The pill only opens a channel
-                // the reader may see; one gone since it was drawn opens nothing.
+                // the reader may see, checked again at the click: one gone, or hidden since it was drawn, opens nothing.
                 let weak = shell.clone();
                 let open_channel: crate::screens::messages::ui::OnOpenChannel =
                     Rc::new(move |id, cx| {
                         let _ = weak.update(cx, |shell, cx| {
-                            if shell.state.channel(id).is_some() {
+                            if timeline::may_open_channel(&shell.state, id) {
                                 shell.select(id, cx);
                             }
                         });

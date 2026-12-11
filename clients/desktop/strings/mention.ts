@@ -6,4 +6,6 @@ export const mention = {
   'mention.unknownUser': '@unknown user',
   // A `<#id>` channel link whose channel the reader cannot see: never the name, never the id.
   'channel.unknown': '#unknown',
+  // What a screen reader says for a `<#id>` pill the reader may open.
+  'channel.pill.a11y': 'channel {name}',
 } as const;
