@@ -371,8 +371,9 @@ func (p *Publisher) Changed() {
 }
 
 // Publish asks the helper for the current key and sends the key, then the catalog, each only when its
-// bytes differ from the last ones dillad accepted. A Forget or forcing Stale that lands while it sends is
-// kept: it leaves key and catalog unrecorded, so the next Publish sends both. A new key bumps dillad's catalog revision itself.
+// bytes differ from the last ones dillad accepted. A Forget or forcing Stale during the sends wins: Publish
+// then leaves key and catalog unrecorded, so the next Publish sends both. A new key bumps dillad's catalog
+// revision itself.
 func (p *Publisher) Publish(ctx context.Context, community id.ID) error {
 	key, err := p.keys.CommandKey(ctx, community, p.clk.Now())
 	if err != nil {
