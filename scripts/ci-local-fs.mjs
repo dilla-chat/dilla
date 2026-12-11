@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
-  copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync,
+  copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
   unlinkSync, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -311,7 +311,11 @@ export function cargoBusy(root) {
   } catch {
     return false;
   }
-  const under = (p) => p === root || p.startsWith(`${root}/`);
+  // /proc reports real paths, so compare against the real root without a trailing slash.
+  let base;
+  try { base = realpathSync(root); } catch { base = root; }
+  base = base.replace(/\/+$/, '');
+  const under = (p) => p === base || p.startsWith(`${base}/`);
   for (const pid of pids) {
     try {
       const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
@@ -323,9 +327,15 @@ export function cargoBusy(root) {
   return false;
 }
 
+/** Whether `p` is a symlink; a missing path is not. */
+function isLink(p, fs) {
+  try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+
 /** Every file under `dir` as { path, blocks, mtimeMs }, where blocks is the disk use in bytes (st_blocks * 512). */
 function filesUnder(dir, fs) {
   const out = [];
+  if (isLink(dir, fs)) return out;
   const walk = (d) => {
     let names;
     try { names = fs.readdirSync(d); } catch { return; }
@@ -350,6 +360,7 @@ function filesUnder(dir, fs) {
 export function capTarget({ root, capBytes, busy, now = Date.now(), fs = nodeFs }) {
   void now;
   const target = join(root, 'target');
+  if (isLink(target, fs) || isLink(join(target, 'debug'), fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
   const sizeOf = () => filesUnder(target, fs).reduce((a, f) => a + f.blocks, 0);
   const before = sizeOf();
   if (capBytes <= 0 || before <= capBytes) return { before, after: before, removed: 0 };
@@ -363,7 +374,7 @@ export function capTarget({ root, capBytes, busy, now = Date.now(), fs = nodeFs 
   };
   const debug = join(target, 'debug');
   const incremental = filesUnder(join(debug, 'incremental'), fs);
-  if (incremental.length > 0) {
+  if (incremental.length > 0 && !isLink(join(debug, 'incremental'), fs)) {
     fs.rmSync(join(debug, 'incremental'), { recursive: true, force: true });
     size -= incremental.reduce((a, f) => a + f.blocks, 0);
     removed += incremental.length;
@@ -403,6 +414,7 @@ export function runTargetCap(root, env = process.env, busy = () => cargoBusy(roo
   const capBytes = targetCapBytes(env);
   if (capBytes === 0) return null;
   const r = capTarget({ root, capBytes, busy });
+  if (r.skipped === 'symlink') return 'target cap: skipped, target/debug is a symlink';
   if (r.skipped === 'busy') return 'target cap: skipped, cargo is running';
   return `target cap ${gib(capBytes)}: ${gib(r.before)} -> ${gib(r.after)} (removed ${r.removed} files)`;
 }

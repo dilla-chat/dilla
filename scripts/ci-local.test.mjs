@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -758,4 +758,43 @@ test('a cap of 0 changes nothing', () => {
   assert.equal(r.before, r.after);
   assert.deepEqual(left(root, 'debug'), ['deps', 'incremental']);
   rmSync(root, { recursive: true, force: true });
+});
+
+test('cargoBusy sees a cargo under the root, under any spelling of it, and not one elsewhere', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dilla-busy-')));
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'dilla-busy-other-')));
+  const link = `${root}-link`;
+  symlinkSync(root, link);
+  copyFileSync('/bin/sleep', join(root, 'cargo'));
+  mkdirSync(join(root, 'sub'));
+  const child = spawn(join(root, 'cargo'), ['30'], { cwd: join(root, 'sub'), stdio: 'ignore' });
+  try {
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(cargoBusy(root), true);
+    assert.equal(cargoBusy(`${root}/`), true);
+    assert.equal(cargoBusy(link), true);
+    assert.equal(cargoBusy(other), false);
+  } finally {
+    child.kill();
+    rmSync(link, { force: true });
+    rmSync(root, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('the cap follows no symlink', () => {
+  const root = capFixture([[`debug/deps/app-${H1}`, 5], ['debug/incremental/a/x.bin', 5]]);
+  const outside = mkdtempSync(join(tmpdir(), 'dilla-outside-'));
+  writeFileSync(join(outside, 'keep'), Buffer.alloc(64 * 1024, 1));
+  rmSync(join(root, 'target', 'debug', 'deps'), { recursive: true });
+  symlinkSync(outside, join(root, 'target', 'debug', 'deps'));
+  capTarget({ root, capBytes: 1, busy: () => false });
+  assert.deepEqual(readdirSync(outside), ['keep']);
+  // A symlinked target/debug changes nothing and says so.
+  const root2 = capFixture([['ci-local/x', 5]]);
+  symlinkSync(outside, join(root2, 'target', 'debug'));
+  const r = capTarget({ root: root2, capBytes: 1, busy: () => false });
+  assert.equal(r.skipped, 'symlink');
+  assert.deepEqual(readdirSync(outside), ['keep']);
+  for (const d of [root, root2, outside]) rmSync(d, { recursive: true, force: true });
 });
