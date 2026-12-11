@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 
 use super::markdown::Body;
 use super::mentions::{
-    MentionMember, MentionRole, edit_roles, editable_text, encode_mentions, mention_roles,
+    MentionMember, MentionRole, channel_links, edit_roles, editable_text, encode_channels,
+    encode_mentions, mention_roles,
 };
 use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
@@ -90,20 +91,23 @@ impl Editing {
     /// The text as it will be sent: names encoded back to their tokens. The rights are the conversation's now, as the web
     /// recomputes them on every render (review IJ m2): bits read after the editor opened apply to its save.
     pub fn encoded(&self, cx: &App) -> String {
-        let (broadcast, roles) = match &self.client {
+        let (broadcast, roles, channels) = match &self.client {
             Some(client) => {
                 let state = client.state().borrow().clone();
                 let names: Vec<&str> = self.usernames.iter().map(String::as_str).collect();
-                edit_rights(&state, self.channel, &self.body, &names)
+                let (broadcast, roles) = edit_rights(&state, self.channel, &self.body, &names);
+                let community = state.channel(self.channel).map(|c| c.community_id);
+                (broadcast, roles, channel_links(&state, community))
             }
-            None => (self.broadcast, self.roles.clone()),
+            None => (self.broadcast, self.roles.clone(), Vec::new()),
         };
-        encode_mentions(
+        let text = encode_mentions(
             &self.input.read(cx).value(),
             &self.members,
             broadcast,
             &roles,
-        )
+        );
+        encode_channels(&text, &channels)
     }
 
     /// The budget used, in UTF-8 bytes of the encoded text (the web's `measure`).
@@ -775,6 +779,13 @@ impl MessageUi {
                 .as_deref()
                 .map(|id| (id, state.account.username.as_str())),
             &all_roles,
+            &|id| {
+                dilla_client::features::notify::visible_channel_name(
+                    state,
+                    state.channel(channel).map(|c| c.community_id),
+                    id,
+                )
+            },
         );
         let usernames: Vec<&str> = members.iter().map(|m| m.username.as_str()).collect();
         let (broadcast, roles) = edit_rights(state, channel, &item.body, &usernames);

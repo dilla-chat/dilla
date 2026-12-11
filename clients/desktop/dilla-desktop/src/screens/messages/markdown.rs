@@ -953,6 +953,8 @@ pub fn parse(body: &str) -> Parsed {
         .flat_map(|part| match part {
             Part::Text(t) => t.chars().map(Item::C).collect::<Vec<_>>(),
             Part::Mention(m) => vec![Item::M(m)],
+            // Task 3 draws a channel as a pill; until then it stays the literal token.
+            Part::Channel(c) => format!("<#{c}>").chars().map(Item::C).collect(),
         })
         .collect();
     let ls = split_lines(&items);

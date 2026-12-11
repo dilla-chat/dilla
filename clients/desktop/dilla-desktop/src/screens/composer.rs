@@ -35,8 +35,8 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::screens::messages::composing::{self, Blocked, MAX_LEN};
 use crate::screens::messages::css::len;
 use crate::screens::messages::mentions::{
-    MentionMember, MentionOption, MentionRole, RoleInfo, encode_mentions, mention_options,
-    mention_query, mention_roles, offered_roles,
+    MentionMember, MentionOption, MentionRole, RoleInfo, channel_links, encode_channels,
+    encode_mentions, mention_options, mention_query, mention_roles, offered_roles,
 };
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
@@ -206,7 +206,13 @@ pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
         })
         .collect();
     let (broadcast, roles) = mention_rights(&slots.state, slots.channel);
-    encode_draft(raw, &members, broadcast, &roles)
+    let text = encode_draft(raw, &members, broadcast, &roles);
+    // `#name` links: the channels of this channel's community the sender may see (a DM has none).
+    let community = slots
+        .channel
+        .and_then(|c| slots.state.channel(c))
+        .map(|c| c.community_id);
+    encode_channels(&text, &channel_links(&slots.state, community))
 }
 
 /// The mention list's state for one composer (the channel's, or a thread's): the chosen line and the `@` whose list the
