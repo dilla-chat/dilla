@@ -320,13 +320,18 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 let (kind, fg, weight) = pill_look(pill);
                 // A `<#id>` pill the reader may open is a link to its channel (a press area and a tab stop, as a link's);
                 // past the index limit, or `#unknown`, it is a pill that opens nothing.
-                let link = pill.channel.and_then(|channel| {
-                    let link = flow.next_link()?;
-                    flow.hrefs.push(links::channel_href(channel));
-                    flow.names.push(channel_name(pill).into());
-                    flow.channels.push((link, channel));
-                    Some(link)
-                });
+                // Inside a named link's text it stays part of that link (`hrefs` does not walk into the text).
+                let link = if base.link.is_some() {
+                    base.link
+                } else {
+                    pill.channel.and_then(|channel| {
+                        let link = flow.next_link()?;
+                        flow.hrefs.push(links::channel_href(channel));
+                        flow.names.push(channel_name(pill).into());
+                        flow.channels.push((link, channel));
+                        Some(link)
+                    })
+                };
                 let st = flow.style(Style {
                     pill: Some(kind),
                     color: fg,
@@ -2174,6 +2179,55 @@ mod tests {
         layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
         assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
         assert_eq!(d.links, 8);
+    }
+
+    fn pill_in(label: &str, channel: Option<dilla_client::state::ChannelId>) -> Body {
+        Body::Mention(Pill {
+            label: label.to_owned(),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel,
+        })
+    }
+
+    #[test]
+    fn a_channel_pill_in_a_named_link_keeps_the_row_numbering() {
+        let mut body = parts("https://b.example");
+        body.insert(
+            0,
+            Body::NamedLink {
+                href: "https://a.example".to_owned(),
+                text: vec![pill_in(
+                    "#general",
+                    Some(dilla_client::state::ChannelId([2; 16])),
+                )],
+                host: "a.example".to_owned(),
+            },
+        );
+        let mut out = Vec::new();
+        let mut d = Draw::new(None);
+        layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
+        assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
+        assert_eq!(d.links, 2);
+    }
+
+    #[test]
+    fn a_mention_pill_in_a_named_link_keeps_that_link() {
+        let mut flow = Flow::new(0);
+        let body = [Body::NamedLink {
+            href: "https://a.example".to_owned(),
+            text: vec![pill_in("@ada", None)],
+            host: "a.example".to_owned(),
+        }];
+        add_inline(&mut flow, &body, Style::base(color::FG_BODY));
+        let pills: Vec<_> = flow.styles.iter().filter(|s| s.pill.is_some()).collect();
+        assert_eq!(pills.len(), 1);
+        assert_eq!(
+            pills[0].link,
+            Some(0),
+            "the pill is part of the link's press area"
+        );
     }
 
     fn copy_of(s: &str) -> String {

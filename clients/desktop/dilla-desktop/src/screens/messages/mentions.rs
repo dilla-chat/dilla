@@ -21,7 +21,7 @@ impl std::fmt::Debug for Part {
         match self {
             Self::Text(t) => write!(f, "Text({:?})", dilla_client::state::Redacted(t)),
             Self::Mention(m) => f.debug_tuple("Mention").field(m).finish(),
-            Self::Channel(c) => f.debug_tuple("Channel").field(c).finish(),
+            Self::Channel(_) => f.write_str("Channel"),
         }
     }
 }
@@ -1100,6 +1100,7 @@ mod tests {
         }
         // Debug never shows a body.
         assert!(!format!("{:?}", Part::Text("secret".into())).contains("secret"));
+        assert!(!format!("{:?}", Part::Channel(hex.clone())).contains("abab"));
     }
 
     #[test]
