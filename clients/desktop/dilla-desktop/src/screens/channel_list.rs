@@ -390,7 +390,7 @@ pub fn row_label(name: &str, unread: u32, mentions: u32, muted: bool, joined: bo
 
 /// A double-click joins a voice row you are not in. The AFK row offers no join, so it never does.
 fn joins_on(kind: RowKind, in_it: bool, click_count: usize) -> bool {
-    kind == RowKind::Voice && !in_it && click_count >= 2
+    kind == RowKind::Voice && !in_it && click_count == 2
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -937,6 +937,8 @@ mod tests {
         assert!(joins_on(RowKind::Voice, false, 2));
         assert!(!joins_on(RowKind::Voice, false, 1));
         assert!(!joins_on(RowKind::Voice, true, 2));
+        // a triple-click's third press does not join again
+        assert!(!joins_on(RowKind::Voice, false, 3));
         assert!(!joins_on(RowKind::Afk, false, 2));
         assert!(!joins_on(RowKind::Text, false, 2));
     }
