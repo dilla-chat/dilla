@@ -35,6 +35,7 @@
     "test:install": "bash deploy/install_test.sh",
     "vectors": "[ ! -d packages ] || npm run vectors --workspaces --if-present",
     "ci:local": "node scripts/ci-local.mjs",
+    "target:cap": "node scripts/target-cap.mjs",
     "ci:local:changed": "node scripts/ci-local.mjs --changed"
   },
   "devDependencies": {

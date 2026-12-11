@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
-  buildCleanTree, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
+  buildCleanTree, goTmpDir, runTargetCap, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -951,6 +951,9 @@ async function main() {
   if (dirty !== '') console.log('ci-local: the working tree has uncommitted changes; the jobs run on it as it is (go-sqlc and the vectors checks require a clean tree, as CI sees the pushed commit)');
 
   mkdirSync(OUT, { recursive: true });
+  const capLine = () => { try { return runTargetCap(ROOT); } catch (e) { return `target cap: failed (${e.code ?? 'error'})`; } };
+  const capNow = () => { const l = capLine(); if (l !== null) console.log(l); };
+  capNow();
   mkdirSync(RUNNER_TEMP, { recursive: true });
   for (const id of selection) rmSync(join(OUT, `${id}.log`), { force: true });
   const runner = new Runner(args, jobs, selection, outputs, workflowEnv);
@@ -971,6 +974,7 @@ async function main() {
     // The tree is restored only once every step's processes are gone, so a dying go build cannot write after it.
     runner.waitChildren().then(() => {
       runner.cleanupSync();
+      capNow();
       console.log(`\n${runner.summary()}`);
       process.exit(130);
     });
@@ -1001,6 +1005,7 @@ async function main() {
 
   await runner.run();
   runner.cleanupSync();
+  capNow();
   console.log(`\n${runner.summary()}`);
   const failed = [...runner.state.entries()].filter(([, s]) => ['fail', 'cancelled'].includes(s.status));
   if (failed.length > 0) {

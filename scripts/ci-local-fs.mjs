@@ -6,6 +6,7 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { createSocket } from 'node:dgram';
+import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -285,4 +286,123 @@ export async function busyPorts(from, to, { udp = false } = {}) {
     busy.push(...(await Promise.all(batch)).filter(Boolean));
   }
   return busy;
+}
+
+// ---------------------------------------------------------------- the target/ cap
+
+const GIB = 2 ** 30;
+
+/** The cap in bytes from DILLA_TARGET_CAP_GB (default 200 GiB); 0 means no cap. */
+export function targetCapBytes(env = process.env) {
+  const raw = env.DILLA_TARGET_CAP_GB;
+  const gb = raw === undefined || raw === '' ? 200 : Number(raw);
+  return Number.isFinite(gb) && gb >= 0 ? gb * GIB : 200 * GIB;
+}
+
+/**
+ * Whether a process named cargo or rustc runs with its cwd, or an argument, under `root`. The match is on the process
+ * name (/proc/<pid>/comm), so this node process and the shell that started it never count. Unreadable processes are
+ * ignored; without /proc (not Linux) the answer is false.
+ */
+export function cargoBusy(root) {
+  let pids;
+  try {
+    pids = readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  } catch {
+    return false;
+  }
+  const under = (p) => p === root || p.startsWith(`${root}/`);
+  for (const pid of pids) {
+    try {
+      const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+      if (comm !== 'cargo' && comm !== 'rustc') continue;
+      if (under(readlinkSync(`/proc/${pid}/cwd`))) return true;
+      if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').some(under)) return true;
+    } catch { /* gone, or not ours to read */ }
+  }
+  return false;
+}
+
+/** Every file under `dir` as { path, blocks, mtimeMs }, where blocks is the disk use in bytes (st_blocks * 512). */
+function filesUnder(dir, fs) {
+  const out = [];
+  const walk = (d) => {
+    let names;
+    try { names = fs.readdirSync(d); } catch { return; }
+    for (const n of names) {
+      const path = join(d, n);
+      let st;
+      try { st = fs.lstatSync(path); } catch { continue; }
+      if (st.isDirectory()) walk(path);
+      else out.push({ path, blocks: st.blocks * 512, mtimeMs: st.mtimeMs });
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/**
+ * Brings `<root>/target` under `capBytes`, stopping as soon as it is. In order: target/debug/incremental; the deps
+ * binaries a newer build superseded (per `<stem>-<16 hex>`, only the newest hash stays); then files of
+ * target/debug/deps and target/debug/examples, oldest first. It never touches target/ci-local, target/release or
+ * anything else. A running cargo (busy()) makes it change nothing.
+ */
+export function capTarget({ root, capBytes, busy, now = Date.now(), fs = nodeFs }) {
+  void now;
+  const target = join(root, 'target');
+  const sizeOf = () => filesUnder(target, fs).reduce((a, f) => a + f.blocks, 0);
+  const before = sizeOf();
+  if (capBytes <= 0 || before <= capBytes) return { before, after: before, removed: 0 };
+  if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
+  let size = before;
+  let removed = 0;
+  const drop = (f) => {
+    fs.rmSync(f.path, { force: true });
+    size -= f.blocks;
+    removed++;
+  };
+  const debug = join(target, 'debug');
+  const incremental = filesUnder(join(debug, 'incremental'), fs);
+  if (incremental.length > 0) {
+    fs.rmSync(join(debug, 'incremental'), { recursive: true, force: true });
+    size -= incremental.reduce((a, f) => a + f.blocks, 0);
+    removed += incremental.length;
+  }
+  const deps = filesUnder(join(debug, 'deps'), fs);
+  if (size > capBytes) {
+    const newest = new Map();
+    const hashed = deps.map((f) => {
+      const m = /^(.*)-([0-9a-f]{16})(\..*)?$/.exec(basename(f.path));
+      if (m === null) return { f, stem: null };
+      const best = newest.get(m[1]);
+      if (best === undefined || f.mtimeMs > best.mtimeMs) newest.set(m[1], { hash: m[2], mtimeMs: f.mtimeMs });
+      return { f, stem: m[1], hash: m[2] };
+    });
+    const stale = hashed.filter((h) => h.stem !== null && newest.get(h.stem).hash !== h.hash).map((h) => h.f);
+    stale.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const f of stale) {
+      if (size <= capBytes) break;
+      drop(f);
+    }
+  }
+  if (size > capBytes) {
+    const left = [...deps, ...filesUnder(join(debug, 'examples'), fs)].filter((f) => fs.existsSync(f.path));
+    left.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const f of left) {
+      if (size <= capBytes) break;
+      drop(f);
+    }
+  }
+  return { before, after: sizeOf(), removed };
+}
+
+const gib = (n) => `${Math.round(n / GIB)}G`;
+
+/** Runs the cap for `root` with the env's setting and returns the one log line, or null when the cap is off. */
+export function runTargetCap(root, env = process.env, busy = () => cargoBusy(root)) {
+  const capBytes = targetCapBytes(env);
+  if (capBytes === 0) return null;
+  const r = capTarget({ root, capBytes, busy });
+  if (r.skipped === 'busy') return 'target cap: skipped, cargo is running';
+  return `target cap ${gib(capBytes)}: ${gib(r.before)} -> ${gib(r.after)} (removed ${r.removed} files)`;
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, buildCleanTree, busyPorts, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  SCRUBBED_ENV, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -681,4 +681,81 @@ test('the_namespace_holder_brings_up_loopback_and_a_dummy_without_a_host_route',
   assert.deepEqual(nsHolderArgs(), ['--user', '--map-root-user', '--net', '--', 'sh', '-c',
     'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink && echo ready && exec sleep infinity']);
   assert.ok(!nsHolderArgs(true)[6].includes('ready'));
+});
+
+// ---------------------------------------------------------------- the target/ cap
+
+// A temp repo root whose target/ holds files of 64 KiB each, with mtimes `age` seconds old (bigger is older).
+function capFixture(files) {
+  const root = mkdtempSync(join(tmpdir(), 'dilla-cap-'));
+  for (const [rel, age] of files) {
+    const p = join(root, 'target', rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, Buffer.alloc(64 * 1024, 1));
+    const t = new Date(Date.now() - age * 1000);
+    utimesSync(p, t, t);
+  }
+  return root;
+}
+const left = (root, dir) => (existsSync(join(root, 'target', dir)) ? readdirSync(join(root, 'target', dir)).sort() : []);
+const KIB = 1024;
+const H1 = '1111111111111111';
+const H2 = '2222222222222222';
+const H3 = '3333333333333333';
+
+test('the cap removes incremental, then superseded binaries, then the oldest deps', () => {
+  const root = capFixture([
+    ['debug/incremental/a/x.bin', 50], ['debug/incremental/b/y.bin', 50],
+    [`debug/deps/app-${H1}`, 40], [`debug/deps/app-${H2}`, 10], [`debug/deps/lib-${H3}.rlib`, 30], ['debug/deps/other', 20],
+  ]);
+  // Incremental alone is not enough: the superseded app binary goes next, then the oldest of what is left.
+  const r = capTarget({ root, capBytes: 100 * KIB, busy: () => false });
+  assert.equal(r.skipped, undefined);
+  assert.equal(left(root, 'debug').includes('incremental'), false);
+  assert.deepEqual(left(root, 'debug/deps'), [`app-${H2}`]);
+  assert.ok(r.before > r.after && r.after <= 100 * KIB && r.removed >= 4);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('the cap stops as soon as the target is under it', () => {
+  const root = capFixture([
+    ['debug/incremental/a/x.bin', 50],
+    [`debug/deps/app-${H1}`, 40], [`debug/deps/app-${H2}`, 10], ['debug/deps/other', 20],
+  ]);
+  // 256 KiB held, 192 KiB allowed: dropping incremental is enough, so the superseded binary stays.
+  const r = capTarget({ root, capBytes: 192 * KIB, busy: () => false });
+  assert.equal(r.removed, 1);
+  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`, `app-${H2}`, 'other'].sort());
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('the cap never touches ci-local or release', () => {
+  const root = capFixture([
+    ['ci-local/job.log', 99], ['release/big.bin', 99], ['debug/build/x/out', 99], [`debug/deps/app-${H1}`, 5],
+  ]);
+  capTarget({ root, capBytes: 1, busy: () => false });
+  assert.deepEqual(left(root, 'ci-local'), ['job.log']);
+  assert.deepEqual(left(root, 'release'), ['big.bin']);
+  assert.deepEqual(left(root, 'debug/build'), ['x']);
+  assert.deepEqual(left(root, 'debug/deps'), []);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a busy cargo skips the cap', () => {
+  const root = capFixture([['debug/incremental/a/x.bin', 5], [`debug/deps/app-${H1}`, 5]]);
+  const r = capTarget({ root, capBytes: 1, busy: () => true });
+  assert.equal(r.skipped, 'busy');
+  assert.equal(r.removed, 0);
+  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`]);
+  assert.equal(cargoBusy(root), false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a cap of 0 changes nothing', () => {
+  const root = capFixture([['debug/incremental/a/x.bin', 5], [`debug/deps/app-${H1}`, 5]]);
+  const r = capTarget({ root, capBytes: 0, busy: () => false });
+  assert.equal(r.removed, 0);
+  assert.equal(r.before, r.after);
+  assert.deepEqual(left(root, 'debug'), ['deps', 'incremental']);
+  rmSync(root, { recursive: true, force: true });
 });
