@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -1749,6 +1749,7 @@ const yaml = createRequire(import.meta.url)('js-yaml');
 const RELEASE_FILES = [
   ...readdirSync(join(REPO_ROOT, '.github', 'workflows')).map(name => `.github/workflows/${name}`),
   'scripts/ci-apt-install.sh',
+  'scripts/ci-hdiutil.sh',
   '.github/github-known-hosts',
 ];
 /** A temporary root holding the real files with `changes` (path -> text => text) applied. */
@@ -2152,6 +2153,32 @@ test('the desktop-gpui macOS UI check (Layer 3) fails the job, and its cleanup a
   assert.ok(gpuiProblems((text) => text.replace(stop, '      - name: Stop the packaged app\n        if: always()')).some((p) => p.includes('pkill -9')));
   const upload = '      - name: Upload the macOS UI shots\n        if: ${{ !cancelled() }}';
   assert.ok(gpuiProblems((text) => { assert.ok(text.includes(upload)); return text.replace(upload, '      - name: Upload the macOS UI shots'); }).some((p) => p.includes('gpui-mac-ui')));
+});
+
+// Run 48794135767 (the alpha.31 release gate): `hdiutil attach` answered "Resource temporarily unavailable" seconds after
+// the DMG was made. Every mount and unmount goes through scripts/ci-hdiutil.sh, which retries it (ci-hdiutil.test.mjs).
+test('the DMG is mounted and unmounted through the retrying helper, in the macOS package job and in the signed release', () => {
+  const bareAttach = 'hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"';
+  const viaHelper = 'bash scripts/ci-hdiutil.sh attach "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"';
+  const bare = gpuiProblems((text) => { assert.ok(text.includes(viaHelper)); return text.replace(viaHelper, bareAttach); });
+  assert.ok(bare.some((p) => p.includes('job "gpui-mac-package" runs `hdiutil attach') && p.includes('scripts/ci-hdiutil.sh')), bare.join('\n'));
+  assert.ok(bare.some((p) => p.includes(`gpui-mac-package must run \`${viaHelper}\``)), bare.join('\n'));
+  // A retry loop of its own around a bare attach is still a bare attach; a comment naming one is not.
+  assert.ok(gpuiProblems((text) => text.replace(viaHelper, `for i in 1 2 3; do ${bareAttach} && break; sleep 3; done; ${viaHelper}`)).some((p) => p.includes('runs `for i in 1 2 3; do hdiutil attach')));
+  assert.ok(!gpuiProblems((text) => text.replace(viaHelper, `${viaHelper}  # not a bare hdiutil attach`)).some((p) => p.includes('runs `')));
+  const detach = gpuiProblems((text) => text.replace('bash scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil detach "$mount"'));
+  assert.ok(detach.some((p) => p.includes('runs `hdiutil detach "$mount"`')), detach.join('\n'));
+  // The signed release: both pins and the bare-call rule.
+  assertReported(gpuiSignProblems(inJob('build-mac', 'bash scripts/ci-hdiutil.sh attach "$mount" "$dmg"', 'hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"')), 'job "build-mac" runs `hdiutil attach');
+  assertReported(gpuiSignProblems(inJob('build-mac', 'bash scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil detach "$mount"')), 'job "build-mac" runs `hdiutil detach');
+  // The helper keeps its retry: each pinned line, and the file itself.
+  for (const line of HDIUTIL_HELPER_LINES) {
+    const problems = checkDesktopGpuiWorkflow(releaseRoot({ 'scripts/ci-hdiutil.sh': (text) => { assert.ok(text.includes(line), line); return text.replace(line, 'true'); } }));
+    assert.ok(problems.some((p) => p.includes('scripts/ci-hdiutil.sh must keep this line') && p.includes(line)), `${line}: ${problems.join('|')}`);
+  }
+  const root = releaseRoot();
+  rmSync(join(root, 'scripts', 'ci-hdiutil.sh'));
+  assert.ok(checkDesktopGpuiWorkflow(root).includes('scripts/ci-hdiutil.sh: missing'));
 });
 
 test('the desktop-gpui workflow is reported when it is missing', () => {
@@ -2809,7 +2836,7 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   for (const file of SCCACHE_FILES) assert.match(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'), /uses: mozilla-actions\/sccache-action@[0-9a-f]{40} # v\d+\.\d+\.\d+\n/, file);
   for (const file of RELEASE_BUILD_FILES) assert.doesNotMatch(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'), /sccache|RUSTC_WRAPPER/, file);
   // Removing the action from a job, or adding sccache to a release build, is reported.
-  const action = /\n      - name: sccache\n        uses: mozilla-actions\/sccache-action@[^\n]+\n/;
+  const action = /\n      - name: sccache\n(?:        if: [^\n]+\n)?        uses: mozilla-actions\/sccache-action@[^\n]+\n/;
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('server.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
@@ -2841,6 +2868,25 @@ test('sccache falls back on cache I/O errors', () => {
   }
 });
 
+// Run 48794135767: the apt step failed, both sccache steps were skipped, and a `!cancelled()` cargo step then died on
+// "could not execute process `sccache ...`" (RUSTC_WRAPPER is job-level), hiding the real failure.
+test('a Rust job whose cargo steps run after a failure installs and starts sccache after a failure too', () => {
+  const action = '      - name: sccache\n        if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache\n';
+  const start = `      - name: sccache server, with a local-only fallback\n        if: \${{ !cancelled() }}\n        shell: bash\n        run: ${SCCACHE_START}\n`;
+  const gpui = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
+  assert.equal(gpui.split(action).length - 1, 4, 'the four desktop-gpui Rust jobs');
+  assert.equal(gpui.split(start).length - 1, 4, 'the four desktop-gpui Rust jobs');
+  const noAction = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '      - name: sccache\n') });
+  assert.ok(noAction.some((p) => p.includes('desktop-gpui.yml: Rust job "gpui"') && p.includes('mozilla-actions/sccache-action') && p.includes('if: ${{ !cancelled() }}')), noAction.join('\n'));
+  const noStart = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, start, start.replace('        if: ${{ !cancelled() }}\n', '')) });
+  assert.ok(noStart.some((p) => p.includes(`\`${SCCACHE_START}\` step must run with`)), noStart.join('\n'));
+  // A narrower guard (the Linux leg only) is not enough either.
+  const narrower = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, start, start.replace('${{ !cancelled() }}', "runner.os == 'Linux' && !cancelled()")) });
+  assert.ok(narrower.some((p) => p.includes(`\`${SCCACHE_START}\` step must run with`)), narrower.join('\n'));
+  // server.yml's Rust jobs have no cargo step that runs after a failure, so their plain sccache steps pass.
+  assert.ok(!sccacheProblems({}).some((p) => p.startsWith('server.yml')));
+});
+
 test('the sccache exemptions are narrow: another always() step, another SHA and another action are still reported', () => {
   const stats = '      - name: sccache statistics\n        if: always()\n        run: sccache --show-stats\n';
   const real = (file) => readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
@@ -2862,6 +2908,9 @@ test('desktop-gpui bounds and retries the Linux dependency install (ci-speed Tas
   assert.ok(slow.some((p) => p.includes('a bounded, retried install')), slow.join('\n'));
   const noPattern = gpuiProblems((text) => text.replaceAll("|Unable to fetch'\n          -- bash scripts/ci-apt-install.sh", "'\n          -- bash scripts/ci-apt-install.sh"));
   assert.ok(noPattern.some((p) => p.includes('a bounded, retried install')), noPattern.join('\n'));
+  // Run 48794135767: the image's packages.microsoft.com source is dropped before any update.
+  const keepsMicrosoft = checkDesktopGpuiWorkflow(releaseRoot({ 'scripts/ci-apt-install.sh': (text) => mustChange(text, GPUI_APT_SCRIPT_LINES[0], 'true') }));
+  assert.ok(keepsMicrosoft.some((p) => p.includes('scripts/ci-apt-install.sh must keep this line') && p.includes('ci-apt-sources.sh')), keepsMicrosoft.join('\n'));
   const noTimeout = checkDesktopGpuiWorkflow(releaseRoot({ 'scripts/ci-apt-install.sh': (text) => text.replace('timeout --kill-after=10 "$limit" "$@" || code=$?', '"$@" || code=$?') }));
   assert.ok(noTimeout.some((p) => p.includes('scripts/ci-apt-install.sh must keep this line')), noTimeout.join('\n'));
   // The bound is opt-in and download-only: no env, or a bounded real install, is reported.
@@ -2888,7 +2937,10 @@ function runAptScript({ fetchTimeout, viaRetry }) {
   const script = join(REPO_ROOT, 'scripts', 'ci-apt-install.sh');
   const pattern = /--pattern '([^']+)'/.exec(GPUI_APT_STEP_RUN)[1];
   const argv = viaRetry ? [join(REPO_ROOT, 'scripts', 'retry-on.mjs'), '--attempts', '2', '--wait', '0', '--pattern', pattern, '--', 'bash', script, 'somepkg'] : null;
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+  // An empty sources directory: on a hosted runner the real one lists packages.microsoft.com, which ci-apt-sources.sh
+  // would drop through this fake sudo (scripts/ci-apt-install.test.mjs covers the drop).
+  mkdirSync(join(dir, 'sources.list.d'));
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, DILLA_APT_SOURCES_DIR: join(dir, 'sources.list.d') };
   delete env.DILLA_APT_FETCH_TIMEOUT;
   if (fetchTimeout) env.DILLA_APT_FETCH_TIMEOUT = fetchTimeout;
   const started = Date.now();

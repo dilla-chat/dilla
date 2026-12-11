@@ -45,9 +45,12 @@ install_from_archive() {
   sudo install -m 0644 "$temp/apt-llvm.gpg" "$keyring"
   cmp "$temp/apt-llvm.gpg" "$keyring"
   echo "deb [signed-by=$keyring] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee "$source_list"
+  # A source nothing is installed from must not fail the update (packages.microsoft.com's 403, run 48794135767).
+  bash "$(dirname "${BASH_SOURCE[0]}")/ci-apt-sources.sh"
   if ! sudo apt-get update; then
     sudo rm -f "$source_list"
-    echo "apt.llvm.org could not be reached for its package index" >&2
+    # Any configured source can fail the update, not only apt.llvm.org: apt's own lines above name the one that did.
+    echo "apt-get update failed (apt's errors above name the source); trying the cached clang 23 build" >&2
     return 3
   fi
   apt-cache policy clang-23 llvm-23
@@ -77,10 +80,10 @@ install_from_cache() {
   local p deb debs=()
   for p in "${packages[@]}"; do
     deb=$(cached_deb "$p")
-    if [ -z "$deb" ]; then echo "no cached .deb of $p in $cache: apt.llvm.org is unreachable and no earlier run cached its build" >&2; exit 1; fi
+    if [ -z "$deb" ]; then echo "no cached .deb of $p in $cache: the archive could not be used (above) and no earlier run cached its build" >&2; exit 1; fi
     debs+=("$deb")
   done
-  echo "installing the cached clang 23 build: apt.llvm.org is unreachable" >&2
+  echo "installing the cached clang 23 build: the archive could not be used (above)" >&2
   sudo apt-get install -y --no-install-recommends "${debs[@]}"
   changed=false
   source=cache

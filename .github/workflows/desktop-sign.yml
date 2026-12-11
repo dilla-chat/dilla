@@ -172,14 +172,15 @@ jobs:
           xcrun stapler validate "$dmg"
           mount="$RUNNER_TEMP/dilla-dmg"
           mkdir -p "$mount"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          # Retried on "Resource temporarily unavailable" (run 48794135767: the new image still busy): scripts/ci-hdiutil.sh.
+          bash scripts/ci-hdiutil.sh attach "$mount" "$dmg"
           app="$mount/Dilla.app"
           spctl -a -t exec -vv "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
           grep -q '^Authority=Developer ID Application: ' "$RUNNER_TEMP/codesign.txt"
           grep -q 'Identifier=dev.dilla.desktop' "$RUNNER_TEMP/codesign.txt"
           got="$("$app/Contents/MacOS/dilla-desktop" --version)"
-          hdiutil detach "$mount"
+          bash scripts/ci-hdiutil.sh detach "$mount"
           test "$got" = "Dilla $VERSION (${SHA:0:12})"
       - name: Digests
         id: digests

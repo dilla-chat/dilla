@@ -14,7 +14,7 @@ const CACHED_BUILD = '1:23.1.0~++20261020081500+fedcba987654-1~exp1~202610202016
 const debName = (p, v) => `${p}_${v.replaceAll(':', '%3a')}_amd64.deb`;
 
 /** A runner with fake tools on PATH: the fakes record every apt-get call and act out one archive state. */
-function runner({ codename = 'noble', archive = 'up', candidate = ARCHIVE_BUILD, cached = null, fingerprint = FPR } = {}) {
+function runner({ codename = 'noble', archive = 'up', candidate = ARCHIVE_BUILD, cached = null, fingerprint = FPR, microsoft = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dilla-llvm-test-'));
   const dirs = { bin: 'bin', llvm: 'llvm-bin', cache: 'cache', archives: 'archives', keyrings: 'keyrings', sources: 'sources', conf: 'apt.conf.d', temp: 'temp', state: 'state' };
   for (const d of Object.values(dirs)) mkdirSync(join(root, d), { recursive: true });
@@ -32,7 +32,8 @@ function runner({ codename = 'noble', archive = 'up', candidate = ARCHIVE_BUILD,
 esac`);
   fake('apt-get', `echo "$*" >> "${state}/apt-get.log"
 case "$1" in
-  update) ${archive === 'index-down' ? 'echo "E: The repository https://apt.llvm.org/noble llvm-toolchain-noble-23 Release no longer has a Release file." >&2; exit 100' : 'exit 0'} ;;
+  update) if grep -qs packages.microsoft.com "${root}/sources"/*; then echo "E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed." >&2; exit 100; fi
+    ${archive === 'index-down' ? 'echo "E: The repository https://apt.llvm.org/noble llvm-toolchain-noble-23 Release no longer has a Release file." >&2; exit 100' : 'exit 0'} ;;
   install)
     case "$*" in
       *.deb*) v=$(basename "$(printf '%s\\n' "$@" | grep -m1 '/clang-23_')" | sed -e 's/^clang-23_//' -e 's/_amd64\\.deb$//' -e 's/%3a/:/'); echo "$v" > "${state}/installed" ;;
@@ -47,6 +48,8 @@ esac`);
     writeFileSync(f, `#!/usr/bin/env bash\nv=$(cat "${state}/installed"); echo "clang version $(printf '%s' "$v" | sed -e 's/^1://' -e 's/~.*//')"\n`); chmodSync(f, 0o755);
   }
   if (cached) for (const p of PACKAGES) writeFileSync(join(root, 'cache', debName(p, cached)), `cached ${p}`);
+  // The hosted image's Microsoft source, which answered 403 in run 48794135767 (the fake update fails while it is listed).
+  if (microsoft) writeFileSync(join(root, 'sources', 'microsoft-prod.list'), 'deb [arch=amd64,armhf,arm64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n');
   const output = join(root, 'state', 'output');
   const run = () => {
     const result = spawnSync('bash', [script, 'install'], {
@@ -55,11 +58,12 @@ esac`);
         PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, RUNNER_TEMP: join(root, 'temp'), GITHUB_OUTPUT: output,
         LLVM_DEB_CACHE_DIR: join(root, 'cache'), LLVM_APT_ARCHIVES: join(root, 'archives'), LLVM_KEYRING: join(root, 'keyrings', 'apt-llvm.gpg'),
         LLVM_SOURCE_LIST: join(root, 'sources', 'apt-llvm-23.list'), LLVM_APT_CONF: join(root, 'apt.conf.d'), LLVM_BIN: join(root, 'llvm-bin'),
+        DILLA_APT_SOURCES_DIR: join(root, 'sources'),
       },
     });
     const outputs = Object.fromEntries((existsSync(output) ? readFileSync(output, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => l.split('=')));
     const aptGet = existsSync(join(state, 'apt-get.log')) ? readFileSync(join(state, 'apt-get.log'), 'utf8').trim().split('\n') : [];
-    return { ...result, outputs, aptGet, cache: readdirSync(join(root, 'cache')).sort(), sourceListed: existsSync(join(root, 'sources', 'apt-llvm-23.list')), installed: existsSync(join(state, 'installed')) ? readFileSync(join(state, 'installed'), 'utf8').trim() : null };
+    return { ...result, outputs, aptGet, sources: readdirSync(join(root, 'sources')).sort(), cache: readdirSync(join(root, 'cache')).sort(), sourceListed: existsSync(join(root, 'sources', 'apt-llvm-23.list')), installed: existsSync(join(state, 'installed')) ? readFileSync(join(state, 'installed'), 'utf8').trim() : null };
   };
   return { run, dispose: () => rmSync(root, { recursive: true, force: true }) };
 }
@@ -101,10 +105,32 @@ for (const [what, archive] of [['answers nothing', 'unreachable'], ['serves no p
       const install = result.aptGet.find((l) => l.startsWith('install '));
       for (const p of PACKAGES) assert.ok(install.includes(`/${debName(p, CACHED_BUILD)}`), `${p} installed from its cached deb: ${install}`);
       assert.equal(result.sourceListed, false);
-      assert.match(result.stderr, /apt.llvm.org is unreachable/);
+      assert.match(result.stderr, /installing the cached clang 23 build: the archive could not be used/);
     } finally { r.dispose(); }
   });
 }
+
+test("the image's Microsoft source is dropped before the update, so its 403 cannot send a reachable archive to the cache", () => {
+  const r = runner({ microsoft: true, cached: CACHED_BUILD });
+  try {
+    const result = r.run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.outputs.source, 'archive');
+    assert.equal(result.installed, ARCHIVE_BUILD);
+    assert.deepEqual(result.sources, [], 'the Microsoft list is gone (and the archive list after the install)');
+    assert.match(result.stdout, /ci-apt-sources: dropping microsoft-prod\.list/);
+  } finally { r.dispose(); }
+});
+
+test('a failed update is reported as apt\'s, not as apt.llvm.org unreachable, and the cache is tried', () => {
+  const r = runner({ archive: 'index-down', cached: CACHED_BUILD });
+  try {
+    const result = r.run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /apt-get update failed \(apt's errors above name the source\); trying the cached clang 23 build/);
+    assert.doesNotMatch(result.stderr, /apt\.llvm\.org could not be reached for its package index/);
+  } finally { r.dispose(); }
+});
 
 test('an unreachable archive with no cached build fails with the reason', () => {
   const r = runner({ archive: 'unreachable' });
