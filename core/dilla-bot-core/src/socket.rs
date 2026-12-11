@@ -216,7 +216,9 @@ mod tests {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         let mut helper = Helper::new(std::env::temp_dir());
         helper.test_completed_transfer_deadline(
-            std::time::Instant::now() + Duration::from_millis(50),
+            // Long enough that a writer thread started late on a loaded machine still writes before it: the
+            // reader below drains about 2 MB/s for a second, so 8 MB can never finish and the deadline decides.
+            std::time::Instant::now() + Duration::from_millis(500),
         );
         let response = Zeroizing::new(vec![0x5a; 8 * 1024 * 1024]);
         let (sent, received) = std::sync::mpsc::channel();
@@ -227,7 +229,7 @@ mod tests {
             sent.send(result).unwrap();
         });
         let reader = thread::spawn(move || {
-            let until = std::time::Instant::now() + Duration::from_millis(120);
+            let until = std::time::Instant::now() + Duration::from_millis(1000);
             let mut received = 0;
             let mut buf = [0; 4096];
             while std::time::Instant::now() < until {
@@ -242,7 +244,7 @@ mod tests {
             received
         });
         assert!(
-            !received.recv_timeout(Duration::from_millis(300)).unwrap(),
+            !received.recv_timeout(Duration::from_millis(3000)).unwrap(),
             "the writer must stop at the transfer deadline even after state cleanup"
         );
         writer.join().unwrap();
