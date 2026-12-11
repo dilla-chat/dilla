@@ -450,6 +450,7 @@ impl Composer {
             return;
         }
         self.save = None;
+        crate::screens::reactions::picker::close_message_grid(window, cx);
         let community = |c: Option<ChannelId>| {
             c.and_then(|c| self.slots.state.channel(c))
                 .map(|c| c.community_id)
