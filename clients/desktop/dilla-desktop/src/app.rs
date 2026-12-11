@@ -221,6 +221,12 @@ pub struct AppView {
     root_focus: gpui::FocusHandle,
     /// Input in this window is reported to its instance at most every 5 s (App.tsx's presence activity).
     activity: dilla_client::features::members::ActivityThrottle,
+    /// The last input in this window while it was active: the presence poll's stand-in when the OS cannot say how long
+    /// the computer has been idle.
+    window_input: Option<std::time::Instant>,
+    /// alpha.30 Task 20: every 30 s, input anywhere on the computer or a call reports activity
+    /// ([`AppView::poll_presence`]).
+    _presence_poll: Option<gpui::Task<()>>,
     /// The window going inactive lets push to talk go at once (review B).
     _activation: Subscription,
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
@@ -251,6 +257,8 @@ impl AppView {
             shell_sub: None,
             root_focus: cx.focus_handle(),
             activity: Default::default(),
+            window_input: None,
+            _presence_poll: None,
             _focus_lost: cx.on_focus_lost(window, |this: &mut Self, window, cx| {
                 let root = this.root_focus.clone();
                 crate::screens::voice::focus_lost(
@@ -275,6 +283,8 @@ impl AppView {
         };
         if this.launch.shipping {
             this.keep_bounds(window, cx);
+            // Tests and fixtures do not ask the OS about its input.
+            this.poll_presence(cx);
         }
         #[cfg(feature = "automation")]
         if let Some(fixture) = this.launch.fixture.clone() {
@@ -1674,19 +1684,61 @@ impl AppView {
     /// A key, a click or a pointer move in this window, while it is the active one: the person is here, so the instance
     /// does not show them idle (App.tsx: `pointerdown`, `pointermove` and `keydown` while the page is visible).
     fn note_activity(&mut self, window: &Window, cx: &mut Context<Self>) {
-        // Task 10: the same input keeps this window's call from being moved to AFK (its own 5 s throttle).
-        crate::screens::voice::afk_input(
-            crate::screens::voice::wid(window),
-            window.is_window_active(),
-            cx,
-        );
-        if !window.is_window_active() || !self.activity.due(std::time::Instant::now()) {
+        if !window.is_window_active() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.window_input = Some(now);
+        if !self.activity.due(now) {
             return;
         }
         if let Some(client) = self
             .instance
             .and_then(|id| crate::windows::running_client(cx, id))
         {
+            client.members().presence_activity();
+        }
+    }
+
+    /// alpha.30 Task 20 (Jonas 2026-12-10): the person is here while the computer has had input in the last minute,
+    /// anywhere and not only in this window, or while they are in a call. Every 30 s the OS is asked off the UI thread
+    /// ([`crate::native::idle::system_idle`], at most 1 s), and [`crate::native::idle::should_report`] decides; so the
+    /// poll reports at most once per 30 s. The window's own input path above stays as it is.
+    fn poll_presence(&mut self, cx: &mut Context<Self>) {
+        self._presence_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::native::idle::POLL)
+                    .await;
+                let idle = cx
+                    .background_spawn(async { crate::native::idle::system_idle() })
+                    .await;
+                if this
+                    .update(cx, |this, cx| this.report_presence(idle, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// One presence poll: reports activity when the OS saw recent input, the account is in a call, or (the OS cannot
+    /// say) this window had recent input.
+    fn report_presence(&mut self, idle: Option<std::time::Duration>, cx: &mut Context<Self>) {
+        let Some(client) = self
+            .instance
+            .and_then(|id| crate::windows::running_client(cx, id))
+        else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let in_call =
+            client.state().borrow().voice.call.phase == dilla_client::calls::CallPhase::In;
+        let window_input_ago = self
+            .window_input
+            .map(|at| now.saturating_duration_since(at));
+        if crate::native::idle::should_report(idle, in_call, window_input_ago) {
             client.members().presence_activity();
         }
     }

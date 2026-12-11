@@ -592,8 +592,13 @@ A thread keeps the replies to one message together, out of the channel's main co
 - In a thread you can react to a message, and edit or delete your own. Pin and reply stay in the channel.
 - **close thread** (the ×) or Escape closes it, and the cursor returns to the message or chip you
   opened it from.
-- **Threads** in the channel header opens the last thread you opened in this channel, or the most recently active
-  thread if you have not opened one. With no threads, the thread aside says “No threads yet”.  A thread whose first message is unavailable says “The message that started this thread cannot be shown here.”
+- **Threads** in the channel header opens the channel's thread list, latest reply first. Each row shows the thread's
+  first message, who wrote it when your device has it, the number of replies and the time of the last one; a thread
+  with unread replies is bold with a dot. Up and Down move between the rows and Enter opens a thread. Escape in a
+  thread you opened from the list goes back to the list, on the same row; Escape in the list, its ×, or **Threads**
+  again closes it and puts the cursor on **Threads**. With no threads, the list says “No threads yet” and “Reply to a
+  message in a thread and it shows up here.” A thread whose first message is unavailable says “The message that
+  started this thread cannot be shown here.”
 - Replies in a thread do not appear in the channel, but they still count as unread and as mentions. Opening the channel
   does not read the threads: each thread has its own unread count and mention count in the thread list, and stays unread
   until you open it. A channel's unread count counts top-level messages only, and its mention badge includes mentions
@@ -884,6 +889,8 @@ with loot, and AFK last](screenshots/shell-categories.png)
 ### The header
 
 The top of a conversation has two buttons: **Threads** and **Members** with the number of members (named "Members, {n}").
+In a channel the member list, and the number on **Members**, count only the people who can see that channel, so a
+private channel lists only the people it is shared with.
 Point at one, or Tab to it, to see its name and its shortcut. There is no row of icons and no **more** menu: pins and
 **edit channel** are in the channel's row menu in the channel list, and search is the field in the top bar (Control+K).
 
@@ -928,7 +935,9 @@ The bottom left of the app is yours, across the rail and the channel list:
 - there is no settings button here: settings is the button in the top bar;
 - **your status**: a small dot on your avatar shows it. Click your name (or Tab to it and press Enter) to open the status menu and choose online, idle, do not disturb or invisible; there is no status select in the sidebar. It follows your account to your other devices. online
   becomes idle after ten minutes without activity on any of your connected devices (a status you chose yourself
-  stays). do not disturb stops desktop notifications and the ring sound on every device; messages, badges and the
+  stays). On the desktop app, activity means using your computer, even with Dilla in the background, or being in a
+  call; the app learns only how long ago the computer last had input, never what it was. A Bot shows online while it
+  is connected. do not disturb stops desktop notifications and the ring sound on every device; messages, badges and the
   in-app banner for a call still show. invisible hides your status from other members, though not that you are typing
   or in a call. The member list groups people by role and shows who is online; offline and invisible people sit
   together at the bottom, and the headings of roles shown apart carry the role's colour.

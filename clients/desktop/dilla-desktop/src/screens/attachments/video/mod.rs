@@ -56,6 +56,8 @@ pub struct OpenedVideo {
     pub poster: Frame,
     /// The sound of the file, when it has a track this plays.
     audio: Option<Box<dyn MediaDecoder>>,
+    /// The file and its type, kept on the sound's player to queue it again after it played out (memory only).
+    source: (Arc<Zeroizing<Vec<u8>>>, String),
 }
 
 impl OpenedVideo {
@@ -164,13 +166,14 @@ fn open_inner(bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Result<OpenedVideo,
     }
     let poster = poster.ok_or_else(|| MediaError::Unsupported("no picture decodes".to_owned()))?;
     // The file's sound, if symphonia reads a track of it (a video without sound, or with a codec it lacks, plays mute).
-    let audio = open_audio(bytes, mime)
+    let audio = open_audio(bytes.clone(), mime)
         .ok()
         .map(|d| Box::new(d) as Box<dyn MediaDecoder>);
     Ok(OpenedVideo {
         track,
         poster,
         audio,
+        source: (bytes, mime.to_owned()),
     })
 }
 
@@ -334,14 +337,19 @@ impl Drop for VideoPlayback {
 impl VideoPlayback {
     /// Starts `video` from its beginning, playing; its sound on the default output device (no device: it plays mute).
     pub fn start(video: OpenedVideo) -> Self {
-        let audio = video.audio.and_then(|d| Playback::start(d).ok());
+        let (bytes, mime) = video.source;
+        let audio = video
+            .audio
+            .and_then(|d| Playback::start(d).ok())
+            .map(|p| p.with_source(bytes, &mime));
         Self::with_audio(video.track, video.poster, audio)
     }
 
     /// The same, its sound on a detached player the caller pulls (a test, or a host without an output device).
     pub fn start_detached(video: OpenedVideo) -> (Self, Option<rodio::queue::SourcesQueueOutput>) {
+        let (bytes, mime) = video.source;
         let (audio, out) = match video.audio.map(Playback::start_detached) {
-            Some(Ok((p, out))) => (Some(p), Some(out)),
+            Some(Ok((p, out))) => (Some(p.with_source(bytes, &mime)), Some(out)),
             _ => (None, None),
         };
         (Self::with_audio(video.track, video.poster, audio), out)
@@ -433,6 +441,13 @@ impl VideoPlayback {
             self.since = Some(Instant::now());
         }
         if let Some(a) = &self.audio {
+            // A sound that played out is gone from the player's queue: a fresh one, then the move.
+            if a.ended() {
+                let _ = a.replay();
+                if self.since.is_none() {
+                    a.pause();
+                }
+            }
             let _ = a.seek(to);
         }
         let mut st = lock(&self.link);

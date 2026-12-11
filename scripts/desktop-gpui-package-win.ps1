@@ -75,6 +75,12 @@ $bash = Get-Command bash -ErrorAction SilentlyContinue
 if (-not $bash) { Fail 'bash (Git for Windows) not found; scripts/check-desktop-release-binary.sh needs it' }
 Invoke-Native 'check-desktop-release-binary.sh' { & $bash.Source (Join-Path $root 'scripts/check-desktop-release-binary.sh') ($Binary -replace '\\', '/') }
 
+# 1b: the exe carries its own icon (RT_GROUP_ICON id 1, embedded by dilla-desktop's build.rs). GPUI's window, the Start-menu
+# shortcut and Add/Remove Programs all read it from the exe, so a build without it ships a blank icon.
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) { Fail 'node not found; scripts/check-exe-icon.mjs needs it' }
+Invoke-Native 'check-exe-icon.mjs' { & $node.Source (Join-Path $root 'scripts/check-exe-icon.mjs') $Binary }
+
 # 2: the static CRT. LiveKit's libwebrtc links /MT, so a dynamic-CRT build would not link at all; the check is that the
 # result needs no Visual C++ redistributable on a clean machine.
 $dumpbin = $env:DILLA_DUMPBIN

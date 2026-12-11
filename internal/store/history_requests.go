@@ -78,6 +78,10 @@ type HistoryRequests interface {
 	// CountMembershipHistoryRequests answers how many requests, in any state, the user's membership
 	// of the channel that started at membershipAdded raised.
 	CountMembershipHistoryRequests(ctx context.Context, channelID, user id.ID, membershipAdded int64) (int64, error)
+	// CountDeviceHistoryRequests answers how many requests, in any state, the device raised in the
+	// channel for a membership added at or after since (Task 12, alpha.30: a returning device raises
+	// one request per membership, so its resync raises nothing more).
+	CountDeviceHistoryRequests(ctx context.Context, channelID, device id.ID, since int64) (int64, error)
 	// ExpireChannelHistoryRequests expires every open or claimed request of the channel (its history
 	// policy went to 0), and answers how many.
 	ExpireChannelHistoryRequests(ctx context.Context, channelID id.ID) (int64, error)

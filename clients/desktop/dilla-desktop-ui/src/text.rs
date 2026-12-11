@@ -55,7 +55,7 @@ pub fn mono_covers(c: char) -> bool {
 /// Where a line's characters are drawn: the x of every char boundary of `line`'s text, from 0 to its width (one more
 /// entry than its chars), as the line paints it. Text selection hit-tests and highlights on these where the text has a
 /// glyph the mono face lacks (emoji, CJK): such a glyph comes from a fallback face with its own advance. Line breaking and
-/// the place of the next run stay on the mono advance.
+/// the place of the next run measure such a glyph the same way, one grapheme cluster at a time ([`char_advance`]).
 pub trait Advances {
     fn offsets(&self, line: &Line) -> Option<std::sync::Arc<[f32]>>;
 }
@@ -108,6 +108,43 @@ pub fn run_offsets(line: &Line) -> Option<std::sync::Arc<[f32]>> {
     }
     let a = ADVANCES.with(|s| s.borrow().clone())?;
     a.offsets(line)
+}
+
+/// How wide `cluster` (a grapheme cluster: a char, or an emoji sequence, a flag, a letter and its marks) is drawn in the
+/// mono line of `size` px: a mono cell a char where the mono face covers every char of it, else its width as the installed
+/// [`Advances`] shape it (a fallback face's glyph, cached). With nothing installed (a unit test), a char the mono face
+/// lacks takes two mono cells.
+pub fn char_advance(cluster: &str, size: f32) -> f32 {
+    let mono = size * MONO_ADVANCE;
+    if cluster.chars().all(mono_covers) {
+        return cluster.chars().count() as f32 * mono;
+    }
+    let shaped = ADVANCES.with(|s| s.borrow().clone()).and_then(|a| {
+        a.offsets(&line(cluster.to_owned(), px(size), 0.0, gpui::black()))
+            .and_then(|o| o.last().copied())
+    });
+    shaped.unwrap_or_else(|| {
+        cluster
+            .chars()
+            .map(|c| if mono_covers(c) { mono } else { 2.0 * mono })
+            .sum()
+    })
+}
+
+/// How wide `text` (no line break) is drawn in a mono line of `size` px: its clusters' [`char_advance`]s. A text the mono
+/// face covers is exactly its chars times the mono advance.
+pub fn text_advance(text: &str, size: f32) -> f32 {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut cells = 0usize;
+    let mut other = 0.0;
+    for g in text.graphemes(true) {
+        if g.chars().all(mono_covers) {
+            cells += g.chars().count();
+        } else {
+            other += char_advance(g, size);
+        }
+    }
+    cells as f32 * size * MONO_ADVANCE + other
 }
 
 /// [`Advances`] from the app's text system: a line is shaped with the exact run its painter uses, and each boundary is
@@ -826,56 +863,100 @@ pub fn grouped_key(key: &str, size: Pixels, line_height: f32, color: Hsla) -> gp
 
 /// Mono text broken into lines of at most `columns` characters the way Chromium breaks `white-space: pre-wrap;
 /// overflow-wrap: anywhere`: at newlines, after spaces (a run of spaces hangs at the line's end), and inside a word that is
-/// longer than a line.
+/// longer than a line, never inside a grapheme cluster. Each char counts one mono cell (ruling T1-a: the callers lay out
+/// text the mono face covers); a text that may hold emoji or CJK wraps at its glyphs' widths ([`wrap`]).
 pub fn wrap_mono(text: &str, columns: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    wrap_mono_ranges(text, columns)
-        .into_iter()
-        .map(|r| chars[r].iter().collect())
-        .collect()
+    lines_of(text, wrap_mono_ranges(text, columns))
 }
 
 /// `wrap_mono`'s lines as char ranges of `text`: each the drawn chars (hanging spaces left out of the range, as
 /// `wrap_mono` trims them), in order; a hard break ends a line and is not in any range.
 pub fn wrap_mono_ranges(text: &str, columns: usize) -> Vec<std::ops::Range<usize>> {
-    let columns = columns.max(1);
+    wrap_by(text, columns.max(1) as f32, |g| g.chars().count() as f32)
+}
+
+/// Mono `text` of `size` px broken into lines at most `width` px wide, as [`wrap_mono`] breaks it, each grapheme cluster
+/// as wide as it is drawn ([`char_advance`]): an emoji or a CJK char takes its fallback glyph's width.
+pub fn wrap(text: &str, size: Pixels, width: f32) -> Vec<String> {
+    lines_of(text, wrap_ranges(text, size, width))
+}
+
+/// [`wrap`]'s lines as char ranges of `text` (as [`wrap_mono_ranges`] gives them). The one break rule of a paragraph:
+/// what draws it ([`paragraph`]) and what maps its glyphs for selection both take their lines from here.
+pub fn wrap_ranges(text: &str, size: Pixels, width: f32) -> Vec<std::ops::Range<usize>> {
+    let size = f32::from(size);
+    // Chromium's 0.01 px of slack, as [`columns`] allows it.
+    wrap_by(text, width + 0.01, |g| char_advance(g, size))
+}
+
+/// The strings of `ranges` (char ranges of `text`).
+fn lines_of(text: &str, ranges: Vec<std::ops::Range<usize>>) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    ranges
+        .into_iter()
+        .map(|r| chars[r].iter().collect())
+        .collect()
+}
+
+/// The pre-wrap break rule over grapheme clusters, each `measure`d: a line holds clusters while their widths sum to at most
+/// `limit`; it breaks after the last space before the first cluster that does not fit (spaces there hang), else before
+/// that cluster, and always holds at least one cluster.
+fn wrap_by(
+    text: &str,
+    limit: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Vec<std::ops::Range<usize>> {
+    use unicode_segmentation::UnicodeSegmentation;
     let mut out = Vec::new();
     // The char offset of the current hard line in `text`.
     let mut base = 0;
     for hard in text.split('\n') {
-        let chars: Vec<char> = hard.chars().collect();
-        if chars.is_empty() {
+        // Each cluster's first char (in the hard line), its width and whether it is a space.
+        let mut clusters: Vec<(usize, f32, bool)> = Vec::new();
+        let mut len = 0;
+        for g in hard.graphemes(true) {
+            clusters.push((len, measure(g), g == " "));
+            len += g.chars().count();
+        }
+        if clusters.is_empty() {
             out.push(base..base);
             base += 1;
             continue;
         }
+        let at = |i: usize| clusters.get(i).map_or(len, |c| c.0);
         let mut start = 0;
-        while start < chars.len() {
-            if chars.len() - start <= columns {
-                out.push(base + start..base + chars.len());
+        while start < clusters.len() {
+            // The first cluster that does not fit.
+            let mut w = 0.0;
+            let over = (start..clusters.len()).find(|&i| {
+                w += clusters[i].1;
+                w > limit
+            });
+            let Some(over) = over else {
+                out.push(base + at(start)..base + len);
                 break;
-            }
+            };
             // The last break opportunity (after a space) inside the line, else a break mid-word.
-            let limit = start + columns;
-            let mut end = limit;
-            if chars[limit] != ' '
-                && let Some(space) = (start..limit).rev().find(|&i| chars[i] == ' ')
+            let mut end = over;
+            if !clusters[over].2
+                && let Some(space) = (start..over).rev().find(|&i| clusters[i].2)
             {
                 end = space + 1;
             }
+            let end = end.max(start + 1);
             // Spaces at the break hang: they stay on this line and do not start the next.
             let mut next = end;
-            while next < chars.len() && chars[next] == ' ' {
+            while next < clusters.len() && clusters[next].2 {
                 next += 1;
             }
             let mut shown = end;
-            while shown > start && chars[shown - 1] == ' ' {
+            while shown > start && clusters[shown - 1].2 {
                 shown -= 1;
             }
-            out.push(base + start..base + shown);
+            out.push(base + at(start)..base + at(shown));
             start = next;
         }
-        base += chars.len() + 1;
+        base += len + 1;
     }
     out
 }
@@ -887,10 +968,10 @@ pub fn columns(size: Pixels, width: f32) -> usize {
         .max(1.0) as usize
 }
 
-/// Mono `text` wrapped to `width`, one [`Line`] per line, `line_height` apart.
+/// Mono `text` wrapped to `width` at its glyphs' widths ([`wrap`]), one [`Line`] per line, `line_height` apart.
 pub fn paragraph(text: &str, size: Pixels, line_height: f32, color: Hsla, width: f32) -> Vec<Line> {
     let group = next_group();
-    wrap_mono(text, columns(size, width))
+    wrap(text, size, width)
         .into_iter()
         .map(|l| line(l, size, line_height, color).group(group))
         .collect()
@@ -933,7 +1014,7 @@ impl FlowParagraph {
 /// The lines [`FlowParagraph`] breaks `text` into at `width` (`None`: the max-content width, one line per hard line).
 fn flow_lines(text: &str, size: Pixels, width: Option<f32>) -> Vec<String> {
     match width {
-        Some(w) => wrap_mono(text, columns(size, w)),
+        Some(w) => wrap(text, size, w),
         None => text.split('\n').map(str::to_owned).collect(),
     }
 }
@@ -944,19 +1025,19 @@ pub fn mono_width(chars: usize, size: Pixels) -> f32 {
     (w * 64.0 - 1e-3).ceil() / 64.0
 }
 
-/// The min-content (longest word) and max-content (longest hard line) widths of mono `text`.
+/// The min-content (longest word) and max-content (longest hard line) widths of mono `text`, each cluster as wide as it is
+/// drawn ([`text_advance`]), on Chromium's layout unit (as [`mono_width`]).
 fn flow_extent(text: &str, size: Pixels) -> (f32, f32) {
-    let word = text
-        .split([' ', '\n'])
-        .map(|w| w.chars().count())
-        .max()
-        .unwrap_or(0);
-    let line = text
-        .split('\n')
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0);
-    (mono_width(word, size), mono_width(line, size))
+    let widest = |parts: &mut dyn Iterator<Item = &str>| {
+        let w = parts
+            .map(|p| text_advance(p, f32::from(size)))
+            .fold(0.0, f32::max);
+        (w * 64.0 - 1e-3).ceil() / 64.0
+    };
+    (
+        widest(&mut text.split([' ', '\n'])),
+        widest(&mut text.split('\n')),
+    )
 }
 
 impl IntoElement for FlowParagraph {
@@ -1381,6 +1462,49 @@ mod tests {
         assert_eq!(ys[2], ys[3]);
         assert!((f32::from(at(0).size.width) - 4.0 * 13.0 * MONO_ADVANCE).abs() < 1.0);
         assert!((f32::from(at(3).size.width) - 2.0 * 13.0 * MONO_ADVANCE).abs() < 1.0);
+    }
+
+    /// A cluster the mono face covers is a mono cell a char; any other is as the installed advances shape it, two mono cells
+    /// a char with nothing installed.
+    #[test]
+    fn char_advance_measures_a_cluster_as_drawn() {
+        assert_eq!(char_advance("a", 10.0), 6.0);
+        assert_eq!(char_advance("\u{65E5}", 10.0), 12.0);
+        assert_eq!(char_advance("\u{1F44D}\u{1F3FD}", 10.0), 24.0);
+        with_advances(std::rc::Rc::new(Wide), || {
+            assert_eq!(char_advance("a", 10.0), 6.0);
+            assert_eq!(char_advance("\u{1F44D}", 10.0), 12.0);
+        });
+        assert_eq!(text_advance("ab\u{65E5}", 10.0), 24.0);
+    }
+
+    /// A paragraph breaks at its glyphs' widths, never inside a cluster: three CJK chars (12px each at 10px) and "ab" do
+    /// not fit 50px, where the mono count (6 cells of 8) would put them on one line.
+    #[test]
+    fn wrap_breaks_at_glyph_widths_and_keeps_clusters_whole() {
+        let text = "\u{65E5}\u{65E5}\u{65E5} ab";
+        assert_eq!(wrap_mono(text, columns(px(10.0), 50.0)).len(), 1);
+        with_advances(std::rc::Rc::new(Wide), || {
+            assert_eq!(
+                wrap(text, px(10.0), 50.0),
+                ["\u{65E5}\u{65E5}\u{65E5}", "ab"]
+            );
+            assert_eq!(wrap_ranges(text, px(10.0), 50.0), [0..3, 4..6]);
+            // Narrower than one emoji: each cluster whole on a line of its own.
+            assert_eq!(
+                wrap_ranges("\u{1F44D}\u{1F3FD}\u{1F44D}\u{1F3FD}", px(10.0), 1.0),
+                [0..2, 2..4]
+            );
+        });
+        // Text the mono face covers breaks as the mono count does.
+        for w in [30.0, 47.9, 48.0, 78.0, 200.0] {
+            let s = "one two three four";
+            assert_eq!(
+                wrap(s, px(10.0), w),
+                wrap_mono(s, columns(px(10.0), w)),
+                "{w}"
+            );
+        }
     }
 
     #[test]

@@ -69,6 +69,27 @@ func (q *Queries) ClaimHistoryRequest(ctx context.Context, arg ClaimHistoryReque
 	return result.RowsAffected()
 }
 
+const countDeviceHistoryRequests = `-- name: CountDeviceHistoryRequests :one
+SELECT COUNT(*) FROM history_requests
+WHERE channel_id = $1 AND joiner_device = $2
+  AND membership_added >= $3
+`
+
+type CountDeviceHistoryRequestsParams struct {
+	ChannelID    id.ID
+	JoinerDevice id.ID
+	Since        int64
+}
+
+// Task 12 (alpha.30): the requests, in any state, the device raised in the channel for a
+// membership added at or after since: a returning device's resync raises nothing more.
+func (q *Queries) CountDeviceHistoryRequests(ctx context.Context, arg CountDeviceHistoryRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDeviceHistoryRequests, arg.ChannelID, arg.JoinerDevice, arg.Since)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLapsedHistoryBlobRef = `-- name: CountLapsedHistoryBlobRef :one
 SELECT COUNT(*) FROM blob_refs r
 WHERE r.blob_id = $1 AND r.channel_id = $2 AND r.history_expires IS NOT NULL

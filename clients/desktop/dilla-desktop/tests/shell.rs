@@ -537,6 +537,95 @@ fn startup_and_sign_in_compact_window_expands_for_workspace(cx: &mut TestAppCont
     assert!(resizable);
 }
 
+/// What the window answers the platform's window-control hit test (Windows' `WM_NCHITTEST`) with, the pointer at `at`.
+fn control_area_at(
+    vcx: &mut VisualTestContext,
+    at: gpui::Point<gpui::Pixels>,
+) -> Option<gpui::WindowControlArea> {
+    vcx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    vcx.hit_test_window_control()
+}
+
+/// Jonas 2026-12-10, on Windows: the title bar did not move the window. Windows moves a window by its own hit test
+/// (`HTCAPTION`, answered from the drag areas GPUI hit-tests), not by `start_window_move`. The bar's empty stretch is a
+/// drag area, and every control on it (the search field, the bell, the settings and window buttons) is not, so a press
+/// there stays a click. The compact windows' drag strip likewise, but for its close button.
+#[gpui::test]
+fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::shell::{Clock, ShellView};
+    use gpui::{WindowControlArea, point, px};
+    let loaded = dilla_desktop::fixture::Fixture::load(&fixture("shell/categories"), None)
+        .expect("the fixture loads");
+    cx.update(dilla_desktop::install);
+    let state = std::sync::Arc::new(loaded.state);
+    let (_shell, vcx) = cx.add_window_view(move |window, cx| {
+        ShellView::new(
+            state,
+            None,
+            None,
+            Clock::Fixed { now: 0, utc: true },
+            window,
+            cx,
+        )
+        .with_controls(true)
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let window = vcx.update(|window, _| window.window_handle().window_id());
+    let probed = |id| {
+        dilla_desktop::automation::probed(window, id).unwrap_or_else(|| panic!("`{id}` is drawn"))
+    };
+    let (brand, field, bell, end) = (
+        probed("topbar-brand-box"),
+        probed("topbar-search-field"),
+        probed("topbar-bell"),
+        probed("topbar-end"),
+    );
+    let mid = brand.center().y;
+    // The brand box's right end: past the name, short of the search.
+    let empty = point(brand.right() - px(4.0), mid);
+    assert_eq!(
+        control_area_at(vcx, empty),
+        Some(WindowControlArea::Drag),
+        "the bar's empty stretch moves the window"
+    );
+    let mut controls = vec![("search", field.center()), ("bell", bell.center())];
+    if !cfg!(target_os = "macos") {
+        // From the right: close, maximise, minimise, settings, each 28 wide and 8 apart.
+        let button = |n: f32| point(end.right() - px(14.0 + 36.0 * n), mid);
+        controls.push(("maximize", button(1.0)));
+        controls.push(("settings", button(3.0)));
+    }
+    for (name, at) in controls {
+        assert_eq!(
+            control_area_at(vcx, at),
+            None,
+            "the {name} control is hit-tested as part of the drag area"
+        );
+    }
+
+    // The compact window's drag strip along the top, short of the close button in the corner (22 wide, 6 in).
+    let mut launch = dilla_desktop::Launch::empty();
+    launch.shipping = true;
+    let handle = cx
+        .update(|cx| dilla_desktop::open_main_window_with(cx, launch))
+        .expect("the start window opens");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.run_until_parked();
+    let width = vcx.update(|window, _| window.viewport_size().width);
+    assert_eq!(
+        control_area_at(&mut vcx, point(px(100.0), px(13.0))),
+        Some(WindowControlArea::Drag),
+        "the compact window's strip moves the window"
+    );
+    assert_eq!(
+        control_area_at(&mut vcx, point(width - px(17.0), px(17.0))),
+        None,
+        "the compact window's close button is hit-tested as part of the drag strip"
+    );
+}
+
 /// The former Electron shell (tag desktop-v0.1.0-beta.5, packages/desktop/test/electron/shell.spec.ts) `resize_cannot_shrink_below_desktop_minimum`: the workspace window carries
 /// a 900x600 minimum (the platform enforces it on every resize), the compact windows are not resizable, and bounds kept
 /// under the minimum are restored at it.
@@ -736,4 +825,46 @@ fn parity_boot_store_lost() {
         |_| {},
     )
     .unwrap_or_else(|e| panic!("boot/store-lost differs from its golden shot: {e}"));
+}
+
+/// The header's Members button shows the member list while a thread hides it: the thread closes and the list is drawn (an
+/// open thread used to leave the click looking dead).
+#[test]
+fn members_opens_over_an_open_thread() {
+    let mut app = launch("threads/selection-pane");
+    app.wait_idle();
+    app.click("thread-chip");
+    app.wait_idle();
+    assert!(
+        app.element("thread-pane-box").is_some(),
+        "the thread is open"
+    );
+    assert!(
+        app.element("members-pane").is_none(),
+        "the thread hides the member list"
+    );
+    app.click("header-members");
+    app.wait_idle();
+    assert!(
+        app.element("members-pane").is_some(),
+        "the member list is drawn"
+    );
+    assert!(
+        app.element("thread-pane-box").is_none(),
+        "the thread is closed"
+    );
+}
+
+/// The member list is open by default: its button closes it, then opens it again.
+#[test]
+fn members_toggles_closed_and_open() {
+    let mut app = launch("shell/categories");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "open by default");
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_none(), "closed");
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "open again");
 }

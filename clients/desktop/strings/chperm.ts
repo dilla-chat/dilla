@@ -47,6 +47,7 @@ export const chperm = {
   'chperm.access.addException': 'Add exception',
   'chperm.access.addExcept': 'Hide from a role or person',
   'chperm.access.more': 'and {n} more',
+  'chperm.access.searchLimit': 'Search is limited to 100 characters',
   'chperm.access.reason.server': '{name}: a server-wide role hides it',
   'chperm.access.reason.higher': '{name}: a higher role hides it',
   'chperm.access.reason.member': '{name}: hidden from them here',

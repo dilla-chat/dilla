@@ -24,6 +24,8 @@ gpui-component = "=0.9.1"
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 # Task 6 (plan R1, declared by Task 1 so Cargo.lock is settled once): the QrCode component's matrix.
 qrcodegen = "1.8.0"
+# Wrapping at glyph widths: a grapheme cluster is measured and kept whole (already in the lock).
+unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
 # The reply line's test draws it in a test window (a `#[gpui::test]`).

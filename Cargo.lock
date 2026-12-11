@@ -2251,7 +2251,7 @@ dependencies = [
 
 [[package]]
 name = "dilla-desktop"
-version = "0.2.0-alpha.29"
+version = "0.2.0-alpha.30"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -2264,6 +2264,7 @@ dependencies = [
  "dilla-testkit",
  "dispatch2",
  "ed25519-dalek",
+ "embed-resource",
  "futures-lite",
  "getrandom 0.3.4",
  "gpui-component",
@@ -2297,6 +2298,8 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "webrtc-sys",
  "windows-sys 0.61.2",
  "x11rb",
@@ -2312,6 +2315,7 @@ dependencies = [
  "gpui-pre",
  "qrcodegen",
  "ttf-parser",
+ "unicode-segmentation",
 ]
 
 [[package]]

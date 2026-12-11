@@ -4,8 +4,9 @@
 //!
 //! - The devices of the own call are diffed by device id, change by change. The first look at the call after joining
 //!   is only a baseline: the people already there make no sound.
-//! - A tick plays only when another person's device joins or leaves. The own account's other devices never tick (R2). The
-//!   Bot is a person here, as on the web.
+//! - A tick plays when another person's device joins or leaves, and when this device joins or leaves a call (T16: a
+//!   move plays the join only, a resumed connection plays nothing). The own account's other devices never tick (R2),
+//!   nor does the Bot.
 //! - Nothing plays while deafened or with the "Join and leave sounds" switch off; the baseline still moves on, so a
 //!   change made meanwhile does not tick later.
 //! - One change plays at most one join tick and one leave tick, however many devices it moves.
@@ -28,6 +29,9 @@ pub struct CueState {
     call: Option<ChannelId>,
     /// That call's devices and their users; `None` until the first look after joining.
     devices: Option<BTreeMap<DeviceId, UserId>>,
+    /// The channel this device has joined and not yet left (T16): only the first `In` of a stay sounds, and only an
+    /// `Idle` that is not a move ends it.
+    joined: Option<ChannelId>,
 }
 
 /// The ticks a new `voice` slice plays, given what `prev` saw last (updated here). `me` is the own account, `sounds_on`
@@ -36,9 +40,11 @@ pub fn voice_cues(
     prev: &mut CueState,
     voice: &VoiceState,
     me: Option<UserId>,
+    is_bot: &dyn Fn(UserId) -> bool,
     sounds_on: bool,
     deafened: bool,
 ) -> Vec<SoundKind> {
+    let own = own_cue(prev, voice);
     let call = voice
         .call
         .channel
@@ -60,25 +66,49 @@ pub fn voice_cues(
         (None, false) => None,
     };
     let (Some(_), true, Some(before), Some(now)) = (call, same, before, devices) else {
-        return Vec::new();
+        return gated(own, sounds_on, deafened);
     };
     let other_new = |from: &BTreeMap<DeviceId, UserId>, to: &BTreeMap<DeviceId, UserId>| {
         to.iter()
-            .any(|(device, user)| !from.contains_key(device) && Some(*user) != me)
+            .any(|(device, user)| !from.contains_key(device) && Some(*user) != me && !is_bot(*user))
     };
     let joined = other_new(&before, &now);
     let left = other_new(&now, &before);
+    let mut cues = gated(own, sounds_on, deafened);
     if deafened || !sounds_on {
-        return Vec::new();
+        return cues;
     }
-    let mut cues = Vec::new();
-    if joined {
+    if joined && !cues.contains(&SoundKind::Join) {
         cues.push(SoundKind::Join);
     }
-    if left {
+    if left && !cues.contains(&SoundKind::Leave) {
         cues.push(SoundKind::Leave);
     }
     cues
+}
+
+/// The cue of this device's own join or leave, moving `prev.joined`. The first `In` of a channel plays `Join`. A move
+/// (the client's In, then Idle with `next`, then Joining, then In) plays that `Join` only (T16-a); a move whose join
+/// fails or never comes ends in a plain Idle, which plays the `Leave`. A resume after a dropped connection stays `In`
+/// (the LiveKit SDK resumes without a phase change), so it is silent (T16-b). Any other `Idle` after a stay plays
+/// `Leave`.
+fn own_cue(prev: &mut CueState, voice: &VoiceState) -> Option<SoundKind> {
+    match (voice.call.phase, voice.call.channel) {
+        (CallPhase::In, Some(c)) => {
+            let first = prev.joined != Some(c);
+            prev.joined = Some(c);
+            first.then_some(SoundKind::Join)
+        }
+        // The join of a move, between its Idle and its In.
+        (CallPhase::Joining | CallPhase::WaitingForRemove, Some(_)) => None,
+        // The Idle between two channels of a move: the client says where it goes on (`OwnCall::next`).
+        _ if voice.call.next.is_some() => None,
+        _ => prev.joined.take().map(|_| SoundKind::Leave),
+    }
+}
+
+fn gated(own: Option<SoundKind>, sounds_on: bool, deafened: bool) -> Vec<SoundKind> {
+    own.filter(|_| sounds_on && !deafened).into_iter().collect()
 }
 
 #[cfg(test)]
@@ -115,16 +145,33 @@ mod tests {
     }
 
     fn cues(prev: &mut CueState, v: &VoiceState) -> Vec<SoundKind> {
-        voice_cues(prev, v, Some(ME), true, false)
+        voice_cues(prev, v, Some(ME), &|_| false, true, false)
+    }
+
+    fn cues_with(
+        prev: &mut CueState,
+        v: &VoiceState,
+        bots: &[u8],
+        on: bool,
+        deaf: bool,
+    ) -> Vec<SoundKind> {
+        voice_cues(prev, v, Some(ME), &|u| bots.contains(&u.0[0]), on, deaf)
+    }
+
+    fn phase(mut v: VoiceState, phase: CallPhase, channel: Option<ChannelId>) -> VoiceState {
+        v.call.phase = phase;
+        v.call.channel = channel;
+        v
     }
 
     #[test]
     fn first_snapshot_after_join_is_silent() {
         let mut prev = CueState::default();
         assert!(cues(&mut prev, &VoiceState::default()).is_empty());
-        assert!(
-            cues(&mut prev, &in_call(&[(1, 10), (2, 20), (3, 30)])).is_empty(),
-            "the people already there make no sound"
+        assert_eq!(
+            cues(&mut prev, &in_call(&[(1, 10), (2, 20), (3, 30)])),
+            [SoundKind::Join],
+            "only the own join sounds, once: the people already there make none"
         );
         assert_eq!(
             cues(&mut prev, &in_call(&[(1, 10), (2, 20), (3, 30), (4, 40)])),
@@ -176,12 +223,20 @@ mod tests {
     #[test]
     fn deafened_hears_no_tick() {
         let mut prev = CueState::default();
-        voice_cues(&mut prev, &in_call(&[(1, 10)]), Some(ME), true, true);
+        voice_cues(
+            &mut prev,
+            &in_call(&[(1, 10)]),
+            Some(ME),
+            &|_| false,
+            true,
+            true,
+        );
         assert!(
             voice_cues(
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
+                &|_| false,
                 true,
                 true
             )
@@ -193,6 +248,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
+                &|_| false,
                 true,
                 false
             )
@@ -203,6 +259,7 @@ mod tests {
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20), (3, 30)]),
                 Some(ME),
+                &|_| false,
                 true,
                 false
             ),
@@ -213,23 +270,42 @@ mod tests {
     #[test]
     fn sounds_off_hears_no_tick() {
         let mut prev = CueState::default();
-        voice_cues(&mut prev, &in_call(&[(1, 10)]), Some(ME), false, false);
+        voice_cues(
+            &mut prev,
+            &in_call(&[(1, 10)]),
+            Some(ME),
+            &|_| false,
+            false,
+            false,
+        );
         assert!(
             voice_cues(
                 &mut prev,
                 &in_call(&[(1, 10), (2, 20)]),
                 Some(ME),
+                &|_| false,
                 false,
                 false
             )
             .is_empty()
         );
-        assert!(voice_cues(&mut prev, &in_call(&[(1, 10)]), Some(ME), false, false).is_empty());
+        assert!(
+            voice_cues(
+                &mut prev,
+                &in_call(&[(1, 10)]),
+                Some(ME),
+                &|_| false,
+                false,
+                false
+            )
+            .is_empty()
+        );
         assert_eq!(
             voice_cues(
                 &mut prev,
                 &in_call(&[(1, 10), (3, 30)]),
                 Some(ME),
+                &|_| false,
                 true,
                 false
             ),
@@ -256,9 +332,12 @@ mod tests {
         // This device leaves: the own call is gone, and the room's list still holds the others.
         let mut left = in_call(&[(2, 20)]);
         left.call = OwnCall::default();
-        assert!(cues(&mut prev, &left).is_empty());
+        assert_eq!(cues(&mut prev, &left), [SoundKind::Leave], "the own leave");
         // Meanwhile a third person came. Rejoining: the people already there make no sound.
-        assert!(cues(&mut prev, &in_call(&[(1, 10), (2, 20), (3, 30)])).is_empty());
+        assert_eq!(
+            cues(&mut prev, &in_call(&[(1, 10), (2, 20), (3, 30)])),
+            [SoundKind::Join]
+        );
         assert_eq!(
             cues(&mut prev, &in_call(&[(1, 10), (3, 30)])),
             [SoundKind::Leave]
@@ -283,5 +362,153 @@ mod tests {
         cues(&mut prev, &outside);
         outside.place(ROOM, Some(ROOM.0), people(&[(2, 20), (5, 50)]));
         assert!(cues(&mut prev, &outside).is_empty());
+    }
+
+    #[test]
+    fn my_own_join_sounds_once() {
+        let mut prev = CueState::default();
+        assert_eq!(cues(&mut prev, &in_call(&[(1, 10)])), [SoundKind::Join]);
+        assert!(cues(&mut prev, &in_call(&[(1, 10)])).is_empty());
+        // The path through Joining sounds at the In, not before.
+        let mut prev = CueState::default();
+        let joining = phase(in_call(&[]), CallPhase::Joining, Some(ROOM));
+        assert!(cues(&mut prev, &joining).is_empty());
+        assert_eq!(cues(&mut prev, &in_call(&[(1, 10)])), [SoundKind::Join]);
+    }
+
+    #[test]
+    fn my_own_leave_sounds_once() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
+        let gone = phase(in_call(&[(2, 20)]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &gone), [SoundKind::Leave]);
+        assert!(cues(&mut prev, &gone).is_empty());
+    }
+
+    /// A move as the client publishes it: Idle carrying `next`, Joining, then In.
+    fn move_to(next: ChannelId) -> [VoiceState; 3] {
+        let mut idle = phase(in_call(&[]), CallPhase::Idle, None);
+        idle.call.next = Some(next);
+        let mut joining = phase(in_call(&[]), CallPhase::Joining, Some(next));
+        joining.call.next = None;
+        let mut landed = in_call(&[(1, 10), (4, 40)]);
+        landed.place(next, Some(next.0), people(&[(1, 10), (4, 40)]));
+        landed.call.channel = Some(next);
+        [idle, joining, landed]
+    }
+
+    #[test]
+    fn a_move_between_channels_sounds_join_only() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
+        let [idle, joining, landed] = move_to(OTHER_ROOM);
+        assert!(cues(&mut prev, &idle).is_empty(), "no leave sound");
+        assert!(cues(&mut prev, &joining).is_empty());
+        assert_eq!(cues(&mut prev, &landed), [SoundKind::Join]);
+        // A leave afterwards sounds once again.
+        let gone = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &gone), [SoundKind::Leave]);
+    }
+
+    #[test]
+    fn a_move_whose_join_fails_sounds_the_leave() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        let [idle, joining, _] = move_to(OTHER_ROOM);
+        assert!(cues(&mut prev, &idle).is_empty());
+        assert!(cues(&mut prev, &joining).is_empty());
+        // The refusal publishes a plain Idle.
+        let refused = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &refused), [SoundKind::Leave]);
+        // Or the join never starts: the pending move resolves to a plain Idle.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        assert!(cues(&mut prev, &idle).is_empty());
+        assert_eq!(cues(&mut prev, &refused), [SoundKind::Leave]);
+        assert!(cues(&mut prev, &refused).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_bot_joining_or_leaving_is_silent() {
+        let mut prev = CueState::default();
+        cues_with(&mut prev, &in_call(&[(1, 10), (2, 20)]), &[7], true, false);
+        assert!(
+            cues_with(
+                &mut prev,
+                &in_call(&[(1, 10), (2, 20), (7, 70)]),
+                &[7],
+                true,
+                false
+            )
+            .is_empty(),
+            "the Bot joins"
+        );
+        assert!(
+            cues_with(&mut prev, &in_call(&[(1, 10), (2, 20)]), &[7], true, false).is_empty(),
+            "the Bot leaves"
+        );
+        assert_eq!(
+            cues_with(
+                &mut prev,
+                &in_call(&[(1, 10), (2, 20), (3, 30)]),
+                &[7],
+                true,
+                false
+            ),
+            [SoundKind::Join],
+            "a person still sounds"
+        );
+    }
+
+    #[test]
+    fn my_other_device_joining_is_silent() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        assert!(cues(&mut prev, &in_call(&[(1, 10), (1, 11)])).is_empty());
+        assert!(cues(&mut prev, &in_call(&[(1, 10)])).is_empty());
+    }
+
+    #[test]
+    fn a_restart_into_the_same_channel_is_silent() {
+        // A given-up room (`lost`, E_DISCONNECTED) that starts the call again: Idle(next = the same channel), Joining, In.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
+        let [idle, joining, landed] = move_to(ROOM);
+        assert!(cues(&mut prev, &idle).is_empty(), "no leave sound");
+        assert!(cues(&mut prev, &joining).is_empty());
+        assert!(
+            cues(&mut prev, &landed).is_empty(),
+            "the same channel again: no join sound either"
+        );
+        // The restart that is not made settles to a plain Idle: the leave sounds once.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10)]));
+        assert!(cues(&mut prev, &idle).is_empty());
+        let plain = phase(in_call(&[]), CallPhase::Idle, None);
+        assert_eq!(cues(&mut prev, &plain), [SoundKind::Leave]);
+    }
+
+    #[test]
+    fn a_resumed_connection_is_silent() {
+        // The LiveKit SDK resumes without a phase change: the call stays In, and the roster may blink.
+        let mut prev = CueState::default();
+        cues(&mut prev, &in_call(&[(1, 10), (2, 20)]));
+        assert!(cues(&mut prev, &in_call(&[(1, 10), (2, 20)])).is_empty());
+        assert!(cues(&mut prev, &in_call(&[(1, 10), (2, 20)])).is_empty());
+    }
+
+    #[test]
+    fn own_cues_respect_the_switch_and_deafen() {
+        let mut prev = CueState::default();
+        assert!(cues_with(&mut prev, &in_call(&[(1, 10)]), &[], false, false).is_empty());
+        let gone = phase(in_call(&[]), CallPhase::Idle, None);
+        assert!(cues_with(&mut prev, &gone, &[], false, false).is_empty());
+        assert!(cues_with(&mut prev, &in_call(&[(1, 10)]), &[], true, true).is_empty());
+        assert!(cues_with(&mut prev, &gone, &[], true, true).is_empty());
+        assert_eq!(
+            cues_with(&mut prev, &in_call(&[(1, 10)]), &[], true, false),
+            [SoundKind::Join],
+            "on and undeafened again"
+        );
     }
 }

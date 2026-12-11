@@ -230,6 +230,9 @@ pub struct MessageUi {
     /// The blocked people's messages shown by a press on "Blocked message — show", by row key: only those rows, only
     /// while this view is open (the log mounting anew forgets them).
     pub revealed: std::collections::HashSet<String>,
+    /// The channel this view opened and its newest loaded `seq` then (`None` until its rows load): a mention after it
+    /// is tinted while the view stays open, in a channel that had no read marker too. Leaving the channel clears it.
+    pub opened: Option<(ChannelId, u64)>,
     /// The conversation's notice and the channel it is about (Conversation.tsx `notice`): a jump to a message the log
     /// has not loaded says so.
     notice: Option<(ChannelId, &'static str)>,
@@ -687,6 +690,7 @@ impl MessageUi {
     /// [`LogEntrances::unmount`]), and its selection and its rows' geometry go (Ruling R12).
     pub fn unmount_log(&mut self) {
         self.log.unmount();
+        self.opened = None;
         if self
             .selection
             .as_ref()

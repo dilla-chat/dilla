@@ -1,16 +1,18 @@
-//! The synthesised call sounds (packages/web/src/call/sounds.ts `Sounds`), played through dilla-media's `Speaker`
-//! (Task 19). The instance's state observer (`ring::effects::watch_instance`) plays the join and leave ticks
+//! The call sounds, played through dilla-media's `Speaker` (Task 19): the join and leave sounds are Dilla's own files
+//! (`assets/sounds/join.wav` and `leave.wav`, Task 17), the ring is synthesised (packages/web/src/call/sounds.ts
+//! `Sounds`). The instance's state observer (`ring::effects::watch_instance`) plays the join and leave sounds
 //! (`screens::voice::cues` decides them) and the ring. Whether a sound may play at all (the settings, deafened, one's
 //! own join or leave, busy or quiet rings, Do Not Disturb) is the caller's decision, as on the web
 //! (screens/voice/useSounds.tsx): this module only plays.
 //!
-//! No sound file ships: each sound is a few triangle tones, every one under 300 ms, shaped by a 5 ms attack and release
-//! so none clicks. [`TICK`], [`RING`] and [`PEAK`] are the table of sounds.ts; [`synth_tick`] and [`synth_ping`] make the
-//! samples (48 kHz mono, as the speaker takes them), [`Mixer`] schedules them and the [`Player`] thread feeds the
+//! The two files are 16-bit PCM, mono, 48 kHz (as the speaker takes them), embedded and read once, at the first play
+//! ([`cue_samples`]), played as authored. The ring is a few triangle tones under 300 ms, shaped by a 5 ms attack and
+//! release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and [`synth_ping`] makes the samples.
+//! [`Mixer`] schedules them and the [`Player`] thread feeds the
 //! speaker, which it opens on the first sound and closes after a few quiet seconds.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use dilla_media::devices::{AudioHost, DeviceId};
@@ -28,23 +30,77 @@ pub enum SoundKind {
 /// The sample rate the speaker takes.
 pub const RATE: u32 = 48_000;
 
-/// A two-tone tick: 100 ms each, 20 ms apart, so the whole sound ends 220 ms after it starts (sounds.ts `TICK`).
-pub struct Tick {
-    pub tone_s: f64,
-    pub gap_s: f64,
+/// Dilla's join sound, as authored.
+const JOIN_WAV: &[u8] = include_bytes!("../../../../assets/sounds/join.wav");
+/// Dilla's leave sound, as authored.
+const LEAVE_WAV: &[u8] = include_bytes!("../../../../assets/sounds/leave.wav");
+
+/// The samples of a 16-bit PCM, mono, 48 kHz WAV: its `fmt ` chunk is checked and its `data` chunk read, any other
+/// chunk (`LIST`) skipped. The shipped files are checked by a test, so a refusal here never reaches a run.
+pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>, &'static str> {
+    if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
+        return Err("not a RIFF WAVE file");
+    }
+    let mut format_ok = false;
+    let mut at = 12;
+    while let Some(head) = bytes.get(at..at + 8) {
+        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let body = bytes
+            .get(at + 8..at + 8 + size)
+            .ok_or("a chunk runs past the end of the file")?;
+        match &head[..4] {
+            b"fmt " => {
+                let field = |o: usize| body.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+                let rate = body
+                    .get(4..8)
+                    .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                if field(0) != Some(1) {
+                    return Err("not PCM");
+                }
+                if field(2) != Some(1) {
+                    return Err("not mono");
+                }
+                if rate != Some(RATE) {
+                    return Err("not 48 kHz");
+                }
+                if field(14) != Some(16) {
+                    return Err("not 16 bits");
+                }
+                format_ok = true;
+            }
+            b"data" => {
+                if !format_ok {
+                    return Err("data before fmt");
+                }
+                return Ok(body
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
+                    .collect());
+            }
+            _ => {}
+        }
+        // Chunks are padded to an even size.
+        at += 8 + size + (size & 1);
+    }
+    Err("no data chunk")
 }
 
-pub const TICK: Tick = Tick {
-    tone_s: 0.1,
-    gap_s: 0.02,
-};
-
-/// A tick's two frequencies, in order (sounds.ts `TICKS`): up for a join, down for a leave.
-pub const fn tick_hz(kind: SoundKind) -> [f32; 2] {
-    match kind {
-        SoundKind::Join => [660.0, 880.0],
-        SoundKind::Leave => [880.0, 660.0],
-    }
+/// The samples of a join or leave sound, decoded once at the first play. Own and others' joins and leaves share them.
+pub fn cue_samples(kind: SoundKind) -> &'static [i16] {
+    static JOIN: OnceLock<Vec<i16>> = OnceLock::new();
+    static LEAVE: OnceLock<Vec<i16>> = OnceLock::new();
+    let (cell, wav) = match kind {
+        SoundKind::Join => (&JOIN, JOIN_WAV),
+        SoundKind::Leave => (&LEAVE, LEAVE_WAV),
+    };
+    cell.get_or_init(|| {
+        decode_wav(wav).unwrap_or_else(|why| {
+            log::warn!("dilla: a join or leave sound cannot be read ({why}); it plays nothing");
+            Vec::new()
+        })
+    })
 }
 
 /// The ring: 2 pings of 120 ms at 1000 Hz, 40 ms apart, every 2 s, at most 15 times (30 s, R5) (sounds.ts `RING`).
@@ -108,16 +164,6 @@ fn to_i16(x: &[f32]) -> Vec<i16> {
         .collect()
 }
 
-/// A join or leave tick: 220 ms.
-pub fn synth_tick(kind: SoundKind) -> Vec<i16> {
-    let total = 2.0 * TICK.tone_s + TICK.gap_s;
-    let mut out = vec![0.0f32; (total * f64::from(RATE)).round() as usize];
-    let [low, high] = tick_hz(kind);
-    tone(&mut out, low, 0.0, TICK.tone_s);
-    tone(&mut out, high, TICK.tone_s + TICK.gap_s, TICK.tone_s);
-    to_i16(&out)
-}
-
 /// One ring ping, two tones: 280 ms.
 pub fn synth_ping() -> Vec<i16> {
     let total = 2.0 * RING.tone_s + RING.gap_s;
@@ -158,10 +204,10 @@ impl Mixer {
         }
     }
 
-    /// Plays a tick now (what still plays is cut: the new tick replaces it; a running ring goes on with its next ping).
+    /// Plays a join or leave sound now (what still plays is cut: the new sound replaces it; a running ring goes on with its next ping).
     pub fn play(&mut self, kind: SoundKind) {
         self.queued.clear();
-        self.queued.extend(synth_tick(kind));
+        self.queued.extend(cue_samples(kind).iter().copied());
     }
 
     /// Starts the ring: a ping now, then every 2 s, at most 15 times (a ring already running starts over).
@@ -395,7 +441,7 @@ fn with_player(f: impl FnOnce(&Player)) {
     f(player);
 }
 
-/// Plays a join or leave tick.
+/// Plays a join or leave sound.
 pub fn play(kind: SoundKind, _cx: &mut App) {
     with_player(|p| p.play(kind));
 }
@@ -433,50 +479,68 @@ mod tests {
         n * RATE as usize / 1000
     }
 
-    /// The table of sounds.ts: `TICKS` (660/880 up for join, 880/660 down for leave), 100 ms tones 20 ms apart (220 ms in
-    /// all), `RING` (2 x 120 ms pings at 1000 Hz, 40 ms apart), a peak gain of 0.2, every sound under 300 ms.
+    /// Dilla's files: mono, 16-bit PCM, 48 kHz (`decode_wav` refuses anything else, so it is checked here, never at run
+    /// time), a short cue (0.25 to 0.45 s), played as authored: not silent, audible (peak at least 0.15) and below full
+    /// scale (peak under 0.5). The bounds are properties, not one file's numbers, so a new sound set (the pixel set is
+    /// 0.32 s and 0.35 s, peaks 0.24 and 0.26) passes as long as it is a short, audible cue with headroom.
+    #[test]
+    fn the_cue_buffers_come_from_the_files() {
+        for (kind, wav) in [(SoundKind::Join, JOIN_WAV), (SoundKind::Leave, LEAVE_WAV)] {
+            let decoded = decode_wav(wav).expect("the shipped file is mono 16-bit PCM at 48 kHz");
+            assert_eq!(cue_samples(kind), decoded.as_slice(), "{kind:?}");
+            assert!(
+                (ms(250)..=ms(450)).contains(&decoded.len()),
+                "{kind:?}: {} samples",
+                decoded.len()
+            );
+            assert!(rms(&decoded) > 0.0, "{kind:?} is not silent");
+            let p = peak(&decoded);
+            assert!(p >= 0.15, "{kind:?}: peak {p} is too quiet");
+            assert!(p < 0.5, "{kind:?}: peak {p}, headroom kept");
+        }
+        assert_ne!(cue_samples(SoundKind::Join), cue_samples(SoundKind::Leave));
+    }
+
+    #[test]
+    fn decode_wav_skips_other_chunks_and_refuses_other_formats() {
+        let wav = |format: u16, channels: u16, rate: u32, bits: u16, extra: &[u8]| {
+            let mut v = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+            v.extend(16u32.to_le_bytes());
+            v.extend(format.to_le_bytes());
+            v.extend(channels.to_le_bytes());
+            v.extend(rate.to_le_bytes());
+            v.extend((rate * 2).to_le_bytes());
+            v.extend(2u16.to_le_bytes());
+            v.extend(bits.to_le_bytes());
+            v.extend(extra);
+            v.extend(b"data");
+            v.extend(4u32.to_le_bytes());
+            v.extend([1, 0, 255, 127]);
+            v
+        };
+        assert_eq!(decode_wav(&wav(1, 1, RATE, 16, &[])), Ok(vec![1, i16::MAX]));
+        let list = b"LIST\x03\0\0\0abc\0";
+        assert_eq!(
+            decode_wav(&wav(1, 1, RATE, 16, list)),
+            Ok(vec![1, i16::MAX]),
+            "an odd LIST chunk is skipped with its pad byte"
+        );
+        assert!(decode_wav(&wav(3, 1, RATE, 16, &[])).is_err());
+        assert!(decode_wav(&wav(1, 2, RATE, 16, &[])).is_err());
+        assert!(decode_wav(&wav(1, 1, 44_100, 16, &[])).is_err());
+        assert!(decode_wav(&wav(1, 1, RATE, 24, &[])).is_err());
+        assert!(decode_wav(b"nope").is_err());
+    }
+
+    /// The table of sounds.ts for the ring: `RING` (2 x 120 ms pings at 1000 Hz, 40 ms apart), a peak gain of 0.2, under
+    /// 300 ms.
     #[test]
     fn sounds_match_synth_table() {
-        assert_eq!(tick_hz(SoundKind::Join), [660.0, 880.0]);
-        assert_eq!(tick_hz(SoundKind::Leave), [880.0, 660.0]);
-        assert_eq!((TICK.tone_s, TICK.gap_s), (0.1, 0.02));
         assert_eq!(
             (RING.hz, RING.tone_s, RING.gap_s, RING.every_ms, RING.cycles),
             (1000.0, 0.12, 0.04, 2_000, 15)
         );
         assert_eq!(PEAK, 0.2);
-
-        for (kind, [first, second]) in [
-            (SoundKind::Join, [660.0, 880.0]),
-            (SoundKind::Leave, [880.0, 660.0]),
-        ] {
-            let tick = synth_tick(kind);
-            assert_eq!(tick.len(), ms(220), "100 + 20 + 100 ms");
-            assert!(tick.len() < ms(300));
-            let a = &tick[ms(10)..ms(90)];
-            let b = &tick[ms(130)..ms(210)];
-            assert!(
-                (hz(a) - first).abs() < 15.0,
-                "{kind:?}: {} vs {first}",
-                hz(a)
-            );
-            assert!(
-                (hz(b) - second).abs() < 15.0,
-                "{kind:?}: {} vs {second}",
-                hz(b)
-            );
-            // The gap between the tones is silent.
-            assert!(tick[ms(101)..ms(119)].iter().all(|s| *s == 0));
-            // Peak 0.2, reached and not exceeded.
-            let p = peak(&tick);
-            assert!((0.19..=0.2001).contains(&p), "{p}");
-            // Each tone starts and ends at 0 (a 5 ms ramp, no click).
-            assert_eq!(tick[0], 0);
-            assert!(tick[ms(100) - 1].abs() < 400);
-            assert!(tick.last().unwrap().abs() < 400);
-            // The ramp is gradual: the first 5 ms never reach half the peak.
-            assert!(peak(&tick[..ms(1)]) < 0.05);
-        }
 
         let ping = synth_ping();
         assert_eq!(ping.len(), ms(280), "120 + 40 + 120 ms");
@@ -507,14 +571,18 @@ mod tests {
     }
 
     #[test]
-    fn a_tick_plays_out_in_22_frames_then_the_mixer_is_idle() {
+    fn a_cue_plays_out_in_its_frames_then_the_mixer_is_idle() {
         let mut m = Mixer::new();
         assert!(m.idle() && m.next_frame().is_none());
         m.play(SoundKind::Join);
         assert!(!m.idle());
         let (played, total) = frames_until_idle(&mut m, 100);
-        assert_eq!(total, 22);
-        assert!(played >= 20);
+        assert_eq!(
+            total,
+            cue_samples(SoundKind::Join).len().div_ceil(FRAME_SAMPLES) as u64
+        );
+        // Every frame of the cue sounds but at most its two edges (a fade in or out can round to silence).
+        assert!(played + 2 >= total, "played {played} of {total}");
         assert!(m.idle());
     }
 
@@ -591,7 +659,7 @@ mod tests {
             p.play(SoundKind::Join);
             p
         };
-        // The tick lasts 220 ms (22 frames); watch a little longer, stopping early once a second round is tried.
+        // The sound lasts 0.4 s (40 frames); watch about as long, stopping early once a second round is tried.
         let end = std::time::Instant::now() + Duration::from_millis(400);
         while std::time::Instant::now() < end && host.output_attempts() <= 2 {
             std::thread::sleep(Duration::from_millis(10));

@@ -363,6 +363,12 @@ One change (live bugs #37, Jonas 2026-12-04), marked `DILLA PATCH`: in `src/shad
 gets gpui-pre-wgpu's fourth change line for line (a drop shadow is never painted inside its own element). `build.rs`
 compiles the HLSL with `fxc.exe`, which exists only on Windows: CI's Windows jobs prove it.
 
+A second change (desktop alpha.30, Task 8; Jonas 2026-12-10: "can't get from fullscreen back to windowed"), marked
+`DILLA PATCH`: in `src/window.rs`, `zoom` is a toggle, as macOS's and Linux's are. A maximised window is restored
+(`SW_RESTORE`), any other maximised (`SW_MAXIMIZE`); upstream only maximised, so the title bar's maximise button and its
+double click never brought a maximised window back, and a maximised window has no resize frame. Keep it until upstream's
+`zoom` restores.
+
 ## gpui-pre-linux 0.3.12
 
 Upstream: <https://crates.io/crates/gpui-pre-linux> (Zed's GPUI, the Linux platform: Wayland, X11, xkb). Apache-2.0. The
@@ -544,3 +550,11 @@ renderers the element as `snap_bounds` snaps it (the snap `paint_quad` paints it
 now clip a drop shadow out of its element (gpui-pre-wgpu's fourth change, and the matching Metal and Direct3D changes), and
 `cover_bounds` (near edge floored, far edge ceiled) can be one device px larger than the fill at an off-grid offset, which
 would cut the ring's inner edge short of the box. Inset shadows keep `cover_bounds` as their clip, unchanged.
+
+A window-control change (desktop alpha.30, Task 8, 2026-12-10), marked `DILLA PATCH`, test support only: the test
+platform's window keeps the window-control hit test the window registers (`on_hit_test_window_control`, the callback
+Windows' `WM_NCHITTEST` handler calls) but nothing could run it. `TestWindow::simulate_hit_test_window_control`
+(`src/platform/test/window.rs`) runs it and `VisualTestContext::hit_test_window_control` (`src/app/test_context.rs`)
+reads it for a test window, at the pointer's last position. Both live in the test platform, which a build without
+`test-support` does not compile. Test: `the_titlebar_is_a_drag_area_but_its_controls_are_not` in
+`clients/desktop/dilla-desktop/tests/shell.rs`. Keep it until upstream's test window exposes the hit test.

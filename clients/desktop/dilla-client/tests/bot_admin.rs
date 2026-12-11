@@ -423,10 +423,14 @@ async fn a_welcome_saved_in_settings_greets_a_new_member() {
 
     let code = invite_code(&host, &pa, c);
     let b = start(&pb).await;
+    // The welcome's {member} is Bea's mention token (a name pill that notifies her), not her name as text.
+    let bea_mention = format!("<@{}>", dilla_client::state::UserId(pb.user_id).hex());
     let greeted = |s: &dilla_client::state::AppState| {
-        s.timelines
-            .get(&general)
-            .is_some_and(|t| t.items.iter().any(|i| i.bot && i.body.contains("Bea")))
+        s.timelines.get(&general).is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.bot && i.body.contains(&bea_mention))
+        })
     };
     // Bea joins once. The Bot may see the join before it is in the freshly marked channel's group, or while Bea's Add is
     // still uncommitted there: it defers the welcome and retries it, so she is greeted once, without leaving and coming back.
@@ -437,7 +441,7 @@ async fn a_welcome_saved_in_settings_greets_a_new_member() {
     let welcomes = a.state().borrow().timelines.get(&general).map_or(0, |t| {
         t.items
             .iter()
-            .filter(|i| i.bot && i.body.contains("Bea"))
+            .filter(|i| i.bot && i.body.contains(&bea_mention))
             .count()
     });
     assert_eq!(welcomes, 1, "one welcome per membership episode");

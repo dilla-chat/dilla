@@ -9,7 +9,7 @@ pub mod reply_line;
 pub mod thread_chip;
 pub mod thread_row;
 
-pub use pane::{PaneParts, pane};
+pub use pane::{ListParts, PaneParts, list_pane, pane};
 pub use reply_bar::ReplyBar;
 pub use reply_line::{ReplyLine, ReplyState};
 pub use thread_chip::ThreadChip;

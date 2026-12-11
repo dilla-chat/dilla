@@ -3,11 +3,11 @@
 //! shell hosts them with the other overlays (`slots::overlays` calls [`overlays`]).
 
 use dilla_client::state::{AppState, ChannelId, Member, MessageId};
-use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, Window, div};
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
-use dilla_desktop_ui::text::{line, paragraph, wrap_mono};
+use dilla_desktop_ui::text::{columns, line, paragraph, text_advance, wrap};
 use dilla_desktop_ui::tokens::{color, font, text};
 
 use super::actions::{failure_code, report_failure};
@@ -145,13 +145,10 @@ fn pins_dialog(
         let when = pin_time(pin.ts, ctx.clock);
         let lh = dilla_desktop_ui::text::root_line_height(text::SM);
         let excerpt_group = dilla_desktop_ui::text::next_group();
-        let text_lines: Vec<_> = pin_preview(
-            &pin.excerpt,
-            dilla_desktop_ui::text::columns(text::SM, 480.0 - 32.0),
-        )
-        .into_iter()
-        .map(|l| line(l, text::SM, lh, color::FG_BODY).group(excerpt_group))
-        .collect();
+        let text_lines: Vec<_> = pin_preview(&pin.excerpt, text::SM, 480.0 - 32.0)
+            .into_iter()
+            .map(|l| line(l, text::SM, lh, color::FG_BODY).group(excerpt_group))
+            .collect();
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
@@ -338,24 +335,33 @@ pub fn jump_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, c
 /// How many lines of a pinned message the pins dialog shows.
 pub const PIN_PREVIEW_LINES: usize = 3;
 
-/// A pin's preview (Task 9): the message's own line breaks kept, wrapped to `columns`, at most [`PIN_PREVIEW_LINES`]
-/// lines; when there is more, the last shown line ends in "…" (within `columns`).
-pub fn pin_preview(text: &str, columns: usize) -> Vec<String> {
-    let columns = columns.max(2);
-    // A bounded read: a very long message needs no more than the lines it can show.
+/// A pin's preview (Task 9): the message's own line breaks kept, wrapped to `width` px at `size` at its glyphs' widths
+/// (`text::wrap`: an emoji or a CJK char takes its fallback glyph's width), at most [`PIN_PREVIEW_LINES`] lines; when
+/// there is more, the last shown line ends in "…", whole grapheme clusters dropped before it until it fits `width`.
+pub fn pin_preview(text: &str, size: Pixels, width: f32) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let columns = columns(size, width).max(2);
+    // A bounded read: a very long message needs no more than the lines it can show (no glyph is narrower than a mono
+    // cell's quarter).
     let bounded: String = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
         .take(columns * PIN_PREVIEW_LINES * 4)
         .collect();
-    let mut lines = wrap_mono(bounded.trim_end_matches('\n'), columns);
+    let mut lines = wrap(bounded.trim_end_matches('\n'), size, width);
     let cut = text.chars().count() > bounded.chars().count();
     if lines.len() > PIN_PREVIEW_LINES || (cut && lines.len() == PIN_PREVIEW_LINES) {
         lines.truncate(PIN_PREVIEW_LINES);
         if let Some(last) = lines.last_mut() {
-            let kept: String = last.trim_end().chars().take(columns - 1).collect();
-            *last = format!("{kept}…");
+            let mut kept: Vec<&str> = last.trim_end().graphemes(true).collect();
+            let fits = |kept: &[&str]| {
+                text_advance(&format!("{}…", kept.concat()), f32::from(size)) <= width + 0.01
+            };
+            while !kept.is_empty() && !fits(&kept) {
+                kept.pop();
+            }
+            *last = format!("{}…", kept.concat());
         }
     }
     lines
@@ -405,26 +411,51 @@ mod tests {
     use super::*;
 
     const PIN: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
+    /// The previews' font size in these tests: 10px, so a mono cell is 6px.
+    const PREVIEW_PX: f32 = 10.0;
 
     /// Task 9: a pin's preview keeps the message's line breaks and shows at most three lines, the last ending in "…".
     #[test]
     fn a_pin_preview_keeps_line_breaks_up_to_three_lines() {
-        assert_eq!(pin_preview("one\ntwo", 20), ["one", "two"]);
-        assert_eq!(pin_preview("one\r\ntwo\r\n", 20), ["one", "two"]);
-        assert_eq!(
-            pin_preview("a\n\nb", 20),
-            ["a", "", "b"],
-            "a blank line stays"
-        );
-        assert_eq!(
-            pin_preview("one\ntwo\nthree\nfour", 20),
-            ["one", "two", "three…"]
-        );
+        // At 10px a mono cell is 6px: 20 columns in 120px, 10 in 60px.
+        let at = |s: &str, cols: f32| pin_preview(s, gpui::px(PREVIEW_PX), cols * 6.0);
+        assert_eq!(at("one\ntwo", 20.0), ["one", "two"]);
+        assert_eq!(at("one\r\ntwo\r\n", 20.0), ["one", "two"]);
+        assert_eq!(at("a\n\nb", 20.0), ["a", "", "b"], "a blank line stays");
+        assert_eq!(at("one\ntwo\nthree\nfour", 20.0), ["one", "two", "three…"]);
         // A long line wraps, and the three lines of a longer text end in the ellipsis within the width.
-        let long = pin_preview(&"word ".repeat(40), 10);
+        let long = at(&"word ".repeat(40), 10.0);
         assert_eq!(long.len(), 3);
         assert!(long[2].ends_with('…') && long[2].chars().count() <= 10);
-        assert_eq!(pin_preview("short", 20), ["short"]);
+        assert_eq!(at("short", 20.0), ["short"]);
+    }
+
+    /// Review T1-c: a pin of CJK or emoji wraps at its glyphs' widths, so no line is wider than the card, and the "…" cut
+    /// drops whole clusters (a ZWJ family is never split).
+    #[test]
+    fn a_wide_pin_preview_stays_inside_its_width_and_cuts_whole_clusters() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let size = gpui::px(PREVIEW_PX);
+        let wide = |l: &str| text_advance(l, 10.0);
+        // Ten mono columns; with no shaper a CJK char is two cells (12px), so five a line.
+        let cjk = pin_preview(&"\u{65E5}".repeat(30), size, 60.0);
+        assert_eq!(cjk.len(), 3);
+        assert!(cjk.iter().all(|l| wide(l) <= 60.01), "{cjk:?}");
+        assert!(cjk[2].ends_with('…'));
+        // Two families fit a line; the last line's "…" does not fit beside both, so one whole family is dropped.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let fam = dilla_desktop_ui::text::char_advance(family, 10.0);
+        let width = 2.0 * fam + 3.0;
+        let lines = pin_preview(&family.repeat(8), size, width);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| wide(l) <= width + 0.01), "{lines:?}");
+        assert_eq!(lines[2], format!("{family}…"));
+        for l in &lines {
+            assert!(
+                l.graphemes(true).all(|g| g == family || g == "…"),
+                "{l:?} splits a family"
+            );
+        }
     }
 
     /// Task 28 item 11 (Conversation.tsx's jump effect): a jump to a message the log has not loaded (a pin of an older

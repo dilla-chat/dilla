@@ -24,8 +24,8 @@ use dilla_client::state::messages::SharedImport;
 use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
 use dilla_client::sync::GroupRow;
 use dilla_client::testing::host::{
-    Host, Person, advance_clock, clear_session, community_with, hex, repo_root, sign_up, start,
-    start_host, wait_for,
+    Host, Person, advance_clock, clear_session, community_with, hex, repo_root, second_device,
+    sign_up, start, start_host, wait_for,
 };
 use serde_json::{Value, json};
 
@@ -395,6 +395,57 @@ async fn a_moderator_shares_thirty_days_with_a_newcomer() {
         offer.parts >= 1 && offer.lo >= 1 && offer.hi > offer.lo,
         "{offer:?}"
     );
+}
+
+/// Task 12 (alpha.30): Bea has been a member since before #general's group existed, and her old app kept no archive
+/// (here her sign-up device never ran). She signs in on a fresh install: the new device holds the only leaf of hers,
+/// so the instance raises a request though her membership predates both the device and the group, and Ada shares
+/// the channel's thirty days with it. The rows show as history Ada shared, and the type 7 names the new device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_returning_member_on_a_new_device_gets_thirty_days() {
+    let tag = "t12-returning";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let mut pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[&pb], &[]).await;
+    // The host's clock stands still unless moved: Bea's membership is a minute older than #general's group, and the
+    // group a minute older than her new device.
+    tokio::task::block_in_place(|| advance_clock(&host, 60));
+    clear_session(&pa);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    post(&a, general, "first").await;
+    post(&a, general, "second").await;
+
+    tokio::task::block_in_place(|| advance_clock(&host, 60));
+    let (b, root) = second_device(&host, &mut pb, tag).await;
+    let device = b
+        .state()
+        .borrow()
+        .account
+        .device_id
+        .expect("the new device")
+        .0;
+    assert_ne!(device, pb.device_id, "a device of its own");
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+
+    outcome(&a, "SHARED").await;
+    let ada = UserId(pa.user_id);
+    wait_for(&b, WAIT, "the history Ada shared", |s| {
+        ["first", "second"]
+            .iter()
+            .all(|body| shared_by(s, general, body) == Some(ada))
+    })
+    .await;
+    let held = offers_once(&b, general, 1).await;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].joiner_device, device);
+    assert_eq!(held[0].sender_user, pa.user_id);
+    b.halt();
+    drop(b);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The peer publishes a device list without its own device: the sharer reads the list again and answers nothing.

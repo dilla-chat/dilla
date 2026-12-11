@@ -44,6 +44,8 @@ pub struct HeaderModel<'a> {
     /// A DM's header (Ruling Z): the at-sign, the name and this topic (Shell.tsx `dmTopic`, `None` when the other
     /// person is unknown), and no Threads or Members.
     pub dm: Option<Option<String>>,
+    /// The Threads button's focus handle: closing the thread list or a thread gives the focus back to it.
+    pub threads_focus: Option<gpui::FocusHandle>,
 }
 
 /// Tooltip.tsx's 400 ms. The automation build shows the tooltip at once: its frames settle within a few frames and do not
@@ -82,6 +84,27 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
         .relative()
         .child(members_button)
         .child(crate::automation::bounds_probe("header-members"));
+    let mut threads_button = BarButton::new(
+        "header-threads",
+        IconName::MessagesSquare,
+        t("layout.header.threads"),
+    )
+    .pressed(model.aside == Some(AsideKind::Threads))
+    .on_click(move |_: &ClickEvent, window, cx| threads(AsideKind::Threads, window, cx));
+    if let Some(handle) = &model.threads_focus {
+        threads_button = threads_button.focus_handle(handle);
+    }
+    #[cfg(feature = "automation")]
+    let threads_button = {
+        let probes = div()
+            .relative()
+            .child(threads_button)
+            .child(crate::automation::bounds_probe("header-threads"));
+        match &model.threads_focus {
+            Some(handle) => probes.child(crate::automation::focus_probe("header-threads", handle)),
+            None => probes,
+        }
+    };
     if let Some(topic) = model.dm.clone() {
         return dm_bar(name, topic).into_any_element();
     }
@@ -133,17 +156,7 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
                 .flex()
                 .items_center()
                 .gap(Pixels::from(css::ACTIONS_GAP))
-                .child(
-                    BarButton::new(
-                        "header-threads",
-                        IconName::MessagesSquare,
-                        t("layout.header.threads"),
-                    )
-                    .pressed(model.aside == Some(AsideKind::Threads))
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        threads(AsideKind::Threads, window, cx)
-                    }),
-                )
+                .child(threads_button)
                 .child(members_button),
         );
     #[cfg(feature = "automation")]

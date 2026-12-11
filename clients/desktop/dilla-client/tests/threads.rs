@@ -194,7 +194,8 @@ async fn thread_reply_count_both_sides_aside_and_kept_after_restart() {
             root
         })
     );
-    // Q9: the header button reopens the last thread directly.
+    // `reopen_last` stays for its other callers; since alpha.30 the header button lists the channel's threads instead of
+    // reopening the last one (wave B's Q9, reversed: `the_list_shows_the_channels_threads_by_last_reply`).
     a.threads().reopen_last().await.unwrap().expect("reopens");
     wait_for(&a, WAIT, "the last thread again", |s| {
         thread_bodies(s, root) == ["ok", "go"]
@@ -236,6 +237,145 @@ async fn thread_reply_count_both_sides_aside_and_kept_after_restart() {
         "kept",
         "the draft survives the restart"
     );
+}
+
+/// The header's Threads button lists the channel's threads from the local core, in its order (latest reply first), each
+/// with its root's excerpt and its reply count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn the_list_shows_the_channels_threads_by_last_reply() {
+    let (_host, pa, pb, c) = two_people("thread-list").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let plan = root_by(&a, &b, general, "plan").await;
+    let ship = root_by(&a, &b, general, "ship it").await;
+    a.threads().track(general);
+    assert!(
+        a.threads().list(general).await.unwrap().is_ok(),
+        "a read of no threads is fine"
+    );
+    assert!(a.state().borrow().threads.list_of(general).is_empty());
+
+    // A reply under "ship it", then two under "plan".
+    for (root, text, count) in [(ship, "one", 1), (plan, "two", 1), (plan, "three", 2)] {
+        b.threads()
+            .send_in_thread(general, root, text.into())
+            .await
+            .unwrap()
+            .expect("queued");
+        wait_for(&a, WAIT, "the reply to be counted", |s| {
+            count_of(s, general, root) == count
+        })
+        .await;
+    }
+    a.threads().list(general).await.unwrap().expect("read");
+    let s = a.state().borrow().clone();
+    let list = s.threads.list_of(general);
+    // The core stamps a reply with the time it was received, in seconds, and orders by it (ties by thread id): the test
+    // host delivers these within one stamp, so the order of two threads is not the order of their replies. What the
+    // client keeps is the core's order, with each thread's count and root excerpt.
+    assert!(
+        list.windows(2).all(|w| w[0].last_ts >= w[1].last_ts),
+        "the core's order, latest reply first: {list:?}"
+    );
+    let mut counts: Vec<_> = list.iter().map(|e| (e.root, e.count)).collect();
+    counts.sort();
+    let mut want = vec![(plan, 2), (ship, 1)];
+    want.sort();
+    assert_eq!(counts, want, "both threads, with counts");
+    let excerpt = |root| {
+        list.iter()
+            .find(|e| e.root == root)
+            .map(|e| e.excerpt.as_str())
+    };
+    assert_eq!(excerpt(plan), Some("plan"));
+    assert_eq!(excerpt(ship), Some("ship it"));
+}
+
+/// The list is a GROUP BY over every reply, so a refresh reads it only for a channel whose list a window shows
+/// (`Threads::list` until `unlist`): a tracked channel's new replies leave it alone, and the read costs no extra trip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_refresh_reads_the_list_only_while_one_is_shown() {
+    let (_host, pa, pb, c) = two_people("thread-list-hot").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let plan = root_by(&a, &b, general, "plan").await;
+    a.threads().track(general);
+    let reply = |text: &'static str| async {
+        b.threads()
+            .send_in_thread(general, plan, text.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    };
+    let count_of_list = |a: &Client| {
+        a.state()
+            .borrow()
+            .threads
+            .list_of(general)
+            .first()
+            .map_or(0, |e| e.count)
+    };
+    reply("one").await;
+    wait_for(&a, WAIT, "the count", |s| count_of(s, general, plan) == 1).await;
+    assert!(
+        a.state().borrow().threads.list.is_empty(),
+        "no window shows the list, so a refresh does not read it"
+    );
+    // Shown: it is read on open and again on every refresh.
+    a.threads().list(general).await.unwrap().expect("read");
+    assert_eq!(count_of_list(&a), 1);
+    reply("two").await;
+    wait_for(&a, WAIT, "the list follows", |_| count_of_list(&a) == 2).await;
+    // Closed: it is left alone again, once the unlist is in the state a refresh reads.
+    a.threads().unlist(general);
+    wait_for(&a, WAIT, "the unlist", |s| {
+        !s.threads.listing.contains(&general)
+    })
+    .await;
+    reply("three").await;
+    wait_for(&a, WAIT, "the count", |s| count_of(s, general, plan) == 3).await;
+    assert_eq!(
+        count_of_list(&a),
+        2,
+        "an unlisted channel's list is not read"
+    );
+}
+
+/// A list read that answers after `untrack` must not bring the list back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_list_read_after_untrack_is_dropped() {
+    let (_host, pa, pb, c) = two_people("thread-list-untrack").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let plan = root_by(&a, &b, general, "plan").await;
+    b.threads()
+        .send_in_thread(general, plan, "one".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    a.threads().track(general);
+    wait_for(&a, WAIT, "the count", |s| count_of(s, general, plan) == 1).await;
+    a.threads().untrack(general);
+    // `list` answers once its publishes are in the state (publish_settled), so a wrong one would show here already.
+    a.threads().list(general).await.unwrap().expect("answers");
+    let s = a.state().borrow().clone();
+    assert!(
+        s.threads.list.is_empty(),
+        "no list for an untracked channel"
+    );
+    assert!(s.threads.listing.is_empty());
 }
 
 /// e2e/web/threads.spec.ts, "a mention in a thread badges the channel, and the reply stays out of the channel".

@@ -359,8 +359,14 @@ device that already held a leaf adds nobody), of a person who did not already ha
 other device of theirs held a leaf before, and their membership is newer than the group, unless it
 is a sibling device of a membership that already raised one), who is not a Bot and holds
 `view_channel` and `read_history` there, whose device was created no later than they gained the
-channel, and only when the channel's history policy is not `0`. At most one request exists per
-channel, device and membership. After the commit the frame goes to the connections of the members
+channel, and only when the channel's history policy is not `0`. A **returning device** (alpha.30)
+is the exception to the last three of those: in a community text channel (never a DM or group DM),
+a device created after the group, of a person who holds `view_channel` and `read_history`, when no
+other unrevoked device of theirs held a leaf of the group before the commit, raises a request though
+the person's membership is older than the group or the device. A device older than the group (a
+founding member of a new channel) raises none. It is raised only while no request of that device in the
+channel is dated at or after the person's membership start, so its resyncs and re-sent `Add`s raise
+nothing more. At most one request exists per channel, device and membership. After the commit the frame goes to the connections of the members
 who may answer — in a community channel those who hold `share_history` there, in a DM or group DM
 every other participant — never to the joiner's own; it is never replayed, and a member that was
 away reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
@@ -478,7 +484,10 @@ allowance cache admits at most 8192 devices in a five-second window and refuses 
 without refreshing presence. No activity is queued for reconnect. Heartbeat's legacy `active`
 field is ignored for presence; current clients send zero. Wire 5 starts Idle until real input;
 legacy connections retain their initial Online behavior. Ten minutes without accepted input
-means Idle; DND and invisible choices retain precedence. AFK voice admission/speech/activity
+means Idle; DND and invisible choices retain precedence. A Bot sends no activity: an account
+with a live Bot connection is Online, unless its choice is Idle, DND or invisible. The desktop
+client reports activity for input anywhere on the computer, and while the account is in a call,
+at most once per 30 seconds from that probe. AFK voice admission/speech/activity
 and away-roster rules are unchanged.
 
 `call_stats` carries the existing six-element report from `09` § Call stats, with payload at most

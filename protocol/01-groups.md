@@ -224,7 +224,13 @@ the send block for that group alone; it does not verify the changed key or relea
 
 A joiner holds keys from its join epoch on, so the messages before it reach the joiner only as
 shared history (Part C wave 4). When a device gains a text channel its person did not already
-have, the instance records a history request for that channel and joiner device. A member device
+have, the instance records a history request for that channel and joiner device. A **returning
+device** records one too (alpha.30): in a community text channel, a device created after the group
+of a person who may read the channel's history while no other unrevoked device of theirs holds a
+leaf of its group, such as a member signing in on a fresh install with no archive to restore. A
+device older than the group (a founding member of a new channel) records none. It is one request per device and
+membership, never in a DM or group DM, and its fingerprint window never reaches before the person's
+membership start (`02-delivery-service.md`, `09-http-api.md` § History). A member device
 holding the channel's **share history** permission claims it, builds a **history bundle** from
 its own store (`06-backup-archive.md` § History bundle), uploads the bundle's sealed parts as
 history blobs, and sends a **type-7 history envelope** into the channel's group after the joiner's

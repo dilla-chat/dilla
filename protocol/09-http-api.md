@@ -1429,8 +1429,22 @@ all of these hold (`02` § Gateway frames, op 22):
   start). And no other device of the person held a leaf of the group before the commit, unless
   this membership already raised a request: a sibling device of the same new membership joins it;
 - the device existed when its person gained the channel: its creation is no later than the
-  membership start. A device added later is a new device of a member, and restores from its own
-  archive (`06`).
+  membership start. A device added later beside a sibling device that still holds a leaf is a new
+  device of a member, which holds the history there or restores it from its own archive (`06`).
+
+**A returning device** (alpha.30) raises a request though its person's membership is older than
+the group or the device: in a community text channel, never a DM or group DM (there the sharer's
+own check that the joiner is new is the protection), the device is unrevoked, not quarantined and
+created after the group (a device older than the group is a founding member's of a new channel and
+raises none), its person is not a Bot and holds `view_channel` and `read_history`, and no other unrevoked device
+of theirs held a leaf of the group before the commit. It is the member who signs in on a fresh
+install and has no archive to restore. Its request is dated by the commit (the membership key is
+the time it was raised, not the membership start), and it is raised only while no request of that
+device in the channel is dated at or after the person's membership start: one per device and
+membership, so a resync or a re-sent `Add` raises nothing more. It stands while the person keeps a
+membership that started no later than the request. Its fingerprint rows never start before the
+person's membership start (below). A stolen password and second factor that enrol a device get the
+same history as the member's own new device would.
 
 The commit that raises a person's first request in a community channel whose audience is derived
 from roles writes their `channel_members` row at the membership start, so a later re-derivation of
@@ -1455,7 +1469,7 @@ joiner first.
 | `GET /v1/history/requests/{id}` | E | — | `200 [state(uint), claimant_user(bstr16\|null), claimant_device(bstr16\|null), depth_days(uint)]`, to the joiner's own device only, while the joiner holds the membership it was raised for; every other caller, and an unknown request, is `404 E_NOT_FOUND`. A lapsed claim reads `0` with no claimant |
 | `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` to a caller who may not answer it (above) and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired, or the channel's policy is `0` or the joiner no longer holds the membership (both expire it here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the claims the caller took in the channel over the last 24 hours, a lapsed claim's included, reach `history.shares_per_day` (default 20) or the bytes the instance measured on them (history envelopes and history blobs, below) reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. The limits and the claim are one step: of racing claims exactly one is answered `200`, and concurrent claims never pass a limit |
 | `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent, as information only (no limit counts it) | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or a caller who may not answer it; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
-| `GET /v1/history/requests/{id}/fingerprints?group=<hex>&from=<seq>&limit=<n>` | E | — | `200 [[seq(uint), epoch(uint), uploader_user(bstr16), uploader_device(bstr16), C(bstr32), T(bstr32), recv_ts(uint)]]`, the fingerprint rows (`02` § Retention) the joiner checks a bundle against (`04` § Joiner check), to the joiner's own device only, while the request is claimed with a claim that has not lapsed, or done, and the joiner holds the membership it was raised for; every other caller, an unknown request, an open or expired one, and a channel whose policy is `0` get `404 E_NOT_FOUND`. `group` is the request's text group, whose rows stop below the join commit's epoch, or an earlier text group of the channel that closed before the request was raised; any other group is `404 E_NOT_FOUND`, a missing or malformed one `400 E_INVALID_REQUEST`. The rows start at the channel's depth counted back from when the request was raised (`recv_ts` ≥ that time − `depth_days` days; every row for all), from seq `from` (default 0), at most `limit` (1 to 1000, default 1000) in seq order. Rows of history envelopes (class 2) are left out. The rows outlive the ciphertext |
+| `GET /v1/history/requests/{id}/fingerprints?group=<hex>&from=<seq>&limit=<n>` | E | — | `200 [[seq(uint), epoch(uint), uploader_user(bstr16), uploader_device(bstr16), C(bstr32), T(bstr32), recv_ts(uint)]]`, the fingerprint rows (`02` § Retention) the joiner checks a bundle against (`04` § Joiner check), to the joiner's own device only, while the request is claimed with a claim that has not lapsed, or done, and the joiner holds the membership it was raised for; every other caller, an unknown request, an open or expired one, and a channel whose policy is `0` get `404 E_NOT_FOUND`. `group` is the request's text group, whose rows stop below the join commit's epoch, or an earlier text group of the channel that closed before the request was raised; any other group is `404 E_NOT_FOUND`, a missing or malformed one `400 E_INVALID_REQUEST`. The rows start at the channel's depth counted back from when the request was raised (`recv_ts` ≥ that time − `depth_days` days; every row for all), and for a returning device's request never before the joiner's membership start (`recv_ts` ≥ the later of the two), from seq `from` (default 0), at most `limit` (1 to 1000, default 1000) in seq order. Rows of history envelopes (class 2) are left out. The rows outlive the ciphertext |
 
 **Volume.** A claim's daily volume is spent by what the instance measures: the size of each class-2
 upload the claimant makes (`02` § Upload class) and of each history blob it stores (§ Blobs), never

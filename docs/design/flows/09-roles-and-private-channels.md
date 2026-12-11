@@ -71,6 +71,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `roles.assign.taken`
 - `chperm.saved`
 - `chperm.lostAccess`
+- `chperm.access.searchLimit`: once per hit, when an edit would take the access picker's search past 100 characters; again only after the search has been back under the limit (WCAG 3.3.1).
 
 ## Copy
 
@@ -268,6 +269,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.access.added='{name} can now see #{channel}'`
 - `chperm.access.removed='{name} can no longer see #{channel}'`
 - `chperm.access.wouldHide='Saving this would hide #{name} from you. Add a role you hold first.'`
+- `chperm.access.searchLimit='Search is limited to 100 characters'`
 - `chperm.advanced='Advanced permissions'`
 - `chperm.custom='Custom permissions'`
 - `mention.role='@{name}'`

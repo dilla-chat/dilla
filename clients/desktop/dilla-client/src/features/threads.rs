@@ -29,7 +29,7 @@ use crate::client::{Client, ClientError, Inner};
 use crate::gateway::frames::Value;
 use crate::read_order::ReadOrder;
 use crate::state::messages::{TimelineRow, build_timeline, decode_outbox, decode_timeline};
-use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadSummary};
+use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadListEntry, ThreadSummary};
 use crate::state::{
     AppState, ChannelGroupState, ChannelId, DividerKey, MessageId, TIMELINE_PAGE, TimelineItem,
 };
@@ -340,6 +340,8 @@ impl Threads {
         self.inner.publish(move |s| {
             s.threads.tracked.remove(&channel);
             s.threads.summaries.remove(&channel);
+            s.threads.list.remove(&channel);
+            s.threads.listing.remove(&channel);
         });
     }
 
@@ -483,6 +485,34 @@ impl Threads {
             });
             Ok(())
         })
+    }
+
+    /// Reads `channel`'s thread list from the local core (the header's Threads button): latest reply first. Nothing
+    /// goes to the server, which has no thread concept.
+    ///
+    /// The channel's list is then read again on every refresh until [`Threads::unlist`]. A channel that is not tracked
+    /// (or no longer is) gets no list.
+    pub fn list(&self, channel: ChannelId) -> Done<()> {
+        self.inner.publish(move |s| {
+            if s.threads.tracked.contains(&channel) {
+                s.threads.listing.insert(channel);
+            }
+        });
+        let (inner, me) = (self.inner.clone(), self.me.clone());
+        self.inner.spawn(async move {
+            me.reads.fetch_add(1, Ordering::AcqRel);
+            read_list(&inner, channel).await;
+            // The publishes are queued: wait until the list is in the state the caller reads next.
+            let _ = inner.publish_settled(|_| {}).await;
+            Ok(())
+        })
+    }
+
+    /// No window shows `channel`'s list any more: a refresh stops reading it.
+    pub fn unlist(&self, channel: ChannelId) {
+        self.inner.publish(move |s| {
+            s.threads.listing.remove(&channel);
+        });
     }
 
     /// Reads the tracked channels' summaries and the open thread again now.
@@ -828,6 +858,50 @@ fn decode_summaries(raw: &[u8]) -> Result<HashMap<MessageId, ThreadSummary>, Dec
     Ok(out)
 }
 
+/// The core's `threads`: `[[root, root_seq, count, last_ts, excerpt]]`.
+fn decode_list(raw: &[u8]) -> Result<Vec<ThreadListEntry>, DecodeError> {
+    Rows::of(raw)?
+        .iter()
+        .map(|row| {
+            let a = arr(row, 5)?;
+            Ok(ThreadListEntry {
+                root: MessageId(bin16(&a[0])?),
+                count: u32::try_from(u53(&a[2])?).unwrap_or(u32::MAX),
+                last_ts: i64::try_from(u53(&a[3])?).unwrap_or(i64::MAX),
+                excerpt: value::text(&a[4])?,
+            })
+        })
+        .collect()
+}
+
+/// Publishes `list` as `channel`'s when it changed, unless the channel is no longer tracked: a read that answers after
+/// [`Threads::untrack`] must not bring the list back.
+fn publish_list(inner: &Arc<Inner>, channel: ChannelId, list: Vec<ThreadListEntry>) {
+    let snap = inner.snapshot();
+    if snap.threads.tracked.contains(&channel) && snap.threads.list.get(&channel) != Some(&list) {
+        inner.publish(move |s| {
+            if s.threads.tracked.contains(&channel) {
+                s.threads.list.insert(channel, list);
+            }
+        });
+    }
+}
+
+/// Reads `channel`'s thread list and publishes it when it changed.
+async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
+    let Ok(group) = group_of(inner, channel).await else {
+        return;
+    };
+    let Ok(Ok(Ok(list))) = try_core(inner.engine().core(), move |c| {
+        c.threads(&group).map(|raw| decode_list(&raw))
+    })
+    .await
+    else {
+        return;
+    };
+    publish_list(inner, channel, list);
+}
+
 /// core-port `threadActivity`: `[[root, unread, mentions, last_read_seq]...]`, the threads with an unread reply.
 fn decode_thread_activity(raw: &[u8]) -> Result<Vec<(MessageId, u32, u32, u64)>, DecodeError> {
     Rows::of(raw)?
@@ -1011,17 +1085,26 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
             continue;
         };
         me.reads.fetch_add(1, Ordering::AcqRel);
+        // The list is a GROUP BY over every reply: only a channel whose list a window shows is read, in this same trip.
+        let want_list = snap.threads.listing.contains(&channel);
         let read = try_core(inner.engine().core(), move |c| {
             (
                 c.timeline(&group, 0, TIMELINE_PAGE),
                 c.outbox(&group),
                 c.thread_activity(&group),
+                want_list.then(|| c.threads(&group)),
             )
         })
         .await;
-        let Ok((raw, outbox, activity)) = read else {
+        let Ok((raw, outbox, activity, list)) = read else {
             continue;
         };
+        if let Some(list) = list
+            .and_then(|raw| raw.ok())
+            .and_then(|raw| decode_list(&raw).ok())
+        {
+            publish_list(inner, channel, list);
+        }
         if let Some(outbox) = outbox.ok().and_then(|raw| decode_outbox(&raw).ok()) {
             me.settle(group, &outbox.iter().map(|r| r.msg_id).collect());
         }

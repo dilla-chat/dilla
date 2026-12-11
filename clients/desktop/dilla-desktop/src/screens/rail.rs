@@ -159,6 +159,51 @@ pub fn counts(state: &AppState, community: CommunityId, muted: &HashSet<String>)
         })
 }
 
+/// What the DMs tile lights for: the unread messages and the mentions of every DM. A muted DM adds no unread, as a muted
+/// channel adds none to its server's tile; its mentions still count.
+pub fn home_counts(state: &AppState, muted: &HashSet<String>) -> (u32, u32) {
+    state
+        .dms
+        .all()
+        .iter()
+        .fold((0, 0), |(unread, mentions), dm| {
+            let b = state.unread.get(&dm.id).copied().unwrap_or_default();
+            let unread_here = if muted.contains(&dm.id.hex()) {
+                0
+            } else {
+                b.unread
+            };
+            (unread + unread_here, mentions + b.mentions)
+        })
+}
+
+/// The DMs tile's label (`home.tileLabel`): what it opens, and what is new on it.
+pub fn home_label(unread: u32, mentions: u32) -> String {
+    if unread > 0 || mentions > 0 {
+        tf(
+            "home.tileLabel",
+            &[
+                ("unread", &unread.to_string()),
+                ("mentions", &mentions.to_string()),
+            ],
+        )
+    } else {
+        t("nav.tab.dms").to_owned()
+    }
+}
+
+/// A count at a tile's bottom right corner, popping in (CommunityRail.css:25, `--duration-rail-badge`).
+fn corner_badge(id: SharedString, count: u32) -> gpui::Div {
+    div()
+        .absolute()
+        .right(Pixels::from(-css::BADGE_OUT))
+        .bottom(Pixels::from(-css::BADGE_OUT))
+        .child(Badge::new(id, BadgeKind::Mention, count).pop(
+            dilla_desktop_ui::tokens::motion::RAIL_BADGE,
+            dilla_desktop_ui::tokens::motion::EASE_OUT,
+        ))
+}
+
 /// `CommunityRail`'s item label: the bare name, or the name and what is new on it.
 pub fn item_label(name: &str, unread: u32, mentions: u32) -> String {
     if unread > 0 || mentions > 0 {
@@ -283,19 +328,25 @@ pub fn render(
     });
     let tab_stop = |i: usize| stops.handles[i].clone().tab_stop(i == stops.stop);
 
-    let home = slot(
+    // Every message of a DM is for this account: the tile counts the unread ones, as a server's counts its mentions.
+    let (home_unread, home_mentions) = home_counts(state, model.muted);
+    let home_tile = glyph_tile(
+        "rail-home",
+        home_label(home_unread, home_mentions).into(),
+        IconName::MessagesSquare,
         model.home_selected,
-        glyph_tile(
-            "rail-home",
-            t("nav.tab.dms").into(),
-            IconName::MessagesSquare,
-            model.home_selected,
-            &stops,
-            0,
-            &tab_stop(0),
-            handlers.on_home.clone(),
-        ),
-    );
+        &stops,
+        0,
+        &tab_stop(0),
+        handlers.on_home.clone(),
+    )
+    .when(home_unread > 0, |tile| {
+        tile.child(crate::tracked_box(
+            "rail-badge-home",
+            corner_badge("rail-badge-home".into(), home_unread),
+        ))
+    });
+    let home = slot(model.home_selected, home_tile);
 
     let mentions_total = mention_total(state);
     let mentions_label = mentions_label(mentions_total);
@@ -310,18 +361,7 @@ pub fn render(
         handlers.on_mentions.clone(),
     )
     .when(mentions_total > 0, |tile| {
-        tile.child(
-            div()
-                .absolute()
-                .right(Pixels::from(-css::BADGE_OUT))
-                .bottom(Pixels::from(-css::BADGE_OUT))
-                .child(
-                    Badge::new("rail-badge-mentions", BadgeKind::Mention, mentions_total).pop(
-                        dilla_desktop_ui::tokens::motion::RAIL_BADGE,
-                        dilla_desktop_ui::tokens::motion::EASE_OUT,
-                    ),
-                ),
-        )
+        tile.child(corner_badge("rail-badge-mentions".into(), mentions_total))
     });
     let mentions = slot(model.activity_selected, mentions);
 
@@ -365,24 +405,10 @@ pub fn render(
         ));
         // Unread alone is for a screen reader; a mention is a count at the bottom right.
         let tile = tile.when(mentions > 0, |tile| {
-            tile.child(
-                div()
-                    .absolute()
-                    .right(Pixels::from(-css::BADGE_OUT))
-                    .bottom(Pixels::from(-css::BADGE_OUT))
-                    .child(
-                        Badge::new(
-                            SharedString::from(format!("rail-badge-{}", c.id.hex())),
-                            BadgeKind::Mention,
-                            mentions,
-                        )
-                        // CommunityRail.css:25: the badge pops in over `--duration-rail-badge`.
-                        .pop(
-                            dilla_desktop_ui::tokens::motion::RAIL_BADGE,
-                            dilla_desktop_ui::tokens::motion::EASE_OUT,
-                        ),
-                    ),
-            )
+            tile.child(corner_badge(
+                SharedString::from(format!("rail-badge-{}", c.id.hex())),
+                mentions,
+            ))
         });
         slot(picked, tile)
     });
@@ -563,6 +589,39 @@ mod tests {
             counts(&s, CommunityId([1; 16]), &[ChannelId([3; 16]).hex()].into()).1,
             2
         );
+    }
+
+    fn with_dms(s: &mut AppState, dms: &[(u8, u32, u32)]) {
+        use dilla_client::state::dms::DmSummary;
+        s.dms.list = Some(
+            dms.iter()
+                .map(|&(n, _, _)| DmSummary {
+                    id: ChannelId([n; 16]),
+                    kind: 3,
+                    members: vec![],
+                    name: format!("dm{n}"),
+                    group: ChannelGroupState::Active,
+                })
+                .collect(),
+        );
+        for &(n, unread, mentions) in dms {
+            s.unread
+                .insert(ChannelId([n; 16]), BadgeState { unread, mentions });
+        }
+    }
+
+    /// An unread DM lights the DMs tile: its count is the unread messages of every DM (a server channel adds nothing), a
+    /// muted DM adds nothing, and the label names both numbers (`home.tileLabel`); with nothing new it is the plain name.
+    #[test]
+    fn the_dms_tile_counts_unread_direct_messages() {
+        let (mut s, _) = world();
+        assert_eq!(home_counts(&s, &HashSet::new()), (0, 0));
+        assert_eq!(home_label(0, 0), "DMs");
+        with_dms(&mut s, &[(7, 2, 0), (8, 3, 1)]);
+        assert_eq!(home_counts(&s, &HashSet::new()), (5, 1));
+        let muted: HashSet<String> = [ChannelId([8; 16]).hex()].into();
+        assert_eq!(home_counts(&s, &muted), (2, 1));
+        assert_eq!(home_label(5, 1), "direct messages, unread 5, mentions 1");
     }
 
     #[test]

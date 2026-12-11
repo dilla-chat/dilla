@@ -615,6 +615,46 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
     let _ = std::fs::remove_dir_all::<PathBuf>(root2);
 }
 
+/// Task 12 (alpha.30): Bob, a member since the community began, signs in on a fresh install after #releases posted
+/// notes over 4 000 bytes (cut to the Bot's 16 000). His sign-up device never ran, so the new device holds the only
+/// leaf of his: the instance raises a request, Alice shares the channel's history, and the long post shows there as
+/// history she shared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_returning_member_on_a_new_device_gets_the_long_release_notes() {
+    let mut w = world("rel-returning", "1.2.0").await;
+    let long: String = (0..1200)
+        .map(|i| format!("- change number {i:04} is in this release\n"))
+        .collect();
+    assert!(long.len() > 4_000);
+    let t = now(&w.host).await;
+    publish(
+        &w.host,
+        &[
+            server("1.2.0", t - 86_400, &long),
+            desktop("0.9.0", t - 2 * 86_400),
+        ],
+    )
+    .await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    opened(&w.a, channel).await;
+    let posted = post_titled(&w.a, channel, "dilla 1.2.0").await;
+    assert!(posted.body.len() > 4_000, "{} bytes", posted.body.len());
+
+    let (b, root) = second_device(&w.host, &mut w.bob, &w.tag).await;
+    opened(&b, channel).await;
+    let post = post_titled(&b, channel, "dilla 1.2.0").await;
+    assert_eq!(post.body, posted.body, "the whole post");
+    assert_eq!(
+        post.shared_by(),
+        Some(UserId(w.alice.user_id)),
+        "history Alice shared"
+    );
+    b.halt();
+    drop(b);
+    let _ = std::fs::remove_dir_all::<PathBuf>(root);
+}
+
 /// The owner's #releases looked empty until an unrelated commit (fix/releases-bot-channel-sync): a member device's read
 /// of the Bot's signed device list failed (a cold start's rate limit), the trust pass kept the Bot's leaf as read anyway,
 /// and the long posts it held stayed unreadable until an epoch change made the pass read it again.

@@ -78,3 +78,42 @@ func TestPresenceUsesAnyActiveDeviceAndManualChoices(t *testing.T) {
 		t.Fatalf("disconnected = %d", got)
 	}
 }
+
+func connectBot(t *testing.T, h *harness, device, user id.ID) *conn {
+	t.Helper()
+	c := h.connectUser(t, device, user)
+	c.mu.Lock()
+	c.isBot = true
+	c.mu.Unlock()
+	return c
+}
+
+func TestABotIsOnlineWhileConnected(t *testing.T) {
+	h := newHarness(t)
+	user := id.New()
+	c := connectBot(t, h, id.New(), user)
+	h.clk.Advance(11 * time.Minute)
+	if got := h.gw.PresenceStatus(user, 1); got != 1 {
+		t.Fatalf("connected Bot after 11 minutes = %d, want online", got)
+	}
+	if got := h.gw.PresenceStatus(user, 3); got != 3 {
+		t.Fatalf("Bot dnd = %d", got)
+	}
+	if got := h.gw.PresenceStatus(user, 4); got != 0 {
+		t.Fatalf("Bot invisible = %d", got)
+	}
+	h.gw.removeLive(c)
+	if got := h.gw.PresenceStatus(user, 1); got != 0 {
+		t.Fatalf("disconnected Bot = %d, want offline", got)
+	}
+}
+
+func TestAnIdleChoiceStillShowsForABot(t *testing.T) {
+	h := newHarness(t)
+	user := id.New()
+	connectBot(t, h, id.New(), user)
+	h.clk.Advance(11 * time.Minute)
+	if got := h.gw.PresenceStatus(user, 2); got != 2 {
+		t.Fatalf("Bot idle choice = %d, want idle", got)
+	}
+}

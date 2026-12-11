@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dilla_desktop::strings::t;
 use dilla_parity::Driver;
 use dilla_parity::screen::assert_screen;
 
@@ -89,6 +90,21 @@ fn native_threads_unread_count() {
     native_thread("unread-count", |app| {
         app.click("thread-chip");
         app.wait_for("thread-close", SOON);
+    });
+}
+
+/// A GPUI-only reference (`native/threads-thread-list`): the header's Threads button opens the channel's thread list, latest
+/// reply first: Mira's thread with two unread replies (bold, with the dot), Ada's first message, and a thread whose root was
+/// deleted. A fourth message has no thread and is not listed.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_threads_thread_list() {
+    native_thread("thread-list", |app| {
+        app.click("header-threads");
+        app.wait_for("thread-list-row-2", SOON);
     });
 }
 
@@ -313,6 +329,204 @@ fn keyboard_threads_focus_order() {
     app.press("escape");
     app.wait_idle();
     assert_eq!(app.focused().as_deref(), Some("thread-chip"));
+}
+
+/// The text the app drew, one line per entry.
+fn drawn(app: &mut Driver) -> Vec<String> {
+    app.text_lines().into_iter().map(|l| l.text).collect()
+}
+
+/// Jonas 2026-12-10, "threads wont open when i press threads": with no thread open the header's Threads button lists the
+/// channel's threads (a Discord-like list), latest reply first. The fixture has three threads (one unread, one whose root was
+/// deleted) and a fourth message that has none.
+#[test]
+fn the_threads_button_opens_the_list() {
+    let mut app = launch("thread-list");
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "closed until pressed"
+    );
+    app.click("header-threads");
+    app.wait_for("thread-list-row-2", SOON);
+    let ys: Vec<f32> = (0..3)
+        .map(|i| {
+            app.element(&format!("thread-list-row-{i}"))
+                .expect("a row")
+                .y
+        })
+        .collect();
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "fixture order: {ys:?}");
+    assert!(
+        app.element("thread-list-row-3").is_none(),
+        "the message with no thread is not listed"
+    );
+    let text = drawn(&mut app);
+    assert!(
+        text.iter().any(|l| l.contains("I pushed")),
+        "the first row shows its root: {text:?}"
+    );
+    assert!(
+        // The note wraps over two lines.
+        text.iter()
+            .filter(|l| !l.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(t("thread.rootMissing")),
+        "the deleted root says so: {text:?}"
+    );
+    // The button is pressed while the list is open, and focus went into the list.
+    assert_eq!(app.focused().as_deref(), Some("thread-list-row-0"));
+    // Pressing it again closes the list and the focus is on the button.
+    app.click("header-threads");
+    app.wait_idle();
+    assert!(app.element("thread-list-row-0").is_none());
+    assert_eq!(app.focused().as_deref(), Some("header-threads"));
+}
+
+/// Up and Down move between the rows, Enter opens the thread, and Escape returns to the list with that row focused (Ruling
+/// T9-b); Escape again closes the list and the focus is on the Threads button.
+#[test]
+fn a_row_opens_its_thread_and_escape_returns_to_the_list() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-2", SOON);
+    assert_eq!(app.focused().as_deref(), Some("thread-list-row-0"));
+    app.press("down");
+    assert_eq!(app.focused().as_deref(), Some("thread-list-row-1"));
+    app.press("enter");
+    app.wait_for("thread-close", SOON);
+    app.wait_idle();
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "the thread replaces the list"
+    );
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("thread-close"),
+        "focus moved into the thread"
+    );
+    assert!(
+        drawn(&mut app).iter().any(|l| l.contains("did the voice")),
+        "row 2 is Ada's first message, whose only reply is Bjorn's"
+    );
+    app.press("escape");
+    app.wait_for("thread-list-row-1", SOON);
+    app.wait_idle();
+    assert!(app.element("thread-close").is_none());
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("thread-list-row-1"),
+        "back on row 2"
+    );
+    app.press("escape");
+    app.wait_idle();
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "the list closed"
+    );
+    assert_eq!(app.focused().as_deref(), Some("header-threads"));
+}
+
+/// The Threads button is pressed while the list is open, and again not once it is closed.
+#[test]
+fn the_threads_button_is_pressed_while_the_list_is_open() {
+    let mut app = launch("thread-list");
+    let pressed = |app: &mut Driver| {
+        app.a11y_tree()
+            .nodes
+            .iter()
+            .find(|n| n.role == "Button" && n.label.as_deref() == Some("Threads"))
+            .map(|n| n.toggled.clone())
+            .expect("the Threads button")
+    };
+    let before = pressed(&mut app);
+    app.click("header-threads");
+    app.wait_for("thread-list-row-0", SOON);
+    app.wait_idle();
+    let open = pressed(&mut app);
+    assert_ne!(
+        open, before,
+        "pressed while the list is open: {before:?} then {open:?}"
+    );
+    app.click("header-threads");
+    app.wait_idle();
+    assert_eq!(pressed(&mut app), before);
+}
+
+/// The button with a thread opened from the list closes both, and the focus is on the button.
+#[test]
+fn the_threads_button_closes_a_list_opened_thread_and_the_list() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-0", SOON);
+    app.press("enter");
+    app.wait_for("thread-close", SOON);
+    app.click("header-threads");
+    app.wait_idle();
+    assert!(app.element("thread-close").is_none(), "the thread closed");
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "and no list behind it"
+    );
+    assert_eq!(app.focused().as_deref(), Some("header-threads"));
+}
+
+/// A thread opened from a chip closes as before, back to its chip, with no list behind it.
+#[test]
+fn a_thread_opened_from_a_chip_closes_to_the_chip_not_the_list() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-2", SOON);
+    app.click("thread-chip");
+    app.wait_for("thread-close", SOON);
+    assert!(app.element("thread-list-row-0").is_none());
+    app.click("thread-close");
+    app.wait_idle();
+    assert!(
+        app.element("thread-list-row-0").is_none(),
+        "no list behind a chip's thread"
+    );
+}
+
+/// A row's accessible name says its author once, as its lead (`thread.list.item`, Ruling T9-d), then the root's excerpt and
+/// the count and time: the visible meta line's author is not read a second time.
+#[test]
+fn a_rows_name_says_its_author_once() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-2", SOON);
+    let tree = app.a11y_tree();
+    let name = tree
+        .by_role("Button")
+        .filter_map(|n| n.name())
+        .find(|l| l.contains("I pushed"))
+        .expect("the row of Mira's root")
+        .to_owned();
+    assert!(name.starts_with("Mira: I pushed"), "{name}");
+    assert_eq!(name.matches("Mira").count(), 1, "{name}");
+}
+
+/// A channel with no threads says so.
+#[test]
+fn the_empty_list_says_so() {
+    let mut app = launch("reply-chip");
+    app.click("header-threads");
+    app.wait_for("thread-list-empty", SOON);
+    assert!(drawn(&mut app).iter().any(|l| l == t("thread.list.empty")));
+    assert!(app.element("thread-list-row-0").is_none());
+}
+
+/// The Members button closes the list and shows the member list in its place.
+#[test]
+fn members_closes_the_list() {
+    let mut app = launch("thread-list");
+    app.click("header-threads");
+    app.wait_for("thread-list-row-0", SOON);
+    app.click("header-members");
+    app.wait_for("members-pane", SOON);
+    app.wait_idle();
+    assert!(app.element("thread-list-row-0").is_none());
 }
 
 /// Task 31 (ComposerArea.tsx:292): the thread's composer runs slash commands. `/` in it opens the list over it, not over

@@ -24,6 +24,29 @@ pub struct ThreadSummary {
     pub mentions: u32,
 }
 
+/// One row of a channel's thread list (core `threads`): a thread whose root this device holds.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThreadListEntry {
+    pub root: MessageId,
+    /// The replies the core shows for the root.
+    pub count: u32,
+    /// Unix seconds of the latest reply.
+    pub last_ts: i64,
+    /// The root's body as one line; empty for a deleted root.
+    pub excerpt: String,
+}
+
+impl std::fmt::Debug for ThreadListEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadListEntry")
+            .field("root", &self.root)
+            .field("count", &self.count)
+            .field("last_ts", &self.last_ts)
+            .field("excerpt", &super::Redacted(&self.excerpt))
+            .finish()
+    }
+}
+
 /// A thread as the core reads it: its root (when this device holds it) and a page of its replies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadData {
@@ -74,11 +97,18 @@ pub struct ThreadState {
     pub tracked: BTreeSet<ChannelId>,
     /// `timeline:<channel>`'s `thread` of every root it shows, by channel.
     pub summaries: HashMap<ChannelId, HashMap<MessageId, ThreadSummary>>,
+    /// The channel's thread list as the core gives it (latest reply first, at most 50), by channel; read for tracked
+    /// channels ([`crate::features::threads::Threads::list`]).
+    pub list: HashMap<ChannelId, Vec<ThreadListEntry>>,
+    /// The tracked channels whose list a window shows now: only these are read again on a refresh, since the list is a
+    /// GROUP BY over every reply of the channel ([`crate::features::threads::Threads::list`] and `unlist`).
+    pub listing: BTreeSet<ChannelId>,
     /// The threads read so far, by root: the open one, and (in a fixture) every one of the world.
     pub threads: HashMap<MessageId, ThreadData>,
     /// The open thread, or `None` while the aside is closed.
     pub open: Option<OpenThread>,
-    /// The thread the aside showed last: the header's "Threads" button reopens it directly (e2e Q9).
+    /// The thread the aside showed last ([`crate::features::threads::Threads::reopen_last`]; the header's Threads button
+    /// lists the channel's threads instead since alpha.30).
     pub last_open: Option<OpenThread>,
     /// The reply bar's target.
     pub replying: Option<ReplyTarget>,
@@ -104,6 +134,11 @@ impl ThreadState {
     /// The summary of `root` in `channel`.
     pub fn summary(&self, channel: ChannelId, root: MessageId) -> Option<ThreadSummary> {
         self.summaries.get(&channel)?.get(&root).copied()
+    }
+
+    /// The thread list of `channel`, in core order.
+    pub fn list_of(&self, channel: ChannelId) -> &[ThreadListEntry] {
+        self.list.get(&channel).map_or(&[], Vec::as_slice)
     }
 
     /// The open thread's data, if it has been read.

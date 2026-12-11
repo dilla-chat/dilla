@@ -436,6 +436,9 @@ pub struct MessageSpec {
     /// then only placeholders (the marker has neither).
     #[serde(default)]
     pub gap: bool,
+    /// The message was deleted: the core's `deleted` row, with no body. A thread root can be one.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

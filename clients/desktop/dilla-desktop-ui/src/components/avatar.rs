@@ -1,8 +1,8 @@
 //! `Avatar` (packages/ui/src/Avatar): a coloured disc (or a square for a bot) with initials and an optional presence dot.
 
 use gpui::{
-    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, hsla, px,
+    App, BorderStyle, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, hsla, px, quad,
 };
 
 use crate::metrics::Density;
@@ -273,21 +273,35 @@ impl RenderOnce for Avatar {
                 .weight(font::WEIGHT_DISPLAY),
             );
         if self.speaking {
-            // The ring comes before the dot among the children, so the dot paints over it.
-            let ring = |inset: f32, width: f32, colour: Hsla| {
-                div()
-                    .absolute()
-                    .top(px(-inset))
-                    .left(px(-inset))
-                    .right(px(-inset))
-                    .bottom(px(-inset))
-                    .rounded(corner + px(inset))
-                    .border(px(width))
-                    .border_color(colour)
-            };
-            root = root
-                .child(ring(SPEAKING_GAP, SPEAKING_GAP, color::BG_2))
-                .child(ring(SPEAKING_GAP + SPEAKING_RING, SPEAKING_RING, color::OK));
+            // The ring comes before the dot among the children, so the dot paints over it. It is painted as quads on the
+            // disc's own bounds: the layout rounds a box's half-pixel inset (the 3.5px of the ring) to a whole pixel, which
+            // drew the ring half a pixel off the disc.
+            let ring = canvas(
+                |_, _, _| (),
+                move |bounds: Bounds<Pixels>, (), window, _cx| {
+                    for (inset, width, colour) in [
+                        (SPEAKING_GAP, SPEAKING_GAP, color::BG_2),
+                        (SPEAKING_GAP + SPEAKING_RING, SPEAKING_RING, color::OK),
+                    ] {
+                        let outer = bounds.dilate(px(inset));
+                        // A pill's 999px radius is cut to half the box, as a `div`'s corners are.
+                        let half = outer.size.width.min(outer.size.height) / 2.0;
+                        window.paint_quad(quad(
+                            outer,
+                            (corner + px(inset)).min(half),
+                            Hsla { a: 0.0, ..colour },
+                            px(width),
+                            colour,
+                            BorderStyle::Solid,
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size(side);
+            root = root.child(ring);
         }
         if let Some(presence) = self.presence {
             // The 9px dot sits 1px outside the corner inside a 2px ring in --bg-2.

@@ -18,8 +18,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, hsla, img,
-    linear_color_stop, linear_gradient, px, relative,
+    StatefulInteractiveElement, Styled, StyledImage, Window, WindowControlArea, canvas, div, hsla,
+    img, linear_color_stop, linear_gradient, px, relative,
 };
 
 use super::OnClick;
@@ -382,32 +382,36 @@ pub fn video_frame(v: VideoView, w: f32, h: f32) -> AnyElement {
         } else {
             (IconName::Play, v.play_label.clone())
         };
+        // The window behind the picture is its drag area ([`video_pip_window`]): each button occludes it, so a press on
+        // one is a click and not a window move (Windows answers a drag area's press as the caption's), and passes the
+        // pointer's motion on to the picture, which it now hides.
+        let pip_button = |id, glyph, label, f: &OnClick| {
+            let motion = v.on_motion.clone();
+            button(id, glyph, label, f.clone())
+                .occlude()
+                .on_mouse_move(move |_: &MouseMoveEvent, w, cx| motion(w, cx))
+        };
         return frame
             .child(div().absolute().size_full().bg(black(0.35)))
             .child(
-                button(name("toggle"), glyph, label, v.on_toggle.clone())
+                pip_button(name("toggle"), glyph, label, &v.on_toggle)
                     .left(px((w - c::BUTTON) / 2.0))
                     .top(px((h - c::BUTTON) / 2.0)),
             )
             .child(
-                button(
+                pip_button(
                     name("back"),
                     IconName::ChevronLeft,
                     back_label.clone(),
-                    on_back.clone(),
+                    on_back,
                 )
                 .left(px(c::PIP_INSET))
                 .top(px(c::PIP_INSET)),
             )
             .child(
-                button(
-                    name("close"),
-                    IconName::X,
-                    close_label.clone(),
-                    on_close.clone(),
-                )
-                .right(px(c::PIP_INSET))
-                .top(px(c::PIP_INSET)),
+                pip_button(name("close"), IconName::X, close_label.clone(), on_close)
+                    .right(px(c::PIP_INSET))
+                    .top(px(c::PIP_INSET)),
             )
             .into_any_element();
     }
@@ -580,6 +584,24 @@ pub fn video_fullscreen(v: VideoView, w: f32, h: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// The picture-in-picture window's whole surface (`video-pip`): the video filling the `w` x `h` window, black around
+/// it, and the window's drag area. Pressing the picture moves the window: Windows by the drag area (its caption hit
+/// test; the press is left to propagate, or the move never starts), the other platforms by `start_window_move`. Unlike
+/// [`video_fullscreen`] nothing occludes the picture, so the drag area under it is hit; the window's buttons occlude it
+/// themselves ([`PipMode::Window`]).
+pub fn video_pip_window(v: VideoView, w: f32, h: f32) -> AnyElement {
+    div()
+        .id("video-pip")
+        .size_full()
+        .bg(black(1.0))
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+            window.start_window_move()
+        })
+        .child(video_frame(v, w, h))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,6 +694,90 @@ mod tests {
             video_frame(view.clone(), 320.0, 180.0)
         });
         assert_eq!(n, 1, "one picture");
+    }
+
+    /// The picture-in-picture window, drawn by [`video_pip_window`].
+    struct PipHost(VideoView);
+
+    impl gpui::Render for PipHost {
+        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let size = window.viewport_size();
+            video_pip_window(
+                self.0.clone(),
+                f32::from(size.width),
+                f32::from(size.height),
+            )
+        }
+    }
+
+    /// Task 8 review (I2): the picture-in-picture window moves by its picture. The picture is the window's drag area
+    /// (Windows' caption hit test answers it), and its buttons (play, back to the card, close) are not, so a press on
+    /// one stays a click. `video_fullscreen`'s occluding wrapper had kept the drag area from ever being hit.
+    #[gpui::test]
+    fn the_pip_window_drags_by_its_picture_but_not_its_buttons(cx: &mut gpui::TestAppContext) {
+        use crate::picture::testing::decoded;
+        use gpui::point;
+        let image = decoded(cx, 160, 90);
+        let none: OnClick = Rc::new(|_, _, _| {});
+        let fraction: OnFraction = Rc::new(|_, _, _| {});
+        let view = VideoView {
+            id: "v".into(),
+            image,
+            picture: (160, 90),
+            playing: true,
+            position: Duration::ZERO,
+            duration: None,
+            volume: 1.0,
+            muted: false,
+            sound: false,
+            controls: true,
+            fullscreen: false,
+            label: "".into(),
+            play_label: "".into(),
+            pause_label: "".into(),
+            mute_label: "".into(),
+            unmute_label: "".into(),
+            fullscreen_label: "".into(),
+            exit_fullscreen_label: "".into(),
+            on_toggle: none.clone(),
+            on_mute: none.clone(),
+            on_fullscreen: none.clone(),
+            on_seek: fraction.clone(),
+            on_volume: fraction,
+            on_motion: Rc::new(|_, _| {}),
+            menu: menu(false, 1.0),
+            pip: PipMode::Window {
+                back_label: "back".into(),
+                close_label: "close".into(),
+                on_back: none.clone(),
+                on_close: none,
+            },
+        };
+        let (_, vcx) = cx.add_window_view(|_, _| PipHost(view));
+        vcx.run_until_parked();
+        let size = vcx.update(|window, _| window.viewport_size());
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let mut area_at = |x: f32, y: f32| {
+            vcx.simulate_mouse_move(point(px(x), px(y)), None, gpui::Modifiers::none());
+            vcx.hit_test_window_control()
+        };
+        assert_eq!(
+            area_at(w / 4.0, h - 20.0),
+            Some(WindowControlArea::Drag),
+            "the picture moves the window"
+        );
+        let half = c::BUTTON / 2.0;
+        for (name, x, y) in [
+            ("play", w / 2.0, h / 2.0),
+            ("back", c::PIP_INSET + half, c::PIP_INSET + half),
+            ("close", w - c::PIP_INSET - half, c::PIP_INSET + half),
+        ] {
+            assert_eq!(
+                area_at(x, y),
+                None,
+                "the {name} button is hit-tested as part of the drag area"
+            );
+        }
     }
 
     #[test]

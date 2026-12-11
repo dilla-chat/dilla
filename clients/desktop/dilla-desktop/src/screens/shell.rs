@@ -238,6 +238,8 @@ pub struct ShellView {
     deaf: bool,
     sidebar_splitter: FocusHandle,
     aside_splitter: FocusHandle,
+    /// The header's Threads button, which the thread list and the thread pane give the focus back to when they close.
+    threads_button: FocusHandle,
     /// The shipping window: the title bar draws the window's own controls.
     controls: bool,
     /// The text channel last opened in each server: the AFK page's Come back returns there (Shell.tsx `lastText`).
@@ -429,6 +431,7 @@ impl ShellView {
             deaf: false,
             sidebar_splitter: cx.focus_handle().tab_stop(true),
             aside_splitter: cx.focus_handle().tab_stop(true),
+            threads_button: cx.focus_handle().tab_stop(true),
             controls: false,
             last_text: HashMap::new(),
             access_asked: HashSet::new(),
@@ -1079,12 +1082,23 @@ impl ShellView {
 
     /// The header's Threads and Members buttons: open the aside, or close it when it is the one open. The areas that draw
     /// the panes (11, 14) keep their own state and are told.
-    fn toggle_aside(&mut self, kind: AsideKind, window: gpui::WindowId, cx: &mut Context<Self>) {
+    fn toggle_aside(&mut self, kind: AsideKind, window: &mut Window, cx: &mut Context<Self>) {
+        let wid = window.window_handle().window_id();
         match kind {
-            // The open thread is the threads area's (11): it closes it, or reopens the last one.
-            AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), cx),
+            // The open thread and the thread list are the threads area's (11): the button closes what is shown, else
+            // lists the channel's threads.
+            AsideKind::Threads => crate::screens::threads::toggle_pane(&self.slot_cx(), window, cx),
             // The member list's open state is the members area's (Task 14: open by default, as the web's).
-            AsideKind::Members => crate::screens::members::toggle_pane(window, cx),
+            // An open thread hides the member list, so the button closes the thread and shows the list: toggling the hidden
+            // flag would look dead and leave the list in the wrong state once the thread closes.
+            AsideKind::Members => {
+                if crate::screens::threads::is_open(&self.slot_cx(), wid, cx) {
+                    crate::screens::threads::close_aside(window, cx);
+                    crate::screens::members::open_pane(wid, cx);
+                } else {
+                    crate::screens::members::toggle_pane(wid, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1536,10 +1550,14 @@ impl Render for ShellView {
         } else {
             self.channel.and_then(|c| state.channel(c))
         };
-        let members = self
-            .community
-            .and_then(|c| state.members.get(&c))
-            .map_or(0, Vec::len);
+        // The header's count follows the member list: the people who can see the channel (Important 2, follow-ups 3).
+        let members = self.community.map_or(0, |c| {
+            crate::screens::members::header_count(
+                &state,
+                c,
+                if self.dm_view { None } else { self.channel },
+            )
+        });
         let online = usize::from(state.connection.status == ConnectionStatus::Online);
         let (me, status_msg) = self.me();
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
@@ -1580,7 +1598,9 @@ impl Render for ShellView {
         // The threads area reads this shell's view (its pane, the header's toggle, the reply keys), and the Threads button
         // is pressed while a thread is open (11).
         crate::screens::threads::sync(&ctx, window, cx);
-        self.aside = crate::screens::threads::is_open(&ctx, cx).then_some(AsideKind::Threads);
+        crate::screens::threads::set_button(&self.threads_button, window, cx);
+        self.aside = crate::screens::threads::is_open(&ctx, self.window_id, cx)
+            .then_some(AsideKind::Threads);
         // What the viewer may do in the open channel, from the roles slice (14), gates reply and thread (11); told only
         // when it changes, so the publish does not loop.
         if let (Some(client), Some(open)) = (&self.client, self.channel.filter(|_| !self.dm_view)) {
@@ -1617,6 +1637,15 @@ impl Render for ShellView {
             .iter()
             .filter(|c| notify::is_muted(settings, c.id, Some(c.community_id)))
             .map(|c| c.id.hex())
+            // A DM belongs to no server: only its own mute counts.
+            .chain(
+                state
+                    .dms
+                    .all()
+                    .iter()
+                    .filter(|d| notify::is_muted(settings, d.id, None))
+                    .map(|d| d.id.hex()),
+            )
             .collect();
         let rail_view = rail::render(
             &rail::RailModel {
@@ -2105,8 +2134,11 @@ impl Render for ShellView {
 
         let weak = shell.clone();
         let on_toggle: header::OnToggle = Rc::new(move |kind, window, cx| {
-            let wid = window.window_handle().window_id();
-            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, wid, cx));
+            // The pane's reaction grid goes with the pane, whichever way it is closed.
+            if matches!(kind, AsideKind::Threads) {
+                crate::screens::reactions::picker::close_thread_grid(window, cx, false);
+            }
+            let _ = weak.update(cx, |shell, cx| shell.toggle_aside(kind, window, cx));
         });
         let main = div()
             .id("shell-main-region")
@@ -2175,6 +2207,7 @@ impl Render for ShellView {
                                 ))
                             .then_some(AsideKind::Members)
                         }),
+                        threads_focus: Some(self.threads_button.clone()),
                         dm: self.dm_view.then(|| {
                             channel
                                 .and_then(|c| state.dms.get(c.id))
@@ -3096,7 +3129,11 @@ mod tests {
             let outcome = s.open_mention(&mention(4, Some(5), Some(8)), None, cx);
             assert!(matches!(outcome, NavOutcome::Done));
             assert_eq!(s.channel, Some(ChannelId([4; 16])));
-            assert!(crate::screens::threads::is_open(&s.slot_cx(), cx));
+            assert!(crate::screens::threads::is_open(
+                &s.slot_cx(),
+                s.window_id,
+                cx
+            ));
         });
     }
 

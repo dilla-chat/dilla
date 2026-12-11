@@ -102,6 +102,8 @@ type loadHelper struct {
 	requests map[string]protocol.SealedRequest
 	replays  map[string][32]byte // a Retry's seal: answered Replay with this reply key
 	ops      int
+	// keyCalls counts the publisher's key checks (op 21): one per Publish, so a count that grew shows the Publish before it returned.
+	keyCalls atomic.Int64
 	ingests  int
 	seals    int   // op 23 calls that sealed
 	closed   bool  // a closed helper refuses every op, as helper.Client does
@@ -180,6 +182,7 @@ func (h *loadHelper) SealReply(_ context.Context, _ [32]byte, _ id.ID, _ uint32,
 }
 
 func (h *loadHelper) CommandKey(context.Context, id.ID, time.Time) ([]byte, error) {
+	h.keyCalls.Add(1)
 	return []byte{0x87, 0x01}, nil
 }
 
@@ -582,6 +585,18 @@ func TestStaleKeyAndNewSessionRepublishUnchangedBytes(t *testing.T) {
 		}
 		return n
 	}
+	// settle waits until no Publish is in flight. A Publish records what it sent after the PUTs return, so one still
+	// running when Stale or Forget clears the record writes it back and loses the forced republish. Run starts a
+	// Publish only after the last returned and each one asks the helper for the key first, so after Changed a second
+	// key check seen means the Publish before it is done, and a third that the second is too.
+	settle := func() {
+		for range 2 {
+			want := w.helper.keyCalls.Load() + 1
+			w.entry.publisher.Changed()
+			waitUntil(t, func() bool { return w.helper.keyCalls.Load() >= want })
+		}
+	}
+	settle() // the start-up Publish
 	if n := puts(); n != 0 {
 		t.Fatalf("puts before = %d", n)
 	}
@@ -602,6 +617,7 @@ func TestStaleKeyAndNewSessionRepublishUnchangedBytes(t *testing.T) {
 	// retried; what matters is that the publisher forgot what dillad held and tried again).
 	cfg.session = fresh
 	w.runtime.SetSealedIntake(cfg)
+	settle()
 	w.entry.mu.Lock()
 	forgot := w.entry.publisher != nil
 	w.entry.mu.Unlock()

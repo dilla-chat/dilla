@@ -119,6 +119,7 @@ pub struct AccessPicker {
     options: Vec<PickerOption>,
     add_label: SharedString,
     except_label: SharedString,
+    limit_label: SharedString,
     except_add_label: SharedString,
     open_except_label: SharedString,
     on_remove: Option<OnRemove>,
@@ -136,6 +137,7 @@ impl AccessPicker {
             options: Vec::new(),
             add_label: SharedString::default(),
             except_label: SharedString::default(),
+            limit_label: SharedString::default(),
             except_add_label: SharedString::default(),
             open_except_label: SharedString::default(),
             on_remove: None,
@@ -168,6 +170,12 @@ impl AccessPicker {
         self
     }
 
+    /// What a screen reader hears, once, when the search is full ([`QUERY_MAX`] characters) and more is typed.
+    pub fn limit_label(mut self, label: SharedString) -> Self {
+        self.limit_label = label;
+        self
+    }
+
     /// The Except row's Add (the text it shows, and its name) and the button that opens an empty Except row.
     pub fn except_add(mut self, add_label: SharedString, open_label: SharedString) -> Self {
         self.except_add_label = add_label;
@@ -197,17 +205,22 @@ struct AddMemory {
     /// The input method's composition, not yet committed.
     marked: Option<String>,
     cursor: usize,
+    /// The search was full and more was typed, and that was announced; cleared when the query shrinks.
+    capped: bool,
+    /// What is announced when the search is full.
+    limit_label: SharedString,
 }
 
 impl AddMemory {
-    /// Types `text` into the search: a line break is one space, other control characters are dropped.
-    fn commit(&mut self, text: &str) {
+    /// Types `text` into the search: a line break is one space, other control characters are dropped. Returns whether
+    /// this edit newly hit [`QUERY_MAX`] (to announce).
+    fn commit(&mut self, text: &str) -> bool {
         self.query.push_str(&one_line(text));
-        self.settle();
+        self.settle()
     }
 
     /// Replaces the committed text in the UTF-16 `range` with `text` (the macOS accent menu, a reconversion).
-    fn replace(&mut self, range: std::ops::Range<usize>, text: &str) {
+    fn replace(&mut self, range: std::ops::Range<usize>, text: &str) -> bool {
         let byte = |units: usize| {
             let mut seen = 0;
             for (i, c) in self.query.char_indices() {
@@ -221,25 +234,48 @@ impl AddMemory {
         let (start, end) = (byte(range.start), byte(range.end));
         self.query
             .replace_range(start..end.max(start), &one_line(text));
-        self.settle();
+        self.settle()
     }
 
     /// After a commit: no composition, the search open on its first hit, the query within [`QUERY_MAX`].
-    fn settle(&mut self) {
-        if let Some((i, _)) = self.query.char_indices().nth(QUERY_MAX) {
+    fn settle(&mut self) -> bool {
+        let over = self.query.char_indices().nth(QUERY_MAX).map(|(i, _)| i);
+        if let Some(i) = over {
             self.query.truncate(i);
         }
         self.marked = None;
         self.open = true;
         self.cursor = 0;
+        self.note_cap(over.is_some())
+    }
+
+    /// Whether an edit that `exceeded` [`QUERY_MAX`] is the first since the search was last below it.
+    fn note_cap(&mut self, exceeded: bool) -> bool {
+        if exceeded {
+            !std::mem::replace(&mut self.capped, true)
+        } else {
+            if self.shown().chars().count() < QUERY_MAX {
+                self.capped = false;
+            }
+            false
+        }
+    }
+
+    /// Reads the limit out when `hit`.
+    fn announce_cap(&self, hit: bool, window: &mut Window, cx: &mut App) {
+        if hit {
+            crate::a11y::announce(self.limit_label.clone(), window, cx);
+        }
     }
 
     /// Shows `text` as the composition in progress (empty clears it), cut so the query and the
     /// composition together stay within [`QUERY_MAX`].
-    fn compose(&mut self, text: &str) {
+    fn compose(&mut self, text: &str) -> bool {
         let room = QUERY_MAX.saturating_sub(self.query.chars().count());
         let kept: String = text.chars().take(room).collect();
+        let exceeded = kept.chars().count() < text.chars().count();
         self.marked = (!kept.is_empty()).then_some(kept);
+        self.note_cap(exceeded)
     }
 
     /// What the field shows: the query, then the composition.
@@ -311,13 +347,14 @@ impl gpui::EntityInputHandler for AddMemory {
         &mut self,
         range: Option<std::ops::Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match range {
+        let hit = match range {
             Some(r) if r.end <= utf16_len(&self.query) => self.replace(r, text),
             _ => self.commit(text),
-        }
+        };
+        self.announce_cap(hit, window, cx);
         cx.notify();
     }
 
@@ -326,10 +363,11 @@ impl gpui::EntityInputHandler for AddMemory {
         _range: Option<std::ops::Range<usize>>,
         new_text: &str,
         _new_selected_range: Option<std::ops::Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.compose(new_text);
+        let hit = self.compose(new_text);
+        self.announce_cap(hit, window, cx);
         cx.notify();
     }
 
@@ -650,6 +688,8 @@ impl AccessPicker {
                 query: String::new(),
                 marked: None,
                 cursor: 0,
+                capped: false,
+                limit_label: self.limit_label.clone(),
             }
         })
     }
@@ -683,6 +723,8 @@ impl AccessPicker {
                     m.open = open;
                     m.query = query;
                     m.cursor = cursor;
+                    // Below the cap again (a backspace, a cleared search): the next overflow is announced.
+                    m.capped = m.capped && m.query.chars().count() >= QUERY_MAX;
                     cx.notify();
                 });
             }
@@ -817,7 +859,8 @@ impl AccessPicker {
                         cx.stop_propagation();
                         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                             key_memory.update(cx, |m, cx| {
-                                m.commit(&text);
+                                let hit = m.commit(&text);
+                                m.announce_cap(hit, window, cx);
                                 cx.notify();
                             });
                         }
@@ -946,6 +989,8 @@ mod tests {
             query: String::new(),
             marked: None,
             cursor: 0,
+            capped: false,
+            limit_label: "Search is limited".into(),
         });
         m.update(cx, |m, _| {
             m.compose("に");
@@ -977,6 +1022,8 @@ mod tests {
             query: String::new(),
             marked: None,
             cursor: 0,
+            capped: false,
+            limit_label: "Search is limited".into(),
         });
         m.update(cx, |m, _| {
             m.commit(&"é".repeat(10_000));
@@ -997,6 +1044,8 @@ mod tests {
             query: "a".repeat(95),
             marked: None,
             cursor: 0,
+            capped: false,
+            limit_label: "Search is limited".into(),
         });
         m.update(cx, |m, _| {
             m.compose(&"あ".repeat(10));
@@ -1019,6 +1068,8 @@ mod tests {
             query: "😀a".into(),
             marked: None,
             cursor: 0,
+            capped: false,
+            limit_label: "Search is limited".into(),
         });
         m.update_in(cx, |m, window, cx| {
             m.replace_and_mark_text_in_range(None, "に", None, window, cx);
@@ -1036,5 +1087,76 @@ mod tests {
             m.replace_text_in_range(Some(9..9), "c", window, cx);
             assert_eq!(m.query, "😀bc");
         });
+    }
+
+    fn full_memory(cx: &mut gpui::VisualTestContext, query: String) -> gpui::Entity<AddMemory> {
+        cx.new(|cx| AddMemory {
+            field: cx.focus_handle(),
+            open: true,
+            query,
+            marked: None,
+            cursor: 0,
+            capped: false,
+            limit_label: "Search is limited".into(),
+        })
+    }
+
+    #[gpui::test]
+    fn the_cap_is_announced_once_per_hit(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = full_memory(cx, String::new());
+        let seq = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| crate::a11y::announcement_seq(w, cx))
+        };
+        let before = seq(cx);
+        m.update_in(cx, |m, window, cx| {
+            m.replace_text_in_range(None, &"a".repeat(150), window, cx)
+        });
+        assert_eq!(
+            cx.update(|w, cx| crate::a11y::last_announcement(w, cx))
+                .as_deref(),
+            Some("Search is limited")
+        );
+        let first = seq(cx);
+        assert_eq!(first, Some(before.unwrap_or(0) + 1));
+        m.update_in(cx, |m, window, cx| {
+            m.replace_text_in_range(None, "bbb", window, cx)
+        });
+        assert_eq!(seq(cx), first, "full already: no second announcement");
+        // Five deleted (the backspace path assigns the query), ten typed.
+        m.update(cx, |m, _| {
+            m.query.truncate(95);
+            m.capped = m.capped && m.query.chars().count() >= QUERY_MAX;
+        });
+        m.update_in(cx, |m, window, cx| {
+            m.replace_text_in_range(None, &"c".repeat(10), window, cx)
+        });
+        assert_eq!(seq(cx), first.map(|n| n + 1));
+    }
+
+    #[gpui::test]
+    fn composing_past_the_cap_announces(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (_host, cx) = cx.add_window_view(|_, _| Host);
+        let m = full_memory(cx, "a".repeat(95));
+        let seq = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|w, cx| crate::a11y::announcement_seq(w, cx))
+        };
+        let before = seq(cx);
+        m.update_in(cx, |m, window, cx| {
+            m.replace_and_mark_text_in_range(None, &"あ".repeat(10), None, window, cx)
+        });
+        let first = seq(cx);
+        assert_eq!(first, Some(before.unwrap_or(0) + 1));
+        assert_eq!(
+            cx.update(|w, cx| crate::a11y::last_announcement(w, cx))
+                .as_deref(),
+            Some("Search is limited")
+        );
+        m.update_in(cx, |m, window, cx| {
+            m.replace_and_mark_text_in_range(None, &"あ".repeat(12), None, window, cx)
+        });
+        assert_eq!(seq(cx), first, "the same composition grows: once");
     }
 }

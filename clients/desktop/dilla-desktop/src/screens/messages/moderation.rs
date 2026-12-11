@@ -8,7 +8,7 @@ use gpui_component::input::Textarea;
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
-use dilla_desktop_ui::text::{Face, chromium_baseline, columns, line, paragraph, wrap_mono};
+use dilla_desktop_ui::text::{Face, chromium_baseline, line, paragraph, wrap};
 use dilla_desktop_ui::tokens::{color, text};
 
 use super::css::len;
@@ -140,7 +140,8 @@ fn reason_label(m: &Moderating) -> AnyElement {
         .into_any_element()
 }
 
-/// `<p><strong>Message excerpt:</strong> {excerpt}</p>`, wrapped at the body's width; the label is bold.
+/// `<p><strong>Message excerpt:</strong> {excerpt}</p>`, wrapped at the body's width at its glyphs' widths (an excerpt may
+/// hold emoji); the label is bold.
 fn excerpt_line(excerpt: &str, width: f32, lh: f32) -> AnyElement {
     let label = t("shell.moderation.excerptLabel");
     let shown = if excerpt.is_empty() {
@@ -154,7 +155,7 @@ fn excerpt_line(excerpt: &str, width: f32, lh: f32) -> AnyElement {
     let mut col = div().flex().flex_col();
     // The excerpt's lines are one wrapped paragraph.
     let group = dilla_desktop_ui::text::next_group();
-    for l in wrap_mono(&whole, columns(text::UI, width)) {
+    for l in wrap(&whole, text::UI, width) {
         let n = l.chars().count();
         let bold = label_chars.saturating_sub(taken).min(n);
         taken += n;

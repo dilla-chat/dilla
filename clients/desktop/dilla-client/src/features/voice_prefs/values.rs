@@ -529,7 +529,7 @@ mod tests {
         prefs
             .set(
                 VOLUMES,
-                &Volumes::from([(ALICE.into(), 55), ("x".into(), 50)]),
+                &Volumes::from([(ALICE.into(), 210), ("x".into(), 50)]),
             )
             .unwrap();
         let v = VoiceValues::read(&prefs);
@@ -604,7 +604,7 @@ mod tests {
             Setting::Output(Some("bad\nid".into())),
             Setting::UserVolume {
                 user: ALICE.into(),
-                percent: 55,
+                percent: 210,
             },
             Setting::UserVolume {
                 user: "nope".into(),

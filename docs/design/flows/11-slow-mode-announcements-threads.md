@@ -23,7 +23,7 @@ Slow mode on a per-channel basis limits how fast people can post, configurable b
 | 11. Thread pane or sheet | The thread view at full width (pane in the aside) or full screen (sheet on phone), with the title "Thread", a close button (text `thread.close`), and a composer for replies below the message thread. | `thread.title`, `thread.close`, `thread.composer` |
 | 11b. Thread pane, no replies | A thread with a root and no replies shows a line in the reply log. Thread rows take reactions, and edit and delete on a person's own replies; pin and reply stay in the channel. | `thread.noReplies` |
 | 12b. Thread read failed | The read of the channel's threads was refused: the shell reports it instead of staying blank. | `shell.banner.commandError` |
-| 12. Thread aside, empty and root missing | The last opened thread, else the most recent activity, else "No threads yet." The root message may not be reachable: "The message that started this thread cannot be shown here." | `shell.thread.empty`, `thread.rootMissing` |
+| 12. Thread aside, empty and root missing | The header's Threads button (alpha.30) opens the channel's thread list, latest reply first: a row has the thread's first message, who wrote it when known, the reply count and the last reply's time; a thread with unread replies is bold with a dot. With none, "No threads yet". A thread opened from the list closes back to it. The root message may not be reachable: "The message that started this thread cannot be shown here." | `shell.thread.empty`, `thread.rootMissing` |
 
 ## 1280×800
 
@@ -83,3 +83,7 @@ Polite, through `useAnnouncer`: `slow.queued` when a send is queued behind slow 
 - `thread.composer='Reply in thread'`
 - `thread.noReplies='No replies yet.'`
 - `thread.rootMissing='The message that started this thread cannot be shown here.'`
+- `thread.list.empty='No threads yet'` (alpha.30: the Threads button's list of the channel's threads, when it has none)
+- `thread.list.emptyHint='Reply to a message in a thread and it shows up here.'`
+- `thread.list.item='{author}: {excerpt}, {meta}'` (Ruling T9-d: a list row's accessible name; `{meta}` is the reply count, the last reply's time and, when there are any, the new replies)
+- `thread.list.itemNoAuthor='{excerpt}, {meta}'` (the same, when this device does not hold the root and so does not know who wrote it)

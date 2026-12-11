@@ -1197,3 +1197,94 @@ async fn a_deafened_members_call_restarts_when_its_room_gives_up() {
         .await
         .unwrap();
 }
+
+/// The `(phase, next)` of every state the client publishes from now on (T16: a pending move sounds no leave).
+type CallLog = Arc<std::sync::Mutex<Vec<(CallPhase, Option<ChannelId>)>>>;
+
+fn record_calls(c: &Client) -> CallLog {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (log, mut rx) = (seen.clone(), c.state());
+    tokio::spawn(async move {
+        loop {
+            let call = rx.borrow_and_update().voice.call.clone();
+            {
+                let mut log = log.lock().unwrap();
+                if log.last() != Some(&(call.phase, call.next)) {
+                    log.push((call.phase, call.next));
+                }
+            }
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+    seen
+}
+
+/// A room that gave up for any reason but `E_DISCONNECTED` is a plain leave: its Idle never says "a move follows", so
+/// the leave sounds at once, not after the network reads of the give-up path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_given_up_room_that_may_not_restart_is_a_plain_idle() {
+    let w = world("voice-lost-plain").await;
+    let b = client(&w.bob).await;
+    let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
+    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let seen = record_calls(&b);
+    b.voice()
+        .lost(call, "E_CALL_ENDED")
+        .await
+        .unwrap()
+        .expect("lost answers");
+    until(&b, "bob is idle", |s| s.voice.call.phase == CallPhase::Idle).await;
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|(_, next)| next.is_none()),
+        "no pending move at any point: {seen:?}"
+    );
+    tokio::task::spawn_blocking(move || b_media.quit())
+        .await
+        .unwrap();
+}
+
+/// A room that gave up with `E_DISCONNECTED` may start the call again, so its Idle says a move follows; once the
+/// decision is "no rejoin" (bob is not deafened) the move is settled and the leave sounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_disconnected_room_that_is_not_restarted_settles_its_move() {
+    let w = world("voice-lost-settle").await;
+    let b = client(&w.bob).await;
+    let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
+    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let seen = record_calls(&b);
+    b.voice()
+        .lost(call, "E_DISCONNECTED")
+        .await
+        .unwrap()
+        .expect("lost answers");
+    let last = until(&b, "bob is idle", |s| {
+        s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none()
+    })
+    .await;
+    assert_eq!(last.voice.call.channel, None);
+    // The recorder runs on its own task and may not have logged the settled state yet: a bounded poll for it.
+    for _ in 0..100 {
+        if seen.lock().unwrap().last() == Some(&(CallPhase::Idle, None)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.contains(&(CallPhase::Idle, Some(w.voice))),
+        "the give-up first says a restart may follow: {seen:?}"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&(CallPhase::Idle, None)),
+        "and settles it: {seen:?}"
+    );
+    tokio::task::spawn_blocking(move || b_media.quit())
+        .await
+        .unwrap();
+}

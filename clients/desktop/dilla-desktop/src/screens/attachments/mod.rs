@@ -24,7 +24,7 @@ use dilla_desktop_ui::components::attachments::card::{
 use dilla_desktop_ui::components::attachments::player::{MediaCardProps, PlayerState, media_card};
 use dilla_desktop_ui::components::attachments::tray::{Preview, Step, TrayEntry};
 use dilla_desktop_ui::components::attachments::video::{
-    MenuView, PipMode, VideoView, video_fullscreen,
+    MenuView, PipMode, VideoView, video_fullscreen, video_pip_window,
 };
 use dilla_desktop_ui::components::attachments::{
     OnClick, drop_overlay, gif_picker, lightbox, tray as tray_view,
@@ -969,18 +969,8 @@ impl gpui::Render for PipView {
             window.remove_window();
             return div().into_any_element();
         };
-        div()
-            .id("video-pip")
-            .size_full()
-            .bg(gpui::black())
-            // Dragging the picture moves the window, where the platform lets an app move its own.
-            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.start_window_move())
-            .child(video_fullscreen(
-                view,
-                f32::from(size.width),
-                f32::from(size.height),
-            ))
-            .into_any_element()
+        // Dragging the picture moves the window (`video_pip_window`, the window's drag area).
+        video_pip_window(view, f32::from(size.width), f32::from(size.height))
     }
 }
 

@@ -93,7 +93,14 @@ func TestPresenceActivityRejectsIneligibleSessions(t *testing.T) {
 				h.gw.removeLive(c)
 			}
 			h.gw.handle(context.Background(), c, in)
-			if got := h.gw.PresenceStatus(c.userID, 1); got == 1 {
+			h.gw.presence.mu.Lock()
+			_, recorded := h.gw.presence.active[c.deviceID]
+			h.gw.presence.mu.Unlock()
+			if recorded {
+				t.Fatal("ineligible signal recorded activity")
+			}
+			// A live Bot is online without input, so only a human's status shows the signal.
+			if got := h.gw.PresenceStatus(c.userID, 1); kind != "bot" && got == 1 {
 				t.Fatal("ineligible signal fabricated activity")
 			}
 		})

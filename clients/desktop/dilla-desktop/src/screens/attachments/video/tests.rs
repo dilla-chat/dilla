@@ -231,11 +231,20 @@ fn a_rotated_track_is_shown_turned() {
 /// Starts `video` on a detached player whose sound a thread pulls, as a device would (rodio's seek waits for the
 /// output to take it).
 fn playing(video: OpenedVideo) -> VideoPlayback {
+    playing_paced(video, Some(Duration::from_micros(5)))
+}
+
+/// As [`playing`], with the device pulling each sample after `pace`, or as fast as it can with `None` (a test that
+/// waits for the sound to end: paced, a clip takes seconds to play out, and longer than its wait on a loaded machine).
+fn playing_paced(video: OpenedVideo, pace: Option<Duration>) -> VideoPlayback {
     let (p, out) = VideoPlayback::start_detached(video);
     if let Some(out) = out {
         std::thread::spawn(move || {
             for _ in out {
-                std::thread::sleep(Duration::from_micros(5));
+                match pace {
+                    Some(d) => std::thread::sleep(d),
+                    None => std::thread::yield_now(),
+                }
             }
         });
     }
@@ -304,6 +313,16 @@ fn playing_advances_the_pictures_and_reaches_the_end() {
     // Play at the end starts again from the beginning.
     p.play();
     assert!(p.position() < Duration::from_millis(500));
+}
+
+/// The sound of a video that played out is queued again when it starts over (rodio drops an ended source).
+#[test]
+fn a_video_whose_sound_ended_has_sound_again_from_the_start() {
+    let mut p = playing_paced(open(bytes(VP8), "video/webm").unwrap(), None);
+    assert!(p.has_audio());
+    wait_for(|| p.audio.as_ref().unwrap().ended());
+    p.seek(Duration::ZERO);
+    assert!(!p.audio.as_ref().unwrap().ended(), "no sound queued");
 }
 
 #[test]

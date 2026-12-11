@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 use dilla_client::Client;
 use dilla_client::features::attachments::{
@@ -1483,7 +1484,8 @@ pub fn play_from(
             .spawn(async move {
                 let bytes = Arc::new(opened.bytes);
                 if !video {
-                    return Ok(Prepared::Audio(media::open_audio(bytes, &mime)));
+                    let decoder = media::open_audio(bytes.clone(), &mime);
+                    return Ok(Prepared::Audio(decoder, bytes, mime));
                 }
                 match video::open(bytes.clone(), &mime) {
                     Ok(v) => Ok(Prepared::Video(Box::new(v))),
@@ -1517,11 +1519,11 @@ pub fn play_from(
                         menu: VideoMenu::default(),
                         save: None,
                     }))),
-                    Ok(Prepared::Audio(decoder)) => match decoder
+                    Ok(Prepared::Audio(decoder, bytes, mime)) => match decoder
                         .map(|d| Box::new(d) as Box<dyn MediaDecoder>)
                         .and_then(Playback::start)
                     {
-                        Ok(p) => Some(Player::Ready(Box::new(p))),
+                        Ok(p) => Some(Player::Ready(Box::new(p.with_source(bytes, &mime)))),
                         Err(_) => Some(Player::Error),
                     },
                 },
@@ -1583,7 +1585,12 @@ const VIDEO_TICK: Duration = Duration::from_millis(15);
 
 /// What a player's open prepared off the UI thread.
 enum Prepared {
-    Audio(Result<media::AudioDecoder, MediaError>),
+    /// The decoder, and the file and type it reads, kept on the player to play it again after its end.
+    Audio(
+        Result<media::AudioDecoder, MediaError>,
+        Arc<Zeroizing<Vec<u8>>>,
+        String,
+    ),
     Video(Box<video::OpenedVideo>),
 }
 
@@ -1596,15 +1603,22 @@ pub fn toggle(key: CardKey, cx: &mut App) {
             v.playback.pause();
         }
     }
+    let mut failed = false;
     if let Some(Player::Ready(p)) = ui(cx).players.get(&key) {
         if p.ended() || p.is_paused() {
-            if p.ended() {
-                let _ = p.seek(Duration::ZERO);
+            // A played-out source is gone from rodio's queue: a fresh one starts the file again.
+            if p.ended() && p.replay().is_err() {
+                failed = true;
+            } else {
+                p.play();
             }
-            p.play();
         } else {
             p.pause();
         }
+    }
+    if failed {
+        // The card's error state; the plaintext drops with the player.
+        ui(cx).players.insert(key, Player::Error);
     }
     cx.refresh_windows();
 }

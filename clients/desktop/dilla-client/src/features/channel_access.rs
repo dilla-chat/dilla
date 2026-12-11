@@ -239,6 +239,22 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// The `members` who resolve `view_channel` in `channel`, by the one resolver (the owner and admins always do). The
+/// members list reads it so a private channel lists only who can see it.
+pub fn viewers<'a>(
+    ctx: &PermContext<'_>,
+    members: &'a [Member],
+    channel: ChannelId,
+    overwrites: &[Overwrite],
+) -> Vec<&'a Member> {
+    let own = own(channel, overwrites);
+    let resolver = Resolver::new(ctx);
+    members
+        .iter()
+        .filter(|m| resolver.channel(m, &own) & VIEW != 0)
+        .collect()
+}
+
 /// The picker for `channel` as `overwrites` (the community's or the channel's own) have it now. The access row is the
 /// Everyone chip (public only), then every role or member overwrite allowing `view_channel`; the Except row is every one
 /// denying it other than `@everyone`'s. Chips come in [`perm_entries`]'s order and take its lock (its `editable`); counts

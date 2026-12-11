@@ -1110,8 +1110,12 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     v.stream_volumes.insert(bob.hex(), 0);
     assert_eq!(voice::menu::volume_of(&v, bob, false), 50);
     assert_eq!(voice::menu::volume_of(&v, bob, true), 0);
-    v.volumes.insert(bob.hex(), 55);
-    assert_eq!(voice::menu::volume_of(&v, bob, false), 100, "not a volume");
+    v.volumes.insert(bob.hex(), 210);
+    assert_eq!(
+        voice::menu::volume_of(&v, bob, false),
+        100,
+        "not a volume: over 200"
+    );
 
     let mut s = (*state(3)).clone();
     let mut up = channel();
@@ -3166,6 +3170,29 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
         (host, client, a, b)
     });
     let alice = Rc::new(alice);
+    // T16: what the join and leave sounds would play, decided as `ring::effects::watch_instance` decides them.
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (heard, mut rx) = (heard.clone(), alice.state());
+        rt.spawn(async move {
+            let mut cue_state = voice::cues::CueState::default();
+            loop {
+                let now = rx.borrow_and_update().clone();
+                let cues = voice::cues::voice_cues(
+                    &mut cue_state,
+                    &now.voice,
+                    now.account.user_id,
+                    &|_| false,
+                    true,
+                    false,
+                );
+                heard.lock().unwrap().extend(cues);
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &alice);
     let wa = a.window_id();
@@ -3215,6 +3242,140 @@ fn switching_channels_with_a_slow_own_leave_joins_the_new_channel(cx: &mut TestA
         Some(dilla_client::state::voice::VoiceNotice::MediaFailed)
     );
     assert_eq!(toast_in(cx, wa), None);
+    // T16-a: the move made by the real handover (leave, then join) sounded the join of each room, and no leave.
+    use dilla_desktop::screens::voice_settings::sounds::SoundKind;
+    // The second join's sound may still be on its way when the media is up: a bounded poll, then the exact list.
+    let until_heard = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < until_heard {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Join],
+        "a move plays the join only"
+    );
+    // A real leave sounds once.
+    rt.block_on(alice.voice().leave()).unwrap().unwrap();
+    rt.block_on(async {
+        for _ in 0..100 {
+            if heard.lock().unwrap().len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Join, SoundKind::Leave],
+        "a real leave sounds once"
+    );
+    drop(alice);
+    drop(rt);
+    drop(media);
+}
+
+/// T16: a move whose join never starts (here: a newer join of this device took the handover, so the first is
+/// cancelled once its own leave answered) still ends: the pending move settles and the leave sounds, once.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_move_whose_join_is_cancelled_sounds_the_leave(cx: &mut TestAppContext) {
+    let media = media_slot();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let tag = "cf-move-cancel";
+    let (_host, alice, voice_a, voice_b) = rt.block_on(async {
+        let host = tokio::task::spawn_blocking(move || call_world::start_host_reachable(tag))
+            .await
+            .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let alice = call_world::sign_up(&host, &invite, "alice", tag).await;
+        let (host, alice, a, b) = tokio::task::spawn_blocking(move || {
+            let (c, a) = call_world::voice_community(&host, &alice, &[]);
+            let (b, _, _) = call_world::ds_of(&host, &alice)
+                .create_channel(&c, 1, "upstairs")
+                .unwrap();
+            call_world::clear_session(&alice);
+            (host, alice, ChannelId(a), ChannelId(b))
+        })
+        .await
+        .unwrap();
+        let client = call_world::start(&alice).await;
+        call_world::connected(&client).await;
+        client.voice().start();
+        until(&client, "both voice channels are listed", |s| {
+            s.channel(a).is_some() && s.channel(b).is_some()
+        })
+        .await;
+        (host, client, a, b)
+    });
+    let alice = Rc::new(alice);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (heard, mut rx) = (heard.clone(), alice.state());
+        rt.spawn(async move {
+            let mut cue_state = voice::cues::CueState::default();
+            loop {
+                let now = rx.borrow_and_update().clone();
+                let cues = voice::cues::voice_cues(
+                    &mut cue_state,
+                    &now.voice,
+                    now.account.user_id,
+                    &|_| false,
+                    true,
+                    false,
+                );
+                heard.lock().unwrap().extend(cues);
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    cx.update(dilla_desktop::install);
+    let a = window_for(cx, &alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(voice_a, wa, cx));
+    cx.run_until_parked();
+    rt.block_on(until(&alice, "alice's media is up", |s| {
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.channel == Some(voice_a)
+            && s.voice.call.ping_ms.is_some()
+    }));
+    let (_reached, release) = alice.voice().hold_next_leave();
+    cx.update(|cx| voice::join(voice_b, wa, cx));
+    pump(
+        cx,
+        &rt,
+        &alice,
+        "the move's leave publishes its Idle",
+        |s| s.voice.call.phase == CallPhase::Idle && s.voice.call.next == Some(voice_b),
+    );
+    // A newer join of the device (to a channel that does not exist, so nothing it publishes ends the move) takes the
+    // handover: the first join is cancelled and never starts.
+    cx.update(|cx| voice::join(ChannelId([77; 16]), wa, cx));
+    cx.run_until_parked();
+    drop(release);
+    pump(cx, &rt, &alice, "the pending move settles", |s| {
+        s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none()
+    });
+    rt.block_on(async {
+        for _ in 0..100 {
+            if heard.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    use dilla_desktop::screens::voice_settings::sounds::SoundKind;
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [SoundKind::Join, SoundKind::Leave],
+        "the call really ended: the leave sounds once"
+    );
     drop(alice);
     drop(rt);
     drop(media);
@@ -4004,6 +4165,58 @@ fn native_voice_speaking() {
     shoot_group("voice-speaking", &[ALL_MEDIA, &["speaking mira"]].concat());
 }
 
+/// The ring round a speaking person's avatar in the voice list is centred: the surface between the disc and the ring is as
+/// wide on the left as on the right, and as tall above as below (Jonas, 2026-12-10, "its not centered properly"). A layout
+/// that rounds the ring's half-pixel inset to a whole pixel puts it a half pixel off the disc.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the scan window is measured on the Linux layout; another platform's scale or fonts move the row"
+)]
+fn the_speaking_ring_in_the_voice_list_is_centred() {
+    let mut driver =
+        dilla_parity::Driver::launch_fixture(&parity_fixture("stage-group"), None, &[]);
+    driver.wait_idle();
+    for sim in [ALL_MEDIA, &["speaking mira"]].concat() {
+        let reply = driver.request(&format!("voice-sim {sim}"));
+        assert_eq!(reply, "ok", "voice-sim {sim}: {reply}");
+    }
+    driver.rest();
+    driver.wait_idle();
+    let shot = driver.screenshot();
+    // Mira's row of the sidebar's people list in the `stage-group` fixture's Linux layout (device pixels, measured there, so
+    // this window is Linux's only): the ring is `--ok`, the disc her palette blue.
+    let (mut ring, mut disc) = ([u32::MAX, u32::MAX, 0, 0], [u32::MAX, u32::MAX, 0, 0]);
+    let grow = |b: &mut [u32; 4], x: u32, y: u32| {
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    for y in 290..380 {
+        for x in 140..300 {
+            let [r, g, b, _] = shot.get_pixel(x, y).0;
+            if g > 240 && r > 110 && r < 140 && b > 130 && b < 150 {
+                grow(&mut ring, x, y);
+            } else if (b > 140 && r < 70 && g < 80) || (r == 59 && g == 69) {
+                grow(&mut disc, x, y);
+            }
+        }
+    }
+    assert!(
+        ring[2] > ring[0] && disc[2] > disc[0],
+        "ring {ring:?}, disc {disc:?}"
+    );
+    // The ring paints over the disc's own edge pixels, so the gaps are compared as the ring's own offsets from the disc.
+    let (left, right) = (disc[0].abs_diff(ring[0]), ring[2].abs_diff(disc[2]));
+    let (top, bottom) = (disc[1].abs_diff(ring[1]), ring[3].abs_diff(disc[3]));
+    assert_eq!(
+        left, right,
+        "ring {ring:?} is off the disc {disc:?} sideways"
+    );
+    assert_eq!(
+        top, bottom,
+        "ring {ring:?} is off the disc {disc:?} vertically"
+    );
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -4603,14 +4816,13 @@ fn native_voice_share_no_sound_strip() {
     );
 }
 
-/// Task 10 (Jonas, 2026-11-26: two people talking in a voice channel were both moved to AFK): the window's call reports
-/// activity (`POST …/afk/activity`), so a device in a call with input is not moved. The community's AFK timeout is 60 s;
-/// alice joins, her window reads the AFK snapshot, and 45 s (the host's clock) later her window has input: 90 s after the
-/// join, 45 s after that input, she is still in the call. Then, with only hidden input, 75 s past the last report, the
-/// sweep moves her (the host's clock and sweep are live).
+/// alpha.30 Task 21 (Jonas, 2026-12-10: "you need to go to afk channel if you dont transmit anything"): only transmitting
+/// holds off the AFK move; the window's input does not report (there is no input path to the instance's AFK clock), and
+/// a member who is muted sends nothing. The community's AFK timeout is 60 s; alice joins, her window reads the AFK
+/// snapshot, and 90 s (the host's clock) later, with window input throughout and no speech, the sweep moves her.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
+fn window_input_does_not_hold_off_the_afk_move(cx: &mut TestAppContext) {
     let tag = "t-afk-activity";
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -4667,23 +4879,10 @@ fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
     }));
     resync(cx);
     std::thread::sleep(std::time::Duration::from_secs(1));
+    // Window input is not a report: there is nothing to call, and a muted member does not speak.
     call_world::advance_clock(&host.control, 45, false);
-    // The report throttle is 5 s of real time.
-    std::thread::sleep(std::time::Duration::from_millis(5_200));
-    cx.update(|cx| voice::afk_input(wa, true, cx));
     std::thread::sleep(std::time::Duration::from_secs(1));
     call_world::advance_clock(&host.control, 45, false);
-    // A few of the host's sweep ticks.
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    assert_eq!(
-        phase_of(&alice),
-        CallPhase::In,
-        "90 s after the join and 45 s after input, alice is still in the call"
-    );
-    // Input while the window is hidden does not count: 75 s after the last report the sweep moves her.
-    std::thread::sleep(std::time::Duration::from_millis(5_200));
-    cx.update(|cx| voice::afk_input(wa, false, cx));
-    call_world::advance_clock(&host.control, 30, false);
     rt.block_on(until(
         &alice,
         "the sweep moves alice out of the call",
@@ -5433,13 +5632,20 @@ fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
         volume(&w.alice).is_some_and(|v| v > 100 && v < 200),
         "a press three quarters along: louder than 100 %"
     );
+    let pressed = volume(&w.alice).expect("the press set a volume");
+    press(&mut vcx, "right");
+    assert_eq!(
+        volume(&w.alice),
+        Some(pressed + 1),
+        "an arrow moves by 1 %, off the tens"
+    );
     press(&mut vcx, "home");
     assert_eq!(volume(&w.alice), Some(0), "Home: 0 %");
     press(&mut vcx, "right");
-    assert_eq!(volume(&w.alice), Some(10), "one step up");
+    assert_eq!(volume(&w.alice), Some(1), "one step up is 1 %");
     click(&mut vcx, "menu-item-mute-for-me");
     assert_eq!(volume(&w.alice), Some(0), "muted for alice");
     click(&mut vcx, "menu-item-mute-for-me");
-    assert_eq!(volume(&w.alice), Some(10), "back to what it was");
+    assert_eq!(volume(&w.alice), Some(1), "back to what it was");
     bob_media.quit();
 }

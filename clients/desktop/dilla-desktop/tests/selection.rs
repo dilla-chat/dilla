@@ -1933,16 +1933,22 @@ const WIDE: &str = "ok 👍🏽 then 日本語 done";
 
 /// The x (from the line's start) of char `offset` of [`WIDE`], shaped with the body's run.
 fn shaped_x(vcx: &mut VisualTestContext, offset: usize) -> f32 {
+    shaped_x_of(vcx, WIDE, offset)
+}
+
+/// The x (from the line's start) of char `offset` of `line`, shaped with the body's run.
+fn shaped_x_of(vcx: &mut VisualTestContext, line: &str, offset: usize) -> f32 {
     use dilla_desktop_ui::tokens::{font, text};
-    let byte = WIDE
+    let byte = line
         .char_indices()
         .nth(offset)
-        .map_or(WIDE.len(), |(b, _)| b);
+        .map_or(line.len(), |(b, _)| b);
+    let line = line.to_owned();
     vcx.update(|window, _| {
         let mut f = gpui::font(font::MONO);
         f.weight = font::WEIGHT_BODY;
         let run = gpui::TextRun {
-            len: WIDE.len(),
+            len: line.len(),
             font: f,
             color: gpui::black(),
             background_color: None,
@@ -1951,10 +1957,180 @@ fn shaped_x(vcx: &mut VisualTestContext, offset: usize) -> f32 {
         };
         let shaped = window
             .text_system()
-            .shape_line(WIDE.into(), text::INPUT, &[run], None);
+            .shape_line(line.into(), text::INPUT, &[run], None);
         f32::from(shaped.x_for_index(byte))
     })
 }
+
+// Follow-ups batch 3, Task 1: a body wraps at the width its glyphs are drawn, so a line of emoji and CJK never draws past
+// its column.
+
+/// The column a [`WideColumn`] lays its body out in.
+const COLUMN: f32 = 240.0;
+
+/// A body of `text` laid out in a [`COLUMN`]-wide box 20 px in from the window's left, with chars `selected` filled.
+struct WideColumn {
+    text: String,
+    selected: std::ops::Range<usize>,
+}
+
+impl gpui::Render for WideColumn {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use dilla_desktop::screens::messages::{body, markdown::Body};
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        let parts = [Body::Text(self.text.clone())];
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let laid = body::with_fill_key("wide", || {
+            body::layout_selecting(
+                &parts,
+                COLUMN,
+                gpui::black(),
+                0.0,
+                None,
+                None,
+                Some((self.selected.clone(), fill)),
+            )
+        });
+        gpui::div().size_full().pl(px(20.)).child(
+            gpui::div()
+                .relative()
+                .w(px(COLUMN))
+                .h(px(laid.height))
+                .debug_selector(|| "wide-column".to_owned())
+                .children(laid.elements),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_wide_line_never_draws_past_the_column(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::messages::{body, markdown::Body};
+    cx.update(dilla_desktop::install);
+    dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+        report: Some(dilla_desktop::automation::text_probe),
+        ..Default::default()
+    });
+    // Then a word of five ZWJ families, longer than a line: it breaks inside, between whole families.
+    let text = format!("{} {}", [WIDE; 4].join(" "), FAMILY.repeat(5));
+    let parts = [Body::Text(text.clone())];
+    let map = cx.update(|_| body::layout(&parts, COLUMN, gpui::black()).map);
+    let mut tops: Vec<f32> = map
+        .runs
+        .iter()
+        .filter(|r| r.takes_room())
+        .map(|r| r.top)
+        .collect();
+    tops.dedup();
+    assert!(tops.len() >= 3, "the text takes 3 lines or more: {tops:?}");
+    // The second line's first emoji, and the five chars after it ("ok 👍🏽 then": its space and "then").
+    let chars: Vec<char> = text.chars().collect();
+    let second = map
+        .runs
+        .iter()
+        .find(|r| r.top == tops[1] && r.takes_room())
+        .expect("the second line")
+        .clone();
+    let shown: String = chars[second.start..second.start + second.len]
+        .iter()
+        .collect();
+    let emoji = shown
+        .chars()
+        .position(|c| c == '\u{1F44D}')
+        .expect("an emoji on the second line");
+    let from = second.start + emoji + 2;
+    let (_, vcx) = cx.add_window_view(|_, _| WideColumn {
+        text: text.clone(),
+        selected: from..from + 5,
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let column = vcx
+        .debug_bounds("wide-column")
+        .expect("the column is drawn");
+    let window = vcx.update(|window, _| window.window_handle().window_id());
+    let drawn: Vec<_> = dilla_desktop::automation::text_lines(window)
+        .into_iter()
+        .filter(|l| !l.text.is_empty())
+        .collect();
+    assert!(drawn.len() >= 3, "{drawn:?}");
+    for l in &drawn {
+        assert!(
+            f32::from(l.bounds.right()) <= f32::from(column.right()) + 0.5,
+            "{:?} ends at {:?}, past the column's {:?}",
+            l.text,
+            l.bounds.right(),
+            column.right()
+        );
+    }
+    // The highlight after the second line's emoji starts where its glyph is drawn.
+    let fill = vcx
+        .debug_bounds("message-fill-wide-0")
+        .expect("a selection fill is drawn");
+    let want = f32::from(column.left()) + second.x + shaped_x_of(vcx, &shown, emoji + 2);
+    assert!(
+        (f32::from(fill.left()) - want).abs() < 0.5,
+        "the fill starts at {:?}, the glyph at {want}",
+        fill.left()
+    );
+    // The families' word spans lines, and no line starts or ends inside a family (its ZWJ chars take no room).
+    let boundaries: Vec<usize> = {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut at = 0;
+        let mut out = vec![0];
+        for g in text.graphemes(true) {
+            at += g.chars().count();
+            out.push(at);
+        }
+        out
+    };
+    let word = chars.len() - FAMILY.chars().count() * 5;
+    let family_lines: Vec<_> = map
+        .runs
+        .iter()
+        .filter(|r| r.takes_room() && r.start + r.len > word)
+        .cloned()
+        .collect();
+    assert!(family_lines.len() >= 2, "{family_lines:?}");
+    for r in &map.runs {
+        assert!(
+            boundaries.contains(&r.start) && boundaries.contains(&(r.start + r.len)),
+            "a line splits a cluster at {}..{}",
+            r.start,
+            r.start + r.len
+        );
+    }
+    // A family on the word's second line, selected whole, fills exactly its glyph.
+    let r = &family_lines[1];
+    let line: String = chars[r.start..r.start + r.len].iter().collect();
+    let n = FAMILY.chars().count();
+    let (_, vcx) = cx.add_window_view(|_, _| WideColumn {
+        text: text.clone(),
+        selected: r.start..r.start + n,
+    });
+    vcx.run_until_parked();
+    let column = vcx
+        .debug_bounds("wide-column")
+        .expect("the column is drawn");
+    let fill = vcx
+        .debug_bounds("message-fill-wide-0")
+        .expect("a selection fill is drawn");
+    let left = f32::from(column.left()) + r.x;
+    let width = shaped_x_of(vcx, &line, n);
+    assert!(width > 0.0);
+    assert!(
+        (f32::from(fill.left()) - left).abs() < 0.5
+            && (f32::from(fill.size.width) - width).abs() < 0.5,
+        "the fill {fill:?}, the family at {left} {width} wide"
+    );
+}
+
+/// A ZWJ family (man, woman, girl): one grapheme cluster of five chars.
+const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
 
 /// Log row `key`'s body box in the last frame.
 fn body_of(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
@@ -2156,4 +2332,135 @@ fn a_drag_below_the_pane_scrolls_the_replies_down(cx: &mut TestAppContext) {
         "the replies scrolled down ({start} to {last})"
     );
     up(vcx, below, 1);
+}
+
+// Task 4 (alpha.30): the pane's reply rows with reactions, and its React grid by keyboard.
+
+/// The pane of fixture `name`, opened by its chip.
+fn pane_of<'a>(cx: &'a mut TestAppContext, name: &str) -> &'a mut VisualTestContext {
+    let vcx = app_of(cx, name);
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    vcx.run_until_parked();
+    vcx
+}
+
+/// Pane row `key`'s bounds.
+fn row_bounds(vcx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
+    let id: &'static str = Box::leak(format!("thread-row-{key}").into_boxed_str());
+    vcx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("pane row {key} is drawn"))
+}
+
+fn thread_grid_open(vcx: &mut VisualTestContext, key: &str) -> bool {
+    use dilla_desktop::screens::reactions::picker::{self, Target};
+    let target = Target::Thread {
+        key: key.to_owned(),
+    };
+    vcx.update(|window, cx| picker::is_open(&target, window, cx))
+}
+
+#[gpui::test]
+fn a_reacted_reply_grows_its_row(cx: &mut TestAppContext) {
+    let plain = {
+        let vcx = pane_of(cx, "threads/selection-pane");
+        f32::from(row_bounds(vcx, "t2").size.height)
+    };
+    let vcx = pane_of(cx, "threads/selection-pane-reactions");
+    let t2 = row_bounds(vcx, "t2");
+    let t3 = row_bounds(vcx, "t3");
+    let bar = dilla_desktop_ui::components::reactions::bar::bar_height(1);
+    let grew = f32::from(t2.size.height) - plain;
+    assert!(
+        (grew - bar).abs() <= 2.0,
+        "the reply grew by {grew}px, the bar is {bar}px"
+    );
+    assert!(
+        t3.origin.y >= t2.bottom(),
+        "t3 starts below t2 ({} vs {})",
+        t3.origin.y,
+        t2.bottom()
+    );
+}
+
+/// Focus t2's row, open its menu with Shift+F10 and choose React with the keys alone (Up wraps to the last entry).
+fn react_on_t2_by_keyboard(vcx: &mut VisualTestContext) {
+    let at = pane_row(vcx, "t2");
+    click(vcx, at);
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "react"), "the menu offers React");
+    press(vcx, "up");
+    press(vcx, "enter");
+    release(vcx, "enter");
+    assert!(thread_grid_open(vcx, "t2"), "the grid is open");
+}
+
+#[gpui::test]
+fn react_in_the_pane_by_keyboard_returns_focus(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    press(vcx, "escape");
+    assert!(!thread_grid_open(vcx, "t2"), "Escape closed the grid");
+    assert!(
+        focused_article(vcx).is_some_and(|n| n.starts_with("Ada, ") && !n.contains("release plan")),
+        "t2's row has the focus again: {:?}",
+        focused_article(vcx)
+    );
+}
+
+#[gpui::test]
+fn closing_the_pane_by_its_header_button_closes_its_grid(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    // By keyboard: a press outside the grid would close it by itself and hide whether the pane's close does.
+    let mut presses = 0;
+    while !focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")) && presses < 60 {
+        press(vcx, "tab");
+        presses += 1;
+    }
+    assert!(
+        focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")),
+        "Tab reached the header's Threads button: {:?}",
+        focused_node(vcx)
+    );
+    press(vcx, "enter");
+    release(vcx, "enter");
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the pane is closed"
+    );
+    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+}
+
+#[gpui::test]
+fn closing_the_thread_closes_its_grid(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    // Not a press (it would close the grid by itself): the close path the pane's close button and Escape share.
+    vcx.update(dilla_desktop::screens::threads::close_thread);
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the pane is closed"
+    );
+    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+}
+
+#[gpui::test]
+fn escape_closes_the_grid_first_and_then_the_pane(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    react_on_t2_by_keyboard(vcx);
+    press(vcx, "escape");
+    assert!(
+        !thread_grid_open(vcx, "t2"),
+        "the first Escape closed the grid"
+    );
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_some(),
+        "the pane is still open"
+    );
+    press(vcx, "escape");
+    assert!(
+        vcx.debug_bounds("thread-row-t2").is_none(),
+        "the second closed the pane"
+    );
 }

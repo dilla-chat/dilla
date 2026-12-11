@@ -1412,6 +1412,8 @@ struct RowCx<'a> {
     /// The log's selection as this frame draws it, and the fill it is drawn in (`Theme::selection`, Ruling R10).
     selection: Option<LogSelection>,
     fill: gpui::Hsla,
+    /// A mention after this `seq` is unread and tinted ([`mention_unread`]).
+    tint_after: Option<u64>,
 }
 
 /// The part of row `key` the log's selection fills, in `fill`: `None` with no selection, an empty one, another pane's, or
@@ -1937,7 +1939,12 @@ fn draw_row(
             .map(|r| r.msg_id),
     );
     // The row's fill: the jump's flash first, which beats the row's own fill and `:hover` as a CSS animation does.
-    row = match row_fill(flash.is_some(), replying, item.mention, focused_in) {
+    row = match row_fill(
+        flash.is_some(),
+        replying,
+        mention_unread(item, cx_row.tint_after),
+        focused_in,
+    ) {
         RowFill::Flash => dilla_desktop_ui::motion::flash(
             row,
             ElementId::NamedInteger(
@@ -1951,13 +1958,7 @@ fn draw_row(
         RowFill::Focused => row.bg(color::BG_3),
         RowFill::Hover => row.hover(|s| s.bg(color::BG_3)),
     };
-    let bar = if replying {
-        Some(color::ACCENT)
-    } else if item.mention {
-        Some(color::MENTION)
-    } else {
-        None
-    };
+    let bar = row_bar(replying, item.mention);
     row = match bar {
         Some(c) => row.child(
             div()
@@ -2025,6 +2026,34 @@ fn draw_row(
     row.children(placer.out).into_any_element()
 }
 
+/// A mention's tint lasts while it is unread: after `tint_after`, the read marker the view opened with or else the
+/// newest `seq` loaded when it opened ([`opened_at`]). Neither means read.
+fn mention_unread(item: &TimelineItem, tint_after: Option<u64>) -> bool {
+    item.mention && tint_after.is_some_and(|m| item.seq.is_some_and(|s| s > m))
+}
+
+/// The channel and newest `seq` this view opened: kept while it stays on the channel, taken on the first draw with the
+/// rows loaded (`newest`: `None` while they are not), and gone when the view is on another channel.
+fn opened_at(
+    prev: Option<(ChannelId, u64)>,
+    channel: ChannelId,
+    newest: Option<u64>,
+) -> Option<(ChannelId, u64)> {
+    prev.filter(|(c, _)| *c == channel)
+        .or(newest.map(|n| (channel, n)))
+}
+
+/// The row's bar: the reply's accent first, then the mention's, read or not.
+fn row_bar(replying: bool, mention: bool) -> Option<gpui::Hsla> {
+    if replying {
+        Some(color::ACCENT)
+    } else if mention {
+        Some(color::MENTION)
+    } else {
+        None
+    }
+}
+
 /// What fills a message row's box (MessageRow.css, in the cascade's order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowFill {
@@ -2038,12 +2067,12 @@ enum RowFill {
     Hover,
 }
 
-fn row_fill(flash: bool, replying: bool, mention: bool, focused: bool) -> RowFill {
+fn row_fill(flash: bool, replying: bool, mention_unread: bool, focused: bool) -> RowFill {
     if flash {
         RowFill::Flash
     } else if replying {
         RowFill::Replying
-    } else if mention {
+    } else if mention_unread {
         RowFill::Mention
     } else if focused {
         RowFill::Focused
@@ -2179,6 +2208,17 @@ pub fn render(
     let privates = crate::screens::commands::private_results(ctx, width, window, cx);
     // The marker the view opened with (captured before the channel was read): where the "new messages" divider sits.
     let unread = unread_in(state, channel.id);
+    let newest = items.iter().filter_map(|i| i.seq).max().unwrap_or(0);
+    let opened = opened_at(ui.read(cx).opened, channel.id, ready.then_some(newest));
+    ui.update(cx, |u, _| u.opened = opened);
+    let marker = state
+        .dividers
+        .get(&dilla_client::state::DividerKey {
+            channel: channel.id,
+            thread: None,
+        })
+        .copied();
+    let tint_after = marker.or(opened.map(|(_, seq)| seq));
     let mut shown = Vec::with_capacity(items.len());
     let revealed_blocked = ui.read(cx).revealed.clone();
     for (n, item) in items.iter().enumerate() {
@@ -2563,6 +2603,7 @@ pub fn render(
         selectable: selectable.clone(),
         selection,
         fill: gpui_component::Theme::global(cx).selection,
+        tint_after,
     };
     // Only the rows near the viewport are drawn (a screen above and below it): the rest keep their height from the memo.
     let at = if jumped.is_some() || revealed.is_some() {
@@ -3014,6 +3055,56 @@ mod tests {
         assert_eq!(row_fill(false, true, true, true), RowFill::Replying);
         assert_eq!(row_fill(false, false, true, true), RowFill::Mention);
         assert_eq!(row_fill(false, false, false, true), RowFill::Focused);
+    }
+
+    /// A mention keeps its bar but is tinted only while unread: after the marker, or the newest row at opening.
+    #[test]
+    fn a_mention_is_tinted_only_while_unread() {
+        let mut m = item(2, 12);
+        m.mention = true;
+        let fill =
+            |item: &TimelineItem, after| row_fill(false, false, mention_unread(item, after), false);
+        assert_eq!(fill(&m, Some(10)), RowFill::Mention);
+        m.seq = Some(9);
+        assert_eq!(fill(&m, Some(10)), RowFill::Hover);
+        // The marker's own row counts as read.
+        m.seq = Some(10);
+        assert_eq!(fill(&m, Some(10)), RowFill::Hover);
+        m.seq = Some(12);
+        assert_eq!(fill(&m, None), RowFill::Hover);
+    }
+
+    /// A caught-up channel has no marker: the newest row at opening is the threshold, kept while the view stays and
+    /// replaced after a visit elsewhere.
+    #[test]
+    fn a_mention_arriving_in_a_caught_up_channel_is_tinted_until_the_view_leaves() {
+        let (a, b) = (ChannelId([1; 16]), ChannelId([2; 16]));
+        let mut m = item(2, 6);
+        m.mention = true;
+        // The rows are not loaded yet: nothing is taken.
+        assert_eq!(opened_at(None, a, None), None);
+        let opened = opened_at(None, a, Some(5));
+        assert_eq!(opened, Some((a, 5)));
+        // A later draw keeps it, whatever is newest now.
+        assert_eq!(opened_at(opened, a, Some(6)), opened);
+        assert!(mention_unread(&m, opened.map(|(_, s)| s)));
+        m.seq = Some(5);
+        assert!(!mention_unread(&m, opened.map(|(_, s)| s)));
+        // Another channel drops it (not yet loaded), and coming back takes the newest, 6.
+        assert_eq!(opened_at(opened, b, None), None);
+        let back = opened_at(None, a, Some(6));
+        m.seq = Some(6);
+        assert!(!mention_unread(&m, back.map(|(_, s)| s)));
+        // The marker wins over the opening threshold.
+        assert_eq!(Some(3).or(back.map(|(_, s)| s)), Some(3));
+    }
+
+    #[test]
+    fn the_bar_follows_the_reply_then_the_mention() {
+        assert_eq!(row_bar(false, true), Some(color::MENTION));
+        assert_eq!(row_bar(true, true), Some(color::ACCENT));
+        assert_eq!(row_bar(true, false), Some(color::ACCENT));
+        assert_eq!(row_bar(false, false), None);
     }
 
     fn item(sender: u8, ts: u64) -> TimelineItem {

@@ -3,6 +3,7 @@ Search or jump to…
 Ctrl K
 D
 Direct messages
+3
 Pick a conversation or start one
 0 online
 ·

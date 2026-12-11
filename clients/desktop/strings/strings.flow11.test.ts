@@ -11,8 +11,9 @@ describe('flow 11 (v0.1.0-web3.7, slow mode, announcements and threads)', () => 
   const pairs = [...copy.matchAll(/`([a-zA-Z][\w.]*)='([^`]*)'`/g)].map(m => [m[1], m[2]] as const);
   it('strings: every flow-11 copy key equals en.ts byte for byte, and every new key is in the flow', () => {
     const table = en as Readonly<Record<string, string>>;
-    // Task 7 (Signal §5.5) adds thread.summary.last.
-    assert.strictEqual(pairs.length, 30);
+    // Task 7 (Signal §5.5) adds thread.summary.last; alpha.30 adds thread.list.empty and thread.list.emptyHint, and
+    // Ruling T9-d thread.list.item and thread.list.itemNoAuthor.
+    assert.strictEqual(pairs.length, 34);
     for (const [key, value] of pairs) assert.strictEqual(table[key], value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);

@@ -22,7 +22,7 @@ SOUNDS
 Appearance
 Join and leave sounds
 Privacy
-A short tick when someone else joins or leaves your call
+A sound when you or someone else joins or leaves your call
 Diagnostics
 Ring for calls
 Silent while your status is do not disturb

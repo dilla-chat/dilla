@@ -34,6 +34,8 @@ pub mod autostart;
 pub mod badge;
 /// System-wide mute, deafen and push to talk (desktop polish 1, #161): observed, never grabbed.
 pub mod global_keys;
+/// How long since the last input anywhere on the computer, for presence (alpha.30 Task 20).
+pub mod idle;
 pub mod links;
 pub mod menus;
 pub mod notifier;

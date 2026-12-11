@@ -1522,21 +1522,6 @@ fn afk_speech(window: WindowId, cx: &mut App) {
     }
 }
 
-/// Task 10: a pointer move, a press or a key in `window` (the app root's input hooks), `visible` when the window is the
-/// active one: its call reports activity (throttled, [`afk`]).
-pub fn afk_input(window: WindowId, visible: bool, cx: &mut App) {
-    if ui_of(window, cx).is_none() {
-        return;
-    }
-    let ui = ui_mut(window, cx);
-    let Some(client) = ui.client.clone() else {
-        return;
-    };
-    if let Some(t) = ui.afk.input(visible, std::time::Instant::now()) {
-        drop(client.ring().afk_activity(t.community, t.channel));
-    }
-}
-
 /// The audio host a call's media opens its devices on: the system's unless a test chose another.
 struct AudioHostChoice(Arc<dyn dilla_media::devices::AudioHost>);
 
@@ -1740,7 +1725,23 @@ fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
     channel
         .and_then(|c| state.members.get(&c.community_id))
         .and_then(|m| m.iter().find(|m| m.user_id == user))
-        .is_some_and(|m| m.kind == 1)
+        .is_some_and(is_bot_member)
+}
+
+/// The one Bot rule: a member of kind 1.
+fn is_bot_member(member: &dilla_client::state::members::Member) -> bool {
+    member.kind == 1
+}
+
+/// Whether a user is a Bot of the community of the call this device is in (silent in the join and leave sounds). It
+/// looks the member up only when asked, so a state change that moves no one costs nothing.
+pub(crate) fn call_bot_check(state: &AppState) -> impl Fn(UserId) -> bool + '_ {
+    let members = state
+        .voice
+        .call
+        .community
+        .and_then(|c| state.members.get(&c));
+    move |user| members.is_some_and(|m| m.iter().any(|m| m.user_id == user && is_bot_member(m)))
 }
 
 /// One person of a voice channel, their devices grouped (VoiceChannelRow.tsx `groupPeople`).
@@ -2083,9 +2084,20 @@ fn after_leaving_other_calls_then(
     let own = client_of(window, cx).map(|c| c.state().borrow().clone());
     let own_leave = own
         .is_some_and(|s| own_call_before_join(&s, channel) == OwnFirst::Leave)
-        .then(|| voice.leave());
+        .then(|| voice.leave_to(channel));
     let rooms = rooms_open_for_join(window, channel, cx);
     let undo = voice.clone();
+    // A join that never starts or fails (cancelled by a newer one, timed out, a closed window) ends the move its own leave
+    // began: the leave sounds ([`Voice::leave_to`]).
+    let settle = voice.clone();
+    let done: Option<JoinDone> = Some(Box::new(move |result, cx| {
+        if result.is_err() {
+            settle.settle_move();
+        }
+        if let Some(done) = done {
+            done(result, cx);
+        }
+    }));
     handover_then(
         window,
         (own_leave, leaves),

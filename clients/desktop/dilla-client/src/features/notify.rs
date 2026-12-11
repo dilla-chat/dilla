@@ -646,20 +646,33 @@ pub fn plain_body_with(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let mut out = named_body_with(body, state, community, text, role_name);
+    let mut out = named_body_inner(body, state, community, text, role_name, false);
     out.retain(|c| !preview_hostile(c));
     out
 }
 
 /// [`plain_body_with`]'s names only: each `<@id>` reads as its name (with no bidi or control character in it) and a cut
 /// token is dropped, while the rest of the body stays as written, a joined emoji's ZWJ included. For a body that is
-/// shown as a body (the thread pane's rows), not as a one-line preview.
+/// shown as a body (the thread pane's rows), not as a one-line preview. A line break inside an inserted name reads as a
+/// space, so a name stays on its row.
 pub fn named_body_with(
     body: &str,
     state: &AppState,
     community: Option<CommunityId>,
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    named_body_inner(body, state, community, text, role_name, true)
+}
+
+/// The body of both; `names_on_one_line` maps a line break inside an inserted name to a space.
+fn named_body_inner(
+    body: &str,
+    state: &AppState,
+    community: Option<CommunityId>,
+    text: &Text,
+    role_name: &dyn Fn(&str) -> Option<String>,
+    names_on_one_line: bool,
 ) -> String {
     let known = |id: &str| {
         let members: Vec<&crate::state::Member> = match community {
@@ -705,7 +718,21 @@ pub fn named_body_with(
         match token {
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
-            Some(id) => out.extend(known(id).chars().filter(|c| !preview_hostile(*c))),
+            Some(id) => {
+                let name = known(id);
+                let mut chars = name.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if names_on_one_line && matches!(c, '\n' | '\r') {
+                        // A CRLF pair is one break, so one space.
+                        if c == '\r' && chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        out.push(' ');
+                    } else if !preview_hostile(c) {
+                        out.push(c);
+                    }
+                }
+            }
             None if cut_token(after) => {
                 rest = "";
                 break;
@@ -1807,6 +1834,25 @@ mod tests {
         assert_eq!(
             plain_body("a\u{202e}b\u{2066}c\u{7}d\ne", &state, None, &t),
             "abcd\ne"
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_newline_stays_on_its_row() {
+        let mut state = world();
+        state.members.get_mut(&COMMUNITY).unwrap()[1].display = "Ada\r\nLove\nlace".into();
+        let t = text();
+        let body = format!("hi <@{}>\nbye", BOB.hex());
+        let none = |_: &str| None;
+        assert_eq!(
+            named_body_with(&body, &state, Some(COMMUNITY), &t, &none),
+            "hi @Ada Love lace\nbye",
+            "the pane's row keeps the name on one line and the body's own break"
+        );
+        assert_eq!(
+            plain_body_with(&body, &state, Some(COMMUNITY), &t, &none),
+            "hi @Ada\r\nLove\nlace\nbye",
+            "a preview is byte for byte what it was"
         );
     }
 

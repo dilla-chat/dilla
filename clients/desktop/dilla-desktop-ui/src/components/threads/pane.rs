@@ -85,11 +85,20 @@ pub struct PaneParts {
     pub area: Option<Box<dyn FnOnce(Div) -> Div>>,
 }
 
-/// The pane.
-pub fn pane(parts: PaneParts) -> impl IntoElement {
-    let area = parts.area.unwrap_or_else(|| Box::new(|d| d));
+/// The head: the glyph, the title, the place and the × (shared by the thread and the thread list).
+struct Head {
+    title: SharedString,
+    sub: Option<SharedString>,
+    close_id: ElementId,
+    close_label: SharedString,
+    on_close: Close,
+    wrap_close: Option<Box<dyn FnOnce(AnyElement) -> AnyElement>>,
+    close_focus: Option<FocusHandle>,
+}
+
+fn head(parts: Head) -> Div {
     let ui = text::UI;
-    let head = div()
+    div()
         .flex()
         .flex_none()
         .items_center()
@@ -161,7 +170,67 @@ pub fn pane(parts: PaneParts) -> impl IntoElement {
                 Some(wrap) => wrap(close.into_any_element()),
                 None => close.into_any_element(),
             }
-        });
+        })
+}
+
+/// What the thread list holds: the pane's head and a body under it.
+pub struct ListParts {
+    pub title: SharedString,
+    /// `#general`, after the title.
+    pub sub: Option<SharedString>,
+    pub close_id: ElementId,
+    pub close_label: SharedString,
+    pub on_close: Close,
+    pub wrap_close: Option<Box<dyn FnOnce(AnyElement) -> AnyElement>>,
+    pub close_focus: Option<FocusHandle>,
+    /// The rows (or the empty state), filling the pane under its head.
+    pub body: AnyElement,
+}
+
+/// The thread list: the pane's own frame (width, background, head) around a body of rows.
+pub fn list_pane(parts: ListParts) -> impl IntoElement {
+    let head = head(Head {
+        title: parts.title,
+        sub: parts.sub,
+        close_id: parts.close_id,
+        close_label: parts.close_label,
+        on_close: parts.on_close,
+        wrap_close: parts.wrap_close,
+        close_focus: parts.close_focus,
+    });
+    div()
+        .id("thread-pane")
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(width())
+        .h_full()
+        .min_h_0()
+        .bg(color::BG_2)
+        .child(head)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(parts.body),
+        )
+}
+
+/// The pane.
+pub fn pane(parts: PaneParts) -> impl IntoElement {
+    let area = parts.area.unwrap_or_else(|| Box::new(|d| d));
+    let head = head(Head {
+        title: parts.title,
+        sub: parts.sub,
+        close_id: parts.close_id,
+        close_label: parts.close_label,
+        on_close: parts.on_close,
+        wrap_close: parts.wrap_close,
+        close_focus: parts.close_focus,
+    });
     let root = parts.root.map(|root| {
         div()
             .id("thread-root")

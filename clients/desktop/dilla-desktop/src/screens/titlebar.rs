@@ -6,7 +6,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, canvas, div,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas,
+    div,
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
@@ -270,12 +271,45 @@ const MENU: &str = "Dilla menu";
 const CLOSE_LOGIN: &str = "Close login window";
 
 /// The bar is the window's drag region except where the web excludes it (`button, input, a, .d-topbar__search`): an
-/// interactive child takes its own press, so a click on it is a click and not the start of a window move.
+/// interactive child takes its own press, so a click on it is a click and not the start of a window move. It also
+/// occludes the bar behind it: Windows moves the window by its own hit test (the bar's `WindowControlArea::Drag`
+/// answers `HTCAPTION`), which would otherwise take a press on the child before the app sees it.
 fn interactive<E: InteractiveElement>(element: E) -> E {
-    element.on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
-        window.prevent_default();
-        cx.stop_propagation();
-    })
+    element
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+}
+
+/// Whether the platform moves the window by its own caption hit test (Windows' `HTCAPTION`, answered from a drag
+/// surface's `WindowControlArea::Drag`) rather than by [`Window::start_window_move`].
+pub(crate) const OS_CAPTION: bool = cfg!(target_os = "windows");
+
+/// What the app does with a left press on a drag surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragPress {
+    /// Nothing, and the press propagates: the OS moves the window and, on a double click, maximises or restores it.
+    /// Windows hands a caption press to the app first and starts its move only if the app leaves it unhandled; a zoom
+    /// of the app's own would be undone by the caption's.
+    Os,
+    /// `start_window_move`.
+    Move,
+    /// `zoom_window` (a double click on a surface whose window maximises).
+    Zoom,
+}
+
+/// The app's part in a press of `click_count` on a drag surface, `zoomable` when a double click maximises its window,
+/// `os_caption` when the platform moves windows itself ([`OS_CAPTION`]).
+pub(crate) fn drag_press(click_count: usize, zoomable: bool, os_caption: bool) -> DragPress {
+    if os_caption {
+        DragPress::Os
+    } else if zoomable && click_count == 2 {
+        DragPress::Zoom
+    } else {
+        DragPress::Move
+    }
 }
 
 pub struct TitlebarModel {
@@ -659,15 +693,18 @@ pub fn render(
     #[cfg(feature = "automation")]
     let bar = bar.child(crate::automation::bounds_probe("shell-topbar"));
     if model.controls {
-        // The bar is the window's drag region: a press moves the window, a double click maximises it.
+        // The bar is the window's drag region: a press moves the window, a double click maximises or restores it
+        // ([`drag_press`]: on Windows the caption does both).
         return bar
-            .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, _| {
-                if e.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            })
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(
+                MouseButton::Left,
+                |e: &MouseDownEvent, window, _| match drag_press(e.click_count, true, OS_CAPTION) {
+                    DragPress::Zoom => window.zoom_window(),
+                    DragPress::Move => window.start_window_move(),
+                    DragPress::Os => {}
+                },
+            )
             .into_any_element();
     }
     bar.into_any_element()
@@ -685,10 +722,14 @@ pub fn compact_chrome() -> impl IntoElement {
         .right(Pixels::from(css::CARD_DRAG_RIGHT))
         .h(Pixels::from(css::CARD_DRAG_H))
         // A compact window is not maximisable (beta.5 `setMaximizable(false)`): a press moves it, a double click does
-        // nothing more.
-        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            window.start_window_move();
+        // nothing more ([`drag_press`]). On Windows the press is the caption's and must propagate, or the move never
+        // starts.
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, window, cx| {
+            if drag_press(e.click_count, false, OS_CAPTION) == DragPress::Move {
+                cx.stop_propagation();
+                window.start_window_move();
+            }
         });
     let close = interactive(div().id("window-card-close"))
         .a11y(Role::Button, CLOSE_LOGIN)
@@ -722,6 +763,22 @@ pub fn compact_chrome() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 8 review (I1, I3): on Windows a press on a drag surface is the caption's, so the app neither handles it (a
+    /// handled caption press never starts the OS's move) nor zooms on a double click (the caption's own toggle would
+    /// undo it). Linux and macOS move the window from the app and zoom on a double click where the window maximises.
+    #[test]
+    fn a_drag_press_is_left_to_the_caption_on_windows() {
+        for count in [1, 2, 3] {
+            assert_eq!(drag_press(count, true, true), DragPress::Os);
+            assert_eq!(drag_press(count, false, true), DragPress::Os);
+            assert_eq!(drag_press(count, false, false), DragPress::Move);
+        }
+        assert_eq!(drag_press(1, true, false), DragPress::Move);
+        assert_eq!(drag_press(2, true, false), DragPress::Zoom);
+        assert_eq!(drag_press(3, true, false), DragPress::Move);
+        assert_eq!(OS_CAPTION, cfg!(target_os = "windows"));
+    }
 
     /// beta.5 DesktopTitlebar.css: the macOS bar starts its brand at 112px, right of the traffic lights; elsewhere, and
     /// in a fixture without window controls, TopBar.css's 14px.

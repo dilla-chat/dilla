@@ -1,7 +1,7 @@
 //! The stage's person menu (VoiceView.tsx `personMenu`, packages/ui PersonContextMenu, Signal §5.4): a right-click on a
 //! tile, or Shift+F10 / the Menu key on the selected one, opens it at the pointer (under the tile for a key).
 //!
-//! - Another person: their volume ("User volume", a shared screen's "Stream volume", 0-200 % in steps of 10, which the
+//! - Another person: their volume ("User volume", a shared screen's "Stream volume", 0-200 % in steps of 1, which the
 //!   call applies to what it plays, `session::gains`), Profile and Message (on a person tile), Mute for me (the volume at 0,
 //!   and back to what it was) and Copy username ("@{name} copied").
 //! - Yourself: Mute and Deafen with their shortcuts, Profile, Move to the server's other voice channels (with how many are
@@ -617,8 +617,8 @@ pub fn person_menu(
                         .child(
                             Slider::new("voice-person-menu-volume", level as i32, 0, 200)
                                 .label(label_for_slider)
-                                .step(10)
-                                .page(50)
+                                .step(1)
+                                .page(10)
                                 .on_change(move |v, _commit, _window, cx| {
                                     set_volume(w, user, stream, v.clamp(0, 200) as u32, cx);
                                 }),

@@ -1,14 +1,14 @@
 //! Per-person volume (packages/web/src/call/volume.ts, L-TS-54 `voice.volume.<user>`, flow 06 § Tiles): 0..200 % in steps
-//! of 10, 100 by default. Deafened or paused, every gain is 0.
+//! of 1, 100 by default. Deafened or paused, every gain is 0.
 
 use std::collections::BTreeMap;
 
 /// Volumes by user id (32 lower-case hex digits).
 pub type Volumes = BTreeMap<String, u32>;
 
-/// A per-person volume: a whole multiple of 10 from 0 to 200.
+/// A per-person volume: a whole percent from 0 to 200.
 pub fn is_volume(v: u32) -> bool {
-    v <= 200 && v.is_multiple_of(10)
+    v <= 200
 }
 
 /// The input and output volume of Settings -> Voice: a whole percent 0..200.
@@ -53,9 +53,10 @@ mod tests {
     const ALICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
-    fn volumes_are_tens_up_to_200() {
+    fn volumes_are_whole_percents_up_to_200() {
         assert!(is_volume(0) && is_volume(100) && is_volume(200));
-        assert!(!is_volume(5) && !is_volume(210) && !is_volume(201));
+        assert!(is_volume(5) && is_volume(37));
+        assert!(!is_volume(210) && !is_volume(201));
         assert!(is_percent(57) && !is_percent(201));
     }
 
@@ -80,8 +81,19 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_percent_is_that_fraction_of_the_output() {
+        let volumes = Volumes::from([(ALICE.to_owned(), 37)]);
+        let s = GainState {
+            deafened: false,
+            paused: false,
+            output: Some(100),
+        };
+        assert_eq!(gain_of(ALICE, &volumes, &s), 0.37);
+    }
+
+    #[test]
     fn a_malformed_volume_reads_as_100() {
-        let volumes = Volumes::from([(ALICE.to_owned(), 55)]);
+        let volumes = Volumes::from([(ALICE.to_owned(), 255)]);
         let s = GainState {
             deafened: false,
             paused: false,

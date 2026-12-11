@@ -1085,7 +1085,9 @@ alone. It prints each device it revoked.
 - **Encrypted history is lost** unless another device still holds it, and after this none of the person's devices is
   active. The person signs in again to use dilla.
 - **The signed device list is not changed.** The server cannot sign it, so the list clients read still names the
-  revoked devices (marked revoked) until the person's own device removes them.
+  revoked devices as live; only `GET /v1/devices` marks them revoked. The desktop then offers no Remove for those
+  rows, so they stay in the person's signed list. When the person still has a device or their recovery key, prefer
+  that they revoke lost devices themselves in Settings → Devices, which signs a new list.
 - **Live connections close within one heartbeat**, as with `device revoke --id`: the serving process notices that the
   sessions are gone on its next liveness tick.
 - **Use `--id` for one device.** `device revoke --id=ID` revokes a single device and leaves the others signed in.

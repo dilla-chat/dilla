@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use crate::client::{Client, Inner};
 use crate::features::roles::{call, rank};
+use crate::features::server_admin::PermContext;
 use crate::gateway::frames::{Frame, Value};
 use crate::http::routes as r;
 use crate::state::members::{Member, Presence, decode_members};
 use crate::state::roles::{CommunityAccess, RoleSummary};
-use crate::state::{CommunityId, UserId};
+use crate::state::server_admin::Overwrite;
+use crate::state::{ChannelId, CommunityId, UserId};
 use crate::sync::api::ApiError;
 use crate::sync::route::AreaFrames;
 use crate::sync::value::{Rows, at_least, bin16, u53};
@@ -352,6 +354,23 @@ fn colour_of(member: &Member, roles: &[RoleSummary]) -> Option<u32> {
         .filter(|r| r.color != 0 && member.role_ids.contains(&r.id))
         .max_by_key(|r| r.position)
         .map(|r| r.color)
+}
+
+/// The `members` who can see `channel`, bots included (the resolver `channel_access` uses decides; the owner and admins
+/// always do). `overwrites` are the community's channel overwrites as read; `None` while they, or the roles, are not
+/// loaded: the caller shows its loading state, never the whole roster.
+pub fn channel_viewers<'a>(
+    members: &'a [Member],
+    ctx: Option<&PermContext<'_>>,
+    overwrites: Option<&[Overwrite]>,
+    channel: ChannelId,
+) -> Option<Vec<&'a Member>> {
+    Some(crate::features::channel_access::viewers(
+        ctx?,
+        members,
+        channel,
+        overwrites?,
+    ))
 }
 
 /// members-model.ts `memberGroups`: by each member's highest hoisted role (highest first), then everyone else, then the

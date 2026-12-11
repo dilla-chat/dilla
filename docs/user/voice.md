@@ -351,12 +351,13 @@ row has no join icon when you point at it.
   Opening the AFK channel shows “Nobody is away”, “{name} is away” or “{names} are away”.
 - **Go AFK.** Click the AFK row to open it, then press **Go AFK**. You leave your call and are listed as
   away. It then says “You are away” and explains the server’s idle timeout.
-- **After the inactive timeout**, a computer that has sat in a voice channel with no keyboard, pointer, touch or
-  speech is disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". The notice goes away when you join a call, come back, press its
-  close button, or after 10 seconds with the window in front. If a moderator moved you, it stays up through the join the
-  move makes.
-  Quiet listening counts as idle, and activity on another of your devices does not count. The desktop app reports call
-  activity, so a live conversation is not moved to AFK. The owner or a manager sets
+- **After the inactive timeout**, a computer that has not transmitted in a voice channel for the server's AFK time is
+  disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". Only your own
+  speech counts: moving the mouse or typing in Dilla does not hold it off, and being muted means you transmit nothing.
+  The notice goes away when you join a call, come back, press its close button, or after 10 seconds with the window in
+  front. If a moderator moved you, it stays up through the join the move makes.
+  Quiet listening counts as idle, and activity on another of your devices does not count. You stay online while you are
+  in a call; only the move to AFK follows your voice. The owner or a manager sets
   the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings → overview
   ([Run your server](getting-started.md#run-your-server)).
 - **Another device takes over voice.** If you join voice on a second device while this one is in a call, the one that
@@ -401,12 +402,15 @@ not to calls in direct messages.
 
 ## Sounds
 
-dilla makes three short sounds of its own: a tick when someone else joins the call you are in, another when someone
-leaves it, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default. They never
-play for your own join, leave, mute or deafen, nor for your other devices or the people already in a call when you
-join it, nor while you are deafened. A muted direct message rings without sound, and so does every ring while your
-status is do not disturb. The Bot's join and leave tick like anyone's. The sounds play on the speaker chosen in
-Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
+dilla makes three short sounds of its own: one when you or someone else joins the call you are in, another when you or
+someone else leaves it, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default.
+When you move straight from one voice channel into another (you pick the other channel, or a moderator moves you),
+you hear the join only; if that join fails or never starts, you hear the leave instead. A connection that drops for a
+moment and resumes makes no sound, and neither does a call that restarts into the same channel after the connection
+gave up. If it is not restarted, you hear the leave. They never play for your mute or deafen, nor for your other devices or the
+people already in a call when you join it, nor while you are deafened. A muted direct message rings without sound, and
+so does every ring while your status is do not disturb. The Bot joins and leaves without a sound. The sounds play on
+the speaker chosen in Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
 
 To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds", "ring
 for calls", or both.

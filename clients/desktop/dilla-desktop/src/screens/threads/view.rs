@@ -11,13 +11,15 @@ use dilla_client::state::{AppState, DividerKey, MessageId, TimelineItem, Timelin
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
+use dilla_desktop_ui::components::empty_state::EmptyState;
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::threads::{
-    PaneParts, ThreadRow, ThreadRowKind, pane, thread_row,
+    ListParts, PaneParts, ThreadRow, ThreadRowKind, list_pane, pane, thread_row,
 };
 use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 use gpui::StatefulInteractiveElement as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
@@ -1369,6 +1371,11 @@ impl Render for PaneView {
         };
         self.settle_draft(open, window, cx);
         self.reopen(open, window, cx);
+        // A thread opened from the list: the row that held the focus is gone, so the focus moves to the pane's close button
+        // (the first stop, from which Escape closes the thread back to the list).
+        if std::mem::take(&mut super::per_window(self.window, cx).pane_focus) {
+            window.focus(&self.close_focus, cx);
+        }
         // The rows' actions act on the thread's channel and its server.
         let ctx = at_thread(&ctx, open);
         let data = ctx
@@ -1925,6 +1932,10 @@ impl Render for PaneView {
                     if this.close_row_menu(window, cx) {
                         return;
                     }
+                    // The pane's React grid is a layer of its own: Escape closes it and gives the row its focus back.
+                    if crate::screens::reactions::picker::close_thread_grid(window, cx, true) {
+                        return;
+                    }
                     if let Some(ui) = crate::screens::messages::ui::handle(window, cx)
                         && selection::clear_in(&ui, Pane::Thread(root_id), cx)
                     {
@@ -1941,6 +1952,389 @@ impl Render for PaneView {
     }
 }
 
+/// The thread list's measures (a row of the activity list's kind: a dot slot, then two lines).
+mod list_css {
+    /// A row's padding, the unread dot and the gap after it.
+    pub const PAD_X: f32 = 14.0;
+    pub const PAD_Y: f32 = 10.0;
+    pub const DOT: f32 = 6.0;
+    pub const DOT_GAP: f32 = 8.0;
+    /// Between a row's two lines.
+    pub const LINE_GAP: f32 = 2.0;
+    /// The most rows the core lists (`THREADS_SQL`).
+    pub const ROWS: usize = 50;
+}
+
+/// The automation id of the list's `i`th row (`thread-list-row-<i>`): the ids are `'static`, so the few the core can list
+/// are made once.
+fn row_id(i: usize) -> &'static str {
+    static IDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        (0..list_css::ROWS)
+            .map(|i| &*Box::leak(format!("thread-list-row-{i}").into_boxed_str()))
+            .collect()
+    })
+    .get(i)
+    .copied()
+    .unwrap_or("thread-list-row-more")
+}
+
+/// The thread list (the header's Threads button with no thread open): the channel's threads, latest reply first, inside the
+/// thread pane's frame. Up and Down move between the rows (one roving tab stop), Enter or a click opens the thread, and
+/// Escape closes the list and gives the button its focus back.
+pub struct ListView {
+    window: gpui::WindowId,
+    close_focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// Each row's focus handle, by root (kept while the row is listed).
+    row_focus: std::collections::HashMap<MessageId, FocusHandle>,
+    /// The row that held the focus last: the roving tab stop.
+    active: Option<MessageId>,
+}
+
+impl ListView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            window: window.window_handle().window_id(),
+            close_focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            row_focus: Default::default(),
+            active: None,
+        }
+    }
+
+    /// Where the focus goes as the list draws: the row a closed thread came from, else (a list just opened) its first row,
+    /// or its close button when there is none.
+    ///
+    /// `answered` says the read of the list has answered (a list with no rows is then empty, not still being read).
+    fn place_focus(
+        &mut self,
+        roots: &[MessageId],
+        answered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (back, first) = {
+            let w = super::per_window(self.window, cx);
+            (w.list_focus, w.list_focus_first)
+        };
+        let place = focus_place(back, first, roots, answered);
+        if matches!(place, Place::Wait | Place::Nothing) {
+            return;
+        }
+        let w = super::per_window(self.window, cx);
+        w.list_focus = None;
+        w.list_focus_first = false;
+        match place {
+            Place::Row(root) => {
+                if let Some(handle) = self.row_focus.get(&root) {
+                    self.active = Some(root);
+                    window.focus(handle, cx);
+                }
+            }
+            _ => window.focus(&self.close_focus, cx),
+        }
+    }
+}
+
+/// Where a list takes the focus as it draws.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Nothing asked for it.
+    Nothing,
+    /// A row.
+    Row(MessageId),
+    /// The close button: the list is empty.
+    Close,
+    /// The list was opened before its read answered: the request is kept until its rows (or its emptiness) are known.
+    Wait,
+}
+
+/// A closed thread's row (`back`) takes the focus, else (a list just opened, `first`) the first row. A row that is gone
+/// falls back to the first, and a list with no rows to the close button once its read has answered.
+pub(super) fn focus_place(
+    back: Option<MessageId>,
+    first: bool,
+    roots: &[MessageId],
+    answered: bool,
+) -> Place {
+    if back.is_none() && !first {
+        return Place::Nothing;
+    }
+    if let Some(root) = back.filter(|r| roots.contains(r)) {
+        return Place::Row(root);
+    }
+    match roots.first() {
+        Some(root) => Place::Row(*root),
+        None if answered => Place::Close,
+        None => Place::Wait,
+    }
+}
+
+impl Render for ListView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ctx) = current(self.window, cx) else {
+            return div().into_any_element();
+        };
+        let Some(channel) = ctx.channel else {
+            return div().into_any_element();
+        };
+        let entries = ctx.state.threads.list_of(channel);
+        let roots: Vec<MessageId> = entries.iter().map(|e| e.root).collect();
+        self.row_focus.retain(|r, _| roots.contains(r));
+        for root in &roots {
+            self.row_focus
+                .entry(*root)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        // The row that holds the focus is the roving stop; with none, the first.
+        if let Some(held) = roots
+            .iter()
+            .find(|r| self.row_focus[*r].contains_focused(window, cx))
+        {
+            self.active = Some(*held);
+        }
+        let stop = self
+            .active
+            .filter(|a| roots.contains(a))
+            .or_else(|| roots.first().copied());
+        let answered = ctx.client.is_none() || ctx.state.threads.list.contains_key(&channel);
+        self.place_focus(&roots, answered, window, cx);
+        let rows: Vec<gpui::AnyElement> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let handle = self.row_focus[&entry.root]
+                    .clone()
+                    .tab_stop(stop == Some(entry.root));
+                list_row(
+                    i,
+                    entry,
+                    &roots,
+                    &handle,
+                    &self.row_focus,
+                    &self.scroll,
+                    &ctx,
+                    channel,
+                )
+            })
+            .collect();
+        let body = if rows.is_empty() {
+            crate::tracked(
+                "thread-list-empty",
+                EmptyState::new(
+                    "thread-list-empty-state",
+                    t("thread.list.empty"),
+                    t("thread.list.emptyHint"),
+                ),
+            )
+            .into_any_element()
+        } else {
+            div()
+                .id("thread-list")
+                .a11y_unnamed(Role::List)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
+                .children(rows)
+                .into_any_element()
+        };
+        let close_focus = self.close_focus.clone();
+        let parts = ListParts {
+            title: t("layout.header.threads").into(),
+            sub: ctx
+                .state
+                .channel(channel)
+                .map(|c| format!("#{}", c.name).into()),
+            close_id: "thread-list-close".into(),
+            close_label: t("thread.close").into(),
+            on_close: Rc::new(|_, window, cx| super::close_list(window, cx)),
+            wrap_close: Some(Box::new(move |close| {
+                tracked_focus("thread-list-close", &close_focus, close).into_any_element()
+            })),
+            close_focus: Some(self.close_focus.clone()),
+            body,
+        };
+        div()
+            .key_context("ThreadPane")
+            .on_action(cx.listener(|_, _: &super::keys::ClosePane, window, cx| {
+                super::close_list(window, cx);
+            }))
+            .h_full()
+            .child(list_pane(parts))
+            .child(crate::screens::messages::probe("thread-pane-box"))
+            .into_any_element()
+    }
+}
+
+/// The row's first line: the root's excerpt on one line cut with an ellipsis, or the note for a missing root in full (it
+/// wraps).
+fn excerpt_lines(
+    excerpt: &str,
+    missing: bool,
+    height: f32,
+    weight: gpui::FontWeight,
+) -> Vec<dilla_desktop_ui::text::Line> {
+    if missing {
+        let width = f32::from(dilla_desktop_ui::components::threads::pane::width())
+            - 2.0 * list_css::PAD_X
+            - list_css::DOT
+            - list_css::DOT_GAP;
+        return dilla_desktop_ui::text::paragraph(excerpt, text::SM, height, color::FG_2, width);
+    }
+    vec![
+        line(excerpt.to_owned(), text::SM, height, color::FG)
+            .weight(weight)
+            .ellipsis(),
+    ]
+}
+
+/// One row: the unread dot's slot, the root's excerpt (bold when the thread has unread replies) and, under it, who wrote it
+/// when this device holds the root in the timeline, the reply count and the last reply's time.
+#[allow(clippy::too_many_arguments)]
+fn list_row(
+    i: usize,
+    entry: &dilla_client::state::threads::ThreadListEntry,
+    roots: &[MessageId],
+    handle: &FocusHandle,
+    handles: &std::collections::HashMap<MessageId, FocusHandle>,
+    scroll: &ScrollHandle,
+    ctx: &crate::slots::SlotCx,
+    channel: dilla_client::state::ChannelId,
+) -> gpui::AnyElement {
+    let root = entry.root;
+    let unread = ctx
+        .state
+        .threads
+        .summary(channel, root)
+        .map_or(0, |s| s.unread);
+    let missing = entry.excerpt.is_empty();
+    let excerpt = if missing {
+        t("thread.rootMissing").to_owned()
+    } else {
+        super::reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
+    };
+    let author = ctx
+        .state
+        .timelines
+        .get(&channel)
+        .and_then(|t| t.items.iter().find(|m| m.msg_id == Some(root)))
+        .filter(|m| m.state == TimelineItemState::Ok)
+        .and_then(|m| m.sender_user)
+        .map(|u| name_of(&ctx.state, ctx.community, Some(u)));
+    let count = if entry.count == 1 {
+        t("thread.summary.one").to_owned()
+    } else {
+        tf(
+            "thread.summary.other",
+            &[("count", &entry.count.to_string())],
+        )
+    };
+    let last = tf(
+        "thread.summary.last",
+        &[(
+            "time",
+            &time_of(u64::try_from(entry.last_ts).unwrap_or(0), ctx.clock),
+        )],
+    );
+    let mut parts = Vec::new();
+    parts.extend(author.clone());
+    parts.push(count.clone());
+    parts.push(last.clone());
+    let meta = parts.join(" · ");
+    // The row's accessible name (Ruling T9-d): the author once, as the row's lead, then the excerpt and the meta
+    // without the author again.
+    let mut said = vec![count, last];
+    if unread > 0 {
+        said.push(tf("activity.newCount", &[("n", &unread.to_string())]));
+    }
+    let said = said.join(", ");
+    let label = match &author {
+        Some(author) => tf(
+            "thread.list.item",
+            &[("author", author), ("excerpt", &excerpt), ("meta", &said)],
+        ),
+        None => tf(
+            "thread.list.itemNoAuthor",
+            &[("excerpt", &excerpt), ("meta", &said)],
+        ),
+    };
+    let (text_h, meta_h) = (line_height(text::SM, 1.4), line_height(text::META, 1.4));
+    let weight = if unread > 0 {
+        font::WEIGHT_DISPLAY
+    } else {
+        font::WEIGHT_BODY
+    };
+    let order: Vec<(MessageId, FocusHandle)> = roots
+        .iter()
+        .filter_map(|r| handles.get(r).map(|h| (*r, h.clone())))
+        .collect();
+    let scroll = scroll.clone();
+    let row = div()
+        .id(SharedString::from(format!("thread-list-item-{i}")))
+        .a11y(Role::Button, label)
+        .track_focus(handle)
+        .flex_none()
+        .flex()
+        .items_start()
+        .gap(px(list_css::DOT_GAP))
+        .px(px(list_css::PAD_X))
+        .py(px(list_css::PAD_Y))
+        .border_b_1()
+        .border_color(color::HAIRLINE)
+        .cursor_pointer()
+        .hover(|s| s.bg(color::HOVER))
+        .focus_visible(|s| s.shadow(crate::screens::timeline::inset_ring()))
+        .on_click(move |_, window, cx| super::open_from_list(root, window, cx))
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let key = e.keystroke.key.as_str();
+            if matches!(key, "enter" | "space") {
+                cx.stop_propagation();
+                super::open_from_list(root, window, cx);
+                return;
+            }
+            let Some(from) = order.iter().position(|(r, _)| *r == root) else {
+                return;
+            };
+            let Some(to) = crate::screens::timeline::arrow_target(key, from, order.len()) else {
+                return;
+            };
+            cx.stop_propagation();
+            scroll.scroll_to_item(to);
+            window.focus(&order[to].1, cx);
+        })
+        .child(
+            // The unread dot's slot is always there, so the text lines up with and without it.
+            div()
+                .flex_none()
+                .w(px(list_css::DOT))
+                .h(px(text_h))
+                .flex()
+                .items_center()
+                .when(unread > 0, |slot| {
+                    slot.child(
+                        div()
+                            .size(px(list_css::DOT))
+                            .rounded_full()
+                            .bg(color::ACCENT),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(list_css::LINE_GAP))
+                .children(excerpt_lines(&excerpt, missing, text_h, weight))
+                .child(line(meta, text::META, meta_h, color::FG_3).ellipsis()),
+        );
+    tracked_focus(row_id(i), handle, row).into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1954,6 +2348,34 @@ mod tests {
             has_earlier,
             count: 0,
         }
+    }
+
+    /// A closed thread's row takes the focus; a row that is gone falls back to the first, and a list with none to the close
+    /// button; a list opened before its read answered keeps asking until rows (or an empty answer) arrive.
+    #[test]
+    fn the_list_places_its_focus() {
+        let (a, b, gone) = (MessageId([1; 16]), MessageId([2; 16]), MessageId([3; 16]));
+        let rows = [a, b];
+        assert_eq!(focus_place(None, false, &rows, true), Place::Nothing);
+        assert_eq!(focus_place(Some(b), false, &rows, true), Place::Row(b));
+        assert_eq!(focus_place(None, true, &rows, true), Place::Row(a));
+        assert_eq!(
+            focus_place(Some(gone), false, &rows, true),
+            Place::Row(a),
+            "a gone row"
+        );
+        assert_eq!(focus_place(Some(gone), false, &[], true), Place::Close);
+        assert_eq!(
+            focus_place(None, true, &[], true),
+            Place::Close,
+            "answered empty"
+        );
+        assert_eq!(
+            focus_place(None, true, &[], false),
+            Place::Wait,
+            "not answered yet"
+        );
+        assert_eq!(focus_place(Some(a), true, &[], false), Place::Wait);
     }
 
     /// The button follows `has_earlier` and is disabled while a page is being read.
@@ -2658,7 +3080,7 @@ mod tests {
                 None,
                 "the thread is closed"
             );
-            assert!(!super::super::is_open(&in_b, cx));
+            assert!(!super::super::is_open(&in_b, w, cx));
             assert!(super::super::pane(&crate::router::Route::Root, window, cx).is_none());
             assert_eq!(super::super::composer_of(w, cx), None, "no thread is shown");
             assert_eq!(
@@ -2671,7 +3093,7 @@ mod tests {
         vcx.update(|_, cx| super::super::ui(cx).local_open = Some(OpenThread { channel: x, root }));
         draw(vcx);
         vcx.update(|window, cx| {
-            assert!(!super::super::is_open(&in_b, cx));
+            assert!(!super::super::is_open(&in_b, w, cx));
             assert!(super::super::pane(&crate::router::Route::Root, window, cx).is_none());
             assert_eq!(
                 super::super::ui(cx).local_open,
@@ -2682,7 +3104,7 @@ mod tests {
         // Another channel of the same server closes it too.
         vcx.update(|_, cx| host.update(cx, |host, _| host.0 = in_a.clone()));
         draw(vcx);
-        assert!(vcx.update(|_, cx| super::super::is_open(&in_a, cx)));
+        assert!(vcx.update(|_, cx| super::super::is_open(&in_a, w, cx)));
         let in_a_other = view_of(CommunityId([1; 16]), y, in_a.clone());
         vcx.update(|_, cx| host.update(cx, |host, _| host.0 = in_a_other));
         draw(vcx);

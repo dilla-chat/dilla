@@ -206,7 +206,9 @@ fn pane_open_on(
 ) -> bool {
     let shell = shell_of(app, vcx);
     let ctx = shell.read_with(vcx, |s, _| s.slot_cx());
-    let drawn = vcx.update(|_, cx| dilla_desktop::screens::threads::is_open(&ctx, cx));
+    let drawn = vcx.update(|window, cx| {
+        dilla_desktop::screens::threads::is_open(&ctx, window.window_handle().window_id(), cx)
+    });
     drawn && ctx.state.threads.open == Some(OpenThread { channel, root })
 }
 
@@ -570,6 +572,116 @@ fn opening_a_dm_reads_it_and_a_list_focuses_none(cx: &mut TestAppContext) {
     w.send(&bjorn, general, "after the list 2");
     until(vcx, "#general unread after the list", |_| {
         unread(general) == 2
+    });
+    drop(app);
+    bjorn.stop();
+}
+
+/// "PM's dont light up the PM tab": a DM from a second account lights the rail's DMs tile with a count (`rail-badge-home`),
+/// also while Home is the open screen; opening the DM reads it and the badge goes. It reads the drawn badge through the
+/// automation probes, so it builds only with the `automation` feature (the desktop-gpui CI step runs this file with it).
+#[cfg(feature = "automation")]
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn an_unread_dm_lights_the_dms_tile_and_reading_it_clears_it(cx: &mut TestAppContext) {
+    use dilla_client::state::UserId;
+    let w = world("t19-dm-tile", 1);
+    let ada = Rc::new(w.start(&w.ada));
+    let bjorn = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bjorn);
+    w.open(&ada, general);
+    w.open(&bjorn, general);
+    ada.dms().start();
+    bjorn.dms().start();
+    let dm =
+        w.rt.block_on(bjorn.dms().open_dm(UserId(w.ada.user_id)))
+            .unwrap()
+            .expect("the DM opens");
+    w.rt.block_on(bjorn.dms().open(dm))
+        .unwrap()
+        .expect("Björn registers the DM's group");
+    w.wait(&ada, "Ada joins the DM", |s| {
+        s.dms
+            .get(dm)
+            .is_some_and(|d| d.group == dilla_client::state::ChannelGroupState::Active)
+    });
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    let shell = shell_of(&app, vcx);
+    // Every line of text reports its box (the parity tests' probes), so the badge's text can be read.
+    gpui::set_paint_probe(gpui::PaintProbe {
+        text: Some(dilla_desktop::automation::gpui_text_probe),
+        opaque_quad: Some(dilla_desktop::automation::gpui_quad_probe),
+    });
+    dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+        report: Some(dilla_desktop::automation::text_probe),
+        ..Default::default()
+    });
+    // Home is the open screen when the message lands: the tile still lights.
+    shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
+    pump(vcx);
+    assert!(vcx.debug_bounds("rail-badge-home").is_none());
+    w.rt.block_on(bjorn.dms().send_text(dm, "psst".to_owned()))
+        .unwrap()
+        .expect("queued");
+    until(vcx, "the DM's unread", |_| {
+        ada.state().borrow().unread_of(dm) == 1
+    });
+    until(vcx, "the DMs tile's badge", |vcx| {
+        vcx.debug_bounds("rail-badge-home").is_some()
+    });
+    // The badge draws the count, and the tile's name (what a screen reader says) is `home.tileLabel` with both numbers.
+    let badge = vcx.debug_bounds("rail-badge-home").unwrap();
+    let window_id = vcx.update(|window, _| window.window_handle().window_id());
+    for _ in 0..20 {
+        vcx.executor().advance_clock(Duration::from_millis(50));
+        pump(vcx);
+    }
+    // The badge's wrapper is the tile's corner anchor (no height of its own): its text sits at the tile's bottom right.
+    let drawn: Vec<String> = dilla_desktop::automation::text_lines(window_id)
+        .into_iter()
+        .filter(|l| {
+            let c = l.bounds.center();
+            // Rows with no string are the text mask's boxes.
+            !l.text.is_empty()
+                && c.x >= badge.left()
+                && c.x <= badge.right() + gpui::px(8.)
+                && (c.y - badge.top()).abs() < gpui::px(14.)
+        })
+        .map(|l| l.text)
+        .collect();
+    assert_eq!(drawn, ["1"], "the badge draws one unread message");
+    let (unread, mentions) = {
+        let state = ada.state();
+        let state = state.borrow();
+        let b = state.unread.get(&dm).copied().unwrap_or_default();
+        (b.unread, b.mentions)
+    };
+    assert_eq!(
+        (unread, mentions),
+        (1, 0),
+        "what the core counts for the DM"
+    );
+    let name = format!("direct messages, unread {unread}, mentions {mentions}");
+    vcx.update(|window, _| window.activate_a11y_for_test());
+    pump(vcx);
+    let names: Vec<String> = vcx
+        .update(|window, _| window.a11y_tree_update())
+        .expect("a frame with accessibility on")
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label().map(str::to_owned))
+        .collect();
+    assert!(
+        names.contains(&name),
+        "the DMs tile is named {name:?}: {names:?}"
+    );
+    shell.update(vcx, |s, cx| s.navigate(Route::Dm(dm), cx));
+    until(vcx, "the DM read and the badge gone", |vcx| {
+        ada.state().borrow().unread_of(dm) == 0 && vcx.debug_bounds("rail-badge-home").is_none()
     });
     drop(app);
     bjorn.stop();

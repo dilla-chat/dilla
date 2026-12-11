@@ -25,7 +25,7 @@ Diagnostics
 SOUNDS
 Join and leave sounds
 MIDGARD CREW
-A short tick when someone else joins or leaves your call
+A sound when you or someone else joins or leaves your call
 Invites
 Ring for calls
 Members

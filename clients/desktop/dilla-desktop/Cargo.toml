@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.29"
+version = "0.2.0-alpha.30"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -85,9 +85,15 @@ rustix = { version = "1", features = ["fs"] }
 # System-wide shortcuts (src/native/global_keys, #161, D4, D8): X11's observer reads XInput2 raw key events on its own
 # connection, through the XKB layout group in use (polish 2 §4; gpui-pre-linux enables x11rb's xkb already); the Wayland
 # portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in the lock already
-# (x11rb through gpui-pre-linux, futures-lite through zbus).
-x11rb = { version = "0.13", features = ["xinput", "xkb"] }
+# (x11rb through gpui-pre-linux, futures-lite through zbus). alpha.30 Task 20 (native/idle.rs) adds `screensaver`: the
+# time since the last input anywhere, for presence.
+x11rb = { version = "0.13", features = ["screensaver", "xinput", "xkb"] }
 futures-lite = "2"
+# alpha.30 Task 20 (native/idle.rs): on Wayland, the compositor's ext-idle-notify-v1 says when the seat had no input
+# (KDE answers the freedesktop ScreenSaver idle call with "not supported"). Both already in the lock through
+# gpui-pre-linux; `staging` holds the protocol.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # GPUI parity Package 5: the tray as a StatusNotifierItem (pure D-Bus on zbus, which ashpd already brings, on async-io
 # as ashpd does; no GTK, no libappindicator), and the launcher badge's Unity LauncherEntry signal on the same zbus.
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
@@ -120,9 +126,10 @@ raw-window-handle = "0.6"
 # System_Pipes; Package 7 (native/permissions.rs: the privacy settings) adds System_Registry. Desktop polish 1 Task 15
 # (native/global_keys/windows.rs: the WH_KEYBOARD_LL hook) adds System_LibraryLoader and UI_Input_KeyboardAndMouse;
 # polish 2 §4 (the same file: the foreground window's layout, re-read on EVENT_SYSTEM_FOREGROUND) adds UI_Accessibility
-# for SetWinEventHook.
+# for SetWinEventHook. alpha.30 Task 20 (native/idle.rs: GetLastInputInfo against GetTickCount, for presence) adds
+# System_SystemInformation.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # The video player's parity shots run in their own `main` on the main thread (GPUI's macOS platform requires it).
 [[test]]
@@ -133,6 +140,11 @@ required-features = ["automation"]
 [[test]]
 name = "density"
 required-features = ["automation"]
+
+# build.rs embeds the Windows icon (windows/dilla.rc) when the target is Windows; the version is the one GPUI already
+# locks, so the lock gains no package. A build dependency runs on the host, so it is not cfg-gated here.
+[build-dependencies]
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

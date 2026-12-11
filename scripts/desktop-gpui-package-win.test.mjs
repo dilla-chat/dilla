@@ -64,6 +64,7 @@ test('the signtool hook exists and is off unless DILLA_SIGNTOOL_COMMAND is set',
 test('the script guards the version, the release binary, the static CRT, --version and the output', () => {
   assert.match(ps1, /-alpha\\\.\(0\|\[1-9\]\\d\*\)\$'\) \{ Fail "unsupported release version/);
   assert.ok(ps1.includes('check-desktop-release-binary.sh'));
+  assert.ok(ps1.includes('check-exe-icon.mjs'), 'the exe must carry its icon (RT_GROUP_ICON id 1)');
   assert.ok(ps1.includes('/dependents') && ps1.includes('VCRUNTIME'));
   assert.ok(ps1.includes('--version') && ps1.includes('dilla-$Version-win-x64-setup.exe'));
   assert.ok(ps1.includes("-notmatch '^6(\\.|$)'") && ps1.includes("& $iscc '/?'"), 'iscc must be Inno Setup 6, read from its banner');

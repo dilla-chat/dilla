@@ -238,8 +238,19 @@ struct Slot {
 /// How long a sound server that timed out on a listing is left alone before the next try.
 const HUNG_BACKOFF: Duration = Duration::from_secs(5);
 
-/// How long opening a stream on the sound server may wait for it: cpal's own bound, which it has no default for.
+/// How long opening a stream on the sound server may wait for it: cpal's own bound on a build, which it has no default
+/// for, and ours on starting the stream, which cpal does not bound.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The message of cpal's sound-server build that hit [`OPEN_TIMEOUT`] (its kind is `DeviceNotAvailable`, as an unplug's is).
+const BUILD_TIMED_OUT: &str = "Stream creation timed out";
+
+// A started stream on the sound server comes back from a helper thread ([`CpalHost::start`]).
+#[cfg(target_os = "linux")]
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<cpal::Stream>();
+};
 
 /// A fallback to ALSA is tried against the sound server again after 10 s, then 20 s, 40 s, up to 60 s: a socket that
 /// accepts but never answers costs cpal a 2 s wait and a leaked handshake thread per attempt.
@@ -1096,13 +1107,67 @@ fn on_error(
     }
 }
 
-/// The two sample formats the adapters convert; anything else fails the open before a build is tried.
-fn float_format(format: cpal::SampleFormat, what: &str) -> Result<bool, MediaError> {
-    match format {
-        cpal::SampleFormat::F32 => Ok(true),
-        cpal::SampleFormat::I16 => Ok(false),
-        other => Err(audio_err(format!("{what} sample format {other:?}"))),
+/// The format to open a device in. The default config when it is F32 or I16 (the two the adapters convert); else a
+/// supported range in F32, then I16, that holds the default's rate, with the default's channel count first and then
+/// the fewest channels. With no range holding that rate, the rate nearest 48 kHz. `None` when nothing is F32 or I16.
+/// The resampler and the channel mix handle any rate and channel count.
+fn stream_config(
+    default: cpal::SupportedStreamConfig,
+    supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+) -> Option<(cpal::StreamConfig, bool)> {
+    use cpal::SampleFormat::{F32, I16};
+    match default.sample_format() {
+        F32 => return Some((default.config(), true)),
+        I16 => return Some((default.config(), false)),
+        _ => {}
     }
+    let want = default.sample_rate();
+    supported
+        .filter(|r| matches!(r.sample_format(), F32 | I16))
+        .map(|r| {
+            let held = r.min_sample_rate() <= want && want <= r.max_sample_rate();
+            let rate = if held {
+                want
+            } else {
+                RATE.clamp(r.min_sample_rate(), r.max_sample_rate())
+            };
+            let key = (
+                !held,
+                u32::from(r.sample_format() == I16),
+                u32::from(r.channels() != default.channels()),
+                r.channels().max(1),
+                rate.abs_diff(RATE),
+            );
+            (key, r, rate)
+        })
+        .min_by_key(|(key, ..)| *key)
+        .and_then(|(_, r, rate)| {
+            let float = r.sample_format() == F32;
+            r.try_with_sample_rate(rate).map(|c| (c.config(), float))
+        })
+}
+
+/// [`stream_config`] for a device, falling back to the default-only check when its ranges cannot be listed. The error
+/// names the formats offered, never a device.
+fn open_config(
+    default: cpal::SupportedStreamConfig,
+    ranges: Result<impl Iterator<Item = cpal::SupportedStreamConfigRange>, cpal::Error>,
+    what: &str,
+) -> Result<(cpal::StreamConfig, bool), MediaError> {
+    let ranges: Vec<_> = ranges.map(Iterator::collect).unwrap_or_default();
+    let mut offered = vec![default.sample_format()];
+    for r in &ranges {
+        if !offered.contains(&r.sample_format()) {
+            offered.push(r.sample_format());
+        }
+    }
+    stream_config(default, ranges.into_iter()).ok_or_else(|| {
+        let names: Vec<String> = offered.iter().map(|f| format!("{f:?}")).collect();
+        audio_err(format!(
+            "{what} sample format {} (no 16-bit or float alternative)",
+            names.join(", ")
+        ))
+    })
 }
 
 impl CpalHost {
@@ -1147,6 +1212,54 @@ impl CpalHost {
         })
     }
 
+    /// The sound server stopped answering while a stream opened: drops the connection and starts [`HUNG_BACKOFF`], as
+    /// [`refresh_unless_hung`] does for a listing.
+    fn mark_hung(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.conn = None;
+        slot.hung_until = Some(Instant::now() + HUNG_BACKOFF);
+    }
+
+    /// A stream build's result. On the sound server a build that hit cpal's own bound marks the slot hung; an unplug
+    /// (the same kind, another message) does not.
+    fn built<S>(&self, pulse: bool, got: Result<S, cpal::Error>) -> Result<S, MediaError> {
+        got.map_err(|e| {
+            if pulse
+                && e.kind() == cpal::ErrorKind::DeviceNotAvailable
+                && e.message() == Some(BUILD_TIMED_OUT)
+            {
+                self.mark_hung();
+            }
+            cpal_err(e)
+        })
+    }
+
+    /// Starts `stream` with `play`. cpal's play waits on the sound server with no bound, so there it runs on a helper
+    /// thread given [`OPEN_TIMEOUT`]: on a timeout the stream and the thread are abandoned (the stream drops if the
+    /// play ever returns), the slot is marked hung, and the error is `HostUnavailable`. Other hosts play here.
+    #[cfg(target_os = "linux")]
+    fn start<S: Send + 'static>(
+        &self,
+        stream: S,
+        pulse: bool,
+        play: impl FnOnce(&S) -> Result<(), cpal::Error> + Send + 'static,
+    ) -> Result<S, MediaError> {
+        if !pulse {
+            play(&stream).map_err(cpal_err)?;
+            return Ok(stream);
+        }
+        match linux::off_thread(OPEN_TIMEOUT, move || {
+            let played = play(&stream);
+            (stream, played)
+        }) {
+            Some((stream, played)) => played.map(|()| stream).map_err(cpal_err),
+            None => {
+                self.mark_hung();
+                Err(audio_kind(cpal::ErrorKind::HostUnavailable))
+            }
+        }
+    }
+
     /// Wraps `on_lost` and, for a stream on the sound server, tracks it and starts the poller if none runs.
     fn follow(
         &self,
@@ -1187,8 +1300,7 @@ impl AudioHost for CpalHost {
             })
         })?;
         let supported = dev.default_input_config().map_err(cpal_err)?;
-        let float = float_format(supported.sample_format(), "microphone")?;
-        let config = supported.config();
+        let (config, float) = open_config(supported, dev.supported_input_configs(), "microphone")?;
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
             (config.sample_rate != RATE).then(|| Linear::new(config.sample_rate, RATE));
@@ -1253,8 +1365,11 @@ impl AudioHost for CpalHost {
                     pulse.then_some(OPEN_TIMEOUT),
                 )
             }
-        })
-        .map_err(cpal_err)?;
+        });
+        let stream = self.built(pulse, stream)?;
+        #[cfg(target_os = "linux")]
+        let stream = self.start(stream, pulse, |s: &cpal::Stream| s.play())?;
+        #[cfg(not(target_os = "linux"))]
         stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
@@ -1281,8 +1396,7 @@ impl AudioHost for CpalHost {
             })
         })?;
         let supported = dev.default_output_config().map_err(cpal_err)?;
-        let float = float_format(supported.sample_format(), "speaker")?;
-        let config = supported.config();
+        let (config, float) = open_config(supported, dev.supported_output_configs(), "speaker")?;
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
             (config.sample_rate != RATE).then(|| Linear::new(RATE, config.sample_rate));
@@ -1350,8 +1464,11 @@ impl AudioHost for CpalHost {
                     pulse.then_some(OPEN_TIMEOUT),
                 )
             }
-        })
-        .map_err(cpal_err)?;
+        });
+        let stream = self.built(pulse, stream)?;
+        #[cfg(target_os = "linux")]
+        let stream = self.start(stream, pulse, |s: &cpal::Stream| s.play())?;
+        #[cfg(not(target_os = "linux"))]
         stream.play().map_err(cpal_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
@@ -1621,6 +1738,99 @@ mod slot_tests {
         let held = host.slot.lock().unwrap();
         assert!(host.poll_now().is_none(), "no wait on a held slot");
         drop(held);
+    }
+
+    fn idle_host() -> CpalHost {
+        CpalHost {
+            slot: Mutex::new(Slot {
+                conn: None,
+                backoff: FIRST_RETRY,
+                hung_until: None,
+            }),
+            follower: DefaultFollower::default(),
+            me: Weak::new(),
+        }
+    }
+
+    /// The next open fails at once, with no connection made: the slot is in its backoff.
+    /// The host is inside its backoff and an open fails at once: the check is on `hung_until`, not on a tight wall-clock
+    /// bound that a loaded CI runner can miss. The open still answers well inside an open's own timeout.
+    fn assert_backing_off(host: &CpalHost) {
+        let until = host.slot.lock().unwrap().hung_until;
+        assert!(
+            until.is_some_and(|until| until > Instant::now() + Duration::from_secs(1)),
+            "the backoff runs: {until:?}"
+        );
+        let started = Instant::now();
+        let got = host.open_input(None, Box::new(|_| {}), Box::new(|| {}));
+        assert!(started.elapsed() < OPEN_TIMEOUT / 2);
+        assert_eq!(
+            host.slot.lock().unwrap().hung_until,
+            until,
+            "the open did not try the server again"
+        );
+        let Err(err) = got else {
+            panic!("an open during the backoff fails")
+        };
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_play_that_never_answers_gives_up_and_backs_off() {
+        let host = idle_host();
+        // The play waits until the test ends (the sender drops), standing in for a server that never answers.
+        let (never, waits) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let got = host.start((), true, move |_| {
+            let _ = waits.recv();
+            Ok(())
+        });
+        assert!(started.elapsed() < OPEN_TIMEOUT + Duration::from_secs(1));
+        let Err(err) = got else {
+            panic!("a play that never answers fails")
+        };
+        assert!(format!("{err:?}").contains("HostUnavailable"), "{err:?}");
+        assert_backing_off(&host);
+        drop(never);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_play_that_answers_returns_its_stream() {
+        let host = idle_host();
+        assert_eq!(host.start(7, true, |_| Ok(())).unwrap(), 7);
+        let refused = host.start(7, true, |_| {
+            Err(cpal::Error::with_message(cpal::ErrorKind::DeviceBusy, "x"))
+        });
+        assert!(format!("{:?}", refused.err()).contains("DeviceBusy"));
+        assert!(host.slot.lock().unwrap().hung_until.is_none());
+    }
+
+    #[test]
+    fn a_build_timeout_backs_off_but_an_unplug_does_not() {
+        let timeout = || {
+            Err::<(), _>(cpal::Error::with_message(
+                cpal::ErrorKind::DeviceNotAvailable,
+                "Stream creation timed out",
+            ))
+        };
+        let unplug = || {
+            Err::<(), _>(cpal::Error::with_message(
+                cpal::ErrorKind::DeviceNotAvailable,
+                "the device was unplugged",
+            ))
+        };
+        let host = idle_host();
+        assert!(host.built(true, unplug()).is_err());
+        assert!(
+            host.built(false, timeout()).is_err(),
+            "not the sound server"
+        );
+        assert!(host.slot.lock().unwrap().hung_until.is_none());
+        assert!(host.built(true, timeout()).is_err());
+        assert!(host.slot.lock().unwrap().hung_until.is_some());
+        assert_backing_off(&host);
     }
 
     #[test]
@@ -2575,5 +2785,79 @@ mod default_follower {
             None,
             "the state went to the first callback that ran"
         );
+    }
+}
+
+#[cfg(test)]
+mod stream_config_tests {
+    use super::stream_config;
+    use cpal::SampleFormat as F;
+    use cpal::{SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange};
+
+    fn default(format: F, rate: u32, channels: u16) -> SupportedStreamConfig {
+        SupportedStreamConfig::new(channels, rate, SupportedBufferSize::Unknown, format)
+    }
+
+    fn range(format: F, min: u32, max: u32, channels: u16) -> SupportedStreamConfigRange {
+        SupportedStreamConfigRange::new(channels, min, max, SupportedBufferSize::Unknown, format)
+    }
+
+    #[test]
+    fn a_24_bit_default_falls_back_to_float() {
+        let ranges = vec![
+            range(F::I24, 48_000, 48_000, 2),
+            range(F::F32, 48_000, 48_000, 2),
+            range(F::I16, 48_000, 48_000, 2),
+        ];
+        let (config, float) =
+            stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).unwrap();
+        assert!(float);
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
+    }
+
+    #[test]
+    fn a_24_bit_default_falls_back_to_16_bit() {
+        let ranges = vec![
+            range(F::I24, 48_000, 48_000, 2),
+            range(F::I16, 48_000, 48_000, 2),
+        ];
+        let (config, float) =
+            stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).unwrap();
+        assert!(!float);
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
+    }
+
+    #[test]
+    fn a_float_default_is_kept() {
+        let d = default(F::F32, 44_100, 1);
+        let (config, float) = stream_config(d, std::iter::empty()).unwrap();
+        assert!(float);
+        assert_eq!(config, d.config());
+    }
+
+    #[test]
+    fn a_device_with_only_24_bit_is_refused() {
+        let ranges = vec![range(F::I24, 44_100, 48_000, 2)];
+        assert!(stream_config(default(F::I24, 48_000, 2), ranges.into_iter()).is_none());
+    }
+
+    #[test]
+    fn the_default_rate_is_kept_when_offered() {
+        let ranges = vec![
+            range(F::F32, 48_000, 48_000, 2),
+            range(F::F32, 44_100, 44_100, 2),
+        ];
+        let (config, _) = stream_config(default(F::I24, 44_100, 2), ranges.into_iter()).unwrap();
+        assert_eq!(config.sample_rate, 44_100);
+    }
+
+    #[test]
+    fn the_nearest_rate_to_48k_is_taken_when_the_default_is_not_offered() {
+        let ranges = vec![
+            range(F::I16, 8_000, 44_100, 1),
+            range(F::I16, 8_000, 96_000, 2),
+        ];
+        let (config, _) = stream_config(default(F::I24, 192_000, 2), ranges.into_iter()).unwrap();
+        assert_eq!((config.sample_rate, config.channels), (48_000, 2));
     }
 }
