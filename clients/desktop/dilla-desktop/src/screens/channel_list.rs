@@ -388,6 +388,11 @@ pub fn row_label(name: &str, unread: u32, mentions: u32, muted: bool, joined: bo
     label
 }
 
+/// A double-click joins a voice row you are not in. The AFK row offers no join, so it never does.
+fn joins_on(kind: RowKind, in_it: bool, click_count: usize) -> bool {
+    kind == RowKind::Voice && !in_it && click_count >= 2
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row(
     c: &Channel,
@@ -408,6 +413,7 @@ fn row(
     let id = c.id;
     let on_select = handlers.on_select.clone();
     let on_click = handlers.on_select.clone();
+    let in_voice = voice.1;
     let badges: Vec<&'static str> = badges.iter().map(|k| t(k)).collect();
     // ChannelList.tsx: the row is named with its notes ("city-wok, Bot").
     let named = std::iter::once(c.name.as_str())
@@ -425,7 +431,12 @@ fn row(
         ))
         .mentions(badge.1)
         .muted(muted)
-        .on_click(move |_: &ClickEvent, window, cx| on_click(id, window, cx));
+        .on_click(move |e: &ClickEvent, window, cx| {
+            on_click(id, window, cx);
+            if joins_on(kind, in_voice, e.click_count()) {
+                crate::screens::voice::join(id, crate::screens::voice::wid(window), cx);
+            }
+        });
     // A lock after the name for a channel `@everyone` may not view (named "private" for a screen reader; not in the header).
     let row = if c.private {
         row.private_named(t("chperm.privateTag"))
@@ -920,6 +931,15 @@ mod tests {
     use dilla_client::state::{BadgeState, ChannelGroupState, Community};
 
     use super::*;
+
+    #[test]
+    fn a_double_click_joins_only_a_voice_row_not_joined() {
+        assert!(joins_on(RowKind::Voice, false, 2));
+        assert!(!joins_on(RowKind::Voice, false, 1));
+        assert!(!joins_on(RowKind::Voice, true, 2));
+        assert!(!joins_on(RowKind::Afk, false, 2));
+        assert!(!joins_on(RowKind::Text, false, 2));
+    }
 
     /// The web's keyboard anchor, measured in its row-menu shot: the row at (64, 126.25) 227x28, the menu at (72, 154.25).
     #[test]
