@@ -1,4 +1,4 @@
-//! What the sound server lists, filtered the way KDE's applet filters it (pure, so it runs under test on any
+//! What the sound server lists, with monitors and unplugged ports dropped (pure, so it runs under test on any
 //! platform), and the ALSA fallback's filter for a machine with no PipeWire or PulseAudio.
 
 use std::collections::HashSet;
@@ -16,16 +16,15 @@ pub(crate) struct ServerNode {
     /// The active port's availability: `Some(false)` only for "not available" (an unplugged jack), `None` for no ports
     /// or an unknown state.
     pub port_available: Option<bool>,
-    /// `node.virtual = "true"`, such as a vendor application's virtual microphone.
-    pub virtual_node: bool,
 }
 
-/// The nodes the desktop applet shows: no monitors, no unplugged ports, no virtual nodes. Server order is kept; equal
+/// The nodes a person can pick. Monitors are dropped (they record a sink's output, not a device), and so are ports
+/// the server reports as unavailable (an unplugged jack). Virtual sources and sinks stay. Server order is kept; equal
 /// labels get " (2)", " (3)" so the picker's entries stay distinguishable.
 pub(crate) fn visible(nodes: &[ServerNode]) -> Vec<Device> {
     let shown: Vec<(&ServerNode, &str)> = nodes
         .iter()
-        .filter(|n| !n.monitor && n.port_available != Some(false) && !n.virtual_node)
+        .filter(|n| !n.monitor && n.port_available != Some(false))
         .map(|n| (n, n.description.as_deref().unwrap_or(&n.name)))
         .collect();
     let mut used: HashSet<String> = HashSet::new();
@@ -45,6 +44,12 @@ pub(crate) fn visible(nodes: &[ServerNode]) -> Vec<Device> {
     out
 }
 
+/// The id of a default node, or `None` when the server names none (an absent or empty name).
+fn default_id(name: Option<&std::ffi::CStr>) -> Option<String> {
+    name.filter(|n| !n.is_empty())
+        .map(|n| node_id(&n.to_string_lossy()))
+}
+
 /// The ALSA fallback keeps `default` and one `sysdefault:CARD=<x>` per card: the plugin PCMs (`null`, `pulse`, `upmix` …)
 /// and the per-card variants (`hw`, `plughw`, `front`, `iec958`, `dsnoop` …) are not devices a person chooses.
 pub(crate) fn keep_alsa_pcm(pcm: &str) -> bool {
@@ -62,8 +67,8 @@ pub(crate) fn alsa_label(desc_first_line: &str) -> String {
         .to_owned()
 }
 
-/// A connection to the sound server (PipeWire through pipewire-pulse, or PulseAudio) for listing: the monitor, port and
-/// virtual flags the filters read are not on cpal's public types.
+/// A connection to the sound server (PipeWire through pipewire-pulse, or PulseAudio) for listing: the monitor and port
+/// flags the filters read are not on cpal's public types.
 #[cfg(target_os = "linux")]
 pub(crate) struct Server {
     client: pulseaudio::Client,
@@ -115,8 +120,10 @@ impl Server {
             &self.timed_out,
             within(NODES_TIMEOUT, async move { client.server_info().await }),
         )??;
-        let id = |name: Option<std::ffi::CString>| name.map(|n| node_id(&n.to_string_lossy()));
-        Ok((id(info.default_source_name), id(info.default_sink_name)))
+        Ok((
+            default_id(info.default_source_name.as_deref()),
+            default_id(info.default_sink_name.as_deref()),
+        ))
     }
 
     /// Runs `f` (cpal calls that wait on this server) on a helper thread, giving up after [`NODES_TIMEOUT`] as a
@@ -146,7 +153,6 @@ impl Server {
                         s.description.as_deref(),
                         s.monitor_of_sink_index.is_some(),
                         active_port(&s.ports, s.active_port),
-                        &s.props,
                     )
                 })
                 .collect())
@@ -163,7 +169,6 @@ impl Server {
                         s.description.as_deref(),
                         false,
                         active_port(&s.ports, s.active_port),
-                        &s.props,
                     )
                 })
                 .collect())
@@ -262,19 +267,14 @@ fn node(
     description: Option<&std::ffi::CStr>,
     monitor: bool,
     port_available: Option<bool>,
-    props: &pulseaudio::protocol::Props,
 ) -> ServerNode {
     let name = name.to_string_lossy().into_owned();
-    let virtual_node = props
-        .get_bytes(c"node.virtual")
-        .is_some_and(|v| v.strip_suffix(&[0]).unwrap_or(v) == b"true");
     ServerNode {
         id: node_id(&name),
         description: description.map(|d| d.to_string_lossy().into_owned()),
         name,
         monitor,
         port_available,
-        virtual_node,
     }
 }
 
@@ -310,7 +310,6 @@ mod tests {
             name: name.to_owned(),
             monitor: false,
             port_available: None,
-            virtual_node: false,
         }
     }
 
@@ -397,19 +396,39 @@ mod tests {
                 port_available: Some(false),
                 ..node("usb-mic", Some("USB Audio Microphone"))
             },
-            ServerNode {
-                virtual_node: true,
-                ..node("vendor-virtual", Some("Vendor Virtual Microphone"))
-            },
+            node("vendor-virtual", Some("Vendor Virtual Microphone")),
         ];
         let shown = visible(&nodes);
         let labels: Vec<&str> = shown.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             labels,
-            ["USB Headset Pro", "Webcam Digital Stereo (IEC958)"]
+            [
+                "USB Headset Pro",
+                "Webcam Digital Stereo (IEC958)",
+                "Vendor Virtual Microphone"
+            ]
         );
         assert_eq!(shown[0].id, "pulseaudio:usb-headset");
         assert_eq!(shown[1].id, "pulseaudio:webcam");
+        assert_eq!(shown[2].id, "pulseaudio:vendor-virtual");
+    }
+
+    #[test]
+    fn a_virtual_source_is_listed_by_its_description() {
+        let shown = visible(&[node("logilux_microphone_x", Some("Logilux Microphone"))]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name, "Logilux Microphone");
+        assert_eq!(shown[0].id, "pulseaudio:logilux_microphone_x");
+    }
+
+    #[test]
+    fn an_empty_default_name_is_no_default() {
+        assert_eq!(default_id(Some(c"")), None);
+        assert_eq!(default_id(None), None);
+        assert_eq!(
+            default_id(Some(c"alsa_input.x")),
+            Some("pulseaudio:alsa_input.x".to_owned())
+        );
     }
 
     #[test]
