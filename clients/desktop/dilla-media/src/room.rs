@@ -2373,6 +2373,15 @@ impl Feeder {
     }
 }
 
+/// Reads 0 on its watch once dropped: the own speaking level when the microphone's feeder ends.
+struct ZeroOnDrop(watch::Sender<f32>);
+
+impl Drop for ZeroOnDrop {
+    fn drop(&mut self) {
+        self.0.send_replace(0.0);
+    }
+}
+
 /// Feeds the microphone's 10 ms frames (a device's [`MicFrame`]s or an application's samples) through the [`Feeder`]
 /// into the published source. The level of each 100 ms sent goes to `level`, that of each 20 ms to `speaking`.
 async fn feed_pcm<F: Into<MicFrame>>(
@@ -2381,6 +2390,8 @@ async fn feed_pcm<F: Into<MicFrame>>(
     source: NativeAudioSource,
     (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<f32>),
 ) {
+    // However this task ends (frames stop, the capture fails, the call aborts it), the own ring reads 0.
+    let speaking = ZeroOnDrop(speaking);
     while let Some(frame) = frames.recv().await {
         let MicFrame { mut samples, voice } = frame.into();
         if samples.len() != FRAME_SAMPLES {
@@ -2394,7 +2405,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
             level.send_replace(rms);
         }
         if let Some(rms) = feeder.take_speaking() {
-            speaking.send_replace(rms);
+            speaking.0.send_replace(rms);
         }
         let frame = AudioFrame {
             data: samples.into(),
@@ -3274,6 +3285,17 @@ mod edge_tests {
         let silent = vec![0i16; 480];
         assert_eq!(window.push(&silent), None);
         assert_eq!(window.push(&silent), Some(0.0));
+    }
+
+    /// Fix round 1 (m3): when the microphone's feeder ends (a switch, a lost device, the call), the own level reads 0 so a
+    /// lit ring goes dark.
+    #[test]
+    fn the_own_level_reads_zero_when_the_feeder_ends() {
+        let (tx, rx) = watch::channel(0.3f32);
+        let guard = ZeroOnDrop(tx);
+        assert_eq!(*rx.borrow(), 0.3);
+        drop(guard);
+        assert_eq!(*rx.borrow(), 0.0);
     }
 
     /// The receive-side first-audio measurement: an edge at each change between quiet and audible frames, none while a
