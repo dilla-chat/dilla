@@ -1761,20 +1761,26 @@ impl Engine {
                 true
             }
             Err(e) => {
-                #[cfg(feature = "testing")]
-                probes::resync_refused(g);
-                // A refusal before the join leaves an active row in state 2; it is never discarded.
-                if self.state_of(g).await == Some(1) {
-                    let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
-                }
-                self.hooks.group_changed(g);
-                self.report_membership(g, Membership::NotMember);
+                self.resync_refused(g).await;
                 if row.state == 2 {
                     self.fail_outbox(g, &e.code()).await;
                 }
                 false
             }
         }
+    }
+
+    /// A resync the instance refused: a staged join is discarded (the row goes back to state 3), and the group is
+    /// published as not-member.
+    async fn resync_refused(&self, g: Gid) {
+        #[cfg(feature = "testing")]
+        probes::resync_refused(g);
+        // A refusal before the join leaves an active row in state 2; it is never discarded.
+        if self.state_of(g).await == Some(1) {
+            let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+        }
+        self.hooks.group_changed(g);
+        self.report_membership(g, Membership::NotMember);
     }
 
     /// channel.ts `failOutbox`.
@@ -2126,29 +2132,16 @@ impl Engine {
                     return Ok(g);
                 }
                 if local.state == 3 {
-                    let this = Arc::clone(self);
-                    let ran = self
-                        .lanes
-                        .run(&key(&g), async move {
-                            if this.state_of(g).await != Some(3) {
-                                return false;
-                            }
-                            this.clone().resync_group(g, true).await;
-                            true
-                        })
-                        .await;
-                    if ran {
-                        return if self.state_of(g).await == Some(2) {
-                            Ok(g)
-                        } else {
-                            Err(SyncError::Api(ApiError::local(
-                                0,
-                                "E_NOT_MEMBER",
-                                "the resync was refused",
-                            )))
-                        };
+                    let eg = ExpectedGroup {
+                        group_id: g,
+                        community_id: local.community_id,
+                        channel_id: local.target_id,
+                        policy_version: policy,
+                    };
+                    match open_resync(self, eg, &mut joins).await? {
+                        JoinStep::Joined => return Ok(g),
+                        JoinStep::Again => continue,
                     }
-                    continue;
                 }
                 // A row still registering or joining once its lane is free was never finished.
                 let this = Arc::clone(self);
@@ -2997,6 +2990,10 @@ pub(crate) trait JoinPort: Send + Sync + 'static {
     where
         T: Send,
         F: Future<Output = T> + Send;
+    /// A needs-resync (state 3) row's rejoin starts ([`open_resync`]): published as resyncing.
+    fn resync_started(&self, g: Gid);
+    /// That rejoin ended: in the group again (`None`), or refused for good (`Some`, the refusal).
+    async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>);
 }
 
 #[async_trait::async_trait]
@@ -3063,6 +3060,19 @@ impl JoinPort for Arc<Engine> {
         F: Future<Output = T> + Send,
     {
         self.lanes.run(&key(&g), job).await
+    }
+
+    fn resync_started(&self, g: Gid) {
+        self.st().resync_tried.insert(g);
+        self.report_membership(g, Membership::Resyncing);
+    }
+
+    async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>) {
+        match refusal {
+            None => self.report_membership(g, Membership::Member),
+            // A needs-resync row has no live outbox to fail (resync_group fails one only for an active row).
+            Some(_) => self.resync_refused(g).await,
+        }
     }
 }
 
@@ -3180,6 +3190,43 @@ async fn join_named<P: JoinPort>(
                 *joins
             );
             Ok(JoinStep::Again)
+        }
+    }
+}
+
+/// An opened channel's needs-resync (state 3) row, one step: [`join_named`]'s, so the rejoin of a member re-added to
+/// the group is read from the re-add's Welcome when one waits, and a refused external join is retried by
+/// [`join_retry`]'s policy within the open's `joins` budget (a frozen group waited out, a conflict or a moved epoch
+/// staged again) instead of ending the open. Run 48794135767 (the alpha.31 release gate): a re-added group DM member
+/// opened while the instance's Add of him was still uncommitted; his one external join was refused (the group frozen
+/// on that Add) and the open ended `E_NOT_MEMBER`, where a first-time joiner would have waited for the commit.
+///
+/// A refusal [`join_retry`] does not retry (the instance refuses the device itself), or one past the budget, still
+/// ends the open: published not-member, answered `E_NOT_MEMBER`. The staged commit of each refused try was discarded
+/// by [`external_join_via`], which puts the row back in state 3 (core `group_discard` of a resync join).
+async fn open_resync<P: JoinPort>(
+    port: &P,
+    eg: ExpectedGroup,
+    joins: &mut u32,
+) -> Result<JoinStep, SyncError> {
+    let g = eg.group_id;
+    if *joins == 0 {
+        port.resync_started(g);
+    }
+    match join_named(port, eg, joins).await {
+        Ok(JoinStep::Joined) => {
+            port.resync_ended(g, None).await;
+            Ok(JoinStep::Joined)
+        }
+        Ok(JoinStep::Again) => Ok(JoinStep::Again),
+        Err(SyncError::Stopped) => Err(SyncError::Stopped),
+        Err(e) => {
+            port.resync_ended(g, Some(&e)).await;
+            Err(SyncError::Api(ApiError::local(
+                0,
+                "E_NOT_MEMBER",
+                "the resync was refused",
+            )))
         }
     }
 }
