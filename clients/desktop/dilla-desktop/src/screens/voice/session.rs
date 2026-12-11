@@ -65,8 +65,14 @@ impl Speaking {
     }
 }
 
-/// This device's own speaking (session.ts `ownSpeaking`, Task 5): the level of what its microphone sends
-/// ([`dilla_media::Call::local_audio_level`]) through the same `SpeakingDetector` as a remote device's, counted only while
+/// How long the own level must be voiced to light this device's ring (Task 8): one 20 ms level on top of the one that
+/// began the voice, so the ring lights within 40 ms.
+pub const OWN_SPEAK_ON_MS: f64 = 20.0;
+/// How long the own level must stay quiet to darken this device's ring: 200 ms.
+pub const OWN_SPEAK_HOLD_MS: f64 = 200.0;
+
+/// This device's own speaking (session.ts `ownSpeaking`, Task 5): the level of each 20 ms its microphone sends
+/// ([`dilla_media::Call::local_speaking_level`]) through a `SpeakingDetector` of the own timings, counted only while
 /// the microphone sends ([`own_gate`]). The level is measured after the voice-activity gate, so a closed gate reads 0 and
 /// the own tile agrees with what the others hear; it stays level-driven rather than following the gate's open state,
 /// because the others' tiles can only read the level of what reaches them (a lone click that opens the gate briefly
@@ -80,7 +86,7 @@ impl Default for OwnSpeaking {
     fn default() -> Self {
         Self {
             since: Instant::now(),
-            detector: SpeakingDetector::default(),
+            detector: SpeakingDetector::with_timing(OWN_SPEAK_ON_MS, OWN_SPEAK_HOLD_MS),
         }
     }
 }
@@ -1483,7 +1489,7 @@ async fn in_call(
     let mut speaking = Speaking::default();
     // The remote devices (hex) heard speaking, and this device's own speaking from its microphone's level (Task 5).
     let mut remote_speaking: BTreeSet<String> = BTreeSet::new();
-    let mut local_level = call.local_audio_level();
+    let mut local_level = call.local_speaking_level();
     let mut own_speaking = OwnSpeaking::default();
     let mut own_on = false;
     let mut own_sending = false;
@@ -1588,8 +1594,8 @@ async fn in_call(
                         ctx.voice.set_speaking(speaking_set(&remote_speaking, own, own_on));
                     }
                 }
-                // Task 5: this device's own level, at the remote levels' cadence (one per 100 ms sent). The set is
-                // published only when this device's speaking changes; the remote arm republishes it with every level.
+                // Task 5, 8: this device's own level, one per 20 ms sent, read when it changes (no tick). The set is
+                // published at once when this device's speaking changes; the remote arm republishes it with every level.
                 r = local_level.changed() => {
                     if r.is_ok() {
                         let rms = *local_level.borrow_and_update();
@@ -3211,14 +3217,14 @@ mod tests {
 
     const OWN: DeviceId = DeviceId([7; 16]);
 
-    /// Task 5 (session.ts `ownSpeaking`): the local level over `SPEAK_RMS` for over `SPEAK_ON_MS` puts this device in
+    /// Task 5 (session.ts `ownSpeaking`): the local level over `SPEAK_RMS` for over `OWN_SPEAK_ON_MS` puts this device in
     /// the speaking set, beside the remote devices heard; the remotes' own entry for this device never does.
     #[test]
     fn own_device_speaks_from_the_local_level() {
-        use dilla_client::features::voice_prefs::speaking::{SPEAK_ON_MS, SPEAK_RMS};
+        use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
         let mut own = OwnSpeaking::default();
         let t0 = own.since;
-        let t1 = t0 + std::time::Duration::from_secs_f64((SPEAK_ON_MS + 10.0) / 1000.0);
+        let t1 = t0 + std::time::Duration::from_secs_f64((OWN_SPEAK_ON_MS + 10.0) / 1000.0);
         let loud = SPEAK_RMS * 2.0;
         let remote = BTreeSet::from([hex(&[2; 16]), hex(&OWN.0)]);
         assert!(!own.update(loud, true, t0), "not yet: the onset");
@@ -3274,10 +3280,55 @@ mod tests {
         }
     }
 
-    /// The own device stays lit `SPEAK_HOLD_MS` after the voice stops, as a remote device does.
+    /// Task 8: the own ring is read every 20 ms sent, so it lights within 40 ms of the voice.
+    #[test]
+    fn own_speaking_lights_within_40_ms_of_voice() {
+        use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
+        let mut own = OwnSpeaking::default();
+        let t0 = own.since;
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        assert!(!own.update(0.0, true, at(0)));
+        assert!(!own.update(0.0, true, at(20)));
+        // The voice starts in the window ending at 40 ms; the next 20 ms confirm it.
+        assert!(!own.update(SPEAK_RMS * 4.0, true, at(40)));
+        assert!(
+            own.update(SPEAK_RMS * 4.0, true, at(60)),
+            "lit 20 ms after its first level"
+        );
+        assert_eq!(OWN_SPEAK_ON_MS, 20.0);
+    }
+
+    /// Task 8: the own ring goes dark 200 ms after the voice stops.
+    #[test]
+    fn own_speaking_goes_dark_200_ms_after_the_voice_stops() {
+        use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
+        let mut own = OwnSpeaking::default();
+        let t0 = own.since;
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let _ = own.update(SPEAK_RMS * 4.0, true, at(0));
+        assert!(own.update(SPEAK_RMS * 4.0, true, at(20)));
+        assert!(own.update(0.0, true, at(40)), "quiet run starts");
+        assert!(own.update(0.0, true, at(40 + 180)), "held");
+        assert!(!own.update(0.0, true, at(40 + 200)), "dark 200 ms on");
+        assert_eq!(OWN_SPEAK_HOLD_MS, 200.0);
+    }
+
+    /// Task 8: a click shorter than 20 ms lights nothing.
+    #[test]
+    fn a_click_shorter_than_20_ms_lights_nothing() {
+        use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
+        let mut own = OwnSpeaking::default();
+        let t0 = own.since;
+        for (ms, level) in [(0, SPEAK_RMS * 8.0), (20, 0.0), (40, 0.0), (60, 0.0)] {
+            let lit = own.update(level, true, t0 + std::time::Duration::from_millis(ms));
+            assert!(!lit, "lit at {ms} ms");
+        }
+    }
+
+    /// The own device stays lit `OWN_SPEAK_HOLD_MS` after the voice stops, as a remote device does.
     #[test]
     fn own_speaking_holds_for_the_hangover() {
-        use dilla_client::features::voice_prefs::speaking::{SPEAK_HOLD_MS, SPEAK_RMS};
+        use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
         let mut own = OwnSpeaking::default();
         let t0 = own.since;
         let at = |ms: f64| t0 + std::time::Duration::from_secs_f64(ms / 1000.0);
@@ -3285,11 +3336,11 @@ mod tests {
         assert!(own.update(SPEAK_RMS * 2.0, true, at(100.0)));
         assert!(own.update(0.0, true, at(200.0)), "held");
         assert!(
-            own.update(0.0, true, at(200.0 + SPEAK_HOLD_MS - 10.0)),
+            own.update(0.0, true, at(200.0 + OWN_SPEAK_HOLD_MS - 10.0)),
             "held"
         );
         assert!(
-            !own.update(0.0, true, at(200.0 + SPEAK_HOLD_MS + 10.0)),
+            !own.update(0.0, true, at(200.0 + OWN_SPEAK_HOLD_MS + 10.0)),
             "off"
         );
     }

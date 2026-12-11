@@ -1007,6 +1007,8 @@ pub struct Call {
     local_videos: watch::Sender<LocalVideos>,
     /// The level of what the microphone sends ([`Call::local_audio_level`]).
     local_level: watch::Sender<f32>,
+    /// The level of each 20 ms the microphone sends ([`Call::local_speaking_level`]).
+    local_speaking: watch::Sender<f32>,
     shares: Shares,
     app_audio: Arc<Mutex<Option<LocalAppAudio>>>,
     app_audio_ended: mpsc::UnboundedSender<()>,
@@ -1264,6 +1266,7 @@ impl Call {
             videos,
             local_videos: watch::Sender::new(LocalVideos::new()),
             local_level: watch::Sender::new(0.0),
+            local_speaking: watch::Sender::new(0.0),
             shares: Shares::default(),
             app_audio: Arc::default(),
             app_audio_ended,
@@ -1409,7 +1412,11 @@ impl Call {
                 self.input.subscribe(),
                 self.restart.clone(),
             );
-            let tap = (self.muted.clone(), self.local_level.clone());
+            let tap = (
+                self.muted.clone(),
+                self.local_level.clone(),
+                self.local_speaking.clone(),
+            );
             // Frames captured while the join was under way are stale: the feeder starts empty.
             tasks.push(match frames {
                 MicFrames::Device(mut frames) => {
@@ -1596,6 +1603,13 @@ impl Call {
     /// without a microphone. A number only: no audio leaves through it.
     pub fn local_audio_level(&self) -> watch::Receiver<f32> {
         self.local_level.subscribe()
+    }
+
+    /// The level of each 20 ms this device's microphone sends (RMS, 0 to 1), after the voice gate as
+    /// [`Call::local_audio_level`] (a closed gate or a mute reads 0): one change per 20 ms sent, for the own speaking
+    /// ring, which cannot wait for the 100 ms meter window. A number only.
+    pub fn local_speaking_level(&self) -> watch::Receiver<f32> {
+        self.local_speaking.subscribe()
     }
 
     /// The last second of decoded audio from `device` (hex), once it is verified.
@@ -2185,14 +2199,34 @@ pub(crate) fn retry_safe(e: MediaError, sealed: bool) -> MediaError {
 
 /// The level of what the microphone sends (Task 5, session.ts `ownMeter`): the RMS (0 to 1) of each 100 ms, the window
 /// the remote levels are read over ([`read_audio`]).
-#[derive(Default)]
 pub(crate) struct LevelWindow {
     sum: f32,
     samples: usize,
+    /// The window's length in samples.
+    len: usize,
+}
+
+impl Default for LevelWindow {
+    fn default() -> Self {
+        Self::of(RATE as usize / 10)
+    }
 }
 
 impl LevelWindow {
-    /// Adds one frame; answers the window's RMS once it holds 100 ms, and starts the next.
+    fn of(len: usize) -> Self {
+        Self {
+            sum: 0.0,
+            samples: 0,
+            len,
+        }
+    }
+
+    /// The window of the own speaking ring (Task 8): 20 ms, the shortest the ring can use without lighting on a click.
+    pub(crate) fn speaking() -> Self {
+        Self::of(RATE as usize / 50)
+    }
+
+    /// Adds one frame; answers the window's RMS once it holds its length (100 ms), and starts the next.
     pub(crate) fn push(&mut self, frame: &[i16]) -> Option<f32> {
         self.sum += frame
             .iter()
@@ -2202,11 +2236,12 @@ impl LevelWindow {
             })
             .sum::<f32>();
         self.samples += frame.len();
-        if self.samples < RATE as usize / 10 {
+        if self.samples < self.len {
             return None;
         }
         let rms = (self.sum / self.samples as f32).sqrt();
-        *self = Self::default();
+        self.sum = 0.0;
+        self.samples = 0;
         Some(rms)
     }
 }
@@ -2265,6 +2300,9 @@ pub(crate) struct Feeder {
     stage: InputStage,
     input: watch::Receiver<InputConfig>,
     window: LevelWindow,
+    /// The 20 ms window of the own speaking ring, and its newest answer ([`Feeder::take_speaking`]).
+    speak_window: LevelWindow,
+    speaking: Option<f32>,
     muted_before: bool,
     /// Set when the capture switched (another device or noise mode): the stage starts over and measures the new room.
     restart: Arc<AtomicBool>,
@@ -2284,6 +2322,8 @@ impl Feeder {
             stage,
             input,
             window: LevelWindow::default(),
+            speak_window: LevelWindow::speaking(),
+            speaking: None,
             muted_before: false,
             restart,
         }
@@ -2321,17 +2361,25 @@ impl Feeder {
             self.stage.process_samples(samples, voice);
         }
         self.muted_before = muted;
+        if let Some(rms) = self.speak_window.push(samples) {
+            self.speaking = Some(rms);
+        }
         self.window.push(samples)
+    }
+
+    /// The RMS of the last 20 ms sent, once the last [`Feeder::frame`] completed one (every second frame); taken once.
+    pub(crate) fn take_speaking(&mut self) -> Option<f32> {
+        self.speaking.take()
     }
 }
 
 /// Feeds the microphone's 10 ms frames (a device's [`MicFrame`]s or an application's samples) through the [`Feeder`]
-/// into the published source. The level of each 100 ms sent goes to `level`.
+/// into the published source. The level of each 100 ms sent goes to `level`, that of each 20 ms to `speaking`.
 async fn feed_pcm<F: Into<MicFrame>>(
     mut frames: mpsc::Receiver<F>,
     mut feeder: Feeder,
     source: NativeAudioSource,
-    (muted, level): (Arc<AtomicBool>, watch::Sender<f32>),
+    (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<f32>),
 ) {
     while let Some(frame) = frames.recv().await {
         let MicFrame { mut samples, voice } = frame.into();
@@ -2344,6 +2392,9 @@ async fn feed_pcm<F: Into<MicFrame>>(
         }
         if let Some(rms) = feeder.frame(&mut samples, voice, muted.load(Ordering::SeqCst)) {
             level.send_replace(rms);
+        }
+        if let Some(rms) = feeder.take_speaking() {
+            speaking.send_replace(rms);
         }
         let frame = AudioFrame {
             data: samples.into(),
@@ -3212,6 +3263,19 @@ mod edge_tests {
         assert_eq!(window.push(&silent), Some(0.0));
     }
 
+    /// Task 8: the own speaking level is the RMS of each 20 ms sent (two frames), the meter's 100 ms window unchanged.
+    #[test]
+    fn the_own_level_is_the_rms_of_each_20_ms_sent() {
+        let mut window = LevelWindow::speaking();
+        let loud = tone(0.5);
+        assert_eq!(window.push(&loud), None);
+        let rms = window.push(&loud).expect("20 ms");
+        assert!((rms - 0.5 / 2f32.sqrt()).abs() < 0.01, "{rms}");
+        let silent = vec![0i16; 480];
+        assert_eq!(window.push(&silent), None);
+        assert_eq!(window.push(&silent), Some(0.0));
+    }
+
     /// The receive-side first-audio measurement: an edge at each change between quiet and audible frames, none while a
     /// state holds, and never an audible edge for a device whose frames have not authenticated.
     #[test]
@@ -3540,6 +3604,24 @@ mod gate_tests {
     fn feeder(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>) {
         let (feeder, tx, _) = restartable(cfg);
         (feeder, tx)
+    }
+
+    /// Task 8: the feeder answers the meter every 100 ms and the own speaking level every 20 ms, both of what is sent
+    /// (a muted frame reads 0).
+    #[test]
+    fn the_feeder_answers_the_meter_and_the_speaking_level_on_their_own_windows() {
+        let (mut feeder, _tx) = feeder(VAD);
+        let (mut meter, mut speaking) = (0, 0);
+        for _ in 0..10 {
+            let mut f = vec![0i16; 480];
+            if feeder.frame(&mut f, Voice::Unknown, true).is_some() {
+                meter += 1;
+            }
+            if feeder.take_speaking() == Some(0.0) {
+                speaking += 1;
+            }
+        }
+        assert_eq!((meter, speaking), (1, 5));
     }
 
     fn restartable(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>, Arc<AtomicBool>) {
