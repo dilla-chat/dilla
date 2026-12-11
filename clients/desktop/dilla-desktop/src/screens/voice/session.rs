@@ -104,6 +104,14 @@ impl OwnSpeaking {
     /// level either way (a muted microphone reads 0), as the web's runs on its meter whatever the gate says.
     pub fn update(&mut self, rms: f32, sending: bool, now: Instant) -> bool {
         let ms = now.saturating_duration_since(self.since).as_secs_f64() * 1000.0;
+        if rms < 0.0 {
+            // The microphone's feeder ended ([`dilla_media::LEVEL_ENDED`]): no further level comes, so dark at once.
+            *self = Self {
+                since: self.since,
+                ..Self::default()
+            };
+            return false;
+        }
         let voiced = rms >= SPEAK_RMS;
         if self.on {
             if voiced {
@@ -3303,15 +3311,34 @@ mod tests {
         }
     }
 
-    /// Task 8: the own ring is read every 20 ms sent, so it lights within 40 ms of the voice.
+    /// Fix round 2 (M2): a lit ring goes dark at once when the microphone's feeder ends, with no later level to finish
+    /// the quiet count.
     #[test]
-    fn own_speaking_lights_within_40_ms_of_voice() {
+    fn a_lit_own_ring_goes_dark_when_the_feeder_ends() {
+        let mut own = OwnSpeaking::default();
+        let t0 = own.since;
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let _ = own.update(SPEAK_RMS * 4.0, true, at(0));
+        assert!(own.update(SPEAK_RMS * 4.0, true, at(20)), "lit");
+        assert!(
+            !own.update(dilla_media::LEVEL_ENDED, true, at(40)),
+            "the feeder ended: dark at once"
+        );
+        assert!(
+            !own.update(SPEAK_RMS * 4.0, true, at(60)),
+            "and a new run starts from the first level"
+        );
+    }
+
+    /// Task 8: the own ring is read every 20 ms sent, so the voice lights it on the second level.
+    #[test]
+    fn own_speaking_lights_on_the_second_voiced_level() {
         let mut own = OwnSpeaking::default();
         let t0 = own.since;
         let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
         assert!(!own.update(0.0, true, at(0)));
         assert!(!own.update(0.0, true, at(20)));
-        // The voice starts in the window ending at 40 ms; the next 20 ms confirm it.
+        // The voice starts in the window ending at the third level; the next 20 ms confirm it.
         assert!(!own.update(SPEAK_RMS * 4.0, true, at(40)));
         assert!(
             own.update(SPEAK_RMS * 4.0, true, at(60)),

@@ -1607,7 +1607,7 @@ impl Call {
 
     /// The level of each 20 ms this device's microphone sends (RMS, 0 to 1), after the voice gate as
     /// [`Call::local_audio_level`] (a closed gate or a mute reads 0): one change per 20 ms sent, for the own speaking
-    /// ring, which cannot wait for the 100 ms meter window. A number only.
+    /// ring, which cannot wait for the 100 ms meter window ([`LEVEL_ENDED`] once the feeder has ended). A number only.
     pub fn local_speaking_level(&self) -> watch::Receiver<f32> {
         self.local_speaking.subscribe()
     }
@@ -2373,12 +2373,16 @@ impl Feeder {
     }
 }
 
-/// Reads 0 on its watch once dropped: the own speaking level when the microphone's feeder ends.
+/// The own speaking level once the microphone's feeder has ended: below any real level (an RMS is never negative), so
+/// the own ring goes dark at once instead of waiting for a later quiet level that no longer comes.
+pub const LEVEL_ENDED: f32 = -1.0;
+
+/// Reads [`LEVEL_ENDED`] on its watch once dropped: the own speaking level when the microphone's feeder ends.
 struct ZeroOnDrop(watch::Sender<f32>);
 
 impl Drop for ZeroOnDrop {
     fn drop(&mut self) {
-        self.0.send_replace(0.0);
+        self.0.send_replace(LEVEL_ENDED);
     }
 }
 
@@ -2390,7 +2394,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
     source: NativeAudioSource,
     (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<f32>),
 ) {
-    // However this task ends (frames stop, the capture fails, the call aborts it), the own ring reads 0.
+    // However this task ends (frames stop, the capture fails, the call aborts it), the own ring reads ended.
     let speaking = ZeroOnDrop(speaking);
     while let Some(frame) = frames.recv().await {
         let MicFrame { mut samples, voice } = frame.into();
@@ -3287,15 +3291,15 @@ mod edge_tests {
         assert_eq!(window.push(&silent), Some(0.0));
     }
 
-    /// Fix round 1 (m3): when the microphone's feeder ends (a switch, a lost device, the call), the own level reads 0 so a
-    /// lit ring goes dark.
+    /// Fix round 2 (M2): when the microphone's feeder ends (a switch, a lost device, the call), the own level reads the
+    /// "ended" value, which the own ring treats as dark at once (a plain 0 would only start its quiet count).
     #[test]
-    fn the_own_level_reads_zero_when_the_feeder_ends() {
+    fn the_own_level_reads_ended_when_the_feeder_ends() {
         let (tx, rx) = watch::channel(0.3f32);
         let guard = ZeroOnDrop(tx);
         assert_eq!(*rx.borrow(), 0.3);
         drop(guard);
-        assert_eq!(*rx.borrow(), 0.0);
+        assert_eq!(*rx.borrow(), LEVEL_ENDED);
     }
 
     /// The receive-side first-audio measurement: an edge at each change between quiet and audible frames, none while a

@@ -56,7 +56,7 @@ mod tests {
         assert!(!d.update(0.1, 0.0));
         assert!(!d.update(0.0, 30.0));
         assert!(!d.update(0.1, 40.0));
-        assert!(!d.update(0.1, 80.0), "the run restarted at 40 ms");
+        assert!(!d.update(0.1, 80.0), "the run restarted");
         assert!(d.update(0.1, 90.0));
     }
 
