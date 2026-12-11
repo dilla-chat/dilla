@@ -437,10 +437,17 @@ fn named(
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
     let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
+    let channel =
+        |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
     if preview {
-        dilla_client::features::notify::plain_body_with(body, state, community, &text, &role_name)
+        dilla_client::features::notify::plain_body_with(
+            body, state, community, &text, &role_name, &channel,
+        )
     } else {
-        dilla_client::features::notify::named_body_with(body, state, community, &text, &role_name)
+        dilla_client::features::notify::named_body_with(
+            body, state, community, &text, &role_name, &channel,
+        )
     }
 }
 
@@ -756,6 +763,61 @@ mod tests {
         assert_eq!(shown.chars().count(), 120);
         assert!(shown.ends_with("@A"), "{shown}");
         assert!(!shown.contains("<@"));
+    }
+
+    /// A `<#id>` token reads as `#name` for a reader who may see the channel, in the message's community.
+    #[test]
+    fn a_channel_token_shows_as_its_name() {
+        let mut s = world();
+        let ch = dilla_client::state::ChannelId([2; 16]);
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        let body = format!("go to <#{}>!", ch.hex());
+        assert_eq!(preview_text(&s, Some(ch), None, &body), "go to #general!");
+        assert_eq!(body_text(&s, Some(ch), None, &body), "go to #general!");
+        // A DM has no community: nothing resolves.
+        assert_eq!(preview_text(&s, None, None, &body), "go to #unknown!");
+    }
+
+    /// A channel the reader cannot see (no right, or rights not known yet) is "#unknown", with no part of its id.
+    #[test]
+    fn a_channel_the_reader_cannot_see_is_unknown() {
+        let mut s = world();
+        let ch = dilla_client::state::ChannelId([2; 16]);
+        let body = format!("go to <#{}>!", ch.hex());
+        let unknown_bits = preview_text(&s, Some(ch), None, &body);
+        assert_eq!(unknown_bits, "go to #unknown!");
+        assert!(!unknown_bits.contains("0202") && !unknown_bits.contains("general"));
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([8; 16]),
+            policy_version: 0,
+        });
+        let still = preview_text(&s, Some(ch), None, &body);
+        assert_eq!(still, "go to #unknown!");
+        assert!(!still.contains("0202"));
+        // A channel nobody lists is unknown too.
+        let ghost = format!("<#{}>", "ab".repeat(16));
+        assert_eq!(preview_text(&s, Some(ch), None, &ghost), "#unknown");
+    }
+
+    /// An excerpt cut inside a channel token drops the stub, as it does for a mention.
+    #[test]
+    fn a_cut_channel_token_is_dropped() {
+        let s = world();
+        let ch = Some(dilla_client::state::ChannelId([2; 16]));
+        let id = "ab".repeat(16);
+        assert_eq!(
+            preview_text(&s, ch, None, &format!("hi <#{}", &id[..12])),
+            "hi "
+        );
     }
 
     #[test]

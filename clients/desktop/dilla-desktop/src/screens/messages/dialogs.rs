@@ -145,10 +145,11 @@ fn pins_dialog(
         let when = pin_time(pin.ts, ctx.clock);
         let lh = dilla_desktop_ui::text::root_line_height(text::SM);
         let excerpt_group = dilla_desktop_ui::text::next_group();
-        let text_lines: Vec<_> = pin_preview(&pin.excerpt, text::SM, 480.0 - 32.0)
-            .into_iter()
-            .map(|l| line(l, text::SM, lh, color::FG_BODY).group(excerpt_group))
-            .collect();
+        let text_lines: Vec<_> =
+            pin_excerpt_lines(state, channel, &pin.excerpt, text::SM, 480.0 - 32.0)
+                .into_iter()
+                .map(|l| line(l, text::SM, lh, color::FG_BODY).group(excerpt_group))
+                .collect();
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
@@ -335,6 +336,22 @@ pub fn jump_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, c
 /// How many lines of a pinned message the pins dialog shows.
 pub const PIN_PREVIEW_LINES: usize = 3;
 
+/// A pin's excerpt as the lines the dialog shows: its `<@id>` and `<#id>` tokens read as names (`preview_text`, as every
+/// other preview), a channel the reader cannot see as "#unknown".
+fn pin_excerpt_lines(
+    state: &AppState,
+    channel: ChannelId,
+    excerpt: &str,
+    size: Pixels,
+    width: f32,
+) -> Vec<String> {
+    pin_preview(
+        &super::mentions::preview_text(state, Some(channel), None, excerpt),
+        size,
+        width,
+    )
+}
+
 /// A pin's preview (Task 9): the message's own line breaks kept, wrapped to `width` px at `size` at its glyphs' widths
 /// (`text::wrap`: an emoji or a CJK char takes its fallback glyph's width), at most [`PIN_PREVIEW_LINES`] lines; when
 /// there is more, the last shown line ends in "…", whole grapheme clusters dropped before it until it fits `width`.
@@ -428,6 +445,48 @@ mod tests {
         assert_eq!(long.len(), 3);
         assert!(long[2].ends_with('…') && long[2].chars().count() <= 10);
         assert_eq!(at("short", 20.0), ["short"]);
+    }
+
+    /// R5: a pin's excerpt reads its channel tokens as names for a reader who may see the channel and as `#unknown`
+    /// for one who may not, never the id.
+    #[test]
+    fn a_pin_preview_names_its_tokens() {
+        use dilla_client::state::{Channel, ChannelGroupState, Community, CommunityId, UserId};
+        let c = CommunityId([1; 16]);
+        let (here, secret) = (ChannelId([2; 16]), ChannelId([3; 16]));
+        let mut state = AppState::default();
+        state.account.user_id = Some(UserId([9; 16]));
+        state.communities.push(Community {
+            id: c,
+            name: "Midgard".into(),
+            owner: UserId([8; 16]),
+            policy_version: 0,
+        });
+        for (id, name) in [(here, "general"), (secret, "staff")] {
+            state.channels.push(Channel {
+                id,
+                community_id: c,
+                kind: 0,
+                mode: 0,
+                name: name.into(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                slowmode: 0,
+                text_group_id: None,
+                group: ChannelGroupState::Active,
+                private: false,
+            });
+        }
+        let size = gpui::px(PREVIEW_PX);
+        let body = format!("see <#{}> and <#{}>", here.hex(), secret.hex());
+        // The reader's bits are not known: both channels read as unknown, and no id shows.
+        let lines = pin_excerpt_lines(&state, here, &body, size, 1000.0);
+        assert_eq!(lines, ["see #unknown and #unknown"]);
+        // The reader owns the community: both channels show their names.
+        state.communities[0].owner = UserId([9; 16]);
+        let lines = pin_excerpt_lines(&state, here, &body, size, 1000.0);
+        assert_eq!(lines, ["see #general and #staff"]);
     }
 
     /// Review T1-c: a pin of CJK or emoji wraps at its glyphs' widths, so no line is wider than the card, and the "…" cut
