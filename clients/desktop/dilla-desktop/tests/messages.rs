@@ -609,6 +609,23 @@ mod driven {
         assert!(d.element("channel-list").is_none(), "Escape closes it");
     }
 
+    /// Each popup list carries its accessible name: `#` the channels, `@` the people.
+    #[test]
+    fn keyboard_popup_lists_carry_their_accessible_names() {
+        let mut d = launch("mention");
+        d.type_text("composer", "see #ge");
+        d.wait_idle();
+        let tree = d.a11y_tree();
+        assert!(tree.has("ListBox", "channels to link"));
+        assert!(!tree.has("ListBox", "people to mention"));
+        d.press("escape");
+        d.type_focused(" @b");
+        d.wait_idle();
+        let tree = d.a11y_tree();
+        assert!(tree.has("ListBox", "people to mention"));
+        assert!(!tree.has("ListBox", "channels to link"));
+    }
+
     /// Tab walks the area in its order: the composer's field, then whatever follows it.
     #[test]
     fn keyboard_messages_focus_order() {

@@ -990,6 +990,15 @@ pub(crate) fn mention_list(
     }
     // MentionList.css: `box-shadow: var(--shadow-2)`; `d-modal` over `--duration-tab`.
     let panel = div()
+        .id("composer-popup-list")
+        .a11y(
+            Role::ListBox,
+            t(if is_channel_list(options) {
+                "shell.composer.channels"
+            } else {
+                "shell.composer.mentions"
+            }),
+        )
         .w(len(340.))
         .overflow_hidden()
         .bg(color::SURFACE_2)
@@ -1599,7 +1608,6 @@ mod tests {
                 reason: String::new(),
             }],
         );
-        cx.update(crate::install);
         let (composer, vcx) = cx.add_window_view(Composer::new);
         composer.update(vcx, |c, _| {
             c.set_slots(SlotCx {
@@ -1827,7 +1835,6 @@ mod tests {
         use crate::screens::commands::{self, chips};
         cx.update(crate::install);
         let x = ChannelId([1; 16]);
-        cx.update(crate::install);
         let (composer, vcx) = cx.add_window_view(Composer::new);
         composer.update(vcx, |c, _| {
             c.set_slots(SlotCx {
@@ -1893,7 +1900,6 @@ mod tests {
         use dilla_client::state::bot::Conversation;
         cx.update(crate::install);
         let (a, b) = (ChannelId([1; 16]), ChannelId([2; 16]));
-        cx.update(crate::install);
         let (composer, vcx) = cx.add_window_view(Composer::new);
         composer.update(vcx, |c, _| {
             c.set_slots(SlotCx {
