@@ -492,6 +492,65 @@ fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
     bjorn.stop();
 }
 
+/// alpha.32 Task 4: a `<#id>` in a message is a `#name` pill, and a real click on its drawn press area opens that channel
+/// through the shell, as its row in the list does. Björn links #random in #general; Ada, in #general, clicks the pill.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_clicked_channel_pill_opens_the_channel(cx: &mut TestAppContext) {
+    let w = world("t4-channel-pill", 1);
+    let ada = Rc::new(w.start(&w.ada));
+    let bjorn = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bjorn);
+    let community = CommunityId(w.community);
+    let random =
+        w.rt.block_on(bjorn.onboarding().create_channel(
+            community,
+            dilla_client::features::signup::NewChannelKind::Text,
+            "random",
+            None,
+            &[],
+        ))
+        .expect("Björn makes #random");
+    w.wait(&ada, "#random in Ada's list", |s| {
+        s.channel(random).is_some()
+    });
+    w.open(&ada, general);
+    w.open(&bjorn, general);
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, w.community, general);
+    let body = format!("over in <#{}>", random.hex());
+    w.send(&bjorn, general, &body);
+    until(vcx, "the message in Ada's #general", |_| {
+        item(&ada.state().borrow(), general, &body).is_some()
+    });
+    let key = item(&ada.state().borrow(), general, &body)
+        .expect("the message")
+        .key
+        .clone();
+    let pill: &'static str = Box::leak(format!("message-link-{key}-0-0").into_boxed_str());
+    let mut at = None;
+    until(vcx, "the pill's press area", |vcx| {
+        at = vcx.debug_bounds(pill);
+        at.is_some()
+    });
+    let shell = shell_of(&app, vcx);
+    let showing = |vcx: &mut VisualTestContext| {
+        shell.read_with(vcx, |s, _| match s.route() {
+            Route::Channel { channel, .. } => *channel,
+            _ => None,
+        })
+    };
+    assert_eq!(showing(vcx), Some(general));
+    vcx.simulate_click(at.expect("drawn").center(), gpui::Modifiers::none());
+    until(vcx, "#random open", |vcx| showing(vcx) == Some(random));
+    drop(app);
+    bjorn.stop();
+}
+
 /// gpui13 Task 5: opening a DM through the shell's route reads it, and keeps reading what arrives while it is open; a
 /// route that shows no conversation (the DM list, or a DM after a server channel) focuses none, so a message in the
 /// channel left counts as unread. Ada's shell is driven by `navigate`; Björn writes from a headless client.

@@ -27,6 +27,8 @@ use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::tokens::radius;
 
 use super::css::len;
+use dilla_client::state::ChannelId;
+
 use super::markdown::{self, Body};
 use super::ui::MessageUi;
 use crate::strings::t;
@@ -199,12 +201,32 @@ pub fn open(href: &str, cx: &mut App) -> bool {
     true
 }
 
-/// The addresses of the links `parts` hold, in reading order (quotes and formatting included).
+/// A `<#id>` pill's place in the body's links: its token, never shown (the pill shows `#name`, its accessible name is
+/// "channel {name}", and it has no link menu).
+pub(super) fn channel_href(channel: ChannelId) -> SharedString {
+    format!("<#{}>", channel.hex()).into()
+}
+
+/// Opens `channel` through the shell (`MessageUi::open_channel`): a `<#id>` pill's click or Enter.
+fn open_channel(ui: &Entity<MessageUi>, channel: ChannelId, cx: &mut App) {
+    let open = ui.read(cx).open_channel.clone();
+    if let Some(open) = open {
+        open(channel, cx);
+    }
+}
+
+/// The addresses of the links `parts` hold, in reading order (quotes and formatting included). A `<#id>` pill that
+/// opens its channel is one of them ([`channel_href`]): it is pressed and reached by Tab as a link is.
 pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
     fn walk(parts: &[Body], out: &mut Vec<SharedString>) {
         for p in parts {
             match p {
                 Body::Link { href } => out.push(href.clone().into()),
+                Body::Mention(pill) => {
+                    if let Some(channel) = pill.channel {
+                        out.push(channel_href(channel));
+                    }
+                }
                 Body::NamedLink { href, .. } => out.push(href.clone().into()),
                 Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
                 Body::Heading { children, .. } => walk(children, out),
@@ -477,6 +499,7 @@ impl Acts {
         frag: usize,
         href: &SharedString,
         name: &SharedString,
+        channel: Option<ChannelId>,
         x: f32,
         top: f32,
         width: f32,
@@ -498,17 +521,24 @@ impl Acts {
                 cx.stop_propagation();
             })
             .on_click({
-                let href = href.clone();
+                let (ui, href) = (self.ui.clone(), href.clone());
                 // The pointer's click; the keyboard's Enter is the key handler's (a link takes no Space, as a browser's).
                 move |e: &gpui::ClickEvent, _, cx| {
                     if e.is_keyboard() {
                         return;
                     }
                     cx.stop_propagation();
-                    open(&href, cx);
+                    match channel {
+                        Some(channel) => open_channel(&ui, channel, cx),
+                        None => {
+                            open(&href, cx);
+                        }
+                    }
                 }
-            })
-            .on_mouse_down(MouseButton::Right, {
+            });
+        // A channel pill has no link menu (no address to copy or to open in a browser): its right-click is the row's.
+        if channel.is_none() {
+            el = el.on_mouse_down(MouseButton::Right, {
                 let (ui, row, href) = (self.ui.clone(), self.row.clone(), href.clone());
                 move |e, window, cx| {
                     window.prevent_default();
@@ -516,6 +546,7 @@ impl Acts {
                     show_menu(&ui, &row, link, &href, e.position, false, cx);
                 }
             });
+        }
         if self.focused == Some(link)
             && let Some(table) = self.in_table.get().and_then(|t| self.tables.get(t))
             && table.revealed.get() != Some(link)
@@ -550,8 +581,13 @@ impl Acts {
                     let k = &event.keystroke;
                     if k.key == "enter" && !k.modifiers.modified() {
                         cx.stop_propagation();
-                        open(&href_key, cx);
-                    } else if opens_context_menu(k) {
+                        match channel {
+                            Some(channel) => open_channel(&ui, channel, cx),
+                            None => {
+                                open(&href_key, cx);
+                            }
+                        }
+                    } else if channel.is_none() && opens_context_menu(k) {
                         cx.stop_propagation();
                         let at = laid.get().map_or_else(
                             || window.mouse_position(),
@@ -813,6 +849,7 @@ mod tests {
                 me: false,
                 broadcast: false,
                 user: None,
+                channel: None,
             },
         );
         assert_eq!(
@@ -840,6 +877,7 @@ mod tests {
                 me: false,
                 broadcast: false,
                 user: None,
+                channel: None,
             },
         );
         assert_eq!(

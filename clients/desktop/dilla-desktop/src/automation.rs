@@ -2207,6 +2207,7 @@ mod tests {
                         me: false,
                         broadcast: false,
                         user: None,
+                        channel: None,
                     },
                 );
                 let laid = crate::screens::messages::body::layout(&parts, 80., gpui::white());

@@ -156,6 +156,7 @@ fn a_body_is_drawn_from_its_markdown() {
         me: false,
         broadcast: false,
         user: None,
+        channel: None,
     };
     let body_of = |s: &str| parse_markdown(s, &pill);
     assert!(matches!(&body_of("**x**")[0], Body::Strong(_)));

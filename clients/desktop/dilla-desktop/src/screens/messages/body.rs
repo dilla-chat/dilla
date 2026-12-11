@@ -122,6 +122,8 @@ struct Flow {
     hrefs: Vec<gpui::SharedString>,
     /// Each link's accessible name, parallel to `hrefs`: its address, or "text, host" for a named link.
     names: Vec<gpui::SharedString>,
+    /// The links that are `<#id>` pills, by their number, and the channel each opens.
+    channels: Vec<(u16, dilla_client::state::ChannelId)>,
     /// The flow's base font size and the height of its lines (a heading's are its own).
     size: f32,
     lh: f32,
@@ -135,6 +137,7 @@ impl Flow {
             first_link,
             hrefs: Vec::new(),
             names: Vec::new(),
+            channels: Vec::new(),
             size: body_size(),
             lh: body_line(),
         }
@@ -157,6 +160,14 @@ impl Flow {
     /// The address of the body's link `link` (one of this flow's).
     fn href(&self, link: u16) -> &gpui::SharedString {
         &self.hrefs[usize::from(link) - self.first_link]
+    }
+
+    /// The channel link `link` opens, when it is a `<#id>` pill.
+    fn channel(&self, link: u16) -> Option<dilla_client::state::ChannelId> {
+        self.channels
+            .iter()
+            .find(|(l, _)| *l == link)
+            .map(|(_, c)| *c)
     }
 
     /// The number the next link gets, or `None` past the 16-bit limit: such a link is drawn as plain text, so a click can
@@ -307,10 +318,20 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
             }
             Body::Mention(pill) => {
                 let (kind, fg, weight) = pill_look(pill);
+                // A `<#id>` pill the reader may open is a link to its channel (a press area and a tab stop, as a link's);
+                // past the index limit, or `#unknown`, it is a pill that opens nothing.
+                let link = pill.channel.and_then(|channel| {
+                    let link = flow.next_link()?;
+                    flow.hrefs.push(links::channel_href(channel));
+                    flow.names.push(channel_name(pill).into());
+                    flow.channels.push((link, channel));
+                    Some(link)
+                });
                 let st = flow.style(Style {
                     pill: Some(kind),
                     color: fg,
                     weight: weight.unwrap_or(base.weight),
+                    link,
                     ..base
                 });
                 flow.cells.push(Cell::Pad(MENTION_PAD, st));
@@ -413,6 +434,18 @@ fn add_list(
         }
     }
     flow.cells.push(Cell::Break);
+}
+
+/// What a screen reader says for a pill: "channel {name}" for a `<#id>` pill that opens its channel, else its label
+/// (`#unknown` for one that opens nothing).
+fn channel_name(pill: &Pill) -> String {
+    match pill.channel {
+        Some(_) => tf(
+            "channel.pill.a11y",
+            &[("name", pill.label.strip_prefix('#').unwrap_or(&pill.label))],
+        ),
+        None => pill.label.clone(),
+    }
 }
 
 /// `.d-mention`: mine is the mention fill and ink (600); a broadcast is outlined (700 when mine); anyone else is quiet.
@@ -683,6 +716,7 @@ fn draw_line(
                 *frag,
                 flow.href(link),
                 flow.name(link),
+                flow.channel(link),
                 x,
                 top,
                 width,
@@ -1287,7 +1321,7 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
             }
             Body::Mention(pill) => {
                 lead(out, after_block, false);
-                out.push_str(&pill.label);
+                out.push_str(&channel_name(pill));
             }
             Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
                 speak(c, out, after_block);
@@ -1649,6 +1683,7 @@ fn content_key(parts: &[Body], out: &mut String) {
                 text('m', &pill.label, out);
                 let _ = write!(out, "{}{}", u8::from(pill.me), u8::from(pill.broadcast));
                 text('u', pill.user.as_deref().unwrap_or(""), out);
+                let _ = write!(out, "c{:?}", pill.channel.map(|c| c.0));
             }
             Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
                 let tag = match p {
@@ -1907,6 +1942,7 @@ mod tests {
             me: false,
             broadcast: false,
             user: None,
+            channel: None,
         })
     }
 
@@ -2156,6 +2192,7 @@ mod tests {
             me: false,
             broadcast: false,
             user: None,
+            channel: None,
         });
         assert_eq!(copy_text(&[pill]), "@Mira");
         assert_eq!(copy_of("> a quote"), "a quote", "a quote has no marker");
@@ -2203,6 +2240,7 @@ mod tests {
                             me: true,
                             broadcast: false,
                             user: None,
+                            channel: None,
                         }),
                     ]);
                 }
