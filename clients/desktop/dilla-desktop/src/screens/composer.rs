@@ -1709,6 +1709,47 @@ mod tests {
         });
     }
 
+    /// Opens `target`'s grid in a composer on channel X, moves the composer to channel Y, and says whether it is open.
+    fn grid_open_after_a_switch(
+        target: crate::screens::reactions::picker::Target,
+        cx: &mut gpui::TestAppContext,
+    ) -> bool {
+        use crate::screens::reactions::picker;
+        cx.update(crate::install);
+        let (x, y) = (ChannelId([1; 16]), ChannelId([2; 16]));
+        let on = |channel| SlotCx {
+            channel: Some(channel),
+            ..SlotCx::default()
+        };
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        composer.update(vcx, |c, _| c.set_slots(on(x)));
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+        };
+        draw(vcx);
+        vcx.update(|window, cx| {
+            picker::open(target.clone(), &on(x), None, None, window, cx);
+            assert!(picker::is_open(&target, window, cx), "opened in X");
+        });
+        composer.update(vcx, |c, _| c.set_slots(on(y)));
+        draw(vcx);
+        vcx.update(|window, cx| picker::is_open(&target, window, cx))
+    }
+
+    #[gpui::test]
+    fn a_channel_switch_closes_a_message_grid(cx: &mut gpui::TestAppContext) {
+        use crate::screens::reactions::picker::Target;
+        let target = Target::Message { key: "k".into() };
+        assert!(!grid_open_after_a_switch(target, cx));
+    }
+
+    #[gpui::test]
+    fn a_channel_switch_keeps_the_composer_grid(cx: &mut gpui::TestAppContext) {
+        use crate::screens::reactions::picker::Target;
+        assert!(grid_open_after_a_switch(Target::Composer, cx));
+    }
+
     /// CommandPicker.tsx `PickerFrame.top`: a picked command's bar (its description and the keys' hint) is over the
     /// composer's box, in ComposerArea.tsx's `top`, not inside the box with the chips.
     #[gpui::test]
