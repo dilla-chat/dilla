@@ -29,7 +29,7 @@ esac`);
   const run = (env = {}, packages = ['pkg-config', 'libssl-dev']) => {
     const result = spawnSync('bash', [script, ...packages], {
       encoding: 'utf8',
-      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, DILLA_APT_SOURCES_DIR: join(root, 'sources'), ...env },
+      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, DILLA_APT_SOURCES_DIR: join(root, 'sources'), GITHUB_ACTIONS: 'true', ...env },
     });
     const log = join(root, 'apt-get.log');
     return { ...result, aptGet: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [], sources: readdirSync(join(root, 'sources')).sort() };
@@ -75,5 +75,16 @@ test('no package named is still a usage error, before any source is touched', ()
     assert.match(result.stderr, /name at least one package/);
     assert.deepEqual(result.sources, ['microsoft-prod.list']);
     assert.deepEqual(result.aptGet, []);
+  } finally { r.dispose(); }
+});
+
+test("off a CI runner (CI and GITHUB_ACTIONS unset) a developer's Microsoft source is never removed", () => {
+  const r = runner({ 'microsoft-prod.list': MICROSOFT });
+  try {
+    const result = r.run({ GITHUB_ACTIONS: '' });
+    assert.deepEqual(result.sources, ['microsoft-prod.list']);
+    assert.match(result.stdout, /not a CI runner/);
+    // The fake update then fails on the source, as a real one would: only the drop is skipped.
+    assert.equal(result.status, 100);
   } finally { r.dispose(); }
 });

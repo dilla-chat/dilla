@@ -2155,6 +2155,28 @@ test('the desktop-gpui macOS UI check (Layer 3) fails the job, and its cleanup a
   assert.ok(gpuiProblems((text) => { assert.ok(text.includes(upload)); return text.replace(upload, '      - name: Upload the macOS UI shots'); }).some((p) => p.includes('gpui-mac-ui')));
 });
 
+// desktop-sign.yml is main's workflow_run file, but build-mac checks out the gated tag: the mount helper comes from main
+// (a sparse checkout under .ci-main), so a tag cut before the helper existed (alpha.31, cc7f67070) still signs.
+test("the signed release mounts the DMG with main's helper, checked out beside the gated tree", () => {
+  const helper = "      - name: The DMG mount helper, from main\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ github.sha }}\n          path: .ci-main\n          sparse-checkout: scripts/ci-hdiutil.sh\n          sparse-checkout-cone-mode: false\n          persist-credentials: false\n";
+  assert.ok(REAL_GPUI_SIGN.includes(helper), 'the helper checkout as committed');
+  const want = 'must check out main\'s scripts/ci-hdiutil.sh (GPUI_SIGN_HELPER_CHECKOUT) once, before the step that mounts the DMG';
+  // Gone; the tag's own copy used instead; moved after the mount.
+  assertReported(gpuiSignProblems(inJob('build-mac', helper, '')), want);
+  assertReported(gpuiSignProblems((t) => t.replaceAll('bash .ci-main/scripts/ci-hdiutil.sh', 'bash scripts/ci-hdiutil.sh')), 'job "build-mac" lost its pinned step: bash .ci-main/scripts/ci-hdiutil.sh attach');
+  const digests = '      - name: Digests\n';
+  assertReported(gpuiSignProblems((t) => mustChange(t.replace(helper, ''), digests, helper + digests)), want);
+  // Twice; more than the one script; another path; cone mode.
+  assertReported(gpuiSignProblems(inJob('build-mac', helper, helper + helper)), want);
+  for (const [from, to] of [['sparse-checkout: scripts/ci-hdiutil.sh', 'sparse-checkout: scripts'], ['path: .ci-main', 'path: main'], ['sparse-checkout-cone-mode: false', 'sparse-checkout-cone-mode: true']]) {
+    assertReported(gpuiSignProblems(inJob('build-mac', helper, helper.replace(from, to))), 'checks out main (ref: ${{ github.sha }}) other than exactly');
+  }
+  assertReported(gpuiSignProblems(inJob('build-mac', helper, helper.replace('persist-credentials: false', 'persist-credentials: true'))), 'keeps the checkout\'s credentials');
+  // main's code only for the helper: the build checkout still takes the gated commit.
+  assertReported(gpuiSignProblems(inJob('build-mac', '          ref: ${{ needs.gate.outputs.sha }}\n', '          ref: ${{ github.sha }}\n')), 'job "build-mac"');
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+});
+
 // Run 48794135767 (the alpha.31 release gate): `hdiutil attach` answered "Resource temporarily unavailable" seconds after
 // the DMG was made. Every mount and unmount goes through scripts/ci-hdiutil.sh, which retries it (ci-hdiutil.test.mjs).
 test('the DMG is mounted and unmounted through the retrying helper, in the macOS package job and in the signed release', () => {
@@ -2168,9 +2190,12 @@ test('the DMG is mounted and unmounted through the retrying helper, in the macOS
   assert.ok(!gpuiProblems((text) => text.replace(viaHelper, `${viaHelper}  # not a bare hdiutil attach`)).some((p) => p.includes('runs `')));
   const detach = gpuiProblems((text) => text.replace('bash scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil detach "$mount"'));
   assert.ok(detach.some((p) => p.includes('runs `hdiutil detach "$mount"`')), detach.join('\n'));
+  // A flag before the verb is still a bare call; `$#` on the same line does not hide one as a comment would.
+  assert.ok(detach.length > 0 && gpuiProblems((text) => text.replace('bash scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil -quiet detach "$mount"')).some((p) => p.includes('runs `hdiutil -quiet detach')));
+  assert.ok(gpuiProblems((text) => text.replace('bash scripts/ci-hdiutil.sh detach "$mount"', 'echo "$#"; hdiutil detach "$mount"')).some((p) => p.includes('runs `echo "$#"; hdiutil detach')));
   // The signed release: both pins and the bare-call rule.
-  assertReported(gpuiSignProblems(inJob('build-mac', 'bash scripts/ci-hdiutil.sh attach "$mount" "$dmg"', 'hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"')), 'job "build-mac" runs `hdiutil attach');
-  assertReported(gpuiSignProblems(inJob('build-mac', 'bash scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil detach "$mount"')), 'job "build-mac" runs `hdiutil detach');
+  assertReported(gpuiSignProblems(inJob('build-mac', 'bash .ci-main/scripts/ci-hdiutil.sh attach "$mount" "$dmg"', 'hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"')), 'job "build-mac" runs `hdiutil attach');
+  assertReported(gpuiSignProblems(inJob('build-mac', 'bash .ci-main/scripts/ci-hdiutil.sh detach "$mount"', 'hdiutil detach "$mount"')), 'job "build-mac" runs `hdiutil detach');
   // The helper keeps its retry: each pinned line, and the file itself.
   for (const line of HDIUTIL_HELPER_LINES) {
     const problems = checkDesktopGpuiWorkflow(releaseRoot({ 'scripts/ci-hdiutil.sh': (text) => { assert.ok(text.includes(line), line); return text.replace(line, 'true'); } }));
@@ -2880,6 +2905,9 @@ test('a Rust job whose cargo steps run after a failure installs and starts sccac
   assert.ok(noAction.some((p) => p.includes('desktop-gpui.yml: Rust job "gpui"') && p.includes('mozilla-actions/sccache-action') && p.includes('if: ${{ !cancelled() }}')), noAction.join('\n'));
   const noStart = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, start, start.replace('        if: ${{ !cancelled() }}\n', '')) });
   assert.ok(noStart.some((p) => p.includes(`\`${SCCACHE_START}\` step must run with`)), noStart.join('\n'));
+  // No start step at all is reported too.
+  const gone = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, start, '') });
+  assert.ok(gone.some((p) => p.includes(`\`${SCCACHE_START}\` step must run with`)), gone.join('\n'));
   // A narrower guard (the Linux leg only) is not enough either.
   const narrower = sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, start, start.replace('${{ !cancelled() }}', "runner.os == 'Linux' && !cancelled()")) });
   assert.ok(narrower.some((p) => p.includes(`\`${SCCACHE_START}\` step must run with`)), narrower.join('\n'));

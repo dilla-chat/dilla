@@ -58,7 +58,7 @@ esac`);
         PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: root, RUNNER_TEMP: join(root, 'temp'), GITHUB_OUTPUT: output,
         LLVM_DEB_CACHE_DIR: join(root, 'cache'), LLVM_APT_ARCHIVES: join(root, 'archives'), LLVM_KEYRING: join(root, 'keyrings', 'apt-llvm.gpg'),
         LLVM_SOURCE_LIST: join(root, 'sources', 'apt-llvm-23.list'), LLVM_APT_CONF: join(root, 'apt.conf.d'), LLVM_BIN: join(root, 'llvm-bin'),
-        DILLA_APT_SOURCES_DIR: join(root, 'sources'),
+        DILLA_APT_SOURCES_DIR: join(root, 'sources'), GITHUB_ACTIONS: 'true',
       },
     });
     const outputs = Object.fromEntries((existsSync(output) ? readFileSync(output, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => l.split('=')));

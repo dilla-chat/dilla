@@ -1494,7 +1494,7 @@ export const GPUI_MAC_PACKAGE_ALWAYS = ['pkill -9 -f Dilla.app/Contents/MacOS/di
  * Every DMG mount and unmount of desktop-gpui.yml (gpui-mac-package) and desktop-sign.yml (build-mac, the signed release)
  * goes through scripts/ci-hdiutil.sh. Run 48794135767 (the alpha.31 release gate): `hdiutil attach` of the DMG made
  * seconds before answered "Resource temporarily unavailable" (EAGAIN from DiskImages) and failed the job. The helper
- * tries that answer and "Resource busy" again, forces a detach once its tries are spent, and never retries any other
+ * tries that answer and "Resource busy" again, forces a detach that still fails, and never retries any other
  * failure (scripts/ci-hdiutil.test.mjs). A bare `hdiutil attach` or `hdiutil detach` in a run block is refused.
  */
 export const HDIUTIL_HELPER = 'scripts/ci-hdiutil.sh';
@@ -1514,7 +1514,8 @@ export function bareHdiutilProblems(text, file) {
     for (const step of Array.isArray(job?.steps) ? job.steps : []) {
       if (typeof step?.run !== 'string') continue;
       for (const line of step.run.split('\n')) {
-        if (/(?:^|[\s;&|(])hdiutil\s+(?:attach|detach)\b/.test(line.replace(/#.*/, ''))) {
+        // A comment starts at a `#` that begins a word (`$#` and `${#x}` are not one); flags may precede the verb.
+        if (/(?:^|[\s;&|(])hdiutil(?:\s+-\S+)*\s+(?:attach|detach)\b/.test(line.replace(/(?:^|\s)#.*/, ''))) {
           problems.push(`${file}: job "${name}" runs \`${line.trim()}\`; mount and unmount a DMG through \`bash ${HDIUTIL_HELPER}\` (it retries "Resource temporarily unavailable", run 48794135767)`);
         }
       }
@@ -2201,6 +2202,20 @@ export const GPUI_SIGN_STEP_ENV = {
   feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
+/** A workflow_run's own commit: main's head, the commit this workflow file came from. */
+const MAIN_SHA = '${{ github.sha }}';
+/**
+ * build-mac's second checkout (fix round 1 of the alpha.32 Task 7): main's scripts/ci-hdiutil.sh beside the gated tree,
+ * so the DMG mount retries even for a tag cut before the helper existed (desktop-v0.2.0-alpha.31, cc7f67070). Only
+ * that one script, under .ci-main/, before the step that mounts the DMG; the build and the packaging stay the tag's.
+ */
+export const GPUI_SIGN_HELPER_CHECKOUT = {
+  ref: MAIN_SHA,
+  path: '.ci-main',
+  'sparse-checkout': 'scripts/ci-hdiutil.sh',
+  'sparse-checkout-cone-mode': false,
+  'persist-credentials': false,
+};
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
 export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
 
@@ -2221,8 +2236,9 @@ export const GPUI_SIGN_STEPS = {
     'spctl -a -t open --context context:primary-signature -vv "$dmg"',
     'xcrun stapler validate "$dmg"',
     // Through the retrying helper (HDIUTIL_HELPER): run 48794135767's attach met "Resource temporarily unavailable".
-    'bash scripts/ci-hdiutil.sh attach "$mount" "$dmg"',
-    'bash scripts/ci-hdiutil.sh detach "$mount"',
+    // main's copy (GPUI_SIGN_HELPER_CHECKOUT), so a tag cut before the helper existed still signs.
+    'bash .ci-main/scripts/ci-hdiutil.sh attach "$mount" "$dmg"',
+    'bash .ci-main/scripts/ci-hdiutil.sh detach "$mount"',
     "grep -q '^Authority=Developer ID Application: '",
   ],
   'build-win': [
@@ -2362,7 +2378,10 @@ export function checkDesktopGpuiSignWorkflow(root) {
       if (isCheckout(step)) {
         if (step.with?.['persist-credentials'] !== false) fail(`job "${name}" keeps the checkout's credentials; set persist-credentials: false`);
         const ref = step.with?.ref;
-        if (name === 'build-mac' || name === 'build-win') {
+        if (name === 'build-mac' && ref === MAIN_SHA) {
+          // main's DMG mount helper, beside the gated tree: exactly that one script, at exactly that path.
+          if (!drSame(step.with, GPUI_SIGN_HELPER_CHECKOUT)) fail(`job "build-mac" checks out main (ref: ${MAIN_SHA}) other than exactly ${JSON.stringify(GPUI_SIGN_HELPER_CHECKOUT)}`);
+        } else if (name === 'build-mac' || name === 'build-win') {
           if (ref !== GATED_SHA) fail(`job "${name}" must check out ref: ${GATED_SHA} (the gated commit)`);
         } else if (ref !== undefined) fail(`job "${name}" checks out ref ${ref}; it runs main's code only`);
       }
@@ -2373,6 +2392,13 @@ export function checkDesktopGpuiSignWorkflow(root) {
       if (typeof step?.uses === 'string' && step.uses.startsWith('actions/download-artifact@') && (Object.hasOwn(step.with ?? {}, 'run-id') || Object.hasOwn(step.with ?? {}, 'github-token'))) fail(`job "${name}" downloads another run's artifact; only this run's jobs feed the release`);
       if (typeof step?.uses === 'string' && step.uses.startsWith('actions/upload-artifact@') && step.with?.['if-no-files-found'] !== 'error') fail(`job "${name}" uploads an artifact without if-no-files-found: error`);
     });
+    if (name === 'build-mac') {
+      const helper = steps.findIndex((s) => isCheckout(s) && s.with?.ref === MAIN_SHA);
+      const attach = steps.findIndex((s) => String(s?.run ?? '').includes('.ci-main/scripts/ci-hdiutil.sh attach'));
+      if (helper < 0 || attach < 0 || helper > attach || steps.filter((s) => isCheckout(s) && s.with?.ref === MAIN_SHA).length !== 1) {
+        fail('job "build-mac" must check out main\'s scripts/ci-hdiutil.sh (GPUI_SIGN_HELPER_CHECKOUT) once, before the step that mounts the DMG with it');
+      }
+    }
     const all = steps.map(stepText).join('\n');
     for (const pin of GPUI_SIGN_STEPS[name] ?? []) {
       if (!all.includes(pin.replace(/^run: /, '')) || (pin.startsWith('run: ') && !steps.some((s) => s?.run === pin.slice(5)))) fail(`job "${name}" lost its pinned step: ${pin}`);
@@ -2830,7 +2856,7 @@ export function checkSccache(root) {
       // skipped, and the `!cancelled()` wasm build died on "could not execute process `sccache ...`", hiding the cause.
       if (steps.some((step) => compilesRust(step) && /!cancelled\(\)|always\(\)/.test(String(step?.if ?? '')))) {
         for (const [what, step] of [[SCCACHE_ACTION, steps[at]], [SCCACHE_START, steps.find((s) => s?.run === SCCACHE_START)]]) {
-          if (step && String(step.if ?? '').replace(/\s/g, '') !== '${{!cancelled()}}') {
+          if (!step || String(step.if ?? '').replace(/\s/g, '') !== '${{!cancelled()}}') {
             problems.push(`${file}: Rust job "${name}" compiles in a step that runs after a failure, so its \`${what}\` step must run with \`if: \${{ !cancelled() }}\``);
           }
         }

@@ -2,7 +2,7 @@
 # Mounts and unmounts a DMG on a macOS runner, retrying the DiskImages transients.
 #
 #   attach <mountpoint> <dmg>   hdiutil attach -nobrowse -readonly -mountpoint <mountpoint> <dmg>
-#   detach <mountpoint>         hdiutil detach <mountpoint>; once the tries are spent, hdiutil detach -force
+#   detach <mountpoint>         hdiutil detach <mountpoint>; still failing (a transient after its tries, or any other answer), hdiutil detach -force
 #
 # Run 48794135767 (2026-12-11, the desktop-v0.2.0-alpha.31 release gate): `hdiutil attach` of the DMG created and
 # verified seconds before failed with "Resource temporarily unavailable" (EAGAIN: diskimages-helper or diskarbitrationd
