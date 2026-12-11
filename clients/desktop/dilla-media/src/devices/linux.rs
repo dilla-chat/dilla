@@ -414,6 +414,7 @@ mod tests {
         assert_eq!(shown[2].id, "pulseaudio:vendor-virtual");
     }
 
+    // No field marks a node virtual any more: visible() never reads node.virtual, so any ordinary node stands in for one.
     #[test]
     fn a_virtual_source_is_listed_by_its_description() {
         let shown = visible(&[node("logilux_microphone_x", Some("Logilux Microphone"))]);
