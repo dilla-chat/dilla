@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2423] = [
+pub static STRINGS: [(&str, &str); 2425] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1833,6 +1833,8 @@ pub static STRINGS: [(&str, &str); 2423] = [
     ("shell.code.line", "{n} line"),
     ("shell.code.lines", "{n} lines"),
     ("shell.composer.attach", "Attach files (25 MB each)"),
+    ("shell.composer.channels", "channels to link"),
+    ("shell.composer.channelsTitle", "Channels"),
     ("shell.composer.code", "Code block"),
     ("shell.composer.emoji", "Emoji"),
     ("shell.composer.emojiSearch", "Search emoji"),

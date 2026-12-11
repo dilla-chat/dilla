@@ -582,6 +582,33 @@ mod driven {
         );
     }
 
+    /// The channel list opens on `#`, Enter picks the line and the field reads `#general `, and Escape closes it.
+    #[test]
+    fn keyboard_channel_popup_choose_and_escape() {
+        let mut d = launch("mention");
+        let field = |d: &mut Driver| {
+            d.a11y_tree()
+                .find("MultilineTextInput", "message #general")
+                .and_then(|n| n.value.clone())
+                .unwrap_or_default()
+        };
+        assert!(d.element("channel-list").is_none());
+        d.type_text("composer", "see #ge");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_some(), "# opens the list");
+        assert!(d.element("mention-list").is_none());
+        d.press("enter");
+        d.wait_idle();
+        assert_eq!(field(&mut d), "see #general ");
+        assert!(d.element("channel-list").is_none(), "a pick closes it");
+        d.type_focused("#ge");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_some());
+        d.press("escape");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_none(), "Escape closes it");
+    }
+
     /// Tab walks the area in its order: the composer's field, then whatever follows it.
     #[test]
     fn keyboard_messages_focus_order() {

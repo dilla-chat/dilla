@@ -1899,7 +1899,9 @@ impl Render for PaneView {
                         self.mentions.shown(mention_options.len()),
                         cx,
                     ))
-                    .child(crate::screens::messages::probe("mention-list"))
+                    .child(crate::screens::messages::probe(
+                        crate::screens::composer::list_probe(&mention_options),
+                    ))
             }))
             .into_any_element();
         let close_focus = self.close_focus.clone();
