@@ -637,6 +637,23 @@ test('go_temp_files_go_to_a_short_disk_backed_directory', () => {
   assert.ok(existsSync(jobEnv.GOTMPDIR), 'GOTMPDIR was not created');
 });
 
+test('bot_test_hosts_keep_their_data_on_disk_not_in_the_tmp_ram_disk', () => {
+  // A full /tmp tmpfs failed five Bot tests with SQLite "disk I/O error" (alpha.32 ci:local).
+  const saved = process.env.DILLA_E2E_HOST_DATA_ROOT;
+  try {
+    delete process.env.DILLA_E2E_HOST_DATA_ROOT;
+    const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'desktop', env: {}, matrix: {} });
+    assert.equal(jobEnv.DILLA_E2E_HOST_DATA_ROOT, `${jobEnv.GOTMPDIR}/dw`);
+    assert.ok(!jobEnv.DILLA_E2E_HOST_DATA_ROOT.startsWith('/tmp/'), 'the Bot root is still on /tmp');
+    assert.ok(Buffer.byteLength(jobEnv.DILLA_E2E_HOST_DATA_ROOT) <= 30, 'too long for the Bot socket path');
+    process.env.DILLA_E2E_HOST_DATA_ROOT = '/x/dw';
+    const scrubbed = new Runner({}, [], [], {}, {}).baseEnv({ name: 'desktop', env: {}, matrix: {} });
+    assert.equal(scrubbed.DILLA_E2E_HOST_DATA_ROOT, `${jobEnv.GOTMPDIR}/dw`, "the caller's DILLA_ value reached the job");
+  } finally {
+    if (saved === undefined) delete process.env.DILLA_E2E_HOST_DATA_ROOT; else process.env.DILLA_E2E_HOST_DATA_ROOT = saved;
+  }
+});
+
 // ---------------------------------------------------------------- the loopback-only namespace
 
 test('a_job_with_netnsFrom_runs_from_that_step_to_its_end_in_the_loopback_namespace', () => {

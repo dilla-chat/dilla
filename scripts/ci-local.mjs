@@ -286,6 +286,9 @@ export class Runner {
     if (tmp) {
       if (!this.goTmpMade) { mkdirSync(tmp, { recursive: true }); this.goTmpMade = true; }
       env.GOTMPDIR = tmp;
+      // The Bot test hosts' data and sockets (default /tmp/dw) go on the same short disk-backed root: a full /tmp RAM
+      // disk fails their SQLite with "disk I/O error". The host makes `dw` itself, 0700. (scrubEnv drops a caller's DILLA_.)
+      env.DILLA_E2E_HOST_DATA_ROOT = `${tmp}/dw`;
     }
     const ctx = { root: ROOT, runnerTemp: RUNNER_TEMP, jobName: job.name, matrix: job.matrix };
     Object.assign(env, {
