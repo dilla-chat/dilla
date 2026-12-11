@@ -2160,15 +2160,8 @@ impl Engine {
                 continue;
             }
             if let Some(g) = text_group {
-                match join_named(self, expected(g), &mut joins).await? {
-                    JoinStep::Joined => {
-                        // The row this open reported resyncing went (gone, or never finished) and the group was
-                        // joined afresh: that closes the report too.
-                        if std::mem::take(&mut resyncing) {
-                            self.report_membership(g, Membership::Member);
-                        }
-                        return Ok(g);
-                    }
+                match open_afresh(self, expected(g), &mut joins, &mut resyncing).await? {
+                    JoinStep::Joined => return Ok(g),
                     JoinStep::Again => continue,
                 }
             }
@@ -3243,6 +3236,33 @@ async fn open_resync<P: JoinPort>(
                 "E_NOT_MEMBER",
                 "the resync was refused",
             )))
+        }
+    }
+}
+
+/// The open's step when the channel has no row to work on: the named group is joined afresh ([`join_named`]). If this
+/// open reported the group resyncing ([`open_resync`]) and the row then went (gone, or never finished), that report
+/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it for the next ready.
+async fn open_afresh<P: JoinPort>(
+    port: &P,
+    eg: ExpectedGroup,
+    joins: &mut u32,
+    resyncing: &mut bool,
+) -> Result<JoinStep, SyncError> {
+    match join_named(port, eg, joins).await {
+        Ok(JoinStep::Joined) => {
+            if std::mem::take(resyncing) {
+                port.resync_ended(eg.group_id, None).await;
+            }
+            Ok(JoinStep::Joined)
+        }
+        Ok(JoinStep::Again) => Ok(JoinStep::Again),
+        Err(SyncError::Stopped) => Err(SyncError::Stopped),
+        Err(e) => {
+            if std::mem::take(resyncing) {
+                port.resync_ended(eg.group_id, Some(&e)).await;
+            }
+            Err(e)
         }
     }
 }

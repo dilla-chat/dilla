@@ -15,7 +15,7 @@ use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
     JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, epoch_moved,
-    group_info_epoch, join_named, join_one_again, join_retry, open_row, wait_unfrozen,
+    group_info_epoch, join_named, join_one_again, join_retry, open_afresh, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -813,6 +813,53 @@ async fn a_needs_resync_open_rejoined_by_a_background_welcome_reports_member() {
             "member"
         ]
     );
+}
+
+/// Fix round 2 (M1): an open that reported the group resyncing, whose row then went before the next step, joins afresh
+/// and is refused 404 (the device was removed during the wait). The report closes as not-member, and the refusal is
+/// still the open's answer.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_join_refused_after_a_resyncing_report_closes_the_report() {
+    let mut port = Script::new(|n| 10 + n as u64);
+    port.then = Box::new(|| {
+        Err(match refused(404, "E_NOT_FOUND", None) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        })
+    });
+    let eg = ExpectedGroup {
+        group_id: [9; 16],
+        community_id: None,
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    // The open's first step reported resyncing and waited (Again) ...
+    let (mut joins, mut resyncing) = (0, true);
+    port.resync_started(eg.group_id);
+    // ... then the row is gone: the next step joins afresh.
+    let e = open_afresh(&port, eg, &mut joins, &mut resyncing)
+        .await
+        .expect_err("refused");
+    assert_eq!(e.api().map(|a| a.status), Some(404));
+    assert!(!resyncing, "the report is closed");
+    assert_eq!(
+        port.steps(),
+        ["resyncing", "stage@10", "post", "discard", "not-member"]
+    );
+
+    // An open that reported nothing closes nothing.
+    let mut port = Script::new(|n| 10 + n as u64);
+    port.then = Box::new(|| {
+        Err(match refused(404, "E_NOT_FOUND", None) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        })
+    });
+    let (mut joins, mut resyncing) = (0, false);
+    open_afresh(&port, eg, &mut joins, &mut resyncing)
+        .await
+        .expect_err("refused");
+    assert_eq!(port.steps(), ["stage@10", "post", "discard"]);
 }
 
 /// Review minor 2: the refusals a removed member actually gets from the instance (internal/ds resync.go): 404
