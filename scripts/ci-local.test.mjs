@@ -765,14 +765,16 @@ test('cargoBusy sees a cargo under the root, under any spelling of it, and not o
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'dilla-busy-other-')));
   const link = `${root}-link`;
   symlinkSync(root, link);
-  copyFileSync('/bin/sleep', join(root, 'cargo'));
+  symlinkSync('/bin/sh', join(root, 'cargo'));
   mkdirSync(join(root, 'sub'));
-  const child = spawn(join(root, 'cargo'), ['30'], { cwd: join(root, 'sub'), stdio: 'ignore' });
+  const child = spawn(join(root, 'cargo'), ['-c', 'read line'], { cwd: join(root, 'sub'), stdio: ['pipe', 'ignore', 'ignore'] });
   try {
     // Wait until the child is a running `cargo` with its cwd in sub: poll every 20 ms, for at most 5 s.
     const ready = () => {
       try {
-        return readFileSync(`/proc/${child.pid}/comm`, 'utf8').trim() === 'cargo'
+        const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
+        return child.exitCode === null && stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+          && readFileSync(`/proc/${child.pid}/comm`, 'utf8').trim() === 'cargo'
           && realpathSync(`/proc/${child.pid}/cwd`) === join(root, 'sub');
       } catch { return false; }
     };
@@ -780,6 +782,7 @@ test('cargoBusy sees a cargo under the root, under any spelling of it, and not o
       assert.ok(waited < 5000, 'the child never became a running cargo with its cwd in sub within 5 s');
       await new Promise((r) => setTimeout(r, 20));
     }
+    assert.equal(child.exitCode, null, 'the fake cargo exited before the check');
     assert.equal(cargoBusy(root), true);
     assert.equal(cargoBusy(`${root}/`), true);
     assert.equal(cargoBusy(link), true);
