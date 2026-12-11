@@ -336,8 +336,8 @@ pub fn jump_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, c
 /// How many lines of a pinned message the pins dialog shows.
 pub const PIN_PREVIEW_LINES: usize = 3;
 
-/// A pin's excerpt as the lines the dialog shows: its `<@id>` and `<#id>` tokens read as names (`preview_text`, as every
-/// other preview), a channel the reader cannot see as "#unknown".
+/// A pin's excerpt as the lines the dialog shows: its `<@id>` and `<#id>` tokens read as names (`body_text`, the
+/// body's own naming: a joined emoji keeps its joiner), a channel the reader cannot see as "#unknown".
 fn pin_excerpt_lines(
     state: &AppState,
     channel: ChannelId,
@@ -346,7 +346,7 @@ fn pin_excerpt_lines(
     width: f32,
 ) -> Vec<String> {
     pin_preview(
-        &super::mentions::preview_text(state, Some(channel), None, excerpt),
+        &super::mentions::body_text(state, Some(channel), None, excerpt),
         size,
         width,
     )
@@ -487,6 +487,23 @@ mod tests {
         state.communities[0].owner = UserId([9; 16]);
         let lines = pin_excerpt_lines(&state, here, &body, size, 1000.0);
         assert_eq!(lines, ["see #general and #staff"]);
+    }
+
+    /// A pin keeps a joined emoji's ZWJ (body naming), and a hidden channel there still reads `#unknown`.
+    #[test]
+    fn a_pin_keeps_its_joiner_and_hides_a_hidden_channel() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let state = AppState::default();
+        let body = format!("{family} <#{}>", ChannelId([3; 16]).hex());
+        let lines = pin_excerpt_lines(
+            &state,
+            ChannelId([2; 16]),
+            &body,
+            gpui::px(PREVIEW_PX),
+            1000.0,
+        );
+        assert_eq!(lines, [format!("{family} #unknown")]);
+        assert!(!lines[0].contains("0303"));
     }
 
     /// Review T1-c: a pin of CJK or emoji wraps at its glyphs' widths, so no line is wider than the card, and the "…" cut

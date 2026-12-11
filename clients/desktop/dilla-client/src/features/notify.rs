@@ -661,7 +661,8 @@ pub fn visible_channel_name(
     }
     let id = ChannelId(raw);
     let channel = state.channel(id)?;
-    if Some(channel.community_id) != community {
+    // Text and voice channels only: a category is never linked.
+    if channel.kind > 1 || Some(channel.community_id) != community {
         return None;
     }
     let bits = crate::features::roles::viewer_channel_bits(state, id)?;
@@ -813,7 +814,7 @@ fn next_open(text: &str) -> Option<usize> {
 
 /// What follows a `<#` that ends the text without its `>`: the start of an id an excerpt cut.
 fn cut_channel_token(after: &str) -> bool {
-    after.len() < 32
+    after.len() <= 32
         && after
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -821,7 +822,7 @@ fn cut_channel_token(after: &str) -> bool {
 
 /// What follows a `<@` that ends the text without its `>`: the start of an id (or `everyone`, `here`) an excerpt cut.
 fn cut_token(after: &str) -> bool {
-    (after.len() < 32
+    (after.len() <= 32
         && after
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
@@ -1948,6 +1949,100 @@ mod tests {
         assert_eq!(
             plain_body(&format!("hi <#{}", &id[..12]), &state, None, &t),
             "hi "
+        );
+    }
+
+    /// A body cut exactly before the `>` holds the whole id: it is dropped too, for a channel and for a person.
+    #[test]
+    fn a_token_cut_right_before_its_close_is_dropped() {
+        let state = world();
+        let t = text();
+        let id = GENERAL.hex();
+        assert_eq!(
+            plain_body(&format!("hi <#{id}"), &state, Some(COMMUNITY), &t),
+            "hi "
+        );
+        let user = BOB.hex();
+        let shown = plain_body(&format!("hi <@{user}"), &state, Some(COMMUNITY), &t);
+        assert_eq!(shown, "hi ");
+        assert!(!shown.contains(&user));
+    }
+
+    /// The reader's rights resolve and lack `VIEW_CHANNEL` (a private channel, a member who is not the owner): the
+    /// name never shows, in the preview or in the notification.
+    #[test]
+    fn a_resolved_reader_without_view_gets_unknown() {
+        use crate::features::roles::perm::VIEW_CHANNEL;
+        use crate::state::roles::{CommunityAccess, OverwriteSummary, RoleSummary};
+        let everyone = [0xee; 16];
+        let mut state = world();
+        state.communities[0].owner = BOB;
+        state.roles.access.insert(
+            COMMUNITY,
+            CommunityAccess {
+                loaded: true,
+                everyone_id: Some(everyone),
+                ..CommunityAccess::default()
+            },
+        );
+        state.roles.roles.insert(
+            COMMUNITY,
+            vec![RoleSummary {
+                id: everyone,
+                name: "everyone".into(),
+                color: 0,
+                position: 0,
+                hoist: false,
+                mentionable: false,
+                allow: VIEW_CHANNEL,
+                deny: 0,
+                members: 0,
+            }],
+        );
+        state.roles.overwrites.insert(
+            COMMUNITY,
+            HashMap::from([(
+                RANDOM,
+                vec![OverwriteSummary {
+                    kind: 0,
+                    target_id: everyone,
+                    allow: 0,
+                    deny: VIEW_CHANNEL,
+                }],
+            )]),
+        );
+        let t = text();
+        let body = format!("a <#{}> b <#{}>", GENERAL.hex(), RANDOM.hex());
+        // The visible one resolves (the rights are real), the private one does not.
+        let shown = plain_body(&body, &state, Some(COMMUNITY), &t);
+        assert_eq!(shown, "a #general b #unknown");
+        assert!(!shown.contains("random"));
+        let n = Notice {
+            body: format!("see <#{}>", RANDOM.hex()),
+            ..notice(GENERAL, NoticeKind::Mention)
+        };
+        let c = NotifyContext {
+            on_screen: None,
+            ..ctx()
+        };
+        let shown = notification_for(&n, 3, &c, &settings(&[]), &state, &t).unwrap();
+        assert_eq!(shown.body, "see #unknown");
+    }
+
+    /// R1: a category is never linked, so its token reads as unknown even to the owner.
+    #[test]
+    fn a_category_token_is_unknown() {
+        let mut state = world();
+        state.channels[0].kind = 2;
+        let t = text();
+        assert_eq!(
+            plain_body(
+                &format!("<#{}>", GENERAL.hex()),
+                &state,
+                Some(COMMUNITY),
+                &t
+            ),
+            "#unknown"
         );
     }
 
