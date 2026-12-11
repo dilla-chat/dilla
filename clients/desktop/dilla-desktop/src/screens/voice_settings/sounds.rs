@@ -659,7 +659,7 @@ mod tests {
             p.play(SoundKind::Join);
             p
         };
-        // The sound lasts 0.4 s (40 frames); watch about as long, stopping early once a second round is tried.
+        // The join cue lasts about 0.3 s; watch 0.4 s, stopping early once a second round is tried.
         let end = std::time::Instant::now() + Duration::from_millis(400);
         while std::time::Instant::now() < end && host.output_attempts() <= 2 {
             std::thread::sleep(Duration::from_millis(10));

@@ -406,14 +406,12 @@ fn path_start(core: &str, from: usize) -> Option<usize> {
         .map(|p| p + 1)
         .find(|&s| {
             let t = &b[s..];
-            // `is_path(t) || t.contains('\\')`, with "a `/` after the first byte" read off `slash`.
+            // `is_path(t) || t.contains('\\')`, with "a `/` after the first byte" read off `slash`. A `\` at `t[2]`
+            // (`C:\`) is caught by the backslash clause, so the drive clause only checks `/`.
             backslash.is_some_and(|i| i >= s)
                 || (t.first() == Some(&b'/') && slash.is_some_and(|i| i > s))
                 || t.starts_with(b"~/")
-                || (t.len() >= 3
-                    && t[0].is_ascii_alphabetic()
-                    && t[1] == b':'
-                    && (t[2] == b'\\' || t[2] == b'/'))
+                || (t.len() >= 3 && t[0].is_ascii_alphabetic() && t[1] == b':' && t[2] == b'/')
         })
 }
 
