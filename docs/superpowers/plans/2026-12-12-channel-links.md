@@ -191,6 +191,32 @@ arm :308, `pill_look` :419, hit areas ~:681, `content_key` :1640, `speak` :1288,
 - [ ] Implement, then run the unit tests, the named integration tests with `--features automation`, clippy and fmt.
 - [ ] Commit `desktop: a #channel token is a pill that opens its channel`.
 
+### Task 6: The target cap counts each file once (sonnet; Node only)
+
+These are follow-ups from alpha.31's final review (PR #257). Cargo hard-links `target/debug/<bin>` to
+`deps/<bin>-<hash>`, so `filesUnder` counts a multi-link inode once per link. It measured 42.7 GiB over-counted, which
+makes the cap delete about 43 GiB of extra deps that then rebuild.
+
+**Files:** `scripts/ci-local-fs.mjs` (`filesUnder`, `capTarget`), `scripts/ci-local.mjs` (the end-of-run cap),
+`scripts/ci-local.test.mjs`, `docs/dev/ci-local.md`.
+
+**Interfaces:**
+- Sizes count each `(dev, ino)` once.
+- When a file is deleted, the running size drops by its blocks only if its `nlink` was 1. A link whose inode still has
+  other links frees nothing.
+- On the normal path, the end-of-run cap first awaits `runner.waitChildren()`, as the signal path does, so a fail-fast
+  run caps instead of skipping.
+- The dead `now` parameter goes.
+- An invalid `DILLA_TARGET_CAP_GB` logs one warning and uses 200.
+- The ci-local.md paragraph says "superseded builds", not "superseded test binaries".
+
+- [ ] **Tests (RED first):**
+  - `a hard-linked file counts once`: two links to one 1 MiB file are counted as 1 MiB.
+  - `deleting one link of a shared file frees nothing until the last link goes`.
+  - `an invalid cap warns and uses 200`.
+- [ ] Run `node --test scripts/ci-local.test.mjs` and `npm run check:ci`.
+- [ ] Commit `ci: the target cap counts a hard-linked file once`.
+
 ### Task 5: Release alpha.32 (haiku; last)
 
 - [ ] Bump `D/dilla-desktop/Cargo.toml` and the Cargo.lock `dilla-desktop` line to `0.2.0-alpha.32`.
@@ -202,4 +228,5 @@ arm :308, `pill_look` :419, hit areas ~:681, `content_key` :1640, `speak` :1288,
   - a "Please check" line: "link a private channel and read it as a member who cannot see it";
   - `Wire: 7`.
 - [ ] Run `npm run check:release-notes` and `cargo metadata --locked --format-version 1 >/dev/null`.
+- [ ] Add a notes line under the bullets: "Local CI counts each built file once when it keeps `target/` under its cap." This is for contributors, so put it in the doc rather than the user notes if `check:release-notes` objects.
 - [ ] Commit `desktop: alpha.32`.
