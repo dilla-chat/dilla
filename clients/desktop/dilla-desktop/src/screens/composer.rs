@@ -963,6 +963,7 @@ const AREA_PAD_X: f32 = 16.0;
 /// The paused line under the box: why nothing can be sent (`name` is the channel's, for the read-only line).
 fn paused_line(blocked: Blocked, name: &str, clock: crate::screens::shell::Clock) -> String {
     match blocked {
+        Blocked::CannotSend => tf("chperm.cannotSend", &[("name", name)]),
         Blocked::ReadOnly => tf("announce.readOnly", &[("name", name)]),
         Blocked::TimedOut(expires) => tf(
             "shell.composer.timedOut",
