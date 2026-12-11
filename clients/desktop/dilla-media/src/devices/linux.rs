@@ -45,6 +45,7 @@ pub(crate) fn visible(nodes: &[ServerNode]) -> Vec<Device> {
 }
 
 /// The id of a default node, or `None` when the server names none (an absent or empty name).
+#[cfg(target_os = "linux")]
 fn default_id(name: Option<&std::ffi::CStr>) -> Option<String> {
     name.filter(|n| !n.is_empty())
         .map(|n| node_id(&n.to_string_lossy()))
@@ -421,6 +422,7 @@ mod tests {
         assert_eq!(shown[0].id, "pulseaudio:logilux_microphone_x");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_empty_default_name_is_no_default() {
         assert_eq!(default_id(Some(c"")), None);
