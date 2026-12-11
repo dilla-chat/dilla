@@ -479,6 +479,43 @@ test('F3: two runs racing for one stale lock: exactly one wins', async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('F3b: breaking a stale lock never removes a live one that replaced it', async () => {
+  // The interleaving behind F3's "lost lost won lost won lost" under a loaded ci:local, forced: run C judges the stale
+  // lock dead, then run A breaks it and takes the lock (live), and while C acts a fourth run D claims any moment the name
+  // is empty. A's lock must survive, and C must lose. (fs is patched through syncBuiltinESMExports, so the named
+  // imports in ci-local-fs.mjs see the wrappers.)
+  const fs = (await import('node:module')).createRequire(import.meta.url)('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const dir = scratch();
+  const path = join(dir, 'z.lock');
+  const me = { pid: process.pid, start: processStart(process.pid) };
+  writeFileSync(path, JSON.stringify({ pid: deadPid(), start: '1', token: 'S' }));
+  const live = (token) => JSON.stringify({ ...me, token });
+  const orig = { linkSync: fs.linkSync, renameSync: fs.renameSync };
+  let swapped = false;
+  const swapInA = () => {
+    if (swapped) return;
+    swapped = true;
+    fs.unlinkSync(path);
+    writeFileSync(path, live('A'));
+  };
+  const dClaims = () => { if (!fs.existsSync(path)) writeFileSync(path, live('D'), { flag: 'wx' }); };
+  fs.renameSync = (from, to) => { if (from === path) swapInA(); orig.renameSync(from, to); dClaims(); };
+  fs.linkSync = (from, to) => { if (to === `${path}.break`) swapInA(); dClaims(); return orig.linkSync(from, to); };
+  syncBuiltinESMExports();
+  let got;
+  try {
+    got = tryLock(dir, 'z');
+  } finally {
+    Object.assign(fs, orig);
+    syncBuiltinESMExports();
+  }
+  assert.ok(swapped, 'the test never reached the break');
+  assert.equal(got, null, 'C took a lock a live run holds');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'A', "the live run's lock was removed or replaced");
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('F4: the port probe reports a port something already binds, and a free one as free', async () => {
   const srv = createServer();
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));

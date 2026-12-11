@@ -112,9 +112,10 @@ export function lockDir(dir, { uid = process.getuid(), stat = lstatSync } = {}) 
 /**
  * Takes the lock file `<dir>/<name>.lock` for this process, or returns null while another live process holds it.
  * The claim is atomic (a fully written owner file hard-linked into place, which fails if the name exists). A holder
- * that is gone (pid dead, or reused by a process that started later) is taken over by renaming its file to a name of
- * our own (one renamer wins) and checking that what was renamed is the stale owner we judged; a live lock renamed by
- * mistake is linked back. A lock that cannot be read or moved (another user's) counts as held.
+ * that is gone (pid dead, or reused by a process that started later) is broken by one run at a time, under a
+ * `<name>.lock.break` file claimed the same atomic way: it re-reads the lock, removes it only if it is still the dead
+ * owner, and the runs race to link again. A run that finds a break in progress counts the lock as held. A lock that
+ * cannot be read or removed (another user's) counts as held.
  */
 export function tryLock(dir, name, info = {}, self = { pid: process.pid, start: processStart(process.pid) }) {
   const path = join(dir, `${name}.lock`);
@@ -136,22 +137,28 @@ export function tryLock(dir, name, info = {}, self = { pid: process.pid, start: 
         continue;
       }
       if (ownerAlive(owner)) return null;
-      const claim = `${path}.${token}.stale`;
+      // Break the stale lock under `<name>.lock.break`: one breaker at a time, and it never moves a live lock. (Renaming
+      // the lock aside and linking a live one back left the name empty for a moment, and a fourth run took it while
+      // the live owner still believed it held the lock: two winners.)
+      const brk = `${path}.break`;
       try {
-        renameSync(path, claim);
+        linkSync(tmp, brk);
       } catch (e) {
-        if (e.code === 'ENOENT') continue;
         if (e.code === 'EPERM' || e.code === 'EACCES') return null;
-        throw e;
-      }
-      const moved = readOwner(claim);
-      if (moved?.token !== owner.token) {
-        // A live lock was created between the read and the rename: put it back, unless a third run holds the name now.
-        try { linkSync(claim, path); } catch { /* the name is held again */ }
-        unlinkSync(claim);
+        if (e.code !== 'EEXIST') throw e;
+        // Another run is breaking it right now (microseconds), or one died mid-break: clear a break older than 10 s.
+        try { if (Date.now() - lstatSync(brk).mtimeMs > 10_000) unlinkSync(brk); } catch { /* gone already */ }
         return null;
       }
-      unlinkSync(claim);
+      try {
+        // Still the owner we judged dead? Only a breaker removes another run's lock, and we are the only breaker.
+        if (JSON.stringify(readOwner(path)) === JSON.stringify(owner)) unlinkSync(path);
+      } catch (e) {
+        if (e.code === 'EPERM' || e.code === 'EACCES') return null;
+        if (e.code !== 'ENOENT') throw e;
+      } finally {
+        if (readOwner(brk)?.token === token) rmSync(brk, { force: true });
+      }
     }
     return null;
   } finally {
