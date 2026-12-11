@@ -257,7 +257,7 @@ through `SpeakingDetector` (50 ms on, 300 ms hold), and published to the state a
   - `Call::local_speaking_level() -> watch::Receiver<f32>`: the RMS of each 20 ms the mic sends, after the voice gate
     as today, so a closed gate reads 0.
   - `local_audio_level`'s 100 ms window stays for the meters.
-  - `OwnSpeaking` uses `OWN_SPEAK_ON_MS = 20.0` and `OWN_SPEAK_HOLD_MS = 200.0`.
+  - `OwnSpeaking` uses `OWN_SPEAK_ON_LEVELS = 2` (the ring lights on the 2nd consecutive voiced level) and `OWN_SPEAK_HOLD_MS = 200.0`.
   - The desktop wakes on that watch's change, not on the 25 ms tick, and an own-speaking flip reaches the state at
     once, without the 100 ms publish throttle.
   - Remote rings are unchanged.

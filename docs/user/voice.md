@@ -52,7 +52,7 @@ The `bot` tag stays as a word after the name. Whoever is speaking has a green ri
 list and on their tile.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
-microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light the same way, only while your microphone is really sending: never
+microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light almost at once and go dark about a fifth of a second after you stop, only while your microphone is really sending: never
 while you are muted, deafened or paused, or while push to talk is up, and no dot lights for anyone while
 the call is paused for you. When a person's audio is not playing for you (you are deafened, or their volume for you is
 0 %), the dot follows the instance's own report instead, which is about a second behind.
