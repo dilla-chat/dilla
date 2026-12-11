@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -810,4 +810,55 @@ test('the cap follows no symlink', () => {
   assert.equal(r.skipped, 'symlink');
   assert.deepEqual(readdirSync(outside), ['keep']);
   for (const d of [root, root2, outside]) rmSync(d, { recursive: true, force: true });
+});
+
+test('a hard-linked file counts once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dilla-cap-'));
+  const deps = join(root, 'target', 'debug', 'deps');
+  mkdirSync(deps, { recursive: true });
+  writeFileSync(join(deps, `app-${H1}`), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(deps, `app-${H1}`), join(root, 'target', 'debug', 'app'));
+  const r = capTarget({ root, capBytes: 10 * 1024 * KIB, busy: () => false });
+  assert.ok(r.before >= 1024 * KIB && r.before < 1.5 * 1024 * KIB, `counted ${r.before}`);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('deleting one link of a shared file frees nothing until the last link goes', () => {
+  const old = new Date(Date.now() - 1000 * 1000);
+  const roots = [];
+  const make = () => {
+    const root = mkdtempSync(join(tmpdir(), 'dilla-cap-'));
+    roots.push(root);
+    const deps = join(root, 'target', 'debug', 'deps');
+    mkdirSync(deps, { recursive: true });
+    return { root, deps };
+  };
+  // 1 MiB shared by a and b, plus c of 64 KiB: the cap of 100 KiB is met only once both links of the shared file go.
+  const one = make();
+  writeFileSync(join(one.deps, 'a'), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(one.deps, 'a'), join(one.deps, 'b'));
+  writeFileSync(join(one.deps, 'c'), Buffer.alloc(64 * KIB, 1));
+  utimesSync(join(one.deps, 'a'), old, old);
+  const r = capTarget({ root: one.root, capBytes: 100 * KIB, busy: () => false });
+  assert.deepEqual(readdirSync(one.deps), ['c']);
+  assert.ok(r.after <= 100 * KIB && r.after > 0);
+  // Removing the first link frees nothing, so the second must go too although the cap is far above the file's size.
+  const two = make();
+  writeFileSync(join(two.deps, 'a'), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(two.deps, 'a'), join(two.deps, 'b'));
+  utimesSync(join(two.deps, 'a'), old, old);
+  capTarget({ root: two.root, capBytes: 512 * KIB, busy: () => false });
+  assert.deepEqual(readdirSync(two.deps), []);
+  for (const d of roots) rmSync(d, { recursive: true, force: true });
+});
+
+test('an invalid cap warns and uses 200', () => {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 200 * 2 ** 30);
+  assert.equal(warnings.length, 2);
+  assert.equal(targetCapBytes({}, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '0' }, warn), 0);
+  assert.equal(warnings.length, 2);
 });

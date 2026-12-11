@@ -1004,6 +1004,8 @@ async function main() {
   }
 
   await runner.run();
+  // A fail-fast run may leave killed steps still exiting: cap once their processes are gone, as the signal path does.
+  await runner.waitChildren();
   runner.cleanupSync();
   capNow();
   console.log(`\n${runner.summary()}`);

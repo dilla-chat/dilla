@@ -293,10 +293,13 @@ export async function busyPorts(from, to, { udp = false } = {}) {
 const GIB = 2 ** 30;
 
 /** The cap in bytes from DILLA_TARGET_CAP_GB (default 200 GiB); 0 means no cap. */
-export function targetCapBytes(env = process.env) {
+export function targetCapBytes(env = process.env, warn = console.warn) {
   const raw = env.DILLA_TARGET_CAP_GB;
-  const gb = raw === undefined || raw === '' ? 200 : Number(raw);
-  return Number.isFinite(gb) && gb >= 0 ? gb * GIB : 200 * GIB;
+  if (raw === undefined || raw === '') return 200 * GIB;
+  const gb = Number(raw);
+  if (Number.isFinite(gb) && gb >= 0) return gb * GIB;
+  warn('target cap: DILLA_TARGET_CAP_GB is not a number of GiB (0 or more); using 200');
+  return 200 * GIB;
 }
 
 /**
@@ -332,7 +335,10 @@ function isLink(p, fs) {
   try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
 }
 
-/** Every file under `dir` as { path, blocks, mtimeMs }, where blocks is the disk use in bytes (st_blocks * 512). */
+/**
+ * Every file under `dir` as { path, blocks, mtimeMs, key, nlink }, where blocks is the disk use in bytes (st_blocks * 512)
+ * and key names the inode (dev:ino): the links of one inode share a key, so a caller counts it once.
+ */
 function filesUnder(dir, fs) {
   const out = [];
   if (isLink(dir, fs)) return out;
@@ -344,7 +350,7 @@ function filesUnder(dir, fs) {
       let st;
       try { st = fs.lstatSync(path); } catch { continue; }
       if (st.isDirectory()) walk(path);
-      else out.push({ path, blocks: st.blocks * 512, mtimeMs: st.mtimeMs });
+      else out.push({ path, blocks: st.blocks * 512, mtimeMs: st.mtimeMs, key: `${st.dev}:${st.ino}`, nlink: st.nlink });
     }
   };
   walk(dir);
@@ -357,26 +363,43 @@ function filesUnder(dir, fs) {
  * target/debug/deps and target/debug/examples, oldest first. It never touches target/ci-local, target/release or
  * anything else. A running cargo (busy()) makes it change nothing.
  */
-export function capTarget({ root, capBytes, busy, now = Date.now(), fs = nodeFs }) {
-  void now;
+export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const target = join(root, 'target');
   if (isLink(target, fs) || isLink(join(target, 'debug'), fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
-  const sizeOf = () => filesUnder(target, fs).reduce((a, f) => a + f.blocks, 0);
+  // Each inode counts once, however many links to it the tree holds.
+  const uniqueSize = (files) => {
+    const seen = new Set();
+    let total = 0;
+    for (const f of files) {
+      if (seen.has(f.key)) continue;
+      seen.add(f.key);
+      total += f.blocks;
+    }
+    return total;
+  };
+  const sizeOf = () => uniqueSize(filesUnder(target, fs));
   const before = sizeOf();
   if (capBytes <= 0 || before <= capBytes) return { before, after: before, removed: 0 };
   if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
   let size = before;
   let removed = 0;
+  // Links each inode still has: removing a link frees the blocks only when it was the last one.
+  const links = new Map();
+  const unlinked = (f) => {
+    const left = (links.get(f.key) ?? f.nlink) - 1;
+    links.set(f.key, left);
+    if (left <= 0) size -= f.blocks;
+  };
   const drop = (f) => {
     fs.rmSync(f.path, { force: true });
-    size -= f.blocks;
+    unlinked(f);
     removed++;
   };
   const debug = join(target, 'debug');
   const incremental = filesUnder(join(debug, 'incremental'), fs);
   if (incremental.length > 0 && !isLink(join(debug, 'incremental'), fs)) {
     fs.rmSync(join(debug, 'incremental'), { recursive: true, force: true });
-    size -= incremental.reduce((a, f) => a + f.blocks, 0);
+    for (const f of incremental) unlinked(f);
     removed += incremental.length;
   }
   const deps = filesUnder(join(debug, 'deps'), fs);

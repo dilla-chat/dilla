@@ -112,11 +112,11 @@ commit, so commit before the run that gates your push. go-release builds the rel
 browser client, so it needs no `internal/web/dist` and has no snapshot step.
 
 The run keeps `target/` under a cap of 200 GiB, once before the first job and once when the run ends (or is
-interrupted). It removes `target/debug/incremental`, then superseded test binaries in `target/debug/deps` (all but the
+interrupted). It removes `target/debug/incremental`, then superseded builds in `target/debug/deps` (all but the
 newest build of each name), then the oldest files in `deps` and `examples`, and stops as soon as the size fits. It never
 touches `target/ci-local` or `target/release`, and it skips the cap while a `cargo` or `rustc` runs under the repo.
 `DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns it off. `npm run target:cap` applies the same cap by hand; run it
-after your cargo work.
+after your cargo work. Hard-linked files (cargo links `target/debug/<bin>` to its `deps` copy) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 200.
 
 The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.md`.
 
