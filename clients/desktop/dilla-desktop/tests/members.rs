@@ -835,6 +835,204 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
     drop(app);
 }
 
+/// Role display options (2026-12-12), through the shipping window against a real dillad: a manager holding "vip" (not
+/// shown separately) opens Server settings > Roles > vip. The member list has no group for vip; a click on the editor's
+/// "show separately" box saves a hoist patch, the box shows as checked, and the list now has a group headed by vip with
+/// her in it, with no restart. A second click takes the group away again.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::members::{GroupKind, member_groups};
+    use dilla_client::features::roles::perm;
+    use dilla_desktop::router::{Route, ServerSection};
+    use dilla_desktop::screens::members::roles::status;
+    use std::rc::Rc;
+    use support::world;
+
+    cx.executor().allow_parking();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let within = Duration::from_secs(30);
+    let host = world::start_host("role-display-ui", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let (olof, ada) = rt.block_on(async {
+        let olof = world::sign_up(&host, &invite, "olof", "Olof", "role-display-ui").await;
+        let ada = world::sign_up(&host, &invite, "ada", "Ada", "role-display-ui").await;
+        (olof, ada)
+    });
+    let c = CommunityId(world::community(&host, &olof, "crew", &[&ada]));
+    world::clear_session(&olof);
+    world::clear_session(&ada);
+    let owner = rt.block_on(world::start(&olof));
+    let client = rt.block_on(world::start(&ada));
+    let vip = rt.block_on(async {
+        world::wait_for(&owner, within, "the member list", |s| {
+            s.members.get(&c).is_some_and(|m| m.len() == 2)
+        })
+        .await;
+        owner.roles().load_access(c).await.unwrap();
+        // vip ranks below mods, the role that lets her manage roles.
+        let vip = owner
+            .roles()
+            .create_role(c, "vip", 0x5A_A8E6, false, false, perm::VIEW_CHANNEL)
+            .await
+            .unwrap();
+        let mods = owner
+            .roles()
+            .create_role(
+                c,
+                "mods",
+                0,
+                false,
+                false,
+                perm::VIEW_CHANNEL | perm::MANAGE_ROLES,
+            )
+            .await
+            .unwrap();
+        for role in [vip, mods] {
+            owner
+                .roles()
+                .grant_role(c, UserId(ada.user_id), role)
+                .await
+                .unwrap();
+        }
+        for _ in 0..40 {
+            let _ = client.members().open(c).await;
+            let _ = client.roles().load_access(c).await;
+            let a = client.state().borrow().roles.access_of(c);
+            let holds = client
+                .state()
+                .borrow()
+                .members
+                .get(&c)
+                .is_some_and(|m| m.iter().any(|m| m.role_ids.contains(&vip)));
+            if a.loaded && a.manage_roles && holds {
+                return vip;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("ada's access and her vip role");
+    });
+    // The member list's groups, as the list draws them: the role headings of the groups that have people in them.
+    let headings = |client: &dilla_client::Client| -> Vec<(Vec<u8>, usize)> {
+        let s = client.state().borrow().clone();
+        let owner_id = s.communities.iter().find(|x| x.id == c).unwrap().owner;
+        member_groups(
+            s.members.get(&c).unwrap(),
+            s.roles.roles_of(c),
+            owner_id,
+            s.account.user_id,
+            s.people.presence.get(&c),
+        )
+        .into_iter()
+        .filter(|g| g.kind == GroupKind::Role && !g.members.is_empty())
+        .map(|g| (g.role.unwrap().id.to_vec(), g.members.len()))
+        .collect()
+    };
+    assert_eq!(headings(&client), vec![], "no group for vip yet");
+
+    let cfg = ada.cfg.clone();
+    let root = cfg
+        .data_dir
+        .parent()
+        .and_then(|d| d.parent())
+        .unwrap()
+        .to_path_buf();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(root), ada.kc.clone());
+    launch.shipping = false;
+    launch.resume = false;
+    let client = Rc::new(client);
+    launch.handoff = Some(client.clone());
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    let w = gpui::VisualContext::window_handle(vcx).window_id();
+    let pump = |vcx: &mut gpui::VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    for _ in 0..5 {
+        pump(vcx);
+    }
+    app.update_in(vcx, |a, window, cx| {
+        a.open_route(
+            &Route::ServerSettings {
+                community: c,
+                section: Some(ServerSection::Roles),
+            },
+            window,
+            cx,
+        );
+    });
+    let until = |vcx: &mut gpui::VisualTestContext,
+                 what: &str,
+                 done: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            pump(vcx);
+            if done(vcx) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what} (status {:?})",
+                vcx.update(|_, cx| status(w, cx))
+            );
+        }
+    };
+    let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let at = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+    };
+    until(vcx, "the roles section", &|vcx| {
+        vcx.debug_bounds("role-new").is_some()
+    });
+    // Open vip (the editor opens the top role, mods, first).
+    vcx.update(|_, cx| dilla_desktop::screens::members::roles::select_role(w, vip, cx));
+    until(vcx, "both boxes, enabled and unchecked", &|vcx| {
+        vcx.debug_bounds("role-opt-hoist").is_some()
+            && vcx.debug_bounds("role-opt-mentionable").is_some()
+    });
+
+    click(vcx, "role-opt-hoist");
+    until(vcx, "the box checked", &|vcx| {
+        vcx.debug_bounds("role-opt-hoist-on").is_some()
+    });
+    let mut shown = Vec::new();
+    for _ in 0..80 {
+        pump(vcx);
+        shown = headings(&client);
+        if !shown.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        shown,
+        vec![(vip.to_vec(), 1)],
+        "vip has its own section, with her in it"
+    );
+
+    click(vcx, "role-opt-hoist-on");
+    let mut gone = false;
+    for _ in 0..80 {
+        pump(vcx);
+        if headings(&client).is_empty() && vcx.debug_bounds("role-opt-hoist").is_some() {
+            gone = true;
+            break;
+        }
+    }
+    assert!(gone, "switching it off takes the section away again");
+    owner.stop();
+    drop(app);
+}
+
 /// T28 parity review I3: every server-settings fixture's viewer is offered the route's section (registry.ts
 /// `visible`), so neither side falls back to another section (the b world of moderation-log drew Members).
 #[test]

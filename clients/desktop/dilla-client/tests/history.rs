@@ -1318,7 +1318,9 @@ async fn an_oversized_offer_is_refused_before_download() {
 /// Ada's share of Eir's request is stored but not reported done (held), and Eir's import waits before it reads the
 /// request. The host's clock then moves past the claim: the request is open again and names no claimant, so Ada is no
 /// longer its claimant. Eir's import goes on and ignores Ada's envelope. Answers the group DM, Ada's done hold (Ada's
-/// share is still held there) and Eir's counts.
+/// share is still held there) and Eir's counts. The clock jump also trips the instance's liveness sweep, which closes
+/// every socket for good: Eir's next READY may unpark the envelope and check it again (`receive::on_ready`, up to
+/// `MAX_ATTEMPTS` checks), so it can be ignored more than once.
 async fn lapsed_share(tag: &str) -> (GroupDm, dilla_client::features::history::share::Hold) {
     let g = group_dm(tag, true).await;
     let done = g.a.history().hold_before_done();
@@ -1338,9 +1340,16 @@ async fn lapsed_share(tag: &str) -> (GroupDm, dilla_client::features::history::s
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
 async fn an_envelope_from_a_non_claimant_is_ignored() {
     let (g, done) = lapsed_share("t26-not-claimant").await;
-    assert_eq!(
-        imports(&g.e),
-        BTreeMap::from([("NOT_CLAIMANT".to_owned(), 1)])
+    // A READY after the clock jump may check the parked envelope again; each check ignores it before any download.
+    let counts = imports(&g.e);
+    assert!(
+        counts.keys().all(|k| k == "NOT_CLAIMANT"),
+        "every outcome is NOT_CLAIMANT: {counts:?}"
+    );
+    let ignored = counts.get("NOT_CLAIMANT").copied().unwrap_or(0);
+    assert!(
+        (1..=3).contains(&ignored),
+        "ignored once, or again on a later READY: {counts:?}"
     );
     assert_eq!(g.e.history().parts_fetched(), 0, "nothing was downloaded");
     assert!(nothing_shared(&g.e, g.dm), "nothing was imported");
