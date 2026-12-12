@@ -136,6 +136,20 @@ pub struct LocalShare {
     pub screen_audio: bool,
 }
 
+/// The camera on its way up ("camera on takes forever", 2026-12-12): from the press until its track is published, so the
+/// camera button answers the press at once and a second press cancels instead of opening it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraStart {
+    /// Not starting: the camera is off, or up ([`LocalShare::camera`]).
+    #[default]
+    Idle,
+    /// The camera is opening, until its first frame.
+    Opening,
+    /// The camera sends frames to the own tile only, while the instance's sharing slot and the track's publish are
+    /// asked for.
+    Preview,
+}
+
 /// The user a tile of an unidentified stream carries (the web's `userId ''`): nobody known, no name.
 pub const STRANGER_USER: UserId = UserId([0xff; 16]);
 
@@ -193,6 +207,8 @@ pub struct VoiceState {
     /// The remote devices a screen stream is arriving from: their screen tile needs it, not the voice list's flag.
     pub screen_streams: BTreeSet<DeviceId>,
     pub share: LocalShare,
+    /// The camera on its way up.
+    pub camera_start: CameraStart,
     /// The last media notice, until the person dismisses it.
     pub notice: Option<VoiceNotice>,
     /// `voice-moderation`: each community's server-muted and server-deafened members (a [`moderation`] bit set), read from

@@ -605,19 +605,23 @@ pub(super) fn draw(
         .flex()
         .gap(px(m::ACTION_GAP))
         .h(px(m::ACTION_ROW_H))
-        .child(action(
-            "voice-dock-camera",
-            IconName::Video,
-            t("voice.cameraOn"),
-            state.voice.share.camera,
-            ShareKind::Camera,
-            live,
-        ))
+        .child({
+            let (on, opening) =
+                super::session::camera_button(&state.voice.share, state.voice.camera_start);
+            action(
+                "voice-dock-camera",
+                IconName::Video,
+                t("voice.cameraOn"),
+                (on, opening),
+                ShareKind::Camera,
+                live,
+            )
+        })
         .child(action(
             "voice-dock-share",
             IconName::MonitorUp,
             t("voice.shareOn"),
-            state.voice.share.screen,
+            (state.voice.share.screen, false),
             ShareKind::Screen,
             live,
         ));
@@ -963,13 +967,15 @@ fn toggle_noise(w: WindowId, cx: &mut App) {
 }
 
 /// One button of the action row (R1, R5): half the row, `--surface-hi` with the `--fg-strong` glyph when off, `--accent-soft`
-/// with the `--accent` glyph when on, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. A press
-/// calls `toggle_share` as the DM call toolbar does; it refuses a start outside a live call itself.
+/// with the `--accent` glyph when `on`, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. While
+/// `opening` (its share still on its way up, "camera on takes forever", 2026-12-12) it is drawn on with its glyph dimmed,
+/// so the press shows at once. A press calls `toggle_share` as the DM call toolbar does; it refuses a start outside a
+/// live call itself.
 fn action(
     id: &'static str,
     icon: IconName,
     label: &'static str,
-    on: bool,
+    (on, opening): (bool, bool),
     kind: ShareKind,
     live: bool,
 ) -> impl IntoElement {
@@ -1000,6 +1006,11 @@ fn action(
                 .size(px(m::ACTION_GLYPH))
                 .flex_none()
                 .text_color(fg);
+            let glyph = if opening {
+                glyph.opacity(dilla_desktop_ui::metrics::OPACITY_DISABLED)
+            } else {
+                glyph
+            };
             if live && !on {
                 glyph.group_hover(id, |s| s.text_color(color::FG))
             } else {

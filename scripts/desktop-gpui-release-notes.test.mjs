@@ -67,11 +67,22 @@ test('versions compare by their numbers and prerelease identifiers, never as str
 });
 
 test('the curated notes come before the change list', () => {
-  const curated = '# Dilla desktop alpha.1\n\nWire: 7\n\nWhat changed for you.\n';
+  const curated = 'Wire: 7\n\nWhat changed for you.\n';
   const notes = releaseNotes(V, { curated, subjects: ['A change (#1)'], previousTag: 'desktop-v0.2.0-alpha.0' });
-  assert.ok(notes.startsWith('# Dilla desktop alpha.1\n\nWire: 7\n\nWhat changed for you.\n\n'), 'the curated text is first');
+  assert.ok(notes.startsWith('Wire: 7\n\nWhat changed for you.\n\n'), 'the curated text is first');
   assert.ok(notes.indexOf('What changed for you.') < notes.indexOf(BANNER));
   assert.ok(notes.indexOf('What changed for you.') < notes.indexOf('## Changes since'));
   assert.equal(releaseNotes(V, { curated }).split('Wire: 7').length, 2, 'the curated text appears once');
   assert.ok(releaseNotes(V).startsWith(`${BANNER}\n`), 'without curated text the banner stays first');
+});
+
+test('the curated file\'s own level-1 title is dropped: the release title already says it', () => {
+  const body = 'Desktop only.\n\n# Not the first line\n\nWire: 7\n';
+  const notes = releaseNotes(V, { curated: `# dilla desktop 0.2.0-alpha.99\n\n${body}` });
+  assert.ok(notes.startsWith(`${body.replace(/\n+$/, '')}\n\n${BANNER}`), 'the text after the title is kept byte for byte');
+  assert.ok(!/^# dilla desktop/m.test(notes), 'no title heading remains');
+  assert.ok(notes.includes('# Not the first line'), 'only the first line is dropped');
+  const plain = 'Desktop only.\n\nWire: 7\n';
+  assert.ok(releaseNotes(V, { curated: plain }).startsWith(`${plain}\n${BANNER}`), 'a file without a leading heading is unchanged');
+  assert.ok(releaseNotes(V, { curated: '## Not level one\n\nText\n' }).startsWith('## Not level one\n'), 'a level-2 heading stays');
 });

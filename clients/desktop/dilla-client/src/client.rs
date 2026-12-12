@@ -419,6 +419,20 @@ impl SyncHooks for Hooks {
                 .await;
                 Ok::<(), ClientError>(())
             }));
+            // The AFK settings moved (the instance sends op 54 after `PUT …/afk/settings` commits, Task 7 alpha.36): a held
+            // AFK snapshot is read again, so the AFK page shows the new timeout. A snapshot never read is not: the page
+            // reads it when it opens.
+            if inner
+                .snapshot()
+                .ring
+                .afk
+                .contains_key(&crate::state::CommunityId(community))
+            {
+                drop(crate::features::ring::read_afk(
+                    &inner,
+                    crate::state::CommunityId(community),
+                ));
+            }
             // op 54 also says the Bot channels changed (a releases turn-on marks its channel): the Bot catalog of the named
             // community is read again when it has a Bot, coalesced so a storm of notices adds one read. A community without
             // a Bot (or whose catalog was not read yet: the ready read covers it) is not read.

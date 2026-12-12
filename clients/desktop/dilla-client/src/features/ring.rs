@@ -1028,6 +1028,49 @@ pub(crate) async fn recheck_blocks(inner: &Arc<Inner>) {
     }
 }
 
+/// [`Ring::load_afk`] from a client's inner part: op 54 reads a held snapshot again through this (Task 7, alpha.36).
+pub(crate) fn read_afk(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+) -> oneshot::Receiver<Result<(), ClientError>> {
+    let inner = inner.clone();
+    let pc = per_client(&inner);
+    // Review I2: one read at a time per community, and none within AFK_RETRY of a failure: a view that asks on every
+    // frame reads once.
+    let Some(token) = guard(&pc.afk).begin(community, Instant::now()) else {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Ok(()));
+        return rx;
+    };
+    let spawner = inner.clone();
+    spawner.spawn(async move {
+        let read = socket(&inner)
+            .call::<GetAfk>(&[&community.hex()], NoBody)
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))
+            .and_then(|Raw(raw)| decode_afk(&raw).map_err(|e| ClientError::Sync(e.to_string())));
+        let read = match read {
+            Ok(r) => r,
+            Err(e) => {
+                guard(&pc.afk).fail(community, token, Instant::now());
+                return Err(e);
+            }
+        };
+        let Some(snapshot) = guard(&pc.afk).land(community, token, read) else {
+            return Ok(());
+        };
+        inner.publish(move |s| {
+            let notice = afk_notice_after(s.ring.afk.get(&community), community, &snapshot);
+            s.ring.afk.insert(community, snapshot);
+            s.ring.afk_stale.remove(&community);
+            if let Some(n) = notice {
+                s.ring.afk_notice = Some(n);
+            }
+        });
+        Ok(())
+    })
+}
+
 fn socket(inner: &Arc<Inner>) -> SocketHttp<NoHttp> {
     SocketHttp::new(inner.socket_requests(), NoHttp)
 }
@@ -1607,43 +1650,7 @@ impl Ring {
     /// [`afk_notice_after`]). A failed read keeps the snapshot held; a landed one is no longer stale
     /// ([`RingState::afk_stale`]). A read the book refuses answers at once, spawning nothing.
     pub fn load_afk(&self, community: CommunityId) -> oneshot::Receiver<Result<(), ClientError>> {
-        let inner = self.inner.clone();
-        let pc = per_client(&inner);
-        // Review I2: one read at a time per community, and none within AFK_RETRY of a failure: a view that asks on every
-        // frame reads once.
-        let Some(token) = guard(&pc.afk).begin(community, Instant::now()) else {
-            let (tx, rx) = oneshot::channel();
-            let _ = tx.send(Ok(()));
-            return rx;
-        };
-        self.inner.spawn(async move {
-            let read = socket(&inner)
-                .call::<GetAfk>(&[&community.hex()], NoBody)
-                .await
-                .map_err(|e| ClientError::Network(e.to_string()))
-                .and_then(|Raw(raw)| {
-                    decode_afk(&raw).map_err(|e| ClientError::Sync(e.to_string()))
-                });
-            let read = match read {
-                Ok(r) => r,
-                Err(e) => {
-                    guard(&pc.afk).fail(community, token, Instant::now());
-                    return Err(e);
-                }
-            };
-            let Some(snapshot) = guard(&pc.afk).land(community, token, read) else {
-                return Ok(());
-            };
-            inner.publish(move |s| {
-                let notice = afk_notice_after(s.ring.afk.get(&community), community, &snapshot);
-                s.ring.afk.insert(community, snapshot);
-                s.ring.afk_stale.remove(&community);
-                if let Some(n) = notice {
-                    s.ring.afk_notice = Some(n);
-                }
-            });
-            Ok(())
-        })
+        read_afk(&self.inner, community)
     }
 
     /// R-AW3: the person chooses AFK in `community` (`PUT …/afk/away`): the instance cuts every device of this user from

@@ -7,7 +7,7 @@
 //! On macOS a camera the person denied (or a policy restricts) opens nothing at once ([`OpenError::Unavailable`]); one
 //! not asked about yet asks the system once (its prompt is the person's) and waits for the answer.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use webrtc_sys::dilla_camera::{DillaCameraSink, I420View, ffi};
 
@@ -46,6 +46,33 @@ pub struct Camera {
     _device: cxx::UniquePtr<ffi::DillaCamera>,
     latest: Latest,
     size: (u32, u32),
+    timings: OpenTimings,
+}
+
+/// How long each phase of [`open`] took ("camera on takes forever", 2026-12-12): durations only, never a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenTimings {
+    /// Listing the cameras.
+    pub devices: Duration,
+    /// Creating the capture module for the device.
+    pub open: Duration,
+    /// Starting the capture.
+    pub start: Duration,
+    /// From the started capture to its first frame.
+    pub first_frame: Duration,
+}
+
+impl OpenTimings {
+    pub fn total(&self) -> Duration {
+        self.devices + self.open + self.start + self.first_frame
+    }
+}
+
+impl Camera {
+    /// What this camera's [`open`] spent in each phase.
+    pub fn timings(&self) -> OpenTimings {
+        self.timings
+    }
 }
 
 /// Packs a camera frame's planes (each with its own stride) into a [`PixelFormat::I420`] frame.
@@ -78,6 +105,8 @@ pub fn open(
     wait: Duration,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Camera, OpenError> {
+    let mut timings = OpenTimings::default();
+    let t = Instant::now();
     let id = match device {
         Some(id) => id.to_owned(),
         None => devices()
@@ -86,8 +115,10 @@ pub fn open(
             .map(|d| d.id)
             .ok_or_else(|| OpenError::Unavailable("no camera".to_owned()))?,
     };
+    timings.devices = t.elapsed();
     let latest = Latest::default();
     let sink = latest.clone();
+    let t = Instant::now();
     let device = ffi::dilla_camera_open(
         &id,
         DillaCameraSink::new(move |v| {
@@ -96,6 +127,7 @@ pub fn open(
             }
         }),
     );
+    timings.open = t.elapsed();
     if device.is_null() {
         return Err(OpenError::Unavailable("the camera did not open".to_owned()));
     }
@@ -104,17 +136,30 @@ pub fn open(
     if cancel() {
         return Err(OpenError::Cancelled);
     }
+    let t = Instant::now();
     if device.start(WIDTH, HEIGHT, FPS) != 0 {
         return Err(OpenError::Unavailable(
             "the camera did not start".to_owned(),
         ));
     }
+    timings.start = t.elapsed();
     let mut camera = Camera {
         _device: device,
         latest,
         size: (0, 0),
+        timings,
     };
+    let t = Instant::now();
     camera.size = camera.latest.first(wait, cancel)?;
+    camera.timings.first_frame = t.elapsed();
+    let ms = |d: Duration| d.as_millis();
+    log::debug!(
+        "camera open: devices {}ms open {}ms start {}ms first-frame {}ms",
+        ms(camera.timings.devices),
+        ms(camera.timings.open),
+        ms(camera.timings.start),
+        ms(camera.timings.first_frame)
+    );
     Ok(camera)
 }
 

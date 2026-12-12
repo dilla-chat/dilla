@@ -58,14 +58,24 @@ void DillaCamera::OnFrame(const webrtc::VideoFrame& frame) {
 }
 
 int32_t DillaCamera::start(uint32_t width, uint32_t height, uint32_t fps) const {
-  std::unique_ptr<webrtc::VideoCaptureModule::DeviceInfo> info(
-      webrtc::VideoCaptureFactory::CreateDeviceInfo());
   webrtc::VideoCaptureCapability wanted;
   wanted.width = static_cast<int32_t>(width);
   wanted.height = static_cast<int32_t>(height);
   wanted.maxFPS = static_cast<int32_t>(fps);
   wanted.videoType = webrtc::VideoType::kI420;
   webrtc::VideoCaptureCapability chosen = wanted;
+#if defined(WEBRTC_LINUX)
+  // "Camera on takes forever" (2026-12-12): on V4L2, GetBestMatchedCapability builds the capability
+  // map from nothing, one VIDIOC_TRY_FMT per pixel format and size, and on uvcvideo each is a USB
+  // round trip with the camera: 4.3 s of a 4.5 s open on a USB webcam. V4L2 StartCapture picks the
+  // pixel format itself and the driver rounds to its nearest size, so the probe adds nothing here;
+  // the real size is read from the first frame (sources::camera::open).
+  width_ = width;
+  height_ = height;
+  return module_->StartCapture(chosen);
+#else
+  std::unique_ptr<webrtc::VideoCaptureModule::DeviceInfo> info(
+      webrtc::VideoCaptureFactory::CreateDeviceInfo());
   if (info) {
     webrtc::VideoCaptureCapability best;
     if (info->GetBestMatchedCapability(module_->CurrentDeviceName(), wanted,
@@ -76,6 +86,7 @@ int32_t DillaCamera::start(uint32_t width, uint32_t height, uint32_t fps) const 
   width_ = static_cast<uint32_t>(chosen.width);
   height_ = static_cast<uint32_t>(chosen.height);
   return module_->StartCapture(chosen);
+#endif
 }
 
 rust::Vec<DillaCameraDevice> dilla_camera_devices() {

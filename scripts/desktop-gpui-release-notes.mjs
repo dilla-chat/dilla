@@ -41,10 +41,15 @@ export function pullRequests(subjects) {
   return subjects.map((s) => s.trim()).filter((s) => /\(#\d+\)$/.test(s) && !seen.has(s) && seen.add(s));
 }
 
+/** The curated notes without their own level-1 title line (and the blank lines after it): the release title says it. */
+export function withoutTitle(curated) {
+  return curated.replace(/^# [^\n]*(\n|$)\n*/, '');
+}
+
 export function releaseNotes(version, { subjects = [], previousTag = null, curated = '' } = {}) {
   const rows = installRows(version);
   const prs = pullRequests(subjects);
-  const hand = curated.replace(/\n+$/, '');
+  const hand = withoutTitle(curated).replace(/\n+$/, '');
   return [
     ...(hand ? [hand, ''] : []),
     BANNER,

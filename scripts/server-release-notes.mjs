@@ -80,7 +80,9 @@ export function previousServerRelease(releases, tag) {
 }
 
 export function notesBody(repoNotes, section) {
-  return `${repoNotes ?? ''}${repoNotes ? '\n\n' : ''}${section}`;
+  // The release is titled with its tag, so the notes file's own level-1 title line would show the title twice.
+  const notes = (repoNotes ?? '').replace(/^# [^\n]*(\n|$)\n*/, '');
+  return `${notes}${notes ? '\n\n' : ''}${section}`;
 }
 
 /** The notes files at d143083a3 (v0.1.0-gpui7 and older): history, never linted. */

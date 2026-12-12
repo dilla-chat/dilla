@@ -37,7 +37,7 @@ const RULE_GAP: f32 = 8.0;
 const REPLIES_TOP: f32 = 12.0;
 const REPLIES_BOTTOM: f32 = 6.0;
 
-/// The pane's width.
+/// The pane's default width, before the shell says how wide its aside is: the pane itself fills that column.
 pub fn width() -> Pixels {
     layout::THREAD
 }
@@ -202,9 +202,7 @@ pub fn list_pane(parts: ListParts) -> impl IntoElement {
         .id("thread-pane")
         .flex()
         .flex_col()
-        .flex_none()
-        .w(width())
-        .h_full()
+        .size_full()
         .min_h_0()
         .bg(color::BG_2)
         .child(head)
@@ -299,9 +297,7 @@ pub fn pane(parts: PaneParts) -> impl IntoElement {
         .id("thread-pane")
         .flex()
         .flex_col()
-        .flex_none()
-        .w(width())
-        .h_full()
+        .size_full()
         .min_h_0()
         .bg(color::BG_2)
         .child(head)

@@ -510,6 +510,71 @@ fn the_panel_is_95px_and_spans_the_sidebar(cx: &mut TestAppContext) {
     assert_eq!(after.top(), dock.bottom(), "no band under the panel");
 }
 
+/// "Camera on takes forever" (2026-12-12): the camera button answers the press at once. While the camera opens, and
+/// while its preview shows before the slot is granted, it reports pressed although nothing is shared yet.
+#[gpui::test]
+fn the_camera_button_is_pressed_while_the_camera_is_on_its_way_up(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::CameraStart;
+    for (start, pressed) in [
+        (CameraStart::Idle, gpui::accesskit::Toggled::False),
+        (CameraStart::Opening, gpui::accesskit::Toggled::True),
+        (CameraStart::Preview, gpui::accesskit::Toggled::True),
+    ] {
+        let mut s = (*state(3)).clone();
+        s.voice.camera_start = start;
+        let vcx = panel_host(cx, 244.0, Arc::new(s));
+        assert_eq!(toggled_of(vcx, "camera"), Some(pressed), "{start:?}");
+    }
+}
+
+/// Final review of the alpha.36 batch, #2: the stage toolbar's and the DM call's camera buttons read the camera's start as
+/// the panel's does. While the camera opens, and while its preview shows before the slot, both report pressed (a second
+/// press there is a stop); while it opens, their glyph is dimmed (`<id>-opening` marks it).
+#[gpui::test]
+fn the_toolbar_camera_buttons_are_pressed_while_the_camera_is_on_its_way_up(
+    cx: &mut TestAppContext,
+) {
+    use dilla_client::state::voice::CameraStart;
+    for (start, pressed, opening) in [
+        (CameraStart::Idle, gpui::accesskit::Toggled::False, false),
+        (CameraStart::Opening, gpui::accesskit::Toggled::True, true),
+        (CameraStart::Preview, gpui::accesskit::Toggled::True, false),
+    ] {
+        let mut stage = (*state(3)).clone();
+        stage.voice.camera_start = start;
+        let vcx = host(cx, Arc::new(stage));
+        redraw(vcx);
+        assert!(vcx.debug_bounds("voice-camera").is_some(), "the stage bar");
+        assert_eq!(
+            vcx.debug_bounds("voice-camera-opening").is_some(),
+            opening,
+            "stage, {start:?}"
+        );
+        // The stage's button is the only node called "Camera" here (the panel's is "camera").
+        assert_eq!(toggled_of(vcx, "Camera"), Some(pressed), "stage, {start:?}");
+
+        let mut dm = (*dm_state()).clone();
+        dm.voice.camera_start = start;
+        cx.update(dilla_desktop::install);
+        let (_, vcx) = cx.add_window_view(|_, _| DmHost);
+        vcx.update(|window, cx| {
+            voice::sync(voice::wid(window), Arc::new(dm), None, cx);
+            window.refresh();
+        });
+        redraw(vcx);
+        assert!(
+            vcx.debug_bounds("dm-call-camera").is_some(),
+            "the DM toolbar"
+        );
+        assert_eq!(
+            vcx.debug_bounds("dm-call-camera-opening").is_some(),
+            opening,
+            "DM, {start:?}"
+        );
+        assert_eq!(toggled_of(vcx, "Camera"), Some(pressed), "DM, {start:?}");
+    }
+}
+
 /// R1, R5: the action row holds camera and share, each half the row; with camera and share running both report
 /// pressed; with no media session (nor client) a press on any control changes nothing and does not panic.
 #[gpui::test]
@@ -6180,6 +6245,65 @@ fn a_full_screen_tile_s_menu_is_drawn_over_it(cx: &mut TestAppContext) {
         Some(format!("@person{}", key.user.0[0])),
         "the click reached the menu, not the full-screen view under it"
     );
+}
+
+/// The menu's Profile card, opened over a full-screen person tile (a share's menu has no Profile), is above the
+/// full-screen view: its Message button takes the click.
+#[gpui::test]
+fn the_profile_card_opens_over_a_full_screen_share(cx: &mut TestAppContext) {
+    let with_community = |screens: &[u8]| {
+        let mut s = (*sharing(3, screens)).clone();
+        s.communities.push(dilla_client::state::Community {
+            id: COMMUNITY,
+            name: "Midgard".into(),
+            owner: UserId([0; 16]),
+            policy_version: 0,
+        });
+        Arc::new(s)
+    };
+    let cx = host(cx, with_community(&[]));
+    let key = voice::TileKey {
+        user: UserId([1; 16]),
+        device: DeviceId([101; 16]),
+        screen: false,
+    };
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    cx.run_until_parked();
+    let middle = cx.update(|window, _| {
+        let s = window.viewport_size();
+        gpui::point(s.width / 2.0, s.height / 2.0)
+    });
+    right_click(cx, middle);
+    let profile = cx
+        .debug_bounds("menu-item-profile")
+        .expect("Profile")
+        .center();
+    cx.simulate_click(profile, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("voice-profile-card").is_some(), "the card");
+    // GPUI prepaints deferred layers in priority order, so the topmost hitbox follows it: a click on the card's Message
+    // button reaches the card only when the card is above the full-screen view, and then closes it.
+    let message = cx
+        .debug_bounds("profile-action-message")
+        .expect("the card's Message button")
+        .center();
+    cx.simulate_click(message, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("voice-profile-card").is_none(),
+        "the click reached the card's button, not the full-screen view over it"
+    );
+}
+
+/// The layers' order: GPUI paints by `deferred` priority alone (clicks still reach a layer drawn under another), so the
+/// person menu and the profile card must be above the full-screen view, and settings (8) above them.
+#[test]
+fn the_menu_and_the_card_are_layered_over_the_full_screen_view() {
+    use voice::menu::layer;
+    let [view, menu, card] =
+        std::hint::black_box([layer::FULL_SCREEN_VIEW, layer::MENU, layer::PROFILE_CARD]);
+    assert!(menu > view && card > view);
+    assert!(menu < 8 && card < 8, "settings (8) stay above");
 }
 
 /// The sidebar menu's volume, on a real instance: the slider (a press on it, then Home and Right) and Mute for me set

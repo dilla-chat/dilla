@@ -235,6 +235,54 @@ async fn afk_rename_and_move_into_category_seen_live() {
     .await;
 }
 
+/// Task 7 (alpha.36): a saved AFK timeout reaches the AFK page at once, the admin's own and another member's, with no
+/// reconnect. The admin's save patches its snapshot; the member hears op 54 (the instance sends it after the PUT
+/// commits) and reads the snapshot again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_member_sees_a_changed_afk_timeout() {
+    use dilla_client::state::ConnectionStatus;
+    let (_host, pa, pb, c) = two_people("afk-timeout").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    for client in [&a, &b] {
+        wait_for(client, Duration::from_secs(30), "online", |s| {
+            s.connection.status == ConnectionStatus::Online
+        })
+        .await;
+        client
+            .ring()
+            .load_afk(c)
+            .await
+            .unwrap()
+            .expect("the AFK page reads its snapshot");
+        let s = wait_for(client, Duration::from_secs(10), "the AFK snapshot", |s| {
+            s.ring.afk.contains_key(&c)
+        })
+        .await;
+        assert_eq!(s.ring.afk[&c].timeout_seconds, 300, "the default timeout");
+    }
+    a.server_admin()
+        .set_afk(c, 900)
+        .wait()
+        .await
+        .expect("set afk");
+    wait_for(
+        &a,
+        Duration::from_secs(5),
+        "the admin's AFK page to show the saved timeout",
+        |s| s.ring.afk.get(&c).is_some_and(|x| x.timeout_seconds == 900),
+    )
+    .await;
+    wait_for(
+        &b,
+        Duration::from_secs(20),
+        "bob's AFK page to show 15 minutes",
+        |s| s.ring.afk.get(&c).is_some_and(|x| x.timeout_seconds == 900),
+    )
+    .await;
+}
+
 /// e2e/web/afk.spec.ts test 3: the AFK channel has no delete and no reorder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]

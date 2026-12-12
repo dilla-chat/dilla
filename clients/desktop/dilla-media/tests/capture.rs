@@ -225,6 +225,51 @@ fn an_unbound_screen_source_sends_nothing() {
     router.end(&media);
 }
 
+/// "Camera on takes forever" (2026-12-12): the camera (V4L2 on Linux, DirectShow on Windows) answers with its first
+/// frame within 1500 ms of `open`, on each of three opens in a row. It needs a real camera and skips without one:
+/// `cargo test -p dilla-media --test capture -- --ignored camera`. It prints each open's phases, durations only (never a device).
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "needs a real camera (skips without one): opens it three times"]
+fn camera_first_frame_within_budget() {
+    use dilla_media::capture_source::{CaptureSource, PixelFormat, Pull};
+    use dilla_media::sources::camera;
+
+    if camera::devices().is_empty() {
+        eprintln!("skipped: no camera");
+        return;
+    }
+    const BUDGET: Duration = Duration::from_millis(1500);
+    for run in 1..=3 {
+        let started = Instant::now();
+        let mut cam = camera::open(None, Duration::from_secs(15), &|| false)
+            .unwrap_or_else(|e| panic!("open {run}: {e}"));
+        let took = started.elapsed();
+        let t = cam.timings();
+        eprintln!(
+            "open {run}: total {}ms (devices {}ms open {}ms start {}ms first-frame {}ms), size {:?}",
+            took.as_millis(),
+            t.devices.as_millis(),
+            t.open.as_millis(),
+            t.start.as_millis(),
+            t.first_frame.as_millis(),
+            cam.size()
+        );
+        let (w, h) = cam.size();
+        assert!(w > 0 && h > 0, "open {run}: no size from the first frame");
+        match cam.pull() {
+            Pull::Frame(f) => {
+                assert_eq!(f.format, PixelFormat::I420);
+                assert_eq!((f.width, f.height), (w, h));
+                assert!(f.is_whole());
+            }
+            other => panic!("open {run}: no first frame to pull: {other:?}"),
+        }
+        assert!(took < BUDGET, "open {run}: first frame after {took:?}");
+        drop(cam);
+    }
+}
+
 /// GPUI gaps Task 6: the macOS camera through AVFoundation (webrtc-sys `dilla_camera_mac.mm`). It opens a real camera,
 /// so it runs only where a person granted the shell Camera access once: `DILLA_MAC_CAPTURE=1 cargo test -p dilla-media
 /// --test capture mac_camera`. The built-in camera when there is one (a Continuity Camera iPhone is listed too), else

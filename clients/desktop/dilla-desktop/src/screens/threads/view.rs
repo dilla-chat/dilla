@@ -711,8 +711,8 @@ impl PaneView {
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
-        // The pane's width as drawn (`pane::width`): the rows wrap their bodies in it, and so does their text map.
-        let pane_width = f32::from(dilla_desktop_ui::components::threads::pane::width());
+        // The pane's width as drawn (the aside's): the rows wrap their bodies in it, and so does their text map.
+        let pane_width = crate::screens::threads::pane_width(window, cx);
         // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
         // the press that starts a selection (in the pane's own `Pane::Thread`, never the log's).
         let editing_here = ui.as_ref().is_some_and(|ui| {
@@ -1579,8 +1579,7 @@ impl Render for PaneView {
             .unwrap_or_default();
         // The thread's private results (a command's answer, only this device shows it) come after its replies
         // (ThreadView.tsx:243-244), in the log's width: the pane less the rows' 14px sides.
-        let result_width =
-            f32::from(dilla_desktop_ui::tokens::layout::THREAD) - 2.0 * thread_row::SIDE;
+        let result_width = crate::screens::threads::pane_width(window, cx) - 2.0 * thread_row::SIDE;
         let privates = crate::screens::commands::private_results_in(
             &ctx,
             Some(open.root),
@@ -1816,7 +1815,7 @@ impl Render for PaneView {
             _ => None,
         };
         let paused_width =
-            f32::from(dilla_desktop_ui::tokens::layout::THREAD) - 2.0 * (thread_row::SIDE - 2.0);
+            crate::screens::threads::pane_width(window, cx) - 2.0 * (thread_row::SIDE - 2.0);
         // Task 31: the command list over the composer and a picked command's chips in place of its field, while this
         // composer is the one that reported the draft. Only the command list is drawn here: the emoji grid of
         // `slots::composer_popup` belongs to the channel's composer.
@@ -2212,6 +2211,7 @@ impl Render for ListView {
                     &self.scroll,
                     &ctx,
                     channel,
+                    crate::screens::threads::pane_width(window, cx),
                 )
             })
             .collect();
@@ -2272,12 +2272,10 @@ fn excerpt_lines(
     missing: bool,
     height: f32,
     weight: gpui::FontWeight,
+    pane_width: f32,
 ) -> Vec<dilla_desktop_ui::text::Line> {
     if missing {
-        let width = f32::from(dilla_desktop_ui::components::threads::pane::width())
-            - 2.0 * list_css::PAD_X
-            - list_css::DOT
-            - list_css::DOT_GAP;
+        let width = pane_width - 2.0 * list_css::PAD_X - list_css::DOT - list_css::DOT_GAP;
         return dilla_desktop_ui::text::paragraph(excerpt, text::SM, height, color::FG_2, width);
     }
     vec![
@@ -2299,6 +2297,7 @@ fn list_row(
     scroll: &ScrollHandle,
     ctx: &crate::slots::SlotCx,
     channel: dilla_client::state::ChannelId,
+    pane_width: f32,
 ) -> gpui::AnyElement {
     let root = entry.root;
     let unread = ctx
@@ -2425,7 +2424,7 @@ fn list_row(
                 .flex()
                 .flex_col()
                 .gap(px(list_css::LINE_GAP))
-                .children(excerpt_lines(&excerpt, missing, text_h, weight))
+                .children(excerpt_lines(&excerpt, missing, text_h, weight, pane_width))
                 .child(line(meta, text::META, meta_h, color::FG_3).ellipsis()),
         );
     tracked_focus(row_id(i), handle, row).into_any_element()
