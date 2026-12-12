@@ -104,6 +104,13 @@ test('the Bot shard runs on every event but a pull request', () => {
   for (const event of ['push', 'schedule', 'workflow_dispatch']) assert.deepEqual(gpuiLinuxShards(event, areasFor(null)), ['client', 'bot', 'desktop', 'media']);
 });
 
+test('a release run the gate dispatches with bot off lists no Bot shard', () => {
+  const allOn = areasFor(null);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: false }), ['client', 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: true }), ['client', 'bot', 'desktop', 'media']);
+});
+
 test('no product path is unknown', () => {
   for (const file of trackedFiles()) assert.ok(!classifyFile(file).unknown, file);
 });

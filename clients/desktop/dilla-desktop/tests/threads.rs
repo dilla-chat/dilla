@@ -890,3 +890,167 @@ fn a_chip_in_the_thread_pane_toggles_the_reaction() {
     member.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// alpha.33 Task 4: a `#channel` in a thread pane's row is a pill that opens its channel, as the log's does. The fixture
+/// `threads/channel-pill`: t3 (Björn) names #release-planning-… (long enough to wrap in the pane), t4 (Mira, the newest
+/// reply, so the pane's tab stop) names #random.
+#[cfg(feature = "automation")]
+mod pills {
+    use std::sync::Arc;
+
+    use dilla_client::state::{ChannelId, UserId};
+    use dilla_client::testing::spec::derive_id;
+    use dilla_desktop::app::{AppView, Launch};
+    use dilla_desktop::router::Route;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+    fn id_of(local: &str) -> ChannelId {
+        ChannelId(derive_id("channel", &format!("midgard/{local}")))
+    }
+
+    /// The fixture with its channel tokens written, and its app in a test window with the pane open.
+    fn pane(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<AppView>,
+        &mut VisualTestContext,
+        dilla_desktop::fixture::Fixture,
+    ) {
+        let path = super::fixture("channel-pill");
+        let text = std::fs::read_to_string(path)
+            .expect("the fixture")
+            .replace("@random@", &id_of("random").hex())
+            .replace("@long@", &id_of("long").hex());
+        let loaded = dilla_desktop::fixture::Fixture::parse(&text, None).expect("it loads");
+        cx.update(dilla_desktop::install);
+        let (app, vcx) = cx.add_window_view({
+            let loaded = loaded.clone();
+            move |window, cx| AppView::new(Launch::fixture(loaded), window, cx)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, _| {
+            window.activate_window();
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let chip = vcx.debug_bounds("thread-chip").expect("the chip").center();
+        vcx.simulate_click(chip, Modifiers::none());
+        vcx.run_until_parked();
+        (app, vcx, loaded)
+    }
+
+    fn showing(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> Option<ChannelId> {
+        let shell = app.read_with(vcx, |a, _| a.shell()).expect("the shell");
+        shell.read_with(vcx, |s, _| match s.route() {
+            Route::Channel { channel, .. } => *channel,
+            _ => None,
+        })
+    }
+
+    fn pill(
+        vcx: &mut VisualTestContext,
+        row: &str,
+        frag: usize,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let id: &'static str = Box::leak(format!("thread-channel-{row}-0-{frag}").into_boxed_str());
+        vcx.debug_bounds(id)
+    }
+
+    /// The accessibility node that holds the focus: its role and name.
+    fn focused_node(
+        vcx: &mut VisualTestContext,
+    ) -> Option<(gpui::accesskit::Role, Option<String>)> {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree = window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on");
+            let focus = tree.focus;
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == focus)
+                .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
+        })
+    }
+
+    #[gpui::test]
+    fn a_clicked_channel_pill_in_a_thread_opens_the_channel(cx: &mut TestAppContext) {
+        let (app, vcx, _) = pane(cx);
+        assert_ne!(showing(&app, vcx), Some(id_of("random")));
+        let at = pill(vcx, "t4", 0).expect("the pill is drawn").center();
+        vcx.simulate_click(at, Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(showing(&app, vcx), Some(id_of("random")));
+    }
+
+    #[gpui::test]
+    fn a_thread_channel_pill_is_one_link_stop_and_enter_opens_it(cx: &mut TestAppContext) {
+        let (app, vcx, _) = pane(cx);
+        let field = vcx
+            .debug_bounds("thread-composer")
+            .expect("composer")
+            .center();
+        vcx.simulate_click(field, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        let mut presses = 0;
+        while !matches!(focused_node(vcx), Some((gpui::accesskit::Role::Link, _))) && presses < 8 {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            presses += 1;
+        }
+        let (role, name) = focused_node(vcx).expect("a focused element");
+        assert_eq!(role, gpui::accesskit::Role::Link, "Tab reaches the pill");
+        assert_eq!(name.as_deref(), Some("channel random"));
+        assert_ne!(showing(&app, vcx), Some(id_of("random")));
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(showing(&app, vcx), Some(id_of("random")));
+    }
+
+    #[gpui::test]
+    fn a_wrapped_thread_channel_pill_is_clickable_on_both_lines(cx: &mut TestAppContext) {
+        let (app, vcx, _) = pane(cx);
+        assert!(pill(vcx, "t3", 0).is_some(), "the first line");
+        let second = pill(vcx, "t3", 1)
+            .expect("the name wraps: a second line")
+            .center();
+        vcx.simulate_click(second, Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(showing(&app, vcx), Some(id_of("long")));
+    }
+
+    #[gpui::test]
+    fn a_thread_pill_hidden_since_drawn_opens_nothing(cx: &mut TestAppContext) {
+        let (app, vcx, loaded) = pane(cx);
+        let at = pill(vcx, "t4", 0).expect("the pill is drawn").center();
+        // The reader loses the view after the draw (no longer the owner, no access rows: no known bits).
+        let mut revoked = loaded.state.clone();
+        revoked.communities[0].owner = UserId([0xee; 16]);
+        revoked.roles.access.clear();
+        let shell = app.read_with(vcx, |a, _| a.shell()).expect("the shell");
+        shell.update(vcx, |s, cx| s.set_state(Arc::new(revoked), cx));
+        vcx.run_until_parked();
+        // The shell may settle on another channel it can show; what matters is that the pill opens nothing more.
+        let shown = showing(&app, vcx);
+        assert_ne!(shown, Some(id_of("random")));
+        // The pill as it was drawn: its callback is the shell's, which checks again.
+        let open = vcx.update(|window, cx| {
+            dilla_desktop::screens::messages::ui::handle(window, cx)
+                .and_then(|ui| ui.read(cx).open_channel.clone())
+        });
+        vcx.update(|_, cx| (open.expect("the shell's callback"))(id_of("random"), cx));
+        vcx.run_until_parked();
+        assert_eq!(showing(&app, vcx), shown, "the callback opened nothing");
+        // The stale click lands where the pill was drawn, but the redraw left nothing there, so it asserts nothing
+        // new: the direct callback call above is this test's guard.
+        vcx.simulate_click(at, Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(showing(&app, vcx), shown, "nothing opened");
+    }
+}

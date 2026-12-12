@@ -116,8 +116,9 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
 2. Merge it. You do not wait for a second CI run on the merge commit. The tag job needs a green `desktop-gpui`
    `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
    counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
-   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). The tiers, and what to do when the gate refuses, are in
-   `docs/dev/testing.md`.
+   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). That run leaves out the Bot shard when main's push run
+   on the tree has a green or running Bot job, and the gate counts the push job instead. The tiers, and what to do
+   when the gate refuses, are in `docs/dev/testing.md`.
 3. Tag the merge commit and push the tag, once:
 
    ```sh
@@ -199,9 +200,15 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   and run the workflow by hand from the tag. A release that already exists, draft or published, is refused.
 - Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
   outputs without checking them. `feed` may be re-run, because it commits the same signed files.
-- Anything that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
-  `main`, delete the draft (`gh release delete <tag> --yes`, keeping the tag), and run "desktop release" by hand from
-  the tag; its success starts a fresh sign run, which runs main's current file.
+- A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
+  "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
+  `main` for the same tag and release run. The draft stays; do not delete it. If that run starves too, dispatch it
+  yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
+  The gate refuses it if the draft holds anything but the five Linux files.
+- Anything else that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
+  `main`, then either dispatch desktop sign as above (when the draft holds only the five Linux files; the draft
+  stays), or delete the draft (`gh release delete <tag> --yes`, keeping the tag) and run "desktop release" by hand
+  from the tag; its success starts a fresh sign run, which runs main's current file.
 - If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
   job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
 - A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.

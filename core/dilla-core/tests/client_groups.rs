@@ -544,6 +544,86 @@ fn a_resync_replaces_the_local_group_and_a_discarded_resync_returns_to_needs_res
     assert_eq!(bodies, vec!["before the resync", "after the resync"]);
 }
 
+/// Dilla desktop alpha.33, Task 5: Bob is removed while offline, so his row stays active at the epoch he last held. His
+/// rejoin is refused before anything is staged (the instance serves a removed device no GroupInfo), and he is re-added.
+/// While his row is active, the re-add's Welcome is taken for one he already holds (outcome 1). Once the refusal marks
+/// the membership lost (state 3, the MLS state kept), the same Welcome is applied: he is in at the re-add's epoch and
+/// reads what Alice sends after it.
+#[test]
+fn a_welcome_of_a_re_add_is_applied_once_the_lost_membership_is_marked() {
+    let (instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let held = b.group(&GROUP).expect("Bob's row").epoch;
+
+    // Alice commits the instance's Remove of Bob; Bob is offline and never reads it.
+    instance.propose_remove(&mut relay, b.device);
+    a.sync(&relay);
+    a.commit(&mut relay);
+    // The instance re-adds him: Alice commits the Add, with its Welcome for his new KeyPackage.
+    let kp = b.first_key_package();
+    instance.propose_add(&mut relay, &kp);
+    a.sync(&relay);
+    ingest_add_candidate(&mut a, &relay, &b);
+    a.commit(&mut relay);
+    let re_added = a.group(&GROUP).expect("Alice's row").epoch;
+    assert_eq!(re_added, held + 2, "a removal and an add");
+
+    let expected = expected_body(&[(GROUP, COMMUNITY, CHANNEL, POLICY)]);
+    let welcomes = relay.welcomes_body(b.device);
+    let outcomes = |raw: Vec<u8>| -> Vec<u64> {
+        decode_outcomes(&raw)
+            .into_iter()
+            .map(|o| o.outcome)
+            .collect()
+    };
+    let stale = b
+        .core
+        .welcomes_apply(&welcomes, &expected)
+        .expect("welcomes_apply");
+    assert_eq!(outcomes(stale), vec![1], "an active row takes it as held");
+    assert_eq!(b.group(&GROUP).map(|g| (g.state, g.epoch)), Some((2, held)));
+
+    b.core.group_membership_lost(&GROUP).expect("marked lost");
+    assert_eq!(b.group(&GROUP).map(|g| (g.state, g.epoch)), Some((3, held)));
+    b.core
+        .group_membership_lost(&GROUP)
+        .expect("a row needing a resync is left as it is");
+
+    let applied = b
+        .core
+        .welcomes_apply(&welcomes, &expected)
+        .expect("welcomes_apply");
+    assert_eq!(outcomes(applied), vec![0], "the re-add's Welcome joins");
+    assert_eq!(
+        b.group(&GROUP).map(|g| (g.state, g.epoch)),
+        Some((2, re_added))
+    );
+    a.send(&mut relay, &GROUP, "after the re-add", NOW + 5);
+    b.sync(&relay);
+    let last = b.timeline(&GROUP).pop().expect("a row");
+    assert_eq!((last.status, last.body.as_str()), (0, "after the re-add"));
+}
+
+/// `group_membership_lost` is for an active row: no row, or a registering one, is refused.
+#[test]
+fn a_lost_membership_is_refused_for_a_row_that_is_not_active() {
+    let instance = Instance::generate();
+    let mut a = ready_core(0xa1, "alice");
+    assert_eq!(
+        code(a.core.group_membership_lost(&GROUP)),
+        "E_CORE_NOT_FOUND"
+    );
+    a.core
+        .group_create(
+            &GROUP,
+            Some(&COMMUNITY),
+            &CHANNEL,
+            POLICY,
+            &instance.public(),
+        )
+        .expect("create");
+    assert_eq!(code(a.core.group_membership_lost(&GROUP)), "E_CORE_STATE");
+}
+
 #[test]
 fn a_welcome_joins_against_the_expected_binding_and_reports_every_outcome() {
     let instance = Instance::generate();

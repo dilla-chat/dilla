@@ -1498,6 +1498,8 @@ impl Engine {
             }
             let mut built = false;
             let result: Result<(), SyncError> = async {
+                #[cfg(feature = "testing")]
+                faults::commit_gate(&g).await;
                 let proposals = self.api.get_proposals(&g).await?;
                 if self.stopped() {
                     return Err(SyncError::Stopped);
@@ -1773,6 +1775,14 @@ impl Engine {
     /// A resync the instance refused: a staged join is discarded (the row goes back to state 3), and the group is
     /// published as not-member. The refusal's status and code are logged (never the group): run 48794135767's had to
     /// be inferred from the code.
+    ///
+    /// A refusal before anything was staged (the GroupInfo read) finds the row still active. When it says this device
+    /// is no longer a member ([`not_a_member`]), the row is marked as needing a resync, as the discard of a staged join
+    /// leaves it: left active, a Welcome of a later re-add was taken for one the device already holds and deleted, and
+    /// an open answered joined on the stale row (Task 5 of desktop alpha.33: a member removed while offline restarts,
+    /// is refused, then re-added). Any other refusal (the instance unreachable, a frozen group) keeps it active, reported
+    /// not-member: in that window a re-add's Welcome is kept on the instance, not deleted ([`Self::apply_welcome_rows`]),
+    /// and the heal is still the next ready's resync.
     async fn resync_refused(&self, g: Gid, e: &SyncError) {
         log::info!(
             "sync: a resync was refused ({} {})",
@@ -1781,9 +1791,16 @@ impl Engine {
         );
         #[cfg(feature = "testing")]
         probes::resync_refused(g);
-        // A refusal before the join leaves an active row in state 2; it is never discarded.
-        if self.state_of(g).await == Some(1) {
-            let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+        match self.state_of(g).await {
+            Some(1) => {
+                let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+            }
+            Some(2) if not_a_member(e) => {
+                if let Err(e) = with_core(&self.core, move |c| c.group_membership_lost(&g)).await {
+                    log::debug!("sync: marking a lost membership failed: {}", e.code);
+                }
+            }
+            _ => {}
         }
         self.hooks.group_changed(g);
         self.report_membership(g, Membership::NotMember);
@@ -1886,8 +1903,16 @@ impl Engine {
                 }
                 continue;
             }
-            if outcome == 1 && self.state_of(g).await != Some(2) {
-                continue;
+            if outcome == 1 {
+                let state = self.state_of(g).await;
+                // An outcome-1 Welcome (the core takes the group as held) is kept while the row is not settled: still
+                // joining, or active but last reported not-member (`lost_reported`, as `lost()` reads it: a transient
+                // refusal of its resync left it active). A re-add's Welcome then survives until the row is marked as
+                // needing a resync (the next poll judges it 0 and applies it) or the rejoin succeeds (Member clears the
+                // flag, and the next poll deletes it as held).
+                if state != Some(2) || self.st().lost_reported.contains(&g) {
+                    continue;
+                }
             }
             let _ = self.api.delete_welcome(id).await;
             if outcome == 0 {
@@ -2107,10 +2132,28 @@ impl Engine {
         channel: Gid,
         text_group: Option<Gid>,
     ) -> Result<Gid, SyncError> {
+        // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]), and the
+        // group its last join step worked on: an ending that left that report open withdraws it ([`end_open`]).
+        let mut resyncing = false;
+        let mut group = None;
+        let steps = self
+            .open_channel_steps(community, channel, text_group, &mut resyncing, &mut group)
+            .await;
+        end_open(self, steps, resyncing, group).await
+    }
+
+    /// [`Self::open_channel_flow`]'s steps. `group` is set to the group of each join step ([`open_row`],
+    /// [`open_afresh`]) before it is taken, for the resyncing report `resyncing` tracks.
+    async fn open_channel_steps(
+        self: &Arc<Self>,
+        community: Option<Gid>,
+        channel: Gid,
+        text_group: Option<Gid>,
+        resyncing: &mut bool,
+        group: &mut Option<Gid>,
+    ) -> Result<Gid, SyncError> {
         let mut text_group = text_group;
         let mut joins = 0u32;
-        // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]).
-        let mut resyncing = false;
         let mut registrations = 0u32;
         let policy = self.instance.policy_version;
         let expected = |g: Gid| ExpectedGroup {
@@ -2143,7 +2186,8 @@ impl Engine {
                         channel_id: local.target_id,
                         policy_version: policy,
                     };
-                    match open_row(self, local.state, eg, &mut joins, &mut resyncing).await? {
+                    *group = Some(g);
+                    match open_row(self, local.state, eg, &mut joins, resyncing).await? {
                         JoinStep::Joined => return Ok(g),
                         JoinStep::Again => continue,
                     }
@@ -2160,7 +2204,8 @@ impl Engine {
                 continue;
             }
             if let Some(g) = text_group {
-                match open_afresh(self, expected(g), &mut joins, &mut resyncing).await? {
+                *group = Some(g);
+                match open_afresh(self, expected(g), &mut joins, resyncing).await? {
                     JoinStep::Joined => return Ok(g),
                     JoinStep::Again => continue,
                 }
@@ -2999,6 +3044,9 @@ pub(crate) trait JoinPort: Send + Sync + 'static {
     fn resync_started(&self, g: Gid);
     /// That rejoin ended: in the group again (`None`), or refused for good (`Some`, the refusal).
     async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>);
+    /// That rejoin's open ended outside it ([`end_open`]: stopped, or ended by another arm of the open): the
+    /// resyncing report is withdrawn, neither member nor refused.
+    async fn resync_withdrawn(&self, g: Gid);
 }
 
 #[async_trait::async_trait]
@@ -3078,6 +3126,12 @@ impl JoinPort for Arc<Engine> {
             // A needs-resync row has no live outbox to fail (resync_group fails one only for an active row).
             Some(e) => self.resync_refused(g, e).await,
         }
+    }
+
+    /// Published as member: that drops the open's resyncing flag, so the channel reads its row again (needs resync, or
+    /// none, for the next ready's join to take up) instead of showing resyncing with no open working on it.
+    async fn resync_withdrawn(&self, g: Gid) {
+        self.report_membership(g, Membership::Member);
     }
 }
 
@@ -3182,6 +3236,8 @@ async fn join_named<P: JoinPort>(
                 bound.as_millis(),
                 *joins
             );
+            #[cfg(feature = "testing")]
+            probes::frozen_wait(g);
             wait_unfrozen(epoch, staged, bound, || port.join_stopped()).await;
             Ok(JoinStep::Again)
         }
@@ -3242,7 +3298,7 @@ async fn open_resync<P: JoinPort>(
 
 /// The open's step when the channel has no row to work on: the named group is joined afresh ([`join_named`]). If this
 /// open reported the group resyncing ([`open_resync`]) and the row then went (gone, or never finished), that report
-/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it for the next ready.
+/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it to [`end_open`].
 async fn open_afresh<P: JoinPort>(
     port: &P,
     eg: ExpectedGroup,
@@ -3265,6 +3321,24 @@ async fn open_afresh<P: JoinPort>(
             Err(e)
         }
     }
+}
+
+/// The end of an opened channel's flow, however it ends: `result` is its answer, unchanged. An open that reported
+/// `group` resyncing and never closed that report (`resyncing` still set) withdraws it here, so the channel is never
+/// left shown as resyncing with no open working on it until the next ready. The steps that close the report clear
+/// `resyncing` as they do ([`open_row`], [`open_resync`], [`open_afresh`]); every ending outside them leaves it set: a
+/// stop (inside a step, or at the top of the open's loop after a step that waited), a failed read of the channel's
+/// group, `ChannelGone`, `RegisterRace`, a refused registration, or a group this open registered itself.
+async fn end_open<P: JoinPort>(
+    port: &P,
+    result: Result<Gid, SyncError>,
+    resyncing: bool,
+    group: Option<Gid>,
+) -> Result<Gid, SyncError> {
+    if let (true, Some(g)) = (resyncing, group) {
+        port.resync_withdrawn(g).await;
+    }
+    result
 }
 
 /// The open's step over the channel's local row in `state` 2 (active) or 3 (needs resync). `resyncing` is the open's
@@ -3369,6 +3443,15 @@ async fn join_one_again<P: JoinPort>(
     }
 }
 
+/// A refusal by which the instance says this device is not a member of the group (internal/ds resync.go): 404
+/// `E_NOT_FOUND` from the group's ACL, or 409 `E_REMOVE_PENDING` for a pending Remove's target. The 409 arm is
+/// defensive: the instance answers it to the `POST resync`, whose refusal already discarded the staged join and left the
+/// row in state 3, so [`Engine::resync_refused`] never meets it on an active row.
+fn not_a_member(e: &SyncError) -> bool {
+    e.api()
+        .is_some_and(|a| a.is(404, "E_NOT_FOUND") || a.is(409, "E_REMOVE_PENDING"))
+}
+
 /// The epoch of a `GET /v1/groups/{id}/info` body (`[epoch, group_info, tree_hash, next_seq]`).
 fn group_info_epoch(body: &[u8]) -> Option<u64> {
     let v = value::decode(body).ok()?;
@@ -3460,6 +3543,125 @@ pub mod probes {
             .as_ref()
             .and_then(|m| m.get(&(group, state)).copied())
             .unwrap_or(0)
+    }
+
+    static FROZEN: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+    /// Moves on every frozen wait counted, so [`wait_frozen`] waits on it instead of polling.
+    static FROZEN_CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+        std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+    fn frozen() -> std::sync::MutexGuard<'static, Option<HashMap<[u8; 16], u32>>> {
+        FROZEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An opened channel's join of `group` met it frozen and starts waiting for a member's commit ([`super::join_named`]).
+    pub(super) fn frozen_wait(group: [u8; 16]) {
+        *frozen()
+            .get_or_insert_with(HashMap::new)
+            .entry(group)
+            .or_default() += 1;
+        FROZEN_CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// How many times an opened channel's join of `group` waited out a frozen group so far, in this process.
+    pub fn frozen_waits(group: [u8; 16]) -> u32 {
+        frozen()
+            .as_ref()
+            .and_then(|m| m.get(&group).copied())
+            .unwrap_or(0)
+    }
+
+    /// Waits up to `within` until [`frozen_waits`] of `group` reaches `n`. Answers whether it did.
+    pub async fn wait_frozen(group: [u8; 16], n: u32, within: std::time::Duration) -> bool {
+        let mut rx = FROZEN_CHANGED.subscribe();
+        tokio::time::timeout(within, rx.wait_for(|_| frozen_waits(group) >= n))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+}
+
+/// Test-only fault injection (feature `testing`): every engine in the process holds its commit of one group's pending
+/// proposals until the test releases it, so a test can act while the group is frozen on an instance proposal (a re-add)
+/// for as long as it needs, instead of racing the member's commit.
+#[cfg(feature = "testing")]
+pub mod faults {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// Per held group: how many commits wait at the gate now.
+    static HELD: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+    /// Moves on every change, so tests and the gate wait on it instead of polling.
+    static CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+        std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+    fn held() -> std::sync::MutexGuard<'static, Option<HashMap<[u8; 16], u32>>> {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn changed() {
+        CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Every engine in the process waits before it commits `group`'s pending proposals, until the answered hold is
+    /// released or dropped. One hold per group at a time: a second hold of the same group resets the first.
+    pub fn hold_commits(group: [u8; 16]) -> CommitHold {
+        held().get_or_insert_with(HashMap::new).insert(group, 0);
+        changed();
+        CommitHold { group }
+    }
+
+    /// An armed [`hold_commits`]: dropping it (a test that panics included) releases it.
+    pub struct CommitHold {
+        group: [u8; 16],
+    }
+
+    impl CommitHold {
+        /// Waits up to `within` until some commit of the group waits at the gate. Answers whether one does.
+        pub async fn reached(&self, within: Duration) -> bool {
+            let mut rx = CHANGED.subscribe();
+            let group = self.group;
+            let waiting = move || {
+                held()
+                    .as_ref()
+                    .and_then(|m| m.get(&group).copied())
+                    .is_some_and(|n| n > 0)
+            };
+            tokio::time::timeout(within, rx.wait_for(|_| waiting()))
+                .await
+                .is_ok_and(|r| r.is_ok())
+        }
+
+        /// The held commits go on.
+        pub fn release(self) {}
+    }
+
+    impl Drop for CommitHold {
+        fn drop(&mut self) {
+            if let Some(m) = held().as_mut() {
+                m.remove(&self.group);
+            }
+            changed();
+        }
+    }
+
+    /// A commit of `group` about to read its pending proposals waits here while the group is held.
+    pub(super) async fn commit_gate(group: &[u8; 16]) {
+        let mut rx = CHANGED.subscribe();
+        {
+            let mut held = held();
+            let Some(n) = held.as_mut().and_then(|m| m.get_mut(group)) else {
+                return;
+            };
+            *n += 1;
+        }
+        changed();
+        let _ = rx
+            .wait_for(|_| held().as_ref().is_none_or(|m| !m.contains_key(group)))
+            .await;
     }
 }
 

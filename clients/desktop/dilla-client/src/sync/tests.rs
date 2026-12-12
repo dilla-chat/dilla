@@ -14,8 +14,9 @@ use super::api::{Api, ApiError, CoreHandle, InstanceInfo, with_core};
 use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
-    JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, epoch_moved,
-    group_info_epoch, join_named, join_one_again, join_retry, open_afresh, open_row, wait_unfrozen,
+    JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, end_open,
+    epoch_moved, group_info_epoch, join_named, join_one_again, join_retry, open_afresh,
+    open_resync, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -180,6 +181,11 @@ async fn server(frames: u64) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
 }
 
 fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
+    engine_on(hooks, SocketRequests::new())
+}
+
+/// [`engine`] whose socket requests go through `socket` (a test attaches its own sink to it).
+fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     let core: CoreHandle = Arc::new(Mutex::new(
         dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
@@ -189,7 +195,7 @@ fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
         ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
     let api = Arc::new(Api::new(
         http,
-        SocketRequests::new(),
+        socket,
         auth,
         core.clone(),
         Arc::new(|_: &str| {}),
@@ -512,6 +518,9 @@ struct Script {
     welcome_in_background: bool,
     active: std::sync::atomic::AtomicBool,
     staged: std::sync::atomic::AtomicBool,
+    /// The engine stops right after the first `POST resync` ([`JoinPort::join_stopped`] answers true from then on).
+    stop_at_post: bool,
+    stopped: std::sync::atomic::AtomicBool,
     steps: Mutex<Vec<String>>,
 }
 
@@ -527,6 +536,8 @@ impl Script {
             welcome_in_background: false,
             active: std::sync::atomic::AtomicBool::new(false),
             staged: std::sync::atomic::AtomicBool::new(false),
+            stop_at_post: false,
+            stopped: std::sync::atomic::AtomicBool::new(false),
             steps: Mutex::new(Vec::new()),
         }
     }
@@ -547,7 +558,7 @@ impl Script {
 #[async_trait::async_trait]
 impl JoinPort for Script {
     fn join_stopped(&self) -> bool {
-        false
+        self.stopped.load(Ordering::Acquire)
     }
 
     async fn read_group_info(&self, _: [u8; 16]) -> Result<Vec<u8>, ApiError> {
@@ -595,6 +606,9 @@ impl JoinPort for Script {
             "only a staged commit is posted"
         );
         self.step("post".into());
+        if self.stop_at_post {
+            self.stopped.store(true, Ordering::Release);
+        }
         let _ = body;
         let next = self.posts.lock().unwrap().pop_front();
         next.unwrap_or_else(|| (self.then)())
@@ -645,6 +659,10 @@ impl JoinPort for Script {
             }
             .into(),
         );
+    }
+
+    async fn resync_withdrawn(&self, _: [u8; 16]) {
+        self.step("withdrawn".into());
     }
 }
 
@@ -959,6 +977,236 @@ async fn a_needs_resync_open_refused_for_good_is_not_member() {
         steps.iter().filter(|s| *s == "resyncing").count(),
         1,
         "reported resyncing once per open: {steps:?}"
+    );
+}
+
+/// The group of the stop tests.
+const G: [u8; 16] = [9; 16];
+
+/// Review minor (alpha.32, R6): an open that reported the group resyncing and was then stopped withdraws that report as
+/// it ends, so the channel reads its row again instead of showing resyncing until the next ready. The stop is still the
+/// open's answer.
+#[tokio::test]
+async fn a_stopped_open_withdraws_its_resyncing_report() {
+    let port = Script::new(|_| 10);
+    let answer = end_open(&port, Err(SyncError::Stopped), true, Some(G)).await;
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert_eq!(port.steps(), ["withdrawn"]);
+}
+
+/// A stopped open that reported nothing withdraws nothing.
+#[tokio::test]
+async fn a_stopped_open_without_a_report_withdraws_nothing() {
+    let port = Script::new(|_| 10);
+    let answer = end_open(&port, Err(SyncError::Stopped), false, Some(G)).await;
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert!(port.steps().is_empty(), "{:?}", port.steps());
+}
+
+/// Review M2 (part 1, ruled to widen R6): any ending that left the report open withdraws it, not only a stop: the open's
+/// endings outside its join steps (a group it registered itself, `ChannelGone`, `RegisterRace`, a failed read). The
+/// answer is unchanged. An ending whose step closed the report (`resyncing` cleared) adds nothing.
+#[tokio::test]
+async fn an_open_ending_any_way_with_its_report_open_withdraws_it() {
+    let endings = || {
+        vec![
+            Ok(G),
+            Err(SyncError::ChannelGone),
+            Err(SyncError::RegisterRace),
+            Err(SyncError::Api(ApiError::local(0, "E_NETWORK", ""))),
+        ]
+    };
+    for result in endings() {
+        let port = Script::new(|_| 10);
+        let shown = format!("{result:?}");
+        let answer = end_open(&port, result, true, Some(G)).await;
+        assert_eq!(format!("{answer:?}"), shown, "the answer is unchanged");
+        assert_eq!(port.steps(), ["withdrawn"], "{shown}");
+    }
+    for result in endings() {
+        let port = Script::new(|_| 10);
+        let shown = format!("{result:?}");
+        let answer = end_open(&port, result, false, Some(G)).await;
+        assert_eq!(format!("{answer:?}"), shown);
+        assert!(port.steps().is_empty(), "{shown}: {:?}", port.steps());
+    }
+}
+
+/// A needs-resync open stopped while it waits out a freeze answers `Stopped` and keeps its report open
+/// (`resyncing` set): closing it is [`end_open`]'s, which the open's flow runs on that answer.
+#[tokio::test(start_paused = true)]
+async fn a_stop_inside_a_needs_resync_open_keeps_the_report_for_end_open() {
+    let mut port = Script::new(|_| 5);
+    port.stop_at_post = true;
+    port.posts.lock().unwrap().push_back(Err(
+        match refused(425, "E_COMMIT_REQUIRED", Some(2_000)) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        },
+    ));
+    let eg = ExpectedGroup {
+        group_id: G,
+        community_id: None,
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    let (mut joins, mut resyncing) = (0, false);
+    let mut answer = None;
+    for _ in 0..32 {
+        match open_resync(&port, eg, &mut joins, &mut resyncing).await {
+            Ok(JoinStep::Again) => continue,
+            other => {
+                answer = Some(other);
+                break;
+            }
+        }
+    }
+    let answer = answer.expect("the open ended");
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert!(resyncing, "the report is left for end_open");
+    assert_eq!(port.steps(), ["resyncing", "stage@5", "post", "discard"]);
+}
+
+/// An engine whose core holds `G` active (state 2), registered by this device for a channel of a community.
+fn engine_with_active_group() -> Arc<Engine> {
+    engine_with_active_group_on(SocketRequests::new())
+}
+
+/// [`engine_with_active_group`] whose socket requests go through `socket`.
+fn engine_with_active_group_on(socket: Arc<SocketRequests>) -> Arc<Engine> {
+    let engine = engine_on(
+        Arc::new(NoHooks {
+            ready: AtomicUsize::new(0),
+            down: AtomicUsize::new(0),
+        }),
+        socket,
+    );
+    // The Ed25519 base point: a valid public key for the instance signer.
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    {
+        let mut core = engine.core.lock().unwrap();
+        core.signup_begin(&[1; 16]).unwrap();
+        core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+            .unwrap();
+        core.group_create(&G, Some(&[8; 16]), &[7; 16], 1, &signer)
+            .unwrap();
+        core.group_registered(&G, 1).unwrap();
+    }
+    engine
+}
+
+/// Task 5, part 2 (the rejoin race's root cause): a member removed while offline restarts with his row still active
+/// (state 2). The ready's catch-up is refused 404 and so is his resync, at its GroupInfo read, before any commit is
+/// staged. That refusal left the row active, where one refused at its post leaves it needing a resync (the staged join's
+/// discard): so the re-add's Welcome was judged one he already held and deleted, and his open answered joined on the
+/// stale row. A refusal that says the device is no longer a member now leaves the row needing a resync. The 409
+/// `E_REMOVE_PENDING` case is defensive: the instance answers it to the `POST resync`, whose refusal already left the row
+/// in state 3, so an active row does not meet it in practice.
+#[tokio::test]
+async fn a_resync_refused_as_not_a_member_leaves_the_row_needing_a_resync() {
+    for (status, code) in [(404, "E_NOT_FOUND"), (409, "E_REMOVE_PENDING")] {
+        let engine = engine_with_active_group();
+        assert_eq!(engine.state_of(G).await, Some(2));
+        engine.resync_refused(G, &refused(status, code, None)).await;
+        assert_eq!(engine.state_of(G).await, Some(3), "{status} {code}");
+    }
+}
+
+/// A refusal that says nothing about membership (the instance unreachable, a frozen group) keeps a healthy active row.
+#[tokio::test]
+async fn a_resync_refused_for_another_reason_keeps_the_row_active() {
+    for e in [
+        refused(0, "E_NETWORK", None),
+        refused(425, "E_COMMIT_REQUIRED", Some(2_000)),
+        refused(503, "E_UNAVAILABLE", None),
+        SyncError::Stopped,
+    ] {
+        let engine = engine_with_active_group();
+        engine.resync_refused(G, &e).await;
+        assert_eq!(engine.state_of(G).await, Some(2), "{e:?}");
+    }
+}
+
+/// An instance that answers every socket request 204 and records its method and route.
+struct Deletes {
+    socket: Arc<SocketRequests>,
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+impl super::requests::RequestSink for Deletes {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let method = f.payload[1].as_text().expect("a method").to_owned();
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        self.seen.lock().unwrap().push((method, route));
+        let reply = frames::encode(&Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(204), Value::Bytes(Vec::new())],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// Final review m1 (the residual window): a transient refusal of the resync leaves the row active (state 2) but
+/// reported not-member. The core judges a re-add's Welcome over it as one already held (outcome 1); the engine keeps
+/// it on the instance instead of deleting it, so it survives until the row is marked needing a resync (the next poll
+/// applies it) or the rejoin succeeds. Once the group is reported member again, the same Welcome is deleted as held:
+/// a state-2 row that is not lost still deletes it.
+#[tokio::test]
+async fn an_outcome_1_welcome_is_kept_while_the_active_row_is_reported_lost() {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Deletes {
+        socket: socket.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let engine = engine_with_active_group_on(socket);
+    engine.set_expected(vec![ExpectedGroup {
+        group_id: G,
+        community_id: Some([8; 16]),
+        channel_id: [7; 16],
+        policy_version: 1,
+    }]);
+    // One Welcome row for G: `[welcome_id, group_id, epoch, commit_seq, blob, ratchet_tree, tree_hash]`. An outcome-1
+    // judgment never reads the blob.
+    let page = Value::Array(vec![Value::Array(vec![
+        Value::Uint(41),
+        Value::Bytes(G.to_vec()),
+        Value::Uint(5),
+        Value::Uint(9),
+        Value::Bytes(b"welcome".to_vec()),
+        Value::Bytes(b"tree".to_vec()),
+        Value::Bytes(vec![0; 32]),
+    ])])
+    .encode();
+    let deletes = || {
+        sink.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, r)| m == "DELETE" && r.contains("/welcomes/41"))
+            .count()
+    };
+
+    engine.report_membership(G, Membership::NotMember);
+    engine.apply_welcome_rows(page.clone()).await;
+    assert_eq!(engine.state_of(G).await, Some(2));
+    assert_eq!(deletes(), 0, "kept while the active row is reported lost");
+
+    engine.report_membership(G, Membership::Member);
+    engine.apply_welcome_rows(page).await;
+    assert_eq!(
+        deletes(),
+        1,
+        "deleted as held once the group is a member again"
     );
 }
 

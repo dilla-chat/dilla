@@ -827,6 +827,88 @@ async fn a_re_added_member_named_as_joiner_gets_nothing() {
     );
 }
 
+/// The bodies `author` posted that `client` shows in `channel`.
+fn bodies_from(s: &AppState, channel: ChannelId, author: [u8; 16]) -> Vec<String> {
+    s.timelines
+        .get(&channel)
+        .map(|t| {
+            t.items
+                .iter()
+                .filter(|i| {
+                    i.state == TimelineItemState::Ok && i.sender_user == Some(UserId(author))
+                })
+                .map(|i| i.body.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Run 48794135767 (the alpha.31 release gate), pinned: Dag, removed from the group DM while offline, restarts, is
+/// re-added, and opens the DM while the instance's Add of him is still uncommitted. Ada's commit of the re-add is held
+/// (`sync::faults::hold_commits`) until Dag's open has met the frozen group (`sync::probes::wait_frozen`), so the race
+/// window is controlled, not timed. His open waits the freeze out, rejoins by the re-add's Welcome, is never refused,
+/// and reads what Ada posts after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_re_added_member_opening_during_the_frozen_re_add_rejoins_by_its_welcome() {
+    use dilla_client::state::ChannelGroupState;
+    use dilla_client::sync::{faults, probes};
+
+    let g = group_dm("t25-dm-rejoin", true).await;
+    let start_epoch = epoch_of(&g.a, g.dm).await;
+    participant(&g, "DELETE", g.pd.user_id).await;
+    epoch_past(&g.a, g.dm, start_epoch).await;
+    let d = start(&g.pd).await;
+    d.dms().start();
+    removal_met(&d, g.dm).await;
+    let group = group_of(&g.a, g.dm).await;
+    // The restart's own resync while Dag is out is refused (404: the instance serves a removed device nothing), inside
+    // the catch-up `removal_met` waits for. Only a refusal from the re-add on would be the race's.
+    let refused_while_out = probes::resyncs_refused(group);
+    // Bea's and Dag's first opens in `group_dm` met the group frozen on their founding Adds: count from here.
+    let frozen_before = probes::frozen_waits(group);
+
+    let hold = faults::hold_commits(group);
+    participant(&g, "PUT", g.pd.user_id).await;
+    assert!(
+        hold.reached(WAIT).await,
+        "Ada's commit of the re-add waits at the hold"
+    );
+    d.dms().reload().await.unwrap().expect("Dag's DM list");
+    let (opened, ()) = tokio::join!(d.dms().open(g.dm), async {
+        assert!(
+            probes::wait_frozen(group, frozen_before + 1, WAIT).await,
+            "Dag's open met the frozen re-add"
+        );
+        hold.release();
+    });
+    assert!(matches!(opened, Ok(Ok(_))), "Dag's open: {opened:?}");
+    assert_eq!(
+        probes::resyncs_refused(group),
+        refused_while_out,
+        "no resync was refused from the re-add on"
+    );
+    wait_for(&d, WAIT, "Dag's DM group active again", |s| {
+        s.dms
+            .get(g.dm)
+            .is_some_and(|x| x.group == ChannelGroupState::Active)
+    })
+    .await;
+
+    g.a.dms()
+        .send_text(g.dm, "after the re-add".into())
+        .await
+        .unwrap()
+        .expect("the DM post");
+    let ada = g.pa.user_id;
+    wait_for(&d, WAIT, "Ada's post after the re-add", |s| {
+        bodies_from(s, g.dm, ada)
+            .iter()
+            .any(|b| b == "after the re-add")
+    })
+    .await;
+}
+
 /// A group DM of three who all opted in gains a fourth participant. The sharer claims and uploads, then (held before
 /// its last opt-in read) withdraws its own opt-in: the type 7 is never sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -34,6 +34,7 @@ use crate::{format, tracked_box, tracked_focus};
 use dilla_client::Area;
 
 pub mod keys;
+mod pills;
 mod view;
 
 pub use view::PaneView;

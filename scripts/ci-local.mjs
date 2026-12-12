@@ -222,8 +222,6 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// ---------------------------------------------------------------- locks across lanes
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- the run

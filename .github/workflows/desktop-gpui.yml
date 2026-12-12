@@ -4,7 +4,9 @@ run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || gith
 # media stack the desktop calls interoperate with. server.yml (check server-ok) runs the Go server and the shared core.
 # Three tiers (env.TIER): pr (pull requests and main pushes), nightly (03:17 UTC on main, or a manual run) and release (a manual
 # run the release gate dispatches). The heavy macOS call, parity and VideoToolbox steps run outside pr; the Linux Bot shard
-# runs on every main push and in nightly and release, never in a pull request.
+# runs on every main push and in nightly, never in a pull request. A release run takes the input bot (default on): the
+# release gate (scripts/server-release-gate.mjs) turns it off when main's push run on the tree has a green or running Bot
+# job, and counts that job instead, so a release runs the Bot shard once (WITH_BOT on the changes job's areas step).
 # Area gating: the workflow triggers on every pull request and main push, so its one check, desktop-gpui-ok, always reports.
 # The changes job (scripts/ci-areas.mjs) narrows a pull request: gpui and the two package jobs run when the desktop area
 # changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names: a Go change the test host builds from
@@ -12,7 +14,8 @@ run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || gith
 # binary, runs none. A push to main is narrowed the same way from its last green main push run, plus the Bot shard
 # (scripts/ci-push-base.mjs: no green run, or a failed lookup, turns every area on); the nightly and release tiers run all.
 # A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard. That
-# shard shares the pr concurrency group of main, so the next main push can cancel it; the release tier runs Bot again.
+# shard shares the pr concurrency group of main, so the next main push can cancel it; the gate then finds no green push
+# Bot job and dispatches its release run with the Bot shard.
 on:
   push:
     branches: [main]
@@ -26,6 +29,10 @@ on:
         type: choice
         options: [nightly, release]
         default: nightly
+      bot:
+        type: boolean
+        default: true
+        description: 'release tier only: run the Bot shard (the release gate turns it off when main''s push run on this tree has one)'
 permissions:
   contents: read
 concurrency:
@@ -117,6 +124,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BASE_SHA: ${{ steps.base.outputs.base }}
+          WITH_BOT: ${{ github.event_name != 'workflow_dispatch' || inputs.tier != 'release' || inputs.bot }}
 
   gpui:
     name: gpui-${{ matrix.platform }}-${{ matrix.arch }}

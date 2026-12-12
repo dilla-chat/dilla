@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, linkSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -421,101 +421,6 @@ test('F2: a snapshot of a path that did not exist restores to no path; a run tha
   rmSync(root, { recursive: true, force: true });
 });
 
-/** A pid that existed and is gone now. */
-function deadPid() {
-  const r = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
-  return Number(r.stdout.trim());
-}
-
-test('F3: a lock is exclusive while its holder lives, and only its holder releases it', () => {
-  const dir = scratch();
-  const a = tryLock(dir, 'block-1', { job: 'a' });
-  assert.ok(a !== null);
-  assert.equal(tryLock(dir, 'block-1', { job: 'b' }), null, 'held by a live process');
-  releaseLock({ path: a.path, token: 'not-ours' });
-  assert.ok(existsSync(a.path), 'a stranger\'s release leaves the lock');
-  releaseLock(a);
-  const b = tryLock(dir, 'block-1', { job: 'b' });
-  assert.ok(b !== null, 'free again after the holder released it');
-  assert.deepEqual(readdirSync(dir), ['block-1.lock'], 'no temporary or stale files are left');
-  rmSync(dir, { recursive: true, force: true });
-});
-
-test('F3: a dead holder\'s lock is taken over, and so is a lock whose pid now belongs to a later process', () => {
-  const dir = scratch();
-  const pid = deadPid();
-  assert.equal(ownerAlive({ pid, start: '1' }), false);
-  assert.ok(tryLock(dir, 'x', {}, { pid, start: '1' }) !== null);
-  assert.ok(tryLock(dir, 'x') !== null, 'the dead holder\'s lock is taken over');
-  // Pid reuse: the lock names this process's pid with another start time, so it is someone who died long ago.
-  const dir2 = scratch();
-  assert.ok(tryLock(dir2, 'y', {}, { pid: process.pid, start: '1' }) !== null);
-  assert.equal(ownerAlive({ pid: process.pid, start: '1' }), existsSync('/proc/self/stat') ? false : true);
-  assert.equal(ownerAlive({ pid: process.pid, start: processStart(process.pid) }), true);
-  if (existsSync('/proc/self/stat')) assert.ok(tryLock(dir2, 'y') !== null, 'a reused pid does not keep a dead lock alive');
-  for (const d of [dir, dir2]) {
-    assert.ok(readdirSync(d).every((f) => f.endsWith('.lock')), readdirSync(d).join(', '));
-    rmSync(d, { recursive: true, force: true });
-  }
-});
-
-test('F3: two runs racing for one stale lock: exactly one wins', async () => {
-  const dir = scratch();
-  const pid = deadPid();
-  assert.ok(tryLock(dir, 'z', {}, { pid, start: '1' }) !== null);
-  const script = `import { tryLock } from ${JSON.stringify(join(ROOT, 'scripts', 'ci-local-fs.mjs'))};
-    const l = tryLock(${JSON.stringify(dir)}, 'z');
-    console.log(l === null ? 'lost' : 'won');
-    setTimeout(() => {}, 1500);`;
-  const { spawn } = await import('node:child_process');
-  const run = () => new Promise((done) => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
-    let out = '';
-    c.stdout.on('data', (d) => { out += d; });
-    c.on('exit', () => done(out.trim()));
-  });
-  const results = await Promise.all(Array.from({ length: 6 }, run));
-  assert.equal(results.filter((r) => r === 'won').length, 1, results.join(' '));
-  rmSync(dir, { recursive: true, force: true });
-});
-
-test('F3b: breaking a stale lock never removes a live one that replaced it', async () => {
-  // The interleaving behind F3's "lost lost won lost won lost" under a loaded ci:local, forced: run C judges the stale
-  // lock dead, then run A breaks it and takes the lock (live), and while C acts a fourth run D claims any moment the name
-  // is empty. A's lock must survive, and C must lose. (fs is patched through syncBuiltinESMExports, so the named
-  // imports in ci-local-fs.mjs see the wrappers.)
-  const fs = (await import('node:module')).createRequire(import.meta.url)('node:fs');
-  const { syncBuiltinESMExports } = await import('node:module');
-  const dir = scratch();
-  const path = join(dir, 'z.lock');
-  const me = { pid: process.pid, start: processStart(process.pid) };
-  writeFileSync(path, JSON.stringify({ pid: deadPid(), start: '1', token: 'S' }));
-  const live = (token) => JSON.stringify({ ...me, token });
-  const orig = { linkSync: fs.linkSync, renameSync: fs.renameSync };
-  let swapped = false;
-  const swapInA = () => {
-    if (swapped) return;
-    swapped = true;
-    fs.unlinkSync(path);
-    writeFileSync(path, live('A'));
-  };
-  const dClaims = () => { if (!fs.existsSync(path)) writeFileSync(path, live('D'), { flag: 'wx' }); };
-  fs.renameSync = (from, to) => { if (from === path) swapInA(); orig.renameSync(from, to); dClaims(); };
-  fs.linkSync = (from, to) => { if (to === `${path}.break`) swapInA(); dClaims(); return orig.linkSync(from, to); };
-  syncBuiltinESMExports();
-  let got;
-  try {
-    got = tryLock(dir, 'z');
-  } finally {
-    Object.assign(fs, orig);
-    syncBuiltinESMExports();
-  }
-  assert.ok(swapped, 'the test never reached the break');
-  assert.equal(got, null, 'C took a lock a live run holds');
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'A', "the live run's lock was removed or replaced");
-  rmSync(dir, { recursive: true, force: true });
-});
-
 test('F4: the port probe reports a port something already binds, and a free one as free', async () => {
   const srv = createServer();
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -546,43 +451,6 @@ test('F8: the clean tree holds the listed files, not local build output, with a 
   writeFileSync(join(root, 'node_modules/keep'), 'k');
   buildCleanTree(root, dir, ['scripts/a.mjs']);
   assert.equal(readFileSync(join(root, 'node_modules/keep'), 'utf8'), 'k');
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('lock directory: per user, in the session runtime dir when there is one', () => {
-  assert.equal(lockDirPath({ env: { XDG_RUNTIME_DIR: '/run/user/1000' }, tmp: '/tmp', uid: 1000 }), '/run/user/1000/dilla-ci-local-locks');
-  assert.equal(lockDirPath({ env: {}, tmp: '/tmp', uid: 1000 }), '/tmp/dilla-ci-local-locks-1000');
-});
-
-test('lock directory: created 0700 and used as is; a later call accepts it unchanged', () => {
-  const root = scratch();
-  const dir = join(root, 'locks');
-  assert.equal(lockDir(dir), dir);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
-  assert.equal(lockDir(dir), dir);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('lock directory: a symlink, a group- or world-writable directory, a foreign owner and a file are refused, never chmodded', () => {
-  const root = scratch();
-  const target = join(root, 'elsewhere');
-  mkdirSync(target, { mode: 0o700 });
-  const link = join(root, 'link');
-  symlinkSync(target, link);
-  assert.throws(() => lockDir(link), /is a symlink/);
-  const open = join(root, 'open');
-  mkdirSync(open);
-  chmodSync(open, 0o777);
-  assert.throws(() => lockDir(open), /writable by group or others \(mode 777\)/);
-  assert.equal(statSync(open).mode & 0o777, 0o777, 'refused, not chmodded');
-  const foreign = join(root, 'foreign');
-  mkdirSync(foreign, { mode: 0o700 });
-  const asOther = (p) => ({ ...lstatSync(p), isSymbolicLink: () => false, isDirectory: () => true, uid: process.getuid() + 1, mode: lstatSync(p).mode });
-  assert.throws(() => lockDir(foreign, { stat: asOther }), /is owned by uid \d+, not \d+/);
-  const file = join(root, 'file');
-  writeFileSync(file, '');
-  assert.throws(() => lockDir(file), /is not a directory/);
   rmSync(root, { recursive: true, force: true });
 });
 

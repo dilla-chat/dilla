@@ -1,18 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
-  copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
-  unlinkSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { createSocket } from 'node:dgram';
 import * as nodeFs from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 /**
  * The side-effecting helpers of scripts/ci-local.mjs, each taking its directories as arguments so the tests drive them
- * in a temporary directory: the job environment, the per-user lane locks, the go-release snapshot, the clean tree and the
+ * in a temporary directory: the job environment, the go-release snapshot, the clean tree and the
  * port probe.
  */
 
@@ -45,131 +44,6 @@ export function scrubEnv(env) {
 export function goTmpDir({ env, uid, exists }) {
   if (env.GOTMPDIR) return env.GOTMPDIR;
   return exists('/var/tmp') ? `/var/tmp/dci-${uid}` : null;
-}
-
-// ---------------------------------------------------------------- per-user lane locks
-
-/** The start time of a process (clock ticks since boot, /proc/<pid>/stat field 22), or null when it is gone. */
-export function processStart(pid) {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Whether the owner of a lock still runs: its pid exists and, where /proc says, started when the lock says. */
-export function ownerAlive(owner) {
-  if (!owner || !Number.isInteger(owner.pid)) return false;
-  try {
-    process.kill(owner.pid, 0);
-  } catch (e) {
-    if (e.code !== 'EPERM') return false;
-  }
-  if (owner.start === null || owner.start === undefined || !existsSync('/proc/self/stat')) return true;
-  return processStart(owner.pid) === owner.start;
-}
-
-function readOwner(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * This user's lock directory: `$XDG_RUNTIME_DIR/dilla-ci-local-locks` when the session has one, else
- * `<tmpdir>/dilla-ci-local-locks-<uid>`. The locks only coordinate this user's lanes; other users' listeners are what the
- * port probe catches.
- */
-export function lockDirPath({ env = process.env, tmp = tmpdir(), uid = process.getuid() } = {}) {
-  return env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, 'dilla-ci-local-locks') : join(tmp, `dilla-ci-local-locks-${uid}`);
-}
-
-/**
- * The lock directory, created 0700 when missing (never chmodded). Before use it must be a real directory, not a
- * symlink, owned by this uid and writable by no group or other user; anything else fails closed, because whoever
- * controls the directory controls the locks.
- */
-export function lockDir(dir, { uid = process.getuid(), stat = lstatSync } = {}) {
-  try {
-    mkdirSync(dir, { mode: 0o700 });
-  } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-  }
-  const st = stat(dir);
-  const why = st.isSymbolicLink() ? 'is a symlink'
-    : !st.isDirectory() ? 'is not a directory'
-      : st.uid !== uid ? `is owned by uid ${st.uid}, not ${uid}`
-        : (st.mode & 0o022) !== 0 ? `is writable by group or others (mode ${(st.mode & 0o777).toString(8)})`
-          : null;
-  if (why !== null) throw new Error(`ci-local: refusing the lock directory ${dir}: it ${why}. Remove it (or fix its owner and mode to 0700) and run again.`);
-  return dir;
-}
-
-/**
- * Takes the lock file `<dir>/<name>.lock` for this process, or returns null while another live process holds it.
- * The claim is atomic (a fully written owner file hard-linked into place, which fails if the name exists). A holder
- * that is gone (pid dead, or reused by a process that started later) is broken by one run at a time, under a
- * `<name>.lock.break` file claimed the same atomic way: it re-reads the lock, removes it only if it is still the dead
- * owner, and the runs race to link again. A run that finds a break in progress counts the lock as held. A lock that
- * cannot be read or removed (another user's) counts as held.
- */
-export function tryLock(dir, name, info = {}, self = { pid: process.pid, start: processStart(process.pid) }) {
-  const path = join(dir, `${name}.lock`);
-  const token = randomBytes(8).toString('hex');
-  const tmp = `${path}.${token}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...info, pid: self.pid, start: self.start, token }), { mode: 0o644 });
-  try {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        linkSync(tmp, path);
-        return { path, token };
-      } catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-      }
-      const owner = readOwner(path);
-      if (owner === null) {
-        // Unreadable: being replaced right now, or not ours to read. Held either way.
-        if (existsSync(path)) return null;
-        continue;
-      }
-      if (ownerAlive(owner)) return null;
-      // Break the stale lock under `<name>.lock.break`: one breaker at a time, and it never moves a live lock. (Renaming
-      // the lock aside and linking a live one back left the name empty for a moment, and a fourth run took it while
-      // the live owner still believed it held the lock: two winners.)
-      const brk = `${path}.break`;
-      try {
-        linkSync(tmp, brk);
-      } catch (e) {
-        if (e.code === 'EPERM' || e.code === 'EACCES') return null;
-        if (e.code !== 'EEXIST') throw e;
-        // Another run is breaking it right now (microseconds), or one died mid-break: clear a break older than 10 s.
-        try { if (Date.now() - lstatSync(brk).mtimeMs > 10_000) unlinkSync(brk); } catch { /* gone already */ }
-        return null;
-      }
-      try {
-        // Still the owner we judged dead? Only a breaker removes another run's lock, and we are the only breaker.
-        if (JSON.stringify(readOwner(path)) === JSON.stringify(owner)) unlinkSync(path);
-      } catch (e) {
-        if (e.code === 'EPERM' || e.code === 'EACCES') return null;
-        if (e.code !== 'ENOENT') throw e;
-      } finally {
-        if (readOwner(brk)?.token === token) rmSync(brk, { force: true });
-      }
-    }
-    return null;
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-}
-
-/** Releases a lock taken by tryLock, only while it is still ours. */
-export function releaseLock(lock) {
-  if (lock === null) return;
-  if (readOwner(lock.path)?.token === lock.token) rmSync(lock.path, { force: true });
 }
 
 // ---------------------------------------------------------------- the go-release snapshot

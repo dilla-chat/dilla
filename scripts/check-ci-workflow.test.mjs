@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -1840,7 +1840,18 @@ test('the CI workflows are server and desktop-gpui only', () => {
   assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui']);
   assert.equal(existsSync(join(REPO_ROOT, '.github/workflows/desktop-ci.yml')), false);
   assert.deepEqual(checkRerunStarvedWorkflow(REPO_ROOT), []);
-  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui']);
+  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui', 'desktop sign']);
+});
+
+// alpha.33 Task 2: a starved "desktop sign" run is dispatched afresh by the same workflow (its jobs refuse a re-run).
+test('the re-run-starved workflow also watches desktop sign, by its own name, and passes the default branch', () => {
+  assertReported(rerunProblems((t) => t.replace('workflows: [server, desktop-gpui, desktop sign]', 'workflows: [server, desktop-gpui]')), 'must trigger only on workflow_run of "server" and "desktop-gpui" and "desktop sign"');
+  assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', '')), 'DEFAULT_BRANCH');
+  assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', "          DEFAULT_BRANCH: ${{ github.event.workflow_run.head_branch }}\n")), 'DEFAULT_BRANCH');
+  // Renaming the sign workflow cannot silently unhook it.
+  const root = releaseRoot({ '.github/workflows/desktop-sign.yml': (text) => text.replace('name: desktop sign\n', 'name: renamed sign\n') });
+  assert.ok(checkRerunStarvedWorkflow(root).some((problem) => problem.includes('"renamed sign"')), 'a renamed sign workflow');
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('renaming a CI workflow cannot silently unhook the re-run-starved workflow', () => {
@@ -2118,6 +2129,22 @@ test('desktop-gpui schedules a nightly at 03:17 UTC (off the hour, which GitHub 
   assert.ok(gpuiProblems((text) => { assert.ok(text.includes(cron)); return text.replace(cron, ''); }).some((p) => p.includes('schedule')));
   const dispatch = '  workflow_dispatch:\n    inputs:\n      tier:\n        type: choice\n        options: [nightly, release]\n        default: nightly\n';
   assert.ok(gpuiProblems((text) => { assert.ok(text.includes(dispatch)); return text.replace(dispatch, ''); }).some((p) => p.includes('workflow_dispatch')));
+});
+
+test('desktop-gpui takes the bot input and hands it to the changes job only for a release run', () => {
+  assert.equal(GPUI_WITH_BOT, "${{ github.event_name != 'workflow_dispatch' || inputs.tier != 'release' || inputs.bot }}");
+  assert.ok(!checkDesktopGpuiWorkflow(REPO_ROOT).some((p) => p.includes('WITH_BOT') || p.includes('bot input')));
+  const withBot = `          WITH_BOT: ${GPUI_WITH_BOT}\n`;
+  // Without the tier clause a nightly dispatched with bot off would drop the Bot shard.
+  const noTier = gpuiProblems((text) => { assert.ok(text.includes(withBot)); return text.replace(withBot, "          WITH_BOT: ${{ github.event_name != 'workflow_dispatch' || inputs.bot }}\n"); });
+  assert.ok(noTier.some((p) => p.includes('WITH_BOT')), noTier.join('\n'));
+  const gone = gpuiProblems((text) => text.replace(withBot, ''));
+  assert.ok(gone.some((p) => p.includes('WITH_BOT')), gone.join('\n'));
+  const bot = "      bot:\n        type: boolean\n        default: true\n";
+  const missing = gpuiProblems((text) => { assert.ok(text.includes(bot)); return text.replace(/      bot:\n        type: boolean\n        default: true\n        description: .*\n/, ''); });
+  assert.ok(missing.some((p) => p.includes('bot input')), missing.join('\n'));
+  const defaultOff = gpuiProblems((text) => text.replace(bot, "      bot:\n        type: boolean\n        default: false\n"));
+  assert.ok(defaultOff.some((p) => p.includes('bot input')), defaultOff.join('\n'));
 });
 
 test('desktop-gpui.yml never sets DILLA_PARITY_MEASURE (it turns every parity check into a pass)', () => {
@@ -2536,18 +2563,49 @@ test('the real GPUI sign workflow passes every rule, and the CLI runs the check'
 
 test('the GPUI sign workflow runs main\'s file on the release workflow\'s completion only, with no workflow token', () => {
   assertReported(gpuiSignProblems((t) => t.replace("workflows: ['desktop release']", "workflows: ['desktop gpui release']")), 'must run only on workflow_run');
-  // The release split: no dispatch (the releases feed is signed in its own workflow), so no input either.
-  assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', "    types: [completed]\n  workflow_dispatch:\n    inputs:\n      releases_only:\n        required: true\n        type: boolean\n        default: true\n")), 'must run only on workflow_run');
+  // The release split: the releases feed is signed in its own workflow; alpha.33 Task 2's dispatch takes tag and
+  // release_run and nothing else.
+  assertReported(gpuiSignProblems((t) => t.replace('  workflow_dispatch:\n    inputs:\n', "  workflow_dispatch:\n    inputs:\n      releases_only:\n        required: true\n        type: boolean\n        default: true\n")), 'must run only on workflow_run');
   assertReported(gpuiSignProblems(inJob('feed', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n', '    env:\n      VERSION: ${{ needs.gate.outputs.version }}\n      ONLY: ${{ inputs.releases_only }}\n')), 'reads a dispatch input');
   assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', '    types: [completed]\n  push:\n')), 'must run only on workflow_run');
   assertReported(gpuiSignProblems((t) => t.replace('    types: [completed]\n', '    types: [completed]\n    branches: [main]\n')), 'must run only on workflow_run');
   assertReported(gpuiSignProblems((t) => t.replace('permissions: {}\n', 'permissions:\n  contents: read\n')), 'workflow permissions must be exactly {}');
   assertReported(gpuiSignProblems((t) => t.replace('permissions: {}\n', 'permissions: {}\nconcurrency: sign\n')), 'workflow concurrency group');
-  assertReported(gpuiSignProblems((t) => t.replace("    if: github.event.workflow_run.conclusion == 'success'\n", '')), 'job "gate" must carry exactly if:');
+  assertReported(gpuiSignProblems((t) => t.replace("    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'\n", '')), 'job "gate" must carry exactly if:');
   // CI speed, Task 5: the gate reads the open ci-nightly issue (issues: read) and never dispatches (no actions: write).
   assertReported(gpuiSignProblems((t) => t.replace('      actions: read\n      issues: read\n', '      actions: read\n')), 'job "gate" permissions must be exactly');
   assertReported(gpuiSignProblems((t) => t.replace('      actions: read\n      issues: read\n', '      actions: write\n      issues: read\n')), 'job "gate" permissions must be exactly');
-  assertReported(gpuiSignProblems((t) => t.replace('HINT_TAG: ${{ github.event.workflow_run.head_branch }}', 'HINT_TAG: ${{ github.event.workflow_run.head_sha }}')), "trusts the triggering run's");
+  assertReported(gpuiSignProblems((t) => t.replace("inputs.tag || github.event.workflow_run.head_branch }}\n          HINT_RUN", "inputs.tag || github.event.workflow_run.head_sha }}\n          HINT_RUN")), "trusts the triggering run's");
+});
+
+// alpha.33 Task 2: a starved sign run is dispatched afresh (ci-rerun-starved), so desktop-sign.yml takes a dispatch with
+// exactly two string inputs. They reach the gate as the same untrusted hints as the workflow_run's, and nowhere else.
+const SIGN_HINT_TAG = "          HINT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}\n";
+const SIGN_HINT_RUN = "          HINT_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.release_run || github.event.workflow_run.id }}\n";
+const SIGN_RUN_NAME = "run-name: desktop sign ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}\n";
+test('the GPUI sign workflow takes a dispatch with exactly a tag and a release run, read only as the gate\'s hints', () => {
+  assert.ok(REAL_GPUI_SIGN.includes(SIGN_HINT_TAG) && REAL_GPUI_SIGN.includes(SIGN_HINT_RUN) && REAL_GPUI_SIGN.includes(SIGN_RUN_NAME));
+  assert.deepEqual(yaml.load(REAL_GPUI_SIGN).on, {
+    workflow_run: { workflows: ['desktop release'], types: ['completed'] },
+    workflow_dispatch: { inputs: { tag: { type: 'string', required: true }, release_run: { type: 'string', required: true } } },
+  });
+  // The dispatch's shape is pinned: no third input, no optional one, no other trigger name.
+  assertReported(gpuiSignProblems((t) => t.replace('      release_run:\n', '      ref:\n        type: string\n        required: true\n      release_run:\n')), 'must run only on workflow_run');
+  assertReported(gpuiSignProblems((t) => t.replace(/(      tag:\n        type: string\n        required: )true/, '$1false')), 'must run only on workflow_run');
+  assertReported(gpuiSignProblems((t) => t.replace('  workflow_dispatch:\n', '  workflow_dispatch_x:\n')), 'must run only on workflow_run');
+  // inputs.tag reaching a run: line, or any env but the gate's two hints, is refused.
+  assertReported(gpuiSignProblems(inJob('gate', '        run: node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"\n', '        run: node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft" "${{ inputs.tag }}"\n')), 'reads a dispatch input');
+  assertReported(gpuiSignProblems(inJob('build-mac', '      VERSION: ${{ needs.gate.outputs.version }}\n', '      VERSION: ${{ needs.gate.outputs.version }}\n      TAG: ${{ inputs.tag }}\n')), 'reads a dispatch input');
+  assertReported(gpuiSignProblems(inJob('gate', SIGN_HINT_TAG, SIGN_HINT_TAG.replace("github.event_name == 'workflow_dispatch' && ", ''))), 'reads a dispatch input');
+  assertReported(gpuiSignProblems(inJob('gate', SIGN_HINT_RUN, '          HINT_RUN: ${{ inputs.release_run }}\n')), 'reads a dispatch input');
+  assertReported(gpuiSignProblems((t) => t.replace(SIGN_RUN_NAME, 'run-name: desktop sign ${{ inputs.tag }}\n')), 'run-name');
+  assertReported(gpuiSignProblems((t) => t.replace(SIGN_RUN_NAME, '')), 'run-name');
+  // The gate runs on a dispatch or a green release run only.
+  assertReported(gpuiSignProblems((t) => t.replace("    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'\n", "    if: github.event_name == 'workflow_dispatch' || true\n")), 'job "gate" must carry exactly if:');
+  // A dispatched run is still a first attempt only, on every keyed job.
+  for (const [name, shell] of [['build-mac', ''], ['build-win', '        shell: bash\n']]) {
+    assertReported(gpuiSignProblems(inJob(name, `      - name: First attempt only\n${shell}        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`, '')), `job "${name}" must start with the step`);
+  }
 });
 
 const FEED_IF = "    if: needs.gate.outputs.dry_run == 'false'\n";

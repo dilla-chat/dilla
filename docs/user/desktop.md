@@ -358,7 +358,7 @@ what the client still does not do.
   and new messages, rings, joining or leaving a call and the microphone and sound switches are announced. Tab reaches
   the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused message's actions and
   Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it, and its menu has **copy text**. A
-  thread's messages are one Tab stop: Up, Down, Home and End move between them, and Shift+F10 opens a message's menu. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
+  thread's messages are one Tab stop: Up, Down, Home and End move between them, a `#channel` link in the focused message is one more stop, and Shift+F10 opens a message's menu. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
   (shown while it has the focus) and press it; the key is read once, in groups of four.
 - **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
   default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
@@ -405,8 +405,8 @@ Dilla raises an operating-system notification for a new message, a mention or a 
 - A mention reads like a message in the channel where it was made; `<@...>` mentions in the text show as the names
   the timeline shows.
 - Channel links work the same way: typing `#` in the composer lists the channels you can see, a link shows as
-  `#name` (here, in previews and in pinned messages) and opens that channel when you click it, and a channel you
-  cannot see shows as `#unknown`. Apps older than alpha.32 show the link as a code.
+  `#name` (here, in previews and in pinned messages) and opens that channel when you click it, in a thread too (or
+  Tab to it and press Enter), and a channel you cannot see shows as `#unknown`. Apps older than alpha.32 show the link as a code.
 
 **What a click does.** Clicking the notification brings the instance's window forward and opens that conversation.
 With every window closed to the tray, it opens the instance's window.

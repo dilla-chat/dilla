@@ -87,10 +87,12 @@ export const FORCES = {
  * The Linux shards of the desktop workflow's gpui-linux job for an event: the desktop ones when the desktop changed,
  * and otherwise only the integration shard (dilla-client's real-server suites) when the test host's Go changed. Every
  * event but a pull request adds the Bot shard: a push to main always runs it (narrowed by its push base or not), and
- * the schedule and a manual run turn every area on, so they run all four.
+ * the schedule and a manual run turn every area on, so they run all four. `bot: false` drops the Bot shard: a release
+ * run the gate dispatches with the input bot off (desktop-gpui.yml's WITH_BOT), when main's push run on the tree has a
+ * green or running one the gate counts instead (scripts/server-release-gate.mjs).
  */
-export function gpuiLinuxShards(eventName, outputs) {
-  const bot = eventName !== 'pull_request';
+export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}) {
+  const bot = eventName !== 'pull_request' && withBot;
   if (outputs.desktop !== false) return bot ? ['client', 'bot', 'desktop', 'media'] : ['client', 'desktop', 'media'];
   if (outputs['server-contract'] !== false) return bot ? ['client', 'bot'] : ['client'];
   return bot ? ['bot'] : [];
@@ -276,7 +278,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const outputs = computeAreas({ eventName: EVENT_NAME, baseSha: BASE_SHA, pushBaseSha: PUSH_BASE_SHA, diff: (base) => gitDiff(base, HEAD_SHA) });
   const lines = Object.entries(outputs).map(([name, value]) => `${name}=${value}`);
   console.error(`changes: ${lines.join(' ')}`);
-  lines.push(`linux_shards=${JSON.stringify(gpuiLinuxShards(EVENT_NAME, outputs))}`);
+  lines.push(`linux_shards=${JSON.stringify(gpuiLinuxShards(EVENT_NAME, outputs, { bot: process.env.WITH_BOT !== 'false' }))}`);
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `${lines.join('\n')}\n`);
   else console.log(lines.join('\n'));
 }

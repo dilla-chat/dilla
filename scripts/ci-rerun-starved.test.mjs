@@ -5,14 +5,17 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, run, shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, run, shouldRerun, SIGN_PATH, SIGN_TITLE, signRedispatchTag, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
   return { id: 1, name, status, conclusion, runner_name, steps };
 }
 const starved = (name = 'desktop / macos') => job(name, { conclusion: 'cancelled', runner_name: null });
-const envFor = (over) => ({ GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', RUN_ID: '42', RUN_ATTEMPT: '1', RUN_CONCLUSION: 'failure', ...over });
+const envFor = (over) => ({ GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', RUN_ID: '42', RUN_ATTEMPT: '1', RUN_CONCLUSION: 'failure', DEFAULT_BRANCH: 'main', ...over });
+/** The run as GET /repos/{r}/actions/runs/{id} gives it: a CI run unless `over` says otherwise. */
+const ciRun = (id = 42, over = {}) => ({ id, path: '.github/workflows/server.yml', event: 'push', display_title: 'server', repository: { full_name: 'o/r' }, ...over });
+const isRunRead = (url) => /^\/repos\/o\/r\/actions\/runs\/\d+$/.test(url.pathname);
 
 test('a cancelled job with no runner and no steps triggers one rerun', async () => {
   const jobs = [job('node'), starved()];
@@ -22,10 +25,11 @@ test('a cancelled job with no runner and no steps triggers one rerun', async () 
   const calls = [];
   const fetchImpl = async (url, { method }) => {
     calls.push(`${method} ${url.pathname}${url.search}`);
-    return method === 'POST' ? new Response(null, { status: 201 }) : Response.json({ total_count: 2, jobs });
+    if (method === 'POST') return new Response(null, { status: 201 });
+    return Response.json(isRunRead(url) ? ciRun() : { total_count: 2, jobs });
   };
   assert.equal(await run(envFor({}), { fetchImpl, log: () => {} }), true);
-  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1', 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
+  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1', 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
 });
 
 test('attempt 2 never reruns', async () => {
@@ -87,7 +91,7 @@ test('predicate parity with NEVER_STARTED in ci-watchdog.py', () => {
 test('a raw job name never reaches the log', async () => {
   const lines = [];
   const jobs = [{ ...starved('::add-mask::x'), id: 9 }];
-  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : Response.json({ jobs }));
+  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : Response.json(isRunRead(url) ? ciRun() : { jobs }));
   assert.equal(await run(envFor({}), { fetchImpl, log: (l) => lines.push(l) }), true);
   assert.ok(lines.some((l) => l.includes('9')));
   assert.ok(lines.every((l) => !l.includes('::add-mask::') && !l.includes('add-mask')));
@@ -108,6 +112,7 @@ test('jobs are paged and a 5xx on the listing is retried', async () => {
   const fetchImpl = async (url, { method }) => {
     seen.push(`${method} ${url.search}`);
     if (method === 'POST') return new Response(null, { status: 201 });
+    if (isRunRead(url)) return Response.json(ciRun(7));
     if (url.searchParams.get('page') === '1' && !failedOnce) { failedOnce = true; return new Response('', { status: 502 }); }
     return Response.json({ jobs: url.searchParams.get('page') === '1' ? page1 : [starved()] });
   };
@@ -141,4 +146,112 @@ test('the script runs from a checkout whose path a file:// URL has to percent-en
 
 test('the aggregate jobs are the server and desktop-gpui ok checks and the watchdog', () => {
   assert.deepEqual(AGGREGATE_JOBS, ['server-ok', 'desktop-gpui-ok', 'ci-watchdog']);
+});
+
+// A starved "desktop sign" run (alpha.33 Task 2). Its jobs refuse a re-run ("First attempt only"), so instead of
+// rerun-failed-jobs the script dispatches one fresh sign run on the default branch for the same tag and release run.
+const SIGN_TAG = 'desktop-v0.2.0-alpha.33';
+const signRun = (over = {}) => ciRun(42, { path: '.github/workflows/desktop-sign.yml', event: 'workflow_run', display_title: `desktop sign ${SIGN_TAG}`, ...over });
+const signJobs = () => [
+  job('gate'), job('build-win'), starved('build-mac'),
+  job('sign', { conclusion: 'skipped', runner_name: null }), job('publish', { conclusion: 'skipped', runner_name: null }), job('feed', { conclusion: 'skipped', runner_name: null }),
+];
+/** A fake API for a sign run: records every call (and each POST's body) and serves the run, its jobs and the release runs. */
+function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns } = {}) {
+  const calls = [];
+  const bodies = [];
+  const fetchImpl = async (url, { method, body }) => {
+    calls.push(`${method} ${url.pathname}${url.search}`);
+    if (method === 'POST') { bodies.push(body === undefined ? undefined : JSON.parse(body)); return new Response(null, { status: 204 }); }
+    if (isRunRead(url)) return Response.json(theRun);
+    if (url.pathname.endsWith('/jobs')) return Response.json({ jobs });
+    if (url.pathname === '/repos/o/r/actions/workflows/desktop-release.yml/runs') {
+      return Response.json({ workflow_runs: releaseRuns ?? [{ id: 900, head_branch: SIGN_TAG, conclusion: 'success' }, { id: 800, head_branch: SIGN_TAG, conclusion: 'success' }] });
+    }
+    return new Response('', { status: 404 });
+  };
+  return { calls, bodies, fetchImpl };
+}
+
+test('signRedispatchTag reads the tag of a workflow_run sign run only', () => {
+  assert.equal(SIGN_PATH, '.github/workflows/desktop-sign.yml');
+  assert.equal(signRedispatchTag(signRun()), SIGN_TAG);
+  assert.equal(signRedispatchTag(signRun({ display_title: 'desktop sign desktop-gpui-v0.2.0-alpha.28' })), 'desktop-gpui-v0.2.0-alpha.28');
+  assert.equal(signRedispatchTag(signRun({ event: 'workflow_dispatch' })), null);
+  assert.equal(signRedispatchTag(signRun({ path: '.github/workflows/server.yml' })), null);
+  for (const title of ['desktop sign ', 'desktop sign main', 'desktop sign server-v0.2.2', `desktop sign ${SIGN_TAG}\n`, `desktop sign ${SIGN_TAG} x`, SIGN_TAG, undefined]) {
+    assert.equal(signRedispatchTag(signRun({ display_title: title })), null, String(title));
+    assert.ok(!SIGN_TITLE.test(String(title)) || title === undefined, String(title));
+  }
+});
+
+test('a_sign_run_starved_on_build_mac_is_dispatched_afresh_never_rerun', async () => {
+  const w = signWorld();
+  const lines = [];
+  assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: (l) => lines.push(l) }), true);
+  assert.deepEqual(w.calls, [
+    'GET /repos/o/r/actions/runs/42',
+    'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1',
+    `GET /repos/o/r/actions/workflows/desktop-release.yml/runs?branch=${SIGN_TAG}&status=success&per_page=10`,
+    'POST /repos/o/r/actions/workflows/desktop-sign.yml/dispatches',
+  ]);
+  assert.deepEqual(w.bodies, [{ ref: 'main', inputs: { tag: SIGN_TAG, release_run: '900' } }]);
+  assert.ok(!w.calls.some((c) => c.includes('rerun-failed-jobs')));
+  assert.ok(lines.includes(`run 42: 1 job(s) never got a runner; dispatching desktop sign afresh for ${SIGN_TAG} (release run 900)`), lines.join('\n'));
+  assert.ok(lines.every((l) => !l.includes('build-mac')));
+});
+
+test('the release run is the newest green desktop release run of exactly that tag', async () => {
+  const w = signWorld({ releaseRuns: [{ id: 990, head_branch: 'desktop-v0.2.0-alpha.330' }, { id: 950, head_branch: SIGN_TAG }, { id: 960, head_branch: SIGN_TAG }] });
+  assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), true);
+  assert.deepEqual(w.bodies, [{ ref: 'main', inputs: { tag: SIGN_TAG, release_run: '960' } }]);
+  const none = signWorld({ releaseRuns: [{ id: 990, head_branch: 'main' }] });
+  await assert.rejects(run(envFor({}), { fetchImpl: none.fetchImpl, log: () => {} }), /no green desktop release run/);
+  assert.ok(!none.calls.some((c) => c.startsWith('POST')));
+});
+
+test('a_sign_run_with_a_real_failure_is_not_dispatched', async () => {
+  const jobs = signJobs().map((j) => (j.name === 'build-win' ? job('build-win', { conclusion: 'failure' }) : j));
+  const w = signWorld({ jobs });
+  assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), false);
+  assert.ok(!w.calls.some((c) => c.startsWith('POST')));
+});
+
+test('a_dispatched_sign_run_that_starves_is_not_dispatched_again', async () => {
+  const w = signWorld({ run: signRun({ event: 'workflow_dispatch' }) });
+  assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), false);
+  assert.ok(!w.calls.some((c) => c.startsWith('POST')), w.calls.join('\n'));
+});
+
+test('a_sign_run_titled_without_a_desktop_tag_is_left_alone', async () => {
+  for (const title of ['desktop sign main', 'desktop sign ', 'desktop sign server-v0.2.2']) {
+    const w = signWorld({ run: signRun({ display_title: title }) });
+    assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), false, title);
+    assert.ok(!w.calls.some((c) => c.startsWith('POST')), title);
+  }
+});
+
+test('a_ci_run_is_still_rerun_as_before', async () => {
+  for (const path of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml']) {
+    const w = signWorld({ run: ciRun(42, { path, display_title: `desktop sign ${SIGN_TAG}`, event: 'workflow_run' }), jobs: [job('node'), starved()] });
+    assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), true, path);
+    assert.deepEqual(w.calls.filter((c) => c.startsWith('POST')), ['POST /repos/o/r/actions/runs/42/rerun-failed-jobs'], path);
+    assert.deepEqual(w.bodies, [undefined], path);
+  }
+});
+
+test('a run of another repository is refused before anything is read or written', async () => {
+  const w = signWorld({ run: signRun({ repository: { full_name: 'fork/r' } }) });
+  await assert.rejects(run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), /not a run of this repository/);
+  assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42']);
+  const mismatch = signWorld({ run: signRun({ id: 43 }) });
+  await assert.rejects(run(envFor({}), { fetchImpl: mismatch.fetchImpl, log: () => {} }), /not a run of this repository/);
+});
+
+test('a sign dispatch needs a valid default branch', async () => {
+  for (const branch of [undefined, '', 'main;x', '-x']) {
+    const w = signWorld();
+    await assert.rejects(run(envFor({ DEFAULT_BRANCH: branch }), { fetchImpl: w.fetchImpl, log: () => {} }), /DEFAULT_BRANCH/, String(branch));
+    assert.ok(!w.calls.some((c) => c.startsWith('POST')));
+  }
 });

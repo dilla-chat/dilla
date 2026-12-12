@@ -3,10 +3,12 @@
 //
 // desktop-sign.yml is a workflow_run workflow: GitHub always runs main's copy, so only main's code is ever near
 // the desktop-release environment's keys. The run that triggered it (desktop-release.yml, a tag run) is an
-// untrusted hint: its head_branch names a tag and its id names a run, nothing more. This gate re-derives everything
-// from the API and git, and refuses unless all of it holds:
-//   1. it runs as main's desktop-sign.yml workflow_run, on its first attempt (a partial re-run would reuse this
-//      gate's outputs without re-running it), and no other desktop-sign run is queued or in progress;
+// untrusted hint: its head_branch names a tag and its id names a run, nothing more. A sign run starved of a runner is
+// dispatched afresh on main (ci-rerun-starved.mjs, alpha.33 Task 2); its tag and release_run inputs are the same
+// untrusted hints. This gate re-derives everything from the API and git, and refuses unless all of it holds:
+//   1. it runs as main's desktop-sign.yml, a workflow_run or a workflow_dispatch, on its first attempt (a partial
+//      re-run would reuse this gate's outputs without re-running it), and no other desktop-sign run is queued or in
+//      progress;
 //   2. the hint is a desktop release tag (TAG: desktop-v<X.Y.Z>-alpha.<N>, or desktop-gpui-v<X.Y.Z>-alpha.<N> in the
 //      old format, at 0.2.0 or later; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0); the API resolves it to its
 //      commit;
@@ -130,11 +132,11 @@ const subjectSet = (result) => (result?.verificationResult?.statement?.subject ?
  * `gh(args)` runs the GitHub CLI and returns its stdout. Returns the outputs after writing them to GITHUB_OUTPUT.
  */
 export async function runGate({ env, api, git, gh, downloadDir, greenRun = greenRunGate, greenRunOptions = {}, log = (line) => console.log(line) }) {
-  // 1. main's workflow_run, first attempt, alone.
+  // 1. main's workflow_run (or the dispatch that replaces a starved one), first attempt, alone.
   const repo = env.GITHUB_REPOSITORY ?? '';
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name');
-  if (env.GITHUB_EVENT_NAME !== 'workflow_run' || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_WORKFLOW_REF !== `${repo}/${SIGN_WORKFLOW}@refs/heads/main`) {
-    throw new Error(`the gate runs only as main's workflow_run of ${SIGN_WORKFLOW}`);
+  if (!['workflow_run', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_WORKFLOW_REF !== `${repo}/${SIGN_WORKFLOW}@refs/heads/main`) {
+    throw new Error(`the gate runs only as main's workflow_run or workflow_dispatch of ${SIGN_WORKFLOW}`);
   }
   if (env.GITHUB_RUN_ATTEMPT !== '1') throw new Error(`the gate refuses a re-run (attempt ${JSON.stringify(env.GITHUB_RUN_ATTEMPT ?? null)}): a keyed run runs once; see RELEASING.md for recovery`);
   if (!RUN_ID.test(env.GITHUB_RUN_ID ?? '')) throw new Error('invalid GITHUB_RUN_ID');
