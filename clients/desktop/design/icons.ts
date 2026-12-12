@@ -98,6 +98,7 @@
  *   icons/user-x.svg  7fcc94a0ad34c466b6800fee162b447332e6e48e3d3ce9bd40afd2023c0897c7
  *   icons/message-square-x.svg  2d14420bdf28bf3d41690aebbc20be5e050efcd204d35db41f00c00adfb1b674
  *   icons/circle-help.svg  4fa4f34eb9a3bfb99807af609ae99de7fe2f3b385e03fa97bbd57a4ef6968fab
+ *   icons/audio-lines.svg  3942b8a5d6bccc927a55f857f0d44b90e2663470cd2d569000c9b60c37578dfa
  *   icons/sparkles.svg  cca35a8c0dda692e57e3ec4c2688660aaa847428f7d26f239adaea4354fbd724
  *   icons/table.svg  4e9b688b87e8fa2ee12cee695cafd6ba34bf1ece258580a774cd78572facb968
  *   icons/code.svg  ac13c67edfe690bd0505995c1ae2495ce1522feaad61165c95a7d560e1ea856c
@@ -668,6 +669,15 @@ export const ICONS = {
     ['path', { d: 'M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2' }],
     ['path', { d: 'M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6' }],
     ['rect', { x: '6', y: '14', width: '12', height: '8', rx: '1' }],
+  ],
+  // Voice panel (2026-12-12): noise suppression.
+  'audio-lines': [
+    ['path', { d: 'M2 10v3' }],
+    ['path', { d: 'M6 6v11' }],
+    ['path', { d: 'M10 3v18' }],
+    ['path', { d: 'M14 8v7' }],
+    ['path', { d: 'M18 5v13' }],
+    ['path', { d: 'M22 10v3' }],
   ],
 } as const satisfies Record<string, readonly IconElement[]>;
 

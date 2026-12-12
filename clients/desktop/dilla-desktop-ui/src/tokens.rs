@@ -93,6 +93,8 @@ pub mod color {
     pub const BRAND_INK: Hsla = hsla(0.0, 0.0, 1.0, 1.0);
     /// `--hover-hi`: #1A1E25
     pub const HOVER_HI: Hsla = hsla(0.606061, 0.174603, 0.123529, 1.0);
+    /// `--hover-action`: #1F242C
+    pub const HOVER_ACTION: Hsla = hsla(0.602564, 0.173333, 0.147059, 1.0);
     /// `--control-edge`: #2A303A
     pub const CONTROL_EDGE: Hsla = hsla(0.604167, 0.16, 0.196078, 1.0);
     /// `--control-edge-field`: #252A33
@@ -396,8 +398,24 @@ pub mod motion {
     pub const TAB: Duration = Duration::from_millis(160);
     /// `--duration-spin`: 180ms
     pub const SPIN: Duration = Duration::from_millis(180);
-    /// `--duration-dock`: 340ms
-    pub const DOCK: Duration = Duration::from_millis(340);
+    /// `--duration-dock`: 380ms
+    pub const DOCK: Duration = Duration::from_millis(380);
+    /// `--duration-dock-out`: 220ms
+    pub const DOCK_OUT: Duration = Duration::from_millis(220);
+    /// `--duration-dock-row-delay`: 60ms
+    pub const DOCK_ROW_DELAY: Duration = Duration::from_millis(60);
+    /// `--duration-dock-row-stagger`: 50ms
+    pub const DOCK_ROW_STAGGER: Duration = Duration::from_millis(50);
+    /// `--duration-dock-row-fade`: 260ms
+    pub const DOCK_ROW_FADE: Duration = Duration::from_millis(260);
+    /// `--duration-dock-row-out`: 100ms
+    pub const DOCK_ROW_OUT: Duration = Duration::from_millis(100);
+    /// `--duration-dock-pulse`: 600ms
+    pub const DOCK_PULSE: Duration = Duration::from_millis(600);
+    /// `--duration-dock-bar-stagger`: 60ms
+    pub const DOCK_BAR_STAGGER: Duration = Duration::from_millis(60);
+    /// `--duration-dock-edge`: 900ms
+    pub const DOCK_EDGE: Duration = Duration::from_millis(900);
     /// `--duration-rail-badge`: 500ms
     pub const RAIL_BADGE: Duration = Duration::from_millis(500);
     /// `--duration-popover`: 200ms

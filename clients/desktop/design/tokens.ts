@@ -7,7 +7,7 @@ export type ColorTokens = {
   accent: string; accent2: string; accentInk: string; accentSoft: string; brand: string; hover: string;
   danger: string; warn: string; ok: string; mention: string; mentionInk: string;
   okSoft: string; okSoftBorder: string; okTint: string; okBorder: string; okText: string;
-  dangerSoft: string; dangerBorder: string; dangerInk: string; warnSoft: string; scrim: string; knob: string; trackOff: string; accentChip: string; lineStrong: string; brandInk: string; hoverHi: string;
+  dangerSoft: string; dangerBorder: string; dangerInk: string; warnSoft: string; scrim: string; knob: string; trackOff: string; accentChip: string; lineStrong: string; brandInk: string; hoverHi: string; hoverAction: string;
   /** Control boundaries (task 6b). Signal: the prototype's exact borders; light and high-contrast: `edge`. */
   controlEdge: string; controlEdgeField: string; controlEdgeKey: string;
   /** The reminders popover (task 6b fix round 1): a due row's icon tint and the row action's text (prototype #C9CED6). */
@@ -74,7 +74,7 @@ export const themes: Record<ThemeName, ColorTokens> = {
     accent: '#5AA8E6', accent2: '#8CC4F0', accentInk: '#03121E', accentSoft: 'rgba(90,168,230,0.12)', brand: '#005799', hover: '#14171C',
     danger: '#FF6E6E', warn: '#FFD16A', ok: '#7CFF8E', mention: '#FFD16A', mentionInk: '#1A1300',
     okSoft: 'rgba(124,255,142,0.04)', okSoftBorder: 'rgba(124,255,142,0.22)', okTint: 'rgba(124,255,142,0.08)', okBorder: 'rgba(124,255,142,0.25)', okText: '#9EF5AC',
-    dangerSoft: 'rgba(255,110,110,0.1)', dangerBorder: 'rgba(255,110,110,0.45)', dangerInk: '#1A0606', warnSoft: 'rgba(255,209,106,0.05)', scrim: 'rgba(3,4,6,0.6)', knob: '#FFFFFF', trackOff: '#2A303A', accentChip: 'rgba(90,168,230,0.16)', lineStrong: '#2A303A', brandInk: '#FFFFFF', hoverHi: '#1A1E25',
+    dangerSoft: 'rgba(255,110,110,0.1)', dangerBorder: 'rgba(255,110,110,0.45)', dangerInk: '#1A0606', warnSoft: 'rgba(255,209,106,0.05)', scrim: 'rgba(3,4,6,0.6)', knob: '#FFFFFF', trackOff: '#2A303A', accentChip: 'rgba(90,168,230,0.16)', lineStrong: '#2A303A', brandInk: '#FFFFFF', hoverHi: '#1A1E25', hoverAction: '#1F242C',
     controlEdge: '#2A303A', controlEdgeField: '#252A33', controlEdgeKey: '#3A404A',
     warnTint: 'rgba(255,209,106,0.14)', fgChip: '#C9CED6',
     accentFaint: 'rgba(90,168,230,0.07)', accentFlash: 'rgba(90,168,230,0.18)', accentHover: 'rgba(90,168,230,0.08)', fgFaint: '#636A75', scrimTag: 'rgba(8,9,11,0.8)',
@@ -113,6 +113,7 @@ export const TEXT_PAIRS: ReadonlyArray<readonly [ColorKey, ColorKey]> = [
   ['fgBody', 'bg'], ['fgStrong', 'surface2'], ['okText', 'bg2'], ['fgChip', 'surface2'], ['okPanelText', 'bg2'],
   ['fg3', 'bg'], ['fg3', 'bg2'], ['fg3', 'surface'], ['fg3', 'surface2'],
   ['fgLink', 'bg'], ['danger', 'bg'], ['warn', 'bg'], ['ok', 'bg2'],
+  ['ok', 'surface'], ['warn', 'surface'], ['danger', 'surface'], ['fg2', 'surface'],
   ['accentInk', 'accent'], ['accentInk', 'accent2'], ['mentionInk', 'mention'], ['brandInk', 'brand'], ['okInk', 'ok'], ['dangerInk', 'danger'], ['dangerInk', 'dangerHover'],
 ];
 /** UI component and large-text pairs (≥ 3:1). */
@@ -125,7 +126,7 @@ export const ACCESSIBLE_THEMES_TEXT_PAIRS: ReadonlyArray<readonly [ColorKey, Col
 ];
 export const UI_PAIRS: ReadonlyArray<readonly [ColorKey, ColorKey]> = [
   ['accent', 'bg'], ['accent', 'bg2'], ['edge', 'bg'], ['edge', 'surface2'], ['danger', 'surface2'], ['warn', 'surface2'], ['fg2', 'surfaceHi'],
-  ['ok', 'bg2'], ['edge', 'surface'],
+  ['ok', 'bg2'], ['edge', 'surface'], ['fgStrong', 'surfaceHi'], ['fg', 'hoverAction'],
 ];
 
 /**
@@ -226,7 +227,10 @@ export const structural = {
    * the Windows forced-colors indicator survives.
    */
   focusRing: '2px solid var(--accent)',
-  motion: { toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '340ms', railBadge: '500ms', popover: '200ms',
+  motion: { toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '380ms',
+    // Voice panel (2026-12-12): the exit, the rows' delay/stagger/fade/exit, the bars' pulse and stagger, and the hairline line.
+    dockOut: '220ms', dockRowDelay: '60ms', dockRowStagger: '50ms', dockRowFade: '260ms', dockRowOut: '100ms', dockPulse: '600ms', dockBarStagger: '60ms', dockEdge: '900ms',
+    railBadge: '500ms', popover: '200ms',
     /** Task 7 (the prototype's conversation): the feed's channel-switch fade, the composer's focus ring, the toolbar's rise and the 40ms entrance stagger. */
     switch: '140ms', switchRise: '240ms', focus: '160ms', rise: '180ms', stagger: '40ms',
     /** Task 8 (the prototype's voice stage): a tile's width and a speaker's scale, the focused tile's rise, and a caption's live meter beat. */
