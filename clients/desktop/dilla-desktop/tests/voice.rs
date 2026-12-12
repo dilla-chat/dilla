@@ -4806,9 +4806,10 @@ fn native_voice_stage_paused() {
     );
 }
 
-/// The docs' call dock (desktop polish 1 Task 16): Ada joins the Lounge (`voice/stage`), then opens #general. Off the
-/// call's own stage the sidebar's dock is back: Ada's user panel ("in Lounge"), the channel, and Mute, Deafen, Camera,
-/// Share and Leave.
+/// The docs' call panel, seen off the call's own stage (desktop polish 1 Task 16; F6 of the voice panel): Ada joins the
+/// Lounge (`voice/stage`), then opens #general. The sidebar's panel sits over Ada's user panel ("in Lounge"): the link
+/// bars, "Voice connected" over "{place} · 3 ms", noise suppression and Leave, then Camera and Share. `link ada 3` reads
+/// the ping, so the label is connected. The stage shot with the panel is `native_voice_panel_on_stage`.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -4823,9 +4824,79 @@ fn native_voice_dock() {
         for step in &steps {
             dilla_parity::screen::replay(driver, step);
         }
+        let reply = driver.request("voice-sim link ada 3");
+        assert_eq!(reply, "ok", "voice-sim link ada 3: {reply}");
         driver.click("channel-general");
     })
     .unwrap_or_else(|e| panic!("native/voice-dock differs from its golden shot: {e}"));
+}
+
+/// One shot of the call panel on the call's own stage (F6): the fixture's steps are replayed when it has a join to make,
+/// then each sim runs. The panel shows on the stage as everywhere (R13), so there is no click to another channel.
+fn shoot_panel(fixture: &str, golden: &str, replay_steps: bool, sims: &[&str]) {
+    let path = parity_fixture(fixture);
+    let steps = if replay_steps {
+        dilla_parity::fixture::load_unchecked(&path)
+            .expect("the fixture loads")
+            .steps
+    } else {
+        Vec::new()
+    };
+    dilla_parity::screen::assert_native_screen(&path, golden, |driver| {
+        for step in &steps {
+            dilla_parity::screen::replay(driver, step);
+        }
+        for sim in sims {
+            let reply = driver.request(&format!("voice-sim {sim}"));
+            assert_eq!(reply, "ok", "voice-sim {sim}: {reply}");
+        }
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// The panel while the join is under way: amber bars, "Connecting…" over the place alone (`joining ada`).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_panel_connecting() {
+    shoot_panel("stage", "voice-panel-connecting", true, &["joining ada"]);
+}
+
+/// The panel with a weak link: "Weak connection" over "{place} · 248 ms" (`link ada 248`).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_panel_weak() {
+    shoot_panel("stage", "voice-panel-weak", true, &["link ada 248"]);
+}
+
+/// The panel with the Bot's music on top of it, 58px over the 95px status section (`voice/music-stage-bar`, `link ada 3`).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_panel_now_playing() {
+    shoot_panel(
+        "music-stage-bar",
+        "voice-panel-now-playing",
+        false,
+        &["link ada 3"],
+    );
+}
+
+/// F6: the panel on the call's own stage, connected: the sidebar holds it while the stage keeps its bar and controls.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_panel_on_stage() {
+    shoot_panel("stage", "voice-panel-on-stage", true, &["link ada 3"]);
 }
 
 /// Live bug T12 (Jonas 2026-12-04): in the Lounge's call (`voice/stage-group`), Ada reads #general; Mira's row under the

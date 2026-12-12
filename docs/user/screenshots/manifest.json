@@ -74,7 +74,7 @@
     "user-settings-privacy-blocked.png": { "test": "user_settings::native_user_settings_privacy_blocked", "frame": "native-user-settings-privacy-blocked-gpui-2x.png" },
     "user-settings-sign-in.png": { "test": "user_settings::native_user_settings_sign_in", "frame": "native-user-settings-sign-in-gpui-2x.png" },
     "user-settings-sync-on.png": { "test": "user_settings::native_user_settings_sync_on", "frame": "native-user-settings-sync-on-gpui-2x.png" },
-    "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1340, 480, 260] },
+    "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1282, 488, 318] },
     "voice-join-blocked.png": { "test": "voice::native_voice_join_blocked", "frame": "native-voice-join-blocked-gpui-2x.png" },
     "voice-moderated-markers.png": { "test": "voice::parity_voice_moderated_markers", "frame": "native-voice-moderated-markers-gpui-2x.png" },
     "voice-settings-section.png": { "test": "voice_settings::parity::parity_voice_settings_section", "frame": "voice-settings-section-gpui-2x.png" },

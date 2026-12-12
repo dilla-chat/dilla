@@ -1094,7 +1094,8 @@ mod tests {
 
     #[test]
     fn the_where_string_starts_with_the_place() {
-        assert!(t("voice.dock.where").starts_with("{place}"));
+        let line = tf("voice.dock.where", &[("place", "PLACE"), ("ping", "9 ms")]);
+        assert!(line.starts_with("PLACE"), "{line}");
     }
 
     #[test]

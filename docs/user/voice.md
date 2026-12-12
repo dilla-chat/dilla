@@ -22,12 +22,12 @@ voice channel is Lounge. While people are in one, it shows how many are in it, a
 each, with the same small icons the tiles have ([the participant icons](#the-participant-icons)). People who joined
 the server after you opened the app are shown by name too.
 
-One click on a voice channel joins it. The row of the channel you are in has no join icon and no coloured speaker: its name turns bold and the screen reader adds "connected". The call panel above your user panel shows the channel name over "connecting", then your ping,
-and the screen announces "You joined {where}." Each person in the call has a tile with their name and
+One click on a voice channel joins it. The row of the channel you are in has no join icon and no coloured speaker: its name turns bold and the screen reader adds "connected". The call panel above your user panel grows in, says "Connecting…" over the channel name, then "Voice connected" over the
+channel name and your ping, and the screen announces "You joined {where}." Each person in the call has a tile with their name and
 their state.
 
 **leave**, in the call panel or on the stage's controls, leaves the call ("You left {where}."). If you were the only
-one left in the call, leaving ends it. If you join again right after leaving, the call panel can stay at "connecting"
+one left in the call, leaving ends it. If you join again right after leaving, the call panel can stay at "Connecting…"
 for up to 30 seconds while the instance finishes your earlier leave; a screen reader hears "Rejoining {where}. This
 can take up to 30 seconds." Leaving puts focus back on the voice channel's row in the list.
 
@@ -63,19 +63,47 @@ tile, never over the face. Your own tile has no volume.
 
 ### The call panel
 
-The call panel, and the compact Now playing card when music plays, show while you read anything but the call's own
-stage: a text channel, another voice channel, the direct messages. On the call's own stage they step aside, and the
-stage's toolbar and its own Now playing take their place. The call panel shows your ping; the top bar has no call indicator.
+![The call panel in the sidebar while Ada reads #general: the link bars, "Voice connected" over "Lounge · 3 ms",
+noise suppression and leave, and the camera and share screen buttons, above Ada's user panel ("in Lounge") with mute
+and deafen](screenshots/voice-dock.png)
 
-At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
-in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name (or Tab to it and press Enter) to go back to the call: the voice channel's stage, or the direct message of a DM call. Settings → Diagnostics shows the connection. The
+While you are in a call, the call panel sits above your user panel, on every screen, the call's own stage included. On
+the stage the toolbar and its own Now playing bar stay as they are, so the panel and the toolbar both show. When music from
+the Bot plays, its compact Now playing row sits on top of the panel, with its title, time and the pause and skip buttons.
+The top bar has no call indicator.
+
+The panel's top row shows the connection as three bars and a label over a line with the place and your ping:
+
+| The label says | What it means |
+|---|---|
+| "Connecting…" | The call is joining or rejoining; the line has the place alone, and the bars stand amber |
+| "Voice connected" | The call is in and the link is good (under 150 ms, and no more than 5 % of packets lost); the bars are green |
+| "Weak connection" | 150 to 300 ms; amber |
+| "Bad connection" | Over 300 ms, or more than 5 % of packets lost; red |
+| "Call paused" | A person's identity changed and the call is paused for you |
+
+The line under the label is "{place} · {ping}", such as "Lounge · 24 ms" (hover the status for the server's name). Before
+the first reading the ping is left out, with no "— ms". The colour is never the only signal: the label says the same, and
+a screen reader hears the label changes once each ("Connecting to {where}.", "Voice connected.", "Weak connection.",
+"Bad connection.", "Call paused."), never the ping as it changes. On the call's own stage, "Call paused." is left to the
+stage's own notice.
+
+Point at the status, or Tab to it, and its details show: **Ping**, **Upload**, **Download** and **Packet loss**. The
+rates are in kb/s, read every two seconds on your own device and never sent to the server, and they show only there.
+Escape hides the details. Press the status (or Tab to it and press Enter or Space) to go back to the call: the voice
+channel's stage, or the direct message of a DM call; on the call's own stage that does nothing more than focus it.
+Settings → Diagnostics shows the connection.
+
+To the right of the status are two icon buttons. **Noise suppression** switches noise suppression off, and back to
+the mode you last used (Lightweight if you had none); the mode itself is chosen in Settings → Voice, and the button is
+pressed while noise suppression is on. **Leave** leaves the call. Below them, **camera** and **share screen** each take half
+the row; they start and stop your camera and your screen share, the same way the direct message call's toolbar does. The
 panel has no microphone meter: the level of your microphone is in Settings → Voice. It has no mute or deafen either:
 those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
-stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the name
-again.
+stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and
+the arrow keys, and its name shows above it; Escape hides the name again.
 
-![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
-user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
+With reduced motion the panel appears and goes at once, with no stagger and no bars popping, and the bars stand still.
 
 The stage has a toolbar of its own, pinned at the bottom centre of the stage: **mute**, **deafen**, **camera**,
 **share screen** and **leave**, with a thin line before **leave**. Its mute and deafen are the same ones as in the user

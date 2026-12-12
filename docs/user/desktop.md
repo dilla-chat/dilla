@@ -85,7 +85,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
   **Edit channel**. A voice channel's menu also has join or leave call, the call code and **Copy link** ([Voice](voice.md#a-voice-channels-menu)).
 - A dialog has one **Cancel**, and a field's hint wraps inside the dialog. The command picker's fields show a blinking
   cursor (a steady one with reduced motion).
-- The call dock shows the link quality (the ping and the data rate, coloured when it is poor).
+- The call panel shows the link as bars and a label; the ping, the rates and the loss are in its details.
 - Two banners explain a stopped state: "You are no longer in {server}." after you were removed, and "This server needs an
   update before this app can connect. Ask its admin." when the server is too old for the app.
 

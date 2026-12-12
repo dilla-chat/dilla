@@ -429,6 +429,10 @@ struct Sim {
     paused: Option<UserId>,
     /// This device shares its screen (`voice-sim share <own person> test-pattern`).
     own_share: bool,
+    /// This device's call is held at this phase (`voice-sim joining <own person>`, R12).
+    phase: Option<CallPhase>,
+    /// This device's ping in ms, with a loss of 0 and a rate of (2, 56) (`voice-sim link <own person> <ms>`, R12).
+    link: Option<u32>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -439,6 +443,8 @@ impl Sim {
             && self.speaking.is_empty()
             && self.paused.is_none()
             && !self.own_share
+            && self.phase.is_none()
+            && self.link.is_none()
     }
 
     /// `state` with the simulated devices in the call's roster, SFU room, verified set and screen streams, and the
@@ -468,6 +474,14 @@ impl Sim {
         s.voice.verified_peers.extend(self.verified.iter().copied());
         s.voice.screen_streams.extend(self.screens.iter().copied());
         s.voice.share.screen |= self.own_share;
+        if let Some(phase) = self.phase {
+            s.voice.call.phase = phase;
+        }
+        if let Some(ms) = self.link {
+            s.voice.call.ping_ms = Some(ms);
+            s.voice.call.loss_pct = Some(0.0);
+            s.voice.call.rate_kbps = Some((2, 56));
+        }
         if let Some(user) = self.paused {
             // `RefusedEpoch::Pause` for a changed identity: the call stays `In` with the refusal's code and the contact
             // it names, whose trust record (its changed key) the notice's comparison opens.
@@ -1151,7 +1165,8 @@ fn test_pattern_image() -> Arc<RenderImage> {
 /// The automation command `voice-sim media <person>`, `speaking <person>`, `camera <person> test-pattern` or `screen <person>
 /// test-pattern`: `person` (a name or username in the stage's call) gets simulated media, so a tile of theirs shows, and
 /// is heard speaking, shows a static camera frame, or shows a static screen frame. `paused <person>` pauses the call
-/// as a refused epoch does for `person`'s changed identity (`RefusedEpoch::Pause`). The simulation is kept over every later
+/// as a refused epoch does for `person`'s changed identity (`RefusedEpoch::Pause`). `joining <own person>` holds this device's
+/// call at `Joining`, and `link <own person> <ms>` sets its ping (a loss of 0, a rate of (2, 56)): the panel's states. The simulation is kept over every later
 /// state (feature `test-hooks`; the GPUI-only references of `voice/stage-group` are made with it).
 #[cfg(feature = "test-hooks")]
 pub fn simulate(
@@ -1200,6 +1215,24 @@ pub fn simulate(
             },
             test_pattern_image(),
         );
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        return Ok(());
+    }
+    if what == "joining" || what == "link" {
+        // This device's call is held joining, or its link is set: `voice-sim joining <own person>`,
+        // `voice-sim link <own person> <ms>` (R12).
+        if own_device(&state) != Some(found) {
+            return Err(format!("`{person}` is not this device"));
+        }
+        if what == "joining" {
+            ui.sim.phase = Some(CallPhase::Joining);
+        } else {
+            let ms = pattern
+                .and_then(|p| p.parse::<u32>().ok())
+                .ok_or_else(|| "`voice-sim link <person> <ms>` needs a ping in ms".to_owned())?;
+            ui.sim.link = Some(ms);
+        }
         let next = ui.sim.over(ui.state.clone());
         ui.take_state(next);
         return Ok(());

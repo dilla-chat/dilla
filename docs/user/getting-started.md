@@ -942,12 +942,13 @@ The bottom left of the app is yours, across the rail and the channel list:
   or in a call. The member list groups people by role and shows who is online; offline and invisible people sit
   together at the bottom, and the headings of roles shown apart carry the role's colour.
 
-While you are in a call and read anything but the call itself, [the call panel](voice.md#the-call-panel) sits above the
-user panel, with the call's name, its connection and **leave**. On the call's own stage the panel steps aside: the
-stage's toolbar, at the bottom centre of the stage, has mute, deafen, camera, share screen and leave.
+While you are in a call, [the call panel](voice.md#the-call-panel) sits above the user panel, with the call's
+connection, noise suppression, **leave**, camera and share screen. It stays there on the call's own stage too, where the
+stage's toolbar, at the bottom centre of the stage, has mute, deafen, camera, share screen and leave as well.
 
-![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
-user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
+![The call panel in the sidebar while Ada reads #general: the link bars, "Voice connected" over "Lounge · 3 ms",
+noise suppression and leave, and the camera and share screen buttons, above Ada's user panel ("in Lounge") with mute
+and deafen](screenshots/voice-dock.png)
 
 ### Keyboard
 

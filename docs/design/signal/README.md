@@ -183,11 +183,15 @@ All sizes are at a 16px root, desktop unless noted. Below **770px of shell width
 - **Context menu** on an occupant (right-click, or long-press on phone): a User volume slider (0–200%), Mute
   for me, Move to ▸ (voice channels), Server mute and Disconnect (in `--danger`, behind the permission),
   Copy username. Use `ActionMenu`.
-- **Voice dock** (above the user panel, while connected and not already on that stage): margin 0 8px 8px,
-  padding 10px, radius 8px, `rgba(124,255,142,.04)` fill, `rgba(124,255,142,.22)` border. It holds the meter
-  bars, the room name (12px/600 `#9EF5AC`), "24 ms · ↑ 38 ↓ 71 kb/s" (10.5px tabular `--fg-4`) and a
-  leave button (28px, `--danger` icon; on hover the fill turns `--danger` with dark ink). When Glenn is
-  playing, a compact now-playing row sits inside the dock (6.6).
+- **Voice panel** (above the user panel, while in a call, on every route including the call's own stage; replaces the
+  green voice dock, amended 2026-12-12): flush with the sidebar, `w_full`, 95px, a 1px hairline on top. Its rows are
+  the status row (the link bars, the label over "{place} · {ping}", noise suppression and leave) and the action row
+  (camera and share screen, half each). The label is "Connecting…", "Voice connected", "Weak connection", "Bad
+  connection" or "Call paused"; the rates are in a hover or focus tooltip. When Glenn is playing, a 58px compact
+  now-playing section sits on top of it (6.6), 153px together. It grows in over `--duration-dock` 380ms with
+  `dockRowStagger`, `dockRowOut`, `dockPulse`, `dockBarStagger` and `dockEdge` for its rows, bars and top line, and
+  leaves over `--duration-dock-out` 220ms. The spec is `docs/design/signal/voice-panel/` and the states are
+  `docs/design/signal/voice-panel/png/states.png`.
 - **User panel**: **64px tall, the same height as the voice call bar**, so their top edges line up across
   the window. Hairline above. A 30px avatar with a status dot (9px, ring 2px `--bg-2`; online `--live`, idle
   `--warn`, dnd `--danger`, invisible `--fg-4`). Then the name (12px/600) and status line (10.5px `--fg-4`),
