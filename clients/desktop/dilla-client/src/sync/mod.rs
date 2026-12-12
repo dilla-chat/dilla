@@ -1498,6 +1498,8 @@ impl Engine {
             }
             let mut built = false;
             let result: Result<(), SyncError> = async {
+                #[cfg(feature = "testing")]
+                faults::commit_gate(&g).await;
                 let proposals = self.api.get_proposals(&g).await?;
                 if self.stopped() {
                     return Err(SyncError::Stopped);
@@ -3222,6 +3224,8 @@ async fn join_named<P: JoinPort>(
                 bound.as_millis(),
                 *joins
             );
+            #[cfg(feature = "testing")]
+            probes::frozen_wait(g);
             wait_unfrozen(epoch, staged, bound, || port.join_stopped()).await;
             Ok(JoinStep::Again)
         }
@@ -3525,6 +3529,125 @@ pub mod probes {
             .as_ref()
             .and_then(|m| m.get(&(group, state)).copied())
             .unwrap_or(0)
+    }
+
+    static FROZEN: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+    /// Moves on every frozen wait counted, so [`wait_frozen`] waits on it instead of polling.
+    static FROZEN_CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+        std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+    fn frozen() -> std::sync::MutexGuard<'static, Option<HashMap<[u8; 16], u32>>> {
+        FROZEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An opened channel's join of `group` met it frozen and starts waiting for a member's commit ([`super::join_named`]).
+    pub(super) fn frozen_wait(group: [u8; 16]) {
+        *frozen()
+            .get_or_insert_with(HashMap::new)
+            .entry(group)
+            .or_default() += 1;
+        FROZEN_CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// How many times an opened channel's join of `group` waited out a frozen group so far, in this process.
+    pub fn frozen_waits(group: [u8; 16]) -> u32 {
+        frozen()
+            .as_ref()
+            .and_then(|m| m.get(&group).copied())
+            .unwrap_or(0)
+    }
+
+    /// Waits up to `within` until [`frozen_waits`] of `group` reaches `n`. Answers whether it did.
+    pub async fn wait_frozen(group: [u8; 16], n: u32, within: std::time::Duration) -> bool {
+        let mut rx = FROZEN_CHANGED.subscribe();
+        tokio::time::timeout(within, rx.wait_for(|_| frozen_waits(group) >= n))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+}
+
+/// Test-only fault injection (feature `testing`): every engine in the process holds its commit of one group's pending
+/// proposals until the test releases it, so a test can act while the group is frozen on an instance proposal (a re-add)
+/// for as long as it needs, instead of racing the member's commit.
+#[cfg(feature = "testing")]
+pub mod faults {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// Per held group: how many commits wait at the gate now.
+    static HELD: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+    /// Moves on every change, so tests and the gate wait on it instead of polling.
+    static CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+        std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+    fn held() -> std::sync::MutexGuard<'static, Option<HashMap<[u8; 16], u32>>> {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn changed() {
+        CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Every engine in the process waits before it commits `group`'s pending proposals, until the answered hold is
+    /// released or dropped.
+    pub fn hold_commits(group: [u8; 16]) -> CommitHold {
+        held().get_or_insert_with(HashMap::new).insert(group, 0);
+        changed();
+        CommitHold { group }
+    }
+
+    /// An armed [`hold_commits`]: dropping it (a test that panics included) releases it.
+    pub struct CommitHold {
+        group: [u8; 16],
+    }
+
+    impl CommitHold {
+        /// Waits up to `within` until some commit of the group waits at the gate. Answers whether one does.
+        pub async fn reached(&self, within: Duration) -> bool {
+            let mut rx = CHANGED.subscribe();
+            let group = self.group;
+            let waiting = move || {
+                held()
+                    .as_ref()
+                    .and_then(|m| m.get(&group).copied())
+                    .is_some_and(|n| n > 0)
+            };
+            tokio::time::timeout(within, rx.wait_for(|_| waiting()))
+                .await
+                .is_ok_and(|r| r.is_ok())
+        }
+
+        /// The held commits go on.
+        pub fn release(self) {}
+    }
+
+    impl Drop for CommitHold {
+        fn drop(&mut self) {
+            if let Some(m) = held().as_mut() {
+                m.remove(&self.group);
+            }
+            changed();
+        }
+    }
+
+    /// A commit of `group` about to read its pending proposals waits here while the group is held.
+    pub(super) async fn commit_gate(group: &[u8; 16]) {
+        let mut rx = CHANGED.subscribe();
+        {
+            let mut held = held();
+            let Some(n) = held.as_mut().and_then(|m| m.get_mut(group)) else {
+                return;
+            };
+            *n += 1;
+        }
+        changed();
+        let _ = rx
+            .wait_for(|_| held().as_ref().is_none_or(|m| !m.contains_key(group)))
+            .await;
     }
 }
 
