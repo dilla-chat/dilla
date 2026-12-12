@@ -6182,6 +6182,95 @@ fn a_full_screen_tile_s_menu_is_drawn_over_it(cx: &mut TestAppContext) {
     );
 }
 
+/// Jonas (2026-12-12): a full-screen share's right-click menu, with its Stream volume slider, opened hidden behind the
+/// full-screen view. The slider takes the pointer: a press on it keeps the menu open and the view under it unreached.
+#[gpui::test]
+fn the_tile_menu_opens_over_a_full_screen_share(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(3, &[]));
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(3, &[1]), None, cx));
+    let key = voice::TileKey {
+        user: UserId([1; 16]),
+        device: DeviceId([101; 16]),
+        screen: true,
+    };
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(key.clone()));
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    cx.run_until_parked();
+    let middle = cx.update(|window, _| {
+        let s = window.viewport_size();
+        gpui::point(s.width / 2.0, s.height / 2.0)
+    });
+    right_click(cx, middle);
+    assert!(menu_is_open(cx));
+    let slider = cx
+        .debug_bounds("voice-person-menu-volume")
+        .expect("the Stream volume slider");
+    cx.simulate_click(slider.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        menu_is_open(cx),
+        "a press on the slider reached the menu, not the full-screen view under it"
+    );
+}
+
+/// The menu's Profile card, opened over a full-screen person tile (a share's menu has no Profile), is drawn over the full-screen view too: a press inside it
+/// leaves it open.
+#[gpui::test]
+fn the_profile_card_opens_over_a_full_screen_share(cx: &mut TestAppContext) {
+    let with_community = |screens: &[u8]| {
+        let mut s = (*sharing(3, screens)).clone();
+        s.communities.push(dilla_client::state::Community {
+            id: COMMUNITY,
+            name: "Midgard".into(),
+            owner: UserId([0; 16]),
+            policy_version: 0,
+        });
+        Arc::new(s)
+    };
+    let cx = host(cx, with_community(&[]));
+    let key = voice::TileKey {
+        user: UserId([1; 16]),
+        device: DeviceId([101; 16]),
+        screen: false,
+    };
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    cx.run_until_parked();
+    let middle = cx.update(|window, _| {
+        let s = window.viewport_size();
+        gpui::point(s.width / 2.0, s.height / 2.0)
+    });
+    right_click(cx, middle);
+    let profile = cx
+        .debug_bounds("menu-item-profile")
+        .expect("Profile")
+        .center();
+    cx.simulate_click(profile, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let card = cx.debug_bounds("voice-profile-card").expect("the card");
+    cx.simulate_mouse_down(
+        card.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("voice-profile-card").is_some(),
+        "a press inside the card reached it, not the full-screen view over it"
+    );
+}
+
+/// The layers' order: GPUI paints by `deferred` priority alone (clicks still reach a layer drawn under another), so the
+/// person menu and the profile card must be above the full-screen view, and settings (8) above them.
+#[test]
+fn the_menu_and_the_card_are_layered_over_the_full_screen_view() {
+    use voice::menu::layer;
+    const {
+        assert!(layer::MENU > layer::FULL_SCREEN_VIEW);
+        assert!(layer::PROFILE_CARD > layer::FULL_SCREEN_VIEW);
+        assert!(layer::MENU < 8 && layer::PROFILE_CARD < 8);
+    }
+}
+
 /// The sidebar menu's volume, on a real instance: the slider (a press on it, then Home and Right) and Mute for me set
 /// bob's volume in this device's voice settings, with no stage open.
 #[gpui::test]

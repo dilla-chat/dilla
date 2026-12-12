@@ -49,8 +49,19 @@ mod m {
     pub const VOLUME_GAP: f32 = 4.0;
     /// CallTile.css `.d-call-tile__chip`: 0.375rem in.
     pub const CHIP_PAD_X: f32 = 6.0;
-    /// The popup's layer: over a full-screen tile (whose view is layer 6), which opens it too.
-    pub const PRIORITY: usize = 7;
+}
+
+/// The voice stage's layers (`deferred` priorities). GPUI paints every deferred draw by priority alone, so a layer drawn
+/// under the full-screen view is invisible while its hitboxes still take the clicks. The full-screen tile view opens a
+/// person's menu and, from it, their profile card, so both sit above the view. Settings (8), dialogs and search (10) and
+/// popovers inside them (`POPOVER_PRIORITY`, 20) stay above all of these.
+pub mod layer {
+    /// The full-screen tile's view: over the stage and the sidebar.
+    pub const FULL_SCREEN_VIEW: usize = 6;
+    /// The person menu's popup (a stream's "Stream volume" slider included).
+    pub const MENU: usize = 7;
+    /// The profile card the menu's Profile opens, under the tile.
+    pub const PROFILE_CARD: usize = 7;
 }
 
 /// contextMenuTrigger.ts: a menu opened from the keyboard sits this far in from its element's left edge.
@@ -644,7 +655,7 @@ pub fn person_menu(
     .no_trigger(return_focus.as_ref())
     .open(true)
     .at(at)
-    .priority(m::PRIORITY)
+    .priority(layer::MENU)
     .width(px(m::WIDTH))
     .head(head)
     .on_open_change(move |open, _w, cx| {
@@ -889,7 +900,7 @@ pub fn profile_card(
                         .child(card),
                 ),
         )
-        .with_priority(2)
+        .with_priority(layer::PROFILE_CARD)
         .into_any_element(),
     )
 }

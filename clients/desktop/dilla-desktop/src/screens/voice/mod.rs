@@ -4054,7 +4054,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     .child(view),
             ),
         )
-        .with_priority(6)
+        .with_priority(menu::layer::FULL_SCREEN_VIEW)
         .into_any_element()
     });
     let body = if !in_call {
