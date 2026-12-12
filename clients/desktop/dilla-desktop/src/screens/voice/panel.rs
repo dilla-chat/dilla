@@ -967,10 +967,10 @@ fn toggle_noise(w: WindowId, cx: &mut App) {
 }
 
 /// One button of the action row (R1, R5): half the row, `--surface-hi` with the `--fg-strong` glyph when off, `--accent-soft`
-/// with the `--accent` glyph when on, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. A press
-/// calls `toggle_share` as the DM call toolbar does; it refuses a start outside a live call itself.
-/// One action button: `on` (toggled), and `opening` while its share is still on its way up ("camera on takes
-/// forever", 2026-12-12): drawn on, with its glyph dimmed, so the press shows at once.
+/// with the `--accent` glyph when `on`, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. While
+/// `opening` (its share still on its way up, "camera on takes forever", 2026-12-12) it is drawn on with its glyph dimmed,
+/// so the press shows at once. A press calls `toggle_share` as the DM call toolbar does; it refuses a start outside a
+/// live call itself.
 fn action(
     id: &'static str,
     icon: IconName,

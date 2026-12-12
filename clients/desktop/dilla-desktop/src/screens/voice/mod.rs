@@ -5582,7 +5582,7 @@ fn dm_controls(state: &AppState) -> AnyElement {
                         IconName::Mic
                     },
                     t("voice.mute"),
-                    Some(muted),
+                    (Some(muted), false),
                     false,
                     |_, window, cx| toggle_mute_in(wid(window), cx),
                 ))
@@ -5594,22 +5594,26 @@ fn dm_controls(state: &AppState) -> AnyElement {
                         IconName::Headphones
                     },
                     t("voice.deafen"),
-                    Some(v.self_deaf),
+                    (Some(v.self_deaf), false),
                     false,
                     |_, window, cx| toggle_deafen_in(wid(window), cx),
                 ))
-                .child(toolbar_control(
-                    "dm-call-camera",
-                    if v.share.camera {
-                        IconName::Video
-                    } else {
-                        IconName::VideoOff
-                    },
-                    t("callStage.bar.camera"),
-                    Some(v.share.camera),
-                    false,
-                    |_, window, cx| toggle_share(ShareKind::Camera, window, cx),
-                ))
+                .child({
+                    // As the panel's camera button: on, and dimmed, while the camera is on its way up.
+                    let (on, opening) = session::camera_button(&v.share, v.camera_start);
+                    toolbar_control(
+                        "dm-call-camera",
+                        if on {
+                            IconName::Video
+                        } else {
+                            IconName::VideoOff
+                        },
+                        t("callStage.bar.camera"),
+                        (Some(on), opening),
+                        false,
+                        |_, window, cx| toggle_share(ShareKind::Camera, window, cx),
+                    )
+                })
                 .child(toolbar_control(
                     "dm-call-share",
                     if v.share.screen {
@@ -5618,7 +5622,7 @@ fn dm_controls(state: &AppState) -> AnyElement {
                         IconName::MonitorUp
                     },
                     t("callStage.bar.share"),
-                    Some(v.share.screen),
+                    (Some(v.share.screen), false),
                     false,
                     |_, window, cx| toggle_share(ShareKind::Screen, window, cx),
                 ))
@@ -5635,7 +5639,7 @@ fn dm_controls(state: &AppState) -> AnyElement {
                     "dm-call-leave",
                     IconName::PhoneOff,
                     t("voice.leave"),
-                    None,
+                    (None, false),
                     true,
                     |_, window, cx| leave(wid(window), cx),
                 )),
@@ -5645,12 +5649,13 @@ fn dm_controls(state: &AppState) -> AnyElement {
 
 /// One control of the DM call box's toolbar (CallControls.css `.d-voice-toolbar__control`, a `d-btn`): 40px with the
 /// 16px glyph, a `--control-edge` edge on nothing; leave the `danger` variant (`--danger` on its `--danger-border` edge).
-/// A toggled-on control is `--danger` on `--surface-2` with its edge and the 2px underline.
+/// A toggled-on control is `--danger` on `--surface-2` with its edge and the 2px underline. `opening` (the camera on its
+/// way up) dims the glyph and marks the control `<id>-opening`.
 fn toolbar_control(
     id: &'static str,
     glyph: IconName,
     label: &str,
-    on: Option<bool>,
+    (on, opening): (Option<bool>, bool),
     danger: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -5684,13 +5689,20 @@ fn toolbar_control(
         .border_1()
         .border_color(edge)
         .when(pressed, |d| d.bg(color::SURFACE_2))
+        .when(opening, |d| {
+            d.debug_selector(move || format!("{id}-opening"))
+        })
         .cursor_pointer()
         .focus_visible(|s| s.shadow(focus_ring()))
         .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
             label.to_owned(),
             &[],
         ))
-        .child(Icon::new(glyph).size(px(m::BAR_GLYPH)).color(fg))
+        .child(
+            Icon::new(glyph)
+                .size(px(m::BAR_GLYPH))
+                .color(dim_if(fg, opening)),
+        )
         .when(pressed, |d| {
             d.child(
                 div()
@@ -5972,6 +5984,16 @@ fn keycap_runs(keycap: &str) -> Vec<(&str, bool)> {
     out
 }
 
+/// `ink` at `OPACITY_DISABLED` while `dim`: a camera button's glyph while the camera is on its way up, as the panel's
+/// `action` dims its glyph.
+fn dim_if(ink: gpui::Hsla, dim: bool) -> gpui::Hsla {
+    if dim {
+        ink.opacity(dilla_desktop_ui::metrics::OPACITY_DISABLED)
+    } else {
+        ink
+    }
+}
+
 /// How a call bar control is tinted (CallControls.css `.d-call-controls--bar`).
 #[derive(Clone, Copy, PartialEq)]
 enum Tint {
@@ -5986,13 +6008,17 @@ enum Tint {
 }
 
 /// One control of the call bar: the 16px glyph, its word and (mute, deafen) the shortcut's keycap. Below a 1240px window
-/// the words and keycaps are not drawn (Leave keeps its word), as CallControls.css's `max-width: 77.49rem`.
+/// the words and keycaps are not drawn (Leave keeps its word), as CallControls.css's `max-width: 77.49rem`. A `toggle`
+/// (on, opening) reports pressed while on; while opening (the camera on its way up) the glyph is dimmed and the control
+/// is marked `<id>-opening`.
+#[allow(clippy::too_many_arguments)]
 fn bar_control(
     id: &'static str,
     glyph: IconName,
     word: &str,
     keycap: Option<&'static str>,
     tint: Tint,
+    toggle: Option<(bool, bool)>,
     wide: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -6008,6 +6034,7 @@ fn bar_control(
     };
     let leave = tint == Tint::Leave;
     let words = wide || leave;
+    let opening = toggle.is_some_and(|(_, opening)| opening);
     let button = div()
         .id(id)
         .a11y(Role::Button, word.to_owned())
@@ -6033,7 +6060,15 @@ fn bar_control(
             d.ml(px(m::BAR_LEAVE_GAP))
                 .hover(|s| s.bg(color::DANGER_HOVER))
         })
-        .child(Icon::new(glyph).size(px(m::BAR_GLYPH)).color(fg))
+        .when_some(toggle, |d, (on, _)| d.toggled(on))
+        .when(opening, |d| {
+            d.debug_selector(move || format!("{id}-opening"))
+        })
+        .child(
+            Icon::new(glyph)
+                .size(px(m::BAR_GLYPH))
+                .color(dim_if(fg, opening)),
+        )
         .when(words, |d| {
             d.child(
                 line(
@@ -6152,6 +6187,7 @@ fn call_bar(
             }),
             None,
             if sharing { Tint::Accent } else { Tint::Idle },
+            None,
             wide,
             move |_, window, cx| {
                 // CallControls.tsx: before a share Share opens the picker; while sharing it stops the share.
@@ -6239,6 +6275,7 @@ fn call_bar(
             } else {
                 Tint::Idle
             },
+            None,
             wide,
             |_, window, cx| toggle_mute_in(wid(window), cx),
         ))
@@ -6256,26 +6293,28 @@ fn call_bar(
             } else {
                 Tint::Idle
             },
+            None,
             wide,
             |_, window, cx| toggle_deafen_in(wid(window), cx),
         ))
-        .child(bar_control(
-            "voice-camera",
-            if v.share.camera {
-                IconName::Video
-            } else {
-                IconName::VideoOff
-            },
-            t("callStage.bar.camera"),
-            None,
-            if v.share.camera {
-                Tint::Accent
-            } else {
-                Tint::Idle
-            },
-            wide,
-            |_, window, cx| toggle_share(ShareKind::Camera, window, cx),
-        ))
+        .child({
+            // As the panel's camera button: on, and dimmed, while the camera is on its way up.
+            let (on, opening) = session::camera_button(&v.share, v.camera_start);
+            bar_control(
+                "voice-camera",
+                if on {
+                    IconName::Video
+                } else {
+                    IconName::VideoOff
+                },
+                t("callStage.bar.camera"),
+                None,
+                if on { Tint::Accent } else { Tint::Idle },
+                Some((on, opening)),
+                wide,
+                |_, window, cx| toggle_share(ShareKind::Camera, window, cx),
+            )
+        })
         .child(share)
         .child(bar_control(
             "voice-stage-leave",
@@ -6283,6 +6322,7 @@ fn call_bar(
             t("callStage.bar.leave"),
             None,
             Tint::Leave,
+            None,
             wide,
             |_, window, cx| leave(wid(window), cx),
         ))

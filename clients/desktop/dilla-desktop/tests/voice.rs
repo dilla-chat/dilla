@@ -527,6 +527,54 @@ fn the_camera_button_is_pressed_while_the_camera_is_on_its_way_up(cx: &mut TestA
     }
 }
 
+/// Final review of the alpha.36 batch, #2: the stage toolbar's and the DM call's camera buttons read the camera's start as
+/// the panel's does. While the camera opens, and while its preview shows before the slot, both report pressed (a second
+/// press there is a stop); while it opens, their glyph is dimmed (`<id>-opening` marks it).
+#[gpui::test]
+fn the_toolbar_camera_buttons_are_pressed_while_the_camera_is_on_its_way_up(
+    cx: &mut TestAppContext,
+) {
+    use dilla_client::state::voice::CameraStart;
+    for (start, pressed, opening) in [
+        (CameraStart::Idle, gpui::accesskit::Toggled::False, false),
+        (CameraStart::Opening, gpui::accesskit::Toggled::True, true),
+        (CameraStart::Preview, gpui::accesskit::Toggled::True, false),
+    ] {
+        let mut stage = (*state(3)).clone();
+        stage.voice.camera_start = start;
+        let vcx = host(cx, Arc::new(stage));
+        redraw(vcx);
+        assert!(vcx.debug_bounds("voice-camera").is_some(), "the stage bar");
+        assert_eq!(
+            vcx.debug_bounds("voice-camera-opening").is_some(),
+            opening,
+            "stage, {start:?}"
+        );
+        // The stage's button is the only node called "Camera" here (the panel's is "camera").
+        assert_eq!(toggled_of(vcx, "Camera"), Some(pressed), "stage, {start:?}");
+
+        let mut dm = (*dm_state()).clone();
+        dm.voice.camera_start = start;
+        cx.update(dilla_desktop::install);
+        let (_, vcx) = cx.add_window_view(|_, _| DmHost);
+        vcx.update(|window, cx| {
+            voice::sync(voice::wid(window), Arc::new(dm), None, cx);
+            window.refresh();
+        });
+        redraw(vcx);
+        assert!(
+            vcx.debug_bounds("dm-call-camera").is_some(),
+            "the DM toolbar"
+        );
+        assert_eq!(
+            vcx.debug_bounds("dm-call-camera-opening").is_some(),
+            opening,
+            "DM, {start:?}"
+        );
+        assert_eq!(toggled_of(vcx, "Camera"), Some(pressed), "DM, {start:?}");
+    }
+}
+
 /// R1, R5: the action row holds camera and share, each half the row; with camera and share running both report
 /// pressed; with no media session (nor client) a press on any control changes nothing and does not panic.
 #[gpui::test]
