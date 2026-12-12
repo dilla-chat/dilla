@@ -380,6 +380,11 @@ the spec's later revision of the same day, which supersedes Jonas's decision 1.
 
 ### Task 3: Panel status, strings, first-connected and announcements (opus; pure logic)
 
+> **Pre-flight rulings (2026-12-12):**
+> - **F7:** `link_details` returns `[(key, value)]`, and the drawing site in Task 5 calls `t(key)`.
+> - **F8:** drop this task's edit of the `dock_line` test; Task 5 deletes `dock_line` and its tests.
+
+
 **Files:**
 - Create `dd/voice/panel.rs`, with `pub mod panel;` in M.
 - `D/strings/en.ts` (by `voice.dock.*` :672 and `voice.announce.*` :710), `D/strings/strings.test.ts` (:140-154), and
@@ -525,6 +530,16 @@ and `apply`, and its tests.
 
 ### Task 5: The panel's layout (opus; after Tasks 1-4)
 
+> **Pre-flight rulings (2026-12-12):**
+> - **F1:** this task owns R13. `dock_shown` becomes `phase != Idle || next.is_some()`, which takes no route. Rewrite its
+>   tests at `screens/voice/mod.rs` ~7209-7247 to match: shown on the call's own stage, hidden only when truly idle.
+> - **F2:** `Idle` with `next` set (a rejoin through Idle) counts as shown, so a rejoin never collapses the panel
+>   (Review Focus 4).
+> - **F3:** keep today's `up_in` wrapper until Task 7 replaces it. Every geometry test in this task (95px, two half
+>   buttons, truncation, Tab order) runs with reduced motion on, so the bounds are final at the first frame.
+> - **F8:** delete the `voice.dock.paused` key, with its TS source and strings test, together with `dock_line`.
+
+
 **Files:**
 - `M`:
   - the metrics module (:74-79): replace `DOCK_INSET` and `DOCK_PAD`; keep `DOCK_GAP` and `DOCK_CONTROLS_GAP`;
@@ -639,6 +654,9 @@ What it draws (the reference is `png/states.png`):
 
 ### Task 6: The now-playing section (sonnet; `dilla-desktop-ui`, then one test in `tests/voice.rs`)
 
+> **Pre-flight ruling F3 (2026-12-12):** the 153px and title-truncation tests run with reduced motion on.
+
+
 **Files:** `ui/components/bot_admin/now_playing.rs`: `compact` (:337), `compact_unavailable` (:427), the module doc
 (:1-10), and the tests (:955).
 
@@ -684,6 +702,21 @@ What it draws (the reference is `png/states.png`):
   section`.
 
 ### Task 7: The panel's motion and exit (opus; after Tasks 5 and 6)
+
+> **Pre-flight rulings (2026-12-12):**
+> - **F4:** this task widens `panel::draw` to take a `PanelFrame`, holding:
+>   - the height fraction;
+>   - each row's offset and opacity;
+>   - the music fraction;
+>   - the progress of the swap, pop and line;
+>   - a flag for the music section drawn as an empty strip.
+>   The dock's clip draws the exit's empty music strip (the fill and hairline only). Task 5's tests keep passing with
+>   `PanelFrame::settled()`.
+> - **F5:** `PanelStep` becomes `{ active: bool, music: bool, reduced: bool }`, with `active = dock_shown(state)`. Its
+>   pure test drops the route half. The stage half is a GPUI test in `tests/voice.rs`,
+>   `the_panel_stays_on_the_stage_and_a_leave_there_plays_the_exit`.
+> - **F9:** drop `run_unless_reduced`, and use `PANEL_ROW_RISE_PX` and `MUSIC_ROW_RISE_PX`, not the literals 12 and 8.
+
 
 **Files:**
 - `dd/voice/panel.rs`: the timeline.
@@ -786,6 +819,12 @@ What it draws (the reference is `png/states.png`):
   motion`.
 
 ### Task 8: Shots, parity goldens, docs and notes (sonnet for code, haiku for docs)
+
+> **Pre-flight ruling F6 (2026-12-12):**
+> - The new native panel tests do not `click("channel-general")`; the panel shows on the stage now.
+> - Keep `native_voice_dock`'s click, so that golden stays the off-stage view, and fix its stale doc comment.
+> - Add one stage shot with the panel, `native_voice_panel_on_stage`.
+
 
 **Files:**
 - `M`:
