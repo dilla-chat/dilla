@@ -167,9 +167,21 @@ func TestTheCallSweeperActsWithinThirtyFiveSecondsOfIssue(t *testing.T) {
 	}
 	first := h.proposals(t, reg.GroupID, false)[0]
 	issued := h.clk.Now()
+	// The call sweeper is the only loop on the fake clock's timers: it is armed when Pending is above base.
+	base := h.clk.Pending()
 	if err := h.ds.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	sweeperArmed := func() {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); h.clk.Pending() <= base; {
+			if time.Now().After(deadline) {
+				t.Fatal("the call sweeper never armed its timer")
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	sweeperArmed()
 	for {
 		rows := h.proposals(t, reg.GroupID, true)
 		// Re-driven: live again, the same action, issued after the first (the ref stays the same within
@@ -183,8 +195,10 @@ func TestTheCallSweeperActsWithinThirtyFiveSecondsOfIssue(t *testing.T) {
 		if h.clk.Since(issued) > 40*time.Second {
 			t.Fatalf("no re-drive 40 s after issue: %+v", rows)
 		}
+		// The sweeper arms its next timer only after a sweep: step fake time only once it has, or a slow sweep
+		// (-race, a loaded machine) falls behind the clock.
 		h.clk.Advance(time.Second)
-		time.Sleep(100 * time.Millisecond) // the sweeper runs on its own goroutine
+		sweeperArmed()
 	}
 }
 

@@ -121,6 +121,15 @@ func (f *Fake) NewTimer(d time.Duration) Timer {
 	return t
 }
 
+// Pending returns how many timers wait to fire. A test that advances the clock in steps waits for a loop that
+// re-arms its timer after each tick (Pending back to its count before the step) before stepping again, so fake time
+// never outruns a goroutine still busy with the last tick.
+func (f *Fake) Pending() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.timers)
+}
+
 // Sleep advances the fake clock rather than blocking: a fake clock has no other
 // source of progress, so a blocking Sleep would deadlock every test that used it.
 func (f *Fake) Sleep(d time.Duration) { f.Advance(d) }
