@@ -112,9 +112,10 @@ export function lockDir(dir, { uid = process.getuid(), stat = lstatSync } = {}) 
 /**
  * Takes the lock file `<dir>/<name>.lock` for this process, or returns null while another live process holds it.
  * The claim is atomic (a fully written owner file hard-linked into place, which fails if the name exists). A holder
- * that is gone (pid dead, or reused by a process that started later) is taken over by renaming its file to a name of
- * our own (one renamer wins) and checking that what was renamed is the stale owner we judged; a live lock renamed by
- * mistake is linked back. A lock that cannot be read or moved (another user's) counts as held.
+ * that is gone (pid dead, or reused by a process that started later) is broken by one run at a time, under a
+ * `<name>.lock.break` file claimed the same atomic way: it re-reads the lock, removes it only if it is still the dead
+ * owner, and the runs race to link again. A run that finds a break in progress counts the lock as held. A lock that
+ * cannot be read or removed (another user's) counts as held.
  */
 export function tryLock(dir, name, info = {}, self = { pid: process.pid, start: processStart(process.pid) }) {
   const path = join(dir, `${name}.lock`);
@@ -136,22 +137,28 @@ export function tryLock(dir, name, info = {}, self = { pid: process.pid, start: 
         continue;
       }
       if (ownerAlive(owner)) return null;
-      const claim = `${path}.${token}.stale`;
+      // Break the stale lock under `<name>.lock.break`: one breaker at a time, and it never moves a live lock. (Renaming
+      // the lock aside and linking a live one back left the name empty for a moment, and a fourth run took it while
+      // the live owner still believed it held the lock: two winners.)
+      const brk = `${path}.break`;
       try {
-        renameSync(path, claim);
+        linkSync(tmp, brk);
       } catch (e) {
-        if (e.code === 'ENOENT') continue;
         if (e.code === 'EPERM' || e.code === 'EACCES') return null;
-        throw e;
-      }
-      const moved = readOwner(claim);
-      if (moved?.token !== owner.token) {
-        // A live lock was created between the read and the rename: put it back, unless a third run holds the name now.
-        try { linkSync(claim, path); } catch { /* the name is held again */ }
-        unlinkSync(claim);
+        if (e.code !== 'EEXIST') throw e;
+        // Another run is breaking it right now (microseconds), or one died mid-break: clear a break older than 10 s.
+        try { if (Date.now() - lstatSync(brk).mtimeMs > 10_000) unlinkSync(brk); } catch { /* gone already */ }
         return null;
       }
-      unlinkSync(claim);
+      try {
+        // Still the owner we judged dead? Only a breaker removes another run's lock, and we are the only breaker.
+        if (JSON.stringify(readOwner(path)) === JSON.stringify(owner)) unlinkSync(path);
+      } catch (e) {
+        if (e.code === 'EPERM' || e.code === 'EACCES') return null;
+        if (e.code !== 'ENOENT') throw e;
+      } finally {
+        if (readOwner(brk)?.token === token) rmSync(brk, { force: true });
+      }
     }
     return null;
   } finally {
@@ -293,10 +300,13 @@ export async function busyPorts(from, to, { udp = false } = {}) {
 const GIB = 2 ** 30;
 
 /** The cap in bytes from DILLA_TARGET_CAP_GB (default 200 GiB); 0 means no cap. */
-export function targetCapBytes(env = process.env) {
+export function targetCapBytes(env = process.env, warn = console.warn) {
   const raw = env.DILLA_TARGET_CAP_GB;
-  const gb = raw === undefined || raw === '' ? 200 : Number(raw);
-  return Number.isFinite(gb) && gb >= 0 ? gb * GIB : 200 * GIB;
+  if (raw === undefined || raw === '') return 200 * GIB;
+  const gb = Number(raw);
+  if (Number.isFinite(gb) && gb >= 0) return gb * GIB;
+  warn('target cap: DILLA_TARGET_CAP_GB is not a number of GiB (0 or more); using 200');
+  return 200 * GIB;
 }
 
 /**
@@ -332,7 +342,10 @@ function isLink(p, fs) {
   try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
 }
 
-/** Every file under `dir` as { path, blocks, mtimeMs }, where blocks is the disk use in bytes (st_blocks * 512). */
+/**
+ * Every file under `dir` as { path, blocks, mtimeMs, key, nlink }, where blocks is the disk use in bytes (st_blocks * 512)
+ * and key names the inode (dev:ino): the links of one inode share a key, so a caller counts it once.
+ */
 function filesUnder(dir, fs) {
   const out = [];
   if (isLink(dir, fs)) return out;
@@ -344,7 +357,7 @@ function filesUnder(dir, fs) {
       let st;
       try { st = fs.lstatSync(path); } catch { continue; }
       if (st.isDirectory()) walk(path);
-      else out.push({ path, blocks: st.blocks * 512, mtimeMs: st.mtimeMs });
+      else out.push({ path, blocks: st.blocks * 512, mtimeMs: st.mtimeMs, key: `${st.dev}:${st.ino}`, nlink: st.nlink });
     }
   };
   walk(dir);
@@ -357,26 +370,43 @@ function filesUnder(dir, fs) {
  * target/debug/deps and target/debug/examples, oldest first. It never touches target/ci-local, target/release or
  * anything else. A running cargo (busy()) makes it change nothing.
  */
-export function capTarget({ root, capBytes, busy, now = Date.now(), fs = nodeFs }) {
-  void now;
+export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const target = join(root, 'target');
   if (isLink(target, fs) || isLink(join(target, 'debug'), fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
-  const sizeOf = () => filesUnder(target, fs).reduce((a, f) => a + f.blocks, 0);
+  // Each inode counts once, however many links to it the tree holds.
+  const uniqueSize = (files) => {
+    const seen = new Set();
+    let total = 0;
+    for (const f of files) {
+      if (seen.has(f.key)) continue;
+      seen.add(f.key);
+      total += f.blocks;
+    }
+    return total;
+  };
+  const sizeOf = () => uniqueSize(filesUnder(target, fs));
   const before = sizeOf();
   if (capBytes <= 0 || before <= capBytes) return { before, after: before, removed: 0 };
   if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
   let size = before;
   let removed = 0;
+  // Links each inode still has: removing a link frees the blocks only when it was the last one.
+  const links = new Map();
+  const unlinked = (f) => {
+    const left = (links.get(f.key) ?? f.nlink) - 1;
+    links.set(f.key, left);
+    if (left <= 0) size -= f.blocks;
+  };
   const drop = (f) => {
     fs.rmSync(f.path, { force: true });
-    size -= f.blocks;
+    unlinked(f);
     removed++;
   };
   const debug = join(target, 'debug');
   const incremental = filesUnder(join(debug, 'incremental'), fs);
   if (incremental.length > 0 && !isLink(join(debug, 'incremental'), fs)) {
     fs.rmSync(join(debug, 'incremental'), { recursive: true, force: true });
-    size -= incremental.reduce((a, f) => a + f.blocks, 0);
+    for (const f of incremental) unlinked(f);
     removed += incremental.length;
   }
   const deps = filesUnder(join(debug, 'deps'), fs);

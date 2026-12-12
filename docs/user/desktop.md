@@ -404,6 +404,9 @@ Dilla raises an operating-system notification for a new message, a mention or a 
 - A direct message: the title is the sender's name and the body is the text.
 - A mention reads like a message in the channel where it was made; `<@...>` mentions in the text show as the names
   the timeline shows.
+- Channel links work the same way: typing `#` in the composer lists the channels you can see, a link shows as
+  `#name` (here, in previews and in pinned messages) and opens that channel when you click it, and a channel you
+  cannot see shows as `#unknown`. Apps older than alpha.32 show the link as a code.
 
 **What a click does.** Clicking the notification brings the instance's window forward and opens that conversation.
 With every window closed to the tray, it opens the instance's window.

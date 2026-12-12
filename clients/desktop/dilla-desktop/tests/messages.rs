@@ -156,6 +156,7 @@ fn a_body_is_drawn_from_its_markdown() {
         me: false,
         broadcast: false,
         user: None,
+        channel: None,
     };
     let body_of = |s: &str| parse_markdown(s, &pill);
     assert!(matches!(&body_of("**x**")[0], Body::Strong(_)));
@@ -580,6 +581,50 @@ mod driven {
             0,
             "Tab chooses and closes it"
         );
+    }
+
+    /// The channel list opens on `#`, Enter picks the line and the field reads `#general `, and Escape closes it.
+    #[test]
+    fn keyboard_channel_popup_choose_and_escape() {
+        let mut d = launch("mention");
+        let field = |d: &mut Driver| {
+            d.a11y_tree()
+                .find("MultilineTextInput", "message #general")
+                .and_then(|n| n.value.clone())
+                .unwrap_or_default()
+        };
+        assert!(d.element("channel-list").is_none());
+        d.type_text("composer", "see #ge");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_some(), "# opens the list");
+        assert!(d.element("mention-list").is_none());
+        d.press("enter");
+        d.wait_idle();
+        assert_eq!(field(&mut d), "see #general ");
+        assert!(d.element("channel-list").is_none(), "a pick closes it");
+        d.type_focused("#ge");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_some());
+        d.press("escape");
+        d.wait_idle();
+        assert!(d.element("channel-list").is_none(), "Escape closes it");
+    }
+
+    /// Each popup list carries its accessible name: `#` the channels, `@` the people.
+    #[test]
+    fn keyboard_popup_lists_carry_their_accessible_names() {
+        let mut d = launch("mention");
+        d.type_text("composer", "see #ge");
+        d.wait_idle();
+        let tree = d.a11y_tree();
+        assert!(tree.has("ListBox", "channels to link"));
+        assert!(!tree.has("ListBox", "people to mention"));
+        d.press("escape");
+        d.type_focused(" @b");
+        d.wait_idle();
+        let tree = d.a11y_tree();
+        assert!(tree.has("ListBox", "people to mention"));
+        assert!(!tree.has("ListBox", "channels to link"));
     }
 
     /// Tab walks the area in its order: the composer's field, then whatever follows it.

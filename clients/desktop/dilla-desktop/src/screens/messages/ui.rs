@@ -23,7 +23,8 @@ use zeroize::Zeroizing;
 
 use super::markdown::Body;
 use super::mentions::{
-    MentionMember, MentionRole, edit_roles, editable_text, encode_mentions, mention_roles,
+    MentionMember, MentionRole, channel_links, edit_roles, editable_text, encode_channels,
+    encode_mentions, mention_roles,
 };
 use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
@@ -90,20 +91,23 @@ impl Editing {
     /// The text as it will be sent: names encoded back to their tokens. The rights are the conversation's now, as the web
     /// recomputes them on every render (review IJ m2): bits read after the editor opened apply to its save.
     pub fn encoded(&self, cx: &App) -> String {
-        let (broadcast, roles) = match &self.client {
+        let (broadcast, roles, channels) = match &self.client {
             Some(client) => {
                 let state = client.state().borrow().clone();
                 let names: Vec<&str> = self.usernames.iter().map(String::as_str).collect();
-                edit_rights(&state, self.channel, &self.body, &names)
+                let (broadcast, roles) = edit_rights(&state, self.channel, &self.body, &names);
+                let community = state.channel(self.channel).map(|c| c.community_id);
+                (broadcast, roles, channel_links(&state, community))
             }
-            None => (self.broadcast, self.roles.clone()),
+            None => (self.broadcast, self.roles.clone(), Vec::new()),
         };
-        encode_mentions(
+        let text = encode_mentions(
             &self.input.read(cx).value(),
             &self.members,
             broadcast,
             &roles,
-        )
+        );
+        encode_channels(&text, &channels)
     }
 
     /// The budget used, in UTF-8 bytes of the encoded text (the web's `measure`).
@@ -194,6 +198,9 @@ impl Moderating {
     }
 }
 
+/// What a `<#id>` pill's click or Enter calls with its channel ([`MessageUi::open_channel`]).
+pub type OnOpenChannel = Rc<dyn Fn(ChannelId, &mut gpui::App)>;
+
 #[derive(Default)]
 pub struct MessageUi {
     pub editing: Option<Editing>,
@@ -275,6 +282,9 @@ pub struct MessageUi {
     pub(crate) drag_at: Option<gpui::Point<gpui::Pixels>>,
     /// A drag's autoscroll moved the log: the log asks its host again whether it follows its end.
     pub(crate) drag_scrolled: bool,
+    /// What a `<#id>` pill's click or Enter does: the shell's `select` (set each time the shell draws the log; `None`
+    /// before, and in a fixture drawn without a shell, where a pill opens nothing).
+    pub open_channel: Option<OnOpenChannel>,
 }
 
 /// Writers (b) and (c) of a surface's keyboard-focus latch (`field`) on `el`: a navigation key sets it, a mouse press
@@ -374,8 +384,15 @@ impl RowMemo {
         h.finish()
     }
 
-    /// The fingerprint of what a mention pill is named from: each person's id and names, and the viewer's own.
-    pub fn names_print(members: &[Member], me: Option<UserId>, my_name: &str) -> u64 {
+    /// The fingerprint of what a pill is named from: each person's id and names, the viewer's own, and each channel's
+    /// label as a `<#id>` pill resolves it (`None` for one the viewer may not open), so a rename or a change of what the
+    /// viewer may see makes the rows again.
+    pub fn names_print(
+        members: &[Member],
+        me: Option<UserId>,
+        my_name: &str,
+        channels: &[(ChannelId, Option<String>)],
+    ) -> u64 {
         let mut h = prints().build_hasher();
         for m in members {
             m.user_id.0.hash(&mut h);
@@ -384,6 +401,10 @@ impl RowMemo {
         }
         me.map(|u| u.0).hash(&mut h);
         my_name.hash(&mut h);
+        for (id, label) in channels {
+            id.0.hash(&mut h);
+            label.hash(&mut h);
+        }
         h.finish()
     }
 
@@ -775,6 +796,13 @@ impl MessageUi {
                 .as_deref()
                 .map(|id| (id, state.account.username.as_str())),
             &all_roles,
+            &|id| {
+                dilla_client::features::notify::visible_channel_name(
+                    state,
+                    state.channel(channel).map(|c| c.community_id),
+                    id,
+                )
+            },
         );
         let usernames: Vec<&str> = members.iter().map(|m| m.username.as_str()).collect();
         let (broadcast, roles) = edit_rights(state, channel, &item.body, &usernames);

@@ -226,8 +226,10 @@ jobs:
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
       - name: sccache
+        if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/ci-sccache-start.sh
       # The test host and the WASI core dilla-client's real-server tests start (all read DILLA_CORE_WASI).
@@ -405,8 +407,10 @@ jobs:
             ~/.cargo/git
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
+        if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/ci-sccache-start.sh
       # The test host and the WASI core dilla-client's real-server tests start (all read DILLA_CORE_WASI).
@@ -652,8 +656,10 @@ jobs:
             ~/.cargo/git
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
+        if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/ci-sccache-start.sh
       # Without gpui-pre-macos's `font-kit` the app gets GPUI's NoopTextSystem and draws no text at all, silently
@@ -683,7 +689,8 @@ jobs:
         run: |
           mount="$RUNNER_TEMP/dilla-dmg"
           mkdir -p "$mount"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"
+          # Retried on "Resource temporarily unavailable" (run 48794135767: the new image still busy): scripts/ci-hdiutil.sh.
+          bash scripts/ci-hdiutil.sh attach "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"
           app="$mount/Dilla.app"
           ls -l "$app/Contents" "$app/Contents/MacOS"
           out="$("$app/Contents/MacOS/dilla-desktop" --version)"
@@ -711,7 +718,7 @@ jobs:
           # The full licence bundle (desktop-third-party.mjs), as a release ships it.
           ls "$app/Contents/Resources/licenses"
           test -f "$app/Contents/Resources/licenses/libwebrtc-LICENSE.md"
-          hdiutil detach "$mount"
+          bash scripts/ci-hdiutil.sh detach "$mount"
       - name: The updater's zip holds the same app
         shell: bash
         run: |
@@ -817,8 +824,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $data | Out-Null
           Set-Content -Path (Join-Path $data 'takeover-sentinel.txt') -Value 'kept'
       - name: sccache
+        if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/ci-sccache-start.sh
       - name: Build the release binary (static CRT)

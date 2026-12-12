@@ -165,6 +165,16 @@ jobs:
           [ -z "$missing" ] || { echo "missing secrets:$missing (the desktop-release environment or the repository)"; exit 1; }
           export DILLA_WEBRTC_LICENSE="$LK_CUSTOM_WEBRTC/LICENSE.md"
           bash scripts/desktop-gpui-package-mac.sh "$VERSION" target/release/dilla-desktop "$RUNNER_TEMP/mac-dist"
+      # The DMG mount helper comes from main (this workflow's own commit), not from the gated tag: a tag cut before the
+      # helper existed (desktop-v0.2.0-alpha.31) must still sign. Only this one script is checked out.
+      - name: The DMG mount helper, from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-main
+          sparse-checkout: scripts/ci-hdiutil.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: The DMG and the app pass Gatekeeper and run
         run: |
           dmg="$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"
@@ -172,14 +182,15 @@ jobs:
           xcrun stapler validate "$dmg"
           mount="$RUNNER_TEMP/dilla-dmg"
           mkdir -p "$mount"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          # Retried on "Resource temporarily unavailable" (run 48794135767: the new image still busy): ci-hdiutil.sh.
+          bash .ci-main/scripts/ci-hdiutil.sh attach "$mount" "$dmg"
           app="$mount/Dilla.app"
           spctl -a -t exec -vv "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
           grep -q '^Authority=Developer ID Application: ' "$RUNNER_TEMP/codesign.txt"
           grep -q 'Identifier=dev.dilla.desktop' "$RUNNER_TEMP/codesign.txt"
           got="$("$app/Contents/MacOS/dilla-desktop" --version)"
-          hdiutil detach "$mount"
+          bash .ci-main/scripts/ci-hdiutil.sh detach "$mount"
           test "$got" = "Dilla $VERSION (${SHA:0:12})"
       - name: Digests
         id: digests

@@ -39,9 +39,9 @@ pub use capture_source::{
 };
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
-    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LinkRead, LiveKitToken, LocalVideos, Mic, MicSwitch,
-    RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd, SELF_VIEW_FPS, StreamKey,
-    gain_group, heard,
+    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LEVEL_ENDED, LinkRead, LiveKitToken, LocalVideos,
+    Mic, MicSwitch, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd, SELF_VIEW_FPS,
+    StreamKey, gain_group, heard,
 };
 
 /// Which device an event is about.

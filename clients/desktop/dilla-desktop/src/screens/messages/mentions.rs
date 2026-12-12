@@ -12,6 +12,8 @@ pub enum Part {
     Text(String),
     /// `everyone`, `here` or 32 lower-case hex digits.
     Mention(String),
+    /// 32 lower-case hex digits of a channel id (`<#id>`).
+    Channel(String),
 }
 
 impl std::fmt::Debug for Part {
@@ -19,11 +21,12 @@ impl std::fmt::Debug for Part {
         match self {
             Self::Text(t) => write!(f, "Text({:?})", dilla_client::state::Redacted(t)),
             Self::Mention(m) => f.debug_tuple("Mention").field(m).finish(),
+            Self::Channel(_) => f.write_str("Channel"),
         }
     }
 }
 
-/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>`: the web's `TOKEN`.
+/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>` (the web's `TOKEN`), and `<#` + 32 hex digits + `>`.
 pub fn split_mentions(body: &str) -> Vec<Part> {
     let mut out = Vec::new();
     let bytes = body.as_bytes();
@@ -53,6 +56,21 @@ pub fn split_mentions(body: &str) -> Vec<Part> {
                 start = at;
                 continue;
             }
+        }
+        if &bytes[at..at + 2] == b"<#"
+            && let Some(id) = body.get(at + 2..at + 34)
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && body[at + 34..].starts_with('>')
+        {
+            if at > start {
+                out.push(Part::Text(body[start..at].to_owned()));
+            }
+            out.push(Part::Channel(id.to_owned()));
+            at += 35;
+            start = at;
+            continue;
         }
         at += 1;
     }
@@ -223,6 +241,203 @@ pub fn mention_query(text: &str, caret: usize) -> Option<(usize, String)> {
     Some((at - 1, chars[at..caret].iter().collect()))
 }
 
+/// What the caret is on: the `#` it follows and the text between, as [`mention_query`] does for `@`. A channel's name
+/// may hold `-`, which [`word_char`] allows. Offsets are in characters.
+pub fn channel_query(text: &str, caret: usize) -> Option<(usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    if caret > chars.len() {
+        return None;
+    }
+    let mut at = caret;
+    while at > 0 && word_char(chars[at - 1]) {
+        at -= 1;
+    }
+    if at == 0 || chars[at - 1] != '#' || !boundary(&chars, at - 1) || caret - at > 32 {
+        return None;
+    }
+    Some((at - 1, chars[at..caret].iter().collect()))
+}
+
+/// One line of the channel popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelOption {
+    pub id: dilla_client::state::ChannelId,
+    /// `#name`.
+    pub label: String,
+    /// `#name ` (what the picker inserts).
+    pub insert: String,
+}
+
+/// The channels `#name` may link from a composer in `community`, in the channel list's order: text and voice only
+/// (never a category), and only those the reader may see (`visible_channel_name`). Empty without a community.
+pub fn channel_links(
+    state: &dilla_client::state::AppState,
+    community: Option<dilla_client::state::CommunityId>,
+) -> Vec<(String, dilla_client::state::ChannelId)> {
+    let Some(community) = community else {
+        return Vec::new();
+    };
+    crate::screens::channel_list::ordered(state, community)
+        .into_iter()
+        .filter_map(|c| {
+            dilla_client::features::notify::visible_channel_name(
+                state,
+                Some(community),
+                &c.id.hex(),
+            )
+            .map(|name| (name, c.id))
+        })
+        .collect()
+}
+
+/// The channels the popup offers for `query`: names starting with it (case and accents folded as the member list does),
+/// in list order, at most eight.
+pub fn channel_options(
+    state: &dilla_client::state::AppState,
+    community: dilla_client::state::CommunityId,
+    query: &str,
+) -> Vec<ChannelOption> {
+    let n = query.chars().count();
+    channel_links(state, Some(community))
+        .into_iter()
+        .filter(|(name, _)| {
+            let head: String = name.chars().take(n).collect();
+            head.chars().count() == n && dilla_client::features::collate::base(&head, query).is_eq()
+        })
+        .take(8)
+        .map(|(name, id)| ChannelOption {
+            id,
+            label: format!("#{name}"),
+            insert: format!("#{name} "),
+        })
+        .collect()
+}
+
+/// For each char of `chars`, whether it sits in an inline code span or a fenced block (a `#` there stays text).
+fn code_mask(chars: &[char]) -> Vec<bool> {
+    let n = chars.len();
+    let mut mask = vec![false; n];
+    let mut i = 0;
+    let line_start = |i: usize| i == 0 || chars[i - 1] == '\n';
+    while i < n {
+        if chars[i] != '`' {
+            i += 1;
+            continue;
+        }
+        let mut run = i;
+        while run < n && chars[run] == '`' {
+            run += 1;
+        }
+        let len = run - i;
+        if len >= 3 && line_start(i) {
+            // A fence runs to a later line that starts with a run of at least as many backticks, else to the end.
+            let mut end = n;
+            let mut j = run;
+            while j < n {
+                if chars[j] == '\n' {
+                    let mut k = j + 1;
+                    while k < n && chars[k] == '`' {
+                        k += 1;
+                    }
+                    if k - (j + 1) >= len {
+                        end = k;
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            mask[i..end].fill(true);
+            i = end;
+            continue;
+        }
+        // An inline span closes at the next run of exactly the same length; unclosed backticks are text.
+        let mut j = run;
+        let mut close = None;
+        while j < n {
+            if chars[j] == '`' {
+                let mut k = j;
+                while k < n && chars[k] == '`' {
+                    k += 1;
+                }
+                if k - j == len {
+                    close = Some(k);
+                    break;
+                }
+                j = k;
+            } else {
+                j += 1;
+            }
+        }
+        match close {
+            Some(end) => {
+                mask[i..end].fill(true);
+                i = end;
+            }
+            None => i = run,
+        }
+    }
+    mask
+}
+
+/// `#name` as `<#id>` for the channels in `channels` (name, id), longest name first, the first listed on equal names,
+/// ending as a mention does ([`ends_mention`]). Inline code and fenced blocks stay as typed.
+pub fn encode_channels(
+    text: &str,
+    channels: &[(String, dilla_client::state::ChannelId)],
+) -> String {
+    if !text.contains('#') || channels.is_empty() {
+        return text.to_owned();
+    }
+    let candidates: Vec<(Vec<char>, &dilla_client::state::ChannelId)> = channels
+        .iter()
+        .map(|(name, id)| (chars_of(&name.to_lowercase()), id))
+        .collect();
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    let aligned = lower.len() == chars.len();
+    let fold = |at: usize, len: usize| -> Vec<char> {
+        if aligned {
+            lower[at..(at + len).min(lower.len())].to_vec()
+        } else {
+            chars[at..(at + len).min(chars.len())]
+                .iter()
+                .flat_map(|c| c.to_lowercase())
+                .collect()
+        }
+    };
+    let code = code_mask(&chars);
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '#' || code[i] || !boundary(&chars, i) {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut best: Option<&(Vec<char>, &dilla_client::state::ChannelId)> = None;
+        for c in &candidates {
+            if c.0.is_empty() || best.is_some_and(|b| c.0.len() <= b.0.len()) {
+                continue;
+            }
+            if i + 1 + c.0.len() <= chars.len()
+                && !code[i..i + 1 + c.0.len()].contains(&true)
+                && fold(i + 1, c.0.len()) == c.0
+                && ends_mention(&chars, i + 1 + c.0.len())
+            {
+                best = Some(c);
+            }
+        }
+        if let Some((name, id)) = best {
+            out.push_str(&format!("<#{}>", id.hex()));
+            i += 1 + name.len();
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The user or one of their roles named, or @everyone, or @here (`mentionsMe`).
 pub fn mentions_me(body: &str, user_hex: &str, role_hexes: &[String]) -> bool {
     body.contains(&format!("<@{user_hex}>"))
@@ -361,17 +576,22 @@ pub fn mention_options(
     result
 }
 
-/// A body as the edit field shows it: each token as the `@name` that encodes back to it (`editableText`).
+/// A body as the edit field shows it: each token as the `@name` (or `#name`) that encodes back to it (`editableText`).
 pub fn editable_text(
     body: &str,
     members: &[Member],
     self_user: Option<(&str, &str)>,
     roles: &[RoleInfo],
+    channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     split_mentions(body)
         .into_iter()
         .map(|part| match part {
             Part::Text(t) => t,
+            // A channel the editor may see is its name; any other keeps its token, so a save drops nothing.
+            Part::Channel(id) => {
+                channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}"))
+            }
             Part::Mention(target) if target == "everyone" || target == "here" => {
                 format!("@{target}")
             }
@@ -437,10 +657,17 @@ fn named(
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
     let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
+    let channel =
+        |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
     if preview {
-        dilla_client::features::notify::plain_body_with(body, state, community, &text, &role_name)
+        dilla_client::features::notify::plain_body_with(
+            body, state, community, &text, &role_name, &channel,
+        )
     } else {
-        dilla_client::features::notify::named_body_with(body, state, community, &text, &role_name)
+        dilla_client::features::notify::named_body_with(
+            body, state, community, &text, &role_name, &channel,
+        )
     }
 }
 
@@ -660,15 +887,15 @@ mod tests {
         let people = [member(7, "ada", "")];
         let body = format!("<@{}> <@everyone> <@{ID}> <@here>", UserId([7; 16]).hex());
         assert_eq!(
-            editable_text(&body, &people, None, &[]),
+            editable_text(&body, &people, None, &[], &|_| None),
             format!("@ada @everyone <@{ID}> @here")
         );
         assert_eq!(
-            editable_text(&format!("<@{ID}>"), &[], Some((ID, "me")), &[]),
+            editable_text(&format!("<@{ID}>"), &[], Some((ID, "me")), &[], &|_| None),
             "@me"
         );
         // The round trip: the edit text encodes back to the body.
-        let text = editable_text(&body, &people, None, &[]);
+        let text = editable_text(&body, &people, None, &[], &|_| None);
         let back = encode_mentions(&text, &[mm(&UserId([7; 16]).hex(), "ada")], true, &[]);
         assert_eq!(back, body);
     }
@@ -756,6 +983,230 @@ mod tests {
         assert_eq!(shown.chars().count(), 120);
         assert!(shown.ends_with("@A"), "{shown}");
         assert!(!shown.contains("<@"));
+    }
+
+    /// A `<#id>` token reads as `#name` for a reader who may see the channel, in the message's community.
+    #[test]
+    fn a_channel_token_shows_as_its_name() {
+        let mut s = world();
+        let ch = dilla_client::state::ChannelId([2; 16]);
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        let body = format!("go to <#{}>!", ch.hex());
+        assert_eq!(preview_text(&s, Some(ch), None, &body), "go to #general!");
+        assert_eq!(body_text(&s, Some(ch), None, &body), "go to #general!");
+        // A DM has no community: nothing resolves.
+        assert_eq!(preview_text(&s, None, None, &body), "go to #unknown!");
+    }
+
+    /// A channel the reader cannot see (no right, or rights not known yet) is "#unknown", with no part of its id.
+    #[test]
+    fn a_channel_the_reader_cannot_see_is_unknown() {
+        let mut s = world();
+        let ch = dilla_client::state::ChannelId([2; 16]);
+        let body = format!("go to <#{}>!", ch.hex());
+        let unknown_bits = preview_text(&s, Some(ch), None, &body);
+        assert_eq!(unknown_bits, "go to #unknown!");
+        assert!(!unknown_bits.contains("0202") && !unknown_bits.contains("general"));
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([8; 16]),
+            policy_version: 0,
+        });
+        let still = preview_text(&s, Some(ch), None, &body);
+        assert_eq!(still, "go to #unknown!");
+        assert!(!still.contains("0202"));
+        // A channel nobody lists is unknown too.
+        let ghost = format!("<#{}>", "ab".repeat(16));
+        assert_eq!(preview_text(&s, Some(ch), None, &ghost), "#unknown");
+    }
+
+    /// An excerpt cut inside a channel token drops the stub, as it does for a mention.
+    #[test]
+    fn a_cut_channel_token_is_dropped() {
+        let s = world();
+        let ch = Some(dilla_client::state::ChannelId([2; 16]));
+        let id = "ab".repeat(16);
+        assert_eq!(
+            preview_text(&s, ch, None, &format!("hi <#{}", &id[..12])),
+            "hi "
+        );
+    }
+
+    fn channel_in(
+        s: &mut dilla_client::state::AppState,
+        n: u8,
+        kind: u8,
+        name: &str,
+        position: u32,
+    ) -> dilla_client::state::ChannelId {
+        use dilla_client::state::{Channel, ChannelId, CommunityId};
+        let id = ChannelId([n; 16]);
+        s.channels.push(Channel {
+            id,
+            community_id: CommunityId([1; 16]),
+            kind,
+            mode: 0,
+            name: name.into(),
+            topic: String::new(),
+            parent_id: None,
+            position,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+            private: false,
+        });
+        id
+    }
+
+    /// A reader who owns the community sees every channel.
+    fn owned(s: &mut dilla_client::state::AppState, owner: u8) {
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.clear();
+        s.communities.push(dilla_client::state::Community {
+            id: dilla_client::state::CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([owner; 16]),
+            policy_version: 0,
+        });
+    }
+
+    #[test]
+    fn channel_tokens_split_a_body() {
+        let hex = "ab".repeat(16);
+        assert_eq!(
+            split_mentions(&format!("go <#{hex}>, <@{ID}>")),
+            vec![
+                Part::Text("go ".into()),
+                Part::Channel(hex.clone()),
+                Part::Text(", ".into()),
+                Part::Mention(ID.into()),
+            ]
+        );
+        for body in [
+            format!("<#{}>", hex.to_uppercase()),
+            format!("<#{}", hex),
+            "<#abc>".to_owned(),
+            format!("<#{}>", "ab".repeat(15)),
+        ] {
+            assert_eq!(split_mentions(&body), vec![Part::Text(body.clone())]);
+        }
+        // Debug never shows a body.
+        assert!(!format!("{:?}", Part::Text("secret".into())).contains("secret"));
+        assert!(!format!("{:?}", Part::Channel(hex.clone())).contains("abab"));
+    }
+
+    #[test]
+    fn the_channel_query_is_what_the_caret_follows() {
+        assert_eq!(channel_query("see #gen", 8), Some((4, "gen".into())));
+        assert_eq!(channel_query("#", 1), Some((0, String::new())));
+        assert_eq!(channel_query("(#dev-ops", 9), Some((1, "dev-ops".into())));
+        assert_eq!(channel_query("a#b", 3), None);
+        assert_eq!(channel_query("see #gen ", 9), None);
+        assert_eq!(channel_query("see #gen", 99), None);
+        assert_eq!(channel_query("@ada", 4), None);
+        let long = format!("#{}", "a".repeat(33));
+        assert_eq!(channel_query(&long, 34), None);
+    }
+
+    #[test]
+    fn channel_options_list_visible_text_and_voice_prefixes_only() {
+        let mut s = world();
+        owned(&mut s, 9);
+        let voice = channel_in(&mut s, 3, 1, "Gaming", 1);
+        channel_in(&mut s, 4, 2, "general-cat", 2);
+        channel_in(&mut s, 5, 0, "random", 3);
+        let c = dilla_client::state::CommunityId([1; 16]);
+        let labels = |s: &dilla_client::state::AppState, q: &str| -> Vec<String> {
+            channel_options(s, c, q)
+                .into_iter()
+                .map(|o| o.label)
+                .collect()
+        };
+        assert_eq!(labels(&s, "gen"), ["#general"]);
+        assert_eq!(labels(&s, "GA"), ["#Gaming"]);
+        assert_eq!(labels(&s, ""), ["#general", "#Gaming", "#random"]);
+        let o = &channel_options(&s, c, "ga")[0];
+        assert_eq!((o.id, o.insert.as_str()), (voice, "#Gaming "));
+        // A reader who does not own the community and has no resolved bits sees none.
+        owned(&mut s, 8);
+        assert!(labels(&s, "").is_empty());
+        // At most eight.
+        owned(&mut s, 9);
+        for n in 10..20 {
+            channel_in(&mut s, n, 0, &format!("many{n}"), 10);
+        }
+        assert_eq!(labels(&s, "many").len(), 8);
+    }
+
+    #[test]
+    fn a_typed_channel_name_is_encoded_longest_first() {
+        let a = dilla_client::state::ChannelId([0xa; 16]);
+        let b = dilla_client::state::ChannelId([0xb; 16]);
+        let c = dilla_client::state::ChannelId([0xc; 16]);
+        let list = [
+            ("dev".to_owned(), a),
+            ("dev-ops".to_owned(), b),
+            ("dev".to_owned(), c),
+        ];
+        let got = encode_channels("see #dev-ops, #DEV. #devx and a#dev", &list);
+        assert_eq!(
+            got,
+            format!("see <#{}>, <#{}>. #devx and a#dev", b.hex(), a.hex())
+        );
+        assert_eq!(encode_channels("no hash", &list), "no hash");
+        // A name with a space matches whole.
+        let sp = [("war room".to_owned(), b)];
+        assert_eq!(
+            encode_channels("in #war room now", &sp),
+            format!("in <#{}> now", b.hex())
+        );
+    }
+
+    #[test]
+    fn a_channel_name_in_code_is_not_encoded() {
+        let a = dilla_client::state::ChannelId([0xa; 16]);
+        let list = [("include".to_owned(), a)];
+        let tok = format!("<#{}>", a.hex());
+        assert_eq!(
+            encode_channels("`#include` and #include", &list),
+            format!("`#include` and {tok}")
+        );
+        assert_eq!(
+            encode_channels("```\n#include\n```\n#include", &list),
+            format!("```\n#include\n```\n{tok}")
+        );
+        assert_eq!(
+            encode_channels("``a `#include` b`` #include", &list),
+            format!("``a `#include` b`` {tok}")
+        );
+        // An unclosed backtick is plain text, and a backtick is no boundary, so `#` after it is not a link either; a
+        // space before it is.
+        assert_eq!(encode_channels("`#include", &list), "`#include");
+        assert_eq!(encode_channels("` #include", &list), format!("` {tok}"));
+    }
+
+    #[test]
+    fn editing_names_visible_channels_and_keeps_hidden_tokens() {
+        let mut s = world();
+        owned(&mut s, 9);
+        let c = Some(dilla_client::state::CommunityId([1; 16]));
+        let visible = dilla_client::state::ChannelId([2; 16]);
+        let hidden = "ab".repeat(16);
+        let body = format!("<#{}> and <#{hidden}>", visible.hex());
+        let name = |id: &str| dilla_client::features::notify::visible_channel_name(&s, c, id);
+        let text = editable_text(&body, &[], None, &[], &name);
+        assert_eq!(text, format!("#general and <#{hidden}>"));
+        assert!(!text.contains("0202"));
+        let back = encode_channels(&text, &[("general".to_owned(), visible)]);
+        assert_eq!(back, body);
     }
 
     #[test]

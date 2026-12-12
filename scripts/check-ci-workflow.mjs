@@ -1475,7 +1475,9 @@ function gpuiIgnoredRunLines(text) {
 export const GPUI_MAC_PACKAGE_RUNS = [
   'cargo build -p dilla-desktop --release --locked',
   'bash scripts/desktop-gpui-package-mac.sh "$version" target/release/dilla-desktop "$RUNNER_TEMP/mac-dist"',
-  'hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"',
+  // Through the retrying helper (HDIUTIL_HELPER): run 48794135767's attach met "Resource temporarily unavailable".
+  'bash scripts/ci-hdiutil.sh attach "$mount" "$RUNNER_TEMP/mac-dist/dilla-$VERSION-mac-arm64.dmg"',
+  'bash scripts/ci-hdiutil.sh detach "$mount"',
   'out="$("$app/Contents/MacOS/dilla-desktop" --version)"',
   'codesign -dv --verbose=4 "$app"',
   'plutil -lint "$app/Contents/Info.plist"',
@@ -1487,6 +1489,47 @@ export const GPUI_MAC_PACKAGE_RUNS = [
 
 /** The gpui-mac-package steps that must run after a failed check (cleanup and the shots), by a fragment of their text. */
 export const GPUI_MAC_PACKAGE_ALWAYS = ['pkill -9 -f Dilla.app/Contents/MacOS/dilla-desktop', 'name: gpui-mac-ui'];
+
+/**
+ * Every DMG mount and unmount of desktop-gpui.yml (gpui-mac-package) and desktop-sign.yml (build-mac, the signed release)
+ * goes through scripts/ci-hdiutil.sh. Run 48794135767 (the alpha.31 release gate): `hdiutil attach` of the DMG made
+ * seconds before answered "Resource temporarily unavailable" (EAGAIN from DiskImages) and failed the job. The helper
+ * tries that answer and "Resource busy" again, forces a detach that still fails, and never retries any other
+ * failure (scripts/ci-hdiutil.test.mjs). A bare `hdiutil attach` or `hdiutil detach` in a run block is refused.
+ */
+export const HDIUTIL_HELPER = 'scripts/ci-hdiutil.sh';
+export const HDIUTIL_HELPER_LINES = [
+  "transient='Resource temporarily unavailable|Resource busy'",
+  'if [ "$i" -ge "$tries" ] || ! printf \'%s\\n\' "$out" | grep -qE "$transient"; then',
+  'sleep $((i * wait_unit))',
+  'with_retries attach -nobrowse -readonly -mountpoint "$2" "$3"',
+  'hdiutil detach -force "$2"',
+];
+/** The bare `hdiutil attach` / `hdiutil detach` lines of a workflow's run blocks (comments dropped), as problems. */
+export function bareHdiutilProblems(text, file) {
+  let doc;
+  try { doc = yaml.load(text); } catch { return []; }
+  const problems = [];
+  for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      if (typeof step?.run !== 'string') continue;
+      for (const line of step.run.split('\n')) {
+        // A comment starts at a `#` that begins a word (`$#` and `${#x}` are not one); flags may precede the verb.
+        if (/(?:^|[\s;&|(])hdiutil(?:\s+-\S+)*\s+(?:attach|detach)\b/.test(line.replace(/(?:^|\s)#.*/, ''))) {
+          problems.push(`${file}: job "${name}" runs \`${line.trim()}\`; mount and unmount a DMG through \`bash ${HDIUTIL_HELPER}\` (it retries "Resource temporarily unavailable", run 48794135767)`);
+        }
+      }
+    }
+  }
+  return problems;
+}
+/** scripts/ci-hdiutil.sh keeps its retry. */
+function hdiutilHelperProblems(root) {
+  let script;
+  try { script = readFileSync(join(root, HDIUTIL_HELPER), 'utf8'); } catch { return [`${HDIUTIL_HELPER}: missing`]; }
+  const lines = script.split('\n').map((l) => l.trim());
+  return HDIUTIL_HELPER_LINES.filter((want) => !lines.includes(want)).map((want) => `${HDIUTIL_HELPER} must keep this line (it retries the DiskImages transients): ${want}`);
+}
 
 /** The problems with the gpui-mac-package job of desktop-gpui.yml's text, if any. */
 function gpuiMacPackageProblems(text, file) {
@@ -1739,6 +1782,8 @@ export function checkDesktopGpuiWorkflow(root) {
     }
   }
   problems.push(...gpuiMacPackageProblems(text, file));
+  problems.push(...bareHdiutilProblems(text, file));
+  problems.push(...hdiutilHelperProblems(root));
   problems.push(...gpuiTierProblems(text, file));
   problems.push(...gpuiNightlyReportProblems(text, file));
   problems.push(...sameTreeProblems(text, file));
@@ -1765,6 +1810,8 @@ export function checkDesktopGpuiWorkflow(root) {
 export const GPUI_APT_STEP_RUN = "node scripts/retry-on.mjs --attempts 5 --wait 10 --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch' -- bash scripts/ci-apt-install.sh";
 export const GPUI_APT_FETCH_TIMEOUT = '600';
 export const GPUI_APT_SCRIPT_LINES = [
+  // The image's packages.microsoft.com source is dropped before any update (its 403 failed run 48794135767).
+  'bash "$(dirname "${BASH_SOURCE[0]}")/ci-apt-sources.sh"',
   'if [ -z "${DILLA_APT_FETCH_TIMEOUT:-}" ]; then',
   'sudo apt-get update',
   'sudo apt-get install -y "$@"',
@@ -2155,6 +2202,20 @@ export const GPUI_SIGN_STEP_ENV = {
   feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
+/** A workflow_run's own commit: main's head, the commit this workflow file came from. */
+const MAIN_SHA = '${{ github.sha }}';
+/**
+ * build-mac's second checkout (fix round 1 of the alpha.32 Task 7): main's scripts/ci-hdiutil.sh beside the gated tree,
+ * so the DMG mount retries even for a tag cut before the helper existed (desktop-v0.2.0-alpha.31, cc7f67070). Only
+ * that one script, under .ci-main/, before the step that mounts the DMG; the build and the packaging stay the tag's.
+ */
+export const GPUI_SIGN_HELPER_CHECKOUT = {
+  ref: MAIN_SHA,
+  path: '.ci-main',
+  'sparse-checkout': 'scripts/ci-hdiutil.sh',
+  'sparse-checkout-cone-mode': false,
+  'persist-credentials': false,
+};
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
 export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
 
@@ -2174,6 +2235,10 @@ export const GPUI_SIGN_STEPS = {
     'bash scripts/desktop-gpui-package-mac.sh "$VERSION" target/release/dilla-desktop "$RUNNER_TEMP/mac-dist"',
     'spctl -a -t open --context context:primary-signature -vv "$dmg"',
     'xcrun stapler validate "$dmg"',
+    // Through the retrying helper (HDIUTIL_HELPER): run 48794135767's attach met "Resource temporarily unavailable".
+    // main's copy (GPUI_SIGN_HELPER_CHECKOUT), so a tag cut before the helper existed still signs.
+    'bash .ci-main/scripts/ci-hdiutil.sh attach "$mount" "$dmg"',
+    'bash .ci-main/scripts/ci-hdiutil.sh detach "$mount"',
     "grep -q '^Authority=Developer ID Application: '",
   ],
   'build-win': [
@@ -2313,7 +2378,10 @@ export function checkDesktopGpuiSignWorkflow(root) {
       if (isCheckout(step)) {
         if (step.with?.['persist-credentials'] !== false) fail(`job "${name}" keeps the checkout's credentials; set persist-credentials: false`);
         const ref = step.with?.ref;
-        if (name === 'build-mac' || name === 'build-win') {
+        if (name === 'build-mac' && ref === MAIN_SHA) {
+          // main's DMG mount helper, beside the gated tree: exactly that one script, at exactly that path.
+          if (!drSame(step.with, GPUI_SIGN_HELPER_CHECKOUT)) fail(`job "build-mac" checks out main (ref: ${MAIN_SHA}) other than exactly ${JSON.stringify(GPUI_SIGN_HELPER_CHECKOUT)}`);
+        } else if (name === 'build-mac' || name === 'build-win') {
           if (ref !== GATED_SHA) fail(`job "${name}" must check out ref: ${GATED_SHA} (the gated commit)`);
         } else if (ref !== undefined) fail(`job "${name}" checks out ref ${ref}; it runs main's code only`);
       }
@@ -2324,6 +2392,13 @@ export function checkDesktopGpuiSignWorkflow(root) {
       if (typeof step?.uses === 'string' && step.uses.startsWith('actions/download-artifact@') && (Object.hasOwn(step.with ?? {}, 'run-id') || Object.hasOwn(step.with ?? {}, 'github-token'))) fail(`job "${name}" downloads another run's artifact; only this run's jobs feed the release`);
       if (typeof step?.uses === 'string' && step.uses.startsWith('actions/upload-artifact@') && step.with?.['if-no-files-found'] !== 'error') fail(`job "${name}" uploads an artifact without if-no-files-found: error`);
     });
+    if (name === 'build-mac') {
+      const helper = steps.findIndex((s) => isCheckout(s) && s.with?.ref === MAIN_SHA);
+      const attach = steps.findIndex((s) => String(s?.run ?? '').includes('.ci-main/scripts/ci-hdiutil.sh attach'));
+      if (helper < 0 || attach < 0 || helper > attach || steps.filter((s) => isCheckout(s) && s.with?.ref === MAIN_SHA).length !== 1) {
+        fail('job "build-mac" must check out main\'s scripts/ci-hdiutil.sh (GPUI_SIGN_HELPER_CHECKOUT) once, before the step that mounts the DMG with it');
+      }
+    }
     const all = steps.map(stepText).join('\n');
     for (const pin of GPUI_SIGN_STEPS[name] ?? []) {
       if (!all.includes(pin.replace(/^run: /, '')) || (pin.startsWith('run: ') && !steps.some((s) => s?.run === pin.slice(5)))) fail(`job "${name}" lost its pinned step: ${pin}`);
@@ -2363,6 +2438,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if ((jobs.feed?.steps ?? []).some((s) => typeof s?.uses === 'string' && /^actions\/(?:deploy-pages|upload-pages-artifact)@/.test(s.uses))) fail('job "feed" deploys a Pages artifact; it commits desktop/ to the gh-pages branch');
   const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => /--draft[= ]+false|gh release edit/.test(stepText(s)));
   if (undrafts.length !== 1) fail('exactly one step, publish\'s last, may take the release out of draft');
+  problems.push(...bareHdiutilProblems(text, file));
   return problems;
 }
 
@@ -2747,6 +2823,8 @@ export const SCCACHE_JOB_ENV = {
 /** SCCACHE_JOB_ENV as the job-level env lines of a workflow file. */
 const SCCACHE_ENV_LINES = Object.entries(SCCACHE_JOB_ENV).map(([k, v]) => `      ${k}: ${/^\d+$|^true$/.test(v) ? `'${v}'` : v}`);
 const SCCACHE_CI_FILES = ['desktop-gpui.yml', 'server.yml'];
+/** The step that starts the job's sccache server (scripts/ci-sccache-start.sh: a local-only fallback). */
+export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
@@ -2773,6 +2851,16 @@ export function checkSccache(root) {
       }
       const at = steps.findIndex((step) => step?.uses === SCCACHE_ACTION);
       if (at < 0 || at > first) problems.push(`${file}: Rust job "${name}" must run ${SCCACHE_ACTION} before its first cargo or wasm-pack command`);
+      // RUSTC_WRAPPER is job-level: a cargo step that still runs after a failure (`!cancelled()`, `always()`) needs the
+      // sccache install and server to run then too. Run 48794135767: the apt step failed, both sccache steps were
+      // skipped, and the `!cancelled()` wasm build died on "could not execute process `sccache ...`", hiding the cause.
+      if (steps.some((step) => compilesRust(step) && /!cancelled\(\)|always\(\)/.test(String(step?.if ?? '')))) {
+        for (const [what, step] of [[SCCACHE_ACTION, steps[at]], [SCCACHE_START, steps.find((s) => s?.run === SCCACHE_START)]]) {
+          if (!step || String(step.if ?? '').replace(/\s/g, '') !== '${{!cancelled()}}') {
+            problems.push(`${file}: Rust job "${name}" compiles in a step that runs after a failure, so its \`${what}\` step must run with \`if: \${{ !cancelled() }}\``);
+          }
+        }
+      }
       const last = steps.at(-1);
       if (last?.if !== 'always()' || last?.run !== 'sccache --show-stats' || Object.keys(last).some((k) => !['name', 'if', 'run'].includes(k))) {
         problems.push(`${file}: Rust job "${name}" must end with a step \`if: always()\` running \`sccache --show-stats\``);

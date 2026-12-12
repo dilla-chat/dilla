@@ -21,6 +21,8 @@ pub enum Tree {
     Text(String),
     /// A mention token's target: `everyone`, `here` or 32 hex digits.
     Ref(String),
+    /// A `<#id>` token's channel id (32 lowercase hex digits).
+    Channel(String),
     Strong(Vec<Tree>),
     Em(Vec<Tree>),
     Strike(Vec<Tree>),
@@ -72,6 +74,8 @@ impl std::fmt::Debug for Tree {
         match self {
             Self::Text(t) => write!(f, "Text({:?})", Redacted(t)),
             Self::Ref(r) => f.debug_tuple("Ref").field(r).finish(),
+            // Only that it is a channel token: which channel it names stays out of a log.
+            Self::Channel(_) => f.write_str("Channel"),
             Self::Strong(c) => f.debug_tuple("Strong").field(c).finish(),
             Self::Em(c) => f.debug_tuple("Em").field(c).finish(),
             Self::Strike(c) => f.debug_tuple("Strike").field(c).finish(),
@@ -130,13 +134,15 @@ pub struct Parsed {
 enum Item {
     C(char),
     M(String),
+    /// A `<#id>` token's channel id.
+    Ch(String),
 }
 
 impl Item {
     fn ch(&self) -> Option<char> {
         match self {
             Self::C(c) => Some(*c),
-            Self::M(_) => None,
+            Self::M(_) | Self::Ch(_) => None,
         }
     }
     fn is(&self, c: char) -> bool {
@@ -230,6 +236,7 @@ fn raw(item: &Item) -> String {
     match item {
         Item::C(c) => c.to_string(),
         Item::M(m) => format!("<@{m}>"),
+        Item::Ch(c) => format!("<#{c}>"),
     }
 }
 
@@ -241,7 +248,7 @@ fn is_space(item: Option<&Item>) -> bool {
     match item {
         None => true,
         Some(Item::C(c)) => js_space(*c),
-        Some(Item::M(_)) => false,
+        Some(Item::M(_) | Item::Ch(_)) => false,
     }
 }
 
@@ -386,7 +393,7 @@ fn build_index(items: &[Item]) -> Index {
             1
         };
         stop[i] = match it {
-            Item::M(_) => i,
+            Item::M(_) | Item::Ch(_) => i,
             Item::C(c) if js_space(*c) || *c == '<' || *c == '>' => i,
             Item::C(_) => stop[i + 1],
         };
@@ -562,8 +569,10 @@ fn inline_with(items: &[Item], depth: usize, links: bool) -> Vec<Tree> {
     while i < n_items {
         let it = &items[i];
         let Item::C(c) = it else {
-            if let Item::M(m) = it {
-                out.push(Tree::Ref(m.clone()));
+            match it {
+                Item::M(m) => out.push(Tree::Ref(m.clone())),
+                Item::Ch(c) => out.push(Tree::Channel(c.clone())),
+                Item::C(_) => {}
             }
             i += 1;
             continue;
@@ -953,6 +962,7 @@ pub fn parse(body: &str) -> Parsed {
         .flat_map(|part| match part {
             Part::Text(t) => t.chars().map(Item::C).collect::<Vec<_>>(),
             Part::Mention(m) => vec![Item::M(m)],
+            Part::Channel(c) => vec![Item::Ch(c)],
         })
         .collect();
     let ls = split_lines(&items);
@@ -1249,14 +1259,29 @@ impl std::fmt::Debug for Body {
     }
 }
 
-/// A mention pill: `me` is the viewer, `broadcast` is @everyone and @here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A mention pill: `me` is the viewer, `broadcast` is @everyone and @here. Its Debug gives only whether it opens a
+/// channel, never which one.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pill {
     pub label: String,
     pub me: bool,
     pub broadcast: bool,
     /// A user mention's id (the pill opens that person's card).
     pub user: Option<String>,
+    /// A `<#id>` pill's channel, only when the reader may open it (`notify::visible_channel_name`): a click opens it.
+    pub channel: Option<dilla_client::state::ChannelId>,
+}
+
+impl std::fmt::Debug for Pill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pill")
+            .field("label", &self.label)
+            .field("me", &self.me)
+            .field("broadcast", &self.broadcast)
+            .field("user", &self.user)
+            .field("channel", &self.channel.is_some())
+            .finish()
+    }
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1271,7 +1296,9 @@ pub fn parse_count() -> usize {
     PARSES.with(std::cell::Cell::get)
 }
 
-/// The tree with each mention token turned into the pill `resolve` names (the web's `parseMarkdown`).
+/// The tree with each mention token turned into the pill `resolve` names (the web's `parseMarkdown`). A `<#id>` token is
+/// asked for as `#` and its id; a pill that opens no channel ([`Pill::channel`] `None`) reads `#unknown` whatever label
+/// it was given, so no resolver can show a hidden channel's name or its id.
 pub fn parse_markdown(body: &str, resolve: &dyn Fn(&str) -> Pill) -> Vec<Body> {
     #[cfg(any(test, feature = "test-hooks"))]
     PARSES.with(|n| n.set(n.get() + 1));
@@ -1286,6 +1313,23 @@ fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> V
             Tree::Ref(target) => {
                 let mut pill = resolve(target);
                 // A label is one line: a name with a line break in it must not break the row's text.
+                pill.label = pill.label.replace(['\n', '\r'], " ");
+                if links {
+                    pill.label = unbidi(&pill.label);
+                }
+                Body::Mention(pill)
+            }
+            Tree::Channel(id) => {
+                let mut pill = resolve(&format!("#{id}"));
+                if pill.channel.is_none() {
+                    pill = Pill {
+                        label: crate::strings::t("channel.unknown").to_owned(),
+                        me: false,
+                        broadcast: false,
+                        user: None,
+                        channel: None,
+                    };
+                }
                 pill.label = pill.label.replace(['\n', '\r'], " ");
                 if links {
                     pill.label = unbidi(&pill.label);
@@ -1379,6 +1423,7 @@ mod tests {
             me: false,
             broadcast: true,
             user: None,
+            channel: None,
         });
         let tokens = super::super::highlight::highlight(Some("rust"), "let zebra = 1;");
         for shown in [
@@ -1787,6 +1832,71 @@ mod tests {
         );
     }
 
+    /// A `<#id>` token is a pill the resolver names (it is asked for `#` and the id); in code it stays the literal token.
+    /// A pill that opens no channel always reads `#unknown`, whatever label its resolver gave.
+    #[test]
+    fn channel_tokens_are_pills_and_code_keeps_them_literal() {
+        let hex = "ab".repeat(16);
+        let id = dilla_client::state::ChannelId([0xab; 16]);
+        let tok = format!("<#{hex}>");
+        let resolve = |target: &str| Pill {
+            label: if target == format!("#{hex}") {
+                "#general".into()
+            } else {
+                "@x".into()
+            },
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: (target == format!("#{hex}")).then_some(id),
+        };
+        let parts = parse_markdown(&format!("see {tok}, `{tok}`"), &resolve);
+        assert_eq!(
+            parts,
+            vec![
+                Body::Text("see ".into()),
+                Body::Mention(Pill {
+                    label: "#general".into(),
+                    me: false,
+                    broadcast: false,
+                    user: None,
+                    channel: Some(id),
+                }),
+                Body::Text(", ".into()),
+                Body::Code(tok.clone()),
+            ]
+        );
+        // The pill's Debug says it opens a channel, never which one.
+        let shown = format!("{:?}", parts[1]);
+        assert!(shown.contains("channel: true"), "{shown}");
+        assert!(!shown.contains("abab") && !shown.contains("171"), "{shown}");
+        assert_eq!(
+            parse_markdown(&format!("```\n{tok}\n```"), &resolve),
+            vec![Body::CodeBlock {
+                text: tok.clone(),
+                lang: None
+            }]
+        );
+        // A channel token is not a word either: it never glues a url.
+        assert_eq!(
+            tree(&format!("{tok}https://example.com"))
+                .iter()
+                .filter(|p| matches!(p, Tree::Link { .. }))
+                .count(),
+            1
+        );
+        // A resolver that cannot open it never shows its label, nor any part of the id.
+        let careless = parse_markdown(&tok, &|t| Pill {
+            label: t.to_owned(),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: None,
+        });
+        assert!(matches!(&careless[..], [Body::Mention(p)] if p.label == "#unknown"));
+        assert!(!format!("{careless:?}").contains("abab"));
+    }
+
     #[test]
     fn bidi_controls_cannot_reorder_a_link() {
         let body = "\u{202e} https://evil.example/?moc.elgoog//:sptth";
@@ -1805,6 +1915,7 @@ mod tests {
             me: false,
             broadcast: false,
             user: None,
+            channel: None,
         });
         assert!(matches!(&parts[0], Body::Mention(p) if p.label == "@bob"));
     }
@@ -2017,6 +2128,7 @@ mod tests {
                         format!("{}{text}", lang.clone().unwrap_or_default())
                     }
                     Tree::Ref(r) => format!("<@{r}>"),
+                    Tree::Channel(c) => format!("<#{c}>"),
                     Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => visible(c),
                     // The alphabet has no `#`, `-`, `|` or http address, so these never come out of it.
                     // A `*` and a space start a list item, whose markers are dropped like the others.

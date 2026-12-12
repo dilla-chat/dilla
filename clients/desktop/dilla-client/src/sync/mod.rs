@@ -1761,20 +1761,32 @@ impl Engine {
                 true
             }
             Err(e) => {
-                #[cfg(feature = "testing")]
-                probes::resync_refused(g);
-                // A refusal before the join leaves an active row in state 2; it is never discarded.
-                if self.state_of(g).await == Some(1) {
-                    let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
-                }
-                self.hooks.group_changed(g);
-                self.report_membership(g, Membership::NotMember);
+                self.resync_refused(g, &e).await;
                 if row.state == 2 {
                     self.fail_outbox(g, &e.code()).await;
                 }
                 false
             }
         }
+    }
+
+    /// A resync the instance refused: a staged join is discarded (the row goes back to state 3), and the group is
+    /// published as not-member. The refusal's status and code are logged (never the group): run 48794135767's had to
+    /// be inferred from the code.
+    async fn resync_refused(&self, g: Gid, e: &SyncError) {
+        log::info!(
+            "sync: a resync was refused ({} {})",
+            e.api().map_or(0, |a| a.status),
+            e.code()
+        );
+        #[cfg(feature = "testing")]
+        probes::resync_refused(g);
+        // A refusal before the join leaves an active row in state 2; it is never discarded.
+        if self.state_of(g).await == Some(1) {
+            let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+        }
+        self.hooks.group_changed(g);
+        self.report_membership(g, Membership::NotMember);
     }
 
     /// channel.ts `failOutbox`.
@@ -2097,6 +2109,8 @@ impl Engine {
     ) -> Result<Gid, SyncError> {
         let mut text_group = text_group;
         let mut joins = 0u32;
+        // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]).
+        let mut resyncing = false;
         let mut registrations = 0u32;
         let policy = self.instance.policy_version;
         let expected = |g: Gid| ExpectedGroup {
@@ -2122,33 +2136,17 @@ impl Engine {
                 .find(|r| r.target_id == channel && r.kind == 0 && r.state != 4);
             if let Some(local) = local {
                 let g = local.group_id;
-                if local.state == 2 {
-                    return Ok(g);
-                }
-                if local.state == 3 {
-                    let this = Arc::clone(self);
-                    let ran = self
-                        .lanes
-                        .run(&key(&g), async move {
-                            if this.state_of(g).await != Some(3) {
-                                return false;
-                            }
-                            this.clone().resync_group(g, true).await;
-                            true
-                        })
-                        .await;
-                    if ran {
-                        return if self.state_of(g).await == Some(2) {
-                            Ok(g)
-                        } else {
-                            Err(SyncError::Api(ApiError::local(
-                                0,
-                                "E_NOT_MEMBER",
-                                "the resync was refused",
-                            )))
-                        };
+                if local.state == 2 || local.state == 3 {
+                    let eg = ExpectedGroup {
+                        group_id: g,
+                        community_id: local.community_id,
+                        channel_id: local.target_id,
+                        policy_version: policy,
+                    };
+                    match open_row(self, local.state, eg, &mut joins, &mut resyncing).await? {
+                        JoinStep::Joined => return Ok(g),
+                        JoinStep::Again => continue,
                     }
-                    continue;
                 }
                 // A row still registering or joining once its lane is free was never finished.
                 let this = Arc::clone(self);
@@ -2162,7 +2160,7 @@ impl Engine {
                 continue;
             }
             if let Some(g) = text_group {
-                match join_named(self, expected(g), &mut joins).await? {
+                match open_afresh(self, expected(g), &mut joins, &mut resyncing).await? {
                     JoinStep::Joined => return Ok(g),
                     JoinStep::Again => continue,
                 }
@@ -2997,6 +2995,10 @@ pub(crate) trait JoinPort: Send + Sync + 'static {
     where
         T: Send,
         F: Future<Output = T> + Send;
+    /// A needs-resync (state 3) row's rejoin starts ([`open_resync`]): published as resyncing.
+    fn resync_started(&self, g: Gid);
+    /// That rejoin ended: in the group again (`None`), or refused for good (`Some`, the refusal).
+    async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>);
 }
 
 #[async_trait::async_trait]
@@ -3063,6 +3065,19 @@ impl JoinPort for Arc<Engine> {
         F: Future<Output = T> + Send,
     {
         self.lanes.run(&key(&g), job).await
+    }
+
+    fn resync_started(&self, g: Gid) {
+        self.st().resync_tried.insert(g);
+        self.report_membership(g, Membership::Resyncing);
+    }
+
+    async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>) {
+        match refusal {
+            None => self.report_membership(g, Membership::Member),
+            // A needs-resync row has no live outbox to fail (resync_group fails one only for an active row).
+            Some(e) => self.resync_refused(g, e).await,
+        }
     }
 }
 
@@ -3182,6 +3197,95 @@ async fn join_named<P: JoinPort>(
             Ok(JoinStep::Again)
         }
     }
+}
+
+/// An opened channel's needs-resync (state 3) row, one step: [`join_named`]'s, so the rejoin of a member re-added to
+/// the group is read from the re-add's Welcome when one waits, and a refused external join is retried by
+/// [`join_retry`]'s policy within the open's `joins` budget (a frozen group waited out, a conflict or a moved epoch
+/// staged again) instead of ending the open. Run 48794135767 (the alpha.31 release gate): a re-added group DM member
+/// opened while the instance's Add of him was still uncommitted; his one external join was refused (the group frozen
+/// on that Add) and the open ended `E_NOT_MEMBER`, where a first-time joiner would have waited for the commit.
+///
+/// A refusal [`join_retry`] does not retry (the instance refuses the device itself), or one past the budget, still
+/// ends the open: published not-member, answered `E_NOT_MEMBER`. The staged commit of each refused try was discarded
+/// by [`external_join_via`], which puts the row back in state 3 (core `group_discard` of a resync join).
+async fn open_resync<P: JoinPort>(
+    port: &P,
+    eg: ExpectedGroup,
+    joins: &mut u32,
+    resyncing: &mut bool,
+) -> Result<JoinStep, SyncError> {
+    let g = eg.group_id;
+    if !*resyncing {
+        *resyncing = true;
+        port.resync_started(g);
+    }
+    match join_named(port, eg, joins).await {
+        Ok(JoinStep::Joined) => {
+            *resyncing = false;
+            port.resync_ended(g, None).await;
+            Ok(JoinStep::Joined)
+        }
+        Ok(JoinStep::Again) => Ok(JoinStep::Again),
+        Err(SyncError::Stopped) => Err(SyncError::Stopped),
+        Err(e) => {
+            *resyncing = false;
+            port.resync_ended(g, Some(&e)).await;
+            Err(SyncError::Api(ApiError::local(
+                0,
+                "E_NOT_MEMBER",
+                "the resync was refused",
+            )))
+        }
+    }
+}
+
+/// The open's step when the channel has no row to work on: the named group is joined afresh ([`join_named`]). If this
+/// open reported the group resyncing ([`open_resync`]) and the row then went (gone, or never finished), that report
+/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it for the next ready.
+async fn open_afresh<P: JoinPort>(
+    port: &P,
+    eg: ExpectedGroup,
+    joins: &mut u32,
+    resyncing: &mut bool,
+) -> Result<JoinStep, SyncError> {
+    match join_named(port, eg, joins).await {
+        Ok(JoinStep::Joined) => {
+            if std::mem::take(resyncing) {
+                port.resync_ended(eg.group_id, None).await;
+            }
+            Ok(JoinStep::Joined)
+        }
+        Ok(JoinStep::Again) => Ok(JoinStep::Again),
+        Err(SyncError::Stopped) => Err(SyncError::Stopped),
+        Err(e) => {
+            if std::mem::take(resyncing) {
+                port.resync_ended(eg.group_id, Some(&e)).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The open's step over the channel's local row in `state` 2 (active) or 3 (needs resync). `resyncing` is the open's
+/// own: set while it has reported the group resyncing ([`open_resync`]) and not yet closed that report. A row found
+/// active on a later step (its Welcome applied in the background, as a gateway frame, while [`join_named`] waited out a
+/// freeze) closes it as member: the open never leaves the group shown as resyncing after it rejoined.
+async fn open_row<P: JoinPort>(
+    port: &P,
+    state: u8,
+    eg: ExpectedGroup,
+    joins: &mut u32,
+    resyncing: &mut bool,
+) -> Result<JoinStep, SyncError> {
+    if state == 3 {
+        return open_resync(port, eg, joins, resyncing).await;
+    }
+    debug_assert_eq!(state, 2, "open_row is for an active or a needs-resync row");
+    if std::mem::take(resyncing) {
+        port.resync_ended(eg.group_id, None).await;
+    }
+    Ok(JoinStep::Joined)
 }
 
 /// What [`Engine::open_channel_flow`] does with a refused external join of the channel's group.

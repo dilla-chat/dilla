@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, copyFileSync, realpathSync, existsSync, utimesSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
+  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -479,6 +479,43 @@ test('F3: two runs racing for one stale lock: exactly one wins', async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('F3b: breaking a stale lock never removes a live one that replaced it', async () => {
+  // The interleaving behind F3's "lost lost won lost won lost" under a loaded ci:local, forced: run C judges the stale
+  // lock dead, then run A breaks it and takes the lock (live), and while C acts a fourth run D claims any moment the name
+  // is empty. A's lock must survive, and C must lose. (fs is patched through syncBuiltinESMExports, so the named
+  // imports in ci-local-fs.mjs see the wrappers.)
+  const fs = (await import('node:module')).createRequire(import.meta.url)('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const dir = scratch();
+  const path = join(dir, 'z.lock');
+  const me = { pid: process.pid, start: processStart(process.pid) };
+  writeFileSync(path, JSON.stringify({ pid: deadPid(), start: '1', token: 'S' }));
+  const live = (token) => JSON.stringify({ ...me, token });
+  const orig = { linkSync: fs.linkSync, renameSync: fs.renameSync };
+  let swapped = false;
+  const swapInA = () => {
+    if (swapped) return;
+    swapped = true;
+    fs.unlinkSync(path);
+    writeFileSync(path, live('A'));
+  };
+  const dClaims = () => { if (!fs.existsSync(path)) writeFileSync(path, live('D'), { flag: 'wx' }); };
+  fs.renameSync = (from, to) => { if (from === path) swapInA(); orig.renameSync(from, to); dClaims(); };
+  fs.linkSync = (from, to) => { if (to === `${path}.break`) swapInA(); dClaims(); return orig.linkSync(from, to); };
+  syncBuiltinESMExports();
+  let got;
+  try {
+    got = tryLock(dir, 'z');
+  } finally {
+    Object.assign(fs, orig);
+    syncBuiltinESMExports();
+  }
+  assert.ok(swapped, 'the test never reached the break');
+  assert.equal(got, null, 'C took a lock a live run holds');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'A', "the live run's lock was removed or replaced");
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('F4: the port probe reports a port something already binds, and a free one as free', async () => {
   const srv = createServer();
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -635,6 +672,23 @@ test('go_temp_files_go_to_a_short_disk_backed_directory', () => {
   const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'go', env: {}, matrix: {} });
   assert.ok(jobEnv.GOTMPDIR, 'a Go job got no GOTMPDIR');
   assert.ok(existsSync(jobEnv.GOTMPDIR), 'GOTMPDIR was not created');
+});
+
+test('bot_test_hosts_keep_their_data_on_disk_not_in_the_tmp_ram_disk', () => {
+  // A full /tmp tmpfs failed five Bot tests with SQLite "disk I/O error" (alpha.32 ci:local).
+  const saved = process.env.DILLA_E2E_HOST_DATA_ROOT;
+  try {
+    delete process.env.DILLA_E2E_HOST_DATA_ROOT;
+    const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'desktop', env: {}, matrix: {} });
+    assert.equal(jobEnv.DILLA_E2E_HOST_DATA_ROOT, `${jobEnv.GOTMPDIR}/dw`);
+    assert.ok(!jobEnv.DILLA_E2E_HOST_DATA_ROOT.startsWith('/tmp/'), 'the Bot root is still on /tmp');
+    assert.ok(Buffer.byteLength(jobEnv.DILLA_E2E_HOST_DATA_ROOT) <= 30, 'too long for the Bot socket path');
+    process.env.DILLA_E2E_HOST_DATA_ROOT = '/x/dw';
+    const scrubbed = new Runner({}, [], [], {}, {}).baseEnv({ name: 'desktop', env: {}, matrix: {} });
+    assert.equal(scrubbed.DILLA_E2E_HOST_DATA_ROOT, `${jobEnv.GOTMPDIR}/dw`, "the caller's DILLA_ value reached the job");
+  } finally {
+    if (saved === undefined) delete process.env.DILLA_E2E_HOST_DATA_ROOT; else process.env.DILLA_E2E_HOST_DATA_ROOT = saved;
+  }
 });
 
 // ---------------------------------------------------------------- the loopback-only namespace
@@ -810,4 +864,55 @@ test('the cap follows no symlink', () => {
   assert.equal(r.skipped, 'symlink');
   assert.deepEqual(readdirSync(outside), ['keep']);
   for (const d of [root, root2, outside]) rmSync(d, { recursive: true, force: true });
+});
+
+test('a hard-linked file counts once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dilla-cap-'));
+  const deps = join(root, 'target', 'debug', 'deps');
+  mkdirSync(deps, { recursive: true });
+  writeFileSync(join(deps, `app-${H1}`), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(deps, `app-${H1}`), join(root, 'target', 'debug', 'app'));
+  const r = capTarget({ root, capBytes: 10 * 1024 * KIB, busy: () => false });
+  assert.ok(r.before >= 1024 * KIB && r.before < 1.5 * 1024 * KIB, `counted ${r.before}`);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('deleting one link of a shared file frees nothing until the last link goes', () => {
+  const old = new Date(Date.now() - 1000 * 1000);
+  const roots = [];
+  const make = () => {
+    const root = mkdtempSync(join(tmpdir(), 'dilla-cap-'));
+    roots.push(root);
+    const deps = join(root, 'target', 'debug', 'deps');
+    mkdirSync(deps, { recursive: true });
+    return { root, deps };
+  };
+  // 1 MiB shared by a and b, plus c of 64 KiB: the cap of 100 KiB is met only once both links of the shared file go.
+  const one = make();
+  writeFileSync(join(one.deps, 'a'), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(one.deps, 'a'), join(one.deps, 'b'));
+  writeFileSync(join(one.deps, 'c'), Buffer.alloc(64 * KIB, 1));
+  utimesSync(join(one.deps, 'a'), old, old);
+  const r = capTarget({ root: one.root, capBytes: 100 * KIB, busy: () => false });
+  assert.deepEqual(readdirSync(one.deps), ['c']);
+  assert.ok(r.after <= 100 * KIB && r.after > 0);
+  // Removing the first link frees nothing, so the second must go too although the cap is far above the file's size.
+  const two = make();
+  writeFileSync(join(two.deps, 'a'), Buffer.alloc(1024 * 1024, 1));
+  linkSync(join(two.deps, 'a'), join(two.deps, 'b'));
+  utimesSync(join(two.deps, 'a'), old, old);
+  capTarget({ root: two.root, capBytes: 512 * KIB, busy: () => false });
+  assert.deepEqual(readdirSync(two.deps), []);
+  for (const d of roots) rmSync(d, { recursive: true, force: true });
+});
+
+test('an invalid cap warns and uses 200', () => {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 200 * 2 ** 30);
+  assert.equal(warnings.length, 2);
+  assert.equal(targetCapBytes({}, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '0' }, warn), 0);
+  assert.equal(warnings.length, 2);
 });

@@ -1,16 +1,12 @@
 //! Who is speaking, computed from local levels (packages/web/src/call/speaking.ts `SpeakingDetector`). The level is read
 //! from what is played and stays on this device; the SFU's speaker flag is the fallback only.
 
-/// How often a meter is sampled.
-pub const SPEAK_TICK_MS: u64 = 25;
 /// A level at or above [`SPEAK_RMS`] for this long switches speaking on.
 pub const SPEAK_ON_MS: f64 = 50.0;
 /// A level below it for this long switches speaking off.
 pub const SPEAK_HOLD_MS: f64 = 300.0;
 /// The RMS (0..1) from which a track counts as voiced.
 pub const SPEAK_RMS: f32 = 0.02;
-/// A level change reaches the state at most this often.
-pub const LEVEL_PUBLISH_MS: u64 = 100;
 
 /// On: rms >= [`SPEAK_RMS`] continuously for >= [`SPEAK_ON_MS`]. Off: below it continuously for >= [`SPEAK_HOLD_MS`].
 #[derive(Clone, Debug, Default)]
@@ -60,7 +56,7 @@ mod tests {
         assert!(!d.update(0.1, 0.0));
         assert!(!d.update(0.0, 30.0));
         assert!(!d.update(0.1, 40.0));
-        assert!(!d.update(0.1, 80.0), "the run restarted at 40 ms");
+        assert!(!d.update(0.1, 80.0), "the run restarted");
         assert!(d.update(0.1, 90.0));
     }
 

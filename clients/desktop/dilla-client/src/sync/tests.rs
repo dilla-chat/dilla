@@ -15,7 +15,7 @@ use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
     JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, epoch_moved,
-    group_info_epoch, join_named, join_one_again, join_retry, wait_unfrozen,
+    group_info_epoch, join_named, join_one_again, join_retry, open_afresh, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -508,6 +508,8 @@ struct Script {
     /// A Welcome for this device waits once a GroupInfo read has shown this epoch (the commit that added it).
     welcome_at: Option<u64>,
     welcome_ready: std::sync::atomic::AtomicBool,
+    /// That Welcome is applied in the background (a gateway frame) as soon as it waits, not by `read_welcomes`.
+    welcome_in_background: bool,
     active: std::sync::atomic::AtomicBool,
     staged: std::sync::atomic::AtomicBool,
     steps: Mutex<Vec<String>>,
@@ -522,6 +524,7 @@ impl Script {
             then: Box::new(|| Ok((1, 1))),
             welcome_at: None,
             welcome_ready: std::sync::atomic::AtomicBool::new(false),
+            welcome_in_background: false,
             active: std::sync::atomic::AtomicBool::new(false),
             staged: std::sync::atomic::AtomicBool::new(false),
             steps: Mutex::new(Vec::new()),
@@ -551,7 +554,13 @@ impl JoinPort for Script {
         let n = self.info_reads.fetch_add(1, Ordering::AcqRel);
         let epoch = (self.epoch_at)(n);
         if self.welcome_at.is_some_and(|at| epoch >= at) {
-            self.welcome_ready.store(true, Ordering::Release);
+            if self.welcome_in_background {
+                if !self.active.swap(true, Ordering::AcqRel) {
+                    self.step("welcome (background)".into());
+                }
+            } else {
+                self.welcome_ready.store(true, Ordering::Release);
+            }
         }
         let mut e = dilla_core::cbor::Encoder::new();
         e.array(4)
@@ -621,6 +630,21 @@ impl JoinPort for Script {
         F: std::future::Future<Output = T> + Send,
     {
         job.await
+    }
+
+    fn resync_started(&self, _: [u8; 16]) {
+        self.step("resyncing".into());
+    }
+
+    async fn resync_ended(&self, _: [u8; 16], refusal: Option<&SyncError>) {
+        self.step(
+            if refusal.is_some() {
+                "not-member"
+            } else {
+                "member"
+            }
+            .into(),
+        );
     }
 }
 
@@ -737,6 +761,205 @@ async fn a_refused_joiner_posts_once_and_surfaces() {
     let e = open_named(&port).await.expect_err("refused");
     assert_eq!(e.code(), "E_COMMIT_INVALID");
     assert_eq!(port.steps(), ["stage@10", "post", "discard"]);
+}
+
+/// open_channel_flow's loop over a row that starts in state 3 (needs resync): each step reads the row again (active:
+/// state 2, else still 3) and takes `open_row`'s step, until the open is in or refused.
+async fn open_needs_resync(port: &Script) -> Result<(), SyncError> {
+    let eg = ExpectedGroup {
+        group_id: [9; 16],
+        community_id: None,
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    let (mut joins, mut resyncing) = (0, false);
+    for _ in 0..32 {
+        let state = if port.active.load(Ordering::Acquire) {
+            2
+        } else {
+            3
+        };
+        match open_row(port, state, eg, &mut joins, &mut resyncing).await? {
+            JoinStep::Joined => return Ok(()),
+            JoinStep::Again => continue,
+        }
+    }
+    panic!("the open's resync never ended");
+}
+
+/// Fix round 1 (review I2): the re-add's Welcome lands as a gateway frame while the open waits out the freeze, so the
+/// next step finds the row active (state 2) instead of calling `join_named` again. The open closes the resyncing
+/// report it made: the group is not left shown as resyncing after it rejoined.
+#[tokio::test(start_paused = true)]
+async fn a_needs_resync_open_rejoined_by_a_background_welcome_reports_member() {
+    let mut port = Script::new(|n| if n < 2 { 5 } else { 6 });
+    port.welcome_at = Some(6);
+    port.welcome_in_background = true;
+    port.posts.lock().unwrap().push_back(Err(
+        match refused(425, "E_COMMIT_REQUIRED", Some(2_000)) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        },
+    ));
+    open_needs_resync(&port).await.expect("in by the Welcome");
+    assert_eq!(
+        port.steps(),
+        [
+            "resyncing",
+            "stage@5",
+            "post",
+            "discard",
+            "welcome (background)",
+            "member"
+        ]
+    );
+}
+
+/// Fix round 2 (M1): an open that reported the group resyncing, whose row then went before the next step, joins afresh
+/// and is refused 404 (the device was removed during the wait). The report closes as not-member, and the refusal is
+/// still the open's answer.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_join_refused_after_a_resyncing_report_closes_the_report() {
+    let mut port = Script::new(|n| 10 + n as u64);
+    port.then = Box::new(|| {
+        Err(match refused(404, "E_NOT_FOUND", None) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        })
+    });
+    let eg = ExpectedGroup {
+        group_id: [9; 16],
+        community_id: None,
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    // The open's first step reported resyncing and waited (Again) ...
+    let (mut joins, mut resyncing) = (0, true);
+    port.resync_started(eg.group_id);
+    // ... then the row is gone: the next step joins afresh.
+    let e = open_afresh(&port, eg, &mut joins, &mut resyncing)
+        .await
+        .expect_err("refused");
+    assert_eq!(e.api().map(|a| a.status), Some(404));
+    assert!(!resyncing, "the report is closed");
+    assert_eq!(
+        port.steps(),
+        ["resyncing", "stage@10", "post", "discard", "not-member"]
+    );
+
+    // An open that reported nothing closes nothing.
+    let mut port = Script::new(|n| 10 + n as u64);
+    port.then = Box::new(|| {
+        Err(match refused(404, "E_NOT_FOUND", None) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        })
+    });
+    let (mut joins, mut resyncing) = (0, false);
+    open_afresh(&port, eg, &mut joins, &mut resyncing)
+        .await
+        .expect_err("refused");
+    assert_eq!(port.steps(), ["stage@10", "post", "discard"]);
+}
+
+/// Review minor 2: the refusals a removed member actually gets from the instance (internal/ds resync.go): 404
+/// `E_NOT_FOUND` from the ACL, and 409 `E_REMOVE_PENDING` for a pending Remove's target. Each posts once and ends the
+/// open not-member, `E_NOT_MEMBER`.
+#[tokio::test(start_paused = true)]
+async fn a_needs_resync_open_of_a_removed_member_ends_at_once() {
+    for (status, code) in [(404, "E_NOT_FOUND"), (409, "E_REMOVE_PENDING")] {
+        let mut port = Script::new(|n| 10 + n as u64);
+        port.then = Box::new(move || {
+            Err(match refused(status, code, None) {
+                SyncError::Api(e) => e,
+                _ => unreachable!(),
+            })
+        });
+        let e = open_needs_resync(&port).await.expect_err("refused");
+        assert_eq!(e.code(), "E_NOT_MEMBER", "{status} {code}");
+        assert_eq!(
+            port.steps(),
+            ["resyncing", "stage@10", "post", "discard", "not-member"],
+            "{status} {code}"
+        );
+    }
+}
+
+/// Run 48794135767 (the alpha.31 release gate, `a_re_added_member_named_as_joiner_gets_nothing`): a member re-added to
+/// a group DM opens it while his row still needs a resync and the instance's Add of him is not yet committed. His
+/// external join is refused 425 (the group is frozen on that Add) and was the open's terminal `E_NOT_MEMBER`. It now
+/// waits for the member's commit as a first-time joiner does, then rejoins, reported resyncing once and member at the
+/// end.
+#[tokio::test(start_paused = true)]
+async fn a_needs_resync_open_waits_out_a_freeze_and_rejoins() {
+    // Read 0 stages at epoch 5; the wait's reads see 5, then 6 (Ada committed the Add); the next try stages at 6.
+    let port = Script::new(|n| if n < 2 { 5 } else { 6 });
+    port.posts.lock().unwrap().push_back(Err(
+        match refused(425, "E_COMMIT_REQUIRED", Some(2_000)) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        },
+    ));
+    open_needs_resync(&port)
+        .await
+        .expect("the re-added member is in the group again");
+    assert_eq!(
+        port.steps(),
+        [
+            "resyncing",
+            "stage@5",
+            "post",
+            "discard",
+            "stage@6",
+            "post",
+            "joined@1",
+            "member"
+        ]
+    );
+}
+
+/// The Welcome of the commit that re-added the member is read first: the row is active by it, with no external join.
+#[tokio::test(start_paused = true)]
+async fn a_needs_resync_open_reads_the_welcome_of_the_re_add_first() {
+    let port = Script::new(|_| 6);
+    port.welcome_ready.store(true, Ordering::Release);
+    open_needs_resync(&port).await.expect("in by the Welcome");
+    assert_eq!(port.steps(), ["resyncing", "welcome", "member"]);
+    assert_eq!(port.posts(), 0, "no external join");
+}
+
+/// A real refusal still ends the open: a device the instance refuses for what it is (422 `external_joiner`) posts once
+/// and is not-member, and a group that stays contended is not-member once the tries are spent. Either way the open's
+/// answer is `E_NOT_MEMBER` and the staged commit was discarded.
+#[tokio::test(start_paused = true)]
+async fn a_needs_resync_open_refused_for_good_is_not_member() {
+    let mut port = Script::new(|n| 10 + n as u64);
+    port.then = Box::new(|| Err(invalid_api("external_joiner")));
+    let e = open_needs_resync(&port).await.expect_err("refused");
+    assert_eq!(e.code(), "E_NOT_MEMBER");
+    assert_eq!(
+        port.steps(),
+        ["resyncing", "stage@10", "post", "discard", "not-member"]
+    );
+
+    let mut port = Script::new(|_| 10);
+    port.then = Box::new(|| {
+        Err(match refused(409, "E_COMMIT_CONFLICT", None) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        })
+    });
+    let e = open_needs_resync(&port).await.expect_err("refused");
+    assert_eq!(e.code(), "E_NOT_MEMBER");
+    assert_eq!(port.posts(), COMMIT_RETRY_MAX as usize);
+    let steps = port.steps();
+    assert_eq!(steps.first().map(String::as_str), Some("resyncing"));
+    assert_eq!(steps.last().map(String::as_str), Some("not-member"));
+    assert_eq!(
+        steps.iter().filter(|s| *s == "resyncing").count(),
+        1,
+        "reported resyncing once per open: {steps:?}"
+    );
 }
 
 /// The background join (`join_all`'s `join_one`) takes the open's policy for a refusal it tries again at once: a 422

@@ -83,7 +83,8 @@ describe('the copy rules', () => {
     // Batch 4 (Task 8) adds shell.message.markUnread and the four shell.dms.* group keys.
     // Releases/reactions Task 2 adds the eight shell.message.reactors/reactedWith/reactorYou/reactionWho keys.
     // Releases task 10 adds the five shell.message.heading/list/cell/namedLink keys (reading markdown aloud).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 241);
+    // Desktop alpha.32 adds shell.composer.channels and shell.composer.channelsTitle, the `#` channel list in the composer.
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 243);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 33);

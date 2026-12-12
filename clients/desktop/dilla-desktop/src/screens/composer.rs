@@ -35,8 +35,9 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::screens::messages::composing::{self, Blocked, MAX_LEN};
 use crate::screens::messages::css::len;
 use crate::screens::messages::mentions::{
-    MentionMember, MentionOption, MentionRole, RoleInfo, encode_mentions, mention_options,
-    mention_query, mention_roles, offered_roles,
+    MentionMember, MentionOption, MentionRole, RoleInfo, channel_links, channel_options,
+    channel_query, encode_channels, encode_mentions, mention_options, mention_query, mention_roles,
+    offered_roles,
 };
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
@@ -206,7 +207,39 @@ pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
         })
         .collect();
     let (broadcast, roles) = mention_rights(&slots.state, slots.channel);
-    encode_draft(raw, &members, broadcast, &roles)
+    let text = encode_draft(raw, &members, broadcast, &roles);
+    // `#name` links: the channels of this channel's community the sender may see (a DM has none).
+    let community = slots
+        .channel
+        .and_then(|c| slots.state.channel(c))
+        .map(|c| c.community_id);
+    encode_channels(&text, &channel_links(&slots.state, community))
+}
+
+/// What a [`MentionOption`]'s `id` starts with when it is a channel (`c-<hex>`), as `m-` marks a member.
+pub(crate) const CHANNEL_ID_PREFIX: &str = "c-";
+
+/// What the caret is on for the list: the `@` or `#` it follows, the text after it, and whether it is a `#`.
+fn list_query(value: &str, caret: usize) -> Option<(usize, String, bool)> {
+    mention_query(value, caret)
+        .map(|(start, q)| (start, q, false))
+        .or_else(|| channel_query(value, caret).map(|(start, q)| (start, q, true)))
+}
+
+/// Whether the list `options` offers channels (it never mixes them with people).
+pub(crate) fn is_channel_list(options: &[MentionOption]) -> bool {
+    options
+        .first()
+        .is_some_and(|o| o.id.starts_with(CHANNEL_ID_PREFIX))
+}
+
+/// The probe id of the list `options`: `channel-list` for channels, `mention-list` for people.
+pub(crate) fn list_probe(options: &[MentionOption]) -> &'static str {
+    if is_channel_list(options) {
+        "channel-list"
+    } else {
+        "mention-list"
+    }
 }
 
 /// The mention list's state for one composer (the channel's, or a thread's): the chosen line and the `@` whose list the
@@ -248,15 +281,34 @@ impl MentionPicker {
     ) -> Vec<MentionOption> {
         let state = input.read(cx);
         let value = state.value();
-        if !value.contains('@') {
+        if !value.contains('@') && !value.contains('#') {
             return Vec::new();
         }
         let caret = chars_of_byte(&value, state.cursor());
-        let Some((start, query)) = mention_query(&value, caret) else {
+        let Some((start, query, hash)) = list_query(&value, caret) else {
             return Vec::new();
         };
         if self.dismissed == Some(start) {
             return Vec::new();
+        }
+        if hash {
+            // `#name`: the channels of this channel's community (a DM has none, so no list).
+            let Some(community) = slots
+                .channel
+                .and_then(|c| slots.state.channel(c))
+                .map(|c| c.community_id)
+            else {
+                return Vec::new();
+            };
+            return channel_options(&slots.state, community, &query)
+                .into_iter()
+                .map(|o| MentionOption {
+                    id: format!("{CHANNEL_ID_PREFIX}{}", o.id.hex()),
+                    primary: o.label,
+                    secondary: String::new(),
+                    insert: o.insert,
+                })
+                .collect();
         }
         let (broadcast, roles) = mention_rights(&slots.state, slots.channel);
         mention_options(
@@ -292,7 +344,7 @@ impl MentionPicker {
                     let s = input.read(cx);
                     (s.value(), chars_of_byte(&s.value(), s.cursor()))
                 };
-                self.dismissed = mention_query(&value, caret).map(|(start, _)| start);
+                self.dismissed = list_query(&value, caret).map(|(start, _, _)| start);
             }
             _ => return false,
         }
@@ -311,7 +363,7 @@ impl MentionPicker {
             let s = input.read(cx);
             (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
         };
-        let Some((start, _)) = mention_query(&value, caret) else {
+        let Some((start, _, _)) = list_query(&value, caret) else {
             return;
         };
         let (a, b) = (byte_of_char(&value, start), byte_of_char(&value, caret));
@@ -856,7 +908,18 @@ pub(crate) fn mention_list(
 ) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
     for (n, o) in options.iter().enumerate() {
-        let lead = if let Some(user) = o.id.strip_prefix("m-") {
+        let lead = if o.id.starts_with(CHANNEL_ID_PREFIX) {
+            div()
+                .size(len(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius::ROW)
+                .bg(color::HOVER)
+                .child(Icon::new(IconName::Hash).size(len(14.)).color(color::FG_2))
+                .into_any_element()
+        } else if let Some(user) = o.id.strip_prefix("m-") {
             Avatar::new(
                 SharedString::from(format!("mention-{user}")),
                 o.primary.clone(),
@@ -902,15 +965,15 @@ pub(crate) fn mention_list(
                         )
                         .ellipsis(),
                     )
-                    .child(
+                    .children((!o.secondary.is_empty()).then(|| {
                         line(
                             o.secondary.clone(),
                             text::META,
                             line_height(text::META, 1.3),
                             color::FG_3,
                         )
-                        .ellipsis(),
-                    ),
+                        .ellipsis()
+                    })),
             );
         if n == active {
             row = row.bg(color::SURFACE_HI).child(
@@ -927,6 +990,15 @@ pub(crate) fn mention_list(
     }
     // MentionList.css: `box-shadow: var(--shadow-2)`; `d-modal` over `--duration-tab`.
     let panel = div()
+        .id("composer-popup-list")
+        .a11y(
+            Role::ListBox,
+            t(if is_channel_list(options) {
+                "shell.composer.channels"
+            } else {
+                "shell.composer.mentions"
+            }),
+        )
         .w(len(340.))
         .overflow_hidden()
         .bg(color::SURFACE_2)
@@ -937,7 +1009,12 @@ pub(crate) fn mention_list(
         .child(
             div().px(len(12.)).pt(len(8.)).pb(len(6.)).child(
                 line(
-                    t("shell.composer.mentionsTitle").to_uppercase(),
+                    t(if is_channel_list(options) {
+                        "shell.composer.channelsTitle"
+                    } else {
+                        "shell.composer.mentionsTitle"
+                    })
+                    .to_uppercase(),
                     text::MICRO,
                     dilla_desktop_ui::text::root_line_height(text::MICRO),
                     color::FG_3,
@@ -1358,7 +1435,7 @@ impl Render for Composer {
                     .bottom_full()
                     .mb(len(6.))
                     .child(mention_list(&options, active, cx))
-                    .child(crate::screens::messages::probe("mention-list"))
+                    .child(crate::screens::messages::probe(list_probe(&options)))
             }))
             .children(popup.map(|popup| {
                 // Anchored to the composer box's side edges (the area's side padding in). Vertically it sits above the area's
@@ -2181,5 +2258,91 @@ mod tests {
         let (s, channel, _) = world(0, false);
         assert!(mention_rights(&s, Some(channel)).0);
         assert!(!mention_rights(&s, None).0, "no channel (a DM)");
+    }
+
+    /// A composer over `s`, aimed at `channel`, its field holding `draft` with the caret at the end.
+    fn hash_composer<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        s: dilla_client::state::AppState,
+        channel: Option<ChannelId>,
+        draft: &str,
+    ) -> (Entity<Composer>, &'a mut gpui::VisualTestContext) {
+        cx.update(crate::install);
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        composer.update(vcx, |c, _| {
+            c.set_slots(SlotCx {
+                channel,
+                state: std::sync::Arc::new(s),
+                ..SlotCx::default()
+            })
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.run_until_parked();
+        let n = draft.chars().count();
+        vcx.update(|window, cx| {
+            let input = composer.read(cx).input.clone();
+            set_input_text(&input, draft, Some(n), window, cx);
+        });
+        (composer, vcx)
+    }
+
+    #[gpui::test]
+    fn a_hash_lists_channels_and_a_pick_inserts_the_name(cx: &mut gpui::TestAppContext) {
+        let (mut s, channel, _) = world(0, true);
+        s.communities[0].owner = s.account.user_id.unwrap();
+        let (composer, vcx) = hash_composer(cx, s, Some(channel), "see #ge");
+        let options = composer.read_with(vcx, |c, cx| c.open_options(cx));
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].primary, "#general");
+        assert_eq!(options[0].insert, "#general ");
+        vcx.update(|window, cx| {
+            let input = composer.read(cx).input.clone();
+            composer.update(cx, |c, cx| {
+                c.mentions.insert(&options[0], &input, window, cx)
+            });
+        });
+        assert_eq!(
+            composer.read_with(vcx, |c, cx| c.value(cx)).as_ref(),
+            "see #general "
+        );
+        let none = composer.read_with(vcx, |c, cx| c.open_options(cx));
+        assert!(none.is_empty(), "a picked name closes the list");
+        // A new `#` elsewhere opens again; Escape closes it.
+        vcx.update(|window, cx| {
+            let input = composer.read(cx).input.clone();
+            set_input_text(&input, "so see #ge", Some(10), window, cx);
+        });
+        let again = composer.read_with(vcx, |c, cx| c.open_options(cx));
+        assert_eq!(again.len(), 1);
+        vcx.update(|window, cx| {
+            let input = composer.read(cx).input.clone();
+            composer.update(cx, |c, cx| {
+                assert!(c.mentions.nav("escape", &again, &input, window, cx))
+            });
+        });
+        assert!(
+            composer
+                .read_with(vcx, |c, cx| c.open_options(cx))
+                .is_empty()
+        );
+    }
+
+    #[gpui::test]
+    fn a_hash_in_a_dm_opens_nothing(cx: &mut gpui::TestAppContext) {
+        let (mut s, _, _) = world(0, true);
+        s.communities[0].owner = s.account.user_id.unwrap();
+        let dm = ChannelId([7; 16]);
+        let (composer, vcx) = hash_composer(cx, s.clone(), Some(dm), "see #ge");
+        assert!(
+            composer
+                .read_with(vcx, |c, cx| c.open_options(cx))
+                .is_empty()
+        );
+        let (composer, vcx) = hash_composer(cx, s, None, "see #");
+        assert!(
+            composer
+                .read_with(vcx, |c, cx| c.open_options(cx))
+                .is_empty()
+        );
     }
 }

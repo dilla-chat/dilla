@@ -527,6 +527,81 @@ fn named_user(state: &AppState, members: &[Member], user: UserId) -> Option<Stri
     None
 }
 
+/// Each channel of `community` with the name a `<#id>` pill shows for it (`None`: `#unknown`): what [`ui::RowMemo::names_print`]
+/// fingerprints, so a rename or a change of view makes the log's pills again.
+fn channel_labels(state: &AppState, community: CommunityId) -> Vec<(ChannelId, Option<String>)> {
+    state
+        .channels
+        .iter()
+        .filter(|c| c.community_id == community)
+        .map(|c| {
+            let name = dilla_client::features::notify::visible_channel_name(
+                state,
+                Some(community),
+                &c.id.hex(),
+            );
+            (c.id, name)
+        })
+        .collect()
+}
+
+/// What a `<#id>` token in a message of `community` shows as: `#name` and the channel to open for a reader who may see
+/// it (`notify::visible_channel_name`, the previews' rule, so the two never disagree), else `#unknown` opening nothing.
+fn channel_pill(state: &AppState, community: CommunityId, id: &str) -> Pill {
+    let name = dilla_client::features::notify::visible_channel_name(state, Some(community), id);
+    let channel = name.as_ref().and_then(|_| {
+        state
+            .channels
+            .iter()
+            .find(|c| c.community_id == community && c.id.hex() == id)
+            .map(|c| c.id)
+    });
+    match (name, channel) {
+        (Some(name), Some(channel)) => Pill {
+            label: format!("#{name}"),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: Some(channel),
+        },
+        _ => Pill {
+            label: t("channel.unknown").to_owned(),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: None,
+        },
+    }
+}
+
+/// Whether a `<#id>` pill's click may open `channel` now: it is listed and the reader may see it, by the rule the pill
+/// was drawn with ([`channel_pill`]). A pill drawn before the reader lost the view opens nothing.
+pub(crate) fn may_open_channel(state: &AppState, channel: ChannelId) -> bool {
+    state.channel(channel).is_some_and(|c| {
+        dilla_client::features::notify::visible_channel_name(
+            state,
+            Some(c.community_id),
+            &channel.hex(),
+        )
+        .is_some()
+    })
+}
+
+/// The pill a token of a message of `community` shows as: a `#`-prefixed target is a channel ([`channel_pill`]), any
+/// other a mention ([`mention_pill`]).
+fn pill_of(
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    target: &str,
+    mentions_me: bool,
+) -> Pill {
+    match target.strip_prefix('#') {
+        Some(id) => channel_pill(state, community, id),
+        None => mention_pill(state, members, target, mentions_me),
+    }
+}
+
 /// shell-model.ts `mentionPill`: what a mention token shows as.
 fn mention_pill(state: &AppState, members: &[Member], target: &str, mentions_me: bool) -> Pill {
     if target == "everyone" || target == "here" {
@@ -535,6 +610,7 @@ fn mention_pill(state: &AppState, members: &[Member], target: &str, mentions_me:
             me: mentions_me,
             broadcast: true,
             user: None,
+            channel: None,
         };
     }
     if let Some(m) = members.iter().find(|m| m.user_id.hex() == target) {
@@ -548,6 +624,7 @@ fn mention_pill(state: &AppState, members: &[Member], target: &str, mentions_me:
             me: state.account.user_id.is_some_and(|u| u.hex() == target),
             broadcast: false,
             user: Some(target.to_owned()),
+            channel: None,
         };
     }
     if state.account.user_id.is_some_and(|u| u.hex() == target) {
@@ -556,6 +633,7 @@ fn mention_pill(state: &AppState, members: &[Member], target: &str, mentions_me:
             me: true,
             broadcast: false,
             user: Some(target.to_owned()),
+            channel: None,
         };
     }
     Pill {
@@ -566,6 +644,7 @@ fn mention_pill(state: &AppState, members: &[Member], target: &str, mentions_me:
         me: false,
         broadcast: false,
         user: None,
+        channel: None,
     }
 }
 
@@ -798,15 +877,21 @@ fn body_parts(
     zone: &jiff::tz::TimeZone,
 ) -> Vec<Body> {
     special_body(state, members, community, item, live, zone)
-        .unwrap_or_else(|| plain_body(state, members, item).0)
+        .unwrap_or_else(|| plain_body(state, members, community, item).0)
 }
 
-/// The plain markdown of `item.body`, and whether a mention in it was resolved from the names.
-fn plain_body(state: &AppState, members: &[Member], item: &TimelineItem) -> (Vec<Body>, bool) {
+/// The plain markdown of `item.body` (a message of `community`), and whether a mention or a channel token in it was
+/// resolved from the names.
+fn plain_body(
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    item: &TimelineItem,
+) -> (Vec<Body>, bool) {
     let named = std::cell::Cell::new(false);
     let parts = markdown::parse_markdown(&item.body, &|target| {
         named.set(true);
-        mention_pill(state, members, target, item.mention)
+        pill_of(state, members, community, target, item.mention)
     });
     (parts, named.get())
 }
@@ -838,7 +923,7 @@ fn special_body(
                 PollBody::Pending => return Some(Vec::new()),
                 PollBody::Fallback(text) => {
                     return Some(markdown::parse_markdown(text, &|target| {
-                        mention_pill(state, members, target, item.mention)
+                        pill_of(state, members, community, target, item.mention)
                     }));
                 }
             }
@@ -858,7 +943,7 @@ fn special_body(
             // A webhook post's text is before its label line; any other post is plain.
             let webhook = webhook_of(state, community, item)?;
             markdown::parse_markdown(&webhook.text, &|target| {
-                mention_pill(state, members, target, item.mention)
+                pill_of(state, members, community, target, item.mention)
             })
         }
     })
@@ -892,7 +977,7 @@ fn row_text(
     }
     let body = ui::RowMemo::body_print(item);
     memo.row(&item.key, body, names, width, || {
-        let (parts, named) = plain_body(state, members, item);
+        let (parts, named) = plain_body(state, members, community, item);
         let height = height_of(&parts);
         (parts, named, height)
     })
@@ -2179,7 +2264,12 @@ pub fn render(
     DRAWN_LOGS.with(|n| n.set(n.get() + 1));
     let book = author_book(state, channel);
     let members: &[Member] = &book;
-    let names = ui::RowMemo::names_print(members, state.account.user_id, &state.account.username);
+    let names = ui::RowMemo::names_print(
+        members,
+        state.account.user_id,
+        &state.account.username,
+        &channel_labels(state, channel.community_id),
+    );
     let memo = ui.read(cx).rows.clone();
     memo.begin(channel.id);
     let zone = zone_for(clock);
@@ -3645,6 +3735,150 @@ mod tests {
         assert!(!unknown.me && unknown.user.is_none());
     }
 
+    /// The viewer (9) in community 7 with a text channel #general ([5; 16]) and a voice channel #secret-plans ([6; 16]);
+    /// `owner` owns the community (the owner may see every channel; anyone else has no known bits here).
+    fn channel_world(owner: u8) -> (AppState, CommunityId) {
+        let community = CommunityId([7; 16]);
+        let mut s = AppState::default();
+        s.account.user_id = Some(UserId([9; 16]));
+        s.account.username = "me".into();
+        s.communities.push(dilla_client::state::Community {
+            id: community,
+            name: "Midgard".into(),
+            owner: UserId([owner; 16]),
+            policy_version: 0,
+        });
+        for (n, name, kind) in [(5u8, "general", 0u8), (6, "secret-plans", 1)] {
+            s.channels.push(Channel {
+                id: ChannelId([n; 16]),
+                community_id: community,
+                kind,
+                mode: 0,
+                name: name.into(),
+                topic: String::new(),
+                parent_id: None,
+                position: u32::from(n),
+                slowmode: 0,
+                text_group_id: None,
+                group: Default::default(),
+                private: false,
+            });
+        }
+        (s, community)
+    }
+
+    /// A `<#id>` of a channel the viewer may see is a `#name` pill that opens it: its press area is the body's link.
+    #[test]
+    fn a_visible_channel_pill_names_it_and_opens_it() {
+        let (s, community) = channel_world(9);
+        let id = ChannelId([6; 16]);
+        let i = item_with_body(&format!("meet in <#{}>", id.hex()));
+        let parts = body_parts(&s, &[], community, &i, false, &UTC);
+        let [Body::Text(_), Body::Mention(pill)] = &parts[..] else {
+            panic!("a text and a pill: {parts:?}");
+        };
+        assert_eq!(pill.label, "#secret-plans");
+        assert_eq!(pill.channel, Some(id), "the pill opens the channel");
+        assert!(!pill.me && !pill.broadcast && pill.user.is_none());
+        assert_eq!(
+            crate::screens::messages::links::hrefs(&parts).len(),
+            1,
+            "it is a press area and a tab stop, as a link is"
+        );
+        assert_eq!(body::copy_text(&parts), "meet in #secret-plans");
+        assert_eq!(spoken_body(&parts), "meet in channel secret-plans");
+        // In another community's message it is unknown.
+        let other = body_parts(&s, &[], CommunityId([1; 16]), &i, false, &UTC);
+        assert!(
+            matches!(&other[1], Body::Mention(p) if p.label == "#unknown" && p.channel.is_none())
+        );
+    }
+
+    /// A `<#id>` the viewer may not see (no known bits), or of no channel, is `#unknown` and opens nothing: no label, copy
+    /// or spoken text holds the name or any part of the id.
+    #[test]
+    fn a_hidden_channel_pill_is_unknown_and_inert() {
+        let (s, community) = channel_world(1);
+        let hidden = ChannelId([6; 16]);
+        let gone = "cd".repeat(16);
+        let i = item_with_body(&format!("<#{}> and <#{gone}>", hidden.hex()));
+        let parts = body_parts(&s, &[], community, &i, false, &UTC);
+        let pills: Vec<&Pill> = parts
+            .iter()
+            .filter_map(|p| match p {
+                Body::Mention(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pills.len(), 2);
+        for p in &pills {
+            assert_eq!(p.label, "#unknown");
+            assert_eq!(p.channel, None, "an unknown pill opens nothing");
+        }
+        assert!(crate::screens::messages::links::hrefs(&parts).is_empty());
+        let copy = body::copy_text(&parts);
+        assert_eq!(copy, "#unknown and #unknown");
+        let spoken = spoken_body(&parts);
+        for shown in [copy, spoken] {
+            assert!(!shown.contains("secret"), "{shown}");
+            assert!(
+                !shown.contains("0606") && !shown.contains("cdcd"),
+                "{shown}"
+            );
+        }
+        // A category is never linked, even for its owner.
+        let (mut owned, community) = channel_world(9);
+        owned.channels[1].kind = 2;
+        let parts = body_parts(&owned, &[], community, &i, false, &UTC);
+        assert!(
+            matches!(&parts[0], Body::Mention(p) if p.label == "#unknown" && p.channel.is_none())
+        );
+    }
+
+    /// The click checks the view again: a pill drawn while the reader could see the channel opens nothing once the view is
+    /// gone (here the reader no longer owns the community and has no known bits), nor for a channel no longer listed or a
+    /// category.
+    #[test]
+    fn a_pill_click_after_the_view_is_revoked_opens_nothing() {
+        let (s, community) = channel_world(9);
+        let id = ChannelId([6; 16]);
+        let i = item_with_body(&format!("<#{}>", id.hex()));
+        let parts = body_parts(&s, &[], community, &i, false, &UTC);
+        assert!(matches!(&parts[0], Body::Mention(p) if p.channel == Some(id)));
+        assert!(may_open_channel(&s, id), "visible: the click opens it");
+        let mut revoked = s.clone();
+        revoked.communities[0].owner = UserId([1; 16]);
+        assert!(!may_open_channel(&revoked, id), "revoked since the draw");
+        let mut gone = s.clone();
+        gone.channels.retain(|c| c.id != id);
+        assert!(!may_open_channel(&gone, id), "no longer listed");
+        let mut category = s.clone();
+        category.channels[1].kind = 2;
+        assert!(!may_open_channel(&category, id), "a category");
+    }
+
+    /// A rename of a linked channel, or a change of what the viewer may see, changes the names a log's pills are made from,
+    /// so a remembered row is made again.
+    #[test]
+    fn a_renamed_channel_repaints_its_pill() {
+        let (s, community) = channel_world(9);
+        let print = |s: &AppState| {
+            ui::RowMemo::names_print(
+                &[],
+                s.account.user_id,
+                &s.account.username,
+                &channel_labels(s, community),
+            )
+        };
+        let before = print(&s);
+        assert_eq!(before, print(&s.clone()), "the same names print the same");
+        let mut renamed = s.clone();
+        renamed.channels[1].name = "open-plans".into();
+        assert_ne!(before, print(&renamed), "a rename repaints");
+        let (hidden, _) = channel_world(1);
+        assert_ne!(before, print(&hidden), "losing the view repaints");
+    }
+
     /// A community "harbour" voice channel, the Bot "Glenn" (kind 1) and Ada (kind 0), and a Bot's announcement for a track
     /// Ada asked for in it.
     fn music_world() -> (AppState, CommunityId, TimelineItem) {
@@ -4282,7 +4516,12 @@ mod tests {
     fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Arc<Vec<Body>>, f32)> {
         let channel = s.channels[0].clone();
         let book = author_book(s, &channel);
-        let names = ui::RowMemo::names_print(&book, s.account.user_id, &s.account.username);
+        let names = ui::RowMemo::names_print(
+            &book,
+            s.account.user_id,
+            &s.account.username,
+            &channel_labels(s, channel.community_id),
+        );
         memo.begin(channel.id);
         let items = &s.timelines[&channel.id].items;
         let out = items
@@ -4647,6 +4886,7 @@ mod tests {
                 me: false,
                 broadcast: false,
                 user: None,
+                channel: None,
             });
             Plan::Text {
                 parts: Arc::new(parts),

@@ -23,6 +23,9 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+# A source nothing is installed from must not fail the update (packages.microsoft.com's 403, run 48794135767).
+bash "$(dirname "${BASH_SOURCE[0]}")/ci-apt-sources.sh"
+
 if [ -z "${DILLA_APT_FETCH_TIMEOUT:-}" ]; then
   sudo apt-get update
   sudo apt-get install -y "$@"

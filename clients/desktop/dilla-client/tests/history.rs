@@ -638,6 +638,24 @@ async fn epoch_past(client: &Client, channel: ChannelId, epoch: u64) -> u64 {
     }
 }
 
+/// Waits until `client`, restarted while removed from `channel`'s group, has met that removal: its ready's job ran to
+/// its end and its catch-up of the group ended (the instance serves a removed device nothing of the group, so its row
+/// stays as it was until the device is a member again). The restart's own reads of the group are then over before a
+/// re-add, and never race it.
+async fn removal_met(client: &Client, channel: ChannelId) {
+    use dilla_client::client::read_faults;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !read_faults::ready_job_done(client)
+        || read_faults::backlog_pending(client, channel).await
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the restarted client never caught up the group it was removed from"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Waits until the sharer counted `n` outcomes in all, answering the counts.
 async fn outcomes(client: &Client, n: u32) -> BTreeMap<String, u32> {
     let mut rx = client.state();
@@ -776,17 +794,21 @@ async fn a_re_added_member_named_as_joiner_gets_nothing() {
             .is_some_and(|r| r.iter().any(|o| o.user == eir && !o.on))
     })
     .await;
-    // Dag comes back: his honest request needs Eir's opt-in (and Dag is no newcomer either).
+    // Dag comes back: his honest request needs Eir's opt-in (and Dag is no newcomer either). His client was offline
+    // through his removal; it restarts and meets that first, so the re-add below is never raced by the restart's own
+    // reads of the DM group (run 48794135767: Dag's row needed a resync and his open's one join met the frozen re-add).
     let d = start(&g.pd).await;
     d.dms().start();
+    removal_met(&d, g.dm).await;
     participant(&g, "PUT", g.pd.user_id).await;
     d.dms().reload().await.unwrap().expect("Dag's DM list");
+    // Ada's commit of the re-add lands before Dag opens: his open meets the group as a re-added member (its Welcome).
+    epoch_past(&g.a, g.dm, eir_epoch).await;
     d.dms()
         .open(g.dm)
         .await
         .unwrap()
         .expect("Dag reopens the DM");
-    epoch_past(&g.a, g.dm, eir_epoch).await;
     outcome(&g.a, "JOINER_NOT_NEW").await;
 
     g.a.history()

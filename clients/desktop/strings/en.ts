@@ -611,6 +611,9 @@ export const en = {
   'shell.composer.code': 'Code block',
   'shell.composer.newLine': '⇧↵ new line',
   'shell.composer.mentionsTitle': 'Members',
+  // alpha.32 (`#channel` links): the composer's channel list, its accessible name and its title.
+  'shell.composer.channels': 'channels to link',
+  'shell.composer.channelsTitle': 'Channels',
   'shell.pins.open': 'pinned',
   'shell.pins.title': 'Pinned in #{channel}',
   'shell.pins.titleDm': 'Pinned with {name}',

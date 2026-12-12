@@ -634,7 +634,40 @@ pub fn plain_body(
     community: Option<CommunityId>,
     text: &Text,
 ) -> String {
-    plain_body_with(body, state, community, text, &|_| None)
+    let channel = |id: &str| visible_channel_name(state, community, id);
+    plain_body_with(body, state, community, text, &|_| None, &channel)
+}
+
+/// The name of the channel whose id is `id` (32 hex), when the reader may see it: it is listed, it is in `community`
+/// (a DM has none, so nothing resolves there), and the reader's resolved bits include `VIEW_CHANNEL`. Bits not known yet
+/// count as not visible. `None` for every other case, so a hidden channel's name never reaches a preview.
+pub fn visible_channel_name(
+    state: &AppState,
+    community: Option<CommunityId>,
+    id: &str,
+) -> Option<String> {
+    let bytes = id.as_bytes();
+    if bytes.len() != 32 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut raw = [0u8; 16];
+    for (n, pair) in bytes.chunks(2).enumerate() {
+        raw[n] = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    let id = ChannelId(raw);
+    let channel = state.channel(id)?;
+    // Text and voice channels only: a category is never linked.
+    if channel.kind > 1 || Some(channel.community_id) != community {
+        return None;
+    }
+    let bits = crate::features::roles::viewer_channel_bits(state, id)?;
+    (bits & u64::from(crate::features::roles::perm::VIEW_CHANNEL) != 0)
+        .then(|| channel.name.clone())
 }
 
 /// [`plain_body`] with the names of the roles `role_name` knows (hex id to name, from Task 14's role slice): a known
@@ -645,8 +678,9 @@ pub fn plain_body_with(
     community: Option<CommunityId>,
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let mut out = named_body_inner(body, state, community, text, role_name, false);
+    let mut out = named_body_inner(body, state, community, text, role_name, channel, false);
     out.retain(|c| !preview_hostile(c));
     out
 }
@@ -661,8 +695,9 @@ pub fn named_body_with(
     community: Option<CommunityId>,
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    named_body_inner(body, state, community, text, role_name, true)
+    named_body_inner(body, state, community, text, role_name, channel, true)
 }
 
 /// The body of both; `names_on_one_line` maps a line break inside an inserted name to a space.
@@ -672,6 +707,7 @@ fn named_body_inner(
     community: Option<CommunityId>,
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
     names_on_one_line: bool,
 ) -> String {
     let known = |id: &str| {
@@ -707,38 +743,52 @@ fn named_body_inner(
     };
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
-    while let Some(open) = rest.find("<@") {
+    let push_name = |out: &mut String, name: &str| {
+        let mut chars = name.chars().peekable();
+        while let Some(c) = chars.next() {
+            if names_on_one_line && matches!(c, '\n' | '\r') {
+                // A CRLF pair is one break, so one space.
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            } else if !preview_hostile(c) {
+                out.push(c);
+            }
+        }
+    };
+    let is_id =
+        |t: &str| t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    while let Some(open) = next_open(rest) {
         out.push_str(&rest[..open]);
+        let is_channel = rest[open..].starts_with("<#");
         let after = &rest[open + 2..];
         let token = after.find('>').map(|close| &after[..close]).filter(|t| {
-            *t == "everyone"
-                || *t == "here"
-                || (t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            if is_channel {
+                is_id(t)
+            } else {
+                *t == "everyone" || *t == "here" || is_id(t)
+            }
         });
         match token {
+            Some(id) if is_channel => {
+                let name = channel(id)
+                    .map_or_else(|| text("channel.unknown", &[]), |name| format!("#{name}"));
+                push_name(&mut out, &name);
+            }
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
-            Some(id) => {
-                let name = known(id);
-                let mut chars = name.chars().peekable();
-                while let Some(c) = chars.next() {
-                    if names_on_one_line && matches!(c, '\n' | '\r') {
-                        // A CRLF pair is one break, so one space.
-                        if c == '\r' && chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                        out.push(' ');
-                    } else if !preview_hostile(c) {
-                        out.push(c);
-                    }
-                }
+            Some(id) => push_name(&mut out, &known(id)),
+            None if is_channel && cut_channel_token(after) => {
+                rest = "";
+                break;
             }
-            None if cut_token(after) => {
+            None if !is_channel && cut_token(after) => {
                 rest = "";
                 break;
             }
             None => {
-                out.push_str("<@");
+                out.push_str(&rest[open..open + 2]);
                 rest = after;
                 continue;
             }
@@ -749,9 +799,30 @@ fn named_body_inner(
     out
 }
 
+/// The offset of the next `<@` or `<#` in `text`.
+fn next_open(text: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find('<') {
+        let at = from + i;
+        if text[at..].starts_with("<@") || text[at..].starts_with("<#") {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// What follows a `<#` that ends the text without its `>`: the start of an id an excerpt cut.
+fn cut_channel_token(after: &str) -> bool {
+    after.len() <= 32
+        && after
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// What follows a `<@` that ends the text without its `>`: the start of an id (or `everyone`, `here`) an excerpt cut.
 fn cut_token(after: &str) -> bool {
-    (after.len() < 32
+    (after.len() <= 32
         && after
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
@@ -1307,6 +1378,7 @@ mod tests {
                 "shell.message.mentionRole" => "@role",
                 "mention.role" => "@{name}",
                 "mention.unknownUser" => "@unknown user",
+                "channel.unknown" => "#unknown",
                 other => panic!("no string {other}"),
             };
             vars.iter().fold(src.to_owned(), |s, (k, v)| {
@@ -1838,6 +1910,143 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_token_shows_as_its_name() {
+        let state = world();
+        let t = text();
+        let body = format!("see <#{}> now", GENERAL.hex());
+        assert_eq!(
+            plain_body(&body, &state, Some(COMMUNITY), &t),
+            "see #general now"
+        );
+    }
+
+    #[test]
+    fn a_channel_the_reader_cannot_see_is_unknown() {
+        let t = text();
+        // Rights not known (someone else owns the community, nothing resolved): never the name, never the id.
+        let mut state = world();
+        state.communities[0].owner = BOB;
+        let body = format!("see <#{}> and <#{}>", GENERAL.hex(), "ee".repeat(16));
+        let shown = plain_body(&body, &state, Some(COMMUNITY), &t);
+        assert_eq!(shown, "see #unknown and #unknown");
+        assert!(!shown.contains("general"));
+        for part in [&GENERAL.hex()[..8], "eeee"] {
+            assert!(!shown.contains(part), "no part of an id");
+        }
+        // In a DM nothing resolves, whatever the rights.
+        let owner = world();
+        assert_eq!(
+            plain_body(&format!("<#{}>", GENERAL.hex()), &owner, None, &t),
+            "#unknown"
+        );
+    }
+
+    #[test]
+    fn a_cut_channel_token_is_dropped() {
+        let state = world();
+        let t = text();
+        let id = GENERAL.hex();
+        assert_eq!(
+            plain_body(&format!("hi <#{}", &id[..12]), &state, None, &t),
+            "hi "
+        );
+    }
+
+    /// A body cut exactly before the `>` holds the whole id: it is dropped too, for a channel and for a person.
+    #[test]
+    fn a_token_cut_right_before_its_close_is_dropped() {
+        let state = world();
+        let t = text();
+        let id = GENERAL.hex();
+        assert_eq!(
+            plain_body(&format!("hi <#{id}"), &state, Some(COMMUNITY), &t),
+            "hi "
+        );
+        let user = BOB.hex();
+        let shown = plain_body(&format!("hi <@{user}"), &state, Some(COMMUNITY), &t);
+        assert_eq!(shown, "hi ");
+        assert!(!shown.contains(&user));
+    }
+
+    /// The reader's rights resolve and lack `VIEW_CHANNEL` (a private channel, a member who is not the owner): the
+    /// name never shows, in the preview or in the notification.
+    #[test]
+    fn a_resolved_reader_without_view_gets_unknown() {
+        use crate::features::roles::perm::VIEW_CHANNEL;
+        use crate::state::roles::{CommunityAccess, OverwriteSummary, RoleSummary};
+        let everyone = [0xee; 16];
+        let mut state = world();
+        state.communities[0].owner = BOB;
+        state.roles.access.insert(
+            COMMUNITY,
+            CommunityAccess {
+                loaded: true,
+                everyone_id: Some(everyone),
+                ..CommunityAccess::default()
+            },
+        );
+        state.roles.roles.insert(
+            COMMUNITY,
+            vec![RoleSummary {
+                id: everyone,
+                name: "everyone".into(),
+                color: 0,
+                position: 0,
+                hoist: false,
+                mentionable: false,
+                allow: VIEW_CHANNEL,
+                deny: 0,
+                members: 0,
+            }],
+        );
+        state.roles.overwrites.insert(
+            COMMUNITY,
+            HashMap::from([(
+                RANDOM,
+                vec![OverwriteSummary {
+                    kind: 0,
+                    target_id: everyone,
+                    allow: 0,
+                    deny: VIEW_CHANNEL,
+                }],
+            )]),
+        );
+        let t = text();
+        let body = format!("a <#{}> b <#{}>", GENERAL.hex(), RANDOM.hex());
+        // The visible one resolves (the rights are real), the private one does not.
+        let shown = plain_body(&body, &state, Some(COMMUNITY), &t);
+        assert_eq!(shown, "a #general b #unknown");
+        assert!(!shown.contains("random"));
+        let n = Notice {
+            body: format!("see <#{}>", RANDOM.hex()),
+            ..notice(GENERAL, NoticeKind::Mention)
+        };
+        let c = NotifyContext {
+            on_screen: None,
+            ..ctx()
+        };
+        let shown = notification_for(&n, 3, &c, &settings(&[]), &state, &t).unwrap();
+        assert_eq!(shown.body, "see #unknown");
+    }
+
+    /// R1: a category is never linked, so its token reads as unknown even to the owner.
+    #[test]
+    fn a_category_token_is_unknown() {
+        let mut state = world();
+        state.channels[0].kind = 2;
+        let t = text();
+        assert_eq!(
+            plain_body(
+                &format!("<#{}>", GENERAL.hex()),
+                &state,
+                Some(COMMUNITY),
+                &t
+            ),
+            "#unknown"
+        );
+    }
+
+    #[test]
     fn a_name_with_a_newline_stays_on_its_row() {
         let mut state = world();
         state.members.get_mut(&COMMUNITY).unwrap()[1].display = "Ada\r\nLove\nlace".into();
@@ -1845,12 +2054,12 @@ mod tests {
         let body = format!("hi <@{}>\nbye", BOB.hex());
         let none = |_: &str| None;
         assert_eq!(
-            named_body_with(&body, &state, Some(COMMUNITY), &t, &none),
+            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none),
             "hi @Ada Love lace\nbye",
             "the pane's row keeps the name on one line and the body's own break"
         );
         assert_eq!(
-            plain_body_with(&body, &state, Some(COMMUNITY), &t, &none),
+            plain_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none),
             "hi @Ada\r\nLove\nlace\nbye",
             "a preview is byte for byte what it was"
         );
@@ -1863,7 +2072,7 @@ mod tests {
         let body = format!("<@{}>", hex(&ROLE));
         let names = |id: &str| (id == hex(&ROLE)).then(|| "mods".to_owned());
         assert_eq!(
-            plain_body_with(&body, &state, Some(COMMUNITY), &t, &names),
+            plain_body_with(&body, &state, Some(COMMUNITY), &t, &names, &|_| None),
             "@mods"
         );
     }
