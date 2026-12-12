@@ -51,8 +51,8 @@ mod m {
     pub const CHIP_PAD_X: f32 = 6.0;
 }
 
-/// The voice stage's layers (`deferred` priorities). GPUI paints every deferred draw by priority alone, so a layer drawn
-/// under the full-screen view is invisible while its hitboxes still take the clicks. The full-screen tile view opens a
+/// The voice stage's layers (`deferred` priorities). GPUI prepaints and paints every deferred draw by priority alone (equal
+/// priorities in tree order), so a layer under the full-screen view is hidden and takes no clicks. The full-screen tile view opens a
 /// person's menu and, from it, their profile card, so both sit above the view. Settings (8), dialogs and search (10) and
 /// popovers inside them (`POPOVER_PRIORITY`, 20) stay above all of these.
 pub mod layer {
@@ -60,7 +60,7 @@ pub mod layer {
     pub const FULL_SCREEN_VIEW: usize = 6;
     /// The person menu's popup (a stream's "Stream volume" slider included).
     pub const MENU: usize = 7;
-    /// The profile card the menu's Profile opens, under the tile.
+    /// The profile card the menu's Profile opens. It never shows with `MENU` (the menu closes first), so their equal priority is no clash.
     pub const PROFILE_CARD: usize = 7;
 }
 
