@@ -105,24 +105,19 @@ impl Render for Host {
                     .flex_col()
                     .flex_none()
                     .children(voice::channel_people(&ch, window, cx))
-                    .children(voice::dock(
-                        &dilla_desktop::router::Route::Activity,
-                        |_, _| None,
-                        window,
-                        cx,
-                    )),
+                    .children(voice::dock(|_, _| None, window, cx)),
             )
             .children(voice::stage(&ch, window, cx))
     }
 }
 
-/// The sidebar's dock on `route`, with a stand-in for the Bot's now-playing row.
-struct DockHost(dilla_desktop::router::Route);
+/// The sidebar's dock, with a stand-in for the Bot's now-playing row. The dock reads no route (R13): it is drawn on every
+/// route while the call is not idle.
+struct DockHost;
 
 impl Render for DockHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().children(voice::dock(
-            &self.0,
             |_, _| {
                 Some(
                     div()
@@ -142,7 +137,6 @@ impl Render for DockHost {
 /// now-playing section is drawn inside it, above the status row (spec, Now playing: "on top of the status section").
 #[gpui::test]
 fn the_dock_shows_on_every_route_in_a_call_and_holds_now_playing(cx: &mut TestAppContext) {
-    use dilla_desktop::router::Route;
     cx.update(dilla_desktop::install);
     cx.update(|cx| cx.set_reduce_motion(true));
     let idle = {
@@ -150,35 +144,18 @@ fn the_dock_shows_on_every_route_in_a_call_and_holds_now_playing(cx: &mut TestAp
         s.voice.call = OwnCall::default();
         Arc::new(s)
     };
-    for (s, route, shown) in [
-        (
-            state(3),
-            Route::Channel {
-                community: COMMUNITY,
-                channel: Some(VOICE),
-            },
-            true,
-        ),
-        (
-            state(3),
-            Route::Channel {
-                community: COMMUNITY,
-                channel: Some(ChannelId([2; 16])),
-            },
-            true,
-        ),
-        (state(3), Route::Dms, true),
-        (idle.clone(), Route::Dms, false),
-        (
-            idle,
-            Route::Channel {
-                community: COMMUNITY,
-                channel: Some(VOICE),
-            },
-            false,
-        ),
+    let joining = {
+        let mut s = (*state(3)).clone();
+        s.voice.call.phase = CallPhase::Joining;
+        Arc::new(s)
+    };
+    // `voice::dock` takes no route, so no route can hide it (the call's own stage included).
+    for (s, what, shown) in [
+        (state(3), "in a call", true),
+        (joining, "joining", true),
+        (idle, "idle", false),
     ] {
-        let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
+        let (_, vcx) = cx.add_window_view(|_, _| DockHost);
         vcx.update(|window, cx| {
             voice::sync(voice::wid(window), s, None, cx);
             window.refresh();
@@ -186,8 +163,8 @@ fn the_dock_shows_on_every_route_in_a_call_and_holds_now_playing(cx: &mut TestAp
         vcx.run_until_parked();
         let dock = vcx.debug_bounds("voice-dock");
         let music = vcx.debug_bounds("dock-music");
-        assert_eq!(dock.is_some(), shown, "the dock on {route:?}");
-        assert_eq!(music.is_some(), shown, "now playing on {route:?}");
+        assert_eq!(dock.is_some(), shown, "the dock {what}");
+        assert_eq!(music.is_some(), shown, "now playing {what}");
         if let (Some(dock), Some(music), Some(name)) =
             (dock, music, vcx.debug_bounds("voice-dock-name"))
         {
@@ -210,7 +187,7 @@ fn a_rejoin_through_idle_keeps_the_panel(cx: &mut TestAppContext) {
         next: Some(VOICE),
         ..OwnCall::default()
     };
-    let (_, vcx) = cx.add_window_view(|_, _| DockHost(dilla_desktop::router::Route::Dms));
+    let (_, vcx) = cx.add_window_view(|_, _| DockHost);
     vcx.update(|window, cx| {
         voice::sync(voice::wid(window), Arc::new(s), None, cx);
         window.refresh();
@@ -234,12 +211,7 @@ impl Render for PanelHost {
             .flex()
             .flex_col()
             .w(gpui::px(self.width))
-            .children(voice::dock(
-                &dilla_desktop::router::Route::Dms,
-                |_, _| None,
-                window,
-                cx,
-            ))
+            .children(voice::dock(|_, _| None, window, cx))
             .child(
                 div()
                     .id("after-panel")
@@ -489,7 +461,7 @@ fn the_call_panel_name_opens_the_call(cx: &mut TestAppContext) {
         ),
         (Arc::new(dm), Route::Dms, Route::Dm(DM), true),
     ] {
-        let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
+        let (_, vcx) = cx.add_window_view(|_, _| DockHost);
         let opened: Rc<std::cell::RefCell<Vec<Route>>> = Rc::default();
         let record = opened.clone();
         vcx.update(|window, cx| {

@@ -272,9 +272,9 @@ pub fn aside(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
 }
 
 /// Over the user panel: the voice panel (17) with now playing (21) as its top section (voice panel spec 2026-12-12), on
-/// every `route` while the call is not idle, the call's own stage included (R13).
-pub fn dock(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    voice::dock(route, bot_admin::now_playing, window, cx)
+/// every route while the call is not idle, the call's own stage included (R13).
+pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    voice::dock(bot_admin::now_playing, window, cx)
 }
 
 /// The modal surfaces over everything, in paint order: the create, join and invite dialogs (25), the search palette

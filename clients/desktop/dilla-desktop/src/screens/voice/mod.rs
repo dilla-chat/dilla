@@ -3286,10 +3286,8 @@ pub fn ping_text(ms: Option<u32>) -> Option<String> {
 
 /// The voice panel over the user panel (`slots::dock`), [`panel::draw`]'s: `music` (the Bot's now-playing section) on
 /// top, then the call's status row and its two actions. Drawn while [`dock_shown`]: from the join's start to the leave,
-/// on every route (R13: the call's own stage too); `_route` no longer hides it. `music` is asked for only when the panel
-/// is drawn.
+/// on every route (R13: the call's own stage too). `music` is asked for only when the panel is drawn.
 pub fn dock(
-    _route: &crate::router::Route,
     music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,

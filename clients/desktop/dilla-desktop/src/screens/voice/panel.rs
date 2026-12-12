@@ -442,6 +442,10 @@ fn status_block(
                 }
             });
     }
+    // R7: an inert panel has no handlers, so no details tooltip (its hover and Escape) either.
+    if !live {
+        return block.into_any_element();
+    }
     let rows = link_details(call)
         .into_iter()
         .map(|(key, value)| (SharedString::from(t(key)), SharedString::from(value)))
@@ -761,5 +765,48 @@ mod tests {
         once.observe(&at(CallPhase::Joining, None), t0 + Duration::from_secs(2));
         once.observe(&at(CallPhase::In, None), t2);
         assert_eq!(once.since(t2), Some(Duration::ZERO));
+    }
+
+    /// R7: an inert panel (`live == false`, a panel that is leaving) has no handlers: its status block shows no details
+    /// tooltip under the pointer, and nothing in it takes the focus from Tab.
+    #[gpui::test]
+    fn an_inert_panel_has_no_tooltip_and_no_tab_stops(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        struct Inert;
+        impl Render for Inert {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut state = AppState::default();
+                state.voice.call = call(CallPhase::In, Some(3), Some(0.0), false);
+                div()
+                    .on_action(|_: &crate::screens::FocusNext, window, cx| window.focus_next(cx))
+                    .w(px(m::PANEL_H * 3.0))
+                    .child(draw(&state, None, false, Instant::now(), window, cx))
+            }
+        }
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, vcx) = cx.add_window_view(|_, _| Inert);
+        vcx.run_until_parked();
+        let name = vcx
+            .debug_bounds("voice-dock-name")
+            .expect("the status block");
+        vcx.simulate_mouse_move(name.center(), None, gpui::Modifiers::none());
+        vcx.executor()
+            .advance_clock(dilla_desktop_ui::components::tooltip::SHOW_DELAY * 2);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("tip-details").is_none(),
+            "no details tooltip"
+        );
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|window, cx| window.focused(cx).is_none()),
+            "no Tab stop"
+        );
     }
 }
