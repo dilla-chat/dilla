@@ -28,6 +28,8 @@ No app is playing sound right now.
 Cancel
 Share
 Ada (you)
+Voice connected
+Lounge
 Ada
 Lounge
 AD

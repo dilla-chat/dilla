@@ -244,7 +244,7 @@ One curve: `--ease-out` = `cubic-bezier(0.16, 1, 0.3, 1)`.
 | press | 120ms (`--duration-press`) | `scale(.92-.96)` on buttons while pressed |
 | enter | 220ms (`--duration-normal`); 380ms (`--duration-enter`) for a message's rise | rows and messages rise 8px and fade in; lists stagger 40-60ms per item |
 | popover / dialog | 200-260ms (`--duration-popover` 200, `--duration-modal` 260) | from `translateY(-8px) scale(.985)` |
-| layout | 220-340ms (`--duration-normal` 220, `--duration-aside` 280, `--duration-dock` 340) | selection bar `scaleY`, aside width, category chevron |
+| layout | 220-340ms (`--duration-normal` 220, `--duration-aside` 280, `--duration-dock` 380) | selection bar `scaleY`, aside width, category chevron |
 | toggle | 240ms (`--duration-toggle`) | the switch knob |
 | badge | 450ms (`--duration-badge`) | pop with overshoot on unread, mention and reminder counts |
 | toast | 220ms (`--duration-toast`) | rise and scale in, out after 2.4s |

@@ -44,6 +44,7 @@
   --line-strong: #2A303A;
   --brand-ink: #FFFFFF;
   --hover-hi: #1A1E25;
+  --hover-action: #1F242C;
   --control-edge: #2A303A;
   --control-edge-field: #252A33;
   --control-edge-key: #3A404A;
@@ -197,7 +198,15 @@
   --duration-hover: 140ms;
   --duration-tab: 160ms;
   --duration-spin: 180ms;
-  --duration-dock: 340ms;
+  --duration-dock: 380ms;
+  --duration-dock-out: 220ms;
+  --duration-dock-row-delay: 60ms;
+  --duration-dock-row-stagger: 50ms;
+  --duration-dock-row-fade: 260ms;
+  --duration-dock-row-out: 100ms;
+  --duration-dock-pulse: 600ms;
+  --duration-dock-bar-stagger: 60ms;
+  --duration-dock-edge: 900ms;
   --duration-rail-badge: 500ms;
   --duration-popover: 200ms;
   --duration-switch: 140ms;
@@ -275,6 +284,7 @@
   --line-strong: #2A303A;
   --brand-ink: #FFFFFF;
   --hover-hi: #1A1E25;
+  --hover-action: #1F242C;
   --control-edge: #2A303A;
   --control-edge-field: #252A33;
   --control-edge-key: #3A404A;

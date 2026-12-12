@@ -28,6 +28,8 @@ Ctrl⇧M
 Deafen
 Ctrl⇧D
 Profile
+Voice connected
+Lounge
 MOVE TO
 Upstairs
 0

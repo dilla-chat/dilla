@@ -1,8 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { themes, TEXT_PAIRS, UI_PAIRS, CONTROL_EDGE_KEYS, CONTROL_EDGE_EXEMPT, structural, densities, type ThemeName } from './tokens.ts';
-import { contrastRatio } from './contrast.ts';
+import { contrastRatio, composite } from './contrast.ts';
 import { renderCss } from './css.ts';
+import { ICONS } from './icons.ts';
 
 const names = Object.keys(themes) as ThemeName[];
 
@@ -172,4 +173,30 @@ it('pins the Task 8 reaction tooltip shadow to the prototype', () => {
 it('ships one named theme while keeping the shared token catalog', () => {
   assert.deepStrictEqual(Object.keys(themes), ['signal']);
   assert.ok(Object.keys(themes.signal).length > 80);
+});
+
+describe('voice panel', () => {
+  it('voice panel: the hover fill and the motion durations', () => {
+    assert.strictEqual(themes.signal.hoverAction, '#1F242C');
+    assert.strictEqual(structural.motion.dock, '380ms');
+    assert.strictEqual(structural.motion.dockOut, '220ms');
+    assert.strictEqual(structural.motion.dockRowDelay, '60ms');
+    assert.strictEqual(structural.motion.dockRowStagger, '50ms');
+    assert.strictEqual(structural.motion.dockRowFade, '260ms');
+    assert.strictEqual(structural.motion.dockRowOut, '100ms');
+    assert.strictEqual(structural.motion.dockPulse, '600ms');
+    assert.strictEqual(structural.motion.dockBarStagger, '60ms');
+    assert.strictEqual(structural.motion.dockEdge, '900ms');
+  });
+  it('voice panel: accent on accentSoft over surface is at least 3:1', () => {
+    for (const n of names) assert.ok(contrastRatio(themes[n].accent, composite(themes[n].accentSoft, themes[n].surface)) >= 3);
+  });
+  it('voice panel: the new text and UI pairs are checked', () => {
+    const has = (a: ReadonlyArray<readonly string[]>, p: readonly string[]) => a.some((x) => x[0] === p[0] && x[1] === p[1]);
+    for (const p of [['ok', 'surface'], ['warn', 'surface'], ['danger', 'surface'], ['fg2', 'surface']]) assert.ok(has(TEXT_PAIRS, p), p.join());
+    for (const p of [['fgStrong', 'surfaceHi'], ['fg', 'hoverAction']]) assert.ok(has(UI_PAIRS, p), p.join());
+  });
+  it('voice panel: audio-lines is vendored', () => {
+    assert.ok('audio-lines' in ICONS);
+  });
 });

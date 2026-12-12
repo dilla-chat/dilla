@@ -559,6 +559,21 @@ test('bot_test_hosts_keep_their_data_on_disk_not_in_the_tmp_ram_disk', () => {
   }
 });
 
+test('the_desktop_extra_jobs_keep_bot_host_data_on_disk_too', () => {
+  // desktop-gpui runs as an extra job (extraEnv, not baseEnv): its Bot hosts wrote their wasm cache to /tmp/dw and
+  // failed with "disk quota exceeded" once other sessions had filled the /tmp RAM disk (voice panel ci:local).
+  const saved = process.env.DILLA_E2E_HOST_DATA_ROOT;
+  try {
+    delete process.env.DILLA_E2E_HOST_DATA_ROOT;
+    const env = new Runner({}, [], [], {}, {}).extraEnv('desktop-gpui');
+    assert.ok(env.GOTMPDIR, 'the extra job got no GOTMPDIR');
+    assert.equal(env.DILLA_E2E_HOST_DATA_ROOT, `${env.GOTMPDIR}/dw`);
+    assert.ok(!env.DILLA_E2E_HOST_DATA_ROOT.startsWith('/tmp/'), 'the Bot root is still on /tmp');
+  } finally {
+    if (saved === undefined) delete process.env.DILLA_E2E_HOST_DATA_ROOT; else process.env.DILLA_E2E_HOST_DATA_ROOT = saved;
+  }
+});
+
 // ---------------------------------------------------------------- the loopback-only namespace
 
 test('a_job_with_netnsFrom_runs_from_that_step_to_its_end_in_the_loopback_namespace', () => {

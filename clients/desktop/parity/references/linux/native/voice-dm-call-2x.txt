@@ -17,6 +17,8 @@ MI
 Ada (you)
 MC
 Mira
+Voice connected
+the call with Mira
 This is the start of your conversation.
 ›
 Message Mira

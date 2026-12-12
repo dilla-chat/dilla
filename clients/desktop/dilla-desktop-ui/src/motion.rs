@@ -468,15 +468,170 @@ pub fn fade_at(elapsed: Duration, run: Duration, curve: [f32; 4]) -> f32 {
 /// `d-pop` (`0% { scale(0.3) } 60% { scale(1.2) } 100% { scale(1) }`): the scale `elapsed` into `run`. The curve runs
 /// between each pair of keyframes, as CSS's `animation-timing-function` does. A run of zero is over at once.
 pub fn pop_at(elapsed: Duration, run: Duration, curve: [f32; 4]) -> f32 {
+    keyframe_pop(POP_FROM, POP_PEAK, POP_PEAK_AT, elapsed, run, curve)
+}
+
+/// A three-stop pop (`0% { from } peak_at { peak } 100% { 1 }`) `elapsed` into `run`, the curve running between each pair
+/// of stops. A run of zero is over at once (1).
+fn keyframe_pop(
+    from: f32,
+    peak: f32,
+    peak_at: f32,
+    elapsed: Duration,
+    run: Duration,
+    curve: [f32; 4],
+) -> f32 {
     if run.is_zero() {
         return 1.0;
     }
     let t = (elapsed.as_secs_f32() / run.as_secs_f32()).clamp(0.0, 1.0);
-    if t < POP_PEAK_AT {
-        POP_FROM + (POP_PEAK - POP_FROM) * cubic_bezier(curve, t / POP_PEAK_AT)
+    if t < peak_at {
+        from + (peak - from) * cubic_bezier(curve, t / peak_at)
     } else {
-        POP_PEAK + (1.0 - POP_PEAK) * cubic_bezier(curve, (t - POP_PEAK_AT) / (1.0 - POP_PEAK_AT))
+        peak + (1.0 - peak) * cubic_bezier(curve, (t - peak_at) / (1.0 - peak_at))
     }
+}
+
+// The voice panel's motion (docs/superpowers/specs/2026-12-12-voice-panel-design.md, "Motion"). Each `*_at` is pure: the
+// panel's timeline hands it the time since its event. Reduced motion passes zero runs (and no delay), and every function
+// then gives its settled value at once, so the panel is drawn at full height, or removed, with no stagger, swap, pop or line.
+
+/// How far a panel row starts below its place when it enters (Motion, Join 2: "starts 12px low and clear"), and sinks
+/// when it leaves.
+pub const PANEL_ROW_RISE_PX: f32 = 12.0;
+/// How far the now-playing row and bar start below their place (Motion, Now playing: "start 8px low and clear").
+pub const MUSIC_ROW_RISE_PX: f32 = 8.0;
+/// How far each label of the connected swap moves (Motion, Connected 1: "rises 6px").
+pub const LABEL_SWAP_PX: f32 = 6.0;
+
+/// The bar pop's keyframes (Motion, Connected 2: "scale Y 0.2 → 1.3 → 1"), the peak at 60 % as `d-pop`'s.
+const BAR_POP_FROM: f32 = 0.2;
+const BAR_POP_PEAK: f32 = 1.3;
+
+/// The share of the connected line's run spent drawing across (Motion, Connected 3: "the draw is the first 55 %").
+const HAIRLINE_DRAW: f32 = 0.55;
+
+/// The eased progress `elapsed` into `run` on `curve`, exactly 0 at the start and exactly 1 at and after the end (so the
+/// settled values compare equal). A run of zero is over at once.
+fn eased(elapsed: Duration, run: Duration, curve: [f32; 4]) -> f32 {
+    if run.is_zero() || elapsed >= run {
+        1.0
+    } else if elapsed.is_zero() {
+        0.0
+    } else {
+        cubic_bezier(curve, elapsed.as_secs_f32() / run.as_secs_f32())
+    }
+}
+
+/// The panel's (or the music section's) height `elapsed` into a run of `run` from `from` to `to` on `curve` (Motion, Join
+/// 1 and Leave: it grows over `dock` and shrinks over `dockOut` from wherever it is). A run of zero gives `to`.
+pub fn height_at(from: f32, to: f32, elapsed: Duration, run: Duration, curve: [f32; 4]) -> f32 {
+    from + (to - from) * eased(elapsed, run, curve)
+}
+
+/// A panel row entering (Motion, Join 2 and Now playing): its (opacity, offset down in px). Nothing moves until `delay`
+/// is over; then the opacity runs 0 → 1 over `fade` on CSS `ease-out` ([`CSS_EASE_OUT`]), and the offset runs `rise_px`
+/// → 0 over `rise` on `--ease-out`. Each part with a zero run is settled at once, whatever the delay.
+pub fn row_in_at(
+    elapsed: Duration,
+    delay: Duration,
+    rise: Duration,
+    fade: Duration,
+    rise_px: f32,
+) -> (f32, f32) {
+    let since = after(elapsed, delay);
+    let opacity = if fade.is_zero() {
+        1.0
+    } else {
+        eased(since, fade, CSS_EASE_OUT)
+    };
+    let offset = if rise.is_zero() {
+        0.0
+    } else {
+        rise_px * (1.0 - eased(since, rise, motion::EASE_OUT))
+    };
+    (opacity, offset)
+}
+
+/// A panel row leaving (Motion, Leave: "the rows fade out over 100ms (linear)"): its (opacity, offset down in px). The
+/// opacity runs 1 → 0 linearly over `fade`, the offset 0 → `rise_px` over `sink` on `--ease-out`. Zero runs give (0,
+/// `rise_px`).
+pub fn row_out_at(elapsed: Duration, fade: Duration, sink: Duration, rise_px: f32) -> (f32, f32) {
+    let opacity = if fade.is_zero() || elapsed >= fade {
+        0.0
+    } else {
+        1.0 - elapsed.as_secs_f32() / fade.as_secs_f32()
+    };
+    (opacity, rise_px * eased(elapsed, sink, motion::EASE_OUT))
+}
+
+/// The two labels of the connected swap at one moment: each one's opacity and offset down in px (negative is up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelSwap {
+    pub out_opacity: f32,
+    pub out_offset: f32,
+    pub in_opacity: f32,
+    pub in_offset: f32,
+}
+
+/// The label swap `elapsed` into `run` (Motion, Connected 1, over `motion::NORMAL`): "Connecting…" rises
+/// [`LABEL_SWAP_PX`] and fades out, "Voice connected" rises from [`LABEL_SWAP_PX`] below into place and fades in. The
+/// offsets are on `--ease-out`, the opacities on CSS `ease-out`. A run of zero shows only the incoming label, in place.
+pub fn label_swap_at(elapsed: Duration, run: Duration) -> LabelSwap {
+    let moved = eased(elapsed, run, motion::EASE_OUT);
+    let faded = eased(elapsed, run, CSS_EASE_OUT);
+    LabelSwap {
+        out_opacity: 1.0 - faded,
+        out_offset: -LABEL_SWAP_PX * moved,
+        in_opacity: faded,
+        in_offset: LABEL_SWAP_PX * (1.0 - moved),
+    }
+}
+
+/// One connected bar's vertical scale `elapsed` into its pop (Motion, Connected 2: 0.2 → 1.3 at 60 % → 1 over
+/// `motion::BADGE`), `curve` running per segment. Unlike [`pop_at`] (0.3 → 1.2 → 1). A run of zero gives 1.
+pub fn bar_pop_at(elapsed: Duration, run: Duration, curve: [f32; 4]) -> f32 {
+    keyframe_pop(BAR_POP_FROM, BAR_POP_PEAK, POP_PEAK_AT, elapsed, run, curve)
+}
+
+/// The connected line across the panel's top hairline (Motion, Connected 3: it draws left to right in the first 55 % of
+/// `dockEdge`, then fades): its (width fraction, opacity). At and after the end, and for a run of zero, it is (1, 0),
+/// which draws nothing.
+pub fn hairline_sweep_at(elapsed: Duration, run: Duration, curve: [f32; 4]) -> (f32, f32) {
+    if run.is_zero() || elapsed >= run {
+        return (1.0, 0.0);
+    }
+    let t = elapsed.as_secs_f32() / run.as_secs_f32();
+    if t < HAIRLINE_DRAW {
+        (cubic_bezier(curve, t / HAIRLINE_DRAW), 1.0)
+    } else {
+        (
+            1.0,
+            1.0 - cubic_bezier(curve, (t - HAIRLINE_DRAW) / (1.0 - HAIRLINE_DRAW)),
+        )
+    }
+}
+
+/// `content` in a box `height` px tall that clips it, aligned to its top at its natural height (Motion, Join 1: "The
+/// panel is clipped, its content is aligned to its top and keeps its full height"), so a growing height reveals it from
+/// the top down.
+pub fn clipped_height(content: impl IntoElement, height: f32) -> gpui::Div {
+    div()
+        .h(px(height.max(0.0)))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .justify_start()
+        .child(div().flex_none().child(content))
+}
+
+/// `el` drawn at `opacity` and `offset` px below its place (its layout does not move), as a row's `*_at` gives them; at
+/// (1, 0) it is returned untouched.
+pub fn offset_style<E: Styled>(el: E, opacity: f32, offset: f32) -> E {
+    if opacity == 1.0 && offset == 0.0 {
+        return el;
+    }
+    el.relative().top(px(offset)).opacity(opacity)
 }
 
 /// `el` entering by `at`'s keyframe over `run` on `--ease-out`, once for as long as it stays drawn at `id`'s place: it
@@ -1809,5 +1964,231 @@ mod tests {
         assert_eq!(r.touch("other".into(), later), Duration::from_secs(1));
         r.clear();
         assert!(r.is_empty());
+    }
+
+    // The voice panel's motion (docs/superpowers/specs/2026-12-12-voice-panel-design.md, Motion).
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The panel's height runs from its start to its end on the curve, never back, and a zero run is at its end.
+    #[test]
+    fn height_runs_from_its_start_to_its_end() {
+        let run = ms(380);
+        assert_eq!(height_at(0.0, 1.0, ms(0), run, motion::EASE_OUT), 0.0);
+        assert!(near(height_at(0.0, 1.0, run, run, motion::EASE_OUT), 1.0));
+        assert_eq!(height_at(0.4, 0.0, ms(0), ms(220), motion::EASE_OUT), 0.4);
+        let mut last = -1.0;
+        for i in 0..=20 {
+            let h = height_at(
+                0.0,
+                1.0,
+                run.mul_f32(i as f32 / 20.0),
+                run,
+                motion::EASE_OUT,
+            );
+            assert!(h >= last, "monotonic at sample {i}: {h} < {last}");
+            last = h;
+        }
+        assert_eq!(
+            height_at(0.0, 95.0, ms(0), Duration::ZERO, motion::EASE_OUT),
+            95.0
+        );
+        assert_eq!(
+            height_at(95.0, 0.0, ms(0), Duration::ZERO, motion::EASE_OUT),
+            0.0
+        );
+    }
+
+    /// The status row holds 12px low and clear until its delay is over, is opaque once its fade is, and in place once
+    /// its rise is; the action row, 50ms later, has not started when the status row has.
+    #[test]
+    fn the_status_row_waits_for_its_delay_then_rises_12px() {
+        let (delay, rise, fade) = (ms(60), ms(380), ms(260));
+        assert_eq!(
+            row_in_at(ms(59), delay, rise, fade, PANEL_ROW_RISE_PX),
+            (0.0, 12.0)
+        );
+        assert!(near(
+            row_in_at(ms(60 + 260), delay, rise, fade, PANEL_ROW_RISE_PX).0,
+            1.0
+        ));
+        assert!(near(
+            row_in_at(ms(60 + 380), delay, rise, fade, PANEL_ROW_RISE_PX).1,
+            0.0
+        ));
+        assert_eq!(
+            row_in_at(ms(100), ms(110), rise, fade, PANEL_ROW_RISE_PX),
+            (0.0, 12.0)
+        );
+        // The opacity is on CSS `ease-out`, the offset on `--ease-out`.
+        let (o, y) = row_in_at(ms(60 + 130), delay, rise, fade, PANEL_ROW_RISE_PX);
+        assert!(near(o, cubic_bezier(CSS_EASE_OUT, 0.5)));
+        assert!(near(
+            y,
+            12.0 * (1.0 - cubic_bezier(motion::EASE_OUT, 130.0 / 380.0))
+        ));
+    }
+
+    /// A leaving row fades linearly over its 100ms and sinks to its rise distance.
+    #[test]
+    fn a_row_leaves_by_fading_in_100ms_and_sinking() {
+        assert!(near(
+            row_out_at(ms(50), ms(100), ms(220), PANEL_ROW_RISE_PX).0,
+            0.5
+        ));
+        assert_eq!(
+            row_out_at(ms(100), ms(100), ms(220), PANEL_ROW_RISE_PX).0,
+            0.0
+        );
+        assert!(near(
+            row_out_at(ms(220), ms(100), ms(220), PANEL_ROW_RISE_PX).1,
+            12.0
+        ));
+        assert_eq!(
+            row_out_at(ms(0), ms(100), ms(220), PANEL_ROW_RISE_PX),
+            (1.0, 0.0)
+        );
+    }
+
+    /// The outgoing label rises 6px out and fades; the incoming one rises 6px into place and fades in.
+    #[test]
+    fn the_label_swap_crosses_6px() {
+        let run = ms(220);
+        let s = label_swap_at(ms(0), run);
+        assert_eq!((s.out_opacity, s.out_offset), (1.0, 0.0));
+        assert_eq!((s.in_opacity, s.in_offset), (0.0, 6.0));
+        let s = label_swap_at(run, run);
+        assert!(near(s.out_opacity, 0.0) && near(s.out_offset, -6.0));
+        assert!(near(s.in_opacity, 1.0) && near(s.in_offset, 0.0));
+        let s = label_swap_at(ms(110), run);
+        assert!(near(s.in_opacity, cubic_bezier(CSS_EASE_OUT, 0.5)));
+        assert!(near(
+            s.out_offset,
+            -6.0 * cubic_bezier(motion::EASE_OUT, 0.5)
+        ));
+    }
+
+    /// The bars pop from a fifth to 1.3 at 60 % and settle at 1; `pop_at` keeps its own keyframes.
+    #[test]
+    fn the_bar_pop_overshoots_to_1_3() {
+        let run = ms(450);
+        assert!(near(bar_pop_at(ms(0), run, motion::EASE_OUT), 0.2));
+        assert!(near(
+            bar_pop_at(run.mul_f32(0.6), run, motion::EASE_OUT),
+            1.3
+        ));
+        assert!(near(bar_pop_at(run, run, motion::EASE_OUT), 1.0));
+        assert!(near(pop_at(ms(0), run, motion::EASE_OUT), 0.3));
+        assert!(near(pop_at(run.mul_f32(0.6), run, motion::EASE_OUT), 1.2));
+        assert!(near(pop_at(run, run, motion::EASE_OUT), 1.0));
+    }
+
+    /// The connected line draws across in the first 55 % of its run, then fades out.
+    #[test]
+    fn the_hairline_draws_in_55_percent_then_fades() {
+        let run = ms(900);
+        let (w, o) = hairline_sweep_at(ms(0), run, motion::EASE_OUT);
+        assert!(near(w, 0.0) && near(o, 1.0));
+        let (w, o) = hairline_sweep_at(ms(495), run, motion::EASE_OUT);
+        assert!(near(w, 1.0) && near(o, 1.0));
+        assert_eq!(hairline_sweep_at(run, run, motion::EASE_OUT), (1.0, 0.0));
+        assert_eq!(
+            hairline_sweep_at(ms(2000), run, motion::EASE_OUT),
+            (1.0, 0.0)
+        );
+        assert_eq!(
+            hairline_sweep_at(ms(0), Duration::ZERO, motion::EASE_OUT),
+            (1.0, 0.0)
+        );
+    }
+
+    /// The reduced-motion contract: every panel function given zero runs is at its end value at once, whatever the
+    /// elapsed time and the delay.
+    #[test]
+    fn every_panel_function_is_settled_for_a_zero_run() {
+        let z = Duration::ZERO;
+        for elapsed in [z, ms(1), ms(10_000)] {
+            assert_eq!(height_at(0.0, 153.0, elapsed, z, motion::EASE_OUT), 153.0);
+            assert_eq!(height_at(153.0, 0.0, elapsed, z, motion::EASE_OUT), 0.0);
+            for delay in [z, ms(110)] {
+                assert_eq!(
+                    row_in_at(elapsed, delay, z, z, PANEL_ROW_RISE_PX),
+                    (1.0, 0.0)
+                );
+                assert_eq!(
+                    row_in_at(elapsed, delay, z, z, MUSIC_ROW_RISE_PX),
+                    (1.0, 0.0)
+                );
+            }
+            assert_eq!(row_out_at(elapsed, z, z, PANEL_ROW_RISE_PX), (0.0, 12.0));
+            assert_eq!(
+                label_swap_at(elapsed, z),
+                LabelSwap {
+                    out_opacity: 0.0,
+                    out_offset: -LABEL_SWAP_PX,
+                    in_opacity: 1.0,
+                    in_offset: 0.0,
+                }
+            );
+            assert_eq!(bar_pop_at(elapsed, z, motion::EASE_OUT), 1.0);
+            assert_eq!(hairline_sweep_at(elapsed, z, motion::EASE_OUT), (1.0, 0.0));
+        }
+    }
+
+    /// The panel's rise distances are the spec's: 12px for its rows, 8px for the music row, 6px for the label swap.
+    #[test]
+    fn the_panel_rise_distances_are_the_specs() {
+        assert_eq!(
+            (PANEL_ROW_RISE_PX, MUSIC_ROW_RISE_PX, LABEL_SWAP_PX),
+            (12.0, 8.0, 6.0)
+        );
+    }
+
+    /// `offset_style` leaves a settled element as it is, and moves and fades one that is not.
+    #[test]
+    fn offset_style_leaves_a_settled_element_untouched() {
+        let mut settled = offset_style(div(), 1.0, 0.0);
+        assert_eq!(*settled.style(), gpui::StyleRefinement::default());
+        let mut moving = offset_style(div(), 0.5, 6.0);
+        assert_eq!(moving.style().opacity, Some(0.5));
+        assert_ne!(*moving.style(), gpui::StyleRefinement::default());
+    }
+
+    /// `clipped_height` is the given height and clips its content, which keeps its full height and sits at the box's top
+    /// (Motion, Join 1: "aligned to its top"): a growing height reveals the content from the top down.
+    #[gpui::test]
+    fn clipped_height_keeps_its_content_at_the_top(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, InteractiveElement, Render, Window};
+        struct ClipHost(f32);
+        impl Render for ClipHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().pt(px(30.0)).flex().flex_col().child(
+                    clipped_height(
+                        div()
+                            .debug_selector(|| "clip-content".to_owned())
+                            .w(px(244.0))
+                            .h(px(95.0)),
+                        self.0,
+                    )
+                    .debug_selector(|| "clip-box".to_owned()),
+                )
+            }
+        }
+        for height in [0.0, 40.0, 95.0] {
+            let (_, vcx) = cx.add_window_view(move |_, _| ClipHost(height));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let clip = vcx.debug_bounds("clip-box").expect("the box");
+            let content = vcx.debug_bounds("clip-content").expect("the content");
+            assert_eq!(f32::from(clip.size.height), height);
+            assert_eq!(
+                f32::from(content.size.height),
+                95.0,
+                "full height at {height}"
+            );
+            assert_eq!(content.top(), clip.top(), "top aligned at {height}");
+        }
     }
 }

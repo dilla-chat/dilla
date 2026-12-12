@@ -274,20 +274,27 @@ export class Runner {
   extraEnv(id) {
     const env = { ...process.env, DILLA_INCONCLUSIVE_FILE: this.inconclusiveFile(id) };
     delete env.GITHUB_ACTIONS;
+    // The desktop extra jobs start Bot test hosts too: their data goes on disk like the workflow jobs' (diskTmp).
+    this.diskTmp(env);
     return env;
+  }
+
+  /** Puts Go's temp files and the Bot test hosts' data on a short disk-backed root, in place of the /tmp RAM disk. */
+  diskTmp(env) {
+    const tmp = goTmpDir({ env: process.env, uid: process.getuid?.() ?? 0, exists: existsSync });
+    if (!tmp) return;
+    if (!this.goTmpMade) { mkdirSync(tmp, { recursive: true }); this.goTmpMade = true; }
+    env.GOTMPDIR = tmp;
+    // The Bot test hosts' data and sockets (default /tmp/dw) go on the same short disk-backed root: a full /tmp RAM
+    // disk fails their SQLite with "disk I/O error", and their wasm cache with "disk quota exceeded". The host makes
+    // `dw` itself, 0700. (scrubEnv drops a caller's DILLA_.)
+    env.DILLA_E2E_HOST_DATA_ROOT = `${tmp}/dw`;
   }
 
   baseEnv(job) {
     const env = {};
     Object.assign(env, scrubEnv(process.env));
-    const tmp = goTmpDir({ env: process.env, uid: process.getuid?.() ?? 0, exists: existsSync });
-    if (tmp) {
-      if (!this.goTmpMade) { mkdirSync(tmp, { recursive: true }); this.goTmpMade = true; }
-      env.GOTMPDIR = tmp;
-      // The Bot test hosts' data and sockets (default /tmp/dw) go on the same short disk-backed root: a full /tmp RAM
-      // disk fails their SQLite with "disk I/O error". The host makes `dw` itself, 0700. (scrubEnv drops a caller's DILLA_.)
-      env.DILLA_E2E_HOST_DATA_ROOT = `${tmp}/dw`;
-    }
+    this.diskTmp(env);
     const ctx = { root: ROOT, runnerTemp: RUNNER_TEMP, jobName: job.name, matrix: job.matrix };
     Object.assign(env, {
       CI: 'true', GITHUB_WORKSPACE: ROOT, RUNNER_TEMP, RUNNER_OS: 'Linux', RUNNER_ARCH: process.arch === 'arm64' ? 'ARM64' : 'X64', GITHUB_JOB: job.name,

@@ -106,11 +106,12 @@ pub enum IconName {
     Repeat,
     TimerOff,
     Printer,
+    AudioLines,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 100] = [
+    pub const ALL: [IconName; 101] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -211,6 +212,7 @@ impl IconName {
         IconName::Repeat,
         IconName::TimerOff,
         IconName::Printer,
+        IconName::AudioLines,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -316,6 +318,7 @@ impl IconName {
             IconName::Repeat => "repeat",
             IconName::TimerOff => "timer-off",
             IconName::Printer => "printer",
+            IconName::AudioLines => "audio-lines",
         }
     }
 
@@ -422,6 +425,7 @@ impl IconName {
             IconName::Repeat => "icons/repeat.svg",
             IconName::TimerOff => "icons/timer-off.svg",
             IconName::Printer => "icons/printer.svg",
+            IconName::AudioLines => "icons/audio-lines.svg",
         }
     }
 
@@ -528,6 +532,7 @@ impl IconName {
             IconName::Repeat => include_bytes!("../assets/icons/repeat.svg"),
             IconName::TimerOff => include_bytes!("../assets/icons/timer-off.svg"),
             IconName::Printer => include_bytes!("../assets/icons/printer.svg"),
+            IconName::AudioLines => include_bytes!("../assets/icons/audio-lines.svg"),
         }
     }
 }

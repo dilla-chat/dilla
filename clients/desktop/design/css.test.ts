@@ -120,7 +120,7 @@ describe('renderCss', () => {
     assert.ok(css.includes('--duration-hover: 140ms;'));
     assert.ok(css.includes('--duration-tab: 160ms;'));
     assert.ok(css.includes('--duration-spin: 180ms;'));
-    assert.ok(css.includes('--duration-dock: 340ms;'));
+    assert.ok(css.includes('--duration-dock: 380ms;'));
     assert.ok(css.includes('--duration-rail-badge: 500ms;'));
     assert.ok(css.includes('--text-meta: 0.65625rem;'));
     assert.ok(css.includes('--text-title: 1.1875rem;'));

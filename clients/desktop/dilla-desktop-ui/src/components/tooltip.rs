@@ -87,6 +87,45 @@ fn tip_box(label: SharedString, chord: &str) -> Div {
     root
 }
 
+/// The details tooltip's width (voice panel spec, "Connection details": "the existing `Tooltip`, 200px wide").
+pub const DETAILS_W: f32 = 200.0;
+/// The tooltip box's side and top/bottom padding (`.d-tooltip`: 4px 8px) and its 16px lines.
+const TIP_PAD_X: f32 = 8.0;
+const TIP_PAD_Y: f32 = 4.0;
+const TIP_LINE: f32 = 16.0;
+
+/// The details tooltip's box: [`DETAILS_W`] wide, one row per `(label, value)`, the label left in `--fg-2` and the value
+/// right in `--fg`, 11px on 16px lines, in the tooltip's own box (fill, edge, radius, shadow).
+fn details_box(rows: &[(SharedString, SharedString)]) -> Div {
+    div()
+        .debug_selector(|| "tip-details".to_owned())
+        .flex()
+        .flex_col()
+        .w(px(DETAILS_W))
+        .px(px(TIP_PAD_X))
+        .py(px(TIP_PAD_Y))
+        .bg(color::SURFACE_2)
+        .border_1()
+        .border_color(color::LINE_STRONG)
+        .rounded(radius::MD)
+        .shadow(shadow_1())
+        .children(rows.iter().enumerate().map(|(i, (label, value))| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(px(TIP_PAD_X))
+                .child(
+                    line(label.clone(), text::XS, TIP_LINE, color::FG_2)
+                        .ellipsis()
+                        .probe(format!("tip-row-label-{i}")),
+                )
+                .child(
+                    line(value.clone(), text::XS, TIP_LINE, color::FG)
+                        .probe(format!("tip-row-value-{i}")),
+                )
+        }))
+}
+
 /// The tooltip fading in as `.d-tooltip` does (Tooltip.css:9: `d-fade` over `--duration-press`, the CSS's default curve),
 /// each time it is shown (a hidden tooltip is no element, so its state ends with it).
 fn fade(tip: Div, id: impl Into<ElementId>, cx: &App) -> AnyElement {
@@ -156,6 +195,12 @@ pub struct WithTooltip {
     placement: Placement,
     delay: Duration,
     child: AnyElement,
+    /// The details rows ([`WithTooltip::rows`]): drawn in place of the label.
+    rows: Option<Vec<(SharedString, SharedString)>>,
+    /// Whether the control holds the focus ([`WithTooltip::focus`]); `None`: the focus shows no tooltip.
+    focused: Option<bool>,
+    /// The wrapper fills a flex row and may shrink below its content ([`WithTooltip::fill`]).
+    fill: bool,
 }
 
 impl WithTooltip {
@@ -172,7 +217,32 @@ impl WithTooltip {
             placement: Placement::Top,
             delay: SHOW_DELAY,
             child: child.into_any_element(),
+            rows: None,
+            focused: None,
+            fill: false,
         }
+    }
+
+    /// A details tooltip: a [`DETAILS_W`]-wide box with one row per `(label, value)` in place of the label (the voice
+    /// panel's connection details).
+    pub fn rows(mut self, rows: Vec<(SharedString, SharedString)>) -> Self {
+        self.rows = Some(rows);
+        self
+    }
+
+    /// WCAG 1.4.13: the control's keyboard focus (`focused`: it holds the focus now) shows the tooltip too, [`SHOW_DELAY`]
+    /// after the focus arrives, as a reaction chip's does; Escape dismisses it until the focus leaves and comes back. A
+    /// click's focus shows none (the pointer's own tooltip is the hover's).
+    pub fn focus(mut self, focused: bool) -> Self {
+        self.focused = Some(focused);
+        self
+    }
+
+    /// The wrapper takes the rest of its flex row and may shrink below its content (`flex: 1; min-width: 0`), so a long
+    /// text inside it can be cut.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
     }
 
     /// How long the pointer rests before the tooltip shows ([`SHOW_DELAY`] unless set).
@@ -191,7 +261,15 @@ impl RenderOnce for WithTooltip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fade_id = (self.id.clone(), "tip-fade");
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| TipState::default());
-        let shown = state.read(cx).shown;
+        let focus_tip = self.focused.map(|focused| {
+            let st = window.use_keyed_state((self.id.clone(), "focus-tip"), cx, |_, _| {
+                super::reactions::bar::FocusTipState::default()
+            });
+            let shown = super::reactions::bar::track_focus_tip(&st, focused, window, cx);
+            (st, shown)
+        });
+        let focus_shown = focus_tip.as_ref().is_some_and(|(_, shown)| *shown);
+        let shown = state.read(cx).shown || focus_shown;
         let (on_hover, on_press) = (state.clone(), state);
         let delay = self.delay;
         let mut root = div()
@@ -231,9 +309,28 @@ impl RenderOnce for WithTooltip {
                 });
             })
             .child(self.child);
+        if self.fill {
+            root = root.flex().flex_1().min_w_0();
+        }
+        if let Some((focus_state, _)) = focus_tip {
+            // Escape dismisses a shown focus tooltip (WCAG 1.4.13) and goes no further.
+            root = root.on_key_down(move |event, _, cx| {
+                if event.keystroke.key == "escape" && focus_state.read(cx).shown {
+                    focus_state.update(cx, |st, cx| {
+                        st.shown = false;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            });
+        }
         if shown {
+            let tip = match &self.rows {
+                Some(rows) => details_box(rows),
+                None => tip_box(self.label, &self.chord),
+            };
             root = root.child(TipLayer {
-                tip: Some(fade(tip_box(self.label, &self.chord), fade_id, cx)),
+                tip: Some(fade(tip, fade_id, cx)),
                 placement: self.placement,
             });
         }
@@ -373,6 +470,83 @@ mod tests {
             place(b(10., 100., 20., 20.), tip, view, Placement::Right),
             point(px(36.), px(97.))
         );
+    }
+
+    /// The voice panel's connection details: a 200px box, each row's label at its left padding and its value at its right.
+    #[gpui::test]
+    fn details_rows_are_200_wide_with_label_and_value(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(20.0)).child(details_box(&[
+                    ("Ping".into(), "3 ms".into()),
+                    ("Packet loss".into(), "0 %".into()),
+                ]))
+            }
+        }
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let tip = vcx.debug_bounds("tip-details").expect("the box");
+        assert_eq!(f32::from(tip.size.width), DETAILS_W);
+        // Inside the 1px edge and the side padding.
+        let inner = 1.0 + TIP_PAD_X;
+        for i in 0..2 {
+            let label = vcx
+                .debug_bounds(format!("tip-row-label-{i}").leak())
+                .expect("a label");
+            let value = vcx
+                .debug_bounds(format!("tip-row-value-{i}").leak())
+                .expect("a value");
+            assert_eq!(f32::from(label.left() - tip.left()), inner, "row {i}");
+            assert_eq!(f32::from(tip.right() - value.right()), inner, "row {i}");
+            assert_eq!(f32::from(value.size.height), TIP_LINE);
+            assert_eq!(label.top(), value.top());
+        }
+    }
+
+    /// Keyboard focus on the control shows its tooltip after [`SHOW_DELAY`]; Escape hides it; a pointer-free focus that
+    /// never arrives shows none.
+    #[gpui::test]
+    fn keyboard_focus_shows_the_tooltip_and_escape_hides_it(cx: &mut gpui::TestAppContext) {
+        struct Host(gpui::FocusHandle);
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let focused = self.0.is_focused(window);
+                div().p(px(60.0)).child(
+                    WithTooltip::new(
+                        "tip",
+                        "",
+                        &[],
+                        div().track_focus(&self.0).w(px(40.0)).h(px(20.0)),
+                    )
+                    .rows(vec![("Ping".into(), "3 ms".into())])
+                    .focus(focused),
+                )
+            }
+        }
+        let (host, vcx) = cx.add_window_view(|_, cx| Host(cx.focus_handle().tab_stop(true)));
+        vcx.run_until_parked();
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            vcx.debug_bounds("tip-details").is_some()
+        };
+        assert!(!shown(vcx), "no focus, no tooltip");
+        // Focus that the keyboard brought (the app binds Tab to the next stop; here a key, then the focus moves).
+        vcx.simulate_keystrokes("a");
+        let handle = host.read_with(vcx, |h, _| h.0.clone());
+        vcx.update(|window, cx| handle.focus(window, cx));
+        vcx.run_until_parked();
+        assert!(!shown(vcx), "not before the delay");
+        vcx.executor().advance_clock(SHOW_DELAY);
+        vcx.run_until_parked();
+        assert!(shown(vcx), "the keyboard's focus shows it");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!shown(vcx), "Escape hides it");
     }
 
     #[test]
