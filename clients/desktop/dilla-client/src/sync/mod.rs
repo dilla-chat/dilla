@@ -2107,10 +2107,28 @@ impl Engine {
         channel: Gid,
         text_group: Option<Gid>,
     ) -> Result<Gid, SyncError> {
+        // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]), and the
+        // group its last join step worked on: a stop closes that report as the open ends ([`end_open`]).
+        let mut resyncing = false;
+        let mut group = None;
+        let steps = self
+            .open_channel_steps(community, channel, text_group, &mut resyncing, &mut group)
+            .await;
+        end_open(self, steps, resyncing, group).await
+    }
+
+    /// [`Self::open_channel_flow`]'s steps. `group` is set to the group of each join step ([`open_row`],
+    /// [`open_afresh`]) before it is taken, for the resyncing report `resyncing` tracks.
+    async fn open_channel_steps(
+        self: &Arc<Self>,
+        community: Option<Gid>,
+        channel: Gid,
+        text_group: Option<Gid>,
+        resyncing: &mut bool,
+        group: &mut Option<Gid>,
+    ) -> Result<Gid, SyncError> {
         let mut text_group = text_group;
         let mut joins = 0u32;
-        // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]).
-        let mut resyncing = false;
         let mut registrations = 0u32;
         let policy = self.instance.policy_version;
         let expected = |g: Gid| ExpectedGroup {
@@ -2143,7 +2161,8 @@ impl Engine {
                         channel_id: local.target_id,
                         policy_version: policy,
                     };
-                    match open_row(self, local.state, eg, &mut joins, &mut resyncing).await? {
+                    *group = Some(g);
+                    match open_row(self, local.state, eg, &mut joins, resyncing).await? {
                         JoinStep::Joined => return Ok(g),
                         JoinStep::Again => continue,
                     }
@@ -2160,7 +2179,8 @@ impl Engine {
                 continue;
             }
             if let Some(g) = text_group {
-                match open_afresh(self, expected(g), &mut joins, &mut resyncing).await? {
+                *group = Some(g);
+                match open_afresh(self, expected(g), &mut joins, resyncing).await? {
                     JoinStep::Joined => return Ok(g),
                     JoinStep::Again => continue,
                 }
@@ -2999,6 +3019,9 @@ pub(crate) trait JoinPort: Send + Sync + 'static {
     fn resync_started(&self, g: Gid);
     /// That rejoin ended: in the group again (`None`), or refused for good (`Some`, the refusal).
     async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>);
+    /// That rejoin was stopped before it ended ([`end_open`]): the resyncing report is withdrawn, neither member nor
+    /// refused.
+    async fn resync_withdrawn(&self, g: Gid);
 }
 
 #[async_trait::async_trait]
@@ -3078,6 +3101,12 @@ impl JoinPort for Arc<Engine> {
             // A needs-resync row has no live outbox to fail (resync_group fails one only for an active row).
             Some(e) => self.resync_refused(g, e).await,
         }
+    }
+
+    /// Published as member: that drops the open's resyncing flag, so the channel reads its row again (needs resync, or
+    /// none, for the next ready's join to take up) instead of showing resyncing with no open working on it.
+    async fn resync_withdrawn(&self, g: Gid) {
+        self.report_membership(g, Membership::Member);
     }
 }
 
@@ -3242,7 +3271,7 @@ async fn open_resync<P: JoinPort>(
 
 /// The open's step when the channel has no row to work on: the named group is joined afresh ([`join_named`]). If this
 /// open reported the group resyncing ([`open_resync`]) and the row then went (gone, or never finished), that report
-/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it for the next ready.
+/// closes here: member when the fresh join took, not-member when it is refused. A stop leaves it to [`end_open`].
 async fn open_afresh<P: JoinPort>(
     port: &P,
     eg: ExpectedGroup,
@@ -3265,6 +3294,22 @@ async fn open_afresh<P: JoinPort>(
             Err(e)
         }
     }
+}
+
+/// The end of an opened channel's flow: `result` is its answer, unchanged. A stopped open that reported `group`
+/// resyncing and never closed that report (`resyncing`: a stop inside [`open_resync`] or [`open_afresh`], or at the top
+/// of the open's loop after a step that waited) withdraws it, so the channel is not left shown as resyncing with no open
+/// working on it until the next ready. Every other ending closed the report in the step that ended it.
+async fn end_open<P: JoinPort>(
+    port: &P,
+    result: Result<Gid, SyncError>,
+    resyncing: bool,
+    group: Option<Gid>,
+) -> Result<Gid, SyncError> {
+    if let (Err(SyncError::Stopped), true, Some(g)) = (&result, resyncing, group) {
+        port.resync_withdrawn(g).await;
+    }
+    result
 }
 
 /// The open's step over the channel's local row in `state` 2 (active) or 3 (needs resync). `resyncing` is the open's

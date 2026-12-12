@@ -14,8 +14,9 @@ use super::api::{Api, ApiError, CoreHandle, InstanceInfo, with_core};
 use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
-    JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, epoch_moved,
-    group_info_epoch, join_named, join_one_again, join_retry, open_afresh, open_row, wait_unfrozen,
+    JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, end_open,
+    epoch_moved, group_info_epoch, join_named, join_one_again, join_retry, open_afresh,
+    open_resync, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -512,6 +513,9 @@ struct Script {
     welcome_in_background: bool,
     active: std::sync::atomic::AtomicBool,
     staged: std::sync::atomic::AtomicBool,
+    /// The engine stops right after the first `POST resync` ([`JoinPort::join_stopped`] answers true from then on).
+    stop_at_post: bool,
+    stopped: std::sync::atomic::AtomicBool,
     steps: Mutex<Vec<String>>,
 }
 
@@ -527,6 +531,8 @@ impl Script {
             welcome_in_background: false,
             active: std::sync::atomic::AtomicBool::new(false),
             staged: std::sync::atomic::AtomicBool::new(false),
+            stop_at_post: false,
+            stopped: std::sync::atomic::AtomicBool::new(false),
             steps: Mutex::new(Vec::new()),
         }
     }
@@ -547,7 +553,7 @@ impl Script {
 #[async_trait::async_trait]
 impl JoinPort for Script {
     fn join_stopped(&self) -> bool {
-        false
+        self.stopped.load(Ordering::Acquire)
     }
 
     async fn read_group_info(&self, _: [u8; 16]) -> Result<Vec<u8>, ApiError> {
@@ -595,6 +601,9 @@ impl JoinPort for Script {
             "only a staged commit is posted"
         );
         self.step("post".into());
+        if self.stop_at_post {
+            self.stopped.store(true, Ordering::Release);
+        }
         let _ = body;
         let next = self.posts.lock().unwrap().pop_front();
         next.unwrap_or_else(|| (self.then)())
@@ -645,6 +654,10 @@ impl JoinPort for Script {
             }
             .into(),
         );
+    }
+
+    async fn resync_withdrawn(&self, _: [u8; 16]) {
+        self.step("withdrawn".into());
     }
 }
 
@@ -960,6 +973,80 @@ async fn a_needs_resync_open_refused_for_good_is_not_member() {
         1,
         "reported resyncing once per open: {steps:?}"
     );
+}
+
+/// The group of the stop tests.
+const G: [u8; 16] = [9; 16];
+
+/// Review minor (alpha.32, R6): an open that reported the group resyncing and was then stopped withdraws that report as
+/// it ends, so the channel reads its row again instead of showing resyncing until the next ready. The stop is still the
+/// open's answer.
+#[tokio::test]
+async fn a_stopped_open_withdraws_its_resyncing_report() {
+    let port = Script::new(|_| 10);
+    let answer = end_open(&port, Err(SyncError::Stopped), true, Some(G)).await;
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert_eq!(port.steps(), ["withdrawn"]);
+}
+
+/// A stopped open that reported nothing withdraws nothing.
+#[tokio::test]
+async fn a_stopped_open_without_a_report_withdraws_nothing() {
+    let port = Script::new(|_| 10);
+    let answer = end_open(&port, Err(SyncError::Stopped), false, Some(G)).await;
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert!(port.steps().is_empty(), "{:?}", port.steps());
+}
+
+/// An open that ended any other way closed its report in the step that ended it ([`open_row`], [`open_resync`],
+/// [`open_afresh`]): `end_open` adds nothing and answers the result unchanged.
+#[tokio::test]
+async fn an_open_that_ends_otherwise_leaves_the_report_to_its_step() {
+    let port = Script::new(|_| 10);
+    let answer = end_open(&port, Ok(G), true, Some(G)).await;
+    assert!(matches!(answer, Ok(g) if g == G), "{answer:?}");
+    let not_member = SyncError::Api(ApiError::local(0, "E_NOT_MEMBER", "the resync was refused"));
+    let answer = end_open(&port, Err(not_member), true, Some(G)).await;
+    assert!(
+        matches!(&answer, Err(e) if e.code() == "E_NOT_MEMBER"),
+        "{answer:?}"
+    );
+    assert!(port.steps().is_empty(), "{:?}", port.steps());
+}
+
+/// A needs-resync open stopped while it waits out a freeze answers `Stopped` and keeps its report open
+/// (`resyncing` set): closing it is [`end_open`]'s, which the open's flow runs on that answer.
+#[tokio::test(start_paused = true)]
+async fn a_stop_inside_a_needs_resync_open_keeps_the_report_for_end_open() {
+    let mut port = Script::new(|_| 5);
+    port.stop_at_post = true;
+    port.posts.lock().unwrap().push_back(Err(
+        match refused(425, "E_COMMIT_REQUIRED", Some(2_000)) {
+            SyncError::Api(e) => e,
+            _ => unreachable!(),
+        },
+    ));
+    let eg = ExpectedGroup {
+        group_id: G,
+        community_id: None,
+        channel_id: [7; 16],
+        policy_version: 1,
+    };
+    let (mut joins, mut resyncing) = (0, false);
+    let mut answer = None;
+    for _ in 0..32 {
+        match open_resync(&port, eg, &mut joins, &mut resyncing).await {
+            Ok(JoinStep::Again) => continue,
+            other => {
+                answer = Some(other);
+                break;
+            }
+        }
+    }
+    let answer = answer.expect("the open ended");
+    assert!(matches!(answer, Err(SyncError::Stopped)), "{answer:?}");
+    assert!(resyncing, "the report is left for end_open");
+    assert_eq!(port.steps(), ["resyncing", "stage@5", "post", "discard"]);
 }
 
 /// The background join (`join_all`'s `join_one`) takes the open's policy for a refusal it tries again at once: a 422
