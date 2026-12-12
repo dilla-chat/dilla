@@ -149,8 +149,35 @@ describe('flow 06 (L-COPY-05)', () => {
       assert.strictEqual(pairs.find(([k]) => k === key)?.[1], value, `${key} in flow 06`);
     }
     assert.strictEqual(table['layout.dock.connected'], undefined);
-    assert.strictEqual(table['voice.dock.connected'], undefined);
+    // The voice panel spec (2026-12-12) brings `voice.dock.connected` back as the panel's "Voice connected" label; the
+    // lower-case MP5 sentence stays gone.
     assert.ok(!Object.values(table).includes('voice connected'));
+  });
+  it('voice panel 2026-12-12: the panel\'s copy', () => {
+    const table = en as Readonly<Record<string, string>>;
+    const expected = {
+      'voice.dock.connecting': 'Connecting…',
+      'voice.dock.connected': 'Voice connected',
+      'voice.dock.weak': 'Weak connection',
+      'voice.dock.bad': 'Bad connection',
+      'voice.dock.pausedLabel': 'Call paused',
+      'voice.dock.where': '{place} · {ping}',
+      'voice.dock.noise': 'noise suppression',
+      'voice.dock.details.ping': 'Ping',
+      'voice.dock.details.upload': 'Upload',
+      'voice.dock.details.download': 'Download',
+      'voice.dock.details.loss': 'Packet loss',
+      'voice.dock.details.kbps': '{kbps} kb/s',
+      'voice.dock.details.lossValue': '{pct} %',
+      'voice.announce.connecting': 'Connecting to {where}.',
+      'voice.announce.connected': 'Voice connected.',
+      'voice.announce.weak': 'Weak connection.',
+      'voice.announce.bad': 'Bad connection.',
+      'voice.announce.paused': 'Call paused.',
+    };
+    for (const [key, value] of Object.entries(expected)) assert.strictEqual(table[key], value, key);
+    // R10: the ping suffix is the line with an empty place, so the place comes first.
+    assert.ok(table['voice.dock.where'].startsWith('{place}'));
   });
 });
 

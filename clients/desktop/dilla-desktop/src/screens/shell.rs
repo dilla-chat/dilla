@@ -83,6 +83,7 @@ use crate::router::{History, Route, UserSection};
 use crate::screens::composer::{Composer, Sent};
 use crate::screens::header::{self, AsideKind};
 use crate::screens::search::{self, NavOutcome, Navigate, SearchEnv};
+use crate::screens::voice::panel::{self, PanelLabel};
 use crate::screens::{
     FocusNext, FocusPrevious, channel_list, dms, rail, server_settings, timeline, titlebar,
     user_panel,
@@ -1572,12 +1573,16 @@ impl Render for ShellView {
                 .flatten(),
             muted: muted_now,
             deafened: deaf_now,
+            label: panel::label_of(&state.voice.call),
+            place: crate::screens::voice::call_place(&state),
         };
         if self.heard_call.as_ref() != Some(&call_now) {
+            // The call's own stage speaks its paused notice itself (R9), so "Call paused." is not said there.
+            let on_own_stage = panel::on_own_stage(&state.voice.call, self.route());
             if let Some(text) = self
                 .heard_call
                 .as_ref()
-                .and_then(|before| call_announcement(before, &call_now))
+                .and_then(|before| call_announcement(before, &call_now, on_own_stage))
             {
                 dilla_desktop_ui::a11y::announce(text, window, cx);
             }
@@ -2581,6 +2586,10 @@ struct CallHeard {
     rejoining: Option<String>,
     muted: bool,
     deafened: bool,
+    /// The voice panel's label (`panel::label_of`), `None` while the call is idle. The ping is not heard (R9).
+    label: Option<PanelLabel>,
+    /// Where the call is (`call_place`) while it is not idle, `None` otherwise; empty while not known yet.
+    place: Option<String>,
 }
 
 /// The place this device's call is in, as useCall.tsx's `whereOf` names it, once it is in.
@@ -2589,9 +2598,10 @@ fn in_room_name(state: &AppState) -> Option<String> {
 }
 
 /// useCall.tsx's announcements for a change from `before` to `now`: a rejoin's wait as it starts (`voice.announce
-/// .rejoining`), then joining or leaving a place (`.joined` / `.left`), else the sound (`deafened` / `undeafened`), else
-/// the microphone (`muted` / `unmuted`).
-fn call_announcement(before: &CallHeard, now: &CallHeard) -> Option<String> {
+/// .rejoining`), then joining or leaving a place (`.joined` / `.left`), then a change of the voice panel's label (R9:
+/// [`label_announcement`]), else the sound (`deafened` / `undeafened`), else the microphone (`muted` / `unmuted`).
+/// `on_own_stage`: the route is the call's own stage, whose paused notice speaks there, so "Call paused." is not said.
+fn call_announcement(before: &CallHeard, now: &CallHeard, on_own_stage: bool) -> Option<String> {
     // useCall.tsx :1105: a rejoin's wait (up to 30 s) is said once as it starts, so a reader knows why nothing happens.
     // A place not known yet (empty) is waited for: the wait is said once, with the place (self-view review m4).
     if let Some(place) = now.rejoining.as_ref().filter(|p| !p.is_empty())
@@ -2607,6 +2617,9 @@ fn call_announcement(before: &CallHeard, now: &CallHeard) -> Option<String> {
         }
         (Some(room), None) => return Some(tf("voice.announce.left", &[("where", room)])),
         _ => {}
+    }
+    if let Some(text) = label_announcement(before, now, on_own_stage) {
+        return Some(text);
     }
     if before.deafened != now.deafened {
         return Some(
@@ -2626,6 +2639,33 @@ fn call_announcement(before: &CallHeard, now: &CallHeard) -> Option<String> {
         })
         .to_owned()
     })
+}
+
+/// The voice panel's label change, said once (R9): "Connecting to {where}." as a join starts (a rejoin's wait has its
+/// own sentence, and a place not known yet is waited for), then "Weak connection.", "Bad connection.", "Voice connected."
+/// (a recovery) and "Call paused." (not on the call's own stage), each as it happens, with no rate limit (Jonas
+/// 2026-12-12: "Every change"). The first `In` is "You joined {where}.", said before this; a leave says nothing here.
+fn label_announcement(before: &CallHeard, now: &CallHeard, on_own_stage: bool) -> Option<String> {
+    let label = now.label?;
+    if label == PanelLabel::Connecting {
+        let place = now.place.as_deref().filter(|p| !p.is_empty())?;
+        let unsaid = before.label != Some(PanelLabel::Connecting)
+            || before.place.as_deref().is_none_or(str::is_empty);
+        return (now.rejoining.is_none() && before.rejoining.is_none() && unsaid)
+            .then(|| tf("voice.announce.connecting", &[("where", place)]));
+    }
+    if before.label == Some(label) {
+        return None;
+    }
+    let key = match label {
+        PanelLabel::Connected => "voice.announce.connected",
+        PanelLabel::Weak => "voice.announce.weak",
+        PanelLabel::Bad => "voice.announce.bad",
+        PanelLabel::Paused if on_own_stage => return None,
+        PanelLabel::Paused => "voice.announce.paused",
+        PanelLabel::Connecting => return None,
+    };
+    Some(t(key).to_owned())
 }
 
 /// The one toast a restore that left gaps raises, in `window`, when `next` is the restore's end and `prev` was not
@@ -2688,30 +2728,60 @@ mod tests {
             rejoining: None,
             muted,
             deafened,
+            label: None,
+            place: None,
         };
         assert_eq!(
-            call_announcement(&at(None, false, false), &at(Some("lounge"), false, false))
-                .as_deref(),
+            call_announcement(
+                &at(None, false, false),
+                &at(Some("lounge"), false, false),
+                false
+            )
+            .as_deref(),
             Some("You joined lounge.")
         );
         assert_eq!(
-            call_announcement(&at(Some("lounge"), true, false), &at(None, true, false)).as_deref(),
+            call_announcement(
+                &at(Some("lounge"), true, false),
+                &at(None, true, false),
+                false
+            )
+            .as_deref(),
             Some("You left lounge.")
         );
         assert_eq!(
-            call_announcement(&at(Some("a"), false, false), &at(Some("a"), true, false)).as_deref(),
+            call_announcement(
+                &at(Some("a"), false, false),
+                &at(Some("a"), true, false),
+                false
+            )
+            .as_deref(),
             Some("Microphone muted.")
         );
         assert_eq!(
-            call_announcement(&at(Some("a"), true, false), &at(Some("a"), true, true)).as_deref(),
+            call_announcement(
+                &at(Some("a"), true, false),
+                &at(Some("a"), true, true),
+                false
+            )
+            .as_deref(),
             Some("Sound off.")
         );
         assert_eq!(
-            call_announcement(&at(Some("a"), true, true), &at(Some("a"), false, false)).as_deref(),
+            call_announcement(
+                &at(Some("a"), true, true),
+                &at(Some("a"), false, false),
+                false
+            )
+            .as_deref(),
             Some("Sound on.")
         );
         assert_eq!(
-            call_announcement(&at(Some("a"), false, false), &at(Some("a"), false, false)),
+            call_announcement(
+                &at(Some("a"), false, false),
+                &at(Some("a"), false, false),
+                false
+            ),
             None
         );
     }
@@ -2725,18 +2795,21 @@ mod tests {
             rejoining: rejoining.map(str::to_owned),
             muted: false,
             deafened: false,
+            label: None,
+            place: None,
         };
         assert_eq!(
-            call_announcement(&at(None, None), &at(None, Some("lounge"))).as_deref(),
+            call_announcement(&at(None, None), &at(None, Some("lounge")), false).as_deref(),
             Some("Rejoining lounge. This can take up to 30 seconds.")
         );
         assert_eq!(
-            call_announcement(&at(None, Some("lounge")), &at(None, Some("lounge"))),
+            call_announcement(&at(None, Some("lounge")), &at(None, Some("lounge")), false),
             None,
             "once"
         );
         assert_eq!(
-            call_announcement(&at(None, Some("lounge")), &at(Some("lounge"), None)).as_deref(),
+            call_announcement(&at(None, Some("lounge")), &at(Some("lounge"), None), false)
+                .as_deref(),
             Some("You joined lounge.")
         );
     }
@@ -2750,23 +2823,202 @@ mod tests {
             rejoining: rejoining.map(str::to_owned),
             muted: false,
             deafened: false,
+            label: None,
+            place: None,
         };
-        assert_eq!(call_announcement(&at(None), &at(Some(""))), None);
+        assert_eq!(call_announcement(&at(None), &at(Some("")), false), None);
         let was_in = CallHeard {
             room: Some("lounge".into()),
             ..at(None)
         };
         assert_eq!(
-            call_announcement(&was_in, &at(Some(""))),
+            call_announcement(&was_in, &at(Some("")), false),
             None,
             "a rejoin is not a leave"
         );
         assert_eq!(
-            call_announcement(&at(Some("")), &at(Some("lounge"))).as_deref(),
+            call_announcement(&at(Some("")), &at(Some("lounge")), false).as_deref(),
             Some("Rejoining lounge. This can take up to 30 seconds.")
         );
         assert_eq!(
-            call_announcement(&at(Some("lounge")), &at(Some("lounge"))),
+            call_announcement(&at(Some("lounge")), &at(Some("lounge")), false),
+            None
+        );
+    }
+
+    /// The voice panel (R9): what the shell hears of a call in "lounge" whose panel says `label` (`None`: idle).
+    fn heard(label: Option<PanelLabel>) -> CallHeard {
+        let in_ = matches!(
+            label,
+            Some(PanelLabel::Connected | PanelLabel::Weak | PanelLabel::Bad | PanelLabel::Paused)
+        );
+        CallHeard {
+            room: in_.then(|| "lounge".to_owned()),
+            rejoining: None,
+            muted: false,
+            deafened: false,
+            label,
+            place: label.map(|_| "lounge".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_join_says_connecting_then_joined() {
+        let idle = heard(None);
+        let joining = heard(Some(PanelLabel::Connecting));
+        let joined = heard(Some(PanelLabel::Connected));
+        assert_eq!(
+            call_announcement(&idle, &joining, false).as_deref(),
+            Some("Connecting to lounge.")
+        );
+        assert_eq!(call_announcement(&joining, &joining, false), None, "once");
+        assert_eq!(
+            call_announcement(&joining, &joined, false).as_deref(),
+            Some("You joined lounge."),
+            "the first In keeps today's sentence and adds nothing"
+        );
+        // A join whose place is not known yet waits for it, then says it once.
+        let unnamed = CallHeard {
+            place: Some(String::new()),
+            ..joining.clone()
+        };
+        assert_eq!(call_announcement(&idle, &unnamed, false), None);
+        assert_eq!(
+            call_announcement(&unnamed, &joining, false).as_deref(),
+            Some("Connecting to lounge.")
+        );
+    }
+
+    #[test]
+    fn a_drop_to_weak_is_said_once_and_the_ping_never_is() {
+        let ok = heard(Some(PanelLabel::Connected));
+        let weak = heard(Some(PanelLabel::Weak));
+        assert_eq!(
+            call_announcement(&ok, &weak, false).as_deref(),
+            Some("Weak connection.")
+        );
+        // A ping change on the same label is the same heard state: nothing is said.
+        assert_eq!(call_announcement(&weak, &weak, false), None);
+    }
+
+    /// Jonas 2026-12-12: "Every change", with no rate limit.
+    #[test]
+    fn every_quality_change_is_said() {
+        let steps = [
+            PanelLabel::Connected,
+            PanelLabel::Weak,
+            PanelLabel::Connected,
+            PanelLabel::Bad,
+            PanelLabel::Connected,
+        ]
+        .map(|l| heard(Some(l)));
+        let said: Vec<_> = steps
+            .windows(2)
+            .map(|w| call_announcement(&w[0], &w[1], false))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                Some("Weak connection.".to_owned()),
+                Some("Voice connected.".to_owned()),
+                Some("Bad connection.".to_owned()),
+                Some("Voice connected.".to_owned()),
+            ]
+        );
+        // A weak link that goes bad says so too.
+        assert_eq!(
+            call_announcement(
+                &heard(Some(PanelLabel::Weak)),
+                &heard(Some(PanelLabel::Bad)),
+                false
+            )
+            .as_deref(),
+            Some("Bad connection.")
+        );
+    }
+
+    /// Jonas 2026-12-12 ("say it once"): the stage's paused notice speaks on the call's own stage.
+    #[test]
+    fn call_paused_is_not_said_on_the_call_s_own_stage() {
+        let ok = heard(Some(PanelLabel::Connected));
+        let paused = heard(Some(PanelLabel::Paused));
+        assert_eq!(call_announcement(&ok, &paused, true), None);
+        assert_eq!(
+            call_announcement(&ok, &paused, false).as_deref(),
+            Some("Call paused.")
+        );
+        // Every other sentence is said on the stage too.
+        assert_eq!(
+            call_announcement(&paused, &ok, true).as_deref(),
+            Some("Voice connected.")
+        );
+        assert_eq!(
+            call_announcement(&ok, &heard(Some(PanelLabel::Weak)), true).as_deref(),
+            Some("Weak connection.")
+        );
+        // A switch that changes with the pause is still said there.
+        let muted = CallHeard {
+            muted: true,
+            ..paused.clone()
+        };
+        assert_eq!(
+            call_announcement(&ok, &muted, true).as_deref(),
+            Some("Microphone muted.")
+        );
+    }
+
+    #[test]
+    fn a_rejoin_says_rejoining_not_connecting() {
+        let ok = heard(Some(PanelLabel::Connected));
+        let waiting = CallHeard {
+            room: None,
+            rejoining: Some("lounge".to_owned()),
+            ..heard(Some(PanelLabel::Connecting))
+        };
+        assert_eq!(
+            call_announcement(&ok, &waiting, false).as_deref(),
+            Some("Rejoining lounge. This can take up to 30 seconds.")
+        );
+        // Through `Idle` (a move's `next`) as well.
+        assert_eq!(
+            call_announcement(&heard(None), &waiting, false).as_deref(),
+            Some("Rejoining lounge. This can take up to 30 seconds.")
+        );
+        // A wait whose place is not known yet says nothing, not "Connecting".
+        let unnamed = CallHeard {
+            rejoining: Some(String::new()),
+            place: Some(String::new()),
+            ..waiting.clone()
+        };
+        assert_eq!(call_announcement(&heard(None), &unnamed, false), None);
+        // The wait ends in a join, then the link reads: no "Connecting" on the way.
+        let joining = heard(Some(PanelLabel::Connecting));
+        assert_eq!(call_announcement(&waiting, &joining, false), None);
+        assert_eq!(
+            call_announcement(&joining, &ok, false).as_deref(),
+            Some("You joined lounge.")
+        );
+    }
+
+    #[test]
+    fn paused_is_said() {
+        assert_eq!(
+            call_announcement(
+                &heard(Some(PanelLabel::Weak)),
+                &heard(Some(PanelLabel::Paused)),
+                false
+            )
+            .as_deref(),
+            Some("Call paused.")
+        );
+        // A leave while paused is a leave.
+        assert_eq!(
+            call_announcement(&heard(Some(PanelLabel::Paused)), &heard(None), false).as_deref(),
+            Some("You left lounge.")
+        );
+        // A join given up while connecting says nothing new.
+        assert_eq!(
+            call_announcement(&heard(Some(PanelLabel::Connecting)), &heard(None), false),
             None
         );
     }

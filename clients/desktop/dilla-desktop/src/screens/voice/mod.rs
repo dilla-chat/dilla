@@ -11,6 +11,7 @@ pub mod afk;
 pub mod cues;
 pub mod keys;
 pub mod menu;
+pub mod panel;
 pub mod session;
 
 use std::collections::HashMap;
@@ -6965,11 +6966,11 @@ mod tests {
         };
         assert_eq!(
             super::dock_line(&at(super::CallPhase::WaitingForRemove), "Lounge"),
-            "connecting"
+            "Connecting…"
         );
         assert_eq!(
             super::dock_line(&at(super::CallPhase::Joining), "Lounge"),
-            "connecting"
+            "Connecting…"
         );
         for phase in [
             super::CallPhase::Joining,
