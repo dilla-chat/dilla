@@ -82,7 +82,7 @@ The panel's top row shows the connection as three bars and a label over a line w
 | "Bad connection" | Over 300 ms, or more than 5 % of packets lost; red |
 | "Call paused" | A person's identity changed and the call is paused for you |
 
-The line under the label is "{place} · {ping}", such as "Lounge · 24 ms" (hover the status for the server's name). Before
+The line under the label is "{place} · {ping}", such as "Lounge · 24 ms". Before
 the first reading the ping is left out, with no "— ms". The colour is never the only signal: the label says the same, and
 a screen reader hears the label changes once each ("Connecting to {where}.", "Voice connected.", "Weak connection.",
 "Bad connection.", "Call paused."), never the ping as it changes. On the call's own stage, "Call paused." is left to the
