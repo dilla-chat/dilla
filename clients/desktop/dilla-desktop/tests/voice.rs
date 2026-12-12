@@ -196,6 +196,178 @@ fn a_rejoin_through_idle_keeps_the_panel(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("voice-dock").is_some(), "the panel stays");
 }
 
+// ---- the panel's motion (Task 7) --------------------------------------------------------------------------------------
+
+/// `s` with the own call idle (the call ended).
+fn ended(s: &Arc<AppState>) -> Arc<AppState> {
+    let mut s = (**s).clone();
+    s.voice.call = OwnCall::default();
+    Arc::new(s)
+}
+
+/// `s` with the own call at `phase`.
+fn at_phase(s: &Arc<AppState>, phase: CallPhase) -> Arc<AppState> {
+    let mut s = (**s).clone();
+    s.voice.call.phase = phase;
+    Arc::new(s)
+}
+
+/// A window drawing `host` with motion on (`reduced` false) or off, on the test's fake clock.
+fn motion_window<V: Render + 'static>(
+    cx: &mut TestAppContext,
+    reduced: bool,
+    host: impl FnOnce() -> V + 'static,
+) -> &mut VisualTestContext {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(reduced));
+    let (_, vcx) = cx.add_window_view(move |_, _| host());
+    vcx
+}
+
+/// Syncs `s` into the window and draws it.
+fn put(vcx: &mut VisualTestContext, s: Arc<AppState>) {
+    vcx.update(|window, cx| {
+        voice::sync(voice::wid(window), s, None, cx);
+        window.refresh();
+    });
+    vcx.run_until_parked();
+}
+
+/// Moves the fake clock on by `by` and draws again.
+fn later(vcx: &mut VisualTestContext, by: std::time::Duration) {
+    vcx.executor().advance_clock(by);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+}
+
+fn dock_height(vcx: &mut VisualTestContext) -> Option<f32> {
+    vcx.debug_bounds("voice-dock")
+        .map(|b| f32::from(b.size.height))
+}
+
+/// R7, global Exit: the panel stays drawn (inert) for `dockOut` after the call ends, then is gone.
+#[gpui::test]
+fn the_panel_stays_drawn_for_dock_out_after_the_call_ends(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::tokens::motion::{DOCK, DOCK_OUT};
+    let vcx = motion_window(cx, false, || PanelHost { width: 244.0 });
+    put(vcx, state(3));
+    assert_eq!(dock_height(vcx), Some(0.0), "the join grows from nothing");
+    later(vcx, DOCK);
+    assert_eq!(dock_height(vcx), Some(95.0), "grown");
+    put(vcx, ended(&state(3)));
+    assert_eq!(
+        dock_height(vcx),
+        Some(95.0),
+        "the exit starts where the panel is"
+    );
+    let leave = vcx
+        .debug_bounds("voice-leave")
+        .expect("the retained panel keeps its ids");
+    // Inert: a click on its leave changes nothing (no handler) and the exit runs on.
+    vcx.simulate_click(leave.center(), gpui::Modifiers::none());
+    later(vcx, DOCK_OUT / 2);
+    let mid = dock_height(vcx).expect("still drawn halfway through the exit");
+    assert!(mid > 0.0 && mid < 95.0, "shrinking: {mid}");
+    later(
+        vcx,
+        DOCK_OUT - DOCK_OUT / 2 + std::time::Duration::from_millis(1),
+    );
+    assert_eq!(dock_height(vcx), None, "gone after dockOut");
+}
+
+/// Motion, Connected 1, R8: the label swaps once when the call first connects; a later sync of `In` does not replay it.
+#[gpui::test]
+fn the_label_swaps_once_when_the_call_connects(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::tokens::motion::{DOCK, DOCK_EDGE, NORMAL};
+    let vcx = motion_window(cx, false, || PanelHost { width: 244.0 });
+    put(vcx, at_phase(&state(3), CallPhase::Joining));
+    later(vcx, DOCK);
+    assert!(
+        vcx.debug_bounds("voice-dock-label-out").is_none(),
+        "one label while joining"
+    );
+    put(vcx, state(3));
+    assert!(
+        vcx.debug_bounds("voice-dock-label-out").is_some(),
+        "both labels during the swap"
+    );
+    assert!(
+        vcx.debug_bounds("voice-dock-line").is_some(),
+        "the line draws"
+    );
+    later(vcx, NORMAL + std::time::Duration::from_millis(1));
+    assert!(
+        vcx.debug_bounds("voice-dock-label-out").is_none(),
+        "one label after it"
+    );
+    put(vcx, state(3));
+    assert!(
+        vcx.debug_bounds("voice-dock-label-out").is_none(),
+        "a second In does not restart it"
+    );
+    later(vcx, DOCK_EDGE);
+    assert!(
+        vcx.debug_bounds("voice-dock-line").is_none(),
+        "the line is done"
+    );
+}
+
+/// R13, Review Focus 5 (F5's stage half): drawn beside the call's own stage the panel is the same panel, and a call that
+/// ends there plays the exit as anywhere else.
+#[gpui::test]
+fn the_panel_stays_on_the_stage_and_a_leave_there_plays_the_exit(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::tokens::motion::{DOCK, DOCK_OUT};
+    let off_stage = {
+        let vcx = motion_window(cx, false, || PanelHost { width: 244.0 });
+        put(vcx, state(3));
+        later(vcx, DOCK);
+        dock_height(vcx)
+    };
+    let vcx = motion_window(cx, false, || Host);
+    put(vcx, state(3));
+    later(vcx, DOCK);
+    assert!(
+        vcx.debug_bounds("voice-stage-root").is_some(),
+        "the call's own stage"
+    );
+    assert_eq!(
+        dock_height(vcx),
+        Some(95.0),
+        "the full panel beside the stage"
+    );
+    assert_eq!(
+        dock_height(vcx),
+        off_stage,
+        "the same panel as off the stage"
+    );
+    put(vcx, ended(&state(3)));
+    assert_eq!(
+        dock_height(vcx),
+        Some(95.0),
+        "the exit starts at full height"
+    );
+    later(vcx, DOCK_OUT / 2);
+    let mid = dock_height(vcx).expect("the exit runs on the stage");
+    assert!(mid > 0.0 && mid < 95.0, "shrinking: {mid}");
+    later(vcx, DOCK_OUT);
+    assert_eq!(dock_height(vcx), None, "gone after dockOut");
+}
+
+/// Global Reduced motion (Task 2's unverified end-to-end): the first frame is already at full height, and the exit is
+/// immediate.
+#[gpui::test]
+fn with_reduced_motion_the_panel_is_drawn_whole_and_removed_at_once(cx: &mut TestAppContext) {
+    let vcx = motion_window(cx, true, || PanelHost { width: 244.0 });
+    put(vcx, state(3));
+    assert_eq!(
+        dock_height(vcx),
+        Some(95.0),
+        "full height at the first frame"
+    );
+    put(vcx, ended(&state(3)));
+    assert_eq!(dock_height(vcx), None, "removed at once");
+}
+
 /// The panel in a sidebar `width` wide, with no now playing, then a Tab stop after it (where the user panel's controls
 /// are in the shell), then the ping suffix drawn alone.
 struct PanelHost {
@@ -438,6 +610,8 @@ fn the_tab_order_runs_name_noise_leave_camera_share(cx: &mut TestAppContext) {
 fn the_call_panel_name_opens_the_call(cx: &mut TestAppContext) {
     use dilla_desktop::router::Route;
     cx.update(dilla_desktop::install);
+    // F3: the press lands on the settled panel (with motion on, the first frame's panel is still clipped to nothing).
+    cx.update(|cx| cx.set_reduce_motion(true));
     let mut dm = (*dm_state()).clone();
     dm.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
         id: DM,

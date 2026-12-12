@@ -99,6 +99,8 @@ mod m {
     pub const PANEL_LINE_H: f32 = 16.0;
     /// Voice panel spec, Layout: the panel at rest, 1px hairline + 10 + 34 + 8 + 32 + 10.
     pub const PANEL_H: f32 = 95.0;
+    /// Voice panel spec, Motion, Connected 3: the connected line is 1px, drawn on the panel's top hairline.
+    pub const CONNECTED_LINE_H: f32 = 1.0;
     /// CallStage.css: 14px round the stage's title and body, 10px between tiles, the grid's 2px inset (the speaking
     /// edge), the focus layout's 188px film-strip tiles.
     pub const STAGE_PAD: f32 = 14.0;
@@ -382,6 +384,10 @@ pub struct VoiceUi {
     open_route: Option<OpenRoute>,
     /// The call panel's name's focus: a Tab stop, a button that opens the call.
     dock_name_focus: Option<FocusHandle>,
+    /// The voice panel's timeline: its grow, rows, music section and exit ([`panel::PanelLife`]).
+    panel: panel::PanelLife,
+    /// When this window first saw the call connect (R8), for the panel's label swap, bar pop and line.
+    connected: panel::ConnectedOnce,
     /// The DM box's call code disclosure is open (CallStage.tsx's `<details>`), and its summary's focus.
     pub code_open: bool,
     code_focus: Option<FocusHandle>,
@@ -1448,6 +1454,9 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     #[cfg(feature = "test-hooks")]
     let state = ui.sim.over(state);
+    let now = cx.background_executor().now();
+    let ui = ui_mut(window, cx);
+    ui.connected.observe(&state.voice.call, now);
     ui.take_state(state);
     if live && !ui.repainting {
         ui.repainting = true;
@@ -3285,8 +3294,10 @@ pub fn ping_text(ms: Option<u32>) -> Option<String> {
 }
 
 /// The voice panel over the user panel (`slots::dock`), [`panel::draw`]'s: `music` (the Bot's now-playing section) on
-/// top, then the call's status row and its two actions. Drawn while [`dock_shown`]: from the join's start to the leave,
-/// on every route (R13: the call's own stage too). `music` is asked for only when the panel is drawn.
+/// top, then the call's status row and its two actions. Shown while [`dock_shown`]: from the join's start to the leave,
+/// on every route (R13: the call's own stage too), then drawn inert for `dockOut` while its exit runs (R7). Its height
+/// and rows follow the panel's timeline ([`panel::PanelLife`], voice panel spec, Motion), clipped and top-aligned; a
+/// frame is asked for while anything moves. `music` is asked for only while the panel is shown.
 pub fn dock(
     music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
     window: &mut Window,
@@ -3294,27 +3305,35 @@ pub fn dock(
 ) -> Option<AnyElement> {
     let w = wid(window);
     let state = ui_of(w, cx)?.state.clone();
-    if !dock_shown(&state) {
-        return None;
+    let active = dock_shown(&state);
+    let music = if active { music(window, cx) } else { None };
+    let reduced = cx.reduce_motion();
+    let now = cx.background_executor().now();
+    let step = panel::PanelStep {
+        active,
+        music: music.is_some(),
+        reduced,
+    };
+    let ui = ui_mut(w, cx);
+    let frame = ui.panel.step(step, &state, now);
+    let connected = ui.connected.since(now).filter(|_| !reduced);
+    let (drawn, live) = match &frame.draw {
+        None => return None,
+        Some(panel::Drawn::Live) => (state, true),
+        Some(panel::Drawn::Leaving(last)) => (last.clone(), false),
+    };
+    if frame.running || (live && panel::effects_running(connected)) {
+        window.request_animation_frame();
     }
-    let music = music(window, cx);
-    let region = panel::draw(&state, music, true, std::time::Instant::now(), window, cx);
+    let music = if live { music } else { None };
+    let region = panel::draw(&drawn, music, live, &frame, connected, window, cx);
     Some(
         div()
             .flex()
             .flex_col()
-            // VoiceDock.css:3: the panel rises in (`d-up` over `--duration-dock`, `--ease-out`) when a call opens it, until
-            // the height timeline replaces it (voice panel plan, Task 7).
             .child(tracked_box(
                 "voice-dock",
-                dilla_desktop_ui::motion::up_in(
-                    div().w_full().child(region),
-                    "voice-dock-enter",
-                    std::time::Duration::ZERO,
-                    dilla_desktop_ui::tokens::motion::DOCK,
-                    dilla_desktop_ui::tokens::motion::EASE_OUT,
-                    cx,
-                ),
+                dilla_desktop_ui::motion::clipped_height(region, frame.height).w_full(),
             ))
             .into_any_element(),
     )
