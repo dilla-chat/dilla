@@ -72,12 +72,33 @@ mod m {
     pub const MARKER_GAP: f32 = 1.0;
     /// The LIVE tag's side padding.
     pub const LIVE_PAD_X: f32 = 4.0;
-    /// VoiceDock.css: 8px from the sidebar's sides and the user panel, 10px in, 8px between its rows and parts, 2px
-    /// between its buttons.
-    pub const DOCK_INSET: f32 = 8.0;
-    pub const DOCK_PAD: f32 = 10.0;
+    /// Voice panel spec (2026-12-12), Layout: the status section's 10px top and bottom padding and 8px at the sides
+    /// (no inset from the sidebar, no radius, no band under it).
+    pub const PANEL_PAD_Y: f32 = 10.0;
+    pub const PANEL_PAD_X: f32 = 8.0;
+    /// Voice panel spec, Status row: its 6px left padding inside the section's.
+    pub const PANEL_ROW_INSET: f32 = 6.0;
+    /// Voice panel spec, Layout: 8px between the panel's rows and between the status row's parts; 2px between its
+    /// controls (noise suppression, leave).
     pub const DOCK_GAP: f32 = 8.0;
     pub const DOCK_CONTROLS_GAP: f32 = 2.0;
+    /// Voice panel spec, Layout: the status row is 34px tall, the action row 32px.
+    pub const STATUS_ROW_H: f32 = 34.0;
+    pub const ACTION_ROW_H: f32 = 32.0;
+    /// Voice panel spec, Action row: 6px between its buttons, 16px icons.
+    pub const ACTION_GAP: f32 = 6.0;
+    pub const ACTION_GLYPH: f32 = 16.0;
+    /// Voice panel spec, Link bars: a 16x14px box of three bars, 3px wide, 2px apart, 1px radius, 5, 9 and 13px tall.
+    pub const LINK_BARS_W: f32 = 16.0;
+    pub const LINK_BARS_H: f32 = 14.0;
+    pub const LINK_BAR_W: f32 = 3.0;
+    pub const LINK_BAR_GAP: f32 = 2.0;
+    pub const LINK_BAR_RADIUS: f32 = 1.0;
+    pub const LINK_BAR_HEIGHTS: [f32; 3] = [5.0, 9.0, 13.0];
+    /// Voice panel spec, Status block: the label's and the place line's 16px line height.
+    pub const PANEL_LINE_H: f32 = 16.0;
+    /// Voice panel spec, Layout: the panel at rest, 1px hairline + 10 + 34 + 8 + 32 + 10.
+    pub const PANEL_H: f32 = 95.0;
     /// CallStage.css: 14px round the stage's title and body, 10px between tiles, the grid's 2px inset (the speaking
     /// edge), the focus layout's 188px film-strip tiles.
     pub const STAGE_PAD: f32 = 14.0;
@@ -3206,22 +3227,13 @@ pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
         .join(" · ")
 }
 
-/// Signal §5.4, desktop polish 1: the dock is drawn while the call is not idle and the route is not the call's own stage
-/// (its voice channel, or its DM, whose stage carries the call bar instead).
-pub fn dock_shown(state: &AppState, route: &crate::router::Route) -> bool {
-    use crate::router::Route;
+/// R13 (Jonas 2026-12-12: "the new design should be visible even if you are in a voice channel"): the voice panel is
+/// drawn while the call is not idle, on every route, the call's own stage included (where the stage keeps its own bar),
+/// and while a rejoin passes through `Idle` with the next channel set (F2), so a rejoin never collapses it.
+/// [`panel::on_own_stage`] is the one place that reads the route.
+pub fn dock_shown(state: &AppState) -> bool {
     let call = &state.voice.call;
-    if call.phase == CallPhase::Idle {
-        return false;
-    }
-    let shown = match route {
-        Route::Channel {
-            channel: Some(id), ..
-        }
-        | Route::Dm(id) => Some(*id),
-        _ => None,
-    };
-    shown.is_none() || shown != call.channel
+    call.phase != CallPhase::Idle || call.next.is_some()
 }
 
 /// How good the link is (call/stats.ts `linkQuality`).
@@ -3272,150 +3284,33 @@ pub fn ping_text(ms: Option<u32>) -> Option<String> {
     }
 }
 
-/// The dock's line under the place (VoiceView.tsx `callPhase`): "paused in {where}" while the call is paused
-/// (`OwnCall::paused`), the link once the call is in, else "connecting", a rejoin that waits for this device's earlier
-/// Remove included (useCall.tsx :1101-1102: "the dock says connecting"; its sentence, `voice.announce.rejoining`, is only
-/// spoken: the shell's call announcements). `place` is the call's [`call_place`].
-pub fn dock_line(call: &dilla_client::state::voice::OwnCall, place: &str) -> String {
-    match call.phase {
-        CallPhase::In if call.paused() => tf("voice.dock.paused", &[("where", place)]),
-        CallPhase::In => link_text(call.ping_ms, call.rate_kbps),
-        _ => t("voice.dock.connecting").to_owned(),
-    }
-}
-
-/// The voice dock over the user panel (`slots::dock`): the call's channel, its state and leave, then `music` (the Bot's
-/// now-playing row, prototype line 178) inside the card. Drawn while [`dock_shown`]: from the join's start to the leave,
-/// except on the call's own stage. `music` is asked for only when the dock is drawn.
+/// The voice panel over the user panel (`slots::dock`), [`panel::draw`]'s: `music` (the Bot's now-playing section) on
+/// top, then the call's status row and its two actions. Drawn while [`dock_shown`]: from the join's start to the leave,
+/// on every route (R13: the call's own stage too); `_route` no longer hides it. `music` is asked for only when the panel
+/// is drawn.
 pub fn dock(
-    route: &crate::router::Route,
+    _route: &crate::router::Route,
     music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let w = wid(window);
     let state = ui_of(w, cx)?.state.clone();
-    if !dock_shown(&state, route) {
+    if !dock_shown(&state) {
         return None;
     }
-    let call = &state.voice.call;
-    // VoiceView.tsx `Dock`'s `where`: the channel, or "the call with {name}" for a DM.
-    let name = call_place(&state).unwrap_or_default();
-    let where_ = dock_line(call, &name);
-    // VoiceDock.css:21-24: the line is `--fg-3`, `--warn` when poor and `--danger` when bad, once the call is in and both
-    // the ping and the loss are read; then it also has its spoken text (never announced). A paused call's line is `--warn`.
-    let quality = match (call.phase, call.ping_ms, call.loss_pct) {
-        (CallPhase::In, Some(ms), Some(loss)) if !call.paused() => {
-            Some((ms, link_quality(ms, loss)))
-        }
-        _ => None,
-    };
-    let tint = match quality {
-        _ if call.paused() => color::WARN,
-        Some((_, LinkQuality::Poor)) => color::WARN,
-        Some((_, LinkQuality::Bad)) => color::DANGER,
-        _ => color::FG_3,
-    };
-    let mut stats = div().id("voice-dock-stats").child(line(
-        where_,
-        text::META,
-        line_height(text::META, 1.3),
-        tint,
-    ));
-    if let Some((ms, q)) = quality {
-        stats = stats.a11y(Role::Label, link_spoken(ms, q, call.rate_kbps));
-    }
-    // VoiceView.tsx `Dock`: camera and share are the stage's controls; the dock holds leave only.
-    let controls = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(m::DOCK_CONTROLS_GAP))
-        .child(tracked_box(
-            "voice-leave",
-            IconButton::new("voice-leave-b", IconName::PhoneOff, t("voice.leave"))
-                .size(IconButtonSize::S28)
-                .danger(true)
-                .on_click(|_, window, cx| leave(wid(window), cx)),
-        ));
-    // Jonas (2026-12-04): the call's name is a button that opens the call (the top bar's chip that did is gone).
-    if ui_of(w, cx)?.dock_name_focus.is_none() {
-        let handle = cx.focus_handle().tab_stop(true);
-        ui_mut(w, cx).dock_name_focus = Some(handle);
-    }
-    let name_focus = ui_of(w, cx)?.dock_name_focus.clone()?;
-    // "open the call in {where}": the room (a DM's name), not the panel's "the call with {name}".
-    let open_label = tf(
-        "nav.call.open",
-        &[("where", &call_room(&state).unwrap_or_default())],
-    );
-    let name_button = div()
-        .id("voice-dock-name")
-        .debug_selector(|| "voice-dock-name".into())
-        .a11y(Role::Button, open_label)
-        .track_focus(&name_focus)
-        .flex()
-        .min_w_0()
-        .rounded(radius::MD)
-        .cursor_pointer()
-        .focus_visible(|s| s.shadow(focus_ring()))
-        .on_click(|_, window, cx| open_call(wid(window), cx))
-        // Enter and Space press it (handled here, so the key-up does not press it again).
-        .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
-            let k = &e.keystroke;
-            if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
-                cx.stop_propagation();
-                open_call(wid(window), cx);
-            }
-        })
-        .child(
-            line(name, text::UI, line_height(text::UI, 1.3), color::OK_TEXT)
-                .weight(font::WEIGHT_LABEL),
-        );
-    let status = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(name_button)
-        .child(stats);
-    // VoiceDock.tsx: `role="region" aria-label="voice controls"`.
-    let card = div()
-        .id("voice-dock-region")
-        .landmark(Role::Region, t("voice.dock.region"))
-        .flex()
-        .flex_col()
-        .gap(px(m::DOCK_GAP))
-        .mx(px(m::DOCK_INSET))
-        .p(px(m::DOCK_PAD))
-        .min_w_0()
-        .bg(color::OK_SOFT)
-        .border_1()
-        .border_color(color::OK_SOFT_BORDER)
-        .rounded(radius::LG)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(m::DOCK_GAP))
-                .min_w_0()
-                .child(status)
-                .child(controls),
-        )
-        // Prototype line 178: now playing sits in the card, `DOCK_GAP` under the call's row, after its own 1px
-        // `--ok-divider` rule (the compact row's top border).
-        .children(music(window, cx));
-    // `.d-voice-dock`'s 8px bottom margin collapses through `.dw-voice-dock` (no padding or border below): the band under
-    // the card is the shell's `--bg`, not the wrapper's `--bg-2`.
+    let music = music(window, cx);
+    let region = panel::draw(&state, music, true, std::time::Instant::now(), window, cx);
     Some(
         div()
             .flex()
             .flex_col()
-            // VoiceDock.css:3: the dock rises in (`d-up` over `--duration-dock`, `--ease-out`) when a call opens it.
+            // VoiceDock.css:3: the panel rises in (`d-up` over `--duration-dock`, `--ease-out`) when a call opens it, until
+            // the height timeline replaces it (voice panel plan, Task 7).
             .child(tracked_box(
                 "voice-dock",
                 dilla_desktop_ui::motion::up_in(
-                    card,
+                    div().w_full().child(region),
                     "voice-dock-enter",
                     std::time::Duration::ZERO,
                     dilla_desktop_ui::tokens::motion::DOCK,
@@ -3423,7 +3318,6 @@ pub fn dock(
                     cx,
                 ),
             ))
-            .child(div().h(px(m::DOCK_INSET)).bg(color::BG))
             .into_any_element(),
     )
 }
@@ -6955,8 +6849,9 @@ mod tests {
     }
 
     /// Jonas 2026-11-25 (a screenshot of "Rejoining {where}. This can take up…"): while a rejoin waits for this device's
-    /// earlier Remove, the dock's line says "connecting", as the old client's did (useCall.tsx :1101-1102: "the dock says
-    /// connecting"); the rejoining sentence is only spoken (useCall.tsx :1105). No line carries a raw placeholder.
+    /// earlier Remove, the panel's label says "Connecting…", as the old client's dock did (useCall.tsx :1101-1102: "the
+    /// dock says connecting"); the rejoining sentence is only spoken (useCall.tsx :1105). No label carries a raw
+    /// placeholder.
     #[test]
     fn the_dock_says_connecting_while_a_rejoin_waits() {
         use dilla_client::state::voice::OwnCall;
@@ -6964,23 +6859,17 @@ mod tests {
             phase,
             ..OwnCall::default()
         };
-        assert_eq!(
-            super::dock_line(&at(super::CallPhase::WaitingForRemove), "Lounge"),
-            "Connecting…"
-        );
-        assert_eq!(
-            super::dock_line(&at(super::CallPhase::Joining), "Lounge"),
-            "Connecting…"
-        );
+        let label = |phase| {
+            super::panel::label_text(super::panel::panel_status(&at(phase), "Lounge").label)
+        };
+        assert_eq!(label(super::CallPhase::WaitingForRemove), "Connecting…");
+        assert_eq!(label(super::CallPhase::Joining), "Connecting…");
         for phase in [
             super::CallPhase::Joining,
             super::CallPhase::WaitingForRemove,
             super::CallPhase::In,
         ] {
-            assert!(
-                !super::dock_line(&at(phase), "Lounge").contains('{'),
-                "{phase:?}"
-            );
+            assert!(!label(phase).contains('{'), "{phase:?}");
         }
     }
 
@@ -7197,70 +7086,44 @@ mod tests {
 
     const LOUNGE: ChannelId = ChannelId([9; 16]);
 
-    fn channel_route(id: ChannelId) -> crate::router::Route {
-        crate::router::Route::Channel {
-            community: dilla_client::state::CommunityId([1; 16]),
-            channel: Some(id),
-        }
-    }
-
-    /// Signal §5.4, desktop polish 1: the dock is drawn while a call is not idle and the route is not the call's own stage
-    /// (its voice channel, or its DM), where the stage's own call bar stands in for it.
+    /// R13, F1: the panel is shown while a call is not idle, whatever the route (the call's own stage, its DM, the DM
+    /// list), and hidden only when the call is truly idle. `dock_shown` takes no route.
     #[test]
-    fn dock_shown_hides_on_its_own_stage() {
-        let s = own_call_in(LOUNGE);
-        assert!(!dock_shown(&s, &channel_route(LOUNGE)), "the call's stage");
-        let dm = ChannelId([0xd4; 16]);
-        assert!(
-            !dock_shown(&own_call_in(dm), &crate::router::Route::Dm(dm)),
-            "the DM call's own conversation"
-        );
+    fn dock_shown_holds_on_its_own_stage_and_hides_only_when_idle() {
+        assert!(dock_shown(&own_call_in(LOUNGE)), "a voice call");
+        assert!(dock_shown(&own_call_in(ChannelId([0xd4; 16]))), "a DM call");
+        let mut joining = own_call_in(LOUNGE);
+        joining.voice.call.phase = CallPhase::Joining;
+        assert!(dock_shown(&joining), "a join");
         let (idle, _) = state_with(&[]);
-        assert!(
-            !dock_shown(&idle, &crate::router::Route::Activity),
-            "no call"
-        );
+        assert!(!dock_shown(&idle), "no call");
     }
 
-    /// The dock comes back as soon as the stage is left: a text channel, another voice channel, or another DM while in a
-    /// DM call.
+    /// F2: a rejoin through `Idle` (the next channel set) keeps the panel; a plain `Idle` does not.
     #[test]
-    fn the_dock_returns_when_the_stage_is_left() {
-        let s = own_call_in(LOUNGE);
-        assert!(
-            dock_shown(&s, &channel_route(ChannelId([2; 16]))),
-            "a text channel"
-        );
-        assert!(
-            dock_shown(&s, &channel_route(ChannelId([8; 16]))),
-            "another voice channel"
-        );
-        assert!(dock_shown(&s, &crate::router::Route::Dms), "the DM list");
-        let dm = ChannelId([0xd4; 16]);
-        assert!(
-            dock_shown(
-                &own_call_in(dm),
-                &crate::router::Route::Dm(ChannelId([0xd5; 16]))
-            ),
-            "another DM"
-        );
-        assert!(
-            dock_shown(&own_call_in(dm), &channel_route(LOUNGE)),
-            "a voice channel while in a DM call"
-        );
+    fn a_rejoin_through_idle_keeps_the_dock_shown() {
+        let (mut s, _) = state_with(&[]);
+        s.voice.call.next = Some(LOUNGE);
+        assert!(dock_shown(&s), "between two channels");
+        s.voice.call.next = None;
+        assert!(!dock_shown(&s), "a real leave");
     }
 
-    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the call
-    /// is paused.
+    /// Design, Voice: while `OwnCall::paused()` the panel says "Call paused" with the place alone (no ping), and the call
+    /// is paused; once the epoch passes again the label is the link's and the ping comes back.
     #[test]
     fn a_paused_call_says_paused() {
         let mut s = own_call_in(LOUNGE);
         s.voice.call.ping_ms = Some(24);
         s.voice.call.error = Some("E_UMK_CHANGED".into());
         assert!(s.voice.call.paused());
-        assert_eq!(dock_line(&s.voice.call, "Lounge"), "paused in Lounge");
+        let status = panel::panel_status(&s.voice.call, "Lounge");
+        assert_eq!(panel::label_text(status.label), "Call paused");
+        assert_eq!((status.place.as_str(), status.ping), ("Lounge", None));
         s.voice.call.error = None;
-        assert_eq!(dock_line(&s.voice.call, "Lounge"), "24 ms");
+        let status = panel::panel_status(&s.voice.call, "Lounge");
+        assert_eq!(panel::label_text(status.label), "Voice connected");
+        assert_eq!(status.ping.as_deref(), Some(" · 24 ms"));
     }
 
     fn state_with(people: &[(u8, u8, u8)]) -> (AppState, Channel) {

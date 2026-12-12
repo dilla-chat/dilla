@@ -1,16 +1,32 @@
 //! The voice panel's state (voice panel spec 2026-12-12, "States"): its label, the three bars' tints, the connecting
 //! pulse and the place line; the link tooltip's four values; and when the call was first connected, so a rejoin never
-//! replays the label swap, the bar pop or the hairline (R8). Pure: the drawing is `panel::draw`'s (Task 5), the spoken
-//! changes are the shell's call announcements (R9). Nothing here logs.
+//! replays the label swap, the bar pop or the hairline (R8). The state is pure; [`draw`] draws the panel from it (the
+//! reference is `docs/design/signal/voice-panel/png/states.png`). The spoken changes are the shell's call announcements
+//! (R9). Nothing here logs.
 
 use std::time::{Duration, Instant};
 
 use dilla_client::calls::CallPhase;
-use dilla_client::state::ChannelId;
+use dilla_client::features::voice_prefs::{NoisePreference, Setting};
 use dilla_client::state::voice::OwnCall;
+use dilla_client::state::{AppState, ChannelId};
+use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::a11y::{Accessible, Role};
+use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
+use dilla_desktop_ui::components::tooltip::{SHOW_DELAY, WithTooltip, tooltip};
+use dilla_desktop_ui::metrics::focus_ring;
+use dilla_desktop_ui::motion::{EQUALISER_FPS, bar_scale};
+use dilla_desktop_ui::text::line;
+use dilla_desktop_ui::tokens::{color, font, motion, radius, text};
+use dilla_media::ShareKind;
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowId, div, px, svg,
+};
 
-use super::{LinkQuality, link_quality, ping_text};
+use super::{LinkQuality, link_quality, m, ping_text};
 use crate::strings::{t, tf};
+use crate::tracked_box;
 
 /// The panel's label (the status row's first line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +203,360 @@ impl ConnectedOnce {
     pub fn since(&self, now: Instant) -> Option<Duration> {
         self.at.map(|at| now.saturating_duration_since(at))
     }
+}
+
+// ---- the drawing ----------------------------------------------------------------------------------------------------
+
+/// The panel's region (voice panel spec, Layout): `music` (the Bot's now-playing section, drawn whole by its owner, R6)
+/// on top, then the status section: a 1px hairline, the status row (the link bars, the status block, noise suppression
+/// and leave) and the action row (camera and share, R1). As wide as the sidebar, `--surface`, no radius, no inset and no
+/// band under it. `live == false` draws the same panel with inert controls (no handlers, no Tab stops): the retained
+/// state of a panel that is leaving (R7). `_now` is the clock the panel's timeline reads (Task 7).
+pub(super) fn draw(
+    state: &AppState,
+    music: Option<AnyElement>,
+    live: bool,
+    _now: Instant,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let call = &state.voice.call;
+    let status = panel_status(call, &place_of(state));
+    let reduced = cx.reduce_motion();
+    let w = super::wid(window);
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(px(m::DOCK_GAP))
+        .h(px(m::STATUS_ROW_H))
+        .pl(px(m::PANEL_ROW_INSET))
+        .min_w_0()
+        .child(link_bars(&status, reduced))
+        .child(status_block(state, &status, live, w, window, cx))
+        .child(controls(state, live));
+    let actions = div()
+        .id("voice-dock-actions")
+        .debug_selector(|| "voice-dock-actions".to_owned())
+        .flex()
+        .gap(px(m::ACTION_GAP))
+        .h(px(m::ACTION_ROW_H))
+        .child(action(
+            "voice-dock-camera",
+            IconName::Video,
+            t("voice.cameraOn"),
+            state.voice.share.camera,
+            ShareKind::Camera,
+            live,
+        ))
+        .child(action(
+            "voice-dock-share",
+            IconName::MonitorUp,
+            t("voice.shareOn"),
+            state.voice.share.screen,
+            ShareKind::Screen,
+            live,
+        ));
+    // The status section is the panel at rest: its hairline, paddings and two rows make `PANEL_H` (95px).
+    let section = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .h(px(m::PANEL_H))
+        .gap(px(m::DOCK_GAP))
+        .pt(px(m::PANEL_PAD_Y))
+        .pb(px(m::PANEL_PAD_Y))
+        .px(px(m::PANEL_PAD_X))
+        .border_t_1()
+        .border_color(color::HAIRLINE)
+        .min_w_0()
+        .child(row)
+        .child(actions);
+    // VoiceDock.tsx: `role="region" aria-label="voice controls"`.
+    div()
+        .id("voice-dock-region")
+        .landmark(Role::Region, t("voice.dock.region"))
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .bg(color::SURFACE)
+        .children(music)
+        .child(section)
+        .into_any_element()
+}
+
+/// The place the panel names: the call's [`super::call_place`], or while a rejoin passes through `Idle` (F2) the channel
+/// it is about to join.
+fn place_of(state: &AppState) -> String {
+    super::call_place(state)
+        .or_else(|| {
+            let next = state.voice.call.next?;
+            state.channel(next).map(|c| c.name.clone()).or_else(|| {
+                state
+                    .dms
+                    .get(next)
+                    .map(|d| tf("call.where", &[("name", &d.name)]))
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// A bar's colour (the spec's states table; `#2A3038` is `TRACK_OFF`).
+fn bar_color(tint: BarTint) -> Hsla {
+    match tint {
+        BarTint::Ok => color::OK,
+        BarTint::Warn => color::WARN,
+        BarTint::Danger => color::DANGER,
+        BarTint::Off => color::TRACK_OFF,
+    }
+}
+
+/// The label's colour: `--ok` while connected, `--danger` when bad, else `--warn`.
+fn label_color(label: PanelLabel) -> Hsla {
+    match label {
+        PanelLabel::Connected => color::OK,
+        PanelLabel::Bad => color::DANGER,
+        PanelLabel::Connecting | PanelLabel::Weak | PanelLabel::Paused => color::WARN,
+    }
+}
+
+/// The link bars (spec, Link bars): three bars in a 16x14 box, bottom aligned, tinted by the state. While connecting they
+/// pulse as the equaliser does (`bar_scale` on a `dockPulse` beat, one animation for the three, at [`EQUALISER_FPS`]);
+/// with reduced motion they stand at full height. Drawn, not an icon; a reader hears the label instead.
+fn link_bars(status: &PanelStatus, reduced: bool) -> AnyElement {
+    let tints = status.bars.map(bar_color);
+    let bars = move |scale: [f32; 3]| {
+        div()
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap(px(m::LINK_BAR_GAP))
+            .w(px(m::LINK_BARS_W))
+            .h(px(m::LINK_BARS_H))
+            .children((0..3).map(|i| {
+                div()
+                    .flex_none()
+                    .w(px(m::LINK_BAR_W))
+                    .h(px(m::LINK_BAR_HEIGHTS[i] * scale[i]))
+                    .rounded(px(m::LINK_BAR_RADIUS))
+                    .bg(tints[i])
+            }))
+    };
+    if !status.pulse || reduced {
+        return bars([1.0; 3]).into_any_element();
+    }
+    let beat = motion::DOCK_PULSE;
+    bars([1.0; 3])
+        .with_animation(
+            "voice-dock-pulse",
+            Animation::new(beat).repeat().with_max_fps(EQUALISER_FPS),
+            move |_, delta| bars([0, 1, 2].map(|i| bar_scale(beat.mul_f32(delta), beat, i))),
+        )
+        .into_any_element()
+}
+
+/// The status block (spec, Status block): the label over the place line, as the button that opens the call
+/// (`voice-dock-name`, Jonas 2026-12-04: Enter and Space press it, "open the call in {where}"). Hovering or focusing it
+/// shows the connection details (R3: the rates live there only).
+fn status_block(
+    state: &AppState,
+    status: &PanelStatus,
+    live: bool,
+    w: WindowId,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let call = &state.voice.call;
+    // The place line: the place (cut with an ellipsis) and the ping suffix, which never shrinks (R10). The quality is in
+    // the bars and the label; the line is always `--fg-2`.
+    let mut stats = div()
+        .id("voice-dock-stats")
+        .debug_selector(|| "voice-dock-stats".to_owned())
+        .flex()
+        .min_w_0()
+        .child(
+            line(
+                status.place.clone(),
+                text::META,
+                m::PANEL_LINE_H,
+                color::FG_2,
+            )
+            .ellipsis(),
+        )
+        .children(status.ping.clone().map(|ping| {
+            line(ping, text::META, m::PANEL_LINE_H, color::FG_2).probe("voice-dock-ping")
+        }));
+    // Its spoken sentence once the call is in and both the ping and the loss are read (never announced).
+    if let (CallPhase::In, Some(ms), Some(loss), false) =
+        (call.phase, call.ping_ms, call.loss_pct, call.paused())
+    {
+        stats = stats.a11y(
+            Role::Label,
+            super::link_spoken(ms, link_quality(ms, loss), call.rate_kbps),
+        );
+    }
+    let label = line(
+        label_text(status.label),
+        text::UI,
+        m::PANEL_LINE_H,
+        label_color(status.label),
+    )
+    .weight(font::WEIGHT_LABEL)
+    .ellipsis();
+    // "open the call in {where}": the room (a DM's name), not the panel's "the call with {name}".
+    let open_label = tf(
+        "nav.call.open",
+        &[("where", &super::call_room(state).unwrap_or_default())],
+    );
+    let mut block = div()
+        .id("voice-dock-name")
+        .debug_selector(|| "voice-dock-name".into())
+        .a11y(Role::Button, open_label)
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .rounded(radius::MD)
+        .child(label)
+        .child(stats);
+    let mut focused = false;
+    if live {
+        if super::ui_of(w, cx).is_some_and(|ui| ui.dock_name_focus.is_none()) {
+            let handle = cx.focus_handle().tab_stop(true);
+            super::ui_mut(w, cx).dock_name_focus = Some(handle);
+        }
+        if let Some(focus) = super::ui_of(w, cx).and_then(|ui| ui.dock_name_focus.clone()) {
+            focused = focus.is_focused(window);
+            block = block.track_focus(&focus);
+        }
+        block = block
+            .cursor_pointer()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .on_click(|_, window, cx| super::open_call(super::wid(window), cx))
+            // Enter and Space press it (handled here, so the key-up does not press it again).
+            .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+                let k = &e.keystroke;
+                if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                    cx.stop_propagation();
+                    super::open_call(super::wid(window), cx);
+                }
+            });
+    }
+    let rows = link_details(call)
+        .into_iter()
+        .map(|(key, value)| (SharedString::from(t(key)), SharedString::from(value)))
+        .collect();
+    WithTooltip::new("voice-dock-details", "", &[], block)
+        .rows(rows)
+        .focus(focused)
+        .fill()
+        .into_any_element()
+}
+
+/// The status row's controls, 2px apart: noise suppression (R2: pressed while not Off, the accent glyph alone), then
+/// leave (unchanged).
+fn controls(state: &AppState, live: bool) -> impl IntoElement {
+    let noise_on = state.voice_prefs.values.noise != NoisePreference::Off;
+    let mut noise = IconButton::new(
+        "voice-dock-noise-b",
+        IconName::AudioLines,
+        t("voice.dock.noise"),
+    )
+    .size(IconButtonSize::S28)
+    .pressed(noise_on)
+    .pressed_mark(false);
+    let mut leave = IconButton::new("voice-leave-b", IconName::PhoneOff, t("voice.leave"))
+        .size(IconButtonSize::S28)
+        .danger(true);
+    if live {
+        noise = noise.on_click(|_, window, cx| toggle_noise(super::wid(window), cx));
+        leave = leave.on_click(|_, window, cx| super::leave(super::wid(window), cx));
+    } else {
+        noise = noise.tab_stop(false);
+        leave = leave.tab_stop(false);
+    }
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(m::DOCK_CONTROLS_GAP))
+        .child(tracked_box("voice-dock-noise", noise))
+        .child(tracked_box("voice-leave", leave))
+}
+
+/// R2, R4: the noise button's press, through `w`'s client: Off when noise suppression is on, else the last mode that was
+/// not Off. The saved values are published and the call applies them live, as a change in Voice settings does. Without a
+/// client it does nothing. Nothing is logged.
+fn toggle_noise(w: WindowId, cx: &mut App) {
+    let Some(client) = super::client_of(w, cx) else {
+        return;
+    };
+    let prefs = client.voice_prefs();
+    let next = prefs.values().noise_toggled();
+    // A refused write keeps the old mode, which the button still shows.
+    let _ = prefs.set(Setting::Noise(next));
+    cx.refresh_windows();
+}
+
+/// One button of the action row (R1, R5): half the row, `--surface-hi` with the `--fg-strong` glyph when off, `--accent-soft`
+/// with the `--accent` glyph when on, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. A press
+/// calls `toggle_share` as the DM call toolbar does; it refuses a start outside a live call itself.
+fn action(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on: bool,
+    kind: ShareKind,
+    live: bool,
+) -> impl IntoElement {
+    let (bg, fg) = if on {
+        (color::ACCENT_SOFT, color::ACCENT)
+    } else {
+        (color::SURFACE_HI, color::FG_STRONG)
+    };
+    let button = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .h(px(m::ACTION_ROW_H))
+        .rounded(radius::MD)
+        .bg(bg)
+        .group(id)
+        .a11y(Role::Button, label)
+        .toggled(on)
+        // The glyph is tinted on the svg itself (an svg does not inherit the text colour); under the pointer an off
+        // button's glyph turns `--fg` with its fill (the group's hover).
+        .child({
+            let glyph = svg()
+                .path(icon.path())
+                .size(px(m::ACTION_GLYPH))
+                .flex_none()
+                .text_color(fg);
+            if live && !on {
+                glyph.group_hover(id, |s| s.text_color(color::FG))
+            } else {
+                glyph
+            }
+        });
+    if !live {
+        return button;
+    }
+    let button = if on {
+        button
+    } else {
+        button.hover(|s| s.bg(color::HOVER_ACTION))
+    };
+    button
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .tooltip(tooltip(label, &[]))
+        .tooltip_show_delay(SHOW_DELAY)
+        .on_click(move |_, window, cx| super::toggle_share(kind, window, cx))
 }
 
 #[cfg(test)]

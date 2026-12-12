@@ -27,10 +27,12 @@ AD
 Ada
 general
 AFK
+Voice connected
 MI
 SA
 BJ
 LI
+Lounge
 LIVE
 Y…
 Add sound

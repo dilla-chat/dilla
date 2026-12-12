@@ -28,11 +28,13 @@ Ada
 general
 AFK
 opus 4
+Voice connected
 MI
 SA
 BJ
 LI
 AD
+Lounge
 Mira
 Sam
 Björn

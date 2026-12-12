@@ -18,6 +18,8 @@ AFK
 opus 48k
 AD
 Ada (you)
+Voice connected
+Lounge
 Ada
 Lounge
 AD

@@ -30,8 +30,9 @@ MI
 offline
 Welcome to #general
 This is the start of #general.
-nothing here yet. Messages sent before this device joined are not shown.
+Voice connected
 Lounge
+nothing here yet. Messages sent before this device joined are not shown.
 ›
 Message #general
 send ↵

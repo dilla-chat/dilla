@@ -754,7 +754,6 @@ export const en = {
   'voice.pausedAction': 'compare safety numbers',
   'voice.held': 'A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.',
   'voice.resumed': 'The call continues.',
-  'voice.dock.paused': 'paused in {where}',
   'voice.removed': 'You were removed from voice.',
   'voice.removedNotMember': 'You were removed from this server, so you left its voice.',
   'voice.disconnected': 'The connection to voice was lost. Join again to continue.',

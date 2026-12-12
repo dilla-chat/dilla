@@ -1571,6 +1571,8 @@ impl Render for ShellView {
             rejoining: (state.voice.call.phase == dilla_client::calls::CallPhase::WaitingForRemove)
                 .then(|| crate::screens::voice::call_place(&state))
                 .flatten(),
+            between: state.voice.call.phase == dilla_client::calls::CallPhase::Idle
+                && state.voice.call.next.is_some(),
             muted: muted_now,
             deafened: deaf_now,
             label: panel::label_of(&state.voice.call),
@@ -1868,7 +1870,8 @@ impl Render for ShellView {
             },
         );
         let dock = slots::dock(self.route(), window, cx);
-        // `.d-app-shell__sidebar` is --bg-2 throughout: the dock's translucent card lies on it too.
+        // `.d-app-shell__sidebar` is --bg-2 throughout; the voice panel draws its own `--surface` fill, flush on the user
+        // panel (voice panel spec, Layout).
         let sidebar = div()
             .relative()
             .flex_none()
@@ -1895,7 +1898,7 @@ impl Render for ShellView {
                     )
                     .child(list),
             )
-            // The voice dock and now playing (17, 21) over the user panel.
+            // The voice panel, now playing on top of it (17, 21), flush on the user panel, on every route during a call (R13).
             .children(dock)
             .child(panel)
             .children(self.status_error.then(user_panel::status_error));
@@ -2584,6 +2587,9 @@ struct CallHeard {
     room: Option<String>,
     /// The place a rejoin is waiting to get back into (`CallPhase::WaitingForRemove`), `None` otherwise.
     rejoining: Option<String>,
+    /// The call is between two channels: `Idle` with the next one set (a rejoin or a move through `Idle`, F2). The panel
+    /// stays up then, so the call is not said to be left.
+    between: bool,
     muted: bool,
     deafened: bool,
     /// The voice panel's label (`panel::label_of`), `None` while the call is idle. The ping is not heard (R9).
@@ -2609,9 +2615,10 @@ fn call_announcement(before: &CallHeard, now: &CallHeard, on_own_stage: bool) ->
     {
         return Some(tf("voice.announce.rejoining", &[("where", place)]));
     }
-    // While a rejoin waits the call is not left: no "You left …", whether its place is known yet or not.
+    // While a rejoin waits the call is not left: no "You left …", whether its place is known yet or not, nor while the
+    // call passes through `Idle` to its next channel (the panel stays up, F2).
     match (&before.room, &now.room) {
-        _ if now.rejoining.is_some() => {}
+        _ if now.rejoining.is_some() || now.between => {}
         (_, Some(room)) if before.room.as_ref() != Some(room) => {
             return Some(tf("voice.announce.joined", &[("where", room)]));
         }
@@ -2726,6 +2733,7 @@ mod tests {
         let at = |room: Option<&str>, muted, deafened| CallHeard {
             room: room.map(str::to_owned),
             rejoining: None,
+            between: false,
             muted,
             deafened,
             label: None,
@@ -2793,6 +2801,7 @@ mod tests {
         let at = |room: Option<&str>, rejoining: Option<&str>| CallHeard {
             room: room.map(str::to_owned),
             rejoining: rejoining.map(str::to_owned),
+            between: false,
             muted: false,
             deafened: false,
             label: None,
@@ -2821,6 +2830,7 @@ mod tests {
         let at = |rejoining: Option<&str>| CallHeard {
             room: None,
             rejoining: rejoining.map(str::to_owned),
+            between: false,
             muted: false,
             deafened: false,
             label: None,
@@ -2855,6 +2865,7 @@ mod tests {
         CallHeard {
             room: in_.then(|| "lounge".to_owned()),
             rejoining: None,
+            between: false,
             muted: false,
             deafened: false,
             label,
@@ -2964,6 +2975,31 @@ mod tests {
         assert_eq!(
             call_announcement(&ok, &muted, true).as_deref(),
             Some("Microphone muted.")
+        );
+    }
+
+    /// Controller ruling (Task 5): a rejoin through `Idle` (the next channel set) keeps the panel up, so "You left …" is
+    /// not said on the way; the wait's own sentence follows as before. A real leave (`Idle`, no next) still says it.
+    #[test]
+    fn a_rejoin_through_idle_does_not_say_you_left() {
+        let ok = heard(Some(PanelLabel::Connected));
+        let between = CallHeard {
+            between: true,
+            ..heard(None)
+        };
+        assert_eq!(call_announcement(&ok, &between, false), None);
+        let waiting = CallHeard {
+            room: None,
+            rejoining: Some("lounge".to_owned()),
+            ..heard(Some(PanelLabel::Connecting))
+        };
+        assert_eq!(
+            call_announcement(&between, &waiting, false).as_deref(),
+            Some("Rejoining lounge. This can take up to 30 seconds.")
+        );
+        assert_eq!(
+            call_announcement(&ok, &heard(None), false).as_deref(),
+            Some("You left lounge.")
         );
     }
 

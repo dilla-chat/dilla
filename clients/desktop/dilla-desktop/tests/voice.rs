@@ -98,14 +98,20 @@ impl Render for Host {
         voice::ptt_keys(voice::wid(window), div())
             .size_full()
             .flex()
-            .children(voice::channel_people(&ch, window, cx))
-            // Off the stage's route (the dock's own tests and the call bar's controls are both drawn).
-            .children(voice::dock(
-                &dilla_desktop::router::Route::Activity,
-                |_, _| None,
-                window,
-                cx,
-            ))
+            // The sidebar's column: the channel's people over the voice panel, as the shell draws them.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .children(voice::channel_people(&ch, window, cx))
+                    .children(voice::dock(
+                        &dilla_desktop::router::Route::Activity,
+                        |_, _| None,
+                        window,
+                        cx,
+                    )),
+            )
             .children(voice::stage(&ch, window, cx))
     }
 }
@@ -131,32 +137,50 @@ impl Render for DockHost {
     }
 }
 
-/// Desktop polish 1 (Signal §5.4, prototype line 176-178): the dock is gone on the call's own stage and back on any other
-/// route; the now-playing row is drawn inside its card, below the call's row.
+/// R13 (Jonas 2026-12-12: "the new design should be visible even if you are in a voice channel"): the panel is drawn on
+/// every route while the call is not idle, the call's own stage included, and is gone only when the call is idle; the
+/// now-playing section is drawn inside it, above the status row (spec, Now playing: "on top of the status section").
 #[gpui::test]
-fn the_dock_leaves_the_call_s_own_stage_and_holds_now_playing(cx: &mut TestAppContext) {
+fn the_dock_shows_on_every_route_in_a_call_and_holds_now_playing(cx: &mut TestAppContext) {
     use dilla_desktop::router::Route;
     cx.update(dilla_desktop::install);
-    for (route, shown) in [
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let idle = {
+        let mut s = (*state(3)).clone();
+        s.voice.call = OwnCall::default();
+        Arc::new(s)
+    };
+    for (s, route, shown) in [
         (
+            state(3),
             Route::Channel {
                 community: COMMUNITY,
                 channel: Some(VOICE),
             },
-            false,
+            true,
         ),
         (
+            state(3),
             Route::Channel {
                 community: COMMUNITY,
                 channel: Some(ChannelId([2; 16])),
             },
             true,
         ),
-        (Route::Dms, true),
+        (state(3), Route::Dms, true),
+        (idle.clone(), Route::Dms, false),
+        (
+            idle,
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(VOICE),
+            },
+            false,
+        ),
     ] {
         let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
         vcx.update(|window, cx| {
-            voice::sync(voice::wid(window), state(3), None, cx);
+            voice::sync(voice::wid(window), s, None, cx);
             window.refresh();
         });
         vcx.run_until_parked();
@@ -164,15 +188,274 @@ fn the_dock_leaves_the_call_s_own_stage_and_holds_now_playing(cx: &mut TestAppCo
         let music = vcx.debug_bounds("dock-music");
         assert_eq!(dock.is_some(), shown, "the dock on {route:?}");
         assert_eq!(music.is_some(), shown, "now playing on {route:?}");
-        if let (Some(dock), Some(music), Some(leave)) =
-            (dock, music, vcx.debug_bounds("voice-leave"))
+        if let (Some(dock), Some(music), Some(name)) =
+            (dock, music, vcx.debug_bounds("voice-dock-name"))
         {
             assert!(
                 dock.contains(&music.origin) && music.bottom() <= dock.bottom(),
-                "now playing ({music:?}) is inside the dock's card ({dock:?})"
+                "now playing ({music:?}) is inside the panel ({dock:?})"
             );
-            assert!(music.top() >= leave.bottom(), "below the call's row");
+            assert!(music.bottom() <= name.top(), "above the status row");
         }
+    }
+}
+
+/// F2: a rejoin through `Idle` (the call is between two channels, `next` set) keeps the panel up.
+#[gpui::test]
+fn a_rejoin_through_idle_keeps_the_panel(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut s = (*state(3)).clone();
+    s.voice.call = OwnCall {
+        next: Some(VOICE),
+        ..OwnCall::default()
+    };
+    let (_, vcx) = cx.add_window_view(|_, _| DockHost(dilla_desktop::router::Route::Dms));
+    vcx.update(|window, cx| {
+        voice::sync(voice::wid(window), Arc::new(s), None, cx);
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("voice-dock").is_some(), "the panel stays");
+}
+
+/// The panel in a sidebar `width` wide, with no now playing, then a Tab stop after it (where the user panel's controls
+/// are in the shell), then the ping suffix drawn alone.
+struct PanelHost {
+    width: f32,
+}
+
+impl Render for PanelHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use dilla_desktop_ui::a11y::{Accessible, Role};
+        div()
+            // Tab moves the focus as the app's root does.
+            .on_action(|_: &dilla_desktop::screens::FocusNext, window, cx| window.focus_next(cx))
+            .flex()
+            .flex_col()
+            .w(gpui::px(self.width))
+            .children(voice::dock(
+                &dilla_desktop::router::Route::Dms,
+                |_, _| None,
+                window,
+                cx,
+            ))
+            .child(
+                div()
+                    .id("after-panel")
+                    .debug_selector(|| "after-panel".to_owned())
+                    .tab_index(0)
+                    .a11y(Role::Button, "after the panel")
+                    .h(gpui::px(20.0)),
+            )
+            // " · 248 ms" drawn alone: the width the ping suffix has when nothing squeezes it.
+            .child(
+                div().flex().child(
+                    dilla_desktop_ui::text::line(
+                        " · 248 ms",
+                        dilla_desktop_ui::tokens::text::META,
+                        16.0,
+                        dilla_desktop_ui::tokens::color::FG_2,
+                    )
+                    .probe("ping-alone"),
+                ),
+            )
+    }
+}
+
+fn panel_host(cx: &mut TestAppContext, width: f32, s: Arc<AppState>) -> &mut VisualTestContext {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (_, vcx) = cx.add_window_view(|_, _| PanelHost { width });
+    vcx.update(|window, cx| {
+        voice::sync(voice::wid(window), s, None, cx);
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    vcx
+}
+
+/// The accessibility tree of the window's newest frame: (name, toggled, focused) of each named node.
+fn a11y_nodes(cx: &mut VisualTestContext) -> Vec<(String, Option<gpui::accesskit::Toggled>, bool)> {
+    cx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let focus = tree.focus;
+        tree.nodes
+            .iter()
+            .filter_map(|(id, n)| Some((n.label()?.to_owned(), n.toggled(), *id == focus)))
+            .collect()
+    })
+}
+
+fn toggled_of(cx: &mut VisualTestContext, name: &str) -> Option<gpui::accesskit::Toggled> {
+    a11y_nodes(cx)
+        .into_iter()
+        .find(|(n, _, _)| n == name)
+        .unwrap_or_else(|| panic!("{name} is in the tree"))
+        .1
+}
+
+/// Spec, Layout: at rest the panel is 95px tall (1px hairline, 10, the 34px status row, 8, the 32px action row, 10) and
+/// as wide as the sidebar, with no side inset and no band under it.
+#[gpui::test]
+fn the_panel_is_95px_and_spans_the_sidebar(cx: &mut TestAppContext) {
+    let vcx = panel_host(cx, 244.0, state(3));
+    let dock = vcx.debug_bounds("voice-dock").expect("the panel");
+    assert_eq!(f32::from(dock.size.width), 244.0);
+    assert_eq!(f32::from(dock.size.height), 95.0);
+    let after = vcx.debug_bounds("after-panel").expect("the stop after it");
+    assert_eq!(after.top(), dock.bottom(), "no band under the panel");
+}
+
+/// R1, R5: the action row holds camera and share, each half the row; with camera and share running both report
+/// pressed; with no media session (nor client) a press on any control changes nothing and does not panic.
+#[gpui::test]
+fn the_panel_controls_do_what_they_say(cx: &mut TestAppContext) {
+    let mut s = (*state(3)).clone();
+    s.voice.share.camera = true;
+    s.voice.share.screen = true;
+    let vcx = panel_host(cx, 244.0, Arc::new(s));
+    let row = vcx
+        .debug_bounds("voice-dock-actions")
+        .expect("the action row");
+    let camera = vcx.debug_bounds("voice-dock-camera").expect("camera");
+    let share = vcx.debug_bounds("voice-dock-share").expect("share");
+    assert!(
+        vcx.debug_bounds("voice-dock-stage").is_none(),
+        "R1: no open-the-call button"
+    );
+    let (cw, sw, rw) = (
+        f32::from(camera.size.width),
+        f32::from(share.size.width),
+        f32::from(row.size.width),
+    );
+    assert!((cw - sw).abs() <= 1.0, "equal halves: {cw} and {sw}");
+    assert_eq!(camera.left(), row.left(), "camera starts the row");
+    assert_eq!(
+        share.right(),
+        row.right(),
+        "share ends it: two buttons only"
+    );
+    assert!(
+        (cw + sw + 6.0 - rw).abs() <= 1.0,
+        "6px apart: {cw} + {sw} in {rw}"
+    );
+    assert_eq!(f32::from(camera.size.height), 32.0);
+    assert_eq!(
+        toggled_of(vcx, "camera"),
+        Some(gpui::accesskit::Toggled::True)
+    );
+    assert_eq!(
+        toggled_of(vcx, "share screen"),
+        Some(gpui::accesskit::Toggled::True)
+    );
+    let before = area(vcx, |ui| {
+        (ui.state.voice.share, ui.state.voice_prefs.values.clone())
+    });
+    for id in ["voice-dock-camera", "voice-dock-share", "voice-dock-noise"] {
+        let at = vcx.debug_bounds(id).expect(id).center();
+        vcx.simulate_click(at, gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+    assert_eq!(
+        area(vcx, |ui| (
+            ui.state.voice.share,
+            ui.state.voice_prefs.values.clone()
+        )),
+        before,
+        "nothing changes without a media session or a client"
+    );
+}
+
+/// R2: the noise button reports pressed while noise suppression is not Off.
+#[gpui::test]
+fn the_noise_button_reports_pressed_unless_off(cx: &mut TestAppContext) {
+    use dilla_client::features::voice_prefs::NoisePreference;
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for (noise, pressed) in [
+        (NoisePreference::Off, false),
+        (NoisePreference::Lightweight, true),
+        (NoisePreference::Automatic, true),
+    ] {
+        let mut s = (*state(3)).clone();
+        s.voice_prefs.values.noise = noise;
+        let (_, vcx) = cx.add_window_view(|_, _| PanelHost { width: 244.0 });
+        vcx.update(|window, cx| {
+            voice::sync(voice::wid(window), Arc::new(s), None, cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let want = if pressed {
+            gpui::accesskit::Toggled::True
+        } else {
+            gpui::accesskit::Toggled::False
+        };
+        assert_eq!(
+            toggled_of(vcx, "noise suppression"),
+            Some(want),
+            "{noise:?}"
+        );
+    }
+}
+
+/// Review Focus 3, R10: at the narrowest sidebar a long place is cut with an ellipsis and the ping suffix keeps its whole
+/// width, clear of the controls.
+#[gpui::test]
+fn a_long_place_truncates_and_the_ping_stays_at_the_narrowest_sidebar(cx: &mut TestAppContext) {
+    let mut s = (*state(3)).clone();
+    s.channels[0].name = "A".repeat(80);
+    s.voice.call.ping_ms = Some(248);
+    let vcx = panel_host(cx, 192.0, Arc::new(s));
+    let stats = vcx
+        .debug_bounds("voice-dock-stats")
+        .expect("the place line");
+    let ping = vcx
+        .debug_bounds("voice-dock-ping")
+        .expect("the ping suffix");
+    let noise = vcx.debug_bounds("voice-dock-noise").expect("noise");
+    let alone = vcx.debug_bounds("ping-alone").expect("the suffix alone");
+    assert!(
+        stats.contains(&ping.origin) && ping.right() <= stats.right(),
+        "the ping ({ping:?}) is inside the line ({stats:?})"
+    );
+    assert!(ping.right() <= noise.left(), "clear of the controls");
+    assert_eq!(ping.size.width, alone.size.width, "not truncated");
+}
+
+/// Accessibility: Tab from the status block visits noise, leave, camera and share in that order, then leaves the panel.
+#[gpui::test]
+fn the_tab_order_runs_name_noise_leave_camera_share(cx: &mut TestAppContext) {
+    let vcx = panel_host(cx, 244.0, state(3));
+    let name = vcx.debug_bounds("voice-dock-name").expect("the name");
+    vcx.simulate_click(name.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let focused = |vcx: &mut VisualTestContext| {
+        a11y_nodes(vcx)
+            .into_iter()
+            .find(|(_, _, f)| *f)
+            .map(|(n, _, _)| n)
+    };
+    assert_eq!(focused(vcx).as_deref(), Some("open the call in Lounge"));
+    for want in [
+        "noise suppression",
+        "leave",
+        "camera",
+        "share screen",
+        "after the panel",
+    ] {
+        press(vcx, "tab");
+        assert_eq!(focused(vcx).as_deref(), Some(want));
     }
 }
 
@@ -2589,6 +2872,51 @@ fn leaving_from_the_dock_releases_the_call_media(cx: &mut TestAppContext) {
     w.rt.block_on(until(&w.alice, "alice's call is left", |s| {
         s.voice.call.phase == CallPhase::Idle
     }));
+}
+
+/// R2, R4: the panel's noise button, through a running client: a press turns noise suppression Off and the next press
+/// brings back the mode it turned off. The published `voice_prefs.values.noise` follows each press.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_panel_noise_button_flips_the_saved_mode(cx: &mut TestAppContext) {
+    use dilla_client::features::voice_prefs::{NoisePreference, Setting};
+    let w = call_world("t-panel-noise");
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    w.alice
+        .voice_prefs()
+        .set(Setting::Noise(NoisePreference::Automatic))
+        .expect("the mode is saved");
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    let vcx = &mut VisualTestContext::from_window(a.into(), cx);
+    // The panel is drawn for a call that is not idle: alice's own state, as if she were in the voice channel.
+    let in_call = |client: &dilla_client::Client, voice: ChannelId| {
+        let mut s = AppState::clone(&client.state().borrow());
+        s.voice.call = OwnCall {
+            phase: CallPhase::In,
+            channel: Some(voice),
+            ..OwnCall::default()
+        };
+        Arc::new(s)
+    };
+    for want in [NoisePreference::Off, NoisePreference::Automatic] {
+        let s = in_call(&w.alice, w.voice);
+        vcx.update(|window, cx| {
+            voice::sync(wa, s, Some(&w.alice), cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let at = vcx
+            .debug_bounds("voice-dock-noise")
+            .expect("the panel's noise button")
+            .center();
+        vcx.simulate_click(at, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        w.rt.block_on(until(&w.alice, "the published noise mode", |s| {
+            s.voice_prefs.values.noise == want
+        }));
+    }
 }
 
 /// Review N3: one call per device. Alice's window is in the call; a join in bob's window (another instance's) leaves

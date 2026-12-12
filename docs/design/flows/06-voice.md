@@ -329,7 +329,6 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 - `voice.pausedAction='compare safety numbers'`
 - `voice.held='A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.'` (the hold after a refused mid-call rekey: the stage and the dock banner, `role="status"`, no action; added 2026-10-14, WB security I1)
 - `voice.resumed='The call continues.'` (announced once in the dock's status region when the pause ends)
-- `voice.dock.paused='paused in {where}'`
 - `voice.removed='You were removed from voice.'`
 - `voice.removedNotMember='You were removed from this server, so you left its voice.'` (a removal after which the channel is gone for this device; added 2026-10-14, product walk I8)
 - `voice.disconnected='The connection to voice was lost. Join again to continue.'` (the room's connection ended on its own and LiveKit's reconnect gave up; added 2026-10-14, WB client I3)

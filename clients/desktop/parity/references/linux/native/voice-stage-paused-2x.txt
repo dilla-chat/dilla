@@ -36,6 +36,8 @@ LI
 AD
 Lin
 Ada (you)
+Call paused
+Lounge
 Ada
 Lounge
 AD

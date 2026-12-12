@@ -45,6 +45,8 @@ An application that names itself at great lengt…
 Choose what others hear before you share.
 Cancel
 Share
+Voice connected
+Lounge
 Ada
 Lounge
 AD

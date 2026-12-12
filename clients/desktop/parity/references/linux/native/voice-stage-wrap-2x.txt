@@ -47,6 +47,8 @@ EV
 KA
 Eva
 Kai
+Voice connected
+Lounge
 Ada
 Lounge
 AD
