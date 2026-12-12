@@ -2119,7 +2119,7 @@ impl Engine {
         text_group: Option<Gid>,
     ) -> Result<Gid, SyncError> {
         // Whether this open reported the group resyncing and has not closed that report yet ([`open_row`]), and the
-        // group its last join step worked on: a stop closes that report as the open ends ([`end_open`]).
+        // group its last join step worked on: an ending that left that report open withdraws it ([`end_open`]).
         let mut resyncing = false;
         let mut group = None;
         let steps = self
@@ -3030,8 +3030,8 @@ pub(crate) trait JoinPort: Send + Sync + 'static {
     fn resync_started(&self, g: Gid);
     /// That rejoin ended: in the group again (`None`), or refused for good (`Some`, the refusal).
     async fn resync_ended(&self, g: Gid, refusal: Option<&SyncError>);
-    /// That rejoin was stopped before it ended ([`end_open`]): the resyncing report is withdrawn, neither member nor
-    /// refused.
+    /// That rejoin's open ended outside it ([`end_open`]: stopped, or ended by another arm of the open): the
+    /// resyncing report is withdrawn, neither member nor refused.
     async fn resync_withdrawn(&self, g: Gid);
 }
 
@@ -3307,17 +3307,19 @@ async fn open_afresh<P: JoinPort>(
     }
 }
 
-/// The end of an opened channel's flow: `result` is its answer, unchanged. A stopped open that reported `group`
-/// resyncing and never closed that report (`resyncing`: a stop inside [`open_resync`] or [`open_afresh`], or at the top
-/// of the open's loop after a step that waited) withdraws it, so the channel is not left shown as resyncing with no open
-/// working on it until the next ready. Every other ending closed the report in the step that ended it.
+/// The end of an opened channel's flow, however it ends: `result` is its answer, unchanged. An open that reported
+/// `group` resyncing and never closed that report (`resyncing` still set) withdraws it here, so the channel is never
+/// left shown as resyncing with no open working on it until the next ready. The steps that close the report clear
+/// `resyncing` as they do ([`open_row`], [`open_resync`], [`open_afresh`]); every ending outside them leaves it set: a
+/// stop (inside a step, or at the top of the open's loop after a step that waited), a failed read of the channel's
+/// group, `ChannelGone`, `RegisterRace`, a refused registration, or a group this open registered itself.
 async fn end_open<P: JoinPort>(
     port: &P,
     result: Result<Gid, SyncError>,
     resyncing: bool,
     group: Option<Gid>,
 ) -> Result<Gid, SyncError> {
-    if let (Err(SyncError::Stopped), true, Some(g)) = (&result, resyncing, group) {
+    if let (true, Some(g)) = (resyncing, group) {
         port.resync_withdrawn(g).await;
     }
     result

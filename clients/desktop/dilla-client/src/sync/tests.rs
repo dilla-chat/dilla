@@ -998,20 +998,33 @@ async fn a_stopped_open_without_a_report_withdraws_nothing() {
     assert!(port.steps().is_empty(), "{:?}", port.steps());
 }
 
-/// An open that ended any other way closed its report in the step that ended it ([`open_row`], [`open_resync`],
-/// [`open_afresh`]): `end_open` adds nothing and answers the result unchanged.
+/// Review M2 (part 1, ruled to widen R6): any ending that left the report open withdraws it, not only a stop: the open's
+/// endings outside its join steps (a group it registered itself, `ChannelGone`, `RegisterRace`, a failed read). The
+/// answer is unchanged. An ending whose step closed the report (`resyncing` cleared) adds nothing.
 #[tokio::test]
-async fn an_open_that_ends_otherwise_leaves_the_report_to_its_step() {
-    let port = Script::new(|_| 10);
-    let answer = end_open(&port, Ok(G), true, Some(G)).await;
-    assert!(matches!(answer, Ok(g) if g == G), "{answer:?}");
-    let not_member = SyncError::Api(ApiError::local(0, "E_NOT_MEMBER", "the resync was refused"));
-    let answer = end_open(&port, Err(not_member), true, Some(G)).await;
-    assert!(
-        matches!(&answer, Err(e) if e.code() == "E_NOT_MEMBER"),
-        "{answer:?}"
-    );
-    assert!(port.steps().is_empty(), "{:?}", port.steps());
+async fn an_open_ending_any_way_with_its_report_open_withdraws_it() {
+    let endings = || {
+        vec![
+            Ok(G),
+            Err(SyncError::ChannelGone),
+            Err(SyncError::RegisterRace),
+            Err(SyncError::Api(ApiError::local(0, "E_NETWORK", ""))),
+        ]
+    };
+    for result in endings() {
+        let port = Script::new(|_| 10);
+        let shown = format!("{result:?}");
+        let answer = end_open(&port, result, true, Some(G)).await;
+        assert_eq!(format!("{answer:?}"), shown, "the answer is unchanged");
+        assert_eq!(port.steps(), ["withdrawn"], "{shown}");
+    }
+    for result in endings() {
+        let port = Script::new(|_| 10);
+        let shown = format!("{result:?}");
+        let answer = end_open(&port, result, false, Some(G)).await;
+        assert_eq!(format!("{answer:?}"), shown);
+        assert!(port.steps().is_empty(), "{shown}: {:?}", port.steps());
+    }
 }
 
 /// A needs-resync open stopped while it waits out a freeze answers `Stopped` and keeps its report open
