@@ -206,8 +206,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
   The gate refuses it if the draft holds anything but the five Linux files.
 - Anything else that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
-  `main`, delete the draft (`gh release delete <tag> --yes`, keeping the tag), and run "desktop release" by hand from
-  the tag; its success starts a fresh sign run, which runs main's current file.
+  `main`, then either dispatch desktop sign as above (when the draft holds only the five Linux files; the draft
+  stays), or delete the draft (`gh release delete <tag> --yes`, keeping the tag) and run "desktop release" by hand
+  from the tag; its success starts a fresh sign run, which runs main's current file.
 - If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
   job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
 - A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
