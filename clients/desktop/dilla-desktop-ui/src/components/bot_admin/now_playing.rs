@@ -1,11 +1,11 @@
 //! The music player (`packages/ui/src/NowPlaying`; Signal README 6.6): the card, which holds a 52px art tile, the state
 //! line, the title and meta, a 4px progress bar with its times, play/pause, skip, stop, the volume and the "Up next" toggle
-//! that opens the queue; and the compact row inside the voice dock (the Bot's 22px square, the title over "state · pos /
-//! dur", play/pause and skip, a 3px bar, under a 0.15 `--ok` hairline).
+//! that opens the queue; and the compact section on top of the voice panel (58px: a hairline, the Bot's 22px square, the
+//! title over "pos / dur" ("Paused · pos / dur" while paused), play/pause and skip, a 3px bar).
 //!
 //! The controls are Tab stops and activate with Enter or Space as any button does. When the card itself is focused, Space
 //! plays and pauses. Without control a press says why in a toast ([`show_toast`]) and does nothing else. The playing state
-//! shows as its `--ok` colour and the equaliser bars beside it, which bounce; the card, its queue, the dock row and the
+//! shows as its `--ok` colour and the equaliser bars beside it, which bounce; the card, its queue and the
 //! stage bar rise in once (`d-up`, [`crate::motion`]). With reduced motion (the references are shot with it) the bars
 //! stand at full height and nothing rises.
 
@@ -66,7 +66,7 @@ pub struct NowPlayingLabels {
 pub enum NowPlayingVariant {
     /// The player in the channel where `/play` ran.
     Card,
-    /// The row inside the voice dock.
+    /// The section on top of the voice panel.
     Compact,
     /// The bar on top of the voice stage (NowPlaying.css `.d-np--stage`).
     Stage,
@@ -78,6 +78,30 @@ type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 /// [`NowPlaying::on_refused`].
 type Refused = Rc<dyn Fn(Option<Action>, &mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+// The compact section (voice panel spec, Now playing), every metric named.
+const COMPACT_PAD_Y: f32 = 10.0;
+const COMPACT_PAD_X: f32 = 8.0;
+const COMPACT_INSET: f32 = 6.0;
+const COMPACT_ROW_H: f32 = 28.0;
+const COMPACT_ROW_GAP: f32 = 8.0;
+const COMPACT_BAR_GAP: f32 = 6.0;
+const COMPACT_BAR: f32 = 3.0;
+const COMPACT_BUTTON: f32 = 26.0;
+const COMPACT_BUTTON_GAP: f32 = 2.0;
+const COMPACT_GLYPH: f32 = 14.0;
+const COMPACT_TIME_LINE: f32 = 14.0;
+/// The compact section's height: 1 (hairline) + 10 + 28 + 6 + 3 + 10.
+pub const COMPACT_H: f32 = 58.0;
+
+/// The compact row's time line: "{pos} / {dur}" while playing, "{paused} \u{b7} {pos} / {dur}" while paused.
+pub fn compact_time(paused_word: Option<&str>, position_s: f64, duration_s: f64) -> String {
+    let times = format!("{} / {}", player_time(position_s), player_time(duration_s));
+    match paused_word {
+        Some(word) => format!("{word} \u{b7} {times}"),
+        None => times,
+    }
+}
 
 /// `m:ss`, as the prototype prints a position and a duration.
 pub fn player_time(seconds: f64) -> String {
@@ -334,33 +358,66 @@ impl NowPlaying {
             .into_any_element()
     }
 
-    fn compact(self, cx: &App) -> AnyElement {
-        let Some(track) = self.track.clone() else {
-            return match self.unavailable.clone() {
-                Some(words) => self.compact_unavailable(words, cx),
-                None => div().into_any_element(),
-            };
-        };
-        let duration = track.duration_s;
-        let position = self.position_s.clamp(0.0, duration.max(0.0));
-        let sub = format!(
-            "{} · {} / {}",
-            self.state_label(),
-            player_time(position),
-            player_time(duration)
+    /// The compact section's controls: play/pause and skip, `COMPACT_BUTTON_GAP` apart.
+    fn compact_controls(&self, toggle_icon: IconName) -> AnyElement {
+        let toggle = self.control(
+            (self.id.clone(), "toggle").into(),
+            toggle_icon,
+            COMPACT_GLYPH,
+            (COMPACT_BUTTON, COMPACT_BUTTON),
+            self.on_toggle.clone(),
+            true,
         );
-        let toggle_icon = if self.playing {
-            IconName::Pause
-        } else {
-            IconName::Play
-        };
-        let toggle_name = if self.playing {
-            &self.labels.pause
-        } else {
-            &self.labels.play
-        };
-        let _ = toggle_name;
-        let mut row = div().flex().items_center().gap(px(8.0)).min_w_0();
+        let skip = self.control(
+            (self.id.clone(), "skip").into(),
+            IconName::SkipForward,
+            COMPACT_GLYPH,
+            (COMPACT_BUTTON, COMPACT_BUTTON),
+            self.on_skip.clone(),
+            false,
+        );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(COMPACT_BUTTON_GAP))
+            .child(
+                div()
+                    .debug_selector(|| "now-playing-toggle".to_owned())
+                    .child(toggle),
+            )
+            .child(skip)
+            .into_any_element()
+    }
+
+    /// The section's shell: a hairline on top, `SURFACE`, `COMPACT_PAD_Y`/`COMPACT_PAD_X` around, `COMPACT_H` tall (R6:
+    /// this owns the whole section; the panel only clips its height).
+    fn compact_section(&self, body: impl IntoElement) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(self.id.clone())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .h(px(COMPACT_H))
+            .py(px(COMPACT_PAD_Y))
+            .px(px(COMPACT_PAD_X))
+            .border_t_1()
+            .border_color(color::HAIRLINE)
+            .bg(color::SURFACE)
+            .child(body)
+    }
+
+    /// The Bot's square, then `text_col`, then the controls.
+    fn compact_row(&self, text_col: impl IntoElement, toggle_icon: IconName) -> gpui::Div {
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(COMPACT_ROW_GAP))
+            .h(px(COMPACT_ROW_H))
+            .pl(px(COMPACT_INSET))
+            .min_w_0();
         if let Some(bot) = &self.bot {
             row = row.child(
                 Avatar::new((self.id.clone(), "bot"), bot.clone())
@@ -368,109 +425,67 @@ impl NowPlaying {
                     .size(AvatarSize::Sug),
             );
         }
+        row.child(text_col)
+            .child(self.compact_controls(toggle_icon))
+    }
+
+    fn compact(self, _cx: &App) -> AnyElement {
+        let Some(track) = self.track.clone() else {
+            return match self.unavailable.clone() {
+                Some(words) => self.compact_unavailable(words),
+                None => div().into_any_element(),
+            };
+        };
+        let duration = track.duration_s;
+        let position = self.position_s.clamp(0.0, duration.max(0.0));
+        let paused = (!self.playing).then(|| self.labels.paused.clone());
+        let sub = compact_time(paused.as_deref(), position, duration);
+        let toggle_icon = if self.playing {
+            IconName::Pause
+        } else {
+            IconName::Play
+        };
+        let title_h = COMPACT_ROW_H - COMPACT_TIME_LINE;
         let text_col = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .child(
-                line(
-                    track.title.clone(),
-                    text::BTN,
-                    line_height(text::BTN, 1.3),
-                    color::FG,
-                )
-                .ellipsis(),
+                line(track.title.clone(), text::BTN, title_h, color::FG)
+                    .ellipsis()
+                    .probe("now-playing-title"),
             )
-            .child(line(
-                sub,
-                text::MICRO,
-                line_height(text::MICRO, 1.3),
-                color::FG_3,
-            ));
-        let toggle = self.control(
-            (self.id.clone(), "toggle").into(),
-            toggle_icon,
-            13.0,
-            (26.0, 26.0),
-            self.on_toggle.clone(),
-            true,
-        );
-        let skip = self.control(
-            (self.id.clone(), "skip").into(),
-            IconName::SkipForward,
-            13.0,
-            (26.0, 26.0),
-            self.on_skip.clone(),
-            false,
-        );
-        let dock_row = div()
-            .id(self.id.clone())
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .pt(px(8.0))
-            .border_t_1()
-            .border_color(color::OK_DIVIDER)
-            .child(row.child(text_col).child(toggle).child(skip))
-            .child(self.bar(3.0));
-        rise_in(
-            dock_row,
-            (self.id.clone(), "rise"),
-            motion::PLAYER_ROW,
-            EASE,
-            cx,
+            .child(
+                line(sub, text::MICRO, COMPACT_TIME_LINE, color::FG_2)
+                    .ellipsis()
+                    .probe("now-playing-time"),
+            );
+        let bar = div()
+            .ml(px(COMPACT_INSET))
+            .mt(px(COMPACT_BAR_GAP))
+            .child(self.bar(COMPACT_BAR));
+        self.compact_section(
+            div()
+                .flex()
+                .flex_col()
+                .child(self.compact_row(text_col, toggle_icon))
+                .child(bar),
         )
+        .into_any_element()
     }
 
     /// [`Self::compact`] while the player cannot be read: the Bot, the neutral line, play/pause and skip; no time, no bar.
-    fn compact_unavailable(self, words: SharedString, cx: &App) -> AnyElement {
+    /// The same `COMPACT_H` section.
+    fn compact_unavailable(self, words: SharedString) -> AnyElement {
         let (toggle_icon, _) = self.toggle_icon();
-        let mut row = div().flex().items_center().gap(px(8.0)).min_w_0();
-        if let Some(bot) = &self.bot {
-            row = row.child(
-                Avatar::new((self.id.clone(), "bot"), bot.clone())
-                    .shape(AvatarShape::Bot)
-                    .size(AvatarSize::Sug),
-            );
-        }
-        let text_col = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(line(words, text::BTN, line_height(text::BTN, 1.3), color::FG_3).ellipsis());
-        let toggle = self.control(
-            (self.id.clone(), "toggle").into(),
-            toggle_icon,
-            13.0,
-            (26.0, 26.0),
-            self.on_toggle.clone(),
-            true,
+        let text_col = div().flex().flex_col().flex_1().min_w_0().child(
+            line(words, text::BTN, COMPACT_ROW_H, color::FG_3)
+                .ellipsis()
+                .probe("now-playing-title"),
         );
-        let skip = self.control(
-            (self.id.clone(), "skip").into(),
-            IconName::SkipForward,
-            13.0,
-            (26.0, 26.0),
-            self.on_skip.clone(),
-            false,
-        );
-        let dock_row = div()
-            .id(self.id.clone())
-            .flex()
-            .flex_col()
-            .pt(px(8.0))
-            .border_t_1()
-            .border_color(color::OK_DIVIDER)
-            .child(row.child(text_col).child(toggle).child(skip));
-        rise_in(
-            dock_row,
-            (self.id.clone(), "rise"),
-            motion::PLAYER_ROW,
-            EASE,
-            cx,
-        )
+        self.compact_section(self.compact_row(text_col, toggle_icon))
+            .into_any_element()
     }
 
     fn toggle_icon(&self) -> (IconName, &SharedString) {
@@ -985,6 +1000,25 @@ mod tests {
         assert_eq!(
             NowPlaying::card_height(0, true),
             NowPlaying::card_height(0, false)
+        );
+    }
+
+    #[test]
+    fn the_compact_time_has_no_now_playing_prefix() {
+        assert_eq!(compact_time(None, 41.0, 69.0), "0:41 / 1:09");
+        assert_eq!(
+            compact_time(Some("Paused"), 41.0, 69.0),
+            "Paused \u{b7} 0:41 / 1:09"
+        );
+    }
+
+    #[test]
+    fn the_compact_section_is_58px() {
+        // 1 (hairline) + 10 (pad) + 28 (row) + 6 (gap) + 3 (bar) + 10 (pad).
+        assert_eq!(1.0 + 10.0 + 28.0 + 6.0 + 3.0 + 10.0, COMPACT_H);
+        assert_eq!(
+            1.0 + COMPACT_PAD_Y + COMPACT_ROW_H + COMPACT_BAR_GAP + COMPACT_BAR + COMPACT_PAD_Y,
+            COMPACT_H
         );
     }
 

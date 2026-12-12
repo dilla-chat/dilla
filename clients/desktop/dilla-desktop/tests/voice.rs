@@ -5949,3 +5949,70 @@ fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
     assert_eq!(volume(&w.alice), Some(1), "back to what it was");
     bob_media.quit();
 }
+
+/// Review focus 3: at the narrowest sidebar (192px) a 120-character title and a time line at 3599s ellipsize, so neither
+/// runs under the play/pause button; the music section is 58px and the panel with it 153px (F3: reduced motion on).
+#[gpui::test]
+fn the_compact_row_stays_clear_of_its_controls_at_the_narrowest_sidebar(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::bot_admin::now_playing::{
+        NowPlaying, NowPlayingLabels, NowPlayingVariant, PlayerTrack,
+    };
+    struct Narrow;
+    impl Render for Narrow {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let labels = NowPlayingLabels {
+                playing: "Now playing".into(),
+                paused: "Paused".into(),
+                stopped: "Stopped".into(),
+                idle: "Nothing playing".into(),
+                play: "Play".into(),
+                pause: "Pause".into(),
+                skip: "Skip".into(),
+                stop: "Stop".into(),
+                queue: "Up next".into(),
+                up_next: "Up next".into(),
+            };
+            div().w(gpui::px(192.0)).children(voice::dock(
+                move |_, _| {
+                    Some(
+                        div()
+                            .debug_selector(|| "dock-music".to_owned())
+                            .child(
+                                NowPlaying::new("np", NowPlayingVariant::Compact, labels)
+                                    .track(Some(PlayerTrack {
+                                        title: "x".repeat(120).into(),
+                                        duration_s: 3600.0,
+                                    }))
+                                    .position(3599.0)
+                                    .playing(false)
+                                    .bot("Bot"),
+                            )
+                            .into_any_element(),
+                    )
+                },
+                window,
+                cx,
+            ))
+        }
+    }
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (_, vcx) = cx.add_window_view(|_, _| Narrow);
+    vcx.update(|window, cx| {
+        voice::sync(voice::wid(window), state(3), None, cx);
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    let toggle = vcx.debug_bounds("now-playing-toggle").expect("the toggle");
+    for id in ["now-playing-title", "now-playing-time"] {
+        let line = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        assert!(
+            line.right() <= toggle.left(),
+            "{id} ({line:?}) clear of {toggle:?}"
+        );
+    }
+    let music = vcx.debug_bounds("dock-music").expect("the section");
+    assert_eq!(f32::from(music.size.height), 58.0);
+    let dock = vcx.debug_bounds("voice-dock").expect("the panel");
+    assert_eq!(f32::from(dock.size.height), 153.0);
+}
