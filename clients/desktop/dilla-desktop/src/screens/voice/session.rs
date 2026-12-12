@@ -714,6 +714,8 @@ pub struct MediaSession {
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
     /// The application the running screen share publishes the sound of ([`MediaSession::app_sound`]).
     app_sound: Arc<Mutex<Option<dilla_media::app_audio::AppSource>>>,
+    /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
+    camera_stop: CameraStop,
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
@@ -855,6 +857,7 @@ impl MediaSession {
         let video_seq = Arc::new(AtomicU64::new(0));
         let screen_sound = Arc::new(Mutex::new(BTreeSet::new()));
         let app_sound = Arc::new(Mutex::new(None));
+        let camera_stop = CameraStop::default();
         #[cfg(feature = "test-hooks")]
         let (hold, held) = watch::channel(false);
         let ctx = Ctx {
@@ -866,6 +869,7 @@ impl MediaSession {
             video_seq: video_seq.clone(),
             screen_sound: screen_sound.clone(),
             app_sound: app_sound.clone(),
+            camera_stop: camera_stop.clone(),
             sources,
             host,
             live: live.clone(),
@@ -886,6 +890,7 @@ impl MediaSession {
             video_seq,
             screen_sound,
             app_sound,
+            camera_stop,
             #[cfg(feature = "test-hooks")]
             hold,
             #[cfg(feature = "test-hooks")]
@@ -910,6 +915,7 @@ impl MediaSession {
             video_seq: Arc::new(AtomicU64::new(0)),
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
+            camera_stop: CameraStop::default(),
             hold,
             recorded: Some(Mutex::new(rx)),
         }
@@ -954,6 +960,11 @@ impl MediaSession {
     /// the call `call` (one the session has not taken up yet runs once it has; a start with no call never runs); a stop
     /// applies at once to whatever share runs.
     pub fn share(&self, kind: ShareKind, on: bool, options: ShareOptions, call: Option<[u8; 16]>) {
+        if kind == ShareKind::Camera && !on {
+            // Seen by a camera start whose slot or publish is in flight, before its next step (the stop itself waits
+            // in the queue behind it).
+            self.camera_stop.press();
+        }
         self.send(Command::Share(kind, on, options, call));
     }
 
@@ -1120,6 +1131,8 @@ struct Ctx {
     local_videos: Arc<Mutex<LocalVideos>>,
     video_seq: Arc<AtomicU64>,
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
+    /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
+    camera_stop: CameraStop,
     sources: SourceFactory,
     host: Arc<dyn AudioHost>,
     /// Set while a call's media is live ([`in_call`]); [`MediaSession`]'s drop waits for it to clear.
@@ -1831,6 +1844,7 @@ async fn handle_command(
             if kind == ShareKind::Camera {
                 // The button answers the press at once; a second press now stops the camera.
                 ctx.voice.set_camera_start(CameraStart::Opening);
+                ctx.camera_stop.clear();
             }
             opens.start(&ctx.sources, opened_tx, kind, None, options, NO_TOKEN);
         }
@@ -2330,6 +2344,25 @@ pub fn camera_button(share: &LocalShare, start: CameraStart) -> (bool, bool) {
     )
 }
 
+/// A camera stop pressed while the camera is on its way up (fix round 1 of "camera on takes forever"): the stop command
+/// waits in the loop's queue while the loop awaits the start's slot or publish, so the press also sets this at once, and
+/// the start checks it between its steps. Nothing that the person switched off is published, or it is unpublished as
+/// soon as its publish returns. A start clears it when the loop takes the start up.
+#[derive(Clone, Default)]
+struct CameraStop(Arc<AtomicBool>);
+
+impl CameraStop {
+    fn press(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    fn clear(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+    fn pressed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// The steps of the camera's way up after its first frame ([`publish_camera`]): the call's and the client's
 /// ([`LiveSteps`]); the tests record them.
 trait CameraSteps {
@@ -2342,6 +2375,10 @@ trait CameraSteps {
     async fn slot(&self, share: LocalShare) -> Result<(), String>;
     /// Publishes the previewed camera.
     async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String>;
+    /// Unpublishes the camera (its track and its source).
+    async fn unpublish(&self);
+    /// Whether the person pressed the camera off since this start was taken up ([`CameraStop`]).
+    fn stopped(&self) -> bool;
     fn start(&self, start: CameraStart);
     fn notice(&self, notice: VoiceNotice);
 }
@@ -2373,6 +2410,12 @@ impl CameraSteps for LiveSteps<'_> {
             .await
             .map_err(|e| e.to_string())
     }
+    async fn unpublish(&self) {
+        self.call.unpublish_video(ShareKind::Camera).await;
+    }
+    fn stopped(&self) -> bool {
+        self.ctx.camera_stop.pressed()
+    }
     fn start(&self, start: CameraStart) {
         self.ctx.voice.set_camera_start(start);
     }
@@ -2400,6 +2443,12 @@ async fn publish_camera<S: CameraSteps>(
             return Published::Kept;
         }
     };
+    // Pressed off before its first frame came: nothing is asked for.
+    if steps.stopped() {
+        drop(source);
+        steps.start(CameraStart::Idle);
+        return Published::Kept;
+    }
     let preview = steps.preview(source);
     steps.start(CameraStart::Preview);
     let mut next = steps.share();
@@ -2414,6 +2463,13 @@ async fn publish_camera<S: CameraSteps>(
         return Published::Kept;
     }
     let slot = asked.elapsed();
+    // Pressed off while the slot was asked for (fix round 1, privacy): the request was let finish, so no second share
+    // request ran beside it; now nothing is published and the slot is released in line, as the stop does.
+    if steps.stopped() {
+        drop(preview);
+        release_camera_slot(steps).await;
+        return Published::Down;
+    }
     let publishing = Instant::now();
     if let Err(e) = steps.publish(preview, options).await {
         log::warn!("voice: the camera did not start: {e}");
@@ -2428,8 +2484,23 @@ async fn publish_camera<S: CameraSteps>(
         slot.as_millis(),
         publishing.elapsed().as_millis()
     );
+    // Pressed off while the track was being published: it goes again at once. This window stays: the others may get
+    // the camera for at most the one publish round trip the press landed in.
+    if steps.stopped() {
+        steps.unpublish().await;
+        release_camera_slot(steps).await;
+        return Published::Down;
+    }
     steps.start(CameraStart::Idle);
     Published::Up
+}
+
+/// The camera's slot goes back to the instance (the camera is off) and the camera is no longer starting.
+async fn release_camera_slot<S: CameraSteps>(steps: &S) {
+    let mut off = steps.share();
+    off.camera = false;
+    let _ = steps.slot(off).await;
+    steps.start(CameraStart::Idle);
 }
 
 /// A refusal's stable code for the log: an instance's or the core's `E_*` code (only the code, never text after it),
@@ -3939,6 +4010,7 @@ mod tests {
         PreviewStopped,
         Slot(bool),
         Published,
+        Unpublished,
         Start(CameraStart),
         Notice(VoiceNotice),
     }
@@ -3950,6 +4022,15 @@ mod tests {
         share: std::cell::Cell<LocalShare>,
         refuse: bool,
         fail: bool,
+        /// The person's camera stop ([`CameraStop`]).
+        stop: CameraStop,
+        /// When set, the slot (`.0`) or the publish (`.1`) answers only once notified: a request in flight.
+        hold: (
+            Option<std::rc::Rc<tokio::sync::Notify>>,
+            Option<std::rc::Rc<tokio::sync::Notify>>,
+        ),
+        /// Notified when a held request has started.
+        asked: std::rc::Rc<tokio::sync::Notify>,
     }
 
     impl Steps {
@@ -3986,6 +4067,10 @@ mod tests {
         }
         async fn slot(&self, share: LocalShare) -> Result<(), String> {
             self.log.borrow_mut().push(Ev::Slot(share.camera));
+            if let (Some(held), true) = (&self.hold.0, share.camera) {
+                self.asked.notify_one();
+                held.notified().await;
+            }
             if self.refuse && share.camera {
                 return Err("E_SHARE_FULL".to_owned());
             }
@@ -3996,9 +4081,23 @@ mod tests {
             if self.fail {
                 return Err("no".to_owned());
             }
+            if let Some(held) = &self.hold.1 {
+                self.asked.notify_one();
+                held.notified().await;
+            }
             preview.live = false;
             self.log.borrow_mut().push(Ev::Published);
+            self.share.set(LocalShare {
+                camera: true,
+                ..self.share.get()
+            });
             Ok(())
+        }
+        async fn unpublish(&self) {
+            self.log.borrow_mut().push(Ev::Unpublished);
+        }
+        fn stopped(&self) -> bool {
+            self.stop.pressed()
         }
         fn start(&self, start: CameraStart) {
             self.log.borrow_mut().push(Ev::Start(start));
@@ -4175,5 +4274,86 @@ mod tests {
             [Ev::Slot(false), Ev::Start(CameraStart::Idle)]
         );
         assert!(!steps.share().camera);
+    }
+
+    /// Fix round 1 (privacy): the camera pressed off while the instance is still asked for its slot is never published.
+    /// The slot request is not dropped mid-way (no second share request runs beside it); once it answers, the preview
+    /// stops, the slot is released in line and the camera is off.
+    #[tokio::test]
+    async fn a_camera_stop_while_the_slot_is_asked_publishes_nothing() {
+        let held = std::rc::Rc::new(tokio::sync::Notify::new());
+        let steps = Steps {
+            hold: (Some(held.clone()), None),
+            ..Steps::default()
+        };
+        let press = async {
+            steps.asked.notified().await;
+            steps.stop.press();
+            held.notify_one();
+        };
+        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
+        assert!(matches!(outcome, Published::Down));
+        let log = steps.log();
+        assert!(!log.contains(&Ev::Published), "never published: {log:?}");
+        assert_eq!(
+            log,
+            [
+                Ev::Preview,
+                Ev::Start(CameraStart::Preview),
+                Ev::Slot(true),
+                Ev::PreviewStopped,
+                Ev::Slot(false),
+                Ev::Start(CameraStart::Idle),
+            ],
+            "the slot is released"
+        );
+        assert!(!steps.share().camera, "the camera is off");
+    }
+
+    /// Fix round 1: the camera pressed off while its publish is in flight is unpublished as soon as the publish returns
+    /// (the window that stays: one publish round trip), and its slot is released.
+    #[tokio::test]
+    async fn a_camera_stop_while_it_publishes_unpublishes_it_at_once() {
+        let held = std::rc::Rc::new(tokio::sync::Notify::new());
+        let steps = Steps {
+            hold: (None, Some(held.clone())),
+            ..Steps::default()
+        };
+        let press = async {
+            steps.asked.notified().await;
+            steps.stop.press();
+            held.notify_one();
+        };
+        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
+        assert!(matches!(outcome, Published::Down));
+        let log = steps.log();
+        assert_eq!(
+            log[log.len() - 4..],
+            [
+                Ev::Published,
+                Ev::Unpublished,
+                Ev::Slot(false),
+                Ev::Start(CameraStart::Idle),
+            ],
+            "{log:?}"
+        );
+        assert!(!steps.share().camera, "the camera is off");
+    }
+
+    /// A stop pressed before the camera's first frame came is seen before the slot is even asked for.
+    #[tokio::test]
+    async fn a_camera_stopped_before_its_first_frame_asks_for_no_slot() {
+        let steps = Steps::default();
+        steps.stop.press();
+        assert!(matches!(
+            publish_camera(&steps, a_camera(), OPTIONS).await,
+            Published::Kept
+        ));
+        let log = steps.log();
+        assert!(
+            !log.iter().any(|e| matches!(e, Ev::Slot(_) | Ev::Published)),
+            "{log:?}"
+        );
+        assert_eq!(log.last(), Some(&Ev::Start(CameraStart::Idle)));
     }
 }
