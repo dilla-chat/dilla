@@ -1773,6 +1773,12 @@ impl Engine {
     /// A resync the instance refused: a staged join is discarded (the row goes back to state 3), and the group is
     /// published as not-member. The refusal's status and code are logged (never the group): run 48794135767's had to
     /// be inferred from the code.
+    ///
+    /// A refusal before anything was staged (the GroupInfo read) finds the row still active. When it says this device
+    /// is no longer a member ([`not_a_member`]), the row is marked as needing a resync, as the discard of a staged join
+    /// leaves it: left active, a Welcome of a later re-add was taken for one the device already holds and deleted, and
+    /// an open answered joined on the stale row (Task 5 of desktop alpha.33: a member removed while offline restarts,
+    /// is refused, then re-added). Any other refusal (the instance unreachable, a frozen group) keeps it active.
     async fn resync_refused(&self, g: Gid, e: &SyncError) {
         log::info!(
             "sync: a resync was refused ({} {})",
@@ -1781,9 +1787,14 @@ impl Engine {
         );
         #[cfg(feature = "testing")]
         probes::resync_refused(g);
-        // A refusal before the join leaves an active row in state 2; it is never discarded.
-        if self.state_of(g).await == Some(1) {
-            let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+        match self.state_of(g).await {
+            Some(1) => {
+                let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
+            }
+            Some(2) if not_a_member(e) => {
+                let _ = with_core(&self.core, move |c| c.group_membership_lost(&g)).await;
+            }
+            _ => {}
         }
         self.hooks.group_changed(g);
         self.report_membership(g, Membership::NotMember);
@@ -3412,6 +3423,13 @@ async fn join_one_again<P: JoinPort>(
         }
         JoinRetry::Unfrozen(_) | JoinRetry::Fail => false,
     }
+}
+
+/// A refusal by which the instance says this device is not a member of the group (internal/ds resync.go): 404
+/// `E_NOT_FOUND` from the group's ACL, or 409 `E_REMOVE_PENDING` for a pending Remove's target.
+fn not_a_member(e: &SyncError) -> bool {
+    e.api()
+        .is_some_and(|a| a.is(404, "E_NOT_FOUND") || a.is(409, "E_REMOVE_PENDING"))
 }
 
 /// The epoch of a `GET /v1/groups/{id}/info` body (`[epoch, group_info, tree_hash, next_seq]`).

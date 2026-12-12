@@ -1049,6 +1049,57 @@ async fn a_stop_inside_a_needs_resync_open_keeps_the_report_for_end_open() {
     assert_eq!(port.steps(), ["resyncing", "stage@5", "post", "discard"]);
 }
 
+/// An engine whose core holds `G` active (state 2), registered by this device for a channel of a community.
+fn engine_with_active_group() -> Arc<Engine> {
+    let engine = engine(Arc::new(NoHooks {
+        ready: AtomicUsize::new(0),
+        down: AtomicUsize::new(0),
+    }));
+    // The Ed25519 base point: a valid public key for the instance signer.
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    {
+        let mut core = engine.core.lock().unwrap();
+        core.signup_begin(&[1; 16]).unwrap();
+        core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+            .unwrap();
+        core.group_create(&G, Some(&[8; 16]), &[7; 16], 1, &signer)
+            .unwrap();
+        core.group_registered(&G, 1).unwrap();
+    }
+    engine
+}
+
+/// Task 5, part 2 (the rejoin race's root cause): a member removed while offline restarts with his row still active
+/// (state 2). The ready's catch-up is refused 404 and so is his resync, at its GroupInfo read, before any commit is
+/// staged. That refusal left the row active, where one refused at its post leaves it needing a resync (the staged join's
+/// discard): so the re-add's Welcome was judged one he already held and deleted, and his open answered joined on the
+/// stale row. A refusal that says the device is no longer a member now leaves the row needing a resync.
+#[tokio::test]
+async fn a_resync_refused_as_not_a_member_leaves_the_row_needing_a_resync() {
+    for (status, code) in [(404, "E_NOT_FOUND"), (409, "E_REMOVE_PENDING")] {
+        let engine = engine_with_active_group();
+        assert_eq!(engine.state_of(G).await, Some(2));
+        engine.resync_refused(G, &refused(status, code, None)).await;
+        assert_eq!(engine.state_of(G).await, Some(3), "{status} {code}");
+    }
+}
+
+/// A refusal that says nothing about membership (the instance unreachable, a frozen group) keeps a healthy active row.
+#[tokio::test]
+async fn a_resync_refused_for_another_reason_keeps_the_row_active() {
+    for e in [
+        refused(0, "E_NETWORK", None),
+        refused(425, "E_COMMIT_REQUIRED", Some(2_000)),
+        refused(503, "E_UNAVAILABLE", None),
+        SyncError::Stopped,
+    ] {
+        let engine = engine_with_active_group();
+        engine.resync_refused(G, &e).await;
+        assert_eq!(engine.state_of(G).await, Some(2), "{e:?}");
+    }
+}
+
 /// The background join (`join_all`'s `join_one`) takes the open's policy for a refusal it tries again at once: a 422
 /// `epoch` only when the group moved past the epoch its commit was staged on (two devices joining at once: the
 /// instance answers the loser `epoch`, never `structural`), a 409 conflict, both within the same budget. A frozen group

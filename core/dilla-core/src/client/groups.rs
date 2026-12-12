@@ -487,6 +487,31 @@ impl ClientCore {
         })
     }
 
+    /// The instance refused this device's rejoin of an active group because the device is no longer a member, before
+    /// any external commit was staged (its GroupInfo read was refused): the row needs a resync (state 3), as a staged
+    /// rejoin refused at its post leaves it ([`Self::group_discard`]). The MLS state is kept, as a catch-up that fails
+    /// to apply keeps it. Left active, the row is taken for a membership this device still holds: a Welcome of a later
+    /// re-add is judged already held (outcome 1) and never applied. A row already needing a resync is left as it is;
+    /// every other state is refused.
+    pub fn group_membership_lost(&mut self, id: &[u8; 16]) -> Result<(), ClientError> {
+        self.own()?;
+        let r = self.read(|c| group_row(c, id))?.ok_or_else(missing)?;
+        match r.state {
+            STATE_NEEDS_RESYNC => return Ok(()),
+            STATE_ACTIVE => {}
+            other => return Err(state(other)),
+        }
+        self.write(|_, u| {
+            in_unit(u, |c| {
+                c.execute(
+                    "UPDATE app_groups SET state=3 WHERE group_id=?1 AND state=2",
+                    [id.as_slice()],
+                )?;
+                Ok(())
+            })
+        })
+    }
+
     pub fn group_discard(&mut self, id: &[u8; 16]) -> Result<(), ClientError> {
         self.group_discard_with_intent(id, None)
     }
