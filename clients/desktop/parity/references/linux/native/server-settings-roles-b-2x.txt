@@ -13,68 +13,68 @@ Devices
 harbour masters of the northern fleet
 1
 Sync
+show separately in the member list
 role number 14
-GENERAL
+2
 Notifications
+anyone can mention this role
 role number 13
-View channels
 1
-See text and voice channels
+People who may mention @everyone can mention any role.
 Voice
 role number 12
-1
+GENERAL
 Keyboard
-Send messages
 role number 11
-Post in text channels
 1
+View channels
 Appearance
+See text and voice channels
 role number 10
-Pin messages
 1
 Privacy
-Pin for everyone in a conversation
+Send messages
 role number 09
 1
+Post in text channels
 Diagnostics
-Mention @everyone and @here
 role number 08
-Notifies the whole server
 1
+Pin messages
 THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
+Pin for everyone in a conversation
 role number 07
 1
-Attach files
 Roles
-Send images and files.
+Mention @everyone and @here
 role number 06
 1
+Notifies the whole server
 Invites
-Add reactions
 role number 05
 1
-Has no effect in channels the host cannot read in this version.
+Attach files
 Members
+Send images and files.
 role number 04
 1
-Read message history
 Self-service roles
-Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
+Add reactions
 role number 03
 1
 Bans
+Has no effect in channels the host cannot read in this version.
 role number 02
 1
-Share history
+Read message history
 Ownership / Leave
-Their devices can send a channel’s history to new members.
+Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
 role number 01
 1
-Create invites
 New role
+Share history
+Their devices can send a channel’s history to new members.
+Create invites
 Make invite links to the server.
 MODERATION
 Manage channels
-Create, edit and move channels
-Kick members
-Remove members whose highest role is below theirs. They can come	back with an invite.

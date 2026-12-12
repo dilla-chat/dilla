@@ -341,6 +341,11 @@ the right:
 - "Colour": six swatches (pink, blue, amber, green, orange, grey; a role with another colour keeps it as a seventh,
   "current colour"). The colour shows on the names of people who hold the role in the member list, and on the role's
   chip in their profile card. The arrow keys move between swatches. A swatch saves at once.
+- Two check boxes under the name and colour, for every role except "@everyone": **Show separately in the member
+  list** (the role gets its own group in the member list; without it its holders are listed under their highest
+  separate role, or under Online) and **Anyone can mention this role** (anyone can mention a role marked
+  mentionable; other roles can be mentioned only by members allowed to mention @everyone). A box saves at once. On a
+  role at or above your highest role, or without the manage roles permission, they show but cannot be changed.
 - "Permissions": four groups (General, Moderation, Voice, Music), each permission a switch with a hint. A switch
   saves at once. Music has **Control music (DJ)**: "Play, queue, skip, stop and set volume with Glenn in voice". A
   permission you do not hold cannot be switched: "You do not hold this permission, so you cannot give or take it." A
@@ -352,8 +357,7 @@ It is at or above your highest role, or it carries a permission you do not hold.
 roles, the most it can hold." …).
 
 The rest is in each role's menu (right-click, a long press, or Shift+F10 on the role): **Move up**, **Move down**,
-**Show separately in the member list** (its own group in the member list), **Anyone can mention this role** (anyone
-can mention a role marked mentionable; other roles can be mentioned only by members allowed to mention @everyone)
+the same two options as the check boxes (**Show separately in the member list**, **Anyone can mention this role**)
 and **Delete role**, which asks "Delete {name}?": "Everyone who holds it loses it, and with it any channel it opened
 for them. This cannot be undone." The screen announces "{name} moved." after a move.
 

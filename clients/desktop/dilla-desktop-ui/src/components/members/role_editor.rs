@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::input::InputState;
 
 use crate::a11y::{Accessible, Role};
+use crate::components::check_list::check_box;
 use crate::components::text_field::TextField;
 use crate::components::toggle::{Fit, Toggle};
 use crate::icon::Icon;
@@ -55,6 +56,11 @@ const TITLE_BOTTOM: Pixels = px(6.);
 const ROW_PAD_Y: Pixels = px(6.);
 const ROW_CONTENT_H: f32 = 46.;
 const ROW_INNER_GAP: Pixels = px(12.);
+/// The display options' check boxes: 8px between box and text, rows at least 32px high (as `CheckList`'s), the 18px box
+/// centred on a first line of 24px (`--text-base`'s line is 1.5).
+const OPTION_GAP: Pixels = px(8.);
+const OPTION_MIN_H: Pixels = px(32.);
+const OPTION_BOX_TOP: Pixels = px(3.);
 /// `.d-permission-grid__text { line-height: 1.35 }`.
 const TEXT_LEADING: f32 = 1.35;
 /// A toggle row's switch is centred on its name and description (`.d-toggle`'s grid areas "name sw" "hint sw"). Chromium
@@ -114,6 +120,18 @@ pub struct EditorLabels {
     pub new_role: SharedString,
     pub name: SharedString,
     pub color: SharedString,
+    /// The two display options: "show separately in the member list", "anyone can mention this role" and its hint.
+    pub hoist: SharedString,
+    pub mentionable: SharedString,
+    pub mentionable_hint: SharedString,
+}
+
+/// The editor's display options: the two check boxes' states, and whether they may be changed (else shown read-only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub hoist: bool,
+    pub mentionable: bool,
+    pub editable: bool,
 }
 
 type OnId = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -121,6 +139,7 @@ type OnMenu = Rc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App)>;
 type HasMenu = Rc<dyn Fn(&str) -> bool>;
 type OnColor = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 type OnPermission = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
+type OnOption = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 type OnNew = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The automation build's bounds probe, laid over an element by its id.
 pub type Probe = Rc<dyn Fn(&str) -> gpui::AnyElement>;
@@ -144,6 +163,9 @@ pub struct RoleEditor {
     colors: Option<Vec<(u32, SharedString)>>,
     color: u32,
     on_color: Option<OnColor>,
+    options: Option<DisplayOptions>,
+    option_focus: Vec<FocusHandle>,
+    on_option: Option<OnOption>,
     groups: Vec<PermGroup>,
     on_permission: Option<OnPermission>,
     labels: EditorLabels,
@@ -174,6 +196,9 @@ impl RoleEditor {
             colors: None,
             color: 0,
             on_color: None,
+            options: None,
+            option_focus: Vec::new(),
+            on_option: None,
             groups: Vec::new(),
             on_permission: None,
             labels,
@@ -236,6 +261,25 @@ impl RoleEditor {
         self
     }
 
+    /// The display options block between the colours and the permissions: absent for `None` (@everyone), read-only
+    /// when `editable` is false.
+    pub fn options(mut self, options: Option<DisplayOptions>) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// The focus handles of the two option check boxes (show separately, mentionable).
+    pub fn option_focus(mut self, handles: Vec<FocusHandle>) -> Self {
+        self.option_focus = handles;
+        self
+    }
+
+    /// A check box toggled: the option (`"hoist"` or `"mentionable"`) and its new state.
+    pub fn on_option(mut self, f: impl Fn(&str, bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_option = Some(Rc::new(f));
+        self
+    }
+
     pub fn groups(mut self, groups: Vec<PermGroup>) -> Self {
         self.groups = groups;
         self
@@ -251,7 +295,8 @@ impl RoleEditor {
 
     /// The automation build's probe: each role row (`role-<id>`, and `role-open-<id>` for the open one), "New role"
     /// (`role-new`), the name field (`role-name`) and each switch (`perm-<key>`, with `perm-<key>-on` while it is on and
-    /// `perm-<key>-locked` while it is disabled) report their bounds.
+    /// `perm-<key>-locked` while it is disabled) report their bounds, and so does each display check box
+    /// (`role-opt-hoist`, `role-opt-mentionable`, with `-on` while checked and `-locked` while read-only).
     pub fn probe(mut self, probe: Probe) -> Self {
         self.probe = Some(probe);
         self
@@ -570,8 +615,33 @@ impl RenderOnce for RoleEditor {
             .flex()
             .flex_col()
             .gap(EDITOR_GAP)
-            .child(head)
-            .child(grid);
+            .child(head);
+        if let Some(o) = self.options {
+            let rows = [
+                ("hoist", self.labels.hoist.clone(), None, o.hoist),
+                (
+                    "mentionable",
+                    self.labels.mentionable.clone(),
+                    Some(self.labels.mentionable_hint.clone()),
+                    o.mentionable,
+                ),
+            ];
+            let mut block = div().flex().flex_col().min_w_0();
+            for (i, (key, label, hint, checked)) in rows.into_iter().enumerate() {
+                block = block.child(option_row(
+                    key,
+                    label,
+                    hint,
+                    checked,
+                    o.editable,
+                    self.option_focus.get(i).cloned(),
+                    self.on_option.clone(),
+                    self.probe.clone(),
+                ));
+            }
+            editor = editor.child(block);
+        }
+        editor = editor.child(grid);
         if let Some((status, alert)) = self.status
             && !status.is_empty()
         {
@@ -591,6 +661,96 @@ impl RenderOnce for RoleEditor {
             .child(list)
             .child(editor)
     }
+}
+
+/// One display check box row: the box, its label, and the hint under it as the box's description. One Tab stop, Space
+/// and Enter toggle it; read-only, it stays focusable and ignores activation.
+#[allow(clippy::too_many_arguments)]
+fn option_row(
+    key: &'static str,
+    label: SharedString,
+    hint: Option<SharedString>,
+    checked: bool,
+    editable: bool,
+    focus: Option<FocusHandle>,
+    on_option: Option<OnOption>,
+    probe: Option<Probe>,
+) -> gpui::AnyElement {
+    let id = format!("role-opt-{key}");
+    let mut text_col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(flow_paragraph(
+            label.clone(),
+            text::BASE,
+            crate::text::root_line_height(text::BASE),
+            if editable { color::FG } else { color::FG_2 },
+        ));
+    if let Some(hint) = hint.clone() {
+        text_col = text_col.child(flow_paragraph(
+            hint,
+            text::META,
+            crate::text::root_line_height(text::META),
+            color::FG_3,
+        ));
+    }
+    let mut row = div()
+        .id(SharedString::from(id.clone()))
+        .relative()
+        .debug_selector({
+            // The test build's name: `-on` while checked, `-locked` while read-only.
+            let name = format!(
+                "{id}{}{}",
+                if checked { "-on" } else { "" },
+                if editable { "" } else { "-locked" }
+            );
+            move || name
+        })
+        .a11y(Role::CheckBox, label)
+        .toggled(checked)
+        .flex()
+        .items_start()
+        .gap(OPTION_GAP)
+        .min_h(OPTION_MIN_H)
+        .min_w_0()
+        .tab_index(0)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .child(div().mt(OPTION_BOX_TOP).child(check_box(
+            SharedString::from(format!("{id}-box")),
+            checked,
+            !editable,
+        )))
+        .child(text_col);
+    if let Some(hint) = hint {
+        row = row.aria_description(hint);
+    }
+    if let Some(h) = focus {
+        row = row.track_focus(&h.tab_stop(true));
+    }
+    row = if editable {
+        row.cursor_pointer()
+    } else {
+        row.cursor_not_allowed().node_props(|n| n.set_disabled())
+    };
+    if let Some(f) = on_option {
+        row = row.on_click(move |_: &ClickEvent, window, cx| {
+            if editable {
+                f(key, !checked, window, cx);
+            }
+        });
+    }
+    if let Some(p) = probe {
+        row = row.child(p(&id));
+        if checked {
+            row = row.child(p(&format!("{id}-on")));
+        }
+        if !editable {
+            row = row.child(p(&format!("{id}-locked")));
+        }
+    }
+    row.into_any_element()
 }
 
 /// A toggle row (`.d-permission-grid__row--toggle`): the name over its description at 1.35, the switch on the right, and
