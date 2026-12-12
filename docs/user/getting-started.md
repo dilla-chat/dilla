@@ -342,8 +342,8 @@ the right:
   "current colour"). The colour shows on the names of people who hold the role in the member list, and on the role's
   chip in their profile card. The arrow keys move between swatches. A swatch saves at once.
 - Two check boxes under the name and colour, for every role except "@everyone": **Show separately in the member
-  list** (the role gets its own group in the member list; without it its holders are listed under their highest
-  separate role, or under Online) and **Anyone can mention this role** (anyone can mention a role marked
+  list** (the role gets its own group in the member list, for its members who are online; offline members stay under
+  Offline; without it its holders are listed under their highest separate role, or under Online) and **Anyone can mention this role** (anyone can mention a role marked
   mentionable; other roles can be mentioned only by members allowed to mention @everyone). A box saves at once. On a
   role at or above your highest role, or without the manage roles permission, they show but cannot be changed.
 - "Permissions": four groups (General, Moderation, Voice, Music), each permission a switch with a hint. A switch

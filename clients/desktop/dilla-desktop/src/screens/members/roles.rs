@@ -825,8 +825,8 @@ pub fn section(
         new_role: t("serverSettings.roles.new").into(),
         name: t("roles.editor.name").into(),
         color: t("roles.editor.color").into(),
-        hoist: t("roles.editor.hoist").into(),
-        mentionable: t("roles.editor.mentionable").into(),
+        hoist: t("serverSettings.roles.menu.hoist").into(),
+        mentionable: t("serverSettings.roles.menu.mentionable").into(),
         mentionable_hint: t("roles.editor.mentionableHint").into(),
     };
     let menu_view = Rc::new(view.clone());

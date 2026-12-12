@@ -13,11 +13,11 @@ Devices
 harbour masters of the northern fleet
 1
 Sync
-show separately in the member list
+Show separately in the member list
 role number 14
 2
 Notifications
-anyone can mention this role
+Anyone can mention this role
 role number 13
 1
 People who may mention @everyone can mention any role.

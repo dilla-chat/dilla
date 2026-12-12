@@ -13,10 +13,10 @@ Devices
 crew
 1
 Sync
-show separately in the member list
+Show separately in the member list
 New role
 Notifications
-anyone can mention this role
+Anyone can mention this role
 People who may mention @everyone can mention any role.
 Voice
 GENERAL

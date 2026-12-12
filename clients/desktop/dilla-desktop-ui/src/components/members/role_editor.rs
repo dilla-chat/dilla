@@ -960,8 +960,12 @@ mod tests {
 
     /// Space pressed and released on the focused element (GPUI activates a focused element on the key's release).
     fn press_space(vcx: &mut gpui::VisualTestContext) {
+        press(vcx, "space");
+    }
+
+    fn press(vcx: &mut gpui::VisualTestContext, name: &'static str) {
         use gpui::InputEvent as _;
-        let key = gpui::Keystroke::parse("space").unwrap();
+        let key = gpui::Keystroke::parse(name).unwrap();
         vcx.update(|window, cx| {
             window.dispatch_event(
                 gpui::KeyDownEvent {
@@ -1044,6 +1048,10 @@ mod tests {
             assert_eq!(seen.borrow().last(), Some(&(key.to_owned(), on)));
         }
         assert_eq!(seen.borrow().len(), 2);
+        // Enter activates the focused box too.
+        press(vcx, "enter");
+        assert_eq!(seen.borrow().last(), Some(&("hoist".to_owned(), false)));
+        assert_eq!(seen.borrow().len(), 3);
     }
 
     #[gpui::test]
