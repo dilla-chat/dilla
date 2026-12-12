@@ -2155,4 +2155,40 @@ mod tests {
         assert_eq!(moving.style().opacity, Some(0.5));
         assert_ne!(*moving.style(), gpui::StyleRefinement::default());
     }
+
+    /// `clipped_height` is the given height and clips its content, which keeps its full height and sits at the box's top
+    /// (Motion, Join 1: "aligned to its top"): a growing height reveals the content from the top down.
+    #[gpui::test]
+    fn clipped_height_keeps_its_content_at_the_top(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, InteractiveElement, Render, Window};
+        struct ClipHost(f32);
+        impl Render for ClipHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().pt(px(30.0)).flex().flex_col().child(
+                    clipped_height(
+                        div()
+                            .debug_selector(|| "clip-content".to_owned())
+                            .w(px(244.0))
+                            .h(px(95.0)),
+                        self.0,
+                    )
+                    .debug_selector(|| "clip-box".to_owned()),
+                )
+            }
+        }
+        for height in [0.0, 40.0, 95.0] {
+            let (_, vcx) = cx.add_window_view(move |_, _| ClipHost(height));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let clip = vcx.debug_bounds("clip-box").expect("the box");
+            let content = vcx.debug_bounds("clip-content").expect("the content");
+            assert_eq!(f32::from(clip.size.height), height);
+            assert_eq!(
+                f32::from(content.size.height),
+                95.0,
+                "full height at {height}"
+            );
+            assert_eq!(content.top(), clip.top(), "top aligned at {height}");
+        }
+    }
 }

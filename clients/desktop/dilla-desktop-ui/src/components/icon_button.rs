@@ -51,6 +51,7 @@ pub struct IconButton {
     label: SharedString,
     size: IconButtonSize,
     pressed: Option<bool>,
+    pressed_mark: bool,
     keys: Vec<String>,
     tooltip: bool,
     disabled: bool,
@@ -67,6 +68,7 @@ impl IconButton {
             label: label.into(),
             size: IconButtonSize::S32,
             pressed: None,
+            pressed_mark: true,
             keys: Vec::new(),
             tooltip: true,
             disabled: false,
@@ -84,6 +86,14 @@ impl IconButton {
     /// Makes the button a toggle.
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = Some(pressed);
+        self
+    }
+
+    /// Whether a pressed toggle draws its 2px accent bar under the glyph (the default). The voice panel's noise button
+    /// turns it off: its pressed state is the accent glyph alone (voice panel spec: "no fill"); it still reports pressed
+    /// to a reader.
+    pub fn pressed_mark(mut self, mark: bool) -> Self {
+        self.pressed_mark = mark;
         self
     }
 
@@ -155,9 +165,10 @@ impl RenderOnce for IconButton {
         if !self.keys.is_empty() {
             button = button.aria_keyshortcuts(self.keys.join(" "));
         }
-        if pressed {
+        if pressed && self.pressed_mark {
             button = button.child(
                 div()
+                    .debug_selector(|| "icon-button-pressed-mark".to_owned())
                     .absolute()
                     .left_0()
                     .right_0()
@@ -212,6 +223,36 @@ mod tests {
         ];
         for (size, side, glyph) in sizes {
             assert_eq!((size.side(), size.glyph()), (px(side), px(glyph)));
+        }
+    }
+
+    /// A pressed toggle draws its 2px bar unless `pressed_mark(false)` drops it; an unpressed one draws none.
+    #[gpui::test]
+    fn pressed_mark_false_drops_the_bar(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        struct Host(bool, bool);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(
+                    IconButton::new("b", IconName::Video, "camera")
+                        .pressed(self.0)
+                        .pressed_mark(self.1),
+                )
+            }
+        }
+        for (pressed, mark, drawn) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let (_, vcx) = cx.add_window_view(move |_, _| Host(pressed, mark));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                vcx.debug_bounds("icon-button-pressed-mark").is_some(),
+                drawn,
+                "pressed {pressed}, mark {mark}"
+            );
         }
     }
 }
