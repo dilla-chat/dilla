@@ -137,7 +137,10 @@ trailer transformer only adds metadata), so the hook is glue implementing libweb
   `DillaCamera::start(w, h, fps)`). On Linux and Windows it wraps libwebrtc's own
   `VideoCaptureModule` of the prebuilt library (V4L2, DirectShow), converts each frame to I420 there
   and hands the planes to a Rust sink (`dilla_camera_deliver`, shared); the destructor stops the
-  capture and deregisters the sink before it returns. macOS's prebuilt has no `VideoCaptureModule`
+  capture and deregisters the sink before it returns. On Linux `start` calls `StartCapture` with the
+  ask as it is, without `GetBestMatchedCapability` (2026-12-12: its V4L2 capability probe is one
+  uvcvideo USB round trip per format and size, 4.3 s of a 4.5 s open on a USB webcam); V4L2 picks the
+  format and the real size is read from the first frame. Windows keeps the match. macOS's prebuilt has no `VideoCaptureModule`
   implementation, so there the same bridge is `src/dilla_camera_mac.mm`, AVFoundation directly:
   the cameras of an `AVCaptureDeviceDiscoverySession` (built-in first, then external and Continuity),
   an `AVCaptureSession` + `AVCaptureVideoDataOutput` in NV12 at the device format nearest the ask,
