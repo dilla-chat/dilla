@@ -680,7 +680,9 @@ pub fn plain_body_with(
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let mut out = named_body_inner(body, state, community, text, role_name, channel, false);
+    let mut out = named_body_inner(
+        body, state, community, text, role_name, channel, false, None,
+    );
     out.retain(|c| !preview_hostile(c));
     out
 }
@@ -697,10 +699,36 @@ pub fn named_body_with(
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    named_body_inner(body, state, community, text, role_name, channel, true)
+    named_body_inner(body, state, community, text, role_name, channel, true, None)
 }
 
-/// The body of both; `names_on_one_line` maps a line break inside an inserted name to a space.
+/// [`named_body_with`]'s text, plus where each channel the reader may see sits in it: the byte range of its `#name` and
+/// the token's hex. A `#unknown` has no range, so nothing about a hidden channel is linked. Never logged.
+pub fn named_body_links(
+    body: &str,
+    state: &AppState,
+    community: Option<CommunityId>,
+    text: &Text,
+    role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
+) -> (String, Vec<(std::ops::Range<usize>, String)>) {
+    let mut links = Vec::new();
+    let out = named_body_inner(
+        body,
+        state,
+        community,
+        text,
+        role_name,
+        channel,
+        true,
+        Some(&mut links),
+    );
+    (out, links)
+}
+
+/// The body of all three; `names_on_one_line` maps a line break inside an inserted name to a space, and `links` collects
+/// the ranges of the channels `channel` named.
+#[allow(clippy::too_many_arguments)]
 fn named_body_inner(
     body: &str,
     state: &AppState,
@@ -709,6 +737,7 @@ fn named_body_inner(
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
     names_on_one_line: bool,
+    mut links: Option<&mut Vec<(std::ops::Range<usize>, String)>>,
 ) -> String {
     let known = |id: &str| {
         let members: Vec<&crate::state::Member> = match community {
@@ -772,9 +801,15 @@ fn named_body_inner(
         });
         match token {
             Some(id) if is_channel => {
-                let name = channel(id)
-                    .map_or_else(|| text("channel.unknown", &[]), |name| format!("#{name}"));
+                let found = channel(id);
+                let seen = found.is_some();
+                let name =
+                    found.map_or_else(|| text("channel.unknown", &[]), |name| format!("#{name}"));
+                let from = out.len();
                 push_name(&mut out, &name);
+                if let (Some(links), true) = (links.as_deref_mut(), seen) {
+                    links.push((from..out.len(), id.to_owned()));
+                }
             }
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
@@ -2043,6 +2078,23 @@ mod tests {
                 &t
             ),
             "#unknown"
+        );
+    }
+
+    #[test]
+    fn named_body_links_marks_only_visible_channels() {
+        let state = world();
+        let t = text();
+        let none = |_: &str| None;
+        let (vis, hid) = ("a".repeat(32), "b".repeat(32));
+        let channel = |id: &str| (id == vis).then(|| "general".to_owned());
+        let body = format!("see <#{vis}> and <#{hid}>");
+        let (out, links) = named_body_links(&body, &state, Some(COMMUNITY), &t, &none, &channel);
+        assert_eq!(out, "see #general and #unknown");
+        assert_eq!(links, vec![(4..12, vis.clone())]);
+        assert_eq!(
+            out,
+            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &channel)
         );
     }
 

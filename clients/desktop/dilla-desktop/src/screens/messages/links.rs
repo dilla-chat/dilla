@@ -208,7 +208,7 @@ pub(super) fn channel_href(channel: ChannelId) -> SharedString {
 }
 
 /// Opens `channel` through the shell (`MessageUi::open_channel`): a `<#id>` pill's click or Enter.
-fn open_channel(ui: &Entity<MessageUi>, channel: ChannelId, cx: &mut App) {
+pub(crate) fn open_channel(ui: &Entity<MessageUi>, channel: ChannelId, cx: &mut App) {
     let open = ui.read(cx).open_channel.clone();
     if let Some(open) = open {
         open(channel, cx);

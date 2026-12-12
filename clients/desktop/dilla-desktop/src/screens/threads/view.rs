@@ -31,7 +31,7 @@ use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::FocusNext;
 use crate::screens::composer::{MentionPicker, mention_list};
 use crate::screens::messages::composing::{self, Blocked};
-use crate::screens::messages::mentions::MentionOption;
+use crate::screens::messages::mentions::{ChannelLink, MentionOption};
 use crate::screens::messages::row_menu;
 use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
@@ -274,6 +274,8 @@ pub struct PaneView {
     rows_focus: FocusHandle,
     /// Each readable row's focus handle, by the message's key (kept while the row is in the pane).
     row_focus: std::collections::HashMap<String, FocusHandle>,
+    /// Each row's `#channel` pills' focus handles, one per link, by the message's key (kept while the row is in the pane).
+    pill_focus: std::collections::HashMap<String, Vec<FocusHandle>>,
     /// The row that held the focus last (the roving stop while it is in the pane).
     active: Option<String>,
     /// The latch's focus-in subscription is made.
@@ -307,6 +309,7 @@ impl PaneView {
             log: Default::default(),
             rows_focus: cx.focus_handle(),
             row_focus: Default::default(),
+            pill_focus: Default::default(),
             active: None,
             latched: false,
             mentions: MentionPicker::default(),
@@ -625,21 +628,29 @@ impl PaneView {
             .unwrap_or_default();
         // The rows with text to select: what the rows draw (`row_text`), less the one whose editor stands in its body.
         let editing = ui.and_then(|ui| ui.read(cx).editing.as_ref().map(|e| e.key.clone()));
-        let select = data
-            .map(|d| {
-                d.root
-                    .iter()
-                    .chain(d.replies.iter())
-                    .filter(|i| keys.contains(&i.key) && editing.as_deref() != Some(i.key.as_str()))
-                    .filter(|i| {
-                        let (kind, body) = row_text(i, ctx, Some(thread));
-                        copyable(kind, &body)
-                    })
-                    .map(|i| i.key.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut select = Vec::new();
+        // One handle per `#channel` link of each readable row, made on first use and kept while the row is in the pane.
+        let mut pills = std::collections::HashMap::new();
+        for i in data
+            .iter()
+            .flat_map(|d| d.root.iter().chain(d.replies.iter()))
+        {
+            if !keys.contains(&i.key) {
+                continue;
+            }
+            let (kind, body, links) = row_text_links(i, ctx, Some(thread));
+            if editing.as_deref() != Some(i.key.as_str()) && copyable(kind, &body) {
+                select.push(i.key.clone());
+            }
+            if !links.is_empty() {
+                let mut handles = self.pill_focus.remove(&i.key).unwrap_or_default();
+                handles.resize_with(links.len(), || cx.focus_handle());
+                pills.insert(i.key.clone(), handles);
+            }
+        }
+        self.pill_focus = pills.clone();
         PaneRows {
+            pills: Rc::new(pills),
             order: Rc::new(order),
             select: Rc::new(select),
             stop,
@@ -696,7 +707,7 @@ impl PaneView {
         }
         let author = name_of(&ctx.state, ctx.community, item.sender_user);
         let bot = is_bot_row(ctx, item);
-        let (kind, body) = row_text(item, ctx, thread);
+        let (kind, body, links) = row_text_links(item, ctx, thread);
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
@@ -704,32 +715,63 @@ impl PaneView {
         let pane_width = f32::from(dilla_desktop_ui::components::threads::pane::width());
         // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
         // the press that starts a selection (in the pane's own `Pane::Thread`, never the log's).
+        let editing_here = ui.as_ref().is_some_and(|ui| {
+            ui.read(cx)
+                .editing
+                .as_ref()
+                .is_some_and(|e| e.key == item.key)
+        });
+        let selectable = rows.select.contains(&item.key);
+        let pillar = !links.is_empty() && !editing_here;
         let underlay = match (&ui, thread, ctx.channel) {
-            (Some(ui), Some(root), Some(channel)) if rows.select.contains(&item.key) => {
+            (Some(ui), Some(root), Some(channel)) if selectable || pillar => {
                 let map = Rc::new(TextMap::paragraph(
                     &body,
                     thread_row::BODY_SIZE,
                     thread_row::body_line(),
                     thread_row::body_width(pane_width),
                 ));
-                let pane = Pane::Thread(root);
-                let range = ui
-                    .read(cx)
-                    .selection
-                    .as_ref()
-                    .filter(|s| s.pane == pane && !s.is_empty())
-                    .and_then(|s| s.range_in(&item.key, &rows.select, map.chars));
-                Some(selection::underlay(
-                    ui,
-                    channel,
-                    pane,
-                    &item.key,
-                    map,
-                    crate::screens::messages::ui::RowMemo::body_print(item),
-                    range,
-                    gpui_component::Theme::global(cx).selection,
-                    cx,
-                ))
+                let selection = selectable.then(|| {
+                    let pane = Pane::Thread(root);
+                    let range = ui
+                        .read(cx)
+                        .selection
+                        .as_ref()
+                        .filter(|s| s.pane == pane && !s.is_empty())
+                        .and_then(|s| s.range_in(&item.key, &rows.select, map.chars));
+                    selection::underlay(
+                        ui,
+                        channel,
+                        pane,
+                        &item.key,
+                        map.clone(),
+                        crate::screens::messages::ui::RowMemo::body_print(item),
+                        range,
+                        gpui_component::Theme::global(cx).selection,
+                        cx,
+                    )
+                });
+                // Above the selection's press area, so a press on a name is the pill's.
+                let pills = if pillar {
+                    super::pills::channel_pills(
+                        ui,
+                        &item.key,
+                        &map,
+                        &links,
+                        rows.pills.get(&item.key).map_or(&[][..], Vec::as_slice),
+                        rows.stop.as_deref() == Some(item.key.as_str()),
+                    )
+                } else {
+                    Vec::new()
+                };
+                Some(
+                    div()
+                        .size_full()
+                        .relative()
+                        .children(selection)
+                        .children(pills)
+                        .into_any_element(),
+                )
             }
             _ => None,
         };
@@ -1004,21 +1046,47 @@ pub(super) fn row_text(
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> (ThreadRowKind, String) {
+    let (kind, text, _) = row_text_links(item, ctx, thread);
+    (kind, text)
+}
+
+/// [`row_text`] and the `#channel` names in it that open their channel (`mentions::body_text_links`). A note has none.
+pub(super) fn row_text_links(
+    item: &TimelineItem,
+    ctx: &crate::slots::SlotCx,
+    thread: Option<MessageId>,
+) -> (ThreadRowKind, String, Vec<ChannelLink>) {
     let named = |body: &str| {
-        crate::screens::messages::mentions::body_text(&ctx.state, ctx.channel, ctx.community, body)
+        crate::screens::messages::mentions::body_text_links(
+            &ctx.state,
+            ctx.channel,
+            ctx.community,
+            body,
+        )
     };
     match item.state {
-        TimelineItemState::Ok => (
-            ThreadRowKind::Ok,
-            named(&thread_body(item, ctx, ctx.client.is_some(), thread)),
-        ),
-        TimelineItemState::Pending => (ThreadRowKind::Pending, named(&item.body)),
-        TimelineItemState::Failed => (ThreadRowKind::Failed, named(&item.body)),
+        TimelineItemState::Ok => {
+            let (text, links) = named(&thread_body(item, ctx, ctx.client.is_some(), thread));
+            (ThreadRowKind::Ok, text, links)
+        }
+        TimelineItemState::Pending => {
+            let (text, links) = named(&item.body);
+            (ThreadRowKind::Pending, text, links)
+        }
+        TimelineItemState::Failed => {
+            let (text, links) = named(&item.body);
+            (ThreadRowKind::Failed, text, links)
+        }
         TimelineItemState::CannotRead => (
             ThreadRowKind::Note,
             t("shell.message.cannotRead").to_owned(),
+            Vec::new(),
         ),
-        TimelineItemState::Deleted => (ThreadRowKind::Note, t("shell.message.deleted").to_owned()),
+        TimelineItemState::Deleted => (
+            ThreadRowKind::Note,
+            t("shell.message.deleted").to_owned(),
+            Vec::new(),
+        ),
     }
 }
 
@@ -1081,6 +1149,8 @@ struct PaneRows {
     /// The rows that hold text to select, in the pane's order (Task 11, the pane's `PaneGeom.order`): the readable rows
     /// less a note, an empty body and the row being edited (Decision D1).
     select: Rc<Vec<String>>,
+    /// The focus handles of each row's `#channel` pills, one per link, by the row's key.
+    pills: Rc<std::collections::HashMap<String, Vec<FocusHandle>>>,
     /// The row that is the one tab stop: the one last focused, else the newest reply, else the root.
     stop: Option<String>,
     scroll: ScrollHandle,
@@ -2390,6 +2460,63 @@ mod tests {
             has_earlier,
             count: 0,
         }
+    }
+
+    /// A reply naming a channel the reader sees: its row text names it and its link targets it.
+    #[test]
+    fn a_thread_rows_channel_link_names_and_targets_the_channel() {
+        use dilla_client::state::{Channel, Community, CommunityId, UserId};
+        let community = CommunityId([7; 16]);
+        let id = ChannelId([6; 16]);
+        let mut state = AppState::default();
+        state.account.user_id = Some(UserId([9; 16]));
+        state.communities.push(Community {
+            id: community,
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        state.channels.push(Channel {
+            id,
+            community_id: community,
+            kind: 0,
+            mode: 0,
+            name: "random".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+            private: false,
+        });
+        let ctx = crate::slots::SlotCx {
+            state: std::sync::Arc::new(state),
+            community: Some(community),
+            channel: Some(id),
+            ..crate::slots::SlotCx::default()
+        };
+        let item = post(1, false, 2, &format!("go to <#{}>", id.hex()));
+        let (_, text, links) = row_text_links(&item, &ctx, None);
+        assert_eq!(text, "go to #random");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].channel, id);
+        assert_eq!(links[0].name, "random");
+        assert_eq!(links[0].chars, 6..13);
+        let (_, plain) = row_text(&item, &ctx, None);
+        assert_eq!(plain, text);
+    }
+
+    /// A channel the reader may not see is `#unknown`, with no link and no part of its id.
+    #[test]
+    fn a_hidden_channel_in_a_thread_row_has_no_link() {
+        let ctx = crate::slots::SlotCx::default();
+        let hidden = ChannelId([0xab; 16]);
+        let item = post(1, false, 2, &format!("go to <#{}>", hidden.hex()));
+        let (_, text, links) = row_text_links(&item, &ctx, None);
+        assert_eq!(text, "go to #unknown");
+        assert!(links.is_empty());
+        assert!(!text.contains("abab"));
     }
 
     /// A closed thread's row takes the focus; a row that is gone falls back to the first, and a list with none to the close

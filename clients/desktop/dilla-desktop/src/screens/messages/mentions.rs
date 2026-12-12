@@ -626,7 +626,7 @@ pub fn preview_text(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> String {
-    named(state, channel, community, body, true)
+    named(state, channel, community, body)
 }
 
 /// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,
@@ -637,38 +637,92 @@ pub fn body_text(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> String {
-    named(state, channel, community, body, false)
+    body_text_links(state, channel, community, body).0
 }
 
-/// `body` with its tokens named from `channel`'s (or `community`'s) members and roles: a `preview` line also loses its
-/// bidi and control characters ([`preview_text`]), a body keeps its own ([`body_text`]).
+/// A `#channel` in a body's text that opens its channel: where it sits (in chars, as the text map counts), which channel
+/// and its name. `Debug` prints the place only: the name is the community's.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChannelLink {
+    pub chars: std::ops::Range<usize>,
+    pub channel: dilla_client::state::ChannelId,
+    /// The label without its `#`: what a screen reader says after "channel".
+    pub name: String,
+}
+
+impl std::fmt::Debug for ChannelLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChannelLink({}..{})", self.chars.start, self.chars.end)
+    }
+}
+
+/// The community whose members, roles and channels name a body's tokens: `community`, else `channel`'s.
+fn community_of(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+) -> Option<dilla_client::state::CommunityId> {
+    community.or_else(|| {
+        channel
+            .and_then(|c| state.channel(c))
+            .map(|c| c.community_id)
+    })
+}
+
+/// [`body_text`] and the channels the reader may see in it, each as a [`ChannelLink`]. A hidden channel reads `#unknown`
+/// and has no link; a link's name comes only from `notify::visible_channel_name`.
+pub fn body_text_links(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+) -> (String, Vec<ChannelLink>) {
+    let community = community_of(state, channel, community);
+    let (_, roles) = crate::screens::composer::mention_rights(state, channel);
+    let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
+    let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
+    // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
+    let visible =
+        |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
+    let (out, spans) = dilla_client::features::notify::named_body_links(
+        body, state, community, &text, &role_name, &visible,
+    );
+    let links = spans
+        .into_iter()
+        .filter_map(|(bytes, hex)| {
+            let target = state
+                .channels
+                .iter()
+                .find(|c| Some(c.community_id) == community && c.id.hex() == hex)?;
+            let chars = out[..bytes.start].chars().count()..out[..bytes.end].chars().count();
+            let label = &out[bytes];
+            Some(ChannelLink {
+                chars,
+                channel: target.id,
+                name: label.strip_prefix('#').unwrap_or(label).to_owned(),
+            })
+        })
+        .collect();
+    (out, links)
+}
+
+/// `body` with its tokens named from `channel`'s (or `community`'s) members and roles, as a preview line: it also loses
+/// its bidi and control characters ([`preview_text`]).
 fn named(
     state: &dilla_client::state::AppState,
     channel: Option<dilla_client::state::ChannelId>,
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
-    preview: bool,
 ) -> String {
-    let community = community.or_else(|| {
-        channel
-            .and_then(|c| state.channel(c))
-            .map(|c| c.community_id)
-    });
+    let community = community_of(state, channel, community);
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
     let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
-    // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
-    let channel =
+    let visible =
         |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
-    if preview {
-        dilla_client::features::notify::plain_body_with(
-            body, state, community, &text, &role_name, &channel,
-        )
-    } else {
-        dilla_client::features::notify::named_body_with(
-            body, state, community, &text, &role_name, &channel,
-        )
-    }
+    dilla_client::features::notify::plain_body_with(
+        body, state, community, &text, &role_name, &visible,
+    )
 }
 
 /// The first `max` characters of `value`, line breaks as spaces (`excerpt`).
@@ -714,6 +768,53 @@ mod tests {
         let options = mention_options("", &all, false, &[]);
         let names: Vec<&str> = options.iter().map(|o| o.secondary.as_str()).collect();
         assert_eq!(names, ["@Šimon", "@tom"]);
+    }
+
+    /// A channel world: the viewer owns community 7, which lists text channel [6; 16] "general".
+    fn visible_world() -> (
+        dilla_client::state::AppState,
+        dilla_client::state::CommunityId,
+    ) {
+        use dilla_client::state::{AppState, Channel, ChannelId, Community, CommunityId};
+        let community = CommunityId([7; 16]);
+        let mut s = AppState::default();
+        s.account.user_id = Some(UserId([9; 16]));
+        s.communities.push(Community {
+            id: community,
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        s.channels.push(Channel {
+            id: ChannelId([6; 16]),
+            community_id: community,
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+            private: false,
+        });
+        (s, community)
+    }
+
+    /// `TextMap` counts chars, so a link after an emoji starts at char 2, not at byte 5.
+    #[test]
+    fn body_text_links_counts_chars_not_bytes() {
+        let (s, community) = visible_world();
+        let id = dilla_client::state::ChannelId([6; 16]);
+        let (text, links) =
+            body_text_links(&s, None, Some(community), &format!("🎉 <#{}>", id.hex()));
+        assert_eq!(text, "🎉 #general");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].chars, 2..10);
+        assert_eq!(links[0].channel, id);
+        assert_eq!(links[0].name, "general");
+        assert_eq!(format!("{:?}", links[0]), "ChannelLink(2..10)");
     }
 
     #[test]
