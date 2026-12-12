@@ -251,8 +251,18 @@ fn the_threads_pane_fills_its_column_at_every_aside_width() {
     // `(fixture, how the pane opens, an element only that view has, its close button)`.
     let views: [(&str, &str, &str, &str); 3] = [
         ("pane-open", "thread-chip", "thread-close", "thread-close"),
-        ("thread-list", "header-threads", "thread-list-row-0", "thread-list-close"),
-        ("reply-chip", "header-threads", "thread-list-empty", "thread-list-close"),
+        (
+            "thread-list",
+            "header-threads",
+            "thread-list-row-0",
+            "thread-list-close",
+        ),
+        (
+            "reply-chip",
+            "header-threads",
+            "thread-list-empty",
+            "thread-list-close",
+        ),
     ];
     for (name, open, mark, close_id) in views {
         let mut app = launch(name);

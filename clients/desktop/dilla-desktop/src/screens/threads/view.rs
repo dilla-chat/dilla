@@ -2275,10 +2275,7 @@ fn excerpt_lines(
     pane_width: f32,
 ) -> Vec<dilla_desktop_ui::text::Line> {
     if missing {
-        let width = pane_width
-            - 2.0 * list_css::PAD_X
-            - list_css::DOT
-            - list_css::DOT_GAP;
+        let width = pane_width - 2.0 * list_css::PAD_X - list_css::DOT - list_css::DOT_GAP;
         return dilla_desktop_ui::text::paragraph(excerpt, text::SM, height, color::FG_2, width);
     }
     vec![
