@@ -25,7 +25,7 @@ use gpui_component::input::{InputEvent, InputState};
 
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::members::role_editor::{
-    EditorLabels, EditorRole, PermGroup, PermToggle, RoleEditor,
+    DisplayOptions, EditorLabels, EditorRole, PermGroup, PermToggle, RoleEditor,
 };
 use dilla_desktop_ui::components::settings::frame::section_header_full;
 use dilla_desktop_ui::text::line;
@@ -87,6 +87,17 @@ pub enum RoleMenu {
     Hoist(bool),
     Mentionable(bool),
     Delete,
+}
+
+/// The open role's two display options as the editor draws them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleOptions {
+    /// "Show separately in the member list".
+    pub hoist: bool,
+    /// "Anyone can mention this role".
+    pub mentionable: bool,
+    /// They may be changed (else drawn read-only).
+    pub editable: bool,
 }
 
 impl RolesView {
@@ -213,12 +224,49 @@ impl RolesView {
         }))
     }
 
+    /// Whether the two display options of `r` may be changed: not on @everyone, not without manage_roles, not on a
+    /// locked role. The context menu and the editor's check boxes both go by it.
+    fn options_open(&self, r: &RoleSummary) -> bool {
+        !self.is_everyone(r) && self.can_manage && !self.locked(r)
+    }
+
+    /// The open role's display options with `hoist` and `mentionable` as shown (the optimistic values); `None` for
+    /// @everyone, which has none. Read-only when the role is locked or I may not manage roles.
+    pub fn options(&self, hoist: bool, mentionable: bool) -> Option<RoleOptions> {
+        let role = self.role.as_ref()?;
+        (!self.is_everyone(role)).then_some(RoleOptions {
+            hoist,
+            mentionable,
+            editable: self.editable,
+        })
+    }
+
+    /// Setting display option `option` (`"hoist"` or `"mentionable"`) of role `id` to `on`: the patch to save, or
+    /// `None` when the gate refuses it (the menu's gate: not @everyone, manage_roles, not locked).
+    pub fn option_patch(&self, id: RoleId, option: &str, on: bool) -> Option<RolePatch> {
+        let r = self.ordered.iter().find(|r| r.id == id)?;
+        if !self.options_open(r) {
+            return None;
+        }
+        match option {
+            "hoist" => Some(RolePatch {
+                hoist: Some(on),
+                ..RolePatch::default()
+            }),
+            "mentionable" => Some(RolePatch {
+                mentionable: Some(on),
+                ..RolePatch::default()
+            }),
+            _ => None,
+        }
+    }
+
     /// The context menu of `id`: empty for @everyone, without manage_roles, or for a locked role.
     pub fn menu(&self, id: RoleId) -> Vec<RoleMenu> {
         let Some(r) = self.ordered.iter().find(|r| r.id == id) else {
             return Vec::new();
         };
-        if self.is_everyone(r) || !self.can_manage || self.locked(r) {
+        if !self.options_open(r) {
             return Vec::new();
         }
         let movable: Vec<&RoleSummary> = self
@@ -257,6 +305,18 @@ struct Override {
     base: RoleSummary,
     allow: u32,
     color: u32,
+    hoist: bool,
+    mentionable: bool,
+}
+
+impl Override {
+    /// The role as shown (allow, colour, hoist, mentionable): the optimistic change over `role`, which it was made on.
+    fn shown(over: Option<&Self>, role: &RoleSummary) -> (u32, u32, bool, bool) {
+        over.map_or(
+            (role.allow, role.color, role.hoist, role.mentionable),
+            |o| (o.allow, o.color, o.hoist, o.mentionable),
+        )
+    }
 }
 
 /// The section's state of one window.
@@ -273,6 +333,8 @@ pub struct RolesUi {
     over: Option<Override>,
     awaiting: Option<RoleId>,
     menu: Option<(CommunityId, RoleId, Point<Pixels>)>,
+    /// The two display check boxes' focus handles (show separately, mentionable).
+    option_focus: Vec<FocusHandle>,
     queue: VecDeque<Save>,
     saving: bool,
     /// A New role is on its way: another click is ignored until it answers, so one click makes one role (review I-E1).
@@ -530,23 +592,51 @@ fn on_menu(w: WindowId, community: CommunityId, id: RoleId, item: &str, cx: &mut
     match item {
         "up" if has(RoleMenu::Up) => move_role(w, community, r, Direction::Up, cx),
         "down" if has(RoleMenu::Down) => move_role(w, community, r, Direction::Down, cx),
-        "hoist" if has(RoleMenu::Hoist(r.hoist)) => {
-            let patch = RolePatch {
-                hoist: Some(!r.hoist),
-                ..RolePatch::default()
-            };
-            save(w, community, id, patch, r.name.clone(), cx);
-        }
-        "mentionable" if has(RoleMenu::Mentionable(r.mentionable)) => {
-            let patch = RolePatch {
-                mentionable: Some(!r.mentionable),
-                ..RolePatch::default()
-            };
-            save(w, community, id, patch, r.name.clone(), cx);
+        "hoist" | "mentionable" => {
+            let live = roles_ui(w, cx).over.clone().filter(|o| o.base == r);
+            let (_, _, hoist, mentionable) = Override::shown(live.as_ref(), &r);
+            let now = if item == "hoist" { hoist } else { mentionable };
+            set_option(w, community, &view, id, item, !now, cx);
         }
         "delete" if has(RoleMenu::Delete) => request_role_delete(w, community, id, r.name, cx),
         _ => {}
     }
+}
+
+/// Sets display option `option` (`"hoist"` or `"mentionable"`) of role `id` to `on`: the one path the role's menu and
+/// the editor's check boxes share. The change is shown at once and saved through the queue, after the ones before it;
+/// a refusal puts the old value back (the queue's answer clears the optimistic change).
+fn set_option(
+    w: WindowId,
+    community: CommunityId,
+    view: &RolesView,
+    id: RoleId,
+    option: &str,
+    on: bool,
+    cx: &mut App,
+) {
+    let Some(patch) = view.option_patch(id, option, on) else {
+        return;
+    };
+    let Some(role) = view.ordered.iter().find(|r| r.id == id).cloned() else {
+        return;
+    };
+    let live = roles_ui(w, cx).over.clone().filter(|o| o.base == role);
+    let (allow, color, mut hoist, mut mentionable) = Override::shown(live.as_ref(), &role);
+    if option == "hoist" {
+        hoist = on;
+    } else {
+        mentionable = on;
+    }
+    let name = role.name.clone();
+    roles_ui(w, cx).over = Some(Override {
+        base: role,
+        allow,
+        color,
+        hoist,
+        mentionable,
+    });
+    save(w, community, id, patch, name, cx);
 }
 
 /// The name a role is shown by (@everyone's is the copy's).
@@ -627,8 +717,7 @@ pub fn section(
         }
         None => None,
     };
-    let allow = over.as_ref().map_or(role.allow, |o| o.allow);
-    let colour = over.as_ref().map_or(role.color, |o| o.color);
+    let (allow, colour, hoist, mentionable) = Override::shown(over.as_ref(), &role);
     let is_everyone = view.is_everyone(&role);
 
     // The name field shows the open role's name unless it is being typed.
@@ -694,6 +783,13 @@ pub fn section(
         r.focus.extend(more);
         r.focus[..n].to_vec()
     };
+    let option_focus = {
+        let have = roles_ui(w, cx).option_focus.len();
+        let more: Vec<FocusHandle> = (have..2).map(|_| cx.focus_handle()).collect();
+        let r = roles_ui(w, cx);
+        r.option_focus.extend(more);
+        r.option_focus.clone()
+    };
     // The automation build names each row's focus by its element id.
     #[cfg(feature = "automation")]
     let focus_probes: Vec<AnyElement> = view
@@ -703,6 +799,14 @@ pub fn section(
         .chain(view.can_manage.then(|| "role-new".to_owned()))
         .zip(focus.iter())
         .map(|(id, h)| crate::automation::focus_probe(super::probe_id(&id), h).into_any_element())
+        .chain(
+            ["role-opt-hoist", "role-opt-mentionable"]
+                .into_iter()
+                .zip(option_focus.iter())
+                .map(|(id, h)| {
+                    crate::automation::focus_probe(super::probe_id(id), h).into_any_element()
+                }),
+        )
         .collect();
 
     let status = roles_ui(w, cx)
@@ -721,8 +825,12 @@ pub fn section(
         new_role: t("serverSettings.roles.new").into(),
         name: t("roles.editor.name").into(),
         color: t("roles.editor.color").into(),
+        hoist: t("serverSettings.roles.menu.hoist").into(),
+        mentionable: t("serverSettings.roles.menu.mentionable").into(),
+        mentionable_hint: t("roles.editor.mentionableHint").into(),
     };
     let menu_view = Rc::new(view.clone());
+    let option_view = Rc::new(view.clone());
     let perm_view = Rc::new(view.clone());
     let colour_view = Rc::new(view.clone());
     let role_id = role.id;
@@ -752,9 +860,20 @@ pub fn section(
                     base: base.clone(),
                     allow,
                     color: c,
+                    hoist,
+                    mentionable,
                 });
                 save(w, community, role_id, patch, shown_for_save.clone(), cx);
             }
+        })
+        .options(view.options(hoist, mentionable).map(|o| DisplayOptions {
+            hoist: o.hoist,
+            mentionable: o.mentionable,
+            editable: o.editable,
+        }))
+        .option_focus(option_focus)
+        .on_option(move |option, on, _w, cx| {
+            set_option(w, community, &option_view, role_id, option, on, cx);
         })
         .groups(groups)
         .on_permission(move |key, on, _w, cx| {
@@ -766,6 +885,8 @@ pub fn section(
                     base: base2.clone(),
                     allow: patch.allow.unwrap_or(allow),
                     color: colour,
+                    hoist,
+                    mentionable,
                 });
                 save(w, community, role_id, patch, shown2.clone(), cx);
             }
@@ -822,17 +943,20 @@ pub fn section(
 fn role_menu(w: WindowId, view: &RolesView, cx: &mut App) -> Option<AnyElement> {
     let (community, id, at) = roles_ui(w, cx).menu?;
     let r = view.ordered.iter().find(|r| r.id == id)?;
+    let live = roles_ui(w, cx).over.clone().filter(|o| o.base == *r);
+    let (_, _, hoist, mentionable) = Override::shown(live.as_ref(), r);
     let items: Vec<MenuItem> = view
         .menu(id)
         .into_iter()
         .map(|m| match m {
             RoleMenu::Up => MenuItem::new("up", t("serverSettings.roles.menu.up")),
             RoleMenu::Down => MenuItem::new("down", t("serverSettings.roles.menu.down")),
-            RoleMenu::Hoist(on) => {
-                MenuItem::new("hoist", t("serverSettings.roles.menu.hoist")).check(on)
+            RoleMenu::Hoist(_) => {
+                MenuItem::new("hoist", t("serverSettings.roles.menu.hoist")).check(hoist)
             }
-            RoleMenu::Mentionable(on) => {
-                MenuItem::new("mentionable", t("serverSettings.roles.menu.mentionable")).check(on)
+            RoleMenu::Mentionable(_) => {
+                MenuItem::new("mentionable", t("serverSettings.roles.menu.mentionable"))
+                    .check(mentionable)
             }
             RoleMenu::Delete => MenuItem::new("delete", t("serverSettings.roles.menu.delete"))
                 .danger()
@@ -919,5 +1043,107 @@ mod tests {
             None,
             "a bit I do not hold"
         );
+    }
+
+    fn summary(id: u8, position: u32, hoist: bool, mentionable: bool) -> RoleSummary {
+        RoleSummary {
+            id: [id; 16],
+            name: format!("role {id}"),
+            color: 0,
+            position,
+            hoist,
+            mentionable,
+            allow: 0,
+            deny: 0,
+            members: 0,
+        }
+    }
+
+    /// Role 1 (below me), role 9 (above me, my top is 5) and @everyone; `manage` is whether I hold manage_roles.
+    fn display_view(manage: bool, open: u8) -> RolesView {
+        let ordered = vec![
+            summary(0, 0, false, false),
+            summary(9, 9, false, true),
+            summary(1, 1, true, false),
+        ];
+        let role = ordered.iter().find(|r| r.id == [open; 16]).cloned();
+        let mut view = RolesView {
+            ordered,
+            role: None,
+            everyone: Some([0; 16]),
+            owner: false,
+            top: 5,
+            can_manage: manage,
+            editable: false,
+            mine: perm::PERM_ALL,
+        };
+        view.editable = role.as_ref().is_some_and(|r| manage && !view.locked(r));
+        view.role = role;
+        view
+    }
+
+    #[test]
+    fn editor_shows_display_options_for_a_role() {
+        let view = display_view(true, 1);
+        let r = view.role.clone().unwrap();
+        assert_eq!(
+            view.options(r.hoist, r.mentionable),
+            Some(RoleOptions {
+                hoist: true,
+                mentionable: false,
+                editable: true
+            })
+        );
+    }
+
+    #[test]
+    fn editor_hides_display_options_for_everyone() {
+        let view = display_view(true, 0);
+        assert_eq!(view.options(false, false), None);
+    }
+
+    #[test]
+    fn editor_display_options_are_read_only_when_locked() {
+        let view = display_view(true, 9);
+        let r = view.role.clone().unwrap();
+        assert_eq!(
+            view.options(r.hoist, r.mentionable),
+            Some(RoleOptions {
+                hoist: false,
+                mentionable: true,
+                editable: false
+            })
+        );
+        // Without manage_roles a role below me is read-only too.
+        let view = display_view(false, 1);
+        let r = view.role.clone().unwrap();
+        assert!(!view.options(r.hoist, r.mentionable).unwrap().editable);
+        assert_eq!(view.option_patch([9; 16], "hoist", true), None);
+        assert_eq!(view.option_patch([1; 16], "hoist", true), None);
+    }
+
+    #[test]
+    fn toggling_hoist_in_the_editor_saves_a_hoist_patch() {
+        let view = display_view(true, 1);
+        assert_eq!(
+            view.option_patch([1; 16], "hoist", true),
+            Some(RolePatch {
+                hoist: Some(true),
+                ..RolePatch::default()
+            })
+        );
+        assert_eq!(
+            view.option_patch([1; 16], "mentionable", true),
+            Some(RolePatch {
+                mentionable: Some(true),
+                ..RolePatch::default()
+            })
+        );
+        assert_eq!(view.option_patch([1; 16], "colour", true), None);
+        assert_eq!(view.option_patch([0; 16], "hoist", true), None, "@everyone");
+        assert_eq!(view.option_patch([9; 16], "hoist", true), None, "locked");
+        // The menu offers the same two entries for the same roles.
+        assert!(view.menu([1; 16]).contains(&RoleMenu::Hoist(true)));
+        assert!(view.menu([9; 16]).is_empty());
     }
 }

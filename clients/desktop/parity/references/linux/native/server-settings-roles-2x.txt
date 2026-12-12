@@ -13,40 +13,40 @@ Devices
 crew
 1
 Sync
+Show separately in the member list
 New role
-GENERAL
 Notifications
-View channels
-See text and voice channels
+Anyone can mention this role
+People who may mention @everyone can mention any role.
 Voice
+GENERAL
 Keyboard
+View channels
+Appearance
+See text and voice channels
+Privacy
 Send messages
 Post in text channels
-Appearance
-Pin messages
-Privacy
-Pin for everyone in a conversation
 Diagnostics
-Mention @everyone and @here
-Notifies the whole server
+Pin messages
 MIDGARD CREW
-Attach files
+Pin for everyone in a conversation
 Overview
-Send images and files.
+Mention @everyone and @here
 Roles
-Add reactions
+Notifies the whole server
 Invites
-Has no effect in channels the host cannot read in this version.
+Attach files
+Send images and files.
 Bot
+Add reactions
+Music
+Has no effect in channels the host cannot read in this version.
+Channels
 Read message history
 Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
-Music
-Channels
-Share history
-Their devices can send a channel’s history to new members.
 GIFs
-Create invites
 Members
-Make invite links to the server.
+Share history
 Self-service roles
-MODERATION
+Their devices can send a channel’s history to new members.
