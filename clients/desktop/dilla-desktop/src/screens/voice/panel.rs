@@ -403,10 +403,16 @@ impl PanelLife {
                     self.music_run = Run::still(if step.music { 1.0 } else { 0.0 });
                     self.music_rows_at = None;
                     self.music = step.music;
-                } else if rows == [STILL; 2] {
-                    self.rows = Rows::Still;
                 } else {
-                    self.rows = Rows::Back(now, rows);
+                    // Reopened during the exit: the section, frozen by the close, resumes toward what it showed (the
+                    // flag did not change, so the check below would leave it standing partway).
+                    let rest = if self.music { 1.0 } else { 0.0 };
+                    self.music_run = Run::to(music, rest, now, motion::DOCK_OUT);
+                    self.rows = if rows == [STILL; 2] {
+                        Rows::Still
+                    } else {
+                        Rows::Back(now, rows)
+                    };
                 }
             }
             if step.music != self.music {
@@ -1356,6 +1362,25 @@ mod tests {
             let f = life.step(OFF, &s, t1 + ms(t));
             assert_eq!((f.music, f.strip), (growing, true), "frozen at {t}ms");
         }
+    }
+
+    /// Final review minor 1: the call comes back during the exit with the music flag unchanged; the section the close froze
+    /// partway resumes and reaches its full height, and does not stand there.
+    #[test]
+    fn a_reopen_resumes_a_music_section_the_leave_froze() {
+        let (t0, s) = (Instant::now(), st());
+        let mut life = PanelLife::default();
+        life.step(on(false), &s, t0);
+        life.step(on(false), &s, t0 + ms(1000));
+        life.step(on(true), &s, t0 + ms(1000));
+        let t1 = t0 + ms(1100);
+        let frozen = life.step(on(true), &s, t1).music;
+        assert!(frozen > 0.0 && frozen < COMPACT_H);
+        life.step(OFF, &s, t1);
+        let t2 = t1 + ms(50);
+        life.step(on(true), &s, t2);
+        let end = life.step(on(true), &s, t2 + motion::SLOW);
+        assert_eq!(end.music, COMPACT_H, "the section reaches its height");
     }
 
     /// The row the section's owner is handed before the dock knows whether the section is there: the status row's on a
