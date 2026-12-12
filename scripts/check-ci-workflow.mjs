@@ -2161,9 +2161,9 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
 /**
  * desktop-sign.yml (GPUI release plan, Task 14a; Review Focus 3; renamed by the release split): main's workflow_run
  * workflow, the only place that holds the release keys. Pinned: the trigger (completed runs of desktop-release.yml's
- * workflow, by its name, and nothing else: no dispatch), no workflow token and no workflow concurrency group, the six
- * jobs and their needs, the environments, each job's permissions, every secret named only in its one step's env (in a
- * desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
+ * workflow, by its name, and a dispatch with exactly GPUI_SIGN_DISPATCH, alpha.33 Task 2), no workflow token and no
+ * workflow concurrency group, the six jobs and their needs, the environments, each job's permissions, every secret
+ * named only in its one step's env (in a desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
  * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
  * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1:
  * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
@@ -2178,7 +2178,7 @@ export const GPUI_SIGN_NEEDS = {
   feed: ['gate', 'publish'],
 };
 export const GPUI_SIGN_IF = {
-  gate: "github.event.workflow_run.conclusion == 'success'",
+  gate: "github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'",
   feed: "needs.gate.outputs.dry_run == 'false'",
 };
 export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', feed: PAGES_ENVIRONMENT };
@@ -2231,13 +2231,24 @@ export const GPUI_SIGN_HELPER_CHECKOUT = {
   'persist-credentials': false,
 };
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
+/**
+ * alpha.33 Task 2: a sign run starved of a runner is dispatched afresh (scripts/ci-rerun-starved.mjs), so the workflow
+ * takes a dispatch with exactly these two inputs. They are the same untrusted hints as the workflow_run's, and reach
+ * only the run name (which ci-rerun-starved reads the tag from) and the gate's HINT_TAG and HINT_RUN.
+ */
+export const GPUI_SIGN_DISPATCH = { inputs: { tag: { type: 'string', required: true }, release_run: { type: 'string', required: true } } };
+export const GPUI_SIGN_HINT_TAG = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}";
+export const GPUI_SIGN_HINT_RUN = "${{ github.event_name == 'workflow_dispatch' && inputs.release_run || github.event.workflow_run.id }}";
+export const GPUI_SIGN_RUN_NAME = `desktop sign ${GPUI_SIGN_HINT_TAG}`;
+/** The only lines of desktop-sign.yml whose expressions may read a dispatch input, each exactly once. */
+const GPUI_SIGN_INPUT_LINES = [`run-name: ${GPUI_SIGN_RUN_NAME}`, `          HINT_TAG: ${GPUI_SIGN_HINT_TAG}`, `          HINT_RUN: ${GPUI_SIGN_HINT_RUN}`];
 export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
 
 export const GPUI_SIGN_STEPS = {
   gate: [
     'run: node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"',
-    '${{ github.event.workflow_run.head_branch }}',
-    '${{ github.event.workflow_run.id }}',
+    GPUI_SIGN_HINT_TAG,
+    GPUI_SIGN_HINT_RUN,
     'desktop-gpui-linux-verified',
   ],
   'build-mac': [
@@ -2328,11 +2339,18 @@ export function checkDesktopGpuiSignWorkflow(root) {
   // The trigger: the release workflow by its own name, so renaming it cannot silently unhook this one.
   let releaseName = 'desktop release';
   try { releaseName = yaml.load(readFileSync(join(root, '.github', 'workflows', 'desktop-release.yml'), 'utf8'))?.name ?? releaseName; } catch { /* checkDesktopGpuiReleaseWorkflow reports it */ }
-  if (!drSame(doc?.on, { workflow_run: { workflows: [releaseName], types: ['completed'] } })) {
-    fail(`must run only on workflow_run of ["${releaseName}"], types [completed] (GitHub then runs main's file): no dispatch, no other trigger`);
+  if (!drSame(doc?.on, { workflow_run: { workflows: [releaseName], types: ['completed'] }, workflow_dispatch: GPUI_SIGN_DISPATCH })) {
+    fail(`must run only on workflow_run of ["${releaseName}"], types [completed] (GitHub then runs main's file), and workflow_dispatch with exactly the inputs ${JSON.stringify(GPUI_SIGN_DISPATCH.inputs)}: no other trigger`);
   }
-  // No dispatch, so no input: nothing reads one.
-  if (expressions(text).some((e) => /\binputs\b|github\.event\.inputs/.test(e))) fail('reads a dispatch input; it runs only on workflow_run');
+  if (doc?.['run-name'] !== GPUI_SIGN_RUN_NAME) fail(`run-name must be exactly: ${GPUI_SIGN_RUN_NAME} (ci-rerun-starved reads the tag from it)`);
+  // The dispatch inputs are hints for the gate: they appear only in the run name and the gate's HINT_TAG and HINT_RUN.
+  const inputLines = allLines.filter((line) => !/^\s*#/.test(line) && expressions(line).some((e) => /\binputs\b|github\.event\.inputs/.test(e)));
+  const inputExpressions = expressions(text.replace(/^\s*#.*$/gm, '')).filter((e) => /\binputs\b|github\.event\.inputs/.test(e));
+  if (!drSame(inputLines, GPUI_SIGN_INPUT_LINES) || inputExpressions.length !== GPUI_SIGN_INPUT_LINES.length) {
+    fail('reads a dispatch input outside the run-name and the gate step\'s HINT_TAG and HINT_RUN (each exactly once, in that order)');
+  }
+  const gateStep = (doc?.jobs?.gate?.steps ?? []).find((step) => step?.run === 'node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"');
+  if (gateStep?.env?.HINT_TAG !== GPUI_SIGN_HINT_TAG || gateStep?.env?.HINT_RUN !== GPUI_SIGN_HINT_RUN) fail(`the gate step must take exactly HINT_TAG: ${GPUI_SIGN_HINT_TAG} and HINT_RUN: ${GPUI_SIGN_HINT_RUN}`);
   // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
   const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/.test(e)).map(() => name)));
   if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
@@ -2765,12 +2783,15 @@ export function checkReleasesFeedWorkflow(root) {
 
 /**
  * ci-rerun-starved.yml holds `actions: write` on a workflow_run event, so it is pinned as a privileged workflow:
- * it fires only on a completed server or desktop run, its sole permission is actions: write (contents: read at most), it
+ * it fires only on a completed server, desktop-gpui or desktop sign run (a starved sign run is dispatched afresh on
+ * the default branch, never re-run), its sole permission is actions: write (contents: read at most), it
  * re-runs attempt 1 only, checks out the default branch and never the triggering run's code, and takes the
  * run's id and attempt through env rather than inline in a command.
  */
 const RERUN_STARVED_IF = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'failure'";
 const RERUN_STARVED_ENV = { RUN_ID: '${{ github.event.workflow_run.id }}', RUN_ATTEMPT: '${{ github.event.workflow_run.run_attempt }}', RUN_CONCLUSION: '${{ github.event.workflow_run.conclusion }}' };
+/** The branch a starved desktop sign run is dispatched afresh on (alpha.33 Task 2): the repository's, never the run's. */
+const RERUN_STARVED_DEFAULT_BRANCH = '${{ github.event.repository.default_branch }}';
 
 export function checkRerunStarvedWorkflow(root) {
   const file = 'ci-rerun-starved.yml';
@@ -2785,7 +2806,11 @@ export function checkRerunStarvedWorkflow(root) {
   const ciNames = Object.values(WORKFLOWS).map(({ file: ciFile, name }) => {
     try { return yaml.load(readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'))?.name ?? name; } catch { return name; /* checkCiWorkflow reports it missing */ }
   });
-  if (!drSame(doc?.on, { workflow_run: { workflows: ciNames, types: ['completed'] } })) fail(`must trigger only on workflow_run of ${ciNames.map((n) => `"${n}"`).join(' and ')}, types [completed], no branches`);
+  // And desktop sign's, read the same way (alpha.33 Task 2: a starved sign run is dispatched afresh).
+  let signName = 'desktop sign';
+  try { signName = yaml.load(readFileSync(join(root, '.github', 'workflows', 'desktop-sign.yml'), 'utf8'))?.name ?? signName; } catch { /* checkDesktopGpuiSignWorkflow reports it */ }
+  const watched = [...ciNames, signName];
+  if (!drSame(doc?.on, { workflow_run: { workflows: watched, types: ['completed'] } })) fail(`must trigger only on workflow_run of ${watched.map((n) => `"${n}"`).join(' and ')}, types [completed], no branches`);
   if (!drSame(doc?.permissions, { actions: 'write' })) fail('the workflow permissions must be exactly actions: write');
   const jobs = Object.values(doc?.jobs ?? {});
   if (jobs.length !== 1) fail('must have exactly one job');
@@ -2798,6 +2823,7 @@ export function checkRerunStarvedWorkflow(root) {
     if (!drSame(runStep?.env?.RUN_ID, RERUN_STARVED_ENV.RUN_ID) || !drSame(runStep?.env?.RUN_ATTEMPT, RERUN_STARVED_ENV.RUN_ATTEMPT) || !drSame(runStep?.env?.RUN_CONCLUSION, RERUN_STARVED_ENV.RUN_CONCLUSION)) {
       fail('the script step must pass RUN_ID, RUN_ATTEMPT and RUN_CONCLUSION from github.event.workflow_run through env');
     }
+    if (runStep?.env?.DEFAULT_BRANCH !== RERUN_STARVED_DEFAULT_BRANCH) fail(`the script step must pass DEFAULT_BRANCH: ${RERUN_STARVED_DEFAULT_BRANCH} through env (a starved desktop sign run is dispatched on it)`);
     const checkouts = steps.filter((step) => typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@'));
     if (checkouts.length !== 1 || checkouts[0].with?.ref !== '${{ github.event.repository.default_branch }}') fail('must check out exactly once, with ref: ${{ github.event.repository.default_branch }}');
     for (const step of steps) {

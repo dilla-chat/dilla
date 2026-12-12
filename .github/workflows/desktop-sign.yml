@@ -17,6 +17,12 @@
 # environment (deployment policy: main only). The triggering run is an untrusted hint; the gate re-derives the tag, its
 # commit, the green runs, the draft and the Linux assets' attestations from the API (scripts/desktop-gpui-gate.mjs).
 #
+# The dispatch (alpha.33 Task 2): when a sign job never gets a runner (GitHub cancels a hosted job it cannot place,
+# "The job was not acquired by Runner of type hosted"), ci-rerun-starved.yml dispatches one fresh run of this workflow
+# on main with the tag and the release run as inputs; a person can dispatch the same (RELEASING.md). The inputs are the
+# same untrusted hints as the workflow_run's: they reach only the run name and the gate's HINT_TAG and HINT_RUN, and
+# the gate refuses a run that is not on main (scripts/check-ci-workflow.mjs pins both).
+#
 # Secrets (Review Focus 3): each is named in exactly one step's env, in a job that enters `environment: desktop-release`:
 #   build-mac  "Package, sign and notarize ..."  CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
 #   sign            "Sign the feed ..."              DESKTOP_METADATA_KEY_A
@@ -43,19 +49,29 @@
 # No AUR job: the recipe is a release asset only (D4).
 #
 # Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
-# without re-running it). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step
-# and the feed job) are in RELEASING.md.
+# without re-running it); a fresh dispatch is the retry. Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9:
+# everything but the publish step and the feed job) are in RELEASING.md.
 name: desktop sign
+# The tag in the title is how ci-rerun-starved.mjs finds what to dispatch afresh (a hint; the new run's gate re-derives it).
+run-name: desktop sign ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
 on:
   workflow_run:
     workflows: ['desktop release']
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+      release_run:
+        type: string
+        required: true
 # No workflow concurrency group: GitHub keeps one pending run per group and silently cancels it when a third arrives.
 # Every run starts, and the gate fails loudly while another run of this workflow is queued or in progress.
 permissions: {}
 jobs:
   gate:
-    if: github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     # contents: write only because a draft release and its files are visible only to a token that can write; the gate
@@ -87,8 +103,8 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-          HINT_TAG: ${{ github.event.workflow_run.head_branch }}
-          HINT_RUN: ${{ github.event.workflow_run.id }}
+          HINT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
+          HINT_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.release_run || github.event.workflow_run.id }}
         run: node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"
       - name: Hand on the verified Linux files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1,11 +1,13 @@
 name: ci-rerun-starved
 # Re-runs once the jobs of a server or desktop-gpui CI run that GitHub never gave a runner (mostly macOS jobs that
-# queue until they are cancelled). Privileged: actions: write on a workflow_run event. It therefore checks out only the default
-# branch's script, never the triggering run's code, uses no secret beyond GITHUB_TOKEN, and takes the run
-# id and attempt through env, never inline in a command.
+# queue until they are cancelled). A "desktop sign" run is never re-run (its jobs refuse a second attempt): when one
+# starves, the script dispatches one fresh desktop sign run on the default branch for the same tag and release run,
+# whose gate re-derives both (alpha.33 Task 2). Privileged: actions: write on a workflow_run event. It therefore checks
+# out only the default branch's script, never the triggering run's code, uses no secret beyond GITHUB_TOKEN, and takes
+# the run id and attempt through env, never inline in a command.
 on:
   workflow_run:
-    workflows: [server, desktop-gpui]
+    workflows: [server, desktop-gpui, desktop sign]
     types: [completed]
 permissions:
   actions: write
@@ -36,3 +38,4 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

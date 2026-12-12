@@ -34,19 +34,40 @@ export function shouldRerun({ attempt, conclusion, jobs }) {
   return attempt === 1 && conclusion === 'failure' && starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
 }
 
+/**
+ * A "desktop sign" run (desktop-sign.yml) is not re-run: every job but feed refuses a second attempt ("First attempt
+ * only"), since a partial re-run would reuse the gate's outputs without re-running it. A sign run starved of a runner
+ * is dispatched afresh instead, once: only a workflow_run-triggered run is (a dispatched one that starves too is left
+ * to a person, RELEASING.md), and only when its title, `desktop sign <tag>`, names a desktop release tag. The tag and
+ * the release run are hints the new run's gate re-derives from the API (scripts/desktop-gpui-gate.mjs).
+ */
+export const SIGN_PATH = '.github/workflows/desktop-sign.yml';
+export const SIGN_TITLE = /^desktop sign ((?:desktop-v|desktop-gpui-v)\d+\.\d+\.\d+-alpha\.\d+)$/;
+const RELEASE_RUNS = 'actions/workflows/desktop-release.yml/runs';
+
+/** The tag to dispatch a starved sign run afresh for, or null when the run is not one to dispatch. */
+export function signRedispatchTag(run) {
+  if (run?.path !== SIGN_PATH || run?.event !== 'workflow_run' || typeof run?.display_title !== 'string') return null;
+  return SIGN_TITLE.exec(run.display_title)?.[1] ?? null;
+}
+
 const API_ORIGIN = 'https://api.github.com';
 const RETRY_DELAYS = [1000, 3000];
 const PAGE_SIZE = 100;
 
 /** One GitHub API call. GETs retry a 5xx or a network error; a write is never retried. The token is never logged. */
-async function call({ token, fetchImpl, sleep, path, method = 'GET' }) {
+async function call({ token, fetchImpl, sleep, path, method = 'GET', body }) {
   const attempts = method === 'GET' ? RETRY_DELAYS.length + 1 : 1;
   for (let attempt = 1; ; attempt++) {
     let response;
     try {
       response = await fetchImpl(new URL(path, API_ORIGIN), {
         method,
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+        headers: {
+          Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: 'error',
         signal: AbortSignal.timeout(30000),
       });
@@ -76,6 +97,9 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
 
   const api = { token, fetchImpl, sleep };
   const base = `/repos/${repository}/actions/runs/${runId}`;
+  const theRun = await call({ ...api, path: base });
+  if (String(theRun?.id) !== runId || theRun?.repository?.full_name !== repository) throw new Error(`run ${runId} is not a run of this repository`);
+  const isSign = theRun.path === SIGN_PATH;
   const jobs = [];
   for (let page = 1; ; page++) {
     const body = await call({ ...api, path: `${base}/attempts/1/jobs?per_page=${PAGE_SIZE}&page=${page}` });
@@ -84,9 +108,26 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   }
   const starved = starvedJobs(jobs);
   if (!shouldRerun({ attempt: 1, conclusion, jobs })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
   log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running failed jobs once`);
   await call({ ...api, path: `${base}/rerun-failed-jobs`, method: 'POST' });
+  return true;
+}
+
+/** One fresh "desktop sign" run on the default branch for the starved run's tag and its newest green release run. */
+async function dispatchSign({ api, env, repository, runId, theRun, starved, log }) {
+  const tag = signRedispatchTag(theRun);
+  if (!tag) { log(`run ${runId}: a desktop sign run that was dispatched, or is not for a desktop release tag; not dispatched again (RELEASING.md)`); return false; }
+  const branch = env.DEFAULT_BRANCH ?? '';
+  if (!/^[A-Za-z0-9][\w./-]*$/.test(branch)) throw new Error('DEFAULT_BRANCH must be a branch name');
+  const body = await call({ ...api, path: `/repos/${repository}/${RELEASE_RUNS}?branch=${encodeURIComponent(tag)}&status=success&per_page=10` });
+  const green = (Array.isArray(body?.workflow_runs) ? body.workflow_runs : [])
+    .filter((r) => r?.head_branch === tag && Number.isSafeInteger(r?.id) && r.id > 0)
+    .sort((a, b) => b.id - a.id)[0];
+  if (!green) throw new Error(`run ${runId}: no green desktop release run of ${tag}; dispatch desktop sign by hand (RELEASING.md)`);
+  log(`run ${runId}: ${starved.length} job(s) never got a runner; dispatching desktop sign afresh for ${tag} (release run ${green.id})`);
+  await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/dispatches`, method: 'POST', body: { ref: branch, inputs: { tag, release_run: String(green.id) } } });
   return true;
 }
 

@@ -200,7 +200,12 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   and run the workflow by hand from the tag. A release that already exists, draft or published, is refused.
 - Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
   outputs without checking them. `feed` may be re-run, because it commits the same signed files.
-- Anything that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
+- A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
+  "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
+  `main` for the same tag and release run. The draft stays; do not delete it. If that run starves too, dispatch it
+  yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
+  The gate refuses it if the draft holds anything but the five Linux files.
+- Anything else that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
   `main`, delete the draft (`gh release delete <tag> --yes`, keeping the tag), and run "desktop release" by hand from
   the tag; its success starts a fresh sign run, which runs main's current file.
 - If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`

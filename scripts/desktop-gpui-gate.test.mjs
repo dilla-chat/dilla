@@ -104,15 +104,46 @@ test('the dry-run tag (D9) passes with dry_run=true', async () => {
 
 test('the gate runs only as main\'s first workflow_run attempt, alone', async () => {
   await refuses({ env: { GITHUB_RUN_ATTEMPT: '2' } }, /refuses a re-run/);
-  await refuses({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch' } }, /only as main's workflow_run/);
-  await refuses({ env: { GITHUB_REF: 'refs/tags/desktop-gpui-v0.2.0-alpha.3' } }, /only as main's workflow_run/);
-  await refuses({ env: { GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/other.yml@refs/heads/main` } }, /only as main's workflow_run/);
+  for (const event of ['push', 'pull_request', 'pull_request_target', 'schedule', 'repository_dispatch', '']) {
+    await refuses({ env: { GITHUB_EVENT_NAME: event } }, /only as main's workflow_run or workflow_dispatch/, event);
+  }
+  await refuses({ env: { GITHUB_REF: 'refs/tags/desktop-gpui-v0.2.0-alpha.3' } }, /only as main's workflow_run or workflow_dispatch/);
+  await refuses({ env: { GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/other.yml@refs/heads/main` } }, /only as main's workflow_run or workflow_dispatch/);
   await refuses({ signRuns: (r) => { r.queued = [{ id: 8 }]; } }, /another desktop-sign run is queued(?![^]*\b8\b)/);
   await refuses({ signRuns: (r) => { r.queued = [{ id: 8, event: 'workflow_run' }]; } }, /another desktop-sign run is queued(?![^]*\b8\b)/);
 });
 
-// The release split moved the releases-only re-sign out of desktop-sign.yml (it has no dispatch now), so any other
-// active run of it blocks, a dispatch on main included.
+// A starved sign run is dispatched afresh (alpha.33 Task 2): the dispatch passes the same gate, the tag and the release
+// run id still untrusted hints, on main and on its first attempt only.
+const dispatched = (env = {}) => ({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch', ...env } });
+
+test('a_dispatched_sign_run_on_main_passes_the_gate', async () => {
+  const w = world(dispatched());
+  const out = await w.gate();
+  assert.deepEqual(out, { tag: TAG, version: VERSION, sha: SHA, release_run: RUN, release_id: '99', sums_sha256: hex(w.files.SHA256SUMS), dry_run: 'false' });
+  assert.ok(w.seen.includes(`/repos/${REPO}/actions/runs/${RUN}`), 'the release run is re-read from the API');
+  rmSync(w.dir, { recursive: true, force: true });
+});
+
+test('a_dispatched_sign_run_from_a_branch_is_refused', async () => {
+  await refuses(dispatched({ GITHUB_REF: 'refs/heads/x' }), /only as main's workflow_run or workflow_dispatch/);
+  await refuses(dispatched({ GITHUB_REF: 'refs/heads/x', GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/desktop-sign.yml@refs/heads/x` }), /only as main's workflow_run or workflow_dispatch/);
+});
+
+test('a_dispatched_sign_run_refuses_attempt_2', async () => {
+  await refuses(dispatched({ GITHUB_RUN_ATTEMPT: '2' }), /refuses a re-run/);
+});
+
+test('a dispatched sign run still re-derives the tag and the release run', async () => {
+  await refuses(dispatched({ HINT_TAG: 'v1.2.3' }), /not for a desktop release tag/);
+  await refuses(dispatched({ HINT_RUN: '12; rm' }), /invalid triggering run id/);
+  await refuses({ ...dispatched(), trigger: (t) => { t.conclusion = 'failure'; } }, /is not a green/);
+  await refuses({ ...dispatched(), assets: (a) => { a.push({ ...a[0], id: 51, name: `dilla-${VERSION}-mac-arm64.dmg` }); } }, /must hold exactly/);
+  await refuses({ ...dispatched(), signRuns: (r) => { r.queued = [{ id: 8 }]; } }, /another desktop-sign run is queued/);
+});
+
+// The release split moved the releases-only re-sign out of desktop-sign.yml, so any other active run of it blocks, a
+// dispatch on main included (alpha.33 Task 2's fresh dispatch of a starved run among them).
 test('every other active desktop-sign run blocks a desktop release', async () => {
   await refuses({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch', head_branch: 'main' }]; } }, /another desktop-sign run is queued(?![^]*\b9\b)/);
   await refuses({ signRuns: (r) => { r.in_progress.push({ id: 10, event: 'workflow_dispatch', head_branch: 'main' }); } }, /another desktop-sign run is in_progress(?![^]*\b10\b)/);
