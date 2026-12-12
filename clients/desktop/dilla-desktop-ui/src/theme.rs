@@ -75,7 +75,7 @@ mod tests {
             );
         }
         assert!(Assets.load("icons/nope.svg").unwrap().is_none());
-        assert_eq!(Assets.list("icons/").unwrap().len(), 100);
+        assert_eq!(Assets.list("icons/").unwrap().len(), 101);
     }
 
     #[test]
