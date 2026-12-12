@@ -3026,6 +3026,9 @@ fn closing_the_window_leaves_its_call(cx: &mut TestAppContext) {
 fn leaving_from_the_dock_releases_the_call_media(cx: &mut TestAppContext) {
     let w = call_world("t-dock-leave");
     cx.update(dilla_desktop::install);
+    // The test clock stands still, so the panel's grow would hold it at 0px and its leave would be clipped away: the
+    // panel is drawn at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let a = window_for(cx, &w.alice);
     let wa = a.window_id();
     cx.update(|cx| voice::join(w.voice, wa, cx));
@@ -3050,6 +3053,8 @@ fn leaving_from_the_dock_releases_the_call_media(cx: &mut TestAppContext) {
         .debug_bounds("voice-leave")
         .expect("the dock's leave")
         .center();
+    let dock = vcx.debug_bounds("voice-dock").expect("the panel");
+    assert!(dock.contains(&leave), "the leave is inside the drawn panel");
     vcx.simulate_click(leave, gpui::Modifiers::none());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
