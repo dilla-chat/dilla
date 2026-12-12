@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voice panel join animation</title>
+<!-- Design reference for docs/superpowers/specs/2026-12-12-voice-panel-design.md. Not production code. -->
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;background:#050608}
+
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid #5AA8E6;outline-offset:1px}
+.ib:hover{background:#1A1E25}
+.ab:hover{background:#1F242C;color:#E4E8EE}
+.hang:hover{background:#FF6E6E;color:#1A0606}
+.row:hover{background:#14171C;color:#E4E8EE}
+@keyframes sUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes sBar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}
+@keyframes barIn{0%{transform:scaleY(.2)}60%{transform:scaleY(1.3)}100%{transform:scaleY(1)}}
+@keyframes edge{0%{transform:scaleX(0);opacity:1}55%{transform:scaleX(1);opacity:1}100%{transform:scaleX(1);opacity:0}}
+@keyframes speak{0%,18%,46%,100%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px rgba(124,255,142,0)}22%,42%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px #7CFF8E}}
+
+.vp{height:0;overflow:hidden;flex:none;transition:height calc(220ms*var(--k,1)) cubic-bezier(.16,1,.3,1)}
+.vp.open{height:95px;transition-duration:calc(380ms*var(--k,1))}
+.vp .r1,.vp .r2{opacity:0;transform:translateY(12px);transition:opacity calc(100ms*var(--k,1)) linear,transform calc(220ms*var(--k,1)) cubic-bezier(.16,1,.3,1)}
+.vp.open .r1{opacity:1;transform:none;transition:opacity calc(260ms*var(--k,1)) ease-out calc(60ms*var(--k,1)),transform calc(380ms*var(--k,1)) cubic-bezier(.16,1,.3,1) calc(60ms*var(--k,1))}
+.vp.open .r2{opacity:1;transform:none;transition:opacity calc(260ms*var(--k,1)) ease-out calc(110ms*var(--k,1)),transform calc(380ms*var(--k,1)) cubic-bezier(.16,1,.3,1) calc(110ms*var(--k,1))}
+.lab{position:relative;height:16px;display:block}
+.lab span{position:absolute;left:0;top:0;white-space:nowrap;transition:opacity calc(220ms*var(--k,1)) ease-out,transform calc(220ms*var(--k,1)) cubic-bezier(.16,1,.3,1)}
+.lab .l{opacity:0;transform:translateY(6px)}
+.live .lab .c{opacity:0;transform:translateY(-6px)}
+.live .lab .l{opacity:1;transform:none}
+.bars span{background:#FFD16A;animation:sBar 600ms infinite}
+.bars span:nth-child(2){animation-delay:.2s}.bars span:nth-child(3){animation-delay:.4s}
+.live .bars span{background:#7CFF8E;animation:barIn calc(450ms*var(--k,1)) cubic-bezier(.16,1,.3,1) both}
+.live .bars span:nth-child(2){animation-delay:calc(60ms*var(--k,1))}.live .bars span:nth-child(3){animation-delay:calc(120ms*var(--k,1))}
+.edge{position:absolute;left:0;right:0;top:-1px;height:1px;background:#7CFF8E;transform-origin:left;opacity:0}
+.live .edge{animation:edge calc(900ms*var(--k,1)) cubic-bezier(.16,1,.3,1) both}
+.np{height:0;overflow:hidden;flex:none;transition:height calc(220ms*var(--k,1)) cubic-bezier(.16,1,.3,1)}
+.np.open{height:58px;transition-duration:calc(300ms*var(--k,1))}
+.np .nr{opacity:0;transform:translateY(8px);transition:opacity calc(100ms*var(--k,1)) linear,transform calc(220ms*var(--k,1)) cubic-bezier(.16,1,.3,1)}
+.np.open .nr{opacity:1;transform:none;transition:opacity calc(260ms*var(--k,1)) ease-out calc(60ms*var(--k,1)),transform calc(300ms*var(--k,1)) cubic-bezier(.16,1,.3,1) calc(60ms*var(--k,1))}
+.spk{animation:speak 3.4s infinite}
+@media (prefers-reduced-motion:reduce){.vp,.vp *,.np,.np *{transition-duration:0ms!important;transition-delay:0ms!important;animation:none!important}}
+
+</style>
+</head>
+<body>
+<div id="root" style="--k: 1; width: 300px; height: 810px; display: grid; grid-template-columns: 56px 244px; background: #0B0D10; color: #E4E8EE; font-family: 'JetBrains Mono',ui-monospace,monospace; overflow: hidden">
+<div style="border-right: 1px solid #1A1D23; display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 12px">
+<span style="width: 38px; height: 38px; border-radius: 999px; background: #14171C; color: #8C939E; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></span>
+<span style="width: 20px; height: 1px; background: #232831"></span>
+<span style="width: 38px; height: 38px; border-radius: 10px; background: #5AA8E6; color: #03121E; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px #0B0D10, 0 0 0 3.5px #5AA8E6">HB</span>
+<span style="width: 38px; height: 38px; border-radius: 999px; border: 1px dashed #5C636E; box-sizing: border-box; color: #8C939E; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M5 12h14"/><path d="M12 5v14"/></svg></span>
+</div>
+<div style="display: flex; flex-direction: column; min-height: 0">
+<div style="flex: none; padding: 14px 16px 12px; border-bottom: 1px solid #1A1D23; display: grid; gap: 4px">
+<div style="display: flex; align-items: center; justify-content: space-between"><h1 style="margin: 0; font-family: 'DM Serif Display',Georgia,serif; font-style: italic; font-weight: 400; font-size: 21px; line-height: 26px">Harbour</h1><span style="color: #8C939E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m6 9 6 6 6-6"/></svg></span></div>
+<div style="display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: #8C939E"><span style="width: 6px; height: 6px; border-radius: 999px; background: #7CFF8E"></span>1 online · <span class="cnt">2</span> in voice</div>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 0 8px; display: flex; flex-direction: column; gap: 1px">
+<div style="height: 26px; flex: none; margin-top: 10px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E"><span style="display: flex"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m6 9 6 6 6-6"/></svg></span>Chat<span style="flex: 1; height: 1px; background: #1A1D23"></span></div>
+<div class="row" style="position: relative; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #E4E8EE; font-weight: 600; background: #12161C"><span style="position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: #5AA8E6"></span><span style="color: #5AA8E6; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></span>south-wing</div>
+<div class="row" style="position: relative; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #8C939E; font-weight: 400; background: transparent"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></span>workshop<span style="color: #767D89; display: flex"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span></div>
+<div style="height: 26px; flex: none; margin-top: 10px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E"><span style="display: flex"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m6 9 6 6 6-6"/></svg></span>Voice<span style="flex: 1; height: 1px; background: #1A1D23"></span></div>
+<button class="row" data-act="toggleJoin" aria-label="Lounge voice channel" style="width: 100%; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: var(--chFg); font-weight: var(--chW)"><span style="color: var(--chIc); display: flex; transition: color 200ms"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></span><span style="flex: 1">Lounge</span><span style="font-size: 10.5px; color: #767D89; font-weight: 400"><span class="cnt">2</span></span></button>
+<div id="merow" style="display: none">
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 12px; color: #8C939E; animation: sUp 340ms cubic-bezier(.16,1,.3,1) both"><span class="me" style="width: 18px; height: 18px; flex: none; border-radius: 999px; background: #3F6B57; color: #fff; font-size: 7.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center">AD</span>ada</div>
+</div>
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 12px; color: #8C939E"><span style="width: 18px; height: 18px; flex: none; border-radius: 999px; background: #8A3FA0; color: #fff; font-size: 7.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center">EI</span>eir</div>
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 12px; color: #8C939E"><span style="width: 18px; height: 18px; flex: none; border-radius: 999px; background: #8A6A2F; color: #fff; font-size: 7.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center">BR</span>bruno</div>
+<div id="mkrow">
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 12px; color: #8C939E"><span style="width: 18px; height: 18px; flex: none; border-radius: 5px; background: #005799; color: #fff; font-size: 7.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center">DB</span>Dilla Bot<span style="font-size: 9px; padding: 1px 5px; border: 1px solid #232831; border-radius: 4px; color: #8C939E">playback only</span></div>
+</div>
+<button class="row" style="width: 100%; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #8C939E"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></span>The Pond</button>
+<button class="row" style="width: 100%; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #8C939E"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></span>Maple Farms</button>
+<div style="height: 26px; flex: none; margin-top: 10px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E"><span style="display: flex"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m6 9 6 6 6-6"/></svg></span>Lanterns<span style="flex: 1; height: 1px; background: #1A1D23"></span></div>
+<div class="row" style="position: relative; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #8C939E; font-weight: 400; background: transparent"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></span>kitchen<span style="font-size: 9px; font-weight: 600; letter-spacing: .08em; padding: 1px 5px; border: 1px solid #232831; border-radius: 4px; color: #8C939E">BOT</span></div>
+<div class="row" style="position: relative; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 5px; font-size: 12.5px; color: #8C939E; font-weight: 400; background: transparent"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg></span>releases<span style="font-size: 9px; font-weight: 600; letter-spacing: .08em; padding: 1px 5px; border: 1px solid #232831; border-radius: 4px; color: #8C939E">BOT</span></div>
+<div style="height: 26px; flex: none; margin-top: 10px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E"><span style="display: flex"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m6 9 6 6 6-6"/></svg></span>AFK<span style="flex: 1; height: 1px; background: #1A1D23"></span></div>
+<div style="height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 12.5px; color: #8C939E"><span style="color: #5C636E; display: flex"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span><span style="flex: 1">AFK</span><span style="font-size: 10.5px; color: #767D89">1</span></div>
+<div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding-left: 30px; font-size: 12px; color: #8C939E"><span style="width: 18px; height: 18px; flex: none; border-radius: 999px; background: #3D4A9E; color: #fff; font-size: 7.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center">CY</span>cy</div>
+</div>
+<div id="np" class="np">
+<div style="height: 58px; box-sizing: border-box; border-top: 1px solid #1A1D23; background: #0D1014; padding: 10px 8px; display: flex; flex-direction: column; gap: 6px">
+<div class="nr" style="display: flex; align-items: center; gap: 8px; height: 28px; padding-left: 6px">
+<span aria-hidden="true" style="width: 22px; height: 22px; flex: none; border-radius: 5px; background: #005799; color: #fff; font-size: 8px; font-weight: 700; display: flex; align-items: center; justify-content: center">DB</span>
+<span style="flex: 1; min-width: 0; display: grid; line-height: 14px"><span style="font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Harbour Lights</span><span style="font-size: 10px; color: #8C939E; font-variant-numeric: tabular-nums; white-space: nowrap"><span id="nptime">0:04 / 1:09</span></span></span>
+<span style="display: flex; gap: 2px"><button class="ib" data-act="togglePlay" aria-label="Pause or play" style="width: 26px; height: 26px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; transition: background 140ms, color 140ms; color: #E4E8EE"><span style="display: var(--pauseD)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg></span><span style="display: var(--playD)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><polygon points="6 3 20 12 6 21 6 3"/></svg></span></button><button class="ib" aria-label="Skip" style="width: 26px; height: 26px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; transition: background 140ms, color 140ms; color: #B9BFC8"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg></button></span>
+</div>
+<div class="nr" style="height: 3px; flex: none; margin-left: 6px; border-radius: 3px; background: #1A1E25; overflow: hidden"><span style="display: block; height: 100%; width: var(--npPct); background: #5AA8E6; transition: width 1s linear"></span></div>
+</div>
+</div>
+<div id="vp" class="vp">
+<div style="position: relative; height: 95px; box-sizing: border-box; border-top: 1px solid #1A1D23; background: #0D1014; padding: 10px 8px; display: flex; flex-direction: column; gap: 8px">
+<span class="edge"></span>
+<div class="r1" style="display: flex; align-items: center; gap: 8px; height: 34px; padding-left: 6px">
+<span class="bars" aria-hidden="true" style="width: 16px; height: 14px; flex: none; display: flex; align-items: flex-end; justify-content: center; gap: 2px"><span style="width: 3px; height: 5px; border-radius: 1px; transform-origin: bottom"></span><span style="width: 3px; height: 9px; border-radius: 1px; transform-origin: bottom"></span><span style="width: 3px; height: 13px; border-radius: 1px; transform-origin: bottom"></span></span>
+<span style="flex: 1; min-width: 0; display: grid; line-height: 16px"><span class="lab" style="font-size: 12px; font-weight: 600"><span class="c" style="color: #FFD16A">Connecting…</span><span class="l" style="color: #7CFF8E">Voice connected</span></span><span style="font-size: 10.5px; color: #8C939E; font-variant-numeric: tabular-nums; white-space: nowrap"><span id="sub">Lounge</span></span></span>
+<span style="display: flex; gap: 2px"><button class="ib" data-act="toggleNs" aria-label="Noise suppression" style="width: 28px; height: 28px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; color: var(--nsFg)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></button><button class="hang" data-act="leave" aria-label="Disconnect" style="width: 28px; height: 28px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; color: #FF6E6E"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="22" x2="2" y1="2" y2="22"/></svg></button></span>
+</div>
+<div class="r2" style="display: flex; gap: 6px">
+<button class="ab" data-act="toggleCam" aria-label="Camera" style="flex: 1; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; background: var(--camBg); color: var(--camFg)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></button>
+<button class="ab" data-act="toggleShare" aria-label="Share screen" style="flex: 1; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; background: var(--shBg); color: var(--shFg)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m9 10 3-3 3 3"/><path d="M12 13V7"/><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M12 17v4"/><path d="M8 21h8"/></svg></button>
+<button class="ab" data-act="toggleSb" aria-label="Soundboard" style="flex: 1; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; background: var(--sbBg); color: var(--sbFg)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+</div>
+</div>
+</div>
+<div style="height: 64px; box-sizing: border-box; flex: none; border-top: 1px solid #1A1D23; padding: 0 8px; display: flex; align-items: center; gap: 4px; position: relative; background: #0B0D10">
+<div style="flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 3px 6px">
+<span class="me" style="position: relative; width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: #3F6B57; color: #fff; font-size: 10px; font-weight: 700">AD<span style="position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 999px; background: #7CFF8E; box-shadow: 0 0 0 2px #0B0D10"></span></span>
+<span style="display: grid; line-height: 1.3; min-width: 0"><span style="font-size: 12px; font-weight: 600">ada</span><span style="font-size: 10.5px; color: #8C939E">online</span></span>
+</div>
+<button class="ib" data-act="toggleMute" aria-label="Mute" style="width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; color: var(--muFg); background: var(--muBg)"><span style="display: var(--micOn)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></span><span style="display: var(--micOff)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/></svg></span></button>
+<button class="ib" data-act="toggleDeaf" aria-label="Deafen" style="width: 30px; height: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; transition: background 140ms, color 140ms; color: var(--deFg); background: var(--deBg)"><span style="display: var(--headOn)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg></span><span style="display: var(--headOff)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M21 14h-1.343"/><path d="M9.128 3.47A9 9 0 0 1 21 12v3.343"/><path d="m2 2 20 20"/><path d="M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3"/><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 2.636-6.364"/></svg></span></button>
+</div>
+</div>
+</div>
+<script>
+// Same state machine as the canvas artboard. ?k=4 slows everything 4x; ?loop=0 stops the auto loop; ?music=0 hides now playing.
+const q = new URLSearchParams(location.search), K = +(q.get('k') || 1), LOOP = q.get('loop') !== '0';
+const root = document.getElementById('root'), vp = document.getElementById('vp');
+const MUSIC = q.get('music') !== '0';
+const s = { phase: 'idle', muted: false, deaf: false, cam: false, share: false, ns: true, sb: false, np: false, paused: false, pos: 4 };
+const mmss = (n) => Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
+let timers = [];
+const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+const clear = () => { timers.forEach(clearTimeout); timers = []; };
+function render() {
+  const open = s.phase !== 'idle', live = s.phase === 'connected', muted = s.muted || s.deaf;
+  const on = ['rgba(90,168,230,.12)', '#5AA8E6'], off = ['#171B22', '#B9BFC8'];
+  const v = {
+    k: K, chFg: open ? '#E4E8EE' : '#8C939E', chW: open ? 600 : 400, chIc: live ? '#7CFF8E' : open ? '#FFD16A' : '#5C636E',
+    nsFg: s.ns ? '#5AA8E6' : '#8C939E', camBg: (s.cam ? on : off)[0], camFg: (s.cam ? on : off)[1],
+    shBg: (s.share ? on : off)[0], shFg: (s.share ? on : off)[1], sbBg: (s.sb ? on : off)[0], sbFg: (s.sb ? on : off)[1],
+    muFg: muted ? '#FF6E6E' : '#B9BFC8', muBg: muted ? 'rgba(255,110,110,.1)' : 'transparent',
+    deFg: s.deaf ? '#FF6E6E' : '#B9BFC8', deBg: s.deaf ? 'rgba(255,110,110,.1)' : 'transparent',
+    npPct: (s.pos / 69 * 100).toFixed(1) + '%', pauseD: s.paused ? 'none' : 'flex', playD: s.paused ? 'flex' : 'none',
+    micOn: muted ? 'none' : 'flex', micOff: muted ? 'flex' : 'none', headOn: s.deaf ? 'none' : 'flex', headOff: s.deaf ? 'flex' : 'none',
+  };
+  for (const [n, val] of Object.entries(v)) root.style.setProperty('--' + n, val);
+  document.getElementById('np').className = 'np' + (live && MUSIC && s.np ? ' open' : '');
+  document.getElementById('nptime').textContent = (s.paused ? 'Paused · ' : '') + mmss(s.pos) + ' / 1:09';
+  document.getElementById('mkrow').style.display = MUSIC ? 'block' : 'none';
+  const bot = MUSIC ? 1 : 0;
+  vp.className = 'vp' + (open ? ' open' : '') + (live ? ' live' : '');
+  document.querySelectorAll('.cnt').forEach((e) => (e.textContent = (live ? 3 : 2) + bot));
+  document.getElementById('sub').textContent = live ? 'Lounge \u00b7 3 ms' : 'Lounge';
+  document.getElementById('merow').style.display = live ? 'block' : 'none';
+  document.querySelectorAll('.me').forEach((e) => e.classList.toggle('spk', live && !muted));
+}
+const set = (o) => { Object.assign(s, o); render(); };
+function join(then) { set({ phase: 'connecting' }); later(() => { set({ phase: 'connected' }); if (MUSIC) later(() => set({ np: true }), 1200 * K); then && then(); }, 1100 * K); }
+const stop = () => { clear(); set({ phase: 'idle', np: false, pos: 4 }); };
+setInterval(() => { if (s.np && !s.paused) set({ pos: s.pos >= 69 ? 0 : s.pos + 1 }); }, 1000);
+function cycle() { join(() => { if (LOOP) later(() => { set({ phase: 'idle', np: false, pos: 4 }); later(cycle, 1600 * K); }, 6200); }); }
+const acts = {
+  toggleJoin: () => { if (s.phase === 'idle') { clear(); join(); } else stop(); },
+  leave: stop, togglePlay: () => set({ paused: !s.paused }),
+  toggleNs: () => set({ ns: !s.ns }), toggleCam: () => set({ cam: !s.cam }), toggleShare: () => set({ share: !s.share }), toggleSb: () => set({ sb: !s.sb }),
+  toggleMute: () => set({ muted: !s.muted }), toggleDeaf: () => set({ deaf: !s.deaf }),
+};
+document.querySelectorAll('[data-act]').forEach((e) => e.addEventListener('click', acts[e.dataset.act]));
+window.__set = set; window.__join = join;
+render();
+if (q.get('auto') !== '0') later(cycle, 1200);
+</script>
+</body>
+</html>
