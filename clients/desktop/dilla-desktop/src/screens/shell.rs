@@ -1927,6 +1927,8 @@ impl Render for ShellView {
         let log_width = window_width - f32::from(layout::RAIL) - panes.sidebar - aside_width;
         // The reaction bars wrap to the message column (10).
         crate::screens::reactions::set_log_width(window.window_handle().window_id(), log_width, cx);
+        // The threads pane fills the aside column: its rows wrap at the column's width, whatever it was dragged to.
+        crate::screens::threads::set_pane_width(window.window_handle().window_id(), panes.aside, cx);
         let mut banners = slots::banners(&ctx, window, cx);
         // The one-time prompt to turn sync on (Part C wave 2): its Turn on sync opens Settings -> Sync.
         let to_sync = shell.clone();
@@ -2300,6 +2302,7 @@ impl Render for ShellView {
                 .flex_none()
                 .w(Pixels::from(panes.aside + HAIRLINE_W))
                 .h_full()
+                .overflow_hidden()
                 .border_l_1()
                 .border_color(color::HAIRLINE)
                 .child(a)

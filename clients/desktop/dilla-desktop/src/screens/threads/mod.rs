@@ -39,6 +39,23 @@ mod view;
 
 pub use view::PaneView;
 
+/// The width the shell gives the aside column's content, once it says so ([`set_pane_width`]).
+struct PaneWidth(f32);
+
+/// The shell tells the threads pane how wide its aside is (it is the shared, resizable aside width), so the rows wrap
+/// where the pane's edge is whatever width the person dragged it to.
+pub fn set_pane_width(window: WindowId, width: f32, cx: &mut App) {
+    crate::per_window::set(window, Some(PaneWidth(width)), cx);
+}
+
+/// How wide the pane is drawn: the aside's width, or the pane's default until the shell says.
+pub(crate) fn pane_width(window: &Window, cx: &App) -> f32 {
+    crate::per_window::get::<PaneWidth>(window.window_handle().window_id(), cx).map_or_else(
+        || f32::from(dilla_desktop_ui::components::threads::pane::width()),
+        |w| w.0,
+    )
+}
+
 /// The longest excerpt the reply bar and the reply line keep (shell-model.ts `excerpt`, `max = 120`).
 const EXCERPT_MAX: usize = 120;
 

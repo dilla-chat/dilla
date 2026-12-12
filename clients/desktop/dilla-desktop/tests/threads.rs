@@ -243,6 +243,43 @@ fn thread_pane_opens_in_the_aside_with_its_composer_unfocused() {
     );
 }
 
+/// Jonas, 2026-12-12 (screenshots): the pane filled a fixed 340px of an aside column that is 224 to 448px, so a wider column
+/// left a gap and a narrower one pushed the pane past the window's edge. It fills its column at both limits, whichever
+/// of the thread, the list and the empty list is open.
+#[test]
+fn the_threads_pane_fills_its_column_at_every_aside_width() {
+    // `(fixture, how the pane opens, an element only that view has, its close button)`.
+    let views: [(&str, &str, &str, &str); 3] = [
+        ("pane-open", "thread-chip", "thread-close", "thread-close"),
+        ("thread-list", "header-threads", "thread-list-row-0", "thread-list-close"),
+        ("reply-chip", "header-threads", "thread-list-empty", "thread-list-close"),
+    ];
+    for (name, open, mark, close_id) in views {
+        let mut app = launch(name);
+        app.click(open);
+        app.wait_for(mark, SOON);
+        // The aside splitter's keys: End is the widest column (28rem), Home the narrowest (14rem).
+        app.click("splitter-aside");
+        for (key, column) in [("end", 448.0_f32), ("home", 224.0)] {
+            app.press(key);
+            app.wait_idle();
+            let close = app.wait_for(close_id, SOON);
+            let pane = app.wait_for("thread-pane-box", SOON);
+            // The window's right edge less the head's 8px padding at the widest; never past the window at the narrowest.
+            assert!(close.x + close.width <= 1280.0, "{name} {key}: {close:?}");
+            assert!(
+                close.x + close.width >= 1280.0 - 16.0,
+                "{name} {key}: a gap to the right of the pane: {close:?}"
+            );
+            assert!(close.x >= 1280.0 - column, "{name} {key}: {close:?}");
+            assert!(
+                (pane.x + pane.width - 1280.0).abs() < 1.0 && (pane.width - column).abs() < 1.0,
+                "{name} {key}: the pane is its column ({column}): {pane:?}"
+            );
+        }
+    }
+}
+
 /// Task 41 (ThreadView.tsx:242-244): a Bot's poll posted in a thread is drawn by the same row as the log's, so its card is in
 /// the pane (the aside), not behind the log.
 #[test]
