@@ -326,21 +326,36 @@ impl Run {
     }
 }
 
+/// What the status and action rows are doing. Each interruption runs from the values the rows had at that moment, as the
+/// reference's CSS transitions reverse (review I1): a leave during the join fades out only what was visible, and a reopen
+/// during the exit eases the rows back from where they were.
+#[derive(Clone, Debug, Default)]
+enum Rows {
+    /// At rest: fully opaque, in place.
+    #[default]
+    Still,
+    /// Rising in from nothing since the instant (a join): staggered, `PANEL_ROW_RISE_PX` low and clear at the start.
+    In(Instant),
+    /// Easing back to rest since the instant from the (status, action) values they had (a reopen during the exit).
+    Back(Instant, [(f32, f32); 2]),
+    /// Leaving since the instant from the (status, action) values they had (the exit).
+    Out(Instant, [(f32, f32); 2]),
+}
+
 /// The panel's timeline (voice panel spec, Motion): the height's grow over `dock` and shrink over `dockOut` from wherever
 /// it is (R7), the rows' staggered rise, the music section's own grow and shrink, and the exit, which keeps drawing the
 /// last shown state for `dockOut` after the call ends. Pure: the dock hands it the time.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PanelLife {
     /// The panel's fraction (0 hidden, 1 at full height).
     height: Run,
     /// The music section's fraction.
     music_run: Run,
-    /// When the rows began to rise (a join from nothing), `None`: they are at rest.
-    rows_at: Option<Instant>,
+    rows: Rows,
     /// When the music row began to rise (music that started while the panel was shown).
     music_rows_at: Option<Instant>,
-    /// The exit: when it began, the fraction it began from, and the state it draws.
-    leaving: Option<(Instant, f32, Arc<AppState>)>,
+    /// The exit: when it began, and the state it draws.
+    leaving: Option<(Instant, Arc<AppState>)>,
     /// The state the panel last showed live.
     last: Option<Arc<AppState>>,
     shown: bool,
@@ -352,26 +367,46 @@ fn row_in_run(rise: Duration) -> Duration {
     rise.max(motion::DOCK_ROW_FADE)
 }
 
+/// A row easing back to rest `t` after it started from `(opacity, offset)`: the opacity on the entrance's fade, the offset
+/// on its rise, each from where it was.
+fn row_back_at(t: Duration, (opacity, offset): (f32, f32)) -> (f32, f32) {
+    let (faded, left) = row_in_at(t, Duration::ZERO, motion::DOCK, motion::DOCK_ROW_FADE, 1.0);
+    (opacity + (1.0 - opacity) * faded, offset * left)
+}
+
+/// A row leaving `t` after it started from `(opacity, offset)`: the exit's linear fade scales what was visible, and its
+/// sink carries the offset from where it was to `PANEL_ROW_RISE_PX`.
+fn row_leave_at(t: Duration, (opacity, offset): (f32, f32)) -> (f32, f32) {
+    let (kept, sunk) = row_out_at(t, motion::DOCK_ROW_OUT, motion::DOCK_OUT, PANEL_ROW_RISE_PX);
+    (
+        opacity * kept,
+        offset + (PANEL_ROW_RISE_PX - offset) * sunk / PANEL_ROW_RISE_PX,
+    )
+}
+
 impl PanelLife {
     /// Moves the timeline to `now` with `step` read from `state`, and gives the frame to draw.
     pub fn step(&mut self, step: PanelStep, state: &Arc<AppState>, now: Instant) -> PanelFrame {
         let fraction = self.height.at(now);
         let music = self.music_run.at(now);
+        let rows = self.rows_at(now);
         if step.active {
             self.last = Some(state.clone());
             if !self.shown {
-                // Open: grow from wherever the panel is. From nothing the rows rise in; drawn again during its exit, it
-                // keeps its rows (R7).
+                // Open: grow from wherever the panel is. From nothing the rows rise in; drawn again during its exit, the
+                // rows ease back from where they are and do not replay their rise (R7).
                 self.shown = true;
                 self.height = Run::to(fraction, 1.0, now, motion::DOCK);
                 if self.leaving.take().is_none() && fraction == 0.0 {
-                    self.rows_at = Some(now);
+                    self.rows = Rows::In(now);
                     // Music already playing grows as one panel with it (no section motion of its own).
                     self.music_run = Run::still(if step.music { 1.0 } else { 0.0 });
                     self.music_rows_at = None;
                     self.music = step.music;
+                } else if rows == [STILL; 2] {
+                    self.rows = Rows::Still;
                 } else {
-                    self.rows_at = None;
+                    self.rows = Rows::Back(now, rows);
                 }
             }
             if step.music != self.music {
@@ -386,17 +421,20 @@ impl PanelLife {
                 }
             }
         } else if self.shown {
-            // Close (R13: only when the call ends): shrink from the current height, drawing the last shown state.
+            // Close (R13: only when the call ends): shrink from the current height, the rows fading from what they show,
+            // drawing the last shown state. The music section stands where it is, so its empty strip neither grows nor
+            // shrinks inside the shrinking panel.
             self.shown = false;
             self.height = Run::to(fraction, 0.0, now, motion::DOCK_OUT);
-            self.rows_at = None;
+            self.music_run = Run::still(music);
+            self.rows = Rows::Out(now, rows);
             self.music_rows_at = None;
-            self.leaving = self.last.take().map(|s| (now, fraction, s));
+            self.leaving = self.last.take().map(|s| (now, s));
         }
         if self
             .leaving
             .as_ref()
-            .is_some_and(|(at, _, _)| now.saturating_duration_since(*at) >= motion::DOCK_OUT)
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= motion::DOCK_OUT)
         {
             self.leaving = None;
         }
@@ -406,11 +444,55 @@ impl PanelLife {
             let music = if self.shown && self.music { 1.0 } else { 0.0 };
             self.height = Run::still(shown);
             self.music_run = Run::still(music);
-            self.rows_at = None;
+            self.rows = Rows::Still;
             self.music_rows_at = None;
             self.leaving = None;
         }
         self.frame(now)
+    }
+
+    /// The (status, action) rows' (opacity, offset) at `now`.
+    fn rows_at(&self, now: Instant) -> [(f32, f32); 2] {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        match &self.rows {
+            Rows::Still => [STILL; 2],
+            Rows::In(at) => [
+                motion::DOCK_ROW_DELAY,
+                motion::DOCK_ROW_DELAY + motion::DOCK_ROW_STAGGER,
+            ]
+            .map(|delay| {
+                row_in_at(
+                    since(*at),
+                    delay,
+                    motion::DOCK,
+                    motion::DOCK_ROW_FADE,
+                    PANEL_ROW_RISE_PX,
+                )
+            }),
+            Rows::Back(at, from) => from.map(|row| row_back_at(since(*at), row)),
+            Rows::Out(at, from) => from.map(|row| row_leave_at(since(*at), row)),
+        }
+    }
+
+    /// The music row this frame would have with the section there: what the section's owner draws its row and bar at
+    /// ([`super::dock`] asks before it knows whether the section is there). Moves nothing.
+    pub fn music_row_ahead(
+        &self,
+        step: PanelStep,
+        state: &Arc<AppState>,
+        now: Instant,
+    ) -> (f32, f32) {
+        let mut ahead = self.clone();
+        ahead
+            .step(
+                PanelStep {
+                    music: true,
+                    ..step
+                },
+                state,
+                now,
+            )
+            .music_row
     }
 
     fn frame(&self, now: Instant) -> PanelFrame {
@@ -419,33 +501,12 @@ impl PanelLife {
         } else {
             self.leaving
                 .as_ref()
-                .map(|(_, _, s)| Drawn::Leaving(s.clone()))
+                .map(|(_, s)| Drawn::Leaving(s.clone()))
         };
         let music = COMPACT_H * self.music_run.at(now);
         let height = self.height.at(now) * (m::PANEL_H + music);
         let since = |at: Instant| now.saturating_duration_since(at);
-        let row = |delay: Duration| -> (f32, f32) {
-            if let Some((at, _, _)) = &self.leaving {
-                row_out_at(
-                    since(*at),
-                    motion::DOCK_ROW_OUT,
-                    motion::DOCK_OUT,
-                    PANEL_ROW_RISE_PX,
-                )
-            } else if let Some(at) = self.rows_at {
-                row_in_at(
-                    since(at),
-                    delay,
-                    motion::DOCK,
-                    motion::DOCK_ROW_FADE,
-                    PANEL_ROW_RISE_PX,
-                )
-            } else {
-                STILL
-            }
-        };
-        let status_row = row(motion::DOCK_ROW_DELAY);
-        let action_row = row(motion::DOCK_ROW_DELAY + motion::DOCK_ROW_STAGGER);
+        let [status_row, action_row] = self.rows_at(now);
         let music_row = match self.music_rows_at {
             Some(at) => row_in_at(
                 since(at),
@@ -456,9 +517,15 @@ impl PanelLife {
             ),
             None => status_row,
         };
-        let rows_running = self.rows_at.is_some_and(|at| {
-            since(at) < motion::DOCK_ROW_DELAY + motion::DOCK_ROW_STAGGER + row_in_run(motion::DOCK)
-        }) || self
+        let rows_running = match &self.rows {
+            Rows::Still => false,
+            Rows::In(at) => {
+                since(*at)
+                    < motion::DOCK_ROW_DELAY + motion::DOCK_ROW_STAGGER + row_in_run(motion::DOCK)
+            }
+            Rows::Back(at, _) => since(*at) < row_in_run(motion::DOCK),
+            Rows::Out(at, _) => since(*at) < motion::DOCK_OUT,
+        } || self
             .music_rows_at
             .is_some_and(|at| since(at) < motion::DOCK_ROW_DELAY + row_in_run(motion::SLOW));
         PanelFrame {
@@ -548,8 +615,26 @@ pub(super) fn draw(
             ShareKind::Screen,
             live,
         ));
+    // Motion, Connected 3: a 1px `--ok` line draws across the status section's top hairline (the reference's `.edge` at
+    // `top: -1px` inside the status section, music or not), then fades.
+    let edge = connected
+        .filter(|t| *t < motion::DOCK_EDGE)
+        .map(|t| hairline_sweep_at(t, motion::DOCK_EDGE, motion::EASE_OUT))
+        .map(|(width, opacity)| {
+            div()
+                .absolute()
+                .top(-px(m::CONNECTED_LINE_H))
+                .left_0()
+                .h(px(m::CONNECTED_LINE_H))
+                .w(gpui::relative(width))
+                .bg(color::OK)
+                .opacity(opacity)
+                .debug_selector(|| "voice-dock-line".to_owned())
+        });
     // The status section is the panel at rest: its hairline, paddings and two rows make `PANEL_H` (95px).
     let section = div()
+        .debug_selector(|| "voice-dock-status".to_owned())
+        .relative()
         .flex()
         .flex_col()
         .flex_none()
@@ -566,32 +651,17 @@ pub(super) fn draw(
             actions,
             frame.action_row.0,
             frame.action_row.1,
-        ));
+        ))
+        .children(edge);
     let music = if frame.strip {
         Some(music_strip(frame.music).into_any_element())
     } else {
         music.map(|el| music_section(el, frame))
     };
-    // Motion, Connected 3: a 1px `--ok` line draws across the panel's top edge, then fades.
-    let edge = connected
-        .filter(|t| *t < motion::DOCK_EDGE)
-        .map(|t| hairline_sweep_at(t, motion::DOCK_EDGE, motion::EASE_OUT))
-        .map(|(width, opacity)| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h(px(m::CONNECTED_LINE_H))
-                .w(gpui::relative(width))
-                .bg(color::OK)
-                .opacity(opacity)
-                .debug_selector(|| "voice-dock-line".to_owned())
-        });
     // VoiceDock.tsx: `role="region" aria-label="voice controls"`.
     div()
         .id("voice-dock-region")
         .landmark(Role::Region, t("voice.dock.region"))
-        .relative()
         .flex()
         .flex_col()
         .w_full()
@@ -599,31 +669,17 @@ pub(super) fn draw(
         .bg(color::SURFACE)
         .children(music)
         .child(section)
-        .children(edge)
         .into_any_element()
 }
 
-/// The music section as its owner draws it (R6), clipped to `frame.music` and its row at `frame.music_row` while it grows
-/// in (Motion, Now playing). Under the row lies the section's fill and hairline, so a row still clear shows the section's
-/// box, not a hole. At rest it is the owner's element as it is.
+/// The music section as its owner draws it (R6: its fill, hairline and row, which it draws at `frame.music_row`, the dock
+/// handing it that row), clipped to `frame.music` while it grows in (Motion, Now playing). At full height it is the
+/// owner's element as it is.
 fn music_section(el: AnyElement, frame: &PanelFrame) -> AnyElement {
-    let (opacity, offset) = frame.music_row;
-    if frame.music >= COMPACT_H && (opacity, offset) == STILL {
+    if frame.music >= COMPACT_H {
         return el;
     }
-    clipped_height(
-        music_strip(COMPACT_H).relative().child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .child(offset_style(div().w_full().child(el), opacity, offset)),
-        ),
-        frame.music,
-    )
-    .w_full()
-    .into_any_element()
+    clipped_height(el, frame.music).w_full().into_any_element()
 }
 
 /// The music section's box with nothing in it, `height` px tall: its fill and top hairline (R7: a music section that
@@ -1255,6 +1311,82 @@ mod tests {
         assert_eq!((gone.height, gone.draw), (0.0, None));
     }
 
+    /// Review I1: a leave during the join fades the rows out from what they show; nothing brightens.
+    #[test]
+    fn a_leave_mid_join_fades_the_rows_from_where_they_are() {
+        let (t0, s) = (Instant::now(), st());
+        let mut life = PanelLife::default();
+        life.step(on(false), &s, t0);
+        let before = life.step(on(false), &s, t0 + ms(100));
+        assert_eq!(before.action_row.0, 0.0, "the action row has not started");
+        assert!(before.status_row.0 > 0.0 && before.status_row.0 < 1.0);
+        let at_leave = life.step(OFF, &s, t0 + ms(100));
+        assert_eq!(
+            (at_leave.status_row, at_leave.action_row),
+            (before.status_row, before.action_row),
+            "the rows are continuous at the leave"
+        );
+        for t in (100..=100 + 220).step_by(5) {
+            let f = life.step(OFF, &s, t0 + ms(t));
+            if f.draw.is_none() {
+                break;
+            }
+            assert_eq!(f.action_row.0, 0.0, "the action row stays clear at {t}ms");
+            assert!(
+                f.status_row.0 <= before.status_row.0,
+                "the status row never brightens at {t}ms"
+            );
+            assert!(f.status_row.1 >= before.status_row.1 && f.status_row.1 <= PANEL_ROW_RISE_PX);
+        }
+    }
+
+    /// Ruling 3: a leave while the music section grows freezes it; its empty strip does not grow inside the exit.
+    #[test]
+    fn a_leave_freezes_a_growing_music_section() {
+        let (t0, s) = (Instant::now(), st());
+        let mut life = PanelLife::default();
+        life.step(on(false), &s, t0);
+        life.step(on(false), &s, t0 + ms(1000));
+        life.step(on(true), &s, t0 + ms(1000));
+        let t1 = t0 + ms(1100);
+        let growing = life.step(on(true), &s, t1).music;
+        assert!(growing > 0.0 && growing < COMPACT_H);
+        for t in (0..220).step_by(10) {
+            let f = life.step(OFF, &s, t1 + ms(t));
+            assert_eq!((f.music, f.strip), (growing, true), "frozen at {t}ms");
+        }
+    }
+
+    /// The row the section's owner is handed before the dock knows whether the section is there: the status row's on a
+    /// join with music already playing, the music row's own rise for music that starts in a call.
+    #[test]
+    fn the_music_row_ahead_is_the_row_the_frame_gives() {
+        let (t0, s) = (Instant::now(), st());
+        let mut life = PanelLife::default();
+        assert_eq!(
+            life.music_row_ahead(on(false), &s, t0),
+            (0.0, PANEL_ROW_RISE_PX)
+        );
+        life.step(on(true), &s, t0);
+        let t = t0 + ms(200);
+        assert_eq!(
+            life.music_row_ahead(on(false), &s, t),
+            life.clone().step(on(true), &s, t).music_row
+        );
+        let mut plain = PanelLife::default();
+        plain.step(on(false), &s, t0);
+        plain.step(on(false), &s, t0 + ms(1000));
+        assert_eq!(
+            plain.music_row_ahead(on(false), &s, t0 + ms(1000)),
+            (0.0, MUSIC_ROW_RISE_PX),
+            "music starting in a call rises on its own"
+        );
+        assert!(
+            !plain.step(on(false), &s, t0 + ms(1000)).running,
+            "the peek moved nothing"
+        );
+    }
+
     /// Review Focus 2: music that starts during the grow adds its height on top, and moves no other row.
     #[test]
     fn music_during_the_grow_adds_its_height_on_top() {
@@ -1326,35 +1458,45 @@ mod tests {
         assert_eq!((end.music, end.strip, end.height), (0.0, false, m::PANEL_H));
     }
 
-    /// Review Focus 4, R7: drawn again during its exit, the panel grows from where it is and does not replay its rows.
+    /// Review Focus 4, R7 (with ruling 4): drawn again during its exit, the panel grows from where it is, and the rows ease
+    /// back from where they were; they never replay their rise from clear.
     #[test]
-    fn a_reopen_during_the_exit_grows_from_the_current_height_and_keeps_its_rows() {
+    fn a_reopen_during_the_exit_grows_from_the_current_height_and_eases_its_rows_back() {
         let (t0, s) = (Instant::now(), st());
         let mut life = PanelLife::default();
         life.step(on(false), &s, t0);
         let t1 = t0 + ms(1000);
         life.step(on(false), &s, t1);
         life.step(OFF, &s, t1);
-        let shrinking = life.step(OFF, &s, t1 + ms(100)).height;
-        assert!(shrinking > 0.0 && shrinking < m::PANEL_H);
-        let back = life.step(on(false), &s, t1 + ms(100));
+        let leaving = life.step(OFF, &s, t1 + ms(50));
+        assert!(leaving.height > 0.0 && leaving.height < m::PANEL_H);
+        assert!(leaving.status_row.0 > 0.0 && leaving.status_row.0 < 1.0);
+        let back = life.step(on(false), &s, t1 + ms(50));
         assert_eq!(
             (back.height, back.draw.clone()),
-            (shrinking, Some(Drawn::Live))
+            (leaving.height, Some(Drawn::Live))
         );
-        assert_eq!((back.status_row, back.action_row), (STILL, STILL));
-        for t in (110..1000).step_by(10) {
-            let f = life.step(on(false), &s, t1 + ms(t));
-            assert_eq!(
-                (f.status_row, f.action_row),
-                (STILL, STILL),
-                "rows at {t}ms"
-            );
-            assert!(f.height >= shrinking);
-        }
         assert_eq!(
-            life.step(on(false), &s, t1 + ms(100) + motion::DOCK).height,
-            m::PANEL_H
+            (back.status_row, back.action_row),
+            (leaving.status_row, leaving.action_row),
+            "the rows are continuous at the reopen"
+        );
+        let mut last = back.status_row;
+        for t in (60..1000).step_by(10) {
+            let f = life.step(on(false), &s, t1 + ms(t));
+            assert!(
+                f.status_row.0 >= last.0,
+                "the status row only brightens at {t}ms"
+            );
+            assert!(f.status_row.1 <= last.1, "and only rises at {t}ms");
+            assert_eq!(f.status_row, f.action_row, "no stagger replays at {t}ms");
+            assert!(f.height >= leaving.height);
+            last = f.status_row;
+        }
+        let done = life.step(on(false), &s, t1 + ms(50) + motion::DOCK);
+        assert_eq!(
+            (done.height, done.status_row, done.running),
+            (m::PANEL_H, STILL, false)
         );
     }
 

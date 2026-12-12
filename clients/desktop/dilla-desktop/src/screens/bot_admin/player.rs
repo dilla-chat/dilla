@@ -553,6 +553,7 @@ fn dock_element_of(feed: &MusicFeed) -> Option<AnyElement> {
         None,
         false,
     )
+    .map(IntoElement::into_any_element)
 }
 
 /// The unavailable row's toggle with its own paused flag `paused`: what it shows (playing: the pause button) and the
@@ -576,7 +577,7 @@ fn set_unavailable_paused(window: gpui::WindowId, channel: ChannelId, paused: bo
 /// The compact row while the player cannot be read: the neutral line, the Bot, and play/pause and skip, which still reach
 /// the Bot (the playing state is not known: the toggle offers pause, as the Bot is in the call to play). A refused control
 /// says why in the toast, as ever.
-fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyElement {
+fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> NowPlaying {
     let line = unavailable_line(feed).unwrap_or_default();
     let (playing, send) = unavailable_toggle(paused);
     let (client, channel, bot) = (feed.client.clone(), feed.channel, feed.bot.clone());
@@ -620,7 +621,6 @@ fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyEleme
             false,
             feed.bot.clone(),
         ))
-        .into_any_element()
 }
 
 /// What the card calls when its queue toggle is pressed: whether the queue should now be open.
@@ -633,7 +633,7 @@ fn element(
     queue_open: bool,
     on_queue: Option<QueueToggle>,
     unavailable_paused: bool,
-) -> Option<AnyElement> {
+) -> Option<NowPlaying> {
     let snapshot = match feed.state.bot_admin.music.get(&feed.channel)? {
         MusicState::Available(s) => s,
         MusicState::Unavailable if variant == NowPlayingVariant::Compact => {
@@ -692,14 +692,14 @@ fn element(
     if let Some(on_queue) = on_queue {
         player = player.on_queue_toggle(move |open, window, cx| on_queue(open, window, cx));
     }
-    Some(player.into_any_element())
+    Some(player)
 }
 
 /// The compact row inside the voice dock's card (`slots::dock`, prototype line 178: after the call's row, under its own
 /// 1px `--ok-divider` rule with the card's 8px gap above it): `None` without a call, without the Bot in it or while its
 /// music state is unavailable. The dock asks for it only while it is drawn, so on the call's own stage the stage bar
 /// ([`stage_bar`]) is the one player.
-pub fn compact_in_dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn compact_in_dock(row: (f32, f32), window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let feed = feed(window.window_handle().window_id(), cx)?;
     playhead_tick(
         feed.clock_runs && playhead_runs(feed.state.bot_admin.music.get(&feed.channel)),
@@ -715,6 +715,7 @@ pub fn compact_in_dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> 
         None,
         paused,
     )
+    .map(|player| player.row_motion(row.0, row.1).into_any_element())
 }
 
 /// Whether the stage of `channel` draws the now-playing bar (VoiceView.tsx:614 `joined && !dm && v.music?.track !== undefined`):
@@ -749,6 +750,7 @@ pub fn stage_bar(channel: ChannelId, window: &mut Window, cx: &mut App) -> Optio
         None,
         false,
     )
+    .map(IntoElement::into_any_element)
 }
 
 /// music.tsx `useChannelPlayer`'s `running`: a playing track with the Bot's stamp, the playhead that moves on its own.
@@ -1575,7 +1577,7 @@ mod tests {
                         ),
                         _ => None,
                     });
-                div().children(compact_in_dock(window, cx))
+                div().children(compact_in_dock((1.0, 0.0), window, cx))
             }
         }
 

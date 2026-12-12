@@ -105,7 +105,7 @@ impl Render for Host {
                     .flex_col()
                     .flex_none()
                     .children(voice::channel_people(&ch, window, cx))
-                    .children(voice::dock(|_, _| None, window, cx)),
+                    .children(voice::dock(|_, _, _| None, window, cx)),
             )
             .children(voice::stage(&ch, window, cx))
     }
@@ -118,7 +118,7 @@ struct DockHost;
 impl Render for DockHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().children(voice::dock(
-            |_, _| {
+            |_, _, _| {
                 Some(
                     div()
                         .debug_selector(|| "dock-music".to_owned())
@@ -250,21 +250,47 @@ fn dock_height(vcx: &mut VisualTestContext) -> Option<f32> {
 fn the_panel_stays_drawn_for_dock_out_after_the_call_ends(cx: &mut TestAppContext) {
     use dilla_desktop_ui::tokens::motion::{DOCK, DOCK_OUT};
     let vcx = motion_window(cx, false, || PanelHost { width: 244.0 });
+    // Ruling 5: a press on the status block opens the call through the shell's route, which is recorded here.
+    let opened: Rc<std::cell::RefCell<Vec<dilla_desktop::router::Route>>> = Rc::default();
+    let record = opened.clone();
+    vcx.update(|window, cx| {
+        voice::set_open_route(
+            voice::wid(window),
+            Rc::new(move |r, _| record.borrow_mut().push(r)),
+            cx,
+        );
+    });
     put(vcx, state(3));
     assert_eq!(dock_height(vcx), Some(0.0), "the join grows from nothing");
     later(vcx, DOCK);
     assert_eq!(dock_height(vcx), Some(95.0), "grown");
+    // The live panel's status block opens the call: the recorder sees a press.
+    let name = vcx
+        .debug_bounds("voice-dock-name")
+        .expect("the status block");
+    vcx.simulate_click(name.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(opened.borrow().len(), 1, "a live press opens the call");
     put(vcx, ended(&state(3)));
     assert_eq!(
         dock_height(vcx),
         Some(95.0),
         "the exit starts where the panel is"
     );
-    let leave = vcx
-        .debug_bounds("voice-leave")
-        .expect("the retained panel keeps its ids");
-    // Inert: a click on its leave changes nothing (no handler) and the exit runs on.
-    vcx.simulate_click(leave.center(), gpui::Modifiers::none());
+    // Inert: presses on the retained panel's status block, noise and leave reach no handler. The status block's would open
+    // the call again; leave and noise have no client here, so the recorder is the direct witness of the handlers.
+    for id in ["voice-dock-name", "voice-dock-noise", "voice-leave"] {
+        let at = vcx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("the retained panel keeps {id}"));
+        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+    assert_eq!(
+        opened.borrow().len(),
+        1,
+        "no press reached the leaving panel"
+    );
     later(vcx, DOCK_OUT / 2);
     let mid = dock_height(vcx).expect("still drawn halfway through the exit");
     assert!(mid > 0.0 && mid < 95.0, "shrinking: {mid}");
@@ -310,6 +336,29 @@ fn the_label_swaps_once_when_the_call_connects(cx: &mut TestAppContext) {
         vcx.debug_bounds("voice-dock-line").is_none(),
         "the line is done"
     );
+}
+
+/// Motion, Connected 3 (Task 7 ruling 2): the connected line draws on the status section's top hairline, under the music
+/// section when one shows, as the reference's `.edge` does.
+#[gpui::test]
+fn the_connected_line_draws_on_the_status_hairline_under_music(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::tokens::motion::DOCK;
+    let vcx = motion_window(cx, false, || DockHost);
+    put(vcx, at_phase(&state(3), CallPhase::Joining));
+    later(vcx, DOCK);
+    put(vcx, state(3));
+    let music = vcx.debug_bounds("dock-music").expect("now playing");
+    let status = vcx
+        .debug_bounds("voice-dock-status")
+        .expect("the status section");
+    let edge = vcx.debug_bounds("voice-dock-line").expect("the line");
+    assert_eq!(status.top(), music.bottom(), "music sits on top");
+    assert_eq!(
+        edge.top(),
+        status.top(),
+        "the line is on the status hairline"
+    );
+    assert_eq!(f32::from(edge.size.height), 1.0);
 }
 
 /// R13, Review Focus 5 (F5's stage half): drawn beside the call's own stage the panel is the same panel, and a call that
@@ -383,7 +432,7 @@ impl Render for PanelHost {
             .flex()
             .flex_col()
             .w(gpui::px(self.width))
-            .children(voice::dock(|_, _| None, window, cx))
+            .children(voice::dock(|_, _, _| None, window, cx))
             .child(
                 div()
                     .id("after-panel")
@@ -6147,7 +6196,7 @@ fn the_compact_row_stays_clear_of_its_controls_at_the_narrowest_sidebar(cx: &mut
                 up_next: "Up next".into(),
             };
             div().w(gpui::px(192.0)).children(voice::dock(
-                move |_, _| {
+                move |_, _, _| {
                     Some(
                         div()
                             .debug_selector(|| "dock-music".to_owned())

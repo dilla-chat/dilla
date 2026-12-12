@@ -22,7 +22,7 @@ use crate::components::toast::show_error_toast_in;
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::focus_ring;
-use crate::motion::{EASE, equaliser, rise_in};
+use crate::motion::{EASE, equaliser, offset_style, rise_in};
 use crate::text::{line, line_height, root_line_height};
 use crate::tokens::{color, font, motion, radius, text};
 
@@ -144,6 +144,8 @@ pub struct NowPlaying {
     on_refused: Option<Refused>,
     /// The compact row's line while the Bot's player cannot be read ([`Self::unavailable`]).
     unavailable: Option<SharedString>,
+    /// The compact section's row and bar: (opacity, offset down in px) while they rise in ([`Self::row_motion`]).
+    row: (f32, f32),
 }
 
 impl NowPlaying {
@@ -172,7 +174,16 @@ impl NowPlaying {
             on_queue: None,
             on_refused: None,
             unavailable: None,
+            row: (1.0, 0.0),
         }
+    }
+
+    /// The compact section's row and bar drawn at `opacity` and `offset` px below their place, while the section's fill and
+    /// hairline stay put (voice panel spec, Motion, Now playing: "Its row and bar start 8px low and clear"). The voice
+    /// panel's timeline gives the values; at (1, 0) nothing changes.
+    pub fn row_motion(mut self, opacity: f32, offset: f32) -> Self {
+        self.row = (opacity, offset);
+        self
     }
 
     /// The Bot is in the call but its player could not be read (Jonas 2026-12-04): without a track, the compact row still
@@ -395,6 +406,7 @@ impl NowPlaying {
     fn compact_section(&self, body: impl IntoElement) -> gpui::Stateful<gpui::Div> {
         div()
             .id(self.id.clone())
+            .debug_selector(|| "now-playing-section".to_owned())
             .flex()
             .flex_col()
             .flex_none()
@@ -465,13 +477,16 @@ impl NowPlaying {
             .ml(px(COMPACT_INSET))
             .mt(px(COMPACT_BAR_GAP))
             .child(self.bar(COMPACT_BAR));
-        self.compact_section(
+        let (opacity, offset) = self.row;
+        self.compact_section(offset_style(
             div()
                 .flex()
                 .flex_col()
                 .child(self.compact_row(text_col, toggle_icon))
                 .child(bar),
-        )
+            opacity,
+            offset,
+        ))
         .into_any_element()
     }
 
@@ -484,8 +499,13 @@ impl NowPlaying {
                 .ellipsis()
                 .probe("now-playing-title"),
         );
-        self.compact_section(self.compact_row(text_col, toggle_icon))
-            .into_any_element()
+        let (opacity, offset) = self.row;
+        self.compact_section(offset_style(
+            self.compact_row(text_col, toggle_icon),
+            opacity,
+            offset,
+        ))
+        .into_any_element()
     }
 
     fn toggle_icon(&self) -> (IconName, &SharedString) {
@@ -1009,6 +1029,61 @@ mod tests {
         assert_eq!(
             compact_time(Some("Paused"), 41.0, 69.0),
             "Paused \u{b7} 0:41 / 1:09"
+        );
+    }
+
+    /// Voice panel, Motion, Now playing (Task 7 fix ruling 1): while the row rises, only the row and bar move; the
+    /// section, and so its fill and top hairline, stays where it is (no second hairline travels with the row).
+    #[gpui::test]
+    fn the_rising_row_moves_without_its_section(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+        struct Host(f32, f32);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let w = SharedString::from("w");
+                let labels = NowPlayingLabels {
+                    playing: w.clone(),
+                    paused: w.clone(),
+                    stopped: w.clone(),
+                    idle: w.clone(),
+                    play: w.clone(),
+                    pause: w.clone(),
+                    skip: w.clone(),
+                    stop: w.clone(),
+                    queue: w.clone(),
+                    up_next: w,
+                };
+                div().w(px(240.0)).child(
+                    NowPlaying::new("np", NowPlayingVariant::Compact, labels)
+                        .track(Some(PlayerTrack {
+                            title: "Song".into(),
+                            duration_s: 200.0,
+                        }))
+                        .row_motion(self.0, self.1),
+                )
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let mut shot = |opacity: f32, offset: f32| {
+            let (_, vcx) = cx.add_window_view(move |_, _| Host(opacity, offset));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            (
+                vcx.debug_bounds("now-playing-section")
+                    .expect("the section"),
+                vcx.debug_bounds("now-playing-title").expect("the title"),
+            )
+        };
+        let (still_section, still_title) = shot(1.0, 0.0);
+        let (rising_section, rising_title) = shot(0.0, 8.0);
+        assert_eq!(
+            rising_section, still_section,
+            "the section and its hairline stay put"
+        );
+        assert_eq!(
+            f32::from(rising_title.top() - still_title.top()),
+            8.0,
+            "the row is 8px low"
         );
     }
 

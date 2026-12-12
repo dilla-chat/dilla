@@ -3297,23 +3297,31 @@ pub fn ping_text(ms: Option<u32>) -> Option<String> {
 /// top, then the call's status row and its two actions. Shown while [`dock_shown`]: from the join's start to the leave,
 /// on every route (R13: the call's own stage too), then drawn inert for `dockOut` while its exit runs (R7). Its height
 /// and rows follow the panel's timeline ([`panel::PanelLife`], voice panel spec, Motion), clipped and top-aligned; a
-/// frame is asked for while anything moves. `music` is asked for only while the panel is shown.
+/// frame is asked for while anything moves. `music` is asked for only while the panel is shown, with the (opacity, offset
+/// down in px) its row and bar are drawn at while they rise in (Motion, Now playing): the section's fill and hairline
+/// stay put.
 pub fn dock(
-    music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
+    music: impl FnOnce((f32, f32), &mut Window, &mut App) -> Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
     let w = wid(window);
     let state = ui_of(w, cx)?.state.clone();
     let active = dock_shown(&state);
-    let music = if active { music(window, cx) } else { None };
     let reduced = cx.reduce_motion();
     let now = cx.background_executor().now();
-    let step = panel::PanelStep {
+    let mut step = panel::PanelStep {
         active,
-        music: music.is_some(),
+        music: false,
         reduced,
     };
+    let music = if active {
+        let row = ui_of(w, cx)?.panel.music_row_ahead(step, &state, now);
+        music(row, window, cx)
+    } else {
+        None
+    };
+    step.music = music.is_some();
     let ui = ui_mut(w, cx);
     let frame = ui.panel.step(step, &state, now);
     let connected = ui.connected.since(now).filter(|_| !reduced);

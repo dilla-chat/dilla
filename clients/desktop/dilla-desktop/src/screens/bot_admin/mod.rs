@@ -18,9 +18,10 @@ use gpui::{AnyElement, App, Empty, IntoElement, Window};
 use crate::router::ServerSection;
 use crate::slots::{SectionId, SlotCx};
 
-/// The now-playing row inside the voice dock's card (`slots::dock`, prototype line 178).
-pub fn now_playing(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    player::compact_in_dock(window, cx)
+/// The now-playing section on top of the voice panel (`slots::dock`), its row and bar at `row` (opacity, offset down in
+/// px) while they rise in.
+pub fn now_playing(row: (f32, f32), window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    player::compact_in_dock(row, window, cx)
 }
 
 /// The community's own Bot by name, wherever copy names it (`{bot}`): the member row (display name, else username) of the
