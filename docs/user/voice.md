@@ -387,7 +387,8 @@ row has no join icon when you point at it.
   Quiet listening counts as idle, and activity on another of your devices does not count. You stay online while you are
   in a call; only the move to AFK follows your voice. The owner or a manager sets
   the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings → overview
-  ([Run your server](getting-started.md#run-your-server)).
+  ([Run your server](getting-started.md#run-your-server)). A new timeout shows on the AFK page at once, for everyone
+  in the server.
 - **Another device takes over voice.** If you join voice on a second device while this one is in a call, the one that
   lost the call says "Voice moved to your other device." It stays calm and does not rejoin by itself; **join voice**
   takes the call back. In a direct message with no server context, you see the general "You were removed from voice."

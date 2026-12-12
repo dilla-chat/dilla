@@ -1424,16 +1424,7 @@ impl ServerAdmin {
             }
             let body = Value::Array(vec![Value::Uint(timeout_seconds)]).encode();
             request::<r::SetAfkSettings>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
-            inner.publish(move |s| {
-                let channel = s.server_admin.afk.get(&community).and_then(|a| a.channel);
-                s.server_admin.afk.insert(
-                    community,
-                    AfkSettings {
-                        channel,
-                        timeout_seconds,
-                    },
-                );
-            });
+            inner.publish(move |s| afk_saved(s, community, timeout_seconds));
             Ok(())
         })
     }
@@ -2149,10 +2140,56 @@ fn forget(inner: &Inner, community: CommunityId) {
     });
 }
 
+/// A saved AFK timeout lands in the settings page's copy and, when the AFK page's snapshot is held, in that too (Task 7,
+/// alpha.36): patched in the same publish, so the page shows the new timeout at once and does not flicker through a
+/// re-read. Other members learn of it from op 54 ([`crate::client`]'s `community_changed` reads a held snapshot again).
+fn afk_saved(s: &mut crate::state::AppState, community: CommunityId, timeout_seconds: u64) {
+    let channel = s.server_admin.afk.get(&community).and_then(|a| a.channel);
+    s.server_admin.afk.insert(
+        community,
+        AfkSettings {
+            channel,
+            timeout_seconds,
+        },
+    );
+    if let Some(page) = s.ring.afk.get_mut(&community) {
+        page.timeout_seconds = timeout_seconds;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::ChannelGroupState;
+
+    /// Task 7 (alpha.36): Server settings saved 15 minutes, and the AFK page went on saying 60 until a reconnect. The
+    /// save patches the AFK page's snapshot too, in the same publish, so the page shows the new timeout at once.
+    #[test]
+    fn saving_the_afk_timeout_updates_the_afk_page() {
+        use crate::state::ring::AfkSnapshot;
+        let community = CommunityId([7; 16]);
+        let afk = ChannelId([8; 16]);
+        let mut s = crate::state::AppState::default();
+        s.ring.afk.insert(
+            community,
+            AfkSnapshot {
+                channel: Some(afk),
+                timeout_seconds: 3600,
+                ..AfkSnapshot::default()
+            },
+        );
+        afk_saved(&mut s, community, 900);
+        assert_eq!(s.server_admin.afk[&community].timeout_seconds, 900);
+        assert_eq!(
+            s.ring.afk[&community].timeout_seconds, 900,
+            "the AFK page shows the saved timeout"
+        );
+        assert_eq!(s.ring.afk[&community].channel, Some(afk), "the rest stands");
+        // A community whose AFK page was never read gets no snapshot: the page reads it when it opens.
+        let other = CommunityId([9; 16]);
+        afk_saved(&mut s, other, 300);
+        assert!(!s.ring.afk.contains_key(&other));
+    }
 
     /// Re-review N4 residual: a written overwrite on a community whose overwrites were never read does not mark them
     /// read (an edit would otherwise replace masks it never saw); once read, it lands.
