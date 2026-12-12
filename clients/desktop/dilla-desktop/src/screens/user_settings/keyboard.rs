@@ -11,7 +11,7 @@
 //! {action}", D6), is refused with the reason under the table and the capture goes on. The keys are the instance's prefs
 //! ([`VoiceKeys`]); a fixture's window, which has no client, keeps them in the section.
 //!
-//! Under the table, one switch: "Shortcuts work in other apps" (#161, D3: the device's, off by default;
+//! Above the table, one switch: "Shortcuts work in other apps" (#161, D3: the device's, off by default;
 //! `native::global_keys`). Where the session has no backend or no portal it is disabled with the reason; while it is on,
 //! each voice row's hint says what became of its shortcut (works, waiting for the system's dialog, the trigger the system
 //! assigned, or why not).
@@ -30,8 +30,8 @@ use dilla_desktop_ui::components::voice_settings::layout;
 use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, text};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div, px,
 };
 
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
@@ -523,12 +523,21 @@ impl Render for KeyboardSection {
             .flex_col()
             .w_full()
             .child(section_header(t("keyboard.title"), Some(section_body(cx))))
-            .child(table)
+            .child(
+                div()
+                    .debug_selector(|| "keyboard-global-wrap".to_owned())
+                    .child(global_switch(cx)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "keyboard-table".to_owned())
+                    .mt(px(SECTION_GAP))
+                    .child(table),
+            )
             .children(prompt.and_then(|p| {
                 layout::prompt(Some(&p), layout::group_inner())
                     .map(|p| div().mt(px(FIELD_AIR)).child(p))
             }))
-            .child(div().mt(px(SECTION_GAP)).child(global_switch(cx)))
     }
 }
 
@@ -1021,5 +1030,48 @@ mod tests {
         assert!(cx.update(|cx| voice_keys::listening(cx)));
         second.update(cx, |v, _, cx| v.end_capture(cx)).unwrap();
         assert!(!cx.update(|cx| voice_keys::listening(cx)));
+    }
+
+    /// Jonas 2026-12-12, "move toggle to the top": "Shortcuts work in other apps" is drawn above the shortcut table, and
+    /// the first Tab reaches it before any row's control.
+    #[gpui::test]
+    fn the_global_switch_sits_above_the_shortcut_table(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (_, vcx) = cx.add_window_view(KeyboardSection::new);
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let switch = vcx
+            .debug_bounds("keyboard-global-wrap")
+            .expect("the switch");
+        let table = vcx.debug_bounds("keyboard-table").expect("the table");
+        assert!(
+            switch.top() < table.top(),
+            "the switch ({:?}) is above the table ({:?})",
+            switch.top(),
+            table.top()
+        );
+        // The app binds Tab to `FocusNext` at its root; the section alone is driven with the same call.
+        vcx.update(|window, cx| window.focus_next(cx));
+        let focused = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window.a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
+        });
+        assert_eq!(
+            focused,
+            Some((
+                gpui::accesskit::Role::Switch,
+                Some(t("signalSettings.keyboard.global").to_owned())
+            )),
+            "the first Tab reaches the switch"
+        );
     }
 }

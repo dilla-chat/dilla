@@ -4,54 +4,54 @@ ESC
 Shortcuts work while the Dilla window is active.
 Profile
 Sign-in
+Shortcuts work in other apps
+System-wide shortcuts aren’t available here
+Devices
+Sync
 Search
 Ctrl
 K
-Devices
-Sync
+Notifications
+Voice
 Mute
 Ctrl
 ⇧
 M
 Change
-Notifications
+Keyboard
 Deafen
 Ctrl
 ⇧
 D
 Change
-Voice
-Keyboard
+Appearance
+Privacy
 Push to talk
 No key set
 Change
-Appearance
+Diagnostics
 Close a window
 Esc
-Privacy
-Diagnostics
+MIDGARD CREW
+Overview
 Jump to present
 Ctrl
 End
-MIDGARD CREW
+Roles
 Open search
 Ctrl
 /
-Overview
-Roles
+Invites
+Bot
 Call the open direct message
 Ctrl
 ⇧
 Enter
-Invites
-Bot
+Music
+Channels
 Jump to the first unread message
 Shift
 Page Up
-Music
-Shortcuts work in other apps
-Channels
-System-wide shortcuts aren’t available here
 GIFs
 Members
 Self-service roles
