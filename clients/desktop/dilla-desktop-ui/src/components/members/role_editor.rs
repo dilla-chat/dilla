@@ -878,4 +878,184 @@ mod tests {
         assert_eq!(switch_nudge(three, TEXT_COLUMN_W), SWITCH_NUDGE);
         assert_eq!(switch_nudge("", TEXT_COLUMN_W), 0.0);
     }
+
+    /// The display options' keyboard and screen-reader contract: each box is a checkbox node carrying its checked
+    /// state, one Tab stop, and Space toggles it; read-only, the node is disabled and Space does nothing.
+    type Seen = Rc<std::cell::RefCell<Vec<(String, bool)>>>;
+
+    struct Host {
+        name: Entity<InputState>,
+        focus: Vec<FocusHandle>,
+        editable: bool,
+        seen: Seen,
+    }
+
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let seen = self.seen.clone();
+            RoleEditor::new(
+                "role-editor",
+                vec![EditorRole {
+                    id: "a".into(),
+                    name: "vip".into(),
+                    color: 0,
+                    count: 1,
+                }],
+                "a",
+                &self.name,
+                EditorLabels {
+                    new_role: "New".into(),
+                    name: "Name".into(),
+                    color: "Colour".into(),
+                    hoist: "Show separately".into(),
+                    mentionable: "Mentionable".into(),
+                    mentionable_hint: "A hint".into(),
+                },
+            )
+            .options(Some(DisplayOptions {
+                hoist: true,
+                mentionable: false,
+                editable: self.editable,
+            }))
+            .option_focus(self.focus.clone())
+            .on_option(move |key, on, _, _| seen.borrow_mut().push((key.to_owned(), on)))
+        }
+    }
+
+    /// The (role, label, toggled, disabled) of the drawn checkbox nodes, and the focused node's label.
+    #[allow(clippy::type_complexity)]
+    fn tree(
+        vcx: &mut gpui::VisualTestContext,
+    ) -> (
+        Vec<(String, gpui::accesskit::Toggled, bool)>,
+        Option<String>,
+    ) {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            let boxes = u
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::CheckBox)
+                .map(|(_, n)| {
+                    (
+                        n.label().unwrap_or_default().to_owned(),
+                        n.toggled().expect("a checked state"),
+                        n.is_disabled(),
+                    )
+                })
+                .collect();
+            let focused = u
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == u.focus)
+                .and_then(|(_, n)| n.label().map(str::to_owned));
+            (boxes, focused)
+        })
+    }
+
+    /// Space pressed and released on the focused element (GPUI activates a focused element on the key's release).
+    fn press_space(vcx: &mut gpui::VisualTestContext) {
+        use gpui::InputEvent as _;
+        let key = gpui::Keystroke::parse("space").unwrap();
+        vcx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(gpui::KeyUpEvent { keystroke: key }.to_platform_input(), cx);
+        });
+    }
+
+    fn host(cx: &mut gpui::TestAppContext, editable: bool) -> (&mut gpui::VisualTestContext, Seen) {
+        use gpui::AppContext as _;
+        let seen: Seen = Rc::default();
+        let log = seen.clone();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, vcx) = cx.add_window_view(move |window, cx| Host {
+            name: cx.new(|cx| InputState::new(window, cx)),
+            focus: vec![cx.focus_handle(), cx.focus_handle()],
+            editable,
+            seen: log,
+        });
+        (vcx, seen)
+    }
+
+    #[gpui::test]
+    fn the_option_boxes_are_checkboxes_with_one_tab_stop_each_and_space_toggles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::accesskit::Toggled;
+        let (vcx, seen) = host(cx, true);
+        let (boxes, _) = tree(vcx);
+        assert_eq!(
+            boxes,
+            [
+                ("Show separately".to_owned(), Toggled::True, false),
+                ("Mentionable".to_owned(), Toggled::False, false)
+            ]
+        );
+        // Tab walks the stops and wraps: the name field, then each box once, then the name field again.
+        let mut stops = Vec::new();
+        for _ in 0..7 {
+            vcx.update(|window, cx| window.focus_next(cx));
+            stops.push(tree(vcx).1.unwrap_or_default());
+        }
+        assert_eq!(
+            stops,
+            [
+                "Name",
+                "Show separately",
+                "Mentionable",
+                "Name",
+                "Show separately",
+                "Mentionable",
+                "Name"
+            ],
+            "one Tab stop per box"
+        );
+        // Space on the focused box toggles it.
+        for (label, key, on) in [
+            ("Mentionable", "mentionable", true),
+            ("Show separately", "hoist", false),
+        ] {
+            let mut now = None;
+            for _ in 0..8 {
+                vcx.update(|window, cx| window.focus_next(cx));
+                now = tree(vcx).1;
+                if now.as_deref() == Some(label) {
+                    break;
+                }
+            }
+            assert_eq!(now.as_deref(), Some(label));
+            press_space(vcx);
+            assert_eq!(seen.borrow().last(), Some(&(key.to_owned(), on)));
+        }
+        assert_eq!(seen.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn read_only_option_boxes_are_disabled_and_ignore_space(cx: &mut gpui::TestAppContext) {
+        let (vcx, seen) = host(cx, false);
+        let (boxes, _) = tree(vcx);
+        assert_eq!(boxes.len(), 2);
+        assert!(boxes.iter().all(|(_, _, disabled)| *disabled), "{boxes:?}");
+        for _ in 0..8 {
+            vcx.update(|window, cx| window.focus_next(cx));
+            press_space(vcx);
+        }
+        assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
+    }
 }
