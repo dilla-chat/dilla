@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.33"
+version = "0.2.0-alpha.34"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
