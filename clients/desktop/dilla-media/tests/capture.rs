@@ -226,9 +226,8 @@ fn an_unbound_screen_source_sends_nothing() {
 }
 
 /// "Camera on takes forever" (2026-12-12): the camera (V4L2 on Linux, DirectShow on Windows) answers with its first
-/// frame within 1500 ms of `open`, on each of three opens in a row (the first lists the cameras, the later ones reuse
-/// the list). It needs a real camera and skips without one: `cargo test -p dilla-media --test capture -- --ignored
-/// camera`. It prints each open's phases, durations only (never a device).
+/// frame within 1500 ms of `open`, on each of three opens in a row. It needs a real camera and skips without one:
+/// `cargo test -p dilla-media --test capture -- --ignored camera`. It prints each open's phases, durations only (never a device).
 #[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs a real camera (skips without one): opens it three times"]

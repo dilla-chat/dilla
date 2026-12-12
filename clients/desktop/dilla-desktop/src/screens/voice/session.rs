@@ -2291,7 +2291,7 @@ async fn publish_share(
         Ok(source) => source,
         Err(e) => {
             if e != OpenError::Cancelled {
-                log::warn!("voice: the {kind:?} share did not open: {e}");
+                log::warn!("voice: the {kind:?} share did not open ({})", open_kind(&e));
             }
             ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
             return Published::Kept;
@@ -2318,7 +2318,7 @@ async fn publish_share(
         }
     }
     if let Err(e) = call.publish_video_with(source, options).await {
-        log::warn!("voice: the share did not start: {e}");
+        log::warn!("voice: the share did not start ({})", media_code(&e));
         set_kind(&mut next, kind, false);
         let _ = ctx.voice.set_share(next).await;
         return Published::Down;
@@ -2373,7 +2373,7 @@ trait CameraSteps {
     fn preview(&self, source: Box<dyn CaptureSource>) -> Self::Preview;
     /// Asks the instance for `share` (a sharing slot when one is new); a refusal's stable code.
     async fn slot(&self, share: LocalShare) -> Result<(), String>;
-    /// Publishes the previewed camera.
+    /// Publishes the previewed camera; a failure's stable code (never the error's text, which may carry an address).
     async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String>;
     /// Unpublishes the camera (its track and its source).
     async fn unpublish(&self);
@@ -2408,7 +2408,7 @@ impl CameraSteps for LiveSteps<'_> {
         self.call
             .publish_preview(preview, options)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| media_code(&e).to_owned())
     }
     async fn unpublish(&self) {
         self.call.unpublish_video(ShareKind::Camera).await;
@@ -2436,7 +2436,7 @@ async fn publish_camera<S: CameraSteps>(
         Ok(source) => source,
         Err(e) => {
             if e != OpenError::Cancelled {
-                log::warn!("voice: the camera did not open: {e}");
+                log::warn!("voice: the camera did not open ({})", open_kind(&e));
             }
             steps.start(CameraStart::Idle);
             steps.notice(VoiceNotice::ShareCancelled);
@@ -2459,7 +2459,10 @@ async fn publish_camera<S: CameraSteps>(
         log::warn!("voice: the camera's slot was refused ({code})");
         drop(preview);
         steps.start(CameraStart::Idle);
-        steps.notice(VoiceNotice::ShareCancelled);
+        // Pressed off meanwhile: the person turned the camera off, so nothing says it did not start.
+        if !steps.stopped() {
+            steps.notice(VoiceNotice::ShareCancelled);
+        }
         return Published::Kept;
     }
     let slot = asked.elapsed();
@@ -2471,8 +2474,8 @@ async fn publish_camera<S: CameraSteps>(
         return Published::Down;
     }
     let publishing = Instant::now();
-    if let Err(e) = steps.publish(preview, options).await {
-        log::warn!("voice: the camera did not start: {e}");
+    if let Err(code) = steps.publish(preview, options).await {
+        log::warn!("voice: the camera did not start ({code})");
         let mut off = steps.share();
         off.camera = false;
         let _ = steps.slot(off).await;
@@ -2517,6 +2520,32 @@ fn refusal_code(e: &dilla_client::ClientError) -> &str {
         ClientError::Revoked => "revoked",
         ClientError::Stopped => "stopped",
         _ => "other",
+    }
+}
+
+/// A media error's stable code for the log: only its `E_*` code, never the text after it (a room's or a device's message
+/// may carry an address, a device name or a path).
+fn media_code(e: &dilla_media::MediaError) -> &'static str {
+    use dilla_media::MediaError;
+    match e {
+        MediaError::Hook => "E_DILLA_HOOK",
+        MediaError::Busy => "E_CALL_BUSY",
+        MediaError::Closed => "E_CALL_CLOSED",
+        MediaError::AlreadyBound(_) => "E_ALREADY_BOUND",
+        MediaError::Keys(_) => "E_KEYS",
+        MediaError::NoEpoch => "E_NO_EPOCH",
+        MediaError::Room(_) => "E_ROOM",
+        MediaError::Audio(_) => "E_AUDIO",
+        MediaError::Unsupported(_) => "E_UNSUPPORTED",
+    }
+}
+
+/// Why a source did not open, for the log: only the kind, never the system's text (it may name the camera or its path).
+fn open_kind(e: &OpenError) -> &'static str {
+    match e {
+        OpenError::Cancelled => "cancelled",
+        OpenError::Unavailable(_) => "unavailable",
+        OpenError::Timeout => "timeout",
     }
 }
 
@@ -4306,6 +4335,38 @@ mod tests {
                 Ev::Start(CameraStart::Idle),
             ],
             "the slot is released"
+        );
+        assert!(!steps.share().camera, "the camera is off");
+    }
+
+    /// Final review of the alpha.36 batch, #7: the camera pressed off while its slot is asked for, and the slot then
+    /// refused: nothing is published and the camera is off, but no "not available here" notice shows, for the person
+    /// turned the camera off.
+    #[tokio::test]
+    async fn a_camera_stop_before_a_refused_slot_shows_no_notice() {
+        let held = std::rc::Rc::new(tokio::sync::Notify::new());
+        let steps = Steps {
+            refuse: true,
+            hold: (Some(held.clone()), None),
+            ..Steps::default()
+        };
+        let press = async {
+            steps.asked.notified().await;
+            steps.stop.press();
+            held.notify_one();
+        };
+        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
+        assert!(matches!(outcome, Published::Kept));
+        assert_eq!(
+            steps.log(),
+            [
+                Ev::Preview,
+                Ev::Start(CameraStart::Preview),
+                Ev::Slot(true),
+                Ev::PreviewStopped,
+                Ev::Start(CameraStart::Idle),
+            ],
+            "no notice"
         );
         assert!(!steps.share().camera, "the camera is off");
     }

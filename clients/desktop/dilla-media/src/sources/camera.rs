@@ -52,7 +52,7 @@ pub struct Camera {
 /// How long each phase of [`open`] took ("camera on takes forever", 2026-12-12): durations only, never a device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenTimings {
-    /// Listing the cameras (zero when the list was reused).
+    /// Listing the cameras.
     pub devices: Duration,
     /// Creating the capture module for the device.
     pub open: Duration,

@@ -1866,12 +1866,19 @@ impl Call {
     }
 
     /// Publishes a [`Preview`]'s source at `quality`, as [`Call::publish_video_with`] does, keeping its self-view: the
-    /// own tile goes on with no gap. A publish that fails stops the preview's picture.
+    /// own tile goes on with no gap. A running share of its kind (a start that raced a lagging state) is unpublished
+    /// first, as [`Call::publish_video_with`] does, so no second track of the kind is published and the first leaked. A
+    /// publish that fails stops the preview's picture.
     pub async fn publish_preview(
         &self,
         mut preview: Preview,
         quality: ShareOptions,
     ) -> Result<(), MediaError> {
+        // Before the preview's feeder stops: the running share's self-view stop takes the kind's picture from the own
+        // tile, and the preview's next frame puts it back.
+        if let Some(kind) = preview.kind() {
+            self.unpublish_video(kind).await;
+        }
         let Some((source, tap, task)) = preview.inner.take() else {
             return Err(MediaError::Closed);
         };
