@@ -696,9 +696,10 @@ fn element(
 }
 
 /// The compact row inside the voice dock's card (`slots::dock`, prototype line 178: after the call's row, under its own
-/// 1px `--ok-divider` rule with the card's 8px gap above it): `None` without a call, without the Bot in it or while its
-/// music state is unavailable. The dock asks for it only while it is drawn, so on the call's own stage the stage bar
-/// ([`stage_bar`]) is the one player.
+/// 1px `--ok-divider` rule with the card's 8px gap above it): `None` without a call, without the Bot in it, or with it
+/// in the call and no track (`music.idleIn`: nothing to draw, so the panel has no section, and a track that ends takes
+/// it away). The dock asks for it only while it is drawn, so on the call's own stage the stage bar ([`stage_bar`]) is
+/// the one player.
 pub fn compact_in_dock(row: (f32, f32), window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let feed = feed(window.window_handle().window_id(), cx)?;
     playhead_tick(
@@ -706,6 +707,13 @@ pub fn compact_in_dock(row: (f32, f32), window: &mut Window, cx: &mut App) -> Op
         window,
         cx,
     );
+    // An idle Bot (an available snapshot with no track) has nothing to draw: no section, so no empty band under the panel.
+    if matches!(
+        feed.state.bot_admin.music.get(&feed.channel),
+        Some(MusicState::Available(s)) if s.track.is_none()
+    ) {
+        return None;
+    }
     let paused = unavailable_paused(window.window_handle().window_id(), cx);
     element(
         &feed,
@@ -1639,6 +1647,62 @@ mod tests {
         assert!(
             host.read_with(vcx, |h, _| h.renders) - before <= 1,
             "no clock while paused"
+        );
+        TEST_NOW_MS.with(|n| n.set(None));
+    }
+
+    /// Final review I1: the Bot in the call with no track (`music.idleIn`) draws nothing in the dock, so the panel has no
+    /// now-playing section and is as tall as without the Bot; a track adds the section, and its end takes it away again.
+    #[gpui::test]
+    fn an_idle_bot_leaves_no_gap_under_the_panel(cx: &mut gpui::TestAppContext) {
+        use dilla_client::calls::CallPhase;
+        use gpui::{Context, Render};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().children(crate::screens::voice::dock(compact_in_dock, window, cx))
+            }
+        }
+
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        TEST_NOW_MS.with(|n| n.set(Some(10_000)));
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        let show =
+            |vcx: &mut gpui::VisualTestContext, bot_in: bool, snapshot: Option<MusicSnapshot>| {
+                let (mut s, channel) = in_call(bot_in, CallPhase::In);
+                if let Some(snapshot) = snapshot {
+                    s.bot_admin
+                        .music
+                        .insert(channel, MusicState::Available(snapshot));
+                }
+                let s = Arc::new(s);
+                vcx.update(|window, cx| {
+                    follow_in(w, &s, None, 10_000, &mut |_, _| {}, cx);
+                    crate::screens::voice::sync(w, s, None, cx);
+                    window.refresh();
+                });
+                vcx.run_until_parked();
+                vcx.debug_bounds("voice-dock")
+                    .map(|b| f32::from(b.size.height))
+            };
+        let status_only = show(vcx, false, None).expect("the panel");
+        let mut idle = snapshot();
+        idle.track = None;
+        let with_idle_bot = show(vcx, true, Some(idle.clone())).expect("the panel");
+        assert!(
+            vcx.debug_bounds("now-playing-title").is_none(),
+            "an idle Bot draws no now-playing row"
+        );
+        assert_eq!(with_idle_bot, status_only, "no gap under the panel");
+        let playing = show(vcx, true, Some(snapshot())).expect("the panel");
+        assert!(playing > status_only, "a track adds the section");
+        let after = show(vcx, true, Some(idle)).expect("the panel");
+        assert_eq!(
+            after, status_only,
+            "the track ends: the panel is as short as before"
         );
         TEST_NOW_MS.with(|n| n.set(None));
     }
