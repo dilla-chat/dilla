@@ -646,7 +646,8 @@ pub fn body_text(
 pub struct ChannelLink {
     pub chars: std::ops::Range<usize>,
     pub channel: dilla_client::state::ChannelId,
-    /// The label without its `#`: what a screen reader says after "channel".
+    /// The label without its `#`, as drawn: `visible_channel_name`'s name after `push_name`. It is what a screen
+    /// reader says after "channel".
     pub name: String,
 }
 

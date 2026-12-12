@@ -1047,6 +1047,8 @@ mod pills {
         vcx.update(|_, cx| (open.expect("the shell's callback"))(id_of("random"), cx));
         vcx.run_until_parked();
         assert_eq!(showing(&app, vcx), shown, "the callback opened nothing");
+        // The stale click lands where the pill was drawn, but the redraw left nothing there, so it asserts nothing
+        // new: the direct callback call above is this test's guard.
         vcx.simulate_click(at, Modifiers::none());
         vcx.run_until_parked();
         assert_eq!(showing(&app, vcx), shown, "nothing opened");
