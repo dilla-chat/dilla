@@ -2737,7 +2737,10 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
     let w = wid(window);
     let Some(ui) = ui_of(w, cx) else { return };
     let on = match kind {
-        ShareKind::Camera => !ui.state.voice.share.camera,
+        // A camera still on its way up is stopped by a second press, never opened again.
+        ShareKind::Camera => {
+            session::camera_press_starts(&ui.state.voice.share, ui.state.voice.camera_start)
+        }
         ShareKind::Screen => !ui.state.voice.share.screen,
     };
     let (options, session) = (ui.share_options, ui.session.clone());

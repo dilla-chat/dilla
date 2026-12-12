@@ -265,8 +265,10 @@ Settings → Voice has four groups:
 
 **camera** sends your camera to everyone in the call, and pressed again ends it; it and **share screen** are in the
 call panel as well as on the stage's toolbar, and show in green while they are on. Your own tile shows what you send:
-your camera, mirrored as a mirror shows you (the others see it the right way round). In a voice channel, **Share**
-opens the share picker above it:
+your camera, mirrored as a mirror shows you (the others see it the right way round). The camera button turns on as
+soon as you press it, dimmed until your camera's first picture, which takes about half a second on a USB webcam; your
+own tile shows the camera from that first picture while the others are still being connected to it. Pressed again
+while it is still starting, it stops the camera. In a voice channel, **Share** opens the share picker above it:
 
 - **Resolution**: 720p, 1080p, 1440p or Source ≤4K: your screen's or window's own size, and a larger one, like a
   Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
@@ -307,6 +309,7 @@ once, and leaving the call cancels a share press that had not started yet. The p
 full resolution; the others always saw the full stream.
 
 If too many people already show a camera or a screen: "Too many people are sharing. Try again when someone stops."
+A camera refused this way leaves your own tile too, and its button turns off.
 
 ## Calls in direct messages
 

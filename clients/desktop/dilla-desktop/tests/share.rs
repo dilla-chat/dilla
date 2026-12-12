@@ -701,6 +701,60 @@ fn the_own_share_s_sent_frames_reach_its_window_until_it_stops(cx: &mut TestAppC
     drop(session);
 }
 
+/// A press on the window's Camera.
+fn press_camera(cx: &mut TestAppContext, w: &gpui::WindowHandle<Host>) {
+    focus(cx, w);
+    w.update(cx, |_, window, cx| {
+        voice::toggle_share(ShareKind::Camera, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// "Camera on takes forever" (2026-12-12): alice's camera through the real media session, instance and SFU. Her own
+/// tile has the camera's picture first (the preview), then the instance grants the slot and the camera is up, opened
+/// once. Pressed again, it stops: the own picture goes and the capture is let go.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_camera_shows_on_the_own_tile_then_goes_live(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::CameraStart;
+    let w = world("t-camera-up");
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    resync(cx, wa, &w.alice);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(wa, cx))
+        .expect("alice's session");
+    press_camera(cx, &a);
+    wait(cx, "alice's own camera frame", || {
+        session.local_videos().contains_key(&ShareKind::Camera)
+    });
+    w.rt.block_on(until(&w.alice, "alice's camera is up", |s| {
+        s.voice.share.camera && s.voice.camera_start == CameraStart::Idle
+    }));
+    assert_eq!(rec.opened(), 1, "opened once");
+    assert_eq!(rec.alive(), 1);
+    resync(cx, wa, &w.alice);
+    press_camera(cx, &a);
+    w.rt.block_on(until(&w.alice, "alice's camera is off", |s| {
+        !s.voice.share.camera
+    }));
+    wait(cx, "the own camera frame goes", || {
+        session.local_videos().is_empty()
+    });
+    wait(cx, "the capture is let go", || rec.alive() == 0);
+    assert_eq!(rec.opened(), 1, "never opened again");
+    drop(session);
+}
+
 /// A source that sends a frame only when its picture changes and never asks to be repeated (macOS's `SCStream` on a
 /// still screen: one complete frame, then only idle ones; `repeats_when_idle` is false there): its first frame, then
 /// nothing new.

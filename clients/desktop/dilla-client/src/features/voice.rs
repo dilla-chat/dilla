@@ -27,7 +27,7 @@ use crate::client::{Client, ClientError, Inner};
 use crate::features::ring::{GatedJoin, OnRefused, Ring};
 use crate::gateway::frames::{Frame, Op, Value, voice_state_of};
 use crate::seams::Http;
-use crate::state::voice::{LocalShare, OwnCall, VoiceNotice, VoiceParticipant};
+use crate::state::voice::{CameraStart, LocalShare, OwnCall, VoiceNotice, VoiceParticipant};
 use crate::state::{AppState, ChannelId, CommunityId, DeviceId, UserId};
 use crate::sync::route::AreaFrames;
 
@@ -1067,6 +1067,7 @@ impl Voice {
                 s.voice.verified_peers.clear();
                 s.voice.screen_streams.clear();
                 s.voice.share = LocalShare::default();
+                s.voice.camera_start = CameraStart::Idle;
             });
             // A join in flight was cancelled just above: this answers once it has torn down (its self-Remove posted, a
             // call it started left), as controller.ts `leave` awaits `joining.done`.
@@ -1386,6 +1387,11 @@ impl Voice {
         self.inner.publish(move |s| s.voice.notice = notice);
     }
 
+    /// The camera on its way up ([`CameraStart`]), for the camera button.
+    pub fn set_camera_start(&self, start: CameraStart) {
+        self.inner.publish(move |s| s.voice.camera_start = start);
+    }
+
     /// What this device publishes besides its microphone. Starting a camera or screen share asks the instance for a
     /// sharing slot first (`POST /v1/calls/{id}/share`); stopping the last one frees it.
     pub fn set_share(&self, share: LocalShare) -> oneshot::Receiver<Result<(), ClientError>> {
@@ -1639,6 +1645,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.verified_peers.clear();
     s.voice.screen_streams.clear();
     s.voice.share = LocalShare::default();
+    s.voice.camera_start = CameraStart::Idle;
 }
 
 /// A join starts: the call is joining, and an earlier attempt's "the call's media did not start" is no longer the news

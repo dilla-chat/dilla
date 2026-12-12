@@ -16,7 +16,7 @@ use dilla_client::features::voice::{CallStatsReport, MediaLink, Voice};
 use dilla_client::features::voice_prefs::speaking::{SPEAK_RMS, SpeakingDetector};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
-use dilla_client::state::voice::{LocalShare, SfuRemote, VoiceNotice};
+use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, VoiceNotice};
 use dilla_client::state::{AppState, DeviceId};
 use dilla_media::apm::ApmFlags;
 use dilla_media::devices::AudioHost;
@@ -1677,9 +1677,7 @@ async fn in_call(
                 }
                 r = local_videos.changed() => {
                     if r.is_ok() {
-                        let next = local_videos.borrow_and_update().clone();
-                        *ctx.local_videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
-                        ctx.video_seq.fetch_add(1, Ordering::Relaxed);
+                        mirror_own_tiles(ctx, &mut local_videos);
                     }
                 }
                 Some(e) = async { match events.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
@@ -1728,7 +1726,13 @@ async fn in_call(
                 },
                 Some(done) = opened.recv() => {
                     if let Some(result) = opens.finish(done.kind, done.generation, done.result) {
-                        let outcome = publish_share(ctx, &call, done.kind, result, done.options).await;
+                        // The own tile follows the preview while the slot and the publish are awaited.
+                        let outcome = with_own_tiles(
+                            ctx,
+                            &mut local_videos,
+                            publish_share(ctx, &call, done.kind, result, done.options),
+                        )
+                        .await;
                         if done.kind == ShareKind::Screen {
                             let act = match outcome {
                                 Published::Up => sound.opened(done.token),
@@ -1824,7 +1828,11 @@ async fn handle_command(
             if kind == ShareKind::Screen {
                 sound.started(NO_TOKEN, &crate::screens::voice::ShareSound::Person(None));
             }
-            opens.start(ctx, opened_tx, kind, None, options, NO_TOKEN);
+            if kind == ShareKind::Camera {
+                // The button answers the press at once; a second press now stops the camera.
+                ctx.voice.set_camera_start(CameraStart::Opening);
+            }
+            opens.start(&ctx.sources, opened_tx, kind, None, options, NO_TOKEN);
         }
         Command::ShareScreen {
             source,
@@ -1834,7 +1842,14 @@ async fn handle_command(
             ..
         } => {
             sound.started(token, &chosen);
-            opens.start(ctx, opened_tx, ShareKind::Screen, source, options, token);
+            opens.start(
+                &ctx.sources,
+                opened_tx,
+                ShareKind::Screen,
+                source,
+                options,
+                token,
+            );
         }
         Command::AppAudio(source, _) => perform(ctx, call, sound.asked(source)).await,
         Command::WindowSound(token, app) => {
@@ -1964,7 +1979,7 @@ impl Opens {
     /// Asks the factory for a source off the call's loop; its answer comes back on `done`.
     fn start(
         &mut self,
-        ctx: &Ctx,
+        factory: &SourceFactory,
         done: &mpsc::UnboundedSender<Opened>,
         kind: ShareKind,
         source: Option<DesktopSource>,
@@ -1982,7 +1997,7 @@ impl Opens {
             source,
             cancel: cancel.clone(),
         };
-        let (factory, done) = (ctx.sources.clone(), done.clone());
+        let (factory, done) = (factory.clone(), done.clone());
         tokio::spawn(async move {
             let _withdraw = CancelOnDrop(cancel);
             let result = tokio::task::spawn_blocking(move || factory(&request))
@@ -2202,10 +2217,39 @@ async fn app_audio(ctx: &Ctx, call: &Call, source: Option<dilla_media::app_audio
     }
 }
 
+/// Hands the call's newest own frames ([`dilla_media::Call::local_videos`]) to the window's own tiles.
+fn mirror_own_tiles(ctx: &Ctx, local: &mut watch::Receiver<LocalVideos>) {
+    let next = local.borrow_and_update().clone();
+    *ctx.local_videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
+    ctx.video_seq.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Runs `work` in the call's loop while the own tiles keep following the call's own frames: a camera's preview shows
+/// while its slot and publish are awaited ("camera on takes forever", 2026-12-12), not only once they are done.
+async fn with_own_tiles<F: std::future::Future>(
+    ctx: &Ctx,
+    local: &mut watch::Receiver<LocalVideos>,
+    work: F,
+) -> F::Output {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            r = local.changed() => match r {
+                Ok(()) => mirror_own_tiles(ctx, local),
+                Err(_) => return work.await,
+            },
+        }
+    }
+}
+
 /// Stops a share: a selection in flight is withdrawn, the track is unpublished (its source let go) and the instance's
 /// sharing slot is freed.
 async fn stop_share(ctx: &Ctx, call: &Call, opens: &mut Opens, kind: ShareKind) {
     opens.withdraw(kind);
+    if kind == ShareKind::Camera {
+        ctx.voice.set_camera_start(CameraStart::Idle);
+    }
     let mut next = ctx.states.borrow().voice.share;
     call.unpublish_video(kind).await;
     if kind == ShareKind::Screen {
@@ -2226,6 +2270,9 @@ async fn publish_share(
     result: Result<Box<dyn CaptureSource>, OpenError>,
     options: ShareOptions,
 ) -> Published {
+    if kind == ShareKind::Camera {
+        return publish_camera(&LiveSteps { ctx, call }, result, options).await;
+    }
     let source = match result {
         Ok(source) => source,
         Err(e) => {
@@ -2265,6 +2312,123 @@ async fn publish_share(
     if kind == ShareKind::Screen && !audio {
         ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
     }
+    Published::Up
+}
+
+/// Whether a press of the camera button starts the camera: only when it is off and not on its way up. A press while it
+/// opens (or shows its preview) stops it, so an impatient second press never opens the camera again.
+pub fn camera_press_starts(share: &LocalShare, start: CameraStart) -> bool {
+    !share.camera && start == CameraStart::Idle
+}
+
+/// The camera button's look: on (toggled) while the camera is up or on its way up, and opening (dimmed) from the press
+/// until the camera's first frame.
+pub fn camera_button(share: &LocalShare, start: CameraStart) -> (bool, bool) {
+    (
+        share.camera || start != CameraStart::Idle,
+        start == CameraStart::Opening,
+    )
+}
+
+/// The steps of the camera's way up after its first frame ([`publish_camera`]): the call's and the client's
+/// ([`LiveSteps`]); the tests record them.
+trait CameraSteps {
+    type Preview;
+    /// What this device shares now.
+    fn share(&self) -> LocalShare;
+    /// The camera on the own tile only ([`dilla_media::Preview`]): dropped, it stops.
+    fn preview(&self, source: Box<dyn CaptureSource>) -> Self::Preview;
+    /// Asks the instance for `share` (a sharing slot when one is new); a refusal's stable code.
+    async fn slot(&self, share: LocalShare) -> Result<(), String>;
+    /// Publishes the previewed camera.
+    async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String>;
+    fn start(&self, start: CameraStart);
+    fn notice(&self, notice: VoiceNotice);
+}
+
+/// The real [`CameraSteps`].
+struct LiveSteps<'a> {
+    ctx: &'a Ctx,
+    call: &'a Call,
+}
+
+impl CameraSteps for LiveSteps<'_> {
+    type Preview = dilla_media::Preview;
+    fn share(&self) -> LocalShare {
+        self.ctx.states.borrow().voice.share
+    }
+    fn preview(&self, source: Box<dyn CaptureSource>) -> Self::Preview {
+        self.call.preview_video(source)
+    }
+    async fn slot(&self, share: LocalShare) -> Result<(), String> {
+        match self.ctx.voice.set_share(share).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(refusal_code(&e).to_owned()),
+            Err(_) => Err("stopped".to_owned()),
+        }
+    }
+    async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String> {
+        self.call
+            .publish_preview(preview, options)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    fn start(&self, start: CameraStart) {
+        self.ctx.voice.set_camera_start(start);
+    }
+    fn notice(&self, notice: VoiceNotice) {
+        self.ctx.voice.set_notice(Some(notice));
+    }
+}
+
+/// The camera's way up once it opened ("camera on takes forever", 2026-12-12): its picture goes on the own tile at once
+/// (a preview, which never leaves the device), then the instance's sharing slot is asked for, then the track is
+/// published. A refused slot stops the preview and says the share did not start; a publish that fails frees the slot.
+async fn publish_camera<S: CameraSteps>(
+    steps: &S,
+    result: Result<Box<dyn CaptureSource>, OpenError>,
+    options: ShareOptions,
+) -> Published {
+    let source = match result {
+        Ok(source) => source,
+        Err(e) => {
+            if e != OpenError::Cancelled {
+                log::warn!("voice: the camera did not open: {e}");
+            }
+            steps.start(CameraStart::Idle);
+            steps.notice(VoiceNotice::ShareCancelled);
+            return Published::Kept;
+        }
+    };
+    let preview = steps.preview(source);
+    steps.start(CameraStart::Preview);
+    let mut next = steps.share();
+    next.camera = true;
+    let asked = Instant::now();
+    if let Err(code) = steps.slot(next).await {
+        // All sharers taken, not in the call's room, ...: nothing is published, the own tile's picture goes.
+        log::warn!("voice: the camera's slot was refused ({code})");
+        drop(preview);
+        steps.start(CameraStart::Idle);
+        steps.notice(VoiceNotice::ShareCancelled);
+        return Published::Kept;
+    }
+    let slot = asked.elapsed();
+    let publishing = Instant::now();
+    if let Err(e) = steps.publish(preview, options).await {
+        log::warn!("voice: the camera did not start: {e}");
+        let mut off = steps.share();
+        off.camera = false;
+        let _ = steps.slot(off).await;
+        steps.start(CameraStart::Idle);
+        return Published::Down;
+    }
+    log::debug!(
+        "camera publish: slot {}ms publish {}ms",
+        slot.as_millis(),
+        publishing.elapsed().as_millis()
+    );
+    steps.start(CameraStart::Idle);
     Published::Up
 }
 
@@ -3766,5 +3930,250 @@ mod tests {
         s.voice.self_deaf = false;
         s.voice.self_mute = true;
         assert!(!mic_open(&s, false));
+    }
+
+    /// What the camera's way up did, in order ([`Steps`]).
+    #[derive(Clone, Debug, PartialEq)]
+    enum Ev {
+        Preview,
+        PreviewStopped,
+        Slot(bool),
+        Published,
+        Start(CameraStart),
+        Notice(VoiceNotice),
+    }
+
+    /// Recorded [`CameraSteps`]: the slot is granted unless `refuse`, the publish succeeds unless `fail`.
+    #[derive(Default)]
+    struct Steps {
+        log: std::rc::Rc<std::cell::RefCell<Vec<Ev>>>,
+        share: std::cell::Cell<LocalShare>,
+        refuse: bool,
+        fail: bool,
+    }
+
+    impl Steps {
+        fn log(&self) -> Vec<Ev> {
+            self.log.borrow().clone()
+        }
+    }
+
+    /// The fake preview: dropped unpublished, it stops.
+    struct FakePreview {
+        log: std::rc::Rc<std::cell::RefCell<Vec<Ev>>>,
+        live: bool,
+    }
+
+    impl Drop for FakePreview {
+        fn drop(&mut self) {
+            if self.live {
+                self.log.borrow_mut().push(Ev::PreviewStopped);
+            }
+        }
+    }
+
+    impl CameraSteps for Steps {
+        type Preview = FakePreview;
+        fn share(&self) -> LocalShare {
+            self.share.get()
+        }
+        fn preview(&self, _source: Box<dyn CaptureSource>) -> FakePreview {
+            self.log.borrow_mut().push(Ev::Preview);
+            FakePreview {
+                log: self.log.clone(),
+                live: true,
+            }
+        }
+        async fn slot(&self, share: LocalShare) -> Result<(), String> {
+            self.log.borrow_mut().push(Ev::Slot(share.camera));
+            if self.refuse && share.camera {
+                return Err("E_SHARE_FULL".to_owned());
+            }
+            self.share.set(share);
+            Ok(())
+        }
+        async fn publish(&self, mut preview: FakePreview, _: ShareOptions) -> Result<(), String> {
+            if self.fail {
+                return Err("no".to_owned());
+            }
+            preview.live = false;
+            self.log.borrow_mut().push(Ev::Published);
+            Ok(())
+        }
+        fn start(&self, start: CameraStart) {
+            self.log.borrow_mut().push(Ev::Start(start));
+        }
+        fn notice(&self, notice: VoiceNotice) {
+            self.log.borrow_mut().push(Ev::Notice(notice));
+        }
+    }
+
+    fn a_camera() -> Result<Box<dyn CaptureSource>, OpenError> {
+        Ok(test_pattern(ShareKind::Camera, OPTIONS))
+    }
+
+    /// "Camera on takes forever" (2026-12-12): a press while the camera opens is a stop, never a second open. The stop
+    /// withdraws the open in flight (its camera gives up waiting), its late answer publishes nothing, and no other open
+    /// starts: the camera ends off.
+    #[tokio::test]
+    async fn a_second_camera_press_while_opening_cancels() {
+        let off = LocalShare::default();
+        assert!(
+            camera_press_starts(&off, CameraStart::Idle),
+            "the first press starts"
+        );
+        assert!(
+            !camera_press_starts(&off, CameraStart::Opening),
+            "a press while opening stops"
+        );
+        assert!(
+            !camera_press_starts(&off, CameraStart::Preview),
+            "and while previewing"
+        );
+        let up = LocalShare {
+            camera: true,
+            ..LocalShare::default()
+        };
+        assert!(
+            !camera_press_starts(&up, CameraStart::Idle),
+            "a press on a running camera stops"
+        );
+
+        let opened = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = opened.clone();
+        let factory: SourceFactory = Arc::new(move |r: &ShareRequest| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            // A camera that takes its time: it opens only once withdrawn.
+            while !r.cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(OpenError::Cancelled)
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut opens = Opens::default();
+        opens.start(&factory, &tx, ShareKind::Camera, None, OPTIONS, NO_TOKEN);
+        // The second press: `stop_share` withdraws it.
+        opens.withdraw(ShareKind::Camera);
+        let done = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the withdrawn open gives up")
+            .expect("its answer");
+        assert!(
+            opens
+                .finish(done.kind, done.generation, done.result)
+                .is_none(),
+            "a withdrawn open publishes nothing"
+        );
+        assert!(opens.pending.is_empty(), "nothing is opening");
+        assert_eq!(opened.load(Ordering::SeqCst), 1, "no second open started");
+    }
+
+    /// The camera button answers the press at once: on and opening (dimmed) from the press until the first frame, then
+    /// on (not opening) while the preview shows and the slot is asked for, then on because the camera is up.
+    #[tokio::test]
+    async fn the_camera_button_shows_opening_until_the_first_frame() {
+        let off = LocalShare::default();
+        assert_eq!(
+            camera_button(&off, CameraStart::Idle),
+            (false, false),
+            "off"
+        );
+        assert_eq!(
+            camera_button(&off, CameraStart::Opening),
+            (true, true),
+            "opening"
+        );
+        assert_eq!(
+            camera_button(&off, CameraStart::Preview),
+            (true, false),
+            "the first frame came"
+        );
+        let up = LocalShare {
+            camera: true,
+            ..LocalShare::default()
+        };
+        assert_eq!(camera_button(&up, CameraStart::Preview), (true, false));
+        assert_eq!(camera_button(&up, CameraStart::Idle), (true, false), "up");
+        // The open's answer (its first frame) is what ends "opening": nothing changes the start before it.
+        let steps = Steps::default();
+        assert!(matches!(
+            publish_camera(&steps, a_camera(), OPTIONS).await,
+            Published::Up
+        ));
+        let log = steps.log();
+        assert_eq!(log[0], Ev::Preview);
+        assert_eq!(log[1], Ev::Start(CameraStart::Preview));
+        assert_eq!(log.last(), Some(&Ev::Start(CameraStart::Idle)));
+        assert!(steps.share().camera, "the camera is up");
+        // An open that fails ends "opening" too, and says so.
+        let steps = Steps::default();
+        let failed = publish_camera(&steps, Err(OpenError::Timeout), OPTIONS).await;
+        assert!(matches!(failed, Published::Kept));
+        assert_eq!(
+            steps.log(),
+            [
+                Ev::Start(CameraStart::Idle),
+                Ev::Notice(VoiceNotice::ShareCancelled)
+            ]
+        );
+    }
+
+    /// The own tile shows the camera from its first frame: the preview starts before the instance is asked for the slot,
+    /// and the track is published (from the same preview) only once the slot is granted.
+    #[tokio::test]
+    async fn the_self_view_shows_before_the_slot_is_granted() {
+        let steps = Steps::default();
+        let up = publish_camera(&steps, a_camera(), OPTIONS).await;
+        assert!(matches!(up, Published::Up));
+        assert_eq!(
+            steps.log(),
+            [
+                Ev::Preview,
+                Ev::Start(CameraStart::Preview),
+                Ev::Slot(true),
+                Ev::Published,
+                Ev::Start(CameraStart::Idle),
+            ]
+        );
+    }
+
+    /// A refused slot (all sharers taken): nothing is published, the preview stops (the own tile's picture goes), the
+    /// button is off again and the person is told the share did not start.
+    #[tokio::test]
+    async fn a_refused_slot_stops_the_preview_and_says_sharers_full() {
+        let steps = Steps {
+            refuse: true,
+            ..Steps::default()
+        };
+        let kept = publish_camera(&steps, a_camera(), OPTIONS).await;
+        assert!(matches!(kept, Published::Kept));
+        assert_eq!(
+            steps.log(),
+            [
+                Ev::Preview,
+                Ev::Start(CameraStart::Preview),
+                Ev::Slot(true),
+                Ev::PreviewStopped,
+                Ev::Start(CameraStart::Idle),
+                Ev::Notice(VoiceNotice::ShareCancelled),
+            ]
+        );
+        assert!(!steps.share().camera);
+        // A publish that fails after the slot frees it again.
+        let steps = Steps {
+            fail: true,
+            ..Steps::default()
+        };
+        assert!(matches!(
+            publish_camera(&steps, a_camera(), OPTIONS).await,
+            Published::Down
+        ));
+        let log = steps.log();
+        assert!(log.contains(&Ev::PreviewStopped), "{log:?}");
+        assert_eq!(
+            log[log.len() - 2..],
+            [Ev::Slot(false), Ev::Start(CameraStart::Idle)]
+        );
+        assert!(!steps.share().camera);
     }
 }

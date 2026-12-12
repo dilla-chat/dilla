@@ -616,6 +616,85 @@ impl SelfView {
     }
 }
 
+/// A source on the own tile before it is published ("camera on takes forever", 2026-12-12): the camera shows to its
+/// owner from its first frame, while the instance's sharing slot and the track's publish are still being asked for.
+/// Nothing of it leaves the device: it feeds the self-view only. [`Call::publish_preview`] publishes the same source with
+/// the same self-view (the own tile does not blink); dropped unpublished (the slot was refused, the share switched off),
+/// it stops: its picture goes from the own tile and its source is let go.
+pub struct Preview {
+    /// The source, its self-view and the task that feeds it; taken by [`Call::publish_preview`].
+    inner: Option<(SharedSource, SelfViewTap, JoinHandle<()>)>,
+}
+
+impl Preview {
+    /// Feeds `source` to its place in `videos` on `runtime`.
+    fn start(
+        source: Box<dyn CaptureSource>,
+        videos: watch::Sender<LocalVideos>,
+        runtime: &tokio::runtime::Handle,
+    ) -> Self {
+        let kind = source.kind();
+        let bound = Some(send_bound(kind, ShareOptions::default()));
+        let tap = SelfViewTap::new(kind, videos);
+        let source: SharedSource = Arc::new(Mutex::new(Some(source)));
+        let task = runtime.spawn(preview(source.clone(), bound, SelfView::new(tap.clone())));
+        Self {
+            inner: Some((source, tap, task)),
+        }
+    }
+
+    /// The kind of share it previews.
+    pub fn kind(&self) -> Option<ShareKind> {
+        self.inner.as_ref().map(|(_, tap, _)| tap.kind)
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        if let Some((source, tap, task)) = self.inner.take() {
+            task.abort();
+            tap.stop();
+            drop(source.lock().unwrap_or_else(|p| p.into_inner()).take());
+        }
+    }
+}
+
+/// A [`Preview`]'s feeder: the source's newest frame on the own tile, at most [`SELF_VIEW_FPS`] times a second, at the
+/// size it will be sent at. A source that ends takes its picture away.
+async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: SelfView) {
+    let fps = source
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map_or(SELF_VIEW_FPS, |s| s.fps())
+        .clamp(1, SELF_VIEW_FPS);
+    let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps)));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut frames = 0u64;
+    loop {
+        tick.tick().await;
+        let pulled = {
+            let mut guard = source.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(s) = guard.as_mut() else { return };
+            s.pull()
+        };
+        match pulled {
+            Pull::Frame(frame) => {
+                let size = fit(frame.width, frame.height, bound);
+                if let Some(i420) = to_i420(&frame, size) {
+                    frames += 1;
+                    view.offer(&i420, frames, std::time::Instant::now());
+                }
+            }
+            Pull::Idle => {}
+            Pull::Ended => {
+                view.tap.stop();
+                return;
+            }
+        }
+    }
+}
+
 /// The call's local shares, by kind: shared with their feeders, so a source that ends takes its own share away.
 type Shares = Arc<Mutex<HashMap<ShareKind, LocalShare>>>;
 
@@ -1777,6 +1856,28 @@ impl Call {
             (tap, SharedResend::default()),
         )
         .await
+    }
+
+    /// Shows `source` on the own tile without publishing it ([`Preview`]): the camera's picture from its first frame,
+    /// while the instance's sharing slot is asked for. Only for a kind that is not shared now (its self-view would
+    /// share the running share's place).
+    pub fn preview_video(&self, source: Box<dyn CaptureSource>) -> Preview {
+        Preview::start(source, self.local_videos.clone(), &self.runtime)
+    }
+
+    /// Publishes a [`Preview`]'s source at `quality`, as [`Call::publish_video_with`] does, keeping its self-view: the
+    /// own tile goes on with no gap. A publish that fails stops the preview's picture.
+    pub async fn publish_preview(
+        &self,
+        mut preview: Preview,
+        quality: ShareOptions,
+    ) -> Result<(), MediaError> {
+        let Some((source, tap, task)) = preview.inner.take() else {
+            return Err(MediaError::Closed);
+        };
+        task.abort();
+        self.publish_shared(source, quality, (tap, SharedResend::default()))
+            .await
     }
 
     /// The person changed the stream quality of the running share of `kind` (beta.5 `configure-screen-capture`): the
@@ -3053,6 +3154,38 @@ mod self_view_tests {
         assert_eq!(shown(&rx, ShareKind::Screen), None);
         view.offer(&sent(64, 32), 4, next + Duration::from_secs(1));
         assert!(rx.borrow().is_empty(), "a stopped share shows nothing");
+    }
+
+    /// "Camera on takes forever" (2026-12-12): a preview puts its source's picture on the own tile from its first frame,
+    /// before anything is published, at the size it will be sent at; dropped unpublished (a refused slot), the picture
+    /// goes and the source is let go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_preview_shows_on_the_own_tile_until_it_is_dropped() {
+        let (tx, mut rx) = watch::channel(LocalVideos::new());
+        let source = crate::capture_source::TestPattern::new(ShareKind::Camera, 64, 48, 30);
+        let preview = Preview::start(
+            Box::new(source),
+            tx.clone(),
+            &tokio::runtime::Handle::current(),
+        );
+        assert_eq!(preview.kind(), Some(ShareKind::Camera));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            rx.wait_for(|v| v.contains_key(&ShareKind::Camera)),
+        )
+        .await
+        .expect("the preview's first frame on the own tile")
+        .expect("the map is alive");
+        let (w, h, len, _) = shown(&rx, ShareKind::Camera).expect("shown");
+        assert_eq!((w, h, len), (64, 48, 64 * 48 * 4));
+        drop(preview);
+        assert_eq!(
+            shown(&rx, ShareKind::Camera),
+            None,
+            "a dropped preview shows nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rx.borrow().is_empty(), "and no late frame comes back");
     }
 
     #[test]

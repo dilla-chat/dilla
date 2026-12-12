@@ -510,6 +510,23 @@ fn the_panel_is_95px_and_spans_the_sidebar(cx: &mut TestAppContext) {
     assert_eq!(after.top(), dock.bottom(), "no band under the panel");
 }
 
+/// "Camera on takes forever" (2026-12-12): the camera button answers the press at once. While the camera opens, and
+/// while its preview shows before the slot is granted, it reports pressed although nothing is shared yet.
+#[gpui::test]
+fn the_camera_button_is_pressed_while_the_camera_is_on_its_way_up(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::CameraStart;
+    for (start, pressed) in [
+        (CameraStart::Idle, gpui::accesskit::Toggled::False),
+        (CameraStart::Opening, gpui::accesskit::Toggled::True),
+        (CameraStart::Preview, gpui::accesskit::Toggled::True),
+    ] {
+        let mut s = (*state(3)).clone();
+        s.voice.camera_start = start;
+        let vcx = panel_host(cx, 244.0, Arc::new(s));
+        assert_eq!(toggled_of(vcx, "camera"), Some(pressed), "{start:?}");
+    }
+}
+
 /// R1, R5: the action row holds camera and share, each half the row; with camera and share running both report
 /// pressed; with no media session (nor client) a press on any control changes nothing and does not panic.
 #[gpui::test]
