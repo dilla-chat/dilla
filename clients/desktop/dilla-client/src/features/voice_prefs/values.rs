@@ -15,6 +15,8 @@ pub const OUTPUT: &str = "voice.output";
 pub const MODE: &str = "voice.mode";
 pub const PTT_CHORD: &str = "voice.pttChord";
 pub const NOISE: &str = "voice.noise";
+/// The last noise mode that was not `off`: what the call panel's toggle switches back to.
+pub const NOISE_LAST: &str = "voice.noiseLast";
 pub const INPUT_VOLUME: &str = "voice.inputVolume";
 pub const OUTPUT_VOLUME: &str = "voice.outputVolume";
 pub const SENSITIVITY_AUTO: &str = "voice.sensitivityAuto";
@@ -251,6 +253,8 @@ pub struct VoiceValues {
     /// Push to talk keeps sending this long after the key is let go: 0..1000 ms in steps of 20.
     pub ptt_release_ms: u32,
     pub noise: NoisePreference,
+    /// The last mode that was not `Off` (never `Off`): the call panel's noise toggle switches back to it.
+    pub noise_last: NoisePreference,
     pub echo: bool,
     pub agc: bool,
     /// Per person, by user id.
@@ -271,6 +275,7 @@ impl Default for VoiceValues {
             ptt_chord: None,
             ptt_release_ms: 200,
             noise: NoisePreference::Lightweight,
+            noise_last: NoisePreference::Lightweight,
             echo: true,
             agc: true,
             volumes: Volumes::new(),
@@ -383,10 +388,24 @@ impl VoiceValues {
                 .get::<String>(NOISE)
                 .and_then(|n| NoisePreference::parse(&n))
                 .unwrap_or(d.noise),
+            noise_last: prefs
+                .get::<String>(NOISE_LAST)
+                .and_then(|n| NoisePreference::parse(&n))
+                .filter(|n| *n != NoisePreference::Off)
+                .unwrap_or(d.noise_last),
             echo: prefs.get::<bool>(ECHO).unwrap_or(d.echo),
             agc: prefs.get::<bool>(AGC).unwrap_or(d.agc),
             volumes: volumes(VOLUMES),
             stream_volumes: volumes(STREAM_VOLUMES),
+        }
+    }
+
+    /// What the call panel's noise button sets: `Off` when noise is on, else the last mode that was not `Off`.
+    pub fn noise_toggled(&self) -> NoisePreference {
+        if self.noise == NoisePreference::Off {
+            self.noise_last
+        } else {
+            NoisePreference::Off
         }
     }
 
@@ -434,7 +453,15 @@ impl VoiceValues {
                 }
                 next.ptt_release_ms = *ms;
             }
-            Setting::Noise(n) => next.noise = *n,
+            Setting::Noise(n) => {
+                // The last mode follows every change (R4): a mode records itself, `Off` records the mode it ends.
+                if *n != NoisePreference::Off {
+                    next.noise_last = *n;
+                } else if self.noise != NoisePreference::Off {
+                    next.noise_last = self.noise;
+                }
+                next.noise = *n;
+            }
             Setting::Echo(on) => next.echo = *on,
             Setting::Agc(on) => next.agc = *on,
             Setting::UserVolume { user, percent } | Setting::StreamVolume { user, percent } => {
@@ -475,7 +502,10 @@ impl VoiceValues {
             Setting::Mode(_) => prefs.set(MODE, &next.mode.as_str())?,
             Setting::PttChord(_) => optional(PTT_CHORD, &next.ptt_chord)?,
             Setting::PttRelease(_) => prefs.set(PTT_RELEASE, &next.ptt_release_ms)?,
-            Setting::Noise(_) => prefs.set(NOISE, &next.noise.as_str())?,
+            Setting::Noise(_) => {
+                prefs.set(NOISE, &next.noise.as_str())?;
+                prefs.set(NOISE_LAST, &next.noise_last.as_str())?;
+            }
             Setting::Echo(_) => prefs.set(ECHO, &next.echo)?,
             Setting::Agc(_) => prefs.set(AGC, &next.agc)?,
             Setting::UserVolume { .. } => prefs.set(VOLUMES, &next.volumes)?,
@@ -638,6 +668,7 @@ mod tests {
             MODE,
             PTT_CHORD,
             NOISE,
+            NOISE_LAST,
             INPUT_VOLUME,
             OUTPUT_VOLUME,
             SENSITIVITY_AUTO,
@@ -794,5 +825,50 @@ mod tests {
             Some(NoisePreference::Lightweight)
         );
         assert_eq!(NoisePreference::parse("loud"), None);
+    }
+
+    #[test]
+    fn the_toggle_goes_off_and_back_to_the_last_mode() {
+        let v = VoiceValues {
+            noise: NoisePreference::Automatic,
+            ..VoiceValues::default()
+        };
+        let off = v.with(&Setting::Noise(NoisePreference::Off)).unwrap();
+        assert_eq!(off.noise_last, NoisePreference::Automatic);
+        assert_eq!(off.noise_toggled(), NoisePreference::Automatic);
+        let light = VoiceValues::default();
+        assert_eq!(light.noise_toggled(), NoisePreference::Off);
+    }
+
+    #[test]
+    fn the_toggle_defaults_to_lightweight() {
+        let v = VoiceValues {
+            noise: NoisePreference::Off,
+            ..VoiceValues::default()
+        };
+        assert_eq!(v.noise_toggled(), NoisePreference::Lightweight);
+    }
+
+    #[test]
+    fn the_last_mode_survives_a_reopen() {
+        let (dir, prefs) = temp();
+        VoiceValues::apply(&prefs, &Setting::Noise(NoisePreference::Automatic)).unwrap();
+        VoiceValues::apply(&prefs, &Setting::Noise(NoisePreference::Off)).unwrap();
+        let reopened = Prefs::instance(&dir);
+        let v = VoiceValues::read(&reopened);
+        assert_eq!(v.noise, NoisePreference::Off);
+        assert_eq!(v.noise_last, NoisePreference::Automatic);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stored_off_last_mode_reads_as_lightweight() {
+        let (dir, prefs) = temp();
+        prefs.set(NOISE_LAST, &"off").unwrap();
+        assert_eq!(
+            VoiceValues::read(&prefs).noise_last,
+            NoisePreference::Lightweight
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
