@@ -1780,7 +1780,9 @@ impl Engine {
     /// is no longer a member ([`not_a_member`]), the row is marked as needing a resync, as the discard of a staged join
     /// leaves it: left active, a Welcome of a later re-add was taken for one the device already holds and deleted, and
     /// an open answered joined on the stale row (Task 5 of desktop alpha.33: a member removed while offline restarts,
-    /// is refused, then re-added). Any other refusal (the instance unreachable, a frozen group) keeps it active.
+    /// is refused, then re-added). Any other refusal (the instance unreachable, a frozen group) keeps it active, reported
+    /// not-member: in that window a re-add's Welcome is kept on the instance, not deleted ([`Self::apply_welcome_rows`]),
+    /// and the heal is still the next ready's resync.
     async fn resync_refused(&self, g: Gid, e: &SyncError) {
         log::info!(
             "sync: a resync was refused ({} {})",
@@ -1794,7 +1796,9 @@ impl Engine {
                 let _ = with_core(&self.core, move |c| c.group_discard(&g)).await;
             }
             Some(2) if not_a_member(e) => {
-                let _ = with_core(&self.core, move |c| c.group_membership_lost(&g)).await;
+                if let Err(e) = with_core(&self.core, move |c| c.group_membership_lost(&g)).await {
+                    log::debug!("sync: marking a lost membership failed: {}", e.code);
+                }
             }
             _ => {}
         }
@@ -1899,8 +1903,16 @@ impl Engine {
                 }
                 continue;
             }
-            if outcome == 1 && self.state_of(g).await != Some(2) {
-                continue;
+            if outcome == 1 {
+                let state = self.state_of(g).await;
+                // An outcome-1 Welcome (the core takes the group as held) is kept while the row is not settled: still
+                // joining, or active but last reported not-member (`lost_reported`, as `lost()` reads it: a transient
+                // refusal of its resync left it active). A re-add's Welcome then survives until the row is marked as
+                // needing a resync (the next poll judges it 0 and applies it) or the rejoin succeeds (Member clears the
+                // flag, and the next poll deletes it as held).
+                if state != Some(2) || self.st().lost_reported.contains(&g) {
+                    continue;
+                }
             }
             let _ = self.api.delete_welcome(id).await;
             if outcome == 0 {
@@ -3432,7 +3444,9 @@ async fn join_one_again<P: JoinPort>(
 }
 
 /// A refusal by which the instance says this device is not a member of the group (internal/ds resync.go): 404
-/// `E_NOT_FOUND` from the group's ACL, or 409 `E_REMOVE_PENDING` for a pending Remove's target.
+/// `E_NOT_FOUND` from the group's ACL, or 409 `E_REMOVE_PENDING` for a pending Remove's target. The 409 arm is
+/// defensive: the instance answers it to the `POST resync`, whose refusal already discarded the staged join and left the
+/// row in state 3, so [`Engine::resync_refused`] never meets it on an active row.
 fn not_a_member(e: &SyncError) -> bool {
     e.api()
         .is_some_and(|a| a.is(404, "E_NOT_FOUND") || a.is(409, "E_REMOVE_PENDING"))
@@ -3593,7 +3607,7 @@ pub mod faults {
     }
 
     /// Every engine in the process waits before it commits `group`'s pending proposals, until the answered hold is
-    /// released or dropped.
+    /// released or dropped. One hold per group at a time: a second hold of the same group resets the first.
     pub fn hold_commits(group: [u8; 16]) -> CommitHold {
         held().get_or_insert_with(HashMap::new).insert(group, 0);
         changed();

@@ -181,6 +181,11 @@ async fn server(frames: u64) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
 }
 
 fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
+    engine_on(hooks, SocketRequests::new())
+}
+
+/// [`engine`] whose socket requests go through `socket` (a test attaches its own sink to it).
+fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     let core: CoreHandle = Arc::new(Mutex::new(
         dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
@@ -190,7 +195,7 @@ fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
         ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
     let api = Arc::new(Api::new(
         http,
-        SocketRequests::new(),
+        socket,
         auth,
         core.clone(),
         Arc::new(|_: &str| {}),
@@ -1064,10 +1069,18 @@ async fn a_stop_inside_a_needs_resync_open_keeps_the_report_for_end_open() {
 
 /// An engine whose core holds `G` active (state 2), registered by this device for a channel of a community.
 fn engine_with_active_group() -> Arc<Engine> {
-    let engine = engine(Arc::new(NoHooks {
-        ready: AtomicUsize::new(0),
-        down: AtomicUsize::new(0),
-    }));
+    engine_with_active_group_on(SocketRequests::new())
+}
+
+/// [`engine_with_active_group`] whose socket requests go through `socket`.
+fn engine_with_active_group_on(socket: Arc<SocketRequests>) -> Arc<Engine> {
+    let engine = engine_on(
+        Arc::new(NoHooks {
+            ready: AtomicUsize::new(0),
+            down: AtomicUsize::new(0),
+        }),
+        socket,
+    );
     // The Ed25519 base point: a valid public key for the instance signer.
     let mut signer = [0x66; 32];
     signer[0] = 0x58;
@@ -1087,7 +1100,9 @@ fn engine_with_active_group() -> Arc<Engine> {
 /// (state 2). The ready's catch-up is refused 404 and so is his resync, at its GroupInfo read, before any commit is
 /// staged. That refusal left the row active, where one refused at its post leaves it needing a resync (the staged join's
 /// discard): so the re-add's Welcome was judged one he already held and deleted, and his open answered joined on the
-/// stale row. A refusal that says the device is no longer a member now leaves the row needing a resync.
+/// stale row. A refusal that says the device is no longer a member now leaves the row needing a resync. The 409
+/// `E_REMOVE_PENDING` case is defensive: the instance answers it to the `POST resync`, whose refusal already left the row
+/// in state 3, so an active row does not meet it in practice.
 #[tokio::test]
 async fn a_resync_refused_as_not_a_member_leaves_the_row_needing_a_resync() {
     for (status, code) in [(404, "E_NOT_FOUND"), (409, "E_REMOVE_PENDING")] {
@@ -1111,6 +1126,88 @@ async fn a_resync_refused_for_another_reason_keeps_the_row_active() {
         engine.resync_refused(G, &e).await;
         assert_eq!(engine.state_of(G).await, Some(2), "{e:?}");
     }
+}
+
+/// An instance that answers every socket request 204 and records its method and route.
+struct Deletes {
+    socket: Arc<SocketRequests>,
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+impl super::requests::RequestSink for Deletes {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let method = f.payload[1].as_text().expect("a method").to_owned();
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        self.seen.lock().unwrap().push((method, route));
+        let reply = frames::encode(&Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(204), Value::Bytes(Vec::new())],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// Final review m1 (the residual window): a transient refusal of the resync leaves the row active (state 2) but
+/// reported not-member. The core judges a re-add's Welcome over it as one already held (outcome 1); the engine keeps
+/// it on the instance instead of deleting it, so it survives until the row is marked needing a resync (the next poll
+/// applies it) or the rejoin succeeds. Once the group is reported member again, the same Welcome is deleted as held:
+/// a state-2 row that is not lost still deletes it.
+#[tokio::test]
+async fn an_outcome_1_welcome_is_kept_while_the_active_row_is_reported_lost() {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Deletes {
+        socket: socket.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let engine = engine_with_active_group_on(socket);
+    engine.set_expected(vec![ExpectedGroup {
+        group_id: G,
+        community_id: Some([8; 16]),
+        channel_id: [7; 16],
+        policy_version: 1,
+    }]);
+    // One Welcome row for G: `[welcome_id, group_id, epoch, commit_seq, blob, ratchet_tree, tree_hash]`. An outcome-1
+    // judgment never reads the blob.
+    let page = Value::Array(vec![Value::Array(vec![
+        Value::Uint(41),
+        Value::Bytes(G.to_vec()),
+        Value::Uint(5),
+        Value::Uint(9),
+        Value::Bytes(b"welcome".to_vec()),
+        Value::Bytes(b"tree".to_vec()),
+        Value::Bytes(vec![0; 32]),
+    ])])
+    .encode();
+    let deletes = || {
+        sink.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, r)| m == "DELETE" && r.contains("/welcomes/41"))
+            .count()
+    };
+
+    engine.report_membership(G, Membership::NotMember);
+    engine.apply_welcome_rows(page.clone()).await;
+    assert_eq!(engine.state_of(G).await, Some(2));
+    assert_eq!(deletes(), 0, "kept while the active row is reported lost");
+
+    engine.report_membership(G, Membership::Member);
+    engine.apply_welcome_rows(page).await;
+    assert_eq!(
+        deletes(),
+        1,
+        "deleted as held once the group is a member again"
+    );
 }
 
 /// The background join (`join_all`'s `join_one`) takes the open's policy for a refusal it tries again at once: a 422
