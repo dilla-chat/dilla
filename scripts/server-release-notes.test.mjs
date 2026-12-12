@@ -98,6 +98,13 @@ test('the section follows the repository notes', () => {
   assert.equal(notesBody(undefined, section), section);
 });
 
+test('the notes file\'s own level-1 title is dropped: the release title already says it', () => {
+  const section = byteIdentitySection(null, [{ asset: 'install.sh', status: 'new' }]);
+  assert.equal(notesBody('# dilla server-v9.9.9\n\nNotes.\n\n# Kept', section), `Notes.\n\n# Kept\n\n${section}`);
+  assert.equal(notesBody('Notes.', section), `Notes.\n\n${section}`);
+  assert.equal(notesBody('# dilla server-v9.9.9', section), section);
+});
+
 function root(files) {
   const dir = mkdtempSync(join(tmpdir(), 'srn-'));
   mkdirSync(join(dir, 'docs', 'deploy', 'releases'), { recursive: true });
