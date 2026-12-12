@@ -1578,6 +1578,14 @@ export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true'
 export const GPUI_LINUX_IF = "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}";
 /** A desktop-gpui root's job-level `if:` (gpui, gpui-mac-package, gpui-win-package): SAME_TREE_IF and its areas (JOB_GATES). */
 export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', job)}) }}`;
+/**
+ * WITH_BOT on the changes job's ci-areas.mjs step: off only for a release run dispatched with the input bot off (the
+ * release gate's choice when main's push run on the tree has a green or running Bot job). The tier clause keeps a
+ * nightly dispatched with bot off from dropping the Bot shard.
+ */
+export const GPUI_WITH_BOT = "${{ github.event_name != 'workflow_dispatch' || inputs.tier != 'release' || inputs.bot }}";
+/** The dispatch input bot (release tier only), exactly. */
+const GPUI_BOT_INPUT = { type: 'boolean', default: true, description: "release tier only: run the Bot shard (the release gate turns it off when main's push run on this tree has one)" };
 /** The changes job: scripts/ci-areas.mjs on the full history, with the outputs this workflow reads. It needs nothing. */
 const GPUI_CHANGES_JOB = {
   'runs-on': 'ubuntu-latest',
@@ -1594,7 +1602,7 @@ const GPUI_CHANGES_JOB = {
     { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'fetch-depth': 0, 'persist-credentials': false } },
     // The push base (ruling T4-b): on a push to main only, with the workflow token's actions: read.
     { id: 'base', if: "github.event_name == 'push' && github.ref == 'refs/heads/main'", run: 'node scripts/ci-push-base.mjs', env: { GH_TOKEN: '${{ github.token }}', WORKFLOW_FILE: 'desktop-gpui.yml' } },
-    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}' } },
+    { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}', WITH_BOT: GPUI_WITH_BOT } },
   ],
 };
 /** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, red on a failure or a cancellation. */
@@ -1604,7 +1612,10 @@ const GPUI_OK_STEPS = [
   { run: 'echo ok' },
 ];
 
-/** The problems with desktop-gpui.yml's tiers (pr, nightly, release): triggers, run-name, TIER, concurrency and the Bot shard. */
+/**
+ * The problems with desktop-gpui.yml's tiers (pr, nightly, release): triggers, run-name, TIER, concurrency and the Bot
+ * shard, including the input bot and the WITH_BOT the changes job's ci-areas.mjs step reads it through.
+ */
 function gpuiTierProblems(text, file) {
   let doc;
   try { doc = yaml.load(text); } catch { return []; }
@@ -1618,6 +1629,9 @@ function gpuiTierProblems(text, file) {
   if (JSON.stringify(on.schedule) !== JSON.stringify([{ cron: GPUI_NIGHTLY_CRON }])) problems.push(`${file}: must run nightly on schedule cron '${GPUI_NIGHTLY_CRON}' (the nightly tier), and no other schedule`);
   const tier = on.workflow_dispatch?.inputs?.tier;
   if (!tier || tier.type !== 'choice' || JSON.stringify(tier.options) !== JSON.stringify(['nightly', 'release']) || tier.default !== 'nightly') problems.push(`${file}: workflow_dispatch must take the input tier, a choice of nightly and release, default nightly`);
+  if (!drSame(Object.keys(on.workflow_dispatch?.inputs ?? {}).sort(), ['bot', 'tier']) || !drSame(on.workflow_dispatch?.inputs?.bot, GPUI_BOT_INPUT)) problems.push(`${file}: workflow_dispatch must take the bot input exactly as ${JSON.stringify(GPUI_BOT_INPUT)} (the release gate turns the Bot shard off with it), beside tier and nothing else`);
+  const areas = [doc?.jobs?.changes?.steps].flat().filter((step) => step?.run === 'node scripts/ci-areas.mjs');
+  if (areas.length !== 1 || areas[0]?.env?.WITH_BOT !== GPUI_WITH_BOT) problems.push(`${file}: the changes job's ci-areas.mjs step must set WITH_BOT: ${GPUI_WITH_BOT} (only a release run dispatched with bot off drops the Bot shard)`);
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
   if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}` || doc?.concurrency?.['cancel-in-progress'] !== true) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);

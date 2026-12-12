@@ -116,8 +116,9 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
 2. Merge it. You do not wait for a second CI run on the merge commit. The tag job needs a green `desktop-gpui`
    `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
    counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
-   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). The tiers, and what to do when the gate refuses, are in
-   `docs/dev/testing.md`.
+   (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). That run leaves out the Bot shard when main's push run
+   on the tree has a green or running Bot job, and the gate counts the push job instead. The tiers, and what to do
+   when the gate refuses, are in `docs/dev/testing.md`.
 3. Tag the merge commit and push the tag, once:
 
    ```sh
