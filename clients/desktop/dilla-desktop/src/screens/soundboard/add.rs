@@ -10,7 +10,7 @@
 //!    without its extension, at most 24 characters, with a counter), and the note.
 //!
 //! The picked file stays in memory: it is read into a [`Zeroizing`] buffer, decoded off the UI thread, and the decoded
-//! samples are zeroized when the dialog closes. The canonical clip is made at the press of "Add sound", held in a
+//! samples are zeroized when the dialog closes or the file is replaced. The canonical clip is made at the press of "Add sound", held in a
 //! [`Zeroizing`] buffer and handed to the client. Nothing here logs.
 
 use std::cell::Cell;
@@ -107,6 +107,8 @@ pub struct AddFocus {
 /// The add dialog's state.
 pub struct AddDialog {
     pub community: CommunityId,
+    /// The call the dialog was opened in: a successful add opens the picker again only while this device is in it.
+    call_id: Option<[u8; 16]>,
     pub step: Step,
     pub file_name: String,
     decoded: Option<Arc<Decoded>>,
@@ -137,17 +139,30 @@ pub struct AddDialog {
 
 impl Drop for AddDialog {
     fn drop(&mut self) {
-        // The decoded samples are the plaintext of a sound that would become an end-to-end encrypted asset.
+        self.forget_samples();
+    }
+}
+
+impl AddDialog {
+    /// Zeroizes the decoded file and its bars and lets them go: at the close and at every replacement of the file (a
+    /// newer decode, a failed one, "Replace"). The decoded samples are the plaintext of a sound that would become an
+    /// end-to-end encrypted asset. A copy still held elsewhere (a preview being made) is zeroized by `Decoded`'s own
+    /// drop when it goes.
+    fn forget_samples(&mut self) {
         if let Some(d) = self.decoded.take()
             && let Ok(mut d) = Arc::try_unwrap(d)
         {
             d.mono.zeroize();
         }
         self.peaks.zeroize();
+        self.peaks.clear();
     }
-}
 
-impl AddDialog {
+    /// The dialog holds decoded samples (tests: a replacement lets them go).
+    pub fn has_samples(&self) -> bool {
+        self.decoded.is_some()
+    }
+
     /// The name as typed.
     pub fn name_value(&self, cx: &App) -> String {
         self.name.read(cx).value().to_string()
@@ -173,8 +188,7 @@ pub fn can_add(state: &AppState, d: &AddDialog, cx: &App) -> bool {
         && !d.adding
         && !waveform::too_long(d.selection)
         && d.selection.end_ms.saturating_sub(d.selection.start_ms) >= clip::MIN_CLIP_MS
-        && name.chars().count() <= NAME_MAX
-        && normalise_name(&name).is_some()
+        && normalise_name(&name).is_some_and(|n| n.chars().count() <= NAME_MAX)
         && !taken(state, d.community, &name)
 }
 
@@ -200,8 +214,10 @@ pub fn open(w: WindowId, community: CommunityId, window: &mut Window, cx: &mut A
         play: cx.focus_handle().tab_stop(true),
         cells: (0..ICONS.len()).map(|_| cx.focus_handle()).collect(),
     };
+    let call_id = crate::screens::voice::ui_of(w, cx).and_then(|u| u.state.voice.call.call_id);
     ui_mut(w, cx).add = Some(AddDialog {
         community,
+        call_id,
         step: Step::Choose,
         file_name: String::new(),
         decoded: None,
@@ -352,17 +368,27 @@ fn decoded(
     result: Result<(Decoded, Vec<f32>), DecodeError>,
     cx: &mut App,
 ) {
-    let Some(d) = ui_mut(w, cx).add.as_mut() else {
+    let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
         return;
     };
     if d.seq != seq {
         return;
     }
+    // The file this one replaces goes: its preview stops and its samples are zeroized.
+    if d.playing.is_some() {
+        super::stop_preview(w, cx);
+    }
+    let Some(d) = ui_mut(w, cx).add.as_mut() else {
+        return;
+    };
+    d.playing = None;
+    d.forget_samples();
     match result {
-        Ok((decoded, peaks)) => {
+        Ok((decoded, mut peaks)) => {
             // The bars are drawn against the file's own loudest part.
             let top = peaks.iter().fold(0f32, |a, p| a.max(*p)).max(1e-6);
             d.peaks = peaks.iter().map(|p| p / top).collect();
+            peaks.zeroize();
             d.duration_ms = decoded.duration_ms;
             d.selection = waveform::initial(decoded.duration_ms);
             d.decoded = Some(Arc::new(decoded));
@@ -374,7 +400,6 @@ fn decoded(
             d.focus_name = true;
         }
         Err(_) => {
-            d.decoded = None;
             d.step = Step::Choose;
             d.unreadable = true;
         }
@@ -382,15 +407,19 @@ fn decoded(
     cx.refresh_windows();
 }
 
-/// "Replace": back to step 1; the decoded file goes.
+/// "Replace": back to step 1; the decoded file goes (zeroized), and its preview stops.
 fn replace(w: WindowId, cx: &mut App) {
+    let Some(d) = ui_of(w, cx).and_then(|u| u.add.as_ref()) else {
+        return;
+    };
+    if d.adding {
+        return;
+    }
+    if d.playing.is_some() {
+        super::stop_preview(w, cx);
+    }
     if let Some(d) = ui_mut(w, cx).add.as_mut() {
-        if d.adding {
-            return;
-        }
-        d.decoded = None;
-        d.peaks.zeroize();
-        d.peaks.clear();
+        d.forget_samples();
         d.step = Step::Choose;
         d.unreadable = false;
         d.error = None;
@@ -458,7 +487,7 @@ pub fn submit(w: WindowId, cx: &mut App) {
     let Some(name) = normalise_name(&d.name_value(cx)) else {
         return;
     };
-    let (community, icon, sel) = (d.community, d.icon.to_owned(), d.selection);
+    let (community, call_id, icon, sel) = (d.community, d.call_id, d.icon.to_owned(), d.selection);
     let (wav, duration_ms) = match clip::canonical(&decoded, sel) {
         Ok((wav, ms)) => (Zeroizing::new(wav), ms),
         Err(_) => {
@@ -485,7 +514,7 @@ pub fn submit(w: WindowId, cx: &mut App) {
     let answer = super::add_sound(w, community, sound, cx);
     cx.spawn(async move |cx| {
         let result = answer.await;
-        cx.update(|cx| added(w, name, result, cx));
+        cx.update(|cx| added(w, (community, call_id), name, result, cx));
     })
     .detach();
 }
@@ -501,18 +530,30 @@ pub fn add_error_text(e: AddError, name: &str) -> String {
     }
 }
 
+/// The add's answer. `call`: the community and the call the dialog was opened in. On success the picker opens again (and
+/// takes the focus, so Escape closes it) only while this device is still in that call of that community: an answer that
+/// arrives after the call was left, or in another call, opens nothing there.
 fn added(
     w: WindowId,
+    call: (CommunityId, Option<[u8; 16]>),
     name: String,
     result: Result<dilla_client::features::soundboard::AssetId, AddError>,
     cx: &mut App,
 ) {
     match result {
         Ok(asset) => {
+            let same_call = crate::screens::voice::ui_of(w, cx).is_some_and(|u| {
+                let now = &u.state.voice.call;
+                now.community == Some(call.0) && now.call_id.is_some() && now.call_id == call.1
+            });
             let ui = ui_mut(w, cx);
             ui.add = None;
-            ui.open = true;
-            ui.flash = Some((asset, Instant::now()));
+            // The picker stayed open under the dialog; in another call it closes with it.
+            ui.open = same_call;
+            ui.focus_picker = same_call;
+            if same_call {
+                ui.flash = Some((asset, Instant::now()));
+            }
             show_toast_in(Some(w), tf("soundboard.add.added", &[("name", &name)]), cx);
         }
         Err(e) => {

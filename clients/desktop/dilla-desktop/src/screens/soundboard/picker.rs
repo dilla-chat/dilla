@@ -864,6 +864,21 @@ fn picker(w: WindowId, view: &PickerView, window: &mut Window, cx: &mut App) -> 
     let n = view.tiles.len();
     let selected = (n > 0).then(|| ui.selected.min(n - 1));
     let bounds = ui.button_bounds.clone();
+    if ui.focus_picker {
+        // Opened again after an add: the focus goes where a press would put it, so Escape closes the picker.
+        let target = if view.empty {
+            grid_focus.clone()
+        } else {
+            search
+                .as_ref()
+                .map(|s| s.read(cx).focus_handle(cx))
+                .or_else(|| grid_focus.clone())
+        };
+        ui_mut(w, cx).focus_picker = false;
+        if let Some(target) = target {
+            window.defer(cx, move |window, cx| target.focus(window, cx));
+        }
+    }
     let mut panel = div()
         .id("soundboard-picker")
         .debug_selector(|| "soundboard-picker".to_owned())
@@ -1094,24 +1109,16 @@ fn tile_menu(w: WindowId, state: &AppState, view: &PickerView, cx: &App) -> Opti
     )
 }
 
-/// Confirms the removal: a playing copy of the sound on this device stops at once, then the client removes it. Success
-/// closes the dialog and toasts "Removed {name}"; a failure keeps it with its error line.
+/// Confirms the removal: the client removes the sound. Success closes the dialog and toasts "Removed {name}"; the
+/// client stops a playing copy of it on this device then, this device's own play included (`Soundboard::remove`, whose
+/// own stop ends the local feeder through `SoundEvent::OwnStop`). A failure keeps the dialog with its error line and
+/// stops nothing.
 fn confirm_remove(w: WindowId, cx: &mut App) {
     let Some(d) = ui_of(w, cx).and_then(|u| u.remove.clone()) else {
         return;
     };
     if d.busy {
         return;
-    }
-    let state = crate::screens::voice::ui_of(w, cx).map(|u| u.state.clone());
-    let own_playing = state.as_ref().is_some_and(|s| {
-        s.account
-            .user_id
-            .and_then(|u| s.soundboard.playing.get(&u))
-            .is_some_and(|p| p.asset == d.asset)
-    });
-    if own_playing {
-        super::stop(w, cx);
     }
     if let Some(r) = ui_mut(w, cx).remove.as_mut() {
         r.busy = true;

@@ -146,6 +146,8 @@ pub struct SoundboardUi {
     pub add: Option<add::AddDialog>,
     /// The sound just added: its tile flashes once (`sFlash`).
     pub flash: Option<(AssetId, Instant)>,
+    /// The picker takes the focus at its next draw (it opened again after an add, not by a press).
+    pub(crate) focus_picker: bool,
     /// The press notice a wake-up is already set for.
     pub(crate) notice_wake: Option<Instant>,
     #[cfg(feature = "test-hooks")]
@@ -225,14 +227,15 @@ pub fn call_community(s: &AppState) -> Option<CommunityId> {
     s.voice.call.community
 }
 
-/// The tiles play: `use_soundboard` (bit 28) in the call's channel. A channel whose bits are not known allows, as every
-/// other control does; the instance decides each play again.
+/// The tiles play: `use_soundboard` (bit 28) in the call's channel, resolved from the roles slice for that channel
+/// (`roles::viewer_channel_bits`), not from the threads area's bits, which hold the channel open in the shell only.
+/// A channel whose bits are not known yet allows, as every other control does; the instance decides each play again.
 pub fn can_play(s: &AppState) -> bool {
     let bit = u64::from(dilla_client::features::roles::perm::USE_SOUNDBOARD);
     s.voice
         .call
         .channel
-        .and_then(|ch| s.threads.channel_bits.get(&ch))
+        .and_then(|ch| dilla_client::features::roles::viewer_channel_bits(s, ch))
         .is_none_or(|bits| bits & bit != 0)
 }
 

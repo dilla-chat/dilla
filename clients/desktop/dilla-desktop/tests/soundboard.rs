@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dilla_client::calls::CallPhase;
+use dilla_client::features::roles::perm;
 use dilla_client::features::soundboard::{AddError, AssetId, PlayId, RemoveError};
+use dilla_client::state::roles::{CommunityAccess, OverwriteSummary, RoleSummary};
 use dilla_client::state::soundboard::{Catalog, PlayNotice, Playing, SoundEntry};
 use dilla_client::state::voice::{OwnCall, VoiceParticipant, flags};
 use dilla_client::state::{
@@ -27,6 +29,8 @@ use gpui::{
 
 const VOICE: ChannelId = ChannelId([9; 16]);
 const DM: ChannelId = ChannelId([10; 16]);
+const GENERAL: ChannelId = ChannelId([11; 16]);
+const EVERYONE: [u8; 16] = [3; 16];
 const COMMUNITY: CommunityId = CommunityId([1; 16]);
 const ME: UserId = UserId([0; 16]);
 const OTHER: UserId = UserId([7; 16]);
@@ -607,20 +611,107 @@ fn arriving_line_while_incomplete(cx: &mut TestAppContext) {
     assert!(r.named("Sounds are on their way. They arrive when another member is online."));
 }
 
+/// The roles slice as the client reads it for Harbour (the access, @everyone's id, the roles and the overwrites, all
+/// read): @everyone may view, connect, speak and use the soundboard. `deny`: Lounge carries an overwrite that denies Use
+/// soundboard to @everyone.
+fn seed_roles(s: &mut AppState, deny: bool) {
+    s.roles.roles.insert(
+        COMMUNITY,
+        vec![RoleSummary {
+            id: EVERYONE,
+            name: "@everyone".into(),
+            color: 0,
+            position: 0,
+            hoist: false,
+            mentionable: false,
+            allow: perm::VIEW_CHANNEL | perm::CONNECT | perm::SPEAK | perm::USE_SOUNDBOARD,
+            deny: 0,
+            members: 1,
+        }],
+    );
+    s.roles.access.insert(
+        COMMUNITY,
+        CommunityAccess {
+            loaded: true,
+            everyone_id: Some(EVERYONE),
+            ..CommunityAccess::default()
+        },
+    );
+    let overwrites = s.roles.overwrites.entry(COMMUNITY).or_default();
+    if deny {
+        overwrites.insert(
+            VOICE,
+            vec![OverwriteSummary {
+                kind: 0,
+                target_id: EVERYONE,
+                allow: 0,
+                deny: perm::USE_SOUNDBOARD,
+            }],
+        );
+    }
+}
+
+/// #general, a text channel of Harbour, open in the shell: the threads area holds its bits (and only its), as the shell
+/// publishes them for the open channel.
+fn open_general(s: &mut AppState) {
+    s.channels.push(Channel {
+        id: GENERAL,
+        community_id: COMMUNITY,
+        kind: 0,
+        mode: 0,
+        name: "general".into(),
+        topic: String::new(),
+        parent_id: None,
+        position: 1,
+        slowmode: 0,
+        text_group_id: None,
+        group: ChannelGroupState::Active,
+        private: false,
+    });
+    s.threads
+        .channel_bits
+        .insert(GENERAL, u64::from(perm::PERM_ALL));
+}
+
 /// A channel overwrite that denies Use soundboard, arriving while the picker is open, disables every tile.
 #[gpui::test]
 fn a_denied_overwrite_while_open_disables_the_tiles(cx: &mut TestAppContext) {
-    let mut r = rig(cx, state(sounds(), false));
+    let mut s = state(sounds(), false);
+    seed_roles(&mut s, false);
+    let mut r = rig(cx, s);
     r.open();
     let mut s = state(sounds(), false);
-    // View and Connect, no Use soundboard (bit 28).
-    s.threads.channel_bits.insert(VOICE, 1 | (1 << 20));
+    seed_roles(&mut s, true);
     r.put(s);
     assert!(r.has("soundboard-picker"), "the picker stays");
     r.click("soundboard-tile-3");
     r.focus(|h| h.grid.clone());
     r.press("enter");
     assert!(r.ops().is_empty(), "no play: {:?}", r.ops());
+}
+
+/// Review I1: the tiles follow the call channel's permissions, not the channel open in the shell. Use soundboard denied
+/// in Lounge while #general (where everything is allowed) is open: the tiles are disabled. Allowed in Lounge: they play.
+#[gpui::test]
+fn the_call_channel_denied_while_another_channel_is_open_disables_the_tiles(
+    cx: &mut TestAppContext,
+) {
+    let mut s = state(sounds(), false);
+    seed_roles(&mut s, true);
+    open_general(&mut s);
+    let mut r = rig(cx, s);
+    r.open();
+    r.click("soundboard-tile-3");
+    r.focus(|h| h.grid.clone());
+    r.press("enter");
+    assert!(r.ops().is_empty(), "no play: {:?}", r.ops());
+    // The overwrite lifted: the same press plays.
+    let mut s = state(sounds(), false);
+    seed_roles(&mut s, false);
+    open_general(&mut s);
+    r.put(s);
+    r.click("soundboard-tile-3");
+    assert_eq!(r.ops(), vec![Op::Play(asset(3))]);
 }
 
 /// Review Focus 4: a held Enter's repeats are not presses.
@@ -678,6 +769,38 @@ fn a_long_file_starts_with_its_first_10s(cx: &mut TestAppContext) {
     let (start, end) = r.selection();
     assert_eq!(start, 0);
     assert!((1_990..=2_000).contains(&end), "all of it: {end}");
+}
+
+/// Review M3: "Replace" lets the decoded file go and stops its preview; so does a newer file decoded over it.
+#[gpui::test]
+fn replacing_the_file_stops_its_preview_and_lets_its_samples_go(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), true));
+    r.open_add();
+    r.load("short.wav", tone_wav(2_000));
+    assert!(r.ui(|u| u.add.as_ref().unwrap().has_samples()));
+    r.click("add-sound-play");
+    assert!(
+        matches!(r.ops().last(), Some(Op::PreviewClip(_))),
+        "{:?}",
+        r.ops()
+    );
+    r.click("add-sound-replace");
+    assert_eq!(r.ops().last(), Some(&Op::StopPreview));
+    assert!(!r.ui(|u| u.add.as_ref().unwrap().has_samples()));
+    // A newer file over a previewing one.
+    r.load("short.wav", tone_wav(2_000));
+    r.click("add-sound-play");
+    let before = r.ops().len();
+    r.load("other.wav", tone_wav(1_000));
+    assert_eq!(r.ops()[before..], [Op::StopPreview]);
+    assert!(
+        r.ui(|u| u.add.as_ref().unwrap().has_samples()),
+        "the new file"
+    );
+    // A file that cannot be read lets the previous one go too.
+    r.load("notes.mp3", b"this is not audio".to_vec());
+    assert!(r.has("add-sound-unreadable"));
+    assert!(!r.ui(|u| u.add.as_ref().unwrap().has_samples()));
 }
 
 /// The handles are sliders: the arrows move them 0.1 s, with Shift 1 s.
@@ -746,6 +869,28 @@ fn the_name_check_folds_case_and_nfc(cx: &mut TestAppContext) {
     );
 }
 
+/// Review M5: the 24-character limit counts the name after NFC and trimming, not the field as typed.
+#[gpui::test]
+fn the_name_limit_counts_after_trimming_and_nfc(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), true));
+    r.open_add();
+    r.load("tone.ogg", tone_ogg());
+    // 25 characters: refused.
+    r.set_name("abcdefghijklmnopqrstuvwxy");
+    r.click("add-sound-submit");
+    assert!(!r.ops().iter().any(|o| matches!(o, Op::Add { .. })));
+    // 24 characters with spaces around them, the last one decomposed (e + U+0301): 28 as typed, 24 after NFC and trim.
+    r.set_name("  abcdefghijklmnopqrstuve\u{301} ");
+    r.click("add-sound-submit");
+    assert!(
+        r.ops()
+            .iter()
+            .any(|o| matches!(o, Op::Add { name, .. } if name == "abcdefghijklmnopqrstuv\u{e9}")),
+        "{:?}",
+        r.ops()
+    );
+}
+
 /// A refused add keeps the dialog with what was entered and says why.
 #[gpui::test]
 fn limit_error_keeps_the_dialog_with_its_message(cx: &mut TestAppContext) {
@@ -784,6 +929,55 @@ fn added_closes_flashes_and_toasts(cx: &mut TestAppContext) {
     cat.push(entry(99, "vuvuzela", false, ME));
     r.put(state(cat, true));
     assert!(r.named("play vuvuzela"));
+}
+
+/// Review M4: after an add the picker that opens again holds the focus, so Escape closes it.
+#[gpui::test]
+fn after_an_add_escape_closes_the_picker(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), true));
+    r.sounds.add.set(Ok(asset(99)));
+    r.open_add();
+    r.load("tone.ogg", tone_ogg());
+    r.set_name("vuvuzela");
+    r.click("add-sound-submit");
+    assert!(r.has("soundboard-picker"));
+    r.redraw();
+    r.press("escape");
+    assert!(!r.has("soundboard-picker"), "Escape closed it");
+    assert!(r.focused(|h| h.button.clone()), "the button has the focus");
+}
+
+/// Review M4: an add answered while this device is in another community's call does not open the picker there.
+#[gpui::test]
+fn an_add_answered_in_another_call_opens_no_picker(cx: &mut TestAppContext) {
+    const OTHER_COMMUNITY: CommunityId = CommunityId([2; 16]);
+    const OTHER_VOICE: ChannelId = ChannelId([12; 16]);
+    let mut r = rig(cx, state(sounds(), true));
+    r.sounds.add.set(Ok(asset(99)));
+    r.open_add();
+    r.load("tone.ogg", tone_ogg());
+    r.set_name("vuvuzela");
+    // Now in a call of another community (the dialog, for Harbour, stays until its answer).
+    let mut s = state(sounds(), true);
+    s.communities.push(Community {
+        id: OTHER_COMMUNITY,
+        name: "Quay".into(),
+        owner: ME,
+        policy_version: 0,
+    });
+    s.voice.call.channel = Some(OTHER_VOICE);
+    s.voice.call.community = Some(OTHER_COMMUNITY);
+    s.voice.call.call_id = Some(OTHER_VOICE.0);
+    r.put(s);
+    r.click("add-sound-submit");
+    assert!(
+        r.ops().iter().any(|o| matches!(o, Op::Add { .. })),
+        "{:?}",
+        r.ops()
+    );
+    assert!(!r.has("add-sound-dialog"), "the dialog closed");
+    assert!(!r.has("soundboard-picker"), "no picker in the other call");
+    assert!(!r.ui(|u| u.open));
 }
 
 /// The icon popover: the arrows move, Enter picks and closes, Escape closes; focus goes back to the icon button.
@@ -927,7 +1121,8 @@ fn the_remove_dialog_has_the_exact_copy(cx: &mut TestAppContext) {
     assert!(r.ops().is_empty(), "nothing removed yet");
 }
 
-/// Confirming removes the sound; a copy of it playing here stops at once; the toast says so.
+/// Confirming removes the sound; the toast says so. A copy of it playing here, this device's own included, is stopped by
+/// the client's remove when it succeeds (`Soundboard::remove`), so the dialog sends no stop of its own.
 #[gpui::test]
 fn confirming_remove_stops_a_playing_sound_and_toasts(cx: &mut TestAppContext) {
     let mut s = state(sounds(), true);
@@ -937,7 +1132,7 @@ fn confirming_remove_stops_a_playing_sound_and_toasts(cx: &mut TestAppContext) {
     r.right_click("soundboard-tile-3");
     r.click("menu-item-soundboard-menu-remove");
     r.click("soundboard-remove-confirm");
-    assert_eq!(r.ops(), vec![Op::Stop, Op::Remove(asset(3))]);
+    assert_eq!(r.ops(), vec![Op::Remove(asset(3))]);
     assert!(!r.has("soundboard-remove-confirm"), "the dialog closed");
     assert_eq!(r.toast().as_deref(), Some("Removed applause"));
 }
@@ -955,6 +1150,21 @@ fn a_failed_remove_keeps_the_dialog_with_its_error(cx: &mut TestAppContext) {
     assert!(r.has("soundboard-remove-confirm"), "the dialog stays");
     assert!(r.named("That didn’t work. Try again."));
     assert!(r.toast().is_none());
+}
+
+/// Review M2: a removal that fails leaves this device's own playing copy playing.
+#[gpui::test]
+fn a_failed_remove_does_not_stop_the_sound(cx: &mut TestAppContext) {
+    let mut s = state(sounds(), true);
+    playing(&mut s, asset(3));
+    let mut r = rig(cx, s);
+    r.sounds.remove.set(Err(RemoveError::Other));
+    r.open();
+    r.right_click("soundboard-tile-3");
+    r.click("menu-item-soundboard-menu-remove");
+    r.click("soundboard-remove-confirm");
+    assert_eq!(r.ops(), vec![Op::Remove(asset(3))], "no stop");
+    assert!(r.has("soundboard-remove-confirm"), "the dialog stays");
 }
 
 /// At 48 live references "Add sound" is disabled, with the cap line next to it.
