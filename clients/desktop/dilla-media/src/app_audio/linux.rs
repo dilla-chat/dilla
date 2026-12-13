@@ -237,8 +237,9 @@ impl Graph {
     }
 
     /// The links to make from the chosen process's output ports to our stream's input ports (`own`): same channel, a mono
-    /// or unnamed port to every input.
-    fn wanted_links(&self, pid: u32, own: u32) -> Vec<(u32, u32, u32, u32)> {
+    /// or unnamed port to every input. A node whose process is unknown, or which any info claim places in Dilla's tree
+    /// (`root`), is never linked, whatever the caller settled before (defence in depth).
+    fn wanted_links(&self, pid: u32, own: u32, root: u32) -> Vec<(u32, u32, u32, u32)> {
         let inputs: Vec<(&u32, &Port)> = self
             .ports
             .iter()
@@ -249,7 +250,12 @@ impl Graph {
             let Some(node) = self.nodes.get(&port.node) else {
                 continue;
             };
-            if !port.output || node.pid != pid {
+            if !port.output
+                || node.pid == 0
+                || node.pid != pid
+                || excluded(node.pid, root)
+                || self.own(node, root)
+            {
                 continue;
             }
             for (in_id, input) in &inputs {
@@ -267,8 +273,11 @@ impl Graph {
     }
 }
 
-/// A proxy bound for its info event, kept until it came (held only for its lifetime, never read).
-#[allow(dead_code)]
+/// A proxy bound for its info event, kept until it came.
+#[expect(
+    dead_code,
+    reason = "the proxy and its listener are held for their lifetime, never read"
+)]
 enum Bound {
     Node(pw::node::Node, pw::node::NodeListener),
     Client(pw::client::Client, pw::client::ClientListener),
@@ -512,7 +521,9 @@ pub(super) fn start(
             }
         })
         .map_err(server)?;
-    match ready_rx.recv_timeout(Duration::from_secs(10)) {
+    // 15 s: the capture thread may spend two 5 s roundtrips (the graph, then the info events) plus the connect before
+    // it answers, and a slower server must get its own "no answer" rather than this timeout.
+    match ready_rx.recv_timeout(Duration::from_secs(15)) {
         Ok(Ok(())) => Ok(AppCapture::new(stop, source.label.clone())),
         Ok(Err(e)) => Err(e),
         Err(_) => {
@@ -583,7 +594,7 @@ fn run(
         );
         Rc::new(move || {
             let Some(own) = own.get() else { return };
-            let wanted = graph.borrow().wanted_links(pid, own);
+            let wanted = graph.borrow().wanted_links(pid, own, root);
             for key in wanted {
                 if links.borrow().contains_key(&key) {
                     continue;
@@ -898,7 +909,7 @@ mod tests {
         );
         capture_inputs(&mut g);
         assert_eq!(
-            g.wanted_links(GAME, 99),
+            g.wanted_links(GAME, 99, me),
             vec![(107, 1070, 99, 7), (107, 1071, 99, 8)]
         );
         assert_eq!(g.drop_own(me), vec![190]);
@@ -915,7 +926,7 @@ mod tests {
         pulse_client_info(&mut g, 104, GAME);
         capture_inputs(&mut g);
         assert!(g.sources(me).is_empty());
-        assert!(g.wanted_links(GAME, 99).is_empty());
+        assert!(g.wanted_links(GAME, 99, me).is_empty());
         assert_eq!(g.unresolved(), 1);
         // A pulse client whose info names no application: its daemon pid is not used.
         pulse_node(&mut g, 108, 501, 105, "Other");
@@ -928,11 +939,11 @@ mod tests {
         });
         assert!(g.sources(me).is_empty());
         let daemon: u32 = DAEMON.parse().unwrap();
-        assert!(g.wanted_links(daemon, 99).is_empty());
+        assert!(g.wanted_links(daemon, 99, me).is_empty());
         // The first node's info arrives: now it is listed and linked.
         pulse_node_info(&mut g, 107, GAME);
         assert_eq!(g.sources(me).len(), 1);
-        assert_eq!(g.wanted_links(GAME, 99).len(), 2);
+        assert_eq!(g.wanted_links(GAME, 99, me).len(), 2);
         // A native client's socket pid still names its process when nothing else does.
         with(
             &props(&[
@@ -967,9 +978,11 @@ mod tests {
         pulse_node_info(&mut g2, 107, GAME);
         assert_eq!(g2.nodes[&107].pid, GAME);
         assert!(g2.sources(me).is_empty());
-        assert_eq!(g2.drop_own(me), vec![107]);
         capture_inputs(&mut g2);
-        assert!(g2.wanted_links(GAME, 99).is_empty());
+        // M4: wanted_links refuses it on its own, before any drop_own.
+        assert!(g2.wanted_links(GAME, 99, me).is_empty());
+        assert_eq!(g2.drop_own(me), vec![107]);
+        assert!(g2.wanted_links(GAME, 99, me).is_empty());
     }
 
     /// Only the chosen process's output ports are linked, channel to channel (a mono port to both inputs); another
@@ -987,7 +1000,7 @@ mod tests {
         // Our stream (node 99): two inputs.
         g.ports.insert(7, port(99, false, "FL"));
         g.ports.insert(8, port(99, false, "FR"));
-        let links = g.wanted_links(4000, 99);
+        let links = g.wanted_links(4000, 99, std::process::id());
         assert_eq!(
             links,
             vec![
@@ -997,7 +1010,10 @@ mod tests {
                 (11, 3, 99, 8)
             ]
         );
-        assert!(g.wanted_links(4000, 98).is_empty(), "no inputs, no links");
+        assert!(
+            g.wanted_links(4000, 98, std::process::id()).is_empty(),
+            "no inputs, no links"
+        );
     }
 
     /// After the capture started, an invalid sample (or a stream or link error) ends it with `ended`, as the stream going

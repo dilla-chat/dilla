@@ -10,8 +10,9 @@
 //! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes, unless
 //! `DILLA_REQUIRE_PIPEWIRE=1` is set (the Linux CI job starts a PipeWire session and sets it): then it fails.
 //!
-//! - Linux only (pipewire-pulse): `pulse_playback_of_dillas_own_tree_is_never_listed_or_captured`, ignored, needs
-//!   `paplay` and pipewire-pulse; without them it says so and passes (unless `DILLA_REQUIRE_PIPEWIRE=1`).
+//! - Linux only (pipewire-pulse): `pulse_playback_of_dillas_own_tree_is_never_listed_or_captured` and
+//!   `dillas_in_process_cpal_pulse_stream_is_never_listed_or_captured`, ignored, need `paplay` and pipewire-pulse;
+//!   without them they say so and pass (unless `DILLA_REQUIRE_PIPEWIRE=1`).
 //! - Windows only (WASAPI process loopback): `captures_a_tone_from_a_child_process`, ignored, for a manual run on a
 //!   Windows machine with an audio endpoint.
 //! - macOS only (CoreAudio process taps, 14.2+): `captures_a_tone_from_afplay` and
@@ -257,21 +258,14 @@ fn no_source_slot_sends_nothing() {
     router.end(&media);
 }
 
-/// The reported bug (desktop alpha.36): pipewire-pulse clients carry no `application.process.id` in their registry
-/// globals and all share the pipewire-pulse daemon's `pipewire.sec.pid`, so a shared game and Dilla's own call playback
-/// became one app. Two `paplay` pulse clients play into a null sink: one is this test process's child (Dilla's tree, as
-/// its own call playback is), playing 1000 Hz; the other runs outside the tree, playing 440 Hz. The list names the
-/// outside player by its own pid and nothing of this tree; capturing it hears 440 Hz and never the 1000 Hz of our own.
+/// The pulse tests' setup: a PipeWire session with pipewire-pulse, `paplay`, and a null sink to play into (so nothing is
+/// heard in the room). `None` (after saying why) where any is missing.
 #[cfg(target_os = "linux")]
-#[test]
-#[ignore = "needs a PipeWire session with pipewire-pulse (paplay, pactl)"]
-fn pulse_playback_of_dillas_own_tree_is_never_listed_or_captured() {
-    use std::process::{Command, Stdio};
-    use std::sync::{Arc, Mutex};
-
+fn pulse_session() -> Option<NullSink> {
+    use std::process::Command;
     if dilla_media::app_audio::sources().is_err() {
         pipewire_missing("no PipeWire session here");
-        return;
+        return None;
     }
     let pulse = Command::new("pactl")
         .arg("info")
@@ -279,75 +273,100 @@ fn pulse_playback_of_dillas_own_tree_is_never_listed_or_captured() {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("on PipeWire"));
     if !pulse || Command::new("paplay").arg("--version").output().is_err() {
         pipewire_missing("no pipewire-pulse (or no paplay) here");
-        return;
+        return None;
     }
-    let Some(sink) = NullSink::load() else {
+    let sink = NullSink::load();
+    if sink.is_none() {
         pipewire_missing("no pactl / null sink here");
-        return;
-    };
-    let (low, high) = (scratch("pulse-440.wav"), scratch("pulse-1000.wav"));
-    sine_wav(&low, 440.0, 60);
-    sine_wav(&high, 1000.0, 60);
-    // Our own: a direct child, so in this process's tree.
-    struct Child(std::process::Child);
-    impl Drop for Child {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
     }
-    let own = Child(
-        Command::new("paplay")
-            .arg(format!("--device={}", sink.name))
-            .arg(&high)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("paplay"),
-    );
-    // The other: started by a shell that exits, so reparented out of this tree.
-    let out = Command::new("sh")
-        .arg("-c")
-        .arg("paplay --device=\"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
-        .args(["sh", &sink.name])
-        .arg(&low)
-        .stderr(Stdio::null())
-        .output()
-        .expect("sh");
-    let other: u32 = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .expect("a pid");
-    struct Kill(u32);
-    impl Drop for Kill {
-        fn drop(&mut self) {
-            let _ = Command::new("kill").arg(self.0.to_string()).status();
-        }
-    }
-    let _other = Kill(other);
-    let me = std::process::id();
+    sink
+}
 
+/// The pipewire-pulse daemon's pids: the `pipewire.sec.pid` every pulse client's registry global names.
+#[cfg(target_os = "linux")]
+fn pulse_daemon_pids() -> Vec<u32> {
+    std::process::Command::new("pgrep")
+        .args(["-x", "pipewire-pulse"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A `paplay` outside this process's tree (a shell starts it in the background and exits, so it is reparented), killed
+/// when dropped.
+#[cfg(target_os = "linux")]
+struct OutsidePaplay(u32);
+
+#[cfg(target_os = "linux")]
+impl OutsidePaplay {
+    fn start(sink: &str, file: &std::path::Path) -> OutsidePaplay {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("paplay --device=\"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
+            .args(["sh", sink])
+            .arg(file)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .expect("sh");
+        OutsidePaplay(
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .expect("a pid"),
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for OutsidePaplay {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .arg(self.0.to_string())
+            .status();
+    }
+}
+
+/// Waits for `other` to be listed under its own pid; every list on the way names neither a pid of `forbidden` (Dilla's
+/// tree) nor the pipewire-pulse daemon.
+#[cfg(target_os = "linux")]
+fn listed_by_own_pid(other: u32, forbidden: &[u32]) -> dilla_media::app_audio::AppSource {
+    let daemon = pulse_daemon_pids();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let source = loop {
+    loop {
         let list = dilla_media::app_audio::sources().unwrap();
         assert!(
-            list.iter().all(|s| s.pid != me && s.pid != own.0.id()),
+            list.iter().all(|s| !forbidden.contains(&s.pid)),
             "never Dilla's own tree: {list:?}"
         );
+        assert!(
+            list.iter().all(|s| !daemon.contains(&s.pid)),
+            "never the pipewire-pulse daemon (every pulse client's socket pid): {list:?}"
+        );
         if let Some(s) = list.iter().find(|s| s.pid == other) {
-            break s.clone();
+            return s.clone();
         }
         assert!(
             Instant::now() < deadline,
             "the outside pulse player never appeared by its own pid: {list:?}"
         );
         std::thread::sleep(Duration::from_millis(200));
-    };
+    }
+}
 
+/// Captures `source` for three seconds and asserts it hears its 440 Hz and not our own 1000 Hz (the power at 1000 Hz
+/// under a thousandth of the power at 440 Hz) in the last two.
+#[cfg(target_os = "linux")]
+fn hears_only_440(source: &dilla_media::app_audio::AppSource) {
+    use std::sync::{Arc, Mutex};
     let mono = Arc::new(Mutex::new(Vec::<f32>::new()));
     let sink_frames = mono.clone();
     let capture = dilla_media::app_audio::start(
-        &source,
+        source,
         Box::new(move |frame: Vec<f32>| {
             sink_frames
                 .lock()
@@ -376,8 +395,102 @@ fn pulse_playback_of_dillas_own_tree_is_never_listed_or_captured() {
         at_1000 < at_440 / 1000.0,
         "our own 1000 Hz playback leaked into the capture ({at_1000} vs {at_440})"
     );
-    drop(samples);
+}
+
+/// The reported bug (desktop alpha.36): pipewire-pulse clients carry no `application.process.id` in their registry
+/// globals and all share the pipewire-pulse daemon's `pipewire.sec.pid`, so a shared game and Dilla's own call playback
+/// became one app. Two `paplay` pulse clients play into a null sink: one is this test process's child (Dilla's tree),
+/// playing 1000 Hz; the other runs outside the tree, playing 440 Hz. The list names the outside player by its own pid
+/// and nothing of this tree, never the daemon; capturing it hears 440 Hz and never the 1000 Hz of our own.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a PipeWire session with pipewire-pulse (paplay, pactl)"]
+fn pulse_playback_of_dillas_own_tree_is_never_listed_or_captured() {
+    use std::process::{Command, Stdio};
+
+    let Some(sink) = pulse_session() else { return };
+    let (low, high) = (scratch("pulse-440.wav"), scratch("pulse-1000.wav"));
+    sine_wav(&low, 440.0, 60);
+    sine_wav(&high, 1000.0, 60);
+    // Our own: a direct child, so in this process's tree.
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let own = Child(
+        Command::new("paplay")
+            .arg(format!("--device={}", sink.name))
+            .arg(&high)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("paplay"),
+    );
+    let other = OutsidePaplay::start(&sink.name, &low);
+    let source = listed_by_own_pid(other.0, &[std::process::id(), own.0.id()]);
+    hears_only_440(&source);
     drop(own);
+    drop(other);
+    let _ = std::fs::remove_dir_all(low.parent().unwrap());
+}
+
+/// The reported case itself (fix round 1, I1): Dilla's own call playback is a cpal stream on the pulseaudio host (the
+/// desktop's `cpal::default_host()` on Linux, devices.rs) inside Dilla's process, the root of its tree, named
+/// `cpal-pulseaudio-<pid>`. This test process opens exactly that, playing 1000 Hz into a null sink, while a `paplay`
+/// outside its tree plays 440 Hz (a direct child would be Dilla's tree and left out, so it is reparented). The list
+/// names the player by its own pid, never this process and never the pipewire-pulse daemon; capturing the player
+/// hears only its 440 Hz: the in-process stream is never linked.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a PipeWire session with pipewire-pulse (paplay, pactl)"]
+fn dillas_in_process_cpal_pulse_stream_is_never_listed_or_captured() {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let Some(sink) = pulse_session() else { return };
+    let host = match cpal::host_from_id(cpal::HostId::PulseAudio) {
+        Ok(host) => host,
+        Err(e) => {
+            pipewire_missing(&format!("no cpal pulseaudio host here ({e})"));
+            return;
+        }
+    };
+    let wanted = format!("pulseaudio:{}", sink.name);
+    let device = host
+        .output_devices()
+        .expect("pulse output devices")
+        .find(|d| d.id().is_ok_and(|id| id.to_string() == wanted))
+        .expect("the null sink as a cpal pulse device");
+    let mut phase = 0.0f64;
+    let stream = device
+        .build_output_stream::<f32, _, _>(
+            cpal::StreamConfig {
+                channels: 2,
+                sample_rate: 48_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                for frame in data.chunks_mut(2) {
+                    let v = (phase * std::f64::consts::TAU).sin() as f32 * 0.4;
+                    phase = (phase + 1000.0 / 48_000.0).fract();
+                    frame.fill(v);
+                }
+            },
+            |e| eprintln!("the in-process pulse stream: {e}"),
+            Some(Duration::from_secs(5)),
+        )
+        .expect("an in-process cpal pulse stream");
+    stream.play().expect("play");
+
+    let low = scratch("cpal-440.wav");
+    sine_wav(&low, 440.0, 60);
+    let other = OutsidePaplay::start(&sink.name, &low);
+    let source = listed_by_own_pid(other.0, &[std::process::id()]);
+    hears_only_440(&source);
+    drop(stream);
+    drop(other);
     let _ = std::fs::remove_dir_all(low.parent().unwrap());
 }
 
