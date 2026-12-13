@@ -1,7 +1,10 @@
 //! Application audio on Linux through PipeWire (beta.5 `native/linux.cpp`, in-process).
 //!
 //! Listing: the registry's `Stream/Output/Audio` nodes, each with its process (the node's `application.process.id`,
-//! else its client's), one entry per process, Dilla's own process tree left out.
+//! else its client's), one entry per process, Dilla's own process tree left out. The process is read from the node's
+//! and its client's *info* props (each bound once, then dropped), never from the registry globals: a pipewire-pulse
+//! client's global names only the pipewire-pulse daemon, the same for every pulse application. A node whose process is
+//! not known yet is neither listed nor linked.
 //!
 //! Capture: a stream named `dilla-application-capture` that never autoconnects (so it is never linked to a microphone, a
 //! sink or a monitor) takes 48 kHz stereo f32; each output port of the chosen process's playback nodes is linked to the
@@ -35,12 +38,31 @@ fn excluded(pid: u32, root: u32) -> bool {
     in_tree(pid, root, parent)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Node {
     serial: u64,
+    /// The node's process once its info props said it ([`Graph::resolve`]); 0 while unknown: never listed, never
+    /// linked.
     pid: u32,
     client: u32,
     label: String,
+    /// Whether the node's info event came (its registry global's props are not trusted for a process).
+    info: bool,
+    /// `application.process.id` from the node's info props.
+    info_pid: Option<u32>,
+    /// The node's info props say it came through pipewire-pulse.
+    pulse: bool,
+}
+
+/// What a client's info event said about its process.
+#[derive(Clone, Copy, Debug, Default)]
+struct ClientInfo {
+    /// `application.process.id`.
+    app: Option<u32>,
+    /// `pipewire.sec.pid`: the socket peer, which is the pipewire-pulse daemon for every pulse client.
+    sec: Option<u32>,
+    /// `client.api = "pipewire-pulse"`.
+    pulse: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -50,67 +72,137 @@ struct Port {
     channel: String,
 }
 
-/// What the registry said so far.
+/// A props lookup: a registry global's or an info event's dict (a slice of pairs in the tests).
+type Get<'a> = &'a dyn Fn(&str) -> Option<&'a str>;
+
+fn num(get: Get<'_>, key: &str) -> Option<u32> {
+    get(key).and_then(|v| v.parse::<u32>().ok())
+}
+
+const PULSE: &str = "pipewire-pulse";
+
+/// What the registry and the info events said so far.
+///
+/// A node's process comes from the *info* props only: the node's `application.process.id`, else its client's. A
+/// pipewire-pulse client's registry global carries none, and its `pipewire.sec.pid` is the pipewire-pulse daemon, the
+/// same for every pulse client (a game and Dilla's own call playback would be one app). `pipewire.sec.pid` stands in
+/// only for a native client, never for a pulse node or client.
 #[derive(Default)]
 struct Graph {
     nodes: HashMap<u32, Node>,
     ports: HashMap<u32, Port>,
-    client_pids: HashMap<u32, u32>,
+    clients: HashMap<u32, ClientInfo>,
 }
 
 impl Graph {
     fn global(&mut self, id: u32, kind: &ObjectType, props: &spa::utils::dict::DictRef) {
-        let num = |k: &str| props.get(k).and_then(|v| v.parse::<u64>().ok());
+        self.global_with(id, kind, &|k| props.get(k));
+    }
+
+    fn global_with(&mut self, id: u32, kind: &ObjectType, get: Get<'_>) {
         match kind {
-            ObjectType::Client => {
-                if let Some(pid) = num("application.process.id").or_else(|| num("pipewire.sec.pid"))
-                {
-                    let pid = u32::try_from(pid).unwrap_or(0);
-                    self.client_pids.insert(id, pid);
-                    for n in self.nodes.values_mut() {
-                        if n.client == id && n.pid == 0 {
-                            n.pid = pid;
-                        }
-                    }
-                }
-            }
-            ObjectType::Node if props.get("media.class") == Some("Stream/Output/Audio") => {
-                let client = num("client.id")
-                    .and_then(|c| u32::try_from(c).ok())
-                    .unwrap_or(0);
-                let pid = num("application.process.id")
-                    .and_then(|p| u32::try_from(p).ok())
-                    .or_else(|| self.client_pids.get(&client).copied())
-                    .unwrap_or(0);
-                let label = props
-                    .get("application.name")
-                    .or_else(|| props.get("node.description"))
+            ObjectType::Node if get("media.class") == Some("Stream/Output/Audio") => {
+                let label = get("application.name")
+                    .or_else(|| get("node.description"))
                     .unwrap_or("")
                     .to_owned();
-                self.nodes.insert(
-                    id,
-                    Node {
-                        serial: num("object.serial").unwrap_or(0),
-                        pid,
-                        client,
-                        label,
-                    },
-                );
+                let serial = get("object.serial")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let n = self.nodes.entry(id).or_default();
+                n.serial = serial;
+                n.client = num(get, "client.id").unwrap_or(0);
+                n.label = label;
+                self.resolve(id);
             }
             ObjectType::Port => {
-                if let Some(node) = num("node.id").and_then(|n| u32::try_from(n).ok()) {
+                if let Some(node) = num(get, "node.id") {
                     self.ports.insert(
                         id,
                         Port {
                             node,
-                            output: props.get("port.direction") == Some("out"),
-                            channel: props.get("audio.channel").unwrap_or("").to_owned(),
+                            output: get("port.direction") == Some("out"),
+                            channel: get("audio.channel").unwrap_or("").to_owned(),
                         },
                     );
                 }
             }
             _ => {}
         }
+    }
+
+    /// A playback node's info event.
+    fn node_info(&mut self, id: u32, get: Get<'_>) {
+        let Some(n) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        n.info = true;
+        n.info_pid = num(get, "application.process.id").filter(|&p| p != 0);
+        n.pulse = get("client.api") == Some(PULSE);
+        self.resolve(id);
+    }
+
+    /// A playback node's client's info event.
+    fn client_info(&mut self, id: u32, get: Get<'_>) {
+        self.clients.insert(
+            id,
+            ClientInfo {
+                app: num(get, "application.process.id").filter(|&p| p != 0),
+                sec: num(get, "pipewire.sec.pid").filter(|&p| p != 0),
+                pulse: get("client.api") == Some(PULSE),
+            },
+        );
+        let ids: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.client == id)
+            .map(|(&i, _)| i)
+            .collect();
+        for i in ids {
+            self.resolve(i);
+        }
+    }
+
+    /// Every process the info props name for `n`, in order: its own, its client's, and a native client's socket peer.
+    fn claimed(&self, n: &Node) -> impl Iterator<Item = u32> + use<> {
+        let c = self.clients.get(&n.client).copied().unwrap_or_default();
+        let sec = c.sec.filter(|_| !n.pulse && !c.pulse);
+        [n.info_pid, c.app, sec].into_iter().flatten()
+    }
+
+    /// Sets `id`'s process: the first [`Graph::claimed`] once its info came, else 0.
+    fn resolve(&mut self, id: u32) {
+        let pid = match self.nodes.get(&id) {
+            Some(n) if n.info => self.claimed(n).next().unwrap_or(0),
+            _ => 0,
+        };
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.pid = pid;
+        }
+    }
+
+    /// Whether any process the info props name for `n` is in Dilla's tree (`root`), whatever the others say.
+    fn own(&self, n: &Node, root: u32) -> bool {
+        self.claimed(n).any(|p| excluded(p, root))
+    }
+
+    /// Forgets the playback nodes the info props place in Dilla's tree (`root`), and says which they were.
+    fn drop_own(&mut self, root: u32) -> Vec<u32> {
+        let own: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| (n.pid != 0 && excluded(n.pid, root)) || self.own(n, root))
+            .map(|(&i, _)| i)
+            .collect();
+        for i in &own {
+            self.nodes.remove(i);
+        }
+        own
+    }
+
+    /// Playback nodes whose process is not known yet.
+    fn unresolved(&self) -> usize {
+        self.nodes.values().filter(|n| n.pid == 0).count()
     }
 
     /// One source per process that plays, Dilla's tree (`root`) left out; the lowest serial names it.
@@ -121,7 +213,7 @@ impl Graph {
             if n.pid == 0 || excluded_pids.contains(&n.pid) {
                 continue;
             }
-            if excluded(n.pid, root) {
+            if excluded(n.pid, root) || self.own(n, root) {
                 excluded_pids.insert(n.pid);
                 continue;
             }
@@ -137,6 +229,8 @@ impl Graph {
                 }
             }
         }
+        // A process one of whose streams claims Dilla's tree is left out whole, whichever node came first.
+        by_pid.retain(|pid, _| !excluded_pids.contains(pid));
         let mut out: Vec<AppSource> = by_pid.into_values().collect();
         out.sort_by_key(|s| s.serial);
         out
@@ -170,6 +264,124 @@ impl Graph {
         }
         out.sort_unstable();
         out
+    }
+}
+
+/// A proxy bound for its info event, kept until it came (held only for its lifetime, never read).
+#[allow(dead_code)]
+enum Bound {
+    Node(pw::node::Node, pw::node::NodeListener),
+    Client(pw::client::Client, pw::client::ClientListener),
+}
+
+/// Binds each playback node and its client for their info props (the true process, [`Graph`]) and drops each proxy
+/// once its info came ([`Infos::tidy`]). Nothing else is bound.
+struct Infos {
+    registry: pw::registry::RegistryRc,
+    graph: Rc<RefCell<Graph>>,
+    /// Bound globals; `None` once the info came and the proxy went (never bound again until the id is removed).
+    bound: RefCell<HashMap<u32, Option<Bound>>>,
+    done: Rc<RefCell<Vec<u32>>>,
+    /// Called after an info event changed the graph.
+    changed: Rc<dyn Fn()>,
+}
+
+impl Infos {
+    fn new(
+        registry: pw::registry::RegistryRc,
+        graph: Rc<RefCell<Graph>>,
+        changed: Rc<dyn Fn()>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            registry,
+            graph,
+            bound: RefCell::default(),
+            done: Rc::default(),
+            changed,
+        })
+    }
+
+    /// After [`Graph::global`]: a playback node is bound, and its client.
+    fn global(&self, global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>) {
+        let Some(client) = self.graph.borrow().nodes.get(&global.id).map(|n| n.client) else {
+            return;
+        };
+        if !self.bound.borrow().contains_key(&global.id) {
+            match self.registry.bind::<pw::node::Node, _>(global) {
+                Ok(node) => {
+                    let (graph, done, changed, id) = (
+                        self.graph.clone(),
+                        self.done.clone(),
+                        self.changed.clone(),
+                        global.id,
+                    );
+                    let listener = node
+                        .add_listener_local()
+                        .info(move |info| {
+                            match info.props() {
+                                Some(props) => graph.borrow_mut().node_info(id, &|k| props.get(k)),
+                                None => graph.borrow_mut().node_info(id, &|_| None),
+                            }
+                            done.borrow_mut().push(id);
+                            changed();
+                        })
+                        .register();
+                    self.bound
+                        .borrow_mut()
+                        .insert(global.id, Some(Bound::Node(node, listener)));
+                }
+                Err(e) => log::debug!("app audio: a playback stream could not be bound: {e}"),
+            }
+        }
+        if client != 0 && !self.bound.borrow().contains_key(&client) {
+            let object = pw::registry::GlobalObject::<&spa::utils::dict::DictRef> {
+                id: client,
+                permissions: pw::permissions::PermissionFlags::empty(),
+                type_: ObjectType::Client,
+                version: 0,
+                props: None,
+            };
+            match self.registry.bind::<pw::client::Client, _>(&object) {
+                Ok(proxy) => {
+                    let (graph, done, changed) =
+                        (self.graph.clone(), self.done.clone(), self.changed.clone());
+                    let listener = proxy
+                        .add_listener_local()
+                        .info(move |info| {
+                            match info.props() {
+                                Some(props) => {
+                                    graph.borrow_mut().client_info(client, &|k| props.get(k));
+                                }
+                                None => graph.borrow_mut().client_info(client, &|_| None),
+                            }
+                            done.borrow_mut().push(client);
+                            changed();
+                        })
+                        .register();
+                    self.bound
+                        .borrow_mut()
+                        .insert(client, Some(Bound::Client(proxy, listener)));
+                }
+                Err(e) => log::debug!("app audio: a playback client could not be bound: {e}"),
+            }
+        }
+    }
+
+    /// Drops the proxies whose info came (outside their own callbacks).
+    fn tidy(&self) {
+        let done: Vec<u32> = self.done.borrow_mut().drain(..).collect();
+        let mut bound = self.bound.borrow_mut();
+        for id in done {
+            if let Some(slot) = bound.get_mut(&id) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// A global went away: its proxy and its client record go too (ids are reused).
+    fn remove(&self, id: u32) {
+        self.bound.borrow_mut().remove(&id);
+        self.graph.borrow_mut().clients.remove(&id);
     }
 }
 
@@ -242,20 +454,29 @@ pub(super) fn sources(root: u32) -> Result<Vec<AppSource>, AppAudioError> {
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(server)?;
     let context = pw::context::ContextRc::new(&mainloop, None).map_err(server)?;
     let core = context.connect_rc(None).map_err(server)?;
-    let registry = core.get_registry().map_err(server)?;
+    let registry = core.get_registry_rc().map_err(server)?;
     let graph = Rc::new(RefCell::new(Graph::default()));
-    let g = graph.clone();
+    let infos = Infos::new(registry.clone(), graph.clone(), Rc::new(|| {}));
+    let (g, i) = (graph.clone(), infos.clone());
     let _listener = registry
         .add_listener_local()
         .global(move |global| {
             if let Some(props) = global.props {
                 g.borrow_mut().global(global.id, &global.type_, props);
             }
+            i.global(global);
         })
         .register();
+    // The first roundtrip lists the graph (and binds the playback nodes and their clients); the second brings their
+    // info events.
     roundtrip(&mainloop, &core)?;
-    let out = graph.borrow().sources(root);
-    Ok(out)
+    roundtrip(&mainloop, &core)?;
+    let g = graph.borrow();
+    let unresolved = g.unresolved();
+    if unresolved > 0 {
+        log::debug!("app audio: {unresolved} playback streams without a known process");
+    }
+    Ok(g.sources(root))
 }
 
 pub(super) fn start(
@@ -345,17 +566,16 @@ fn run(
     let registry = core.get_registry_rc().map_err(server)?;
     let graph = Rc::new(RefCell::new(Graph::default()));
     let own = Rc::new(Cell::new(None::<u32>));
-    let linked = Rc::new(RefCell::new(BTreeSet::<(u32, u32, u32, u32)>::new()));
-    let links: Rc<RefCell<Vec<pw::link::Link>>> = Rc::default();
+    type Key = (u32, u32, u32, u32);
+    let links: Rc<RefCell<HashMap<Key, pw::link::Link>>> = Rc::default();
     let failed = Rc::new(Cell::new(None::<AppAudioError>));
     let (pid, serial) = (source.pid, source.serial);
 
     // Links every wanted (output, input) pair not linked yet.
     let link_all = {
-        let (graph, own, linked, links, core, failed, mainloop) = (
+        let (graph, own, links, core, failed, mainloop) = (
             graph.clone(),
             own.clone(),
-            linked.clone(),
             links.clone(),
             core.clone(),
             failed.clone(),
@@ -364,13 +584,11 @@ fn run(
         Rc::new(move || {
             let Some(own) = own.get() else { return };
             let wanted = graph.borrow().wanted_links(pid, own);
-            for (out_node, out_port, in_node, in_port) in wanted {
-                if !linked
-                    .borrow_mut()
-                    .insert((out_node, out_port, in_node, in_port))
-                {
+            for key in wanted {
+                if links.borrow().contains_key(&key) {
                     continue;
                 }
+                let (out_node, out_port, in_node, in_port) = key;
                 let props = pw::properties::properties! {
                     "link.output.node" => out_node.to_string(),
                     "link.output.port" => out_port.to_string(),
@@ -379,7 +597,9 @@ fn run(
                     "object.linger" => "false",
                 };
                 match core.create_object::<pw::link::Link>("link-factory", &props) {
-                    Ok(link) => links.borrow_mut().push(link),
+                    Ok(link) => {
+                        links.borrow_mut().insert(key, link);
+                    }
                     Err(e) => {
                         failed.set(Some(server(e)));
                         mainloop.quit();
@@ -390,32 +610,45 @@ fn run(
         })
     };
 
+    // A node the info props place in Dilla's own tree is never linked, whatever its registry global said, and a link
+    // already made to it goes (a non-lingering link goes with its proxy); then every wanted link is made.
+    let settle: Rc<dyn Fn()> = {
+        let (graph, links, link_all) = (graph.clone(), links.clone(), link_all.clone());
+        Rc::new(move || {
+            let gone = graph.borrow_mut().drop_own(root);
+            if !gone.is_empty() {
+                links
+                    .borrow_mut()
+                    .retain(|(out_node, ..), _| !gone.contains(out_node));
+            }
+            link_all();
+        })
+    };
+    let infos = Infos::new(registry.clone(), graph.clone(), settle.clone());
+
     let _registry_listener = {
-        let (graph, link_all) = (graph.clone(), link_all.clone());
-        let (graph_rm, mainloop_rm) = (graph.clone(), mainloop.clone());
+        let (graph, settle, infos) = (graph.clone(), settle.clone(), infos.clone());
+        let (graph_rm, mainloop_rm, infos_rm) = (graph.clone(), mainloop.clone(), infos.clone());
         registry
             .add_listener_local()
             .global(move |global| {
                 if let Some(props) = global.props {
                     graph.borrow_mut().global(global.id, &global.type_, props);
-                    // A node of Dilla's own tree is never linked, whatever pid it claims.
-                    let mut g = graph.borrow_mut();
-                    if let Some(n) = g.nodes.get(&global.id)
-                        && n.pid != 0
-                        && excluded(n.pid, root)
-                    {
-                        g.nodes.remove(&global.id);
-                    }
                 }
-                link_all();
+                infos.global(global);
+                infos.tidy();
+                settle();
             })
             .global_remove(move |id| {
-                let mut g = graph_rm.borrow_mut();
-                if g.nodes.get(&id).is_some_and(|n| n.serial == serial) {
-                    mainloop_rm.quit();
+                {
+                    let mut g = graph_rm.borrow_mut();
+                    if g.nodes.get(&id).is_some_and(|n| n.serial == serial) {
+                        mainloop_rm.quit();
+                    }
+                    g.nodes.remove(&id);
+                    g.ports.remove(&id);
                 }
-                g.nodes.remove(&id);
-                g.ports.remove(&id);
+                infos_rm.remove(id);
             })
             .register()
     };
@@ -510,8 +743,11 @@ fn run(
         )
         .map_err(server)?;
 
-    // The chosen stream must be there: one roundtrip lists the graph.
+    // The chosen stream must be there, its process known: one roundtrip lists the graph (and binds the playback nodes
+    // and their clients), a second brings their info events.
     roundtrip(&mainloop, &core)?;
+    roundtrip(&mainloop, &core)?;
+    infos.tidy();
     let present = graph
         .borrow()
         .nodes
@@ -523,9 +759,10 @@ fn run(
     let _ = ready.send(Ok(()));
     *started = true;
 
-    // Every 100 ms: stop when asked.
-    let l = mainloop.clone();
+    // Every 100 ms: drop the proxies whose info came, and stop when asked.
+    let (l, i) = (mainloop.clone(), infos.clone());
     let timer = mainloop.loop_().add_timer(move |_| {
+        i.tidy();
         if stop.load(Ordering::Acquire) {
             l.quit();
         }
@@ -559,9 +796,180 @@ mod tests {
         Node {
             serial,
             pid,
-            client: 0,
             label: label.to_owned(),
+            info: true,
+            info_pid: Some(pid).filter(|&p| p != 0),
+            ..Node::default()
         }
+    }
+
+    /// Feeds `pairs` to `f` as a props dict.
+    fn with(pairs: &[(&str, &str)], f: impl FnOnce(Get<'_>)) {
+        let get = |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        f(&get);
+    }
+
+    fn props<'a>(pairs: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        pairs.to_vec()
+    }
+
+    /// A pulse playback node's registry global: no `application.process.id`, as pipewire-pulse announces it.
+    fn pulse_node(g: &mut Graph, id: u32, serial: u32, client: u32, name: &str) {
+        let (serial, client) = (serial.to_string(), client.to_string());
+        with(
+            &props(&[
+                ("media.class", "Stream/Output/Audio"),
+                ("object.serial", &serial),
+                ("client.id", &client),
+                ("application.name", name),
+            ]),
+            |get| g.global_with(id, &ObjectType::Node, get),
+        );
+        for (port, channel) in [(id * 10, "FL"), (id * 10 + 1, "FR")] {
+            let node = id.to_string();
+            with(
+                &props(&[
+                    ("node.id", &node),
+                    ("port.direction", "out"),
+                    ("audio.channel", channel),
+                ]),
+                |get| g.global_with(port, &ObjectType::Port, get),
+            );
+        }
+    }
+
+    /// A pulse client's info: its true process, and the daemon's socket pid.
+    fn pulse_client_info(g: &mut Graph, id: u32, pid: u32) {
+        let pid = pid.to_string();
+        with(
+            &props(&[
+                ("client.api", PULSE),
+                ("application.process.id", &pid),
+                ("pipewire.sec.pid", DAEMON),
+            ]),
+            |get| g.client_info(id, get),
+        );
+    }
+
+    /// A pulse node's info: its true process.
+    fn pulse_node_info(g: &mut Graph, id: u32, pid: u32) {
+        let pid = pid.to_string();
+        with(
+            &props(&[("client.api", PULSE), ("application.process.id", &pid)]),
+            |get| g.node_info(id, get),
+        );
+    }
+
+    /// Our capture stream (node 99): two inputs.
+    fn capture_inputs(g: &mut Graph) {
+        g.ports.insert(7, port(99, false, "FL"));
+        g.ports.insert(8, port(99, false, "FR"));
+    }
+
+    const DAEMON: &str = "2056";
+    const GAME: u32 = 2_120_015;
+
+    /// The reported bug: Path of Exile (Wine) and Dilla's own call playback both play through pipewire-pulse, whose
+    /// registry globals carry no `application.process.id` and whose clients share the daemon's `pipewire.sec.pid`.
+    /// The info props tell them apart: only the game is listed, and only its ports are linked.
+    #[test]
+    fn pulse_clients_are_told_apart_by_their_info_props() {
+        let me = std::process::id();
+        let mut g = Graph::default();
+        pulse_node(&mut g, 107, 500, 104, "PathOfExileSteam.exe");
+        pulse_node(&mut g, 190, 400, 175, "cpal-pulseaudio");
+        // The registry globals alone name no process: nothing is listed yet.
+        assert!(g.sources(me).is_empty());
+        pulse_client_info(&mut g, 104, GAME);
+        pulse_client_info(&mut g, 175, me);
+        pulse_node_info(&mut g, 107, GAME);
+        pulse_node_info(&mut g, 190, me);
+        assert_eq!(
+            g.sources(me),
+            vec![AppSource {
+                serial: 500,
+                pid: GAME,
+                label: "PathOfExileSteam.exe".to_owned()
+            }]
+        );
+        assert!(
+            g.sources(me).iter().all(|s| s.pid.to_string() != DAEMON),
+            "never the pipewire-pulse daemon"
+        );
+        capture_inputs(&mut g);
+        assert_eq!(
+            g.wanted_links(GAME, 99),
+            vec![(107, 1070, 99, 7), (107, 1071, 99, 8)]
+        );
+        assert_eq!(g.drop_own(me), vec![190]);
+        assert!(!g.nodes.contains_key(&190));
+    }
+
+    /// Fail closed: a node whose info has not come is neither listed nor linked, even when its client's info is known;
+    /// a pulse client's `pipewire.sec.pid` (the daemon) never stands in for a process.
+    #[test]
+    fn a_node_without_info_is_neither_listed_nor_linked() {
+        let me = std::process::id();
+        let mut g = Graph::default();
+        pulse_node(&mut g, 107, 500, 104, "Game");
+        pulse_client_info(&mut g, 104, GAME);
+        capture_inputs(&mut g);
+        assert!(g.sources(me).is_empty());
+        assert!(g.wanted_links(GAME, 99).is_empty());
+        assert_eq!(g.unresolved(), 1);
+        // A pulse client whose info names no application: its daemon pid is not used.
+        pulse_node(&mut g, 108, 501, 105, "Other");
+        with(
+            &props(&[("client.api", PULSE), ("pipewire.sec.pid", DAEMON)]),
+            |get| g.client_info(105, get),
+        );
+        with(&props(&[("client.api", PULSE)]), |get| {
+            g.node_info(108, get)
+        });
+        assert!(g.sources(me).is_empty());
+        let daemon: u32 = DAEMON.parse().unwrap();
+        assert!(g.wanted_links(daemon, 99).is_empty());
+        // The first node's info arrives: now it is listed and linked.
+        pulse_node_info(&mut g, 107, GAME);
+        assert_eq!(g.sources(me).len(), 1);
+        assert_eq!(g.wanted_links(GAME, 99).len(), 2);
+        // A native client's socket pid still names its process when nothing else does.
+        with(
+            &props(&[
+                ("media.class", "Stream/Output/Audio"),
+                ("object.serial", "502"),
+                ("client.id", "106"),
+            ]),
+            |get| g.global_with(109, &ObjectType::Node, get),
+        );
+        with(&props(&[]), |get| g.node_info(109, get));
+        with(&props(&[("pipewire.sec.pid", "4242")]), |get| {
+            g.client_info(106, get)
+        });
+        assert_eq!(g.nodes[&109].pid, 4242);
+    }
+
+    /// Belt and braces: a node whose info props name a process of Dilla's tree is left out of the list and dropped
+    /// from the capture, even when the other claims (its client's) name another process.
+    #[test]
+    fn a_node_whose_info_names_dilla_is_excluded() {
+        let me = std::process::id();
+        let mut g = Graph::default();
+        pulse_node(&mut g, 107, 500, 104, "Mixed");
+        // Its client claims another process; the node's own info names this one.
+        pulse_client_info(&mut g, 104, GAME);
+        pulse_node_info(&mut g, 107, me);
+        assert!(g.sources(me).is_empty());
+        // The client's claim names Dilla while the node's names another process: still out.
+        let mut g2 = Graph::default();
+        pulse_node(&mut g2, 107, 500, 104, "Mixed");
+        pulse_client_info(&mut g2, 104, me);
+        pulse_node_info(&mut g2, 107, GAME);
+        assert_eq!(g2.nodes[&107].pid, GAME);
+        assert!(g2.sources(me).is_empty());
+        assert_eq!(g2.drop_own(me), vec![107]);
+        capture_inputs(&mut g2);
+        assert!(g2.wanted_links(GAME, 99).is_empty());
     }
 
     /// Only the chosen process's output ports are linked, channel to channel (a mono port to both inputs); another
