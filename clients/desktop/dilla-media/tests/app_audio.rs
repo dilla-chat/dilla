@@ -10,6 +10,9 @@
 //! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes, unless
 //! `DILLA_REQUIRE_PIPEWIRE=1` is set (the Linux CI job starts a PipeWire session and sets it): then it fails.
 //!
+//! - Linux only (pipewire-pulse): `pulse_playback_of_dillas_own_tree_is_never_listed_or_captured` and
+//!   `dillas_in_process_cpal_pulse_stream_is_never_listed_or_captured`, ignored, need `paplay` and pipewire-pulse;
+//!   without them they say so and pass (unless `DILLA_REQUIRE_PIPEWIRE=1`).
 //! - Windows only (WASAPI process loopback): `captures_a_tone_from_a_child_process`, ignored, for a manual run on a
 //!   Windows machine with an audio endpoint.
 //! - macOS only (CoreAudio process taps, 14.2+): `captures_a_tone_from_afplay` and
@@ -255,19 +258,257 @@ fn no_source_slot_sends_nothing() {
     router.end(&media);
 }
 
-/// The strongest frequency of `mono` (48 kHz) between 100 and 2000 Hz, in 5 Hz steps (Goertzel).
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn peak_hz(mono: &[f32]) -> f64 {
-    let power = |hz: f64| {
-        let k = 2.0 * (std::f64::consts::TAU * hz / 48_000.0).cos();
-        let (mut s1, mut s2) = (0.0f64, 0.0f64);
-        for &x in mono {
-            let s0 = f64::from(x) + k * s1 - s2;
-            s2 = s1;
-            s1 = s0;
+/// The pulse tests' setup: a PipeWire session with pipewire-pulse, `paplay`, and a null sink to play into (so nothing is
+/// heard in the room). `None` (after saying why) where any is missing.
+#[cfg(target_os = "linux")]
+fn pulse_session() -> Option<NullSink> {
+    use std::process::Command;
+    if dilla_media::app_audio::sources().is_err() {
+        pipewire_missing("no PipeWire session here");
+        return None;
+    }
+    let pulse = Command::new("pactl")
+        .arg("info")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("on PipeWire"));
+    if !pulse || Command::new("paplay").arg("--version").output().is_err() {
+        pipewire_missing("no pipewire-pulse (or no paplay) here");
+        return None;
+    }
+    let sink = NullSink::load();
+    if sink.is_none() {
+        pipewire_missing("no pactl / null sink here");
+    }
+    sink
+}
+
+/// The pipewire-pulse daemon's pids: the `pipewire.sec.pid` every pulse client's registry global names.
+#[cfg(target_os = "linux")]
+fn pulse_daemon_pids() -> Vec<u32> {
+    std::process::Command::new("pgrep")
+        .args(["-x", "pipewire-pulse"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A `paplay` outside this process's tree (a shell starts it in the background and exits, so it is reparented), killed
+/// when dropped.
+#[cfg(target_os = "linux")]
+struct OutsidePaplay(u32);
+
+#[cfg(target_os = "linux")]
+impl OutsidePaplay {
+    fn start(sink: &str, file: &std::path::Path) -> OutsidePaplay {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("paplay --device=\"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
+            .args(["sh", sink])
+            .arg(file)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .expect("sh");
+        OutsidePaplay(
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .expect("a pid"),
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for OutsidePaplay {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .arg(self.0.to_string())
+            .status();
+    }
+}
+
+/// Waits for `other` to be listed under its own pid; every list on the way names neither a pid of `forbidden` (Dilla's
+/// tree) nor the pipewire-pulse daemon.
+#[cfg(target_os = "linux")]
+fn listed_by_own_pid(other: u32, forbidden: &[u32]) -> dilla_media::app_audio::AppSource {
+    let daemon = pulse_daemon_pids();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = dilla_media::app_audio::sources().unwrap();
+        assert!(
+            list.iter().all(|s| !forbidden.contains(&s.pid)),
+            "never Dilla's own tree: {list:?}"
+        );
+        assert!(
+            list.iter().all(|s| !daemon.contains(&s.pid)),
+            "never the pipewire-pulse daemon (every pulse client's socket pid): {list:?}"
+        );
+        if let Some(s) = list.iter().find(|s| s.pid == other) {
+            return s.clone();
         }
-        s1 * s1 + s2 * s2 - k * s1 * s2
+        assert!(
+            Instant::now() < deadline,
+            "the outside pulse player never appeared by its own pid: {list:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Captures `source` for three seconds and asserts it hears its 440 Hz and not our own 1000 Hz (the power at 1000 Hz
+/// under a thousandth of the power at 440 Hz) in the last two.
+#[cfg(target_os = "linux")]
+fn hears_only_440(source: &dilla_media::app_audio::AppSource) {
+    use std::sync::{Arc, Mutex};
+    let mono = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let sink_frames = mono.clone();
+    let capture = dilla_media::app_audio::start(
+        source,
+        Box::new(move |frame: Vec<f32>| {
+            sink_frames
+                .lock()
+                .unwrap()
+                .extend(frame.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) / 2.0));
+        }),
+        Box::new(|| {}),
+    )
+    .expect("capture");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while mono.lock().unwrap().len() < 144_000 {
+        assert!(
+            Instant::now() < deadline,
+            "three seconds of sound never came"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(capture);
+    let samples = mono.lock().unwrap();
+    let window = &samples[48_000..144_000];
+    let peak = peak_hz(window);
+    let (at_440, at_1000) = (power_at(window, 440.0), power_at(window, 1000.0));
+    eprintln!("captured the outside pulse player: peak {peak} Hz");
+    assert!((peak - 440.0).abs() <= 20.0, "peak at {peak} Hz");
+    assert!(
+        at_1000 < at_440 / 1000.0,
+        "our own 1000 Hz playback leaked into the capture ({at_1000} vs {at_440})"
+    );
+}
+
+/// The reported bug (desktop alpha.36): pipewire-pulse clients carry no `application.process.id` in their registry
+/// globals and all share the pipewire-pulse daemon's `pipewire.sec.pid`, so a shared game and Dilla's own call playback
+/// became one app. Two `paplay` pulse clients play into a null sink: one is this test process's child (Dilla's tree),
+/// playing 1000 Hz; the other runs outside the tree, playing 440 Hz. The list names the outside player by its own pid
+/// and nothing of this tree, never the daemon; capturing it hears 440 Hz and never the 1000 Hz of our own.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a PipeWire session with pipewire-pulse (paplay, pactl)"]
+fn pulse_playback_of_dillas_own_tree_is_never_listed_or_captured() {
+    use std::process::{Command, Stdio};
+
+    let Some(sink) = pulse_session() else { return };
+    let (low, high) = (scratch("pulse-440.wav"), scratch("pulse-1000.wav"));
+    sine_wav(&low, 440.0, 60);
+    sine_wav(&high, 1000.0, 60);
+    // Our own: a direct child, so in this process's tree.
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let own = Child(
+        Command::new("paplay")
+            .arg(format!("--device={}", sink.name))
+            .arg(&high)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("paplay"),
+    );
+    let other = OutsidePaplay::start(&sink.name, &low);
+    let source = listed_by_own_pid(other.0, &[std::process::id(), own.0.id()]);
+    hears_only_440(&source);
+    drop(own);
+    drop(other);
+    let _ = std::fs::remove_dir_all(low.parent().unwrap());
+}
+
+/// The reported case itself (fix round 1, I1): Dilla's own call playback is a cpal stream on the pulseaudio host (the
+/// desktop's `cpal::default_host()` on Linux, devices.rs) inside Dilla's process, the root of its tree, named
+/// `cpal-pulseaudio-<pid>`. This test process opens exactly that, playing 1000 Hz into a null sink, while a `paplay`
+/// outside its tree plays 440 Hz (a direct child would be Dilla's tree and left out, so it is reparented). The list
+/// names the player by its own pid, never this process and never the pipewire-pulse daemon; capturing the player
+/// hears only its 440 Hz: the in-process stream is never linked.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a PipeWire session with pipewire-pulse (paplay, pactl)"]
+fn dillas_in_process_cpal_pulse_stream_is_never_listed_or_captured() {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let Some(sink) = pulse_session() else { return };
+    let host = match cpal::host_from_id(cpal::HostId::PulseAudio) {
+        Ok(host) => host,
+        Err(e) => {
+            pipewire_missing(&format!("no cpal pulseaudio host here ({e})"));
+            return;
+        }
     };
+    let wanted = format!("pulseaudio:{}", sink.name);
+    let device = host
+        .output_devices()
+        .expect("pulse output devices")
+        .find(|d| d.id().is_ok_and(|id| id.to_string() == wanted))
+        .expect("the null sink as a cpal pulse device");
+    let mut phase = 0.0f64;
+    let stream = device
+        .build_output_stream::<f32, _, _>(
+            cpal::StreamConfig {
+                channels: 2,
+                sample_rate: 48_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                for frame in data.chunks_mut(2) {
+                    let v = (phase * std::f64::consts::TAU).sin() as f32 * 0.4;
+                    phase = (phase + 1000.0 / 48_000.0).fract();
+                    frame.fill(v);
+                }
+            },
+            |e| eprintln!("the in-process pulse stream: {e}"),
+            Some(Duration::from_secs(5)),
+        )
+        .expect("an in-process cpal pulse stream");
+    stream.play().expect("play");
+
+    let low = scratch("cpal-440.wav");
+    sine_wav(&low, 440.0, 60);
+    let other = OutsidePaplay::start(&sink.name, &low);
+    let source = listed_by_own_pid(other.0, &[std::process::id()]);
+    hears_only_440(&source);
+    drop(stream);
+    drop(other);
+    let _ = std::fs::remove_dir_all(low.parent().unwrap());
+}
+
+/// The power of `mono` (48 kHz) at `hz` (Goertzel).
+fn power_at(mono: &[f32], hz: f64) -> f64 {
+    let k = 2.0 * (std::f64::consts::TAU * hz / 48_000.0).cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for &x in mono {
+        let s0 = f64::from(x) + k * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    s1 * s1 + s2 * s2 - k * s1 * s2
+}
+
+/// The strongest frequency of `mono` (48 kHz) between 100 and 2000 Hz, in 5 Hz steps (Goertzel).
+fn peak_hz(mono: &[f32]) -> f64 {
+    let power = |hz: f64| power_at(mono, hz);
     (20..=400)
         .map(|step| f64::from(step) * 5.0)
         .map(|hz| (hz, power(hz)))
