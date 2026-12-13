@@ -953,6 +953,18 @@ fn prepare_refuses_taken_name() {
     assert_eq!(prepare(&mut alice, "   "), Err("E_ASSET_META"));
 }
 
+/// Task 8: an unsent add whose `PUT` or confirm failed is discarded, and its name is free again; a
+/// second discard drops nothing.
+#[test]
+fn discard_frees_an_unsent_name() {
+    let (_, _relay, mut alice, _bob, _) = trusted();
+    let (asset_id, _, _) = prepare(&mut alice, "Tada").expect("a free name");
+    assert_eq!(prepare(&mut alice, "tada"), Err("E_ASSET_NAME_TAKEN"));
+    assert!(alice.core.asset_discard(&asset_id).unwrap());
+    assert!(!alice.core.asset_discard(&asset_id).unwrap());
+    prepare(&mut alice, "tada").expect("the name is free again");
+}
+
 /// Rule 1: a row that is not class 5, or that carries another `authenticated_data`, is dropped
 /// whole; a snapshot request is reported for Task 3.
 #[test]

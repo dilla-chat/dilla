@@ -1311,6 +1311,24 @@ impl ClientCore {
         )
     }
 
+    /// Drops this device's prepared add of `asset_id` while it is still unsent: the caller's `PUT` or
+    /// confirm failed, so there is nothing to retry and the name it held is free again (the asset
+    /// outbox's unsent entries count in `asset_prepare_sound`'s name check). A sent add, or none, is
+    /// left alone: answers whether an entry was dropped.
+    pub fn asset_discard(&mut self, asset_id: &[u8; 16]) -> Result<bool, ClientError> {
+        self.own()?;
+        let id = *asset_id;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                Ok(c.execute(
+                    "DELETE FROM app_asset_outbox WHERE asset_id=?1 AND sent=0",
+                    [id.as_slice()],
+                )? > 0)
+            })
+            .map_err(Into::into)
+        })
+    }
+
     /// The community's catalog: `[[asset_id, blob_id, key, nonce, size, name, icon, duration_ms,
     /// uploader_user, created_ts, suffix]]` in reference-list order. `suffix` is 0, or for an entry
     /// whose `name_key` an earlier entry already has, its place among them from 2 (" (2)", spec

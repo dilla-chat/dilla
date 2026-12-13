@@ -504,6 +504,7 @@ routes! {
     ConfigureBotInstallation { "configure_bot_installation", PUT, "/v1/communities/{community_id}/bot?v=2", Cbor, Body, true, [], None, Socket, Raw => Raw }
     ConfigureBotJoinRole { "configure_bot_join_role", PUT, "/v1/communities/{community_id}/bot-join-role", Cbor, Body, true, [], None, Socket, Raw => Raw }
     ConfigureSelfRoles { "configure_self_roles", PUT, "/v1/communities/{community_id}/self-roles/policy", Cbor, Body, true, [], None, Socket, Raw => Raw }
+    ConfirmAsset { "confirm_asset", POST, "/v1/communities/{community_id}/assets/{blob_id}/confirm", None, None, true, [204], None, Http, NoBody => () }
     ConfirmBlob { "confirm_blob", POST, "/v1/channels/{channel_id}/blobs/{blob_id}/confirm", None, None, true, [204], None, Http, NoBody => () }
     CreateBotWebhook { "create_bot_webhook", POST, "/v1/communities/{community_id}/bot/webhooks", Cbor, Body, true, [201], Some(4096), Socket, Raw => Raw }
     CreateChannel { "create_channel", POST, "/v1/communities/{community_id}/channels", Cbor, Body, true, [], None, Socket, Raw => Raw }
@@ -513,6 +514,7 @@ routes! {
     DeclineCall { "decline_call", POST, "/v1/calls/{call_id}/decline", Cbor, None, true, [204], None, Socket, Raw => () }
     DeleteArchiveChunk { "delete_archive_chunk", DELETE, "/v1/backups/2/{seq}?device={device}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteBan { "delete_ban", DELETE, "/v1/communities/{community_id}/bans/{user_id}", None, None, true, [], None, Socket, NoBody => () }
+    DeleteAsset { "delete_asset", DELETE, "/v1/communities/{community_id}/assets/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteBlob { "delete_blob", DELETE, "/v1/channels/{channel_id}/blobs/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteBotWebhook { "delete_bot_webhook", DELETE, "/v1/communities/{community_id}/bot/webhooks/{webhook_id}", None, None, true, [204], Some(0), Socket, NoBody => () }
     DeleteChannel { "delete_channel", DELETE, "/v1/channels/{channel_id}", None, None, true, [], None, Socket, NoBody => () }
@@ -535,6 +537,8 @@ routes! {
     GetArchiveChunk { "get_archive_chunk", GET, "/v1/backups/2/{seq}?device={device}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetArchiveManifest { "get_archive_manifest", GET, "/v1/backups/3/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBackup { "get_backup", GET, "/v1/backups/{kind}/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
+    GetAsset { "get_asset", GET, "/v1/communities/{community_id}/assets/{blob_id}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
+    GetAssetsGroup { "get_assets_group", GET, "/v1/communities/{community_id}/assets-group", None, Body, true, [], None, Http, NoBody => Raw }
     GetBlob { "get_blob", GET, "/v1/channels/{channel_id}/blobs/{blob_id}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBotCommandStatus { "get_bot_command_status", GET, "/v1/communities/{community_id}/bot/command-status", None, Body, true, [], None, Socket, NoBody => Raw }
     GetBotInstallation { "get_bot_installation", GET, "/v1/communities/{community_id}/bot", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -573,6 +577,7 @@ routes! {
     JoinCommunity { "join_community", POST, "/v1/communities/{community_id}/join", Cbor, None, true, [], None, Socket, Raw => () }
     KickMember { "kick_member", DELETE, "/v1/communities/{community_id}/members/{user_id}", None, None, true, [], None, Socket, NoBody => () }
     LeaveCommunity { "leave_community", POST, "/v1/communities/{community_id}/leave", Cbor, None, true, [], None, Socket, Raw => () }
+    ListAssets { "list_assets", GET, "/v1/communities/{community_id}/assets?kind=0", None, Body, true, [], None, Http, NoBody => Raw }
     ListBackupIndex { "list_backup_index", GET, "/v1/backups/index?after_kind={after_kind}&after_device={after_device}&after_seq={after_seq}", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
     ListBackups { "list_backups", GET, "/v1/backups", None, Body, true, [], None, Http, NoBody => Raw }
     ListBans { "list_bans", GET, "/v1/communities/{community_id}/bans", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -622,6 +627,7 @@ routes! {
     PutArchiveManifest { "put_archive_manifest", PUT, "/v1/backups/3/0", Cbor, Body, true, [], None, Http, Raw => Raw }
     PutBackup { "put_backup", PUT, "/v1/backups/{kind}/0", Cbor, Status, true, [], None, Http, Raw => Reply }
     PutBan { "put_ban", PUT, "/v1/communities/{community_id}/bans/{user_id}", Cbor, None, true, [], None, Socket, Raw => () }
+    PutAsset { "put_asset", PUT, "/v1/communities/{community_id}/assets/{blob_id}?kind=0", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutBlob { "put_blob", PUT, "/v1/channels/{channel_id}/blobs/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
     PutHistoryBlob { "put_history_blob", PUT, "/v1/channels/{channel_id}/history-blobs/{blob_id}?request={request}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }

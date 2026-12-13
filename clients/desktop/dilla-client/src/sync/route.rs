@@ -77,7 +77,8 @@ pub(crate) fn dispatch(area: Area, inner: &Arc<Inner>, f: &Frame) {
         | Area::Search
         | Area::Onboarding
         | Area::Factors
-        | Area::Instances => {}
+        | Area::Instances
+        | Area::Soundboard => {}
     }
 }
 

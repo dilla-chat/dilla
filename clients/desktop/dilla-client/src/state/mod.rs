@@ -25,6 +25,7 @@ pub mod ring;
 pub mod roles;
 pub mod search;
 pub mod server_admin;
+pub mod soundboard;
 pub mod threads;
 pub mod trust;
 pub mod unread;
@@ -207,6 +208,8 @@ pub struct AppState {
     pub ring: ring::RingState,
     /// Task 19.
     pub voice_prefs: voice_prefs::VoicePrefsState,
+    /// The soundboard plan's slice (Task 8): the catalogs, who is playing, the press notice and the volume.
+    pub soundboard: soundboard::SoundboardState,
     /// Task 20 (commands, private results, polls, reminders).
     pub bot: bot::BotState,
     /// Task 21 (Bot admin and music).

@@ -1349,6 +1349,35 @@ export class Routes {
     await this.body('DELETE', blobPath(channelId, blobId), 'write', true, { ok: [204, 404] });
   }
 
+  // ---- wire 8: the community asset references and the assets group (protocol/09 § Server assets), HTTP routes as
+  // the channel blob routes are (Task 1 ruling I1). Kind 0 (a sound) is the only kind served. ----
+
+  async putAsset(communityId: Uint8Array, blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}?kind=0`, body: stored,
+      contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
+  async confirmAsset(communityId: Uint8Array, blobId: Uint8Array): Promise<void> {
+    await this.body('POST', `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}/confirm`, 'write', true, { ok: [204] });
+  }
+  async getAsset(communityId: Uint8Array, blobId: Uint8Array, maxBytes?: number): Promise<Uint8Array | null> {
+    const response = await this.send({ method: 'GET', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}`,
+      bucket: 'read', idempotent: true, ok: [200, 404], maxBodyBytes: maxBytes, timeoutMs: null });
+    return response.status === 404 ? null : response.body;
+  }
+  async deleteAsset(communityId: Uint8Array, blobId: Uint8Array): Promise<void> {
+    await this.body('DELETE', `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}`, 'write', true, { ok: [204, 404] });
+  }
+  /** GET /v1/communities/{id}/assets?kind=0: the raw reference list, for the core's `asset_refs_ingest`. */
+  async listAssets(communityId: Uint8Array): Promise<Uint8Array> {
+    return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets?kind=0`, 'read', true);
+  }
+  /** GET /v1/communities/{id}/assets-group: `[group_id | null]`, raw. */
+  async getAssetsGroup(communityId: Uint8Array): Promise<Uint8Array> {
+    return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets-group`, 'read', true);
+  }
+
   // ---- web-3 calls (L-HTTP-100..104, L-TS-55) ----
 
   /** L-HTTP-100: the channel's call group (the live call's, else the newest open one, else null), its live call and who

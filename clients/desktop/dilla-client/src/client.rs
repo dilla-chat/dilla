@@ -391,6 +391,8 @@ impl SyncHooks for Hooks {
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
                 crate::features::profile::refresh_presence_choice(&inner);
+                // The soundboard: every community's assets group and reference list are reconciled again.
+                crate::features::soundboard::on_ready(&inner);
                 // Part C wave 4: the history requests raised while this device was away.
                 crate::features::history::share::on_ready(&inner);
                 // And the shared histories whose import may pass now.
@@ -401,6 +403,10 @@ impl SyncHooks for Hooks {
     }
     fn community_changed(&self, community: [u8; 16]) {
         let _ = self.tx.send(Update::StructureOf(CommunityId(community)));
+        // The soundboard: the references (and so the catalog) may have changed; the community is reconciled again.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_community_changed(&inner, Some(CommunityId(community)));
+        }
         // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
         // (R9: never from op 50's bits).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -472,6 +478,8 @@ impl SyncHooks for Hooks {
     /// group joined at once rather than on the list's next poll.
     fn unexpected_welcome(&self, _group: [u8; 16]) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            // It may be a community's assets group (an add raced the route read): reconciled again.
+            crate::features::soundboard::on_community_changed(&inner, None);
             let reading = inner.clone();
             drop(inner.spawn(async move { crate::features::dms::reload(&reading).await }));
         }
@@ -509,6 +517,21 @@ impl SyncHooks for Hooks {
     ) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::messages::on_delete_refused(&inner, group, msg, kind, target, code);
+        }
+    }
+    fn assets_applied(&self, assets: crate::sync::timeline::AssetsApply) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_assets_applied(&inner, assets);
+        }
+    }
+    fn sound_play(
+        &self,
+        group: [u8; 16],
+        play: crate::sync::timeline::PlayRow,
+        source: crate::sync::Source,
+    ) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_play(&inner, group, play, source);
         }
     }
 }
@@ -552,6 +575,8 @@ pub(crate) struct Inner {
     sharer: Arc<crate::features::history::share::Sharer>,
     /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
     receiver: Arc<crate::features::history::receive::Receiver>,
+    /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
+    soundboard: Arc<crate::features::soundboard::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -651,6 +676,15 @@ impl Client {
         taps: Taps,
     ) -> Result<Client, ClientError> {
         let core: CoreHandle = Arc::new(Mutex::new(open_store(&cfg, kc.as_ref())?));
+        // The soundboard's clips sit in the same encrypted store, on a connection of their own; a store that will not
+        // open one keeps them in memory for the session.
+        let clip_store = crate::store::open_side_connection(&cfg, kc.as_ref())
+            .ok()
+            .and_then(|conn| crate::features::soundboard::clips::ClipStore::open(conn).ok())
+            .unwrap_or_else(|| {
+                log::warn!("soundboard: the clip store did not open; clips are kept in memory");
+                crate::features::soundboard::clips::ClipStore::memory()
+            });
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
         // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
@@ -787,6 +821,7 @@ impl Client {
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
             receiver: Arc::default(),
+            soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -876,6 +911,11 @@ impl Client {
                 }
             }
         });
+        // The soundboard's tick (reconcile, due actions, prefetch).
+        {
+            let _enter = runtime.enter();
+            crate::features::soundboard::start(&inner);
+        }
         if !owed {
             let _enter = runtime.enter();
             link.connect();
@@ -1407,6 +1447,10 @@ impl Inner {
 
     pub(crate) fn receiver(&self) -> &Arc<crate::features::history::receive::Receiver> {
         &self.receiver
+    }
+
+    pub(crate) fn soundboard(&self) -> &Arc<crate::features::soundboard::Runtime> {
+        &self.soundboard
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {
