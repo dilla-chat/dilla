@@ -934,6 +934,9 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(LEAF_SEEN_SCHEMA)?;
     // Fix round 2: the add events beside the first sightings (`LEAF_ADDED_SCHEMA`), additive the same way.
     c.execute_batch(LEAF_ADDED_SCHEMA)?;
+    // Wire 8: the server assets catalog (`assets.rs`). Additive, with no schema bump: an older
+    // client ignores the tables.
+    c.execute_batch(super::assets::ASSETS_SCHEMA)?;
     // The outbox's insertion order (`app_outbox.queue_seq`): additive, no schema bump, no index (a group's outbox
     // is a few rows, found by `app_outbox_by_group`). Older rows keep 0 and sort first.
     if !has_column(c, "app_outbox", "queue_seq")? {

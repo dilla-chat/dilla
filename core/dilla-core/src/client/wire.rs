@@ -29,8 +29,9 @@ pub(crate) struct MessageRow {
     pub deleted: bool,
     /// The upload class the host stored (web3.7): 0 for a post, 2 for a history envelope (Part C
     /// wave 4, wire 7), 1 for every other type, `None` for a legacy row (eight elements, or a null
-    /// ninth). Wire 8's classes 3 and 4 (a sound play and stop, call groups) and 5 (an asset
-    /// message, assets groups) are never text rows.
+    /// ninth). Wire 8's class 5 is an asset message (assets groups only; `sync` refuses it in any
+    /// other group as a class mismatch); its classes 3 and 4 (a sound play and stop, call groups)
+    /// are never text rows.
     pub class: Option<u64>,
 }
 pub(crate) struct ApplyResult {
@@ -40,6 +41,9 @@ pub(crate) struct ApplyResult {
     pub new_seqs: Vec<u64>,
     pub proposals_pending: u64,
     pub flags: u8,
+    /// Wire 8: an assets group's seventh element (`client::assets::ApplyAssets`); `None` for every
+    /// other group, whose result keeps its six elements.
+    pub assets: Option<super::assets::ApplyAssets>,
 }
 pub(crate) struct ProposalItem {
     pub reference: Vec<u8>,
@@ -501,7 +505,9 @@ pub(crate) fn decode_message_rows(bytes: &[u8]) -> Result<Vec<MessageRow>, Clien
                 if deleted > 1 {
                     return Err(shape("messages", format!("deleted {deleted} at seq {seq}")));
                 }
-                if class.is_some_and(|c| c > 2) {
+                // Wire 8 adds class 5 (an asset message, assets groups); classes 3 and 4 (a
+                // sound play and stop, call groups) are still refused until plays are read.
+                if class.is_some_and(|c| c > 2 && c != 5) {
                     return Err(shape("messages", format!("class {class:?} at seq {seq}")));
                 }
                 Ok(MessageRow {
@@ -593,7 +599,7 @@ pub(crate) fn decode_send_response(bytes: &[u8]) -> Result<SendResponse, ClientE
 }
 pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     let mut e = Encoder::new();
-    e.array(6)
+    e.array(if r.assets.is_some() { 7 } else { 6 })
         .uint(u64::from(r.state))
         .uint(r.epoch)
         .uint(r.next_seq)
@@ -602,6 +608,9 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
         e.uint(*seq);
     }
     e.uint(r.proposals_pending).uint(u64::from(r.flags));
+    if let Some(assets) = &r.assets {
+        assets.encode_into(&mut e);
+    }
     e.into_vec()
 }
 pub(crate) fn protocol_message(blob: &[u8]) -> Result<ProtocolMessage, ClientError> {
@@ -933,6 +942,16 @@ mod message_row_tests {
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
         assert_eq!(code(rows(Some(Some(0)), true)), Some(E_CORE_INPUT));
         assert_eq!(code(rows(Some(Some(3)), false)), Some(E_CORE_INPUT));
+    }
+
+    /// Wire 8: class 5 is an asset message's (assets groups); 6 and up are refused.
+    #[test]
+    fn a_class_of_five_is_an_asset_row_and_six_is_a_shape_error() {
+        let row = &decode_message_rows(&rows(Some(Some(5)), false)).expect("class 5")[0];
+        assert_eq!(row.class, Some(5));
+        let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
+        assert_eq!(code(rows(Some(Some(4)), false)), Some(E_CORE_INPUT));
+        assert_eq!(code(rows(Some(Some(6)), false)), Some(E_CORE_INPUT));
     }
 
     /// Part C wave 4 (wire 7, unchanged at wire 8): class 2 is a history envelope's; `sync` checks

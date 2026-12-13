@@ -280,7 +280,7 @@ impl Runner {
                         client.signer().public().to_vec().into(),
                         &self.instance_id,
                     )),
-                    (Some(key), GroupKind::Text | GroupKind::Call) => {
+                    (Some(key), GroupKind::Text | GroupKind::Call | GroupKind::Assets) => {
                         Some(external_senders(key.clone().into(), &self.instance_id))
                     }
                     _ => None,

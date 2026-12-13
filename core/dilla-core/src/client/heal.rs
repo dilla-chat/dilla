@@ -80,7 +80,8 @@ impl ClientCore {
         }
 
         match group.kind() {
-            GroupKind::Text | GroupKind::Call => {
+            // Wire 8: an assets group heals like any group (invariant 11, spec § 1 Restore).
+            GroupKind::Text | GroupKind::Call | GroupKind::Assets => {
                 let binding = group.binding().map_err(|_| refused())?;
                 if binding.instance_id.as_bytes() != &own.instance_id
                     || binding

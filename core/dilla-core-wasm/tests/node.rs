@@ -55,7 +55,7 @@ const VECTOR_ENVELOPE_COMMITMENT: &str =
 /// wasm build proves only internal consistency: a build that silently lost an entire suite would
 /// pass. Plan B task 4 holds the equivalent golden for the wasip1 leg.
 #[cfg(feature = "vectors")]
-const EXPECTED_SUITES: [&str; 7] = [
+const EXPECTED_SUITES: [&str; 8] = [
     "envelope",
     "franking",
     "sframe",
@@ -63,6 +63,7 @@ const EXPECTED_SUITES: [&str; 7] = [
     "frames",
     "attachment",
     "rejects",
+    "assets",
 ];
 
 #[cfg(feature = "vectors")]
@@ -85,7 +86,7 @@ fn every_case_of_every_suite_holds_on_wasm() {
     let names: Vec<&str> = report.suites.iter().map(|s| s.name).collect();
     assert_eq!(
         names, EXPECTED_SUITES,
-        "the wasm build must run all seven suites, in order"
+        "the wasm build must run all eight suites, in order"
     );
 
     // Every CaseReport is one (case, field) check, so the two counters and the case rows must agree.

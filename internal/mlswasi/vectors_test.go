@@ -85,6 +85,7 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Releases Task 12 adds envelope.json's five sender_limits rows (one `accepted` field each) and its
 // message body one byte over 16000 reject: envelope 21 -> 26, rejects 104 -> 105, total 381 -> 387;
 // its fix round adds the type 0 of 16000 bytes case (3 fields): envelope 26 -> 29, total 387 -> 390.
+// Wire 8 (soundboard Task 2) adds the eighth suite, assets.json's 59 cases: total 390 -> 449.
 var wantSuiteCases = map[string]int{
 	"envelope":   29,
 	"franking":   4,
@@ -93,11 +94,12 @@ var wantSuiteCases = map[string]int{
 	"frames":     45,
 	"attachment": 14,
 	"rejects":    105,
+	"assets":     59,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 390
+const wantTotalCases = 449
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}
@@ -176,8 +178,8 @@ func TestSuiteCaseCountsMatchTheNativeAndNodeRuns(t *testing.T) {
 				suite, got, want)
 		}
 	}
-	if len(report.Suites) != 7 {
-		t.Errorf("vectors_check reported %d suites, want 7", len(report.Suites))
+	if len(report.Suites) != 8 {
+		t.Errorf("vectors_check reported %d suites, want 8", len(report.Suites))
 	}
 	if total != wantTotalCases {
 		t.Errorf("vectors_check reported %d cases in total, want %d", total, wantTotalCases)

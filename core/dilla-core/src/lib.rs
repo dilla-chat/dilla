@@ -4,6 +4,7 @@
 //! (`dilla-core-wasm`, `dilla-core-wasi`) hold the target-specific glue.
 #![forbid(unsafe_code)]
 
+pub mod assets;
 pub mod attachment;
 pub mod bot;
 pub mod cbor;

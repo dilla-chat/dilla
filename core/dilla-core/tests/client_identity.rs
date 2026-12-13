@@ -742,6 +742,11 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
         names,
         [
             "app_account_kinds",
+            // Wire 8: the server assets catalog (additive, no schema bump).
+            "app_asset_catalog",
+            "app_asset_outbox",
+            "app_asset_parked",
+            "app_asset_refs",
             "app_authority",
             "app_authority_known",
             "app_authority_mentionable",

@@ -4,7 +4,7 @@
 
 use crate::gateway::frames::{Frame, Op, Value};
 
-use super::value::{DecodeError, arr, uint};
+use super::value::{DecodeError, at_least, uint};
 
 /// engine.ts `SYNC`.
 pub const HANDSHAKE_PAGE: usize = 512;
@@ -159,7 +159,9 @@ pub struct ApplyResult {
 impl ApplyResult {
     pub fn decode(raw: &[u8]) -> Result<Self, DecodeError> {
         let v = super::value::decode(raw)?;
-        let a = arr(&v, 6)?;
+        // Wire 8: an assets group's result carries a seventh element (its catalog changes), read
+        // by soundboard Task 8; the first six are every group's.
+        let a = at_least(&v, 6)?;
         let state = uint(&a[0])?;
         if state > 4 {
             return Err(DecodeError("group state"));
@@ -306,5 +308,32 @@ mod tests {
             (2, 4, 11, vec![9, 10])
         );
         assert!(r.epoch_changed && r.own_adopted);
+    }
+
+    /// Pre-flight F21: an assets group's seven-element result still decodes; fewer than six
+    /// elements does not.
+    #[test]
+    fn apply_results_accept_trailing_elements() {
+        let six = || {
+            vec![
+                Value::Uint(2),
+                Value::Uint(4),
+                Value::Uint(11),
+                Value::Array(vec![Value::Uint(9)]),
+                Value::Uint(0),
+                Value::Uint(1),
+            ]
+        };
+        let mut seven = six();
+        seven.push(Value::Array(vec![Value::Bytes(vec![0x22; 16])]));
+        let r = ApplyResult::decode(&Value::Array(seven).encode()).unwrap();
+        assert_eq!(
+            (r.state, r.epoch, r.next_seq, r.new_seqs.clone()),
+            (2, 4, 11, vec![9])
+        );
+        assert!(r.epoch_changed && !r.own_adopted);
+        let mut five = six();
+        five.pop();
+        assert!(ApplyResult::decode(&Value::Array(five).encode()).is_err());
     }
 }

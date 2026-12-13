@@ -6,8 +6,8 @@
 
 use dilla_core::cbor::decode_strict;
 use dilla_core::vectors::{
-    run_all, run_attachment, run_envelope, run_frames, run_franking, run_identity, run_rejects,
-    run_sframe,
+    run_all, run_assets, run_attachment, run_envelope, run_frames, run_franking, run_identity,
+    run_rejects, run_sframe,
 };
 
 #[test]
@@ -16,7 +16,7 @@ fn every_suite_passes() {
     assert!(report.is_ok(), "{}", report.to_text());
     assert_eq!(report.failed, 0);
     assert!(report.passed > 0);
-    assert_eq!(report.suites.len(), 7);
+    assert_eq!(report.suites.len(), 8);
 }
 
 #[test]
@@ -64,6 +64,11 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // A `>=` here would let a vector-file reject case silently stop being run.
     let rejects = run_rejects();
     assert_eq!(rejects.cases.len(), 105);
+    // Wire 8's assets.json (soundboard Task 2): the kind-4 binding (cbor, decode), 3 signed
+    // records x 5 fields (record_cbor, signing_bytes, dsk_pub, sig, verify), 4 envelopes x 2
+    // (cbor, length), 2 plays x 2 (cbor, class), the sound blob x 4 (stored, blob_id, open, aad),
+    // the 2 MLS authenticated_data strings and its 24 rejects (2 + 15 + 8 + 4 + 4 + 2 + 24 = 59).
+    assert_eq!(run_assets().cases.len(), 59);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",
@@ -195,6 +200,7 @@ fn each_suite_reports_the_expected_number_of_cases() {
         run_frames(),
         run_attachment(),
         run_rejects(),
+        run_assets(),
     ] {
         for case in &suite.cases {
             assert!(
@@ -245,7 +251,8 @@ fn the_report_encodes_as_deterministic_cbor_and_decodes_back() {
             "identity",
             "frames",
             "attachment",
-            "rejects"
+            "rejects",
+            "assets"
         ]
     );
 }
@@ -272,6 +279,7 @@ fn to_text_names_every_suite() {
         "frames",
         "attachment",
         "rejects",
+        "assets",
     ] {
         assert!(text.contains(name), "{text}");
     }

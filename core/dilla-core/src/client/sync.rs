@@ -654,6 +654,7 @@ impl ClientCore {
                     new_seqs: vec![],
                     proposals_pending: 0,
                     flags: 1,
+                    assets: None,
                 }))
             });
             if result.is_ok() {
@@ -792,6 +793,7 @@ impl ClientCore {
             new_seqs: if changed == 1 { vec![seq] } else { vec![] },
             proposals_pending: proposals as u64,
             flags: 0,
+            assets: None,
         }))
     }
 
@@ -848,6 +850,19 @@ impl ClientCore {
         }
         // L-CORE-52: a call group's application messages are skipped, never decrypted or folded.
         let call = r.kind == super::groups::row_kind(crate::mls::GroupKind::Call);
+        // Wire 8: an assets group's application messages are asset envelopes
+        // (`assets::apply_row`), never timeline rows; its result carries a seventh element.
+        let assets_community: Option<[u8; 16]> = if super::assets::is_assets_row(r.kind) {
+            Some(r.target_id.as_slice().try_into().map_err(|_| {
+                ClientError::new(E_CORE_STORAGE, "app_groups target_id is malformed")
+            })?)
+        } else {
+            None
+        };
+        let mut assets_out = assets_community.map(|community| super::assets::ApplyAssets {
+            community,
+            ..Default::default()
+        });
         let mut next = r.next_seq as u64;
         let mut new_seqs = Vec::new();
         let mut flags = 0u8;
@@ -857,7 +872,7 @@ impl ClientCore {
                 continue;
             }
             checked("seq", seq)?;
-            let (changed, adopted, epoch_changed, stop) = self.retry_reload(id, |this| {
+            let (changed, adopted, epoch_changed, stop, contributed) = self.retry_reload(id, |this| {
                 let mut group = this.take_group(id)?.ok_or_else(absent)?;
                 let mut mls_failed = false;
                 let result = this.write(|ctx, u| {
@@ -865,6 +880,7 @@ impl ClientCore {
                     let mut adopted = false;
                     let mut epoch_changed = false;
                     let mut stop = false;
+                    let mut contributed = None;
                     match &row {
                         Row::Handshake(h) => {
                             let hs_epoch = checked("handshakes: epoch", h.epoch)?;
@@ -950,6 +966,25 @@ impl ClientCore {
                                     mls_failed = true;
                                 }
                                 Err(_) => { mls_failed = true; }
+                            }
+                        }
+                        Row::Message(m) if assets_community.is_some() => {
+                            // An own row (confirmed by `asset_send_confirm`), a deleted row or one
+                            // without a blob carries nothing to read; next_seq moves past it.
+                            if let Some(community) = assets_community
+                                && !(m.deleted
+                                    || m.blob.is_none()
+                                    || m.uploader_device == own.device_id)
+                            {
+                                let (out, failed) = super::assets::apply_row(
+                                    ctx.provider,
+                                    u,
+                                    &mut group,
+                                    &community,
+                                    m,
+                                )?;
+                                mls_failed = failed;
+                                contributed = Some(out);
                             }
                         }
                         Row::Message(m) => {
@@ -1132,9 +1167,9 @@ impl ClientCore {
                     if !stop || matches!(&row, Row::Handshake(_)) && !mls_failed {
                         u.with_conn(|c| { c.execute("UPDATE app_groups SET next_seq=?2 WHERE group_id=?1", params![id.as_slice(), seq as i64 + 1])?; Ok(()) })?;
                     }
-                    Ok((changed, adopted, epoch_changed, stop))
+                    Ok((changed, adopted, epoch_changed, stop, contributed))
                 });
-                if result.is_ok() && !mls_failed && !matches!(&result, Ok((_,_,_,true))) {
+                if result.is_ok() && !mls_failed && !matches!(&result, Ok((_,_,_,true,_))) {
                     this.keep_group(*id, group);
                 }
                 result
@@ -1144,6 +1179,9 @@ impl ClientCore {
             }
             if changed {
                 new_seqs.push(seq);
+            }
+            if let (Some(all), Some(row)) = (assets_out.as_mut(), contributed) {
+                all.merge(row);
             }
             if adopted {
                 flags |= 2;
@@ -1192,6 +1230,7 @@ impl ClientCore {
             new_seqs,
             proposals_pending: proposals,
             flags,
+            assets: assets_out,
         }))
     }
 }

@@ -44,6 +44,8 @@ ciborium   = { version = "0.2.2", default-features = false, features = ["std"] }
 serde      = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.151", optional = true }     # feature `vectors` only
 thiserror  = "2.0"
+# NFC for sound names (protocol/04 § Asset envelope, wire 8). Already in Cargo.lock (dilla-client).
+unicode-normalization = "0.1.26"
 zeroize    = { version = "1", features = ["zeroize_derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -24,7 +24,8 @@ pub const CALL_SWEEP: Duration = Duration::from_secs(10);
 /// the window (gap-8 section 3.1), so the sweep is an upper bound, not a floor.
 pub fn past_epoch_policy(kind: GroupKind) -> PastEpochDeletionPolicy {
     match kind {
-        GroupKind::Text => PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS_TEXT),
+        // Wire 8: an assets group keeps past epochs as a text group does (protocol/01: 300 s).
+        GroupKind::Text | GroupKind::Assets => PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS_TEXT),
         GroupKind::Call => PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS_CALL),
         // Structural: nothing is ever written, so nothing can be recovered.
         GroupKind::Pairing => PastEpochDeletionPolicy::MaxEpochs(0),
@@ -35,7 +36,9 @@ pub fn past_epoch_policy(kind: GroupKind) -> PastEpochDeletionPolicy {
 /// `PastEpochDeletion::delete_all().max_past_epochs(k)`: it silently ignores `k` (gap-8 3.2).
 pub fn past_epoch_sweep(kind: GroupKind) -> Option<PastEpochDeletion> {
     match kind {
-        GroupKind::Text => Some(PastEpochDeletion::older_than_duration(TEXT_SWEEP)),
+        GroupKind::Text | GroupKind::Assets => {
+            Some(PastEpochDeletion::older_than_duration(TEXT_SWEEP))
+        }
         GroupKind::Call => Some(PastEpochDeletion::older_than_duration(CALL_SWEEP)),
         GroupKind::Pairing => None,
     }
@@ -114,7 +117,8 @@ pub fn validate_staged_commit(
     let member_add = staged
         .add_proposals()
         .any(|add| !matches!(add.sender(), Sender::External(_)));
-    if member_add && matches!(kind, GroupKind::Text | GroupKind::Call) {
+    // An assets group (wire 8) takes the text-group policy (protocol/01 § The assets group).
+    if member_add && matches!(kind, GroupKind::Text | GroupKind::Call | GroupKind::Assets) {
         // NEEDS VERIFICATION item 24: protocol/01-groups.md states this rule ("`Add`: accept only
         // in `pairing` … and `interaction` groups; reject in `text` and `call`") but assigns it no
         // code — its published list is the six `E_*` strings at line 122, and
@@ -432,6 +436,11 @@ mod tests {
             past_epoch_policy(GroupKind::Call),
             PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS_CALL)
         );
+        // Wire 8: an assets group keeps them as a text group does (300 s, protocol/01).
+        assert_eq!(
+            past_epoch_policy(GroupKind::Assets),
+            PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS_TEXT)
+        );
         // Structural: nothing is ever written for a pairing group, so nothing can leak.
         assert_eq!(
             past_epoch_policy(GroupKind::Pairing),
@@ -443,6 +452,7 @@ mod tests {
     fn the_sweep_exists_only_where_past_epochs_do() {
         assert!(past_epoch_sweep(GroupKind::Text).is_some());
         assert!(past_epoch_sweep(GroupKind::Call).is_some());
+        assert!(past_epoch_sweep(GroupKind::Assets).is_some());
         assert!(past_epoch_sweep(GroupKind::Pairing).is_none());
     }
 

@@ -19,6 +19,9 @@ pub enum GroupKind {
     Text = 0,
     Call = 1,
     Pairing = 2,
+    /// Wire 8: a community's server assets group (protocol/01 § Group kinds), one per community,
+    /// `target_id` the community id again.
+    Assets = 4,
 }
 
 impl GroupKind {
@@ -32,14 +35,15 @@ impl GroupKind {
             1 => Self::Call,
             2 => Self::Pairing,
             // 3 was the Bot interaction group, gone since Bot v2 Task 23.
+            4 => Self::Assets,
             _ => return Err(ProtocolError::Binding),
         })
     }
 
-    /// Only text and call groups carry the instance as an external sender; pairing groups must not
-    /// (`E_EXTERNAL_SENDER_FORBIDDEN`).
+    /// Text, call and assets groups carry the instance as an external sender; pairing groups must
+    /// not (`E_EXTERNAL_SENDER_FORBIDDEN`).
     pub const fn has_external_sender(self) -> bool {
-        matches!(self, Self::Text | Self::Call)
+        matches!(self, Self::Text | Self::Call | Self::Assets)
     }
 
     pub const fn media_version(self) -> u64 {
@@ -263,13 +267,17 @@ mod tests {
         assert!(GroupKind::Text.has_external_sender());
         assert!(GroupKind::Call.has_external_sender());
         assert!(!GroupKind::Pairing.has_external_sender());
+        // Wire 8: the assets group carries the instance too (protocol/01 § Group kinds).
+        assert!(GroupKind::Assets.has_external_sender());
         assert_eq!(GroupKind::Call.media_version(), 1);
-        for k in [GroupKind::Text, GroupKind::Pairing] {
+        for k in [GroupKind::Text, GroupKind::Pairing, GroupKind::Assets] {
             assert_eq!(k.media_version(), 0);
         }
+        assert_eq!(GroupKind::from_u64(4), Ok(GroupKind::Assets));
+        assert_eq!(GroupKind::Assets.as_u8(), 4);
         // Kind 3 (the Bot interaction group) is gone since Bot v2 Task 23.
         assert_eq!(GroupKind::from_u64(3), Err(ProtocolError::Binding));
-        assert_eq!(GroupKind::from_u64(4), Err(ProtocolError::Binding));
+        assert_eq!(GroupKind::from_u64(5), Err(ProtocolError::Binding));
     }
 
     #[test]
