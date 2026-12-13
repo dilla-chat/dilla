@@ -555,6 +555,7 @@ const listCollectableBlobs = `-- name: ListCollectableBlobs :many
 SELECT blobs.blob_id, blobs.size, blobs.storage_ref, blobs.created, blobs.unref_since FROM blobs
 WHERE blobs.unref_since IS NOT NULL AND blobs.unref_since < $1::bigint
   AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id)
   AND NOT EXISTS (SELECT 1 FROM backups WHERE backups.blob_id = blobs.blob_id)
 ORDER BY blobs.unref_since
 LIMIT $2::bigint
@@ -728,6 +729,7 @@ UPDATE blobs SET unref_since = $1
 WHERE blobs.blob_id = $2
   AND blobs.unref_since IS NULL
   AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id)
 `
 
 type MarkBlobUnreferencedParams struct {
@@ -916,6 +918,10 @@ WHERE b.blob_id IN (
   UNION
   SELECT k.blob_id FROM backups k
   WHERE k.user_id = $1 AND k.kind NOT IN (2, 3)
+  UNION
+  SELECT c.blob_id FROM community_blob_refs c
+  JOIN users u ON u.id = c.uploader_user
+  WHERE c.uploader_user = $1 AND u.deleted_at IS NULL
 )
 `
 

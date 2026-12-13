@@ -41,9 +41,15 @@ type Querier interface {
 	ClearLoginFailures(ctx context.Context, arg ClearLoginFailuresParams) error
 	CloseGroup(ctx context.Context, arg CloseGroupParams) error
 	ConfirmBlobRef(ctx context.Context, arg ConfirmBlobRefParams) (int64, error)
+	// Idempotent: a confirmed reference keeps its first confirmation time.
+	ConfirmCommunityBlobRef(ctx context.Context, arg ConfirmCommunityBlobRefParams) (int64, error)
 	ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCodeParams) (int64, error)
 	ConsumeTOTPCounter(ctx context.Context, arg ConsumeTOTPCounterParams) (int64, error)
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
+	// The community's live references of one kind, pending and confirmed alike: what the kind's count cap bounds.
+	CountCommunityBlobRefs(ctx context.Context, arg CountCommunityBlobRefsParams) (int64, error)
+	// How many communities reference the blob; CountBlobRefs adds it to the channel references.
+	CountCommunityRefsOfBlob(ctx context.Context, arg CountCommunityRefsOfBlobParams) (int64, error)
 	// Task 12 (alpha.30): the requests, in any state, the device raised in the channel for a
 	// membership added at or after since: a returning device's resync raises nothing more.
 	CountDeviceHistoryRequests(ctx context.Context, arg CountDeviceHistoryRequestsParams) (int64, error)
@@ -84,6 +90,8 @@ type Querier interface {
 	// P2-D18 (Plan 2 task 11): the admin purge removes every reference to the blob, in every
 	// channel, in one statement.
 	DeleteAllBlobRefs(ctx context.Context, arg DeleteAllBlobRefsParams) (int64, error)
+	// The admin purge removes every community's reference to the blob too (DeleteAllBlobRefs).
+	DeleteAllCommunityBlobRefs(ctx context.Context, arg DeleteAllCommunityBlobRefsParams) (int64, error)
 	// Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
 	DeleteBackup(ctx context.Context, arg DeleteBackupParams) (int64, error)
 	DeleteBan(ctx context.Context, arg DeleteBanParams) (int64, error)
@@ -106,6 +114,7 @@ type Querier interface {
 	DeleteChannelFingerprints(ctx context.Context, arg DeleteChannelFingerprintsParams) error
 	DeleteChannelMember(ctx context.Context, arg DeleteChannelMemberParams) (int64, error)
 	DeleteChannelsOfCommunity(ctx context.Context, arg DeleteChannelsOfCommunityParams) (int64, error)
+	DeleteCommunityBlobRef(ctx context.Context, arg DeleteCommunityBlobRefParams) error
 	// Fix wave C3: a kick, ban or leave drops the user from every channel of the community, in the
 	// transaction that removes the membership. A DM has no community and is never matched.
 	DeleteCommunityChannelMembers(ctx context.Context, arg DeleteCommunityChannelMembersParams) (int64, error)
@@ -187,6 +196,7 @@ type Querier interface {
 	GetCommitAtEpoch(ctx context.Context, arg GetCommitAtEpochParams) (MlsHandshakes, error)
 	GetCommunity(ctx context.Context, arg GetCommunityParams) (Communities, error)
 	GetCommunityAFK(ctx context.Context, arg GetCommunityAFKParams) (GetCommunityAFKRow, error)
+	GetCommunityBlobRef(ctx context.Context, arg GetCommunityBlobRefParams) (CommunityBlobRefs, error)
 	GetCommunityReleases(ctx context.Context, arg GetCommunityReleasesParams) (CommunityReleases, error)
 	GetCursor(ctx context.Context, arg GetCursorParams) (DeviceCursors, error)
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Devices, error)
@@ -284,6 +294,11 @@ type Querier interface {
 	// GET /v1/communities (dilla-web-1 L-SQL-02): the live communities the user is a member of, by id
 	// (the same order on both engines), over members_by_user (00013_members_by_user.sql).
 	ListCommunitiesForUser(ctx context.Context, arg ListCommunitiesForUserParams) ([]Communities, error)
+	// GET /v1/communities/{id}/assets?kind=: sorted by created_at, then blob_id.
+	ListCommunityBlobRefs(ctx context.Context, arg ListCommunityBlobRefsParams) ([]CommunityBlobRefs, error)
+	// Communities are tombstoned, never removed, so the ON DELETE CASCADE never fires: the sweeper drops a
+	// deleted community's references itself.
+	ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, arg ListCommunityBlobRefsOfDeletedCommunitiesParams) ([]CommunityBlobRefs, error)
 	ListCommunityMemberRoles(ctx context.Context, arg ListCommunityMemberRolesParams) ([]ListCommunityMemberRolesRow, error)
 	// dilla-web-2a (L-SQL-21, Q04): the enrolment rate counts every enrolment, revoked devices
 	// included, so enrol-revoke-enrol inside the hour still counts twice.
@@ -332,6 +347,9 @@ type Querier interface {
 	// dilla-web-2b (L-SQL-31): references their uploader never confirmed, created strictly before the
 	// cutoff, oldest first; the sweeper drops them after blobs.pending_ttl.
 	ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]ListPendingBlobRefsRow, error)
+	// References their uploader never confirmed, created strictly before the cutoff, oldest first; the
+	// sweeper drops them after blobs.pending_ttl.
+	ListPendingCommunityBlobRefs(ctx context.Context, arg ListPendingCommunityBlobRefsParams) ([]CommunityBlobRefs, error)
 	ListPendingHistoryRequests(ctx context.Context, arg ListPendingHistoryRequestsParams) ([]HistoryRequests, error)
 	ListPendingJoinGroups(ctx context.Context, arg ListPendingJoinGroupsParams) ([]id.ID, error)
 	ListPendingJoins(ctx context.Context, arg ListPendingJoinsParams) ([]id.ID, error)
@@ -446,6 +464,11 @@ type Querier interface {
 	PutCeremony(ctx context.Context, arg PutCeremonyParams) error
 	// Channel members (Plan 2 task 6, 00008_channel_members.sql).
 	PutChannelMember(ctx context.Context, arg PutChannelMemberParams) error
+	// Community blob references (the soundboard, 00065_community_blob_refs.sql): a community's reference
+	// to a blob, of one asset kind (0 sound). Every column in a statement with a subquery is qualified, as
+	// in blobs.sql.
+	// A pending reference; a repeat keeps the first row, pending or confirmed. One row is a new reference.
+	PutCommunityBlobRef(ctx context.Context, arg PutCommunityBlobRefParams) (int64, error)
 	PutCommunityReleases(ctx context.Context, arg PutCommunityReleasesParams) error
 	PutCursor(ctx context.Context, arg PutCursorParams) error
 	PutDeviceList(ctx context.Context, arg PutDeviceListParams) error
@@ -590,6 +613,9 @@ type Querier interface {
 	// is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's reference counts
 	// like an attachment's, on top of the claim's daily volume (Part C wave 4 final review I1).
 	UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error)
+	// Whether the user already references the blob in some community; UserReferencesBlob adds it to the
+	// channel references. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+	UserCommunityReferencesBlob(ctx context.Context, arg UserCommunityReferencesBlobParams) (int64, error)
 	// Whether the user already references the blob in some channel, so the bytes already count
 	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
 	// reference is one: it counts toward the quota too (Part C wave 4 final review I1).

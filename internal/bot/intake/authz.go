@@ -23,12 +23,12 @@ const (
 	PermAdministrator   uint64 = 1 << 20
 	PermModerateMembers uint64 = 1 << 24
 	PermControlMusic    uint64 = 1 << 25
-	// PermAll is every defined bit (bits 0..25), as dillad's PermAll: a role's stored bits are masked
+	// PermAll is every defined bit (bits 0..28), as dillad's PermAll: a role's stored bits are masked
 	// with it, so a bit a newer dillad defines is never granted here by accident.
-	PermAll uint64 = 1<<26 - 1
+	PermAll uint64 = 1<<29 - 1
 	// communityBits are dillad's: the permissions a channel overwrite may neither grant nor remove.
 	communityBits = PermKickMembers | PermBanMembers | PermManageCommunity | PermManageRoles | 1<<17 | PermAdministrator |
-		1<<23 | PermModerateMembers
+		1<<23 | PermModerateMembers | 1<<27
 )
 
 // OverwriteKind is a channel overwrite's target in the feed's kind 9 (channel_overwrites).

@@ -729,6 +729,12 @@ func (b *Blobs) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = f.Close() }() // read-only: a close error loses nothing
+	serveCiphertext(w, r, blobID, f)
+}
+
+// serveCiphertext answers GET or HEAD with the stored ciphertext f of blobID: the channel blob route
+// and the community asset route serve their bytes alike.
+func serveCiphertext(w http.ResponseWriter, r *http.Request, blobID []byte, f io.ReadSeeker) {
 	h := w.Header()
 	// Content-Type BEFORE ServeContent, so it never sniffs ciphertext.
 	h.Set("Content-Type", octetStream)

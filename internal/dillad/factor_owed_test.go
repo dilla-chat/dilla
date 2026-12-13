@@ -191,16 +191,10 @@ func concrete(t *testing.T, r docRoute) string {
 }
 
 // notServedYet is the soundboard's routes that protocol/09 documents (Task 1) before the instance
-// serves them: the community asset routes land in Task 5 and the assets-group route in Task 6, and
-// each task deletes its entries here. Until then the instance answers them 404, not E_FACTOR_REQUIRED.
+// serves them: the assets-group route lands in Task 6, which deletes its entry here (the community
+// asset routes came in Task 5). Until then the instance answers it 404, not E_FACTOR_REQUIRED.
 var notServedYet = map[string]bool{
-	"PUT /v1/communities/{id}/assets/{blob_id}?kind=0":   true, // Task 5
-	"POST /v1/communities/{id}/assets/{blob_id}/confirm": true, // Task 5
-	"GET /v1/communities/{id}/assets/{blob_id}":          true, // Task 5
-	"HEAD /v1/communities/{id}/assets/{blob_id}":         true, // Task 5
-	"DELETE /v1/communities/{id}/assets/{blob_id}":       true, // Task 5
-	"GET /v1/communities/{id}/assets?kind=0":             true, // Task 5
-	"GET /v1/communities/{id}/assets-group":              true, // Task 6
+	"GET /v1/communities/{id}/assets-group": true, // Task 6
 }
 
 // sweepRoutes is every documented /v1 route an owed session is swept over, with its class.

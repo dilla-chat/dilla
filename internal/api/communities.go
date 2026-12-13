@@ -211,12 +211,12 @@ const maxMinAccountAgeSeconds = 100 * 365 * 24 * 3600
 const maxMembersPage = 200
 
 // everyoneRoleAllow is the permission base every new community starts from:
-// view, send, attach, react, read history, connect, speak, video, screen share
-// and create invite. The @everyone role's id, not its position, is what task
+// view, send, attach, react, read history, connect, speak, video, screen share,
+// create invite, manage sounds and use soundboard (the soundboard). The @everyone role's id, not its position, is what task
 // 3's resolver reads as the base.
 const everyoneRoleAllow = PermViewChannel | PermSendMessages | PermAttachFiles |
 	PermAddReactions | PermReadHistory | PermConnect | PermSpeak | PermVideo |
-	PermScreenShare | PermCreateInvite
+	PermScreenShare | PermCreateInvite | PermManageSounds | PermUseSoundboard
 
 // DefaultEveryoneAllow is everyoneRoleAllow for a caller outside the package that writes a
 // community's rows itself (the test host's `channel … community=`), so the base it seeds is the

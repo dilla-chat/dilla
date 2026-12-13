@@ -40,8 +40,8 @@ func TestShareHistoryIsBit26AndInAll(t *testing.T) {
 	if permbits.ShareHistory != 1<<26 {
 		t.Fatalf("ShareHistory = %#x, want 1<<26", permbits.ShareHistory)
 	}
-	if permbits.All != 1<<27-1 || permbits.All&permbits.ShareHistory == 0 {
-		t.Fatalf("All = %#x, want 1<<27 - 1 with share_history in it", permbits.All)
+	if permbits.All&permbits.ShareHistory == 0 {
+		t.Fatalf("All = %#x, want share_history in it", permbits.All)
 	}
 	raw, err := os.ReadFile("../../protocol/vectors/permissions.json")
 	if err != nil {
@@ -55,5 +55,29 @@ func TestShareHistoryIsBit26AndInAll(t *testing.T) {
 	}
 	if v.Bits["share_history"] != permbits.ShareHistory {
 		t.Fatalf("permissions.json share_history = %d, want %d", v.Bits["share_history"], permbits.ShareHistory)
+	}
+}
+
+// The soundboard: manage_sounds is bit 27 and use_soundboard bit 28, All grows to all 29 bits
+// (536870911), and the vector file names both, so the desktop's port reads the same bits.
+func TestSoundBitsAre27And28AndInAll(t *testing.T) {
+	if permbits.ManageSounds != 1<<27 || permbits.UseSoundboard != 1<<28 {
+		t.Fatalf("ManageSounds = %#x, UseSoundboard = %#x", permbits.ManageSounds, permbits.UseSoundboard)
+	}
+	if permbits.All != 536870911 {
+		t.Fatalf("All = %d, want 536870911", permbits.All)
+	}
+	raw, err := os.ReadFile("../../protocol/vectors/permissions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Bits map[string]uint64 `json:"bits"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Bits["manage_sounds"] != permbits.ManageSounds || v.Bits["use_soundboard"] != permbits.UseSoundboard {
+		t.Fatalf("permissions.json soundboard bits = %d, %d", v.Bits["manage_sounds"], v.Bits["use_soundboard"])
 	}
 }

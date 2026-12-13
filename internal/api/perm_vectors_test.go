@@ -59,8 +59,8 @@ func TestPermissionVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Cases) != 26 {
-		t.Fatalf("cases = %d, want 26", len(v.Cases))
+	if len(v.Cases) != 28 {
+		t.Fatalf("cases = %d, want 28", len(v.Cases))
 	}
 	consts := map[string]api.Bits{
 		"view_channel": api.PermViewChannel, "send_messages": api.PermSendMessages,
@@ -75,7 +75,8 @@ func TestPermissionVectors(t *testing.T) {
 		"administrator": api.PermAdministrator, "mute_members": api.PermMuteMembers,
 		"move_members": api.PermMoveMembers, "manage_nicknames": api.PermManageNicknames,
 		"moderate_members": api.PermModerateMembers, "control_music": api.PermControlMusic,
-		"share_history": api.PermShareHistory,
+		"share_history": api.PermShareHistory, "manage_sounds": api.PermManageSounds,
+		"use_soundboard": api.PermUseSoundboard,
 	}
 	if len(v.Bits) != len(consts) {
 		t.Fatalf("bits = %d entries, want %d", len(v.Bits), len(consts))

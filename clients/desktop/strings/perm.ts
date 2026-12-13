@@ -12,6 +12,11 @@ export const perm = {
   // Part C wave 4 (Task 27): a role's permission to send a channel's history to new members.
   'perm.shareHistory': 'Share history',
   'perm.shareHistory.hint': 'Their devices can send a channel’s history to new members.',
+  // Soundboard (Task 5): add and remove the server’s sounds (a server permission), and play them in a channel’s calls.
+  'perm.manageSounds': 'Manage sounds',
+  'perm.manageSounds.hint': 'Add and remove this server’s sounds.',
+  'perm.useSoundboard': 'Use soundboard',
+  'perm.useSoundboard.hint': 'Play sounds in this channel’s calls.',
   // Task 11 (Jonas, Q7): the prototype's hints for the permissions it shows (README §11); dilla's other permissions keep theirs.
   'perm.view': 'View channels',
   'perm.view.hint': 'See text and voice channels',

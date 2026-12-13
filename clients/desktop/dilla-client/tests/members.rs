@@ -55,7 +55,7 @@ fn perm_pins_all_27_bits_of_perm_go_and_the_vector_file() {
     )
     .unwrap();
     let bits = file["bits"].as_object().unwrap();
-    let ours: [(&str, u32); 27] = [
+    let ours: [(&str, u32); 29] = [
         ("view_channel", perm::VIEW_CHANNEL),
         ("send_messages", perm::SEND_MESSAGES),
         ("manage_messages", perm::MANAGE_MESSAGES),
@@ -83,14 +83,16 @@ fn perm_pins_all_27_bits_of_perm_go_and_the_vector_file() {
         ("moderate_members", perm::MODERATE_MEMBERS),
         ("control_music", perm::CONTROL_MUSIC),
         ("share_history", perm::SHARE_HISTORY),
+        ("manage_sounds", perm::MANAGE_SOUNDS),
+        ("use_soundboard", perm::USE_SOUNDBOARD),
     ];
-    assert_eq!(bits.len(), 27);
+    assert_eq!(bits.len(), 29);
     for (name, bit) in ours {
         assert_eq!(bits[name].as_u64(), Some(u64::from(bit)), "{name}");
     }
     assert_eq!(
         perm::COMMUNITY_BITS,
-        4096 | 8192 | 65536 | 32768 | 131_072 | 1_048_576 | 8_388_608 | 16_777_216
+        4096 | 8192 | 65536 | 32768 | 131_072 | 1_048_576 | 8_388_608 | 16_777_216 | 134_217_728
     );
 }
 
@@ -115,7 +117,7 @@ fn share_history_sits_directly_below_read_history() {
 }
 
 #[test]
-fn perm_keys_and_role_groups_cover_all_27_bits_once() {
+fn perm_keys_and_role_groups_cover_all_29_bits_once() {
     let mut all = 0;
     for k in PermKey::ALL {
         assert_eq!(all & k.bit(), 0, "{k:?} repeats a bit");
@@ -130,7 +132,7 @@ fn perm_keys_and_role_groups_cover_all_27_bits_once() {
         .iter()
         .flat_map(|g| g.1.iter().copied())
         .collect();
-    assert_eq!(keys.len(), 27);
+    assert_eq!(keys.len(), 29);
     assert_eq!(
         &ROLE_PERM_GROUPS[0].1[..4],
         &[
@@ -149,7 +151,7 @@ fn perm_keys_and_role_groups_cover_all_27_bits_once() {
         .iter()
         .flat_map(|g| g.1.iter().copied())
         .collect();
-    assert_eq!(channel.len(), 27);
+    assert_eq!(channel.len(), 29);
     assert!(perm::PERM_GROUPS[1].1.contains(&PermKey::Moderate));
 }
 
@@ -492,8 +494,8 @@ fn role_input_checks_give_the_workers_reasons() {
         Some("color must be an integer 0..16777215")
     );
     assert_eq!(
-        create_problem("x", 0, 134_217_728).as_deref(),
-        Some("allow must be an integer 0..134217727")
+        create_problem("x", 0, 536_870_912).as_deref(),
+        Some("allow must be an integer 0..536870911")
     );
     assert_eq!(create_problem("x", 0xff_ffff, PERM_ALL), None);
     assert_eq!(

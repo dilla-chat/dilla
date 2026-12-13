@@ -327,6 +327,17 @@ type CommunityAfkAway struct {
 	Since       int64
 }
 
+type CommunityBlobRefs struct {
+	BlobID         []byte
+	CommunityID    id.ID
+	Kind           int64
+	UploaderUser   id.ID
+	UploaderDevice id.ID
+	Size           int64
+	CreatedAt      int64
+	ConfirmedAt    sql.NullInt64
+}
+
 type CommunityMemberEpisodes struct {
 	CommunityID id.ID
 	UserID      id.ID

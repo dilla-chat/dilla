@@ -55,6 +55,8 @@ pub(super) fn bit_of(name: &str) -> Option<u32> {
         "moderate_members" => perm::MODERATE_MEMBERS,
         "control_music" => perm::CONTROL_MUSIC,
         "share_history" => perm::SHARE_HISTORY,
+        "manage_sounds" => perm::MANAGE_SOUNDS,
+        "use_soundboard" => perm::USE_SOUNDBOARD,
         _ => return None,
     })
 }

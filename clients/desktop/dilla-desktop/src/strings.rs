@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2442] = [
+pub static STRINGS: [(&str, &str); 2446] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1307,6 +1307,8 @@ pub static STRINGS: [(&str, &str); 2442] = [
     ("perm.manageRoles.hint", "Make, edit and give out roles below their own highest role, and set channel permissions."),
     ("perm.manageServer", "Manage server"),
     ("perm.manageServer.hint", "Rename the server."),
+    ("perm.manageSounds", "Manage sounds"),
+    ("perm.manageSounds.hint", "Add and remove this server’s sounds."),
     ("perm.moderate", "Warn and time out members"),
     ("perm.moderate.hint", "Warn members or temporarily block their messages and reactions."),
     ("perm.move", "Move members"),
@@ -1332,6 +1334,8 @@ pub static STRINGS: [(&str, &str); 2442] = [
     ("perm.slowmode.hint", "Send without waiting in channels with slow mode."),
     ("perm.speak", "Speak"),
     ("perm.speak.hint", "Be heard in voice"),
+    ("perm.useSoundboard", "Use soundboard"),
+    ("perm.useSoundboard.hint", "Play sounds in this channel’s calls."),
     ("perm.video", "Video"),
     ("perm.video.hint", "Turn on a camera in calls."),
     ("perm.view", "View channels"),

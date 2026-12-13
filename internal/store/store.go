@@ -80,6 +80,46 @@ type Repository interface {
 	HistoryRequests
 	// The releases channel — 00062_releases.sql
 	Releases
+	// The soundboard's community blob references — 00065_community_blob_refs.sql
+	CommunityAssets
+}
+
+// CommunityBlobRef is one community's reference to a blob of one asset kind (0 sound), the soundboard's
+// community_blob_refs row (00065_community_blob_refs.sql). ConfirmedAt is nil while it is pending.
+type CommunityBlobRef struct {
+	BlobID         [32]byte
+	CommunityID    id.ID
+	UploaderUser   id.ID
+	UploaderDevice id.ID
+	Kind           uint8
+	Size           int64
+	CreatedAt      int64
+	ConfirmedAt    *int64
+}
+
+// CommunityAssets is the community blob references (00065_community_blob_refs.sql). The channel
+// references' queries count them too: CountBlobRefs, MarkBlobUnreferenced, ListCollectableBlobs,
+// UserBlobBytes (a deleted account's references excluded), UserReferencesBlob and DeleteAllBlobRefs.
+type CommunityAssets interface {
+	// PutCommunityBlobRef writes a pending reference inside the caller's transaction and reports whether
+	// it is new; an existing reference, pending or confirmed, is kept as it is.
+	PutCommunityBlobRef(ctx context.Context, ref CommunityBlobRef) (created bool, err error)
+	// CountCommunityBlobRefs counts the community's references of one kind, pending and confirmed.
+	CountCommunityBlobRefs(ctx context.Context, community id.ID, kind uint8) (int, error)
+	// GetCommunityBlobRef answers ErrNotFound when the community holds no reference to the blob.
+	GetCommunityBlobRef(ctx context.Context, community id.ID, blob [32]byte) (CommunityBlobRef, error)
+	// ConfirmCommunityBlobRef is idempotent and answers ErrNotFound when the reference is absent.
+	ConfirmCommunityBlobRef(ctx context.Context, community id.ID, blob [32]byte, now int64) error
+	// DeleteCommunityBlobRef of an absent reference is not an error.
+	DeleteCommunityBlobRef(ctx context.Context, community id.ID, blob [32]byte) error
+	// ListCommunityBlobRefs is the community's references of one kind, by created_at, then blob_id.
+	ListCommunityBlobRefs(ctx context.Context, community id.ID, kind uint8) ([]CommunityBlobRef, error)
+	// ListPendingCommunityBlobRefs returns at most limit unconfirmed references created strictly before
+	// before, oldest first.
+	ListPendingCommunityBlobRefs(ctx context.Context, before int64, limit int32) ([]CommunityBlobRef, error)
+	// ListCommunityBlobRefsOfDeletedCommunities returns at most limit references of tombstoned
+	// communities, oldest first.
+	ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, limit int32) ([]CommunityBlobRef, error)
 }
 
 // VoiceModeration is a member's server mute and deafen per community and the voice moderation feed
