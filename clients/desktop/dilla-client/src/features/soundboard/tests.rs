@@ -253,7 +253,7 @@ fn removing_a_playing_sound_stops_it_here() {
             group: [0; 16],
         });
     }
-    let events = rt.drop_entries(C, &[a]);
+    let events = rt.drop_entries(C, &[a], true);
     assert!(events.contains(&SoundEvent::Stop {
         user: BOB,
         play_id: PlayId([4; 16])
@@ -370,4 +370,164 @@ fn a_synced_favourite_applies_here() {
     );
     assert_eq!(change_of(&k, Some("yes")), None);
     assert_eq!(change_of("soundboard.fav.zz.yy", Some("1")), None);
+}
+
+/// Round 1, I1: a failed add keeps its outbox row (and so the 24 h reference deletion) unless no reference can be left.
+#[test]
+fn failed_add_frees_its_name_only_when_no_reference_is_left() {
+    // The PUT refused (4xx): no reference was made.
+    assert!(failed_add_frees_name(Some(409), None));
+    assert!(failed_add_frees_name(Some(413), None));
+    assert!(failed_add_frees_name(Some(403), None));
+    // The PUT's answer lost or a 5xx: a reference may be left; freed only once its DELETE answered Ok.
+    assert!(!failed_add_frees_name(Some(0), None));
+    assert!(!failed_add_frees_name(Some(0), Some(false)));
+    assert!(!failed_add_frees_name(Some(503), Some(false)));
+    assert!(failed_add_frees_name(Some(0), Some(true)));
+    assert!(failed_add_frees_name(Some(502), Some(true)));
+    // The confirm failed (its answer may be lost): the same.
+    assert!(!failed_add_frees_name(None, None));
+    assert!(!failed_add_frees_name(None, Some(false)));
+    assert!(failed_add_frees_name(None, Some(true)));
+}
+
+/// Round 1, I2: prefetch calls racing on the runtime never run more than four downloads, nor one sound twice.
+#[test]
+fn concurrent_prefetch_claims_never_exceed_four_downloads() {
+    let rt = Arc::new(Runtime::new(ClipStore::memory()));
+    let rows: Vec<(AssetId, [u8; 32], u64)> =
+        (1..=8u8).map(|i| (AssetId([i; 16]), [i; 32], 10)).collect();
+    lock(&rt.st).plan_rows.insert(C, rows);
+    let now = Instant::now();
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let (rt, barrier) = (rt.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                let plan = rt.plan(now);
+                barrier.wait();
+                rt.claim(plan)
+            })
+        })
+        .collect();
+    let claimed: Vec<AssetId> = handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .map(|c| c.1)
+        .collect();
+    let distinct: HashSet<AssetId> = claimed.iter().copied().collect();
+    assert_eq!(distinct.len(), claimed.len(), "a sound downloads once");
+    assert!(
+        claimed.len() <= MAX_DOWNLOADS,
+        "{} downloads at once",
+        claimed.len()
+    );
+    assert_eq!(lock(&rt.st).in_flight.len(), claimed.len());
+    // The same plan, taken again while they run, adds nothing.
+    let plan: Vec<_> = (1..=8u8)
+        .map(|i| (C, AssetId([i; 16]), [i; 32], 10))
+        .collect();
+    assert!(rt.claim(plan).is_empty());
+    // Below the cap: a plan read before another call claimed its sounds starts none of them again.
+    let rt = Runtime::new(ClipStore::memory());
+    lock(&rt.st).plan_rows.insert(
+        C,
+        vec![
+            (AssetId([1; 16]), [1; 32], 10),
+            (AssetId([2; 16]), [2; 32], 10),
+        ],
+    );
+    let (first, second) = (rt.plan(now), rt.plan(now));
+    assert_eq!(rt.claim(first).len(), 2);
+    assert!(rt.claim(second).is_empty(), "each sound downloads once");
+}
+
+/// Round 1, I3: an entry a list read drops plays out where it plays (spec: "A sound playing when its entry is dropped
+/// plays out; the cached file is deleted after"); no stop is emitted.
+#[test]
+fn a_list_drop_emits_no_stop_and_the_sound_plays_out() {
+    let rt = Runtime::new(ClipStore::memory());
+    let a = AssetId([1; 16]);
+    rt.clips.put(C, a, Arc::from(vec![1i16; 4])).unwrap();
+    {
+        let mut st = lock(&rt.st);
+        st.playing.insert(BOB, (PlayId([4; 16]), a));
+        st.own = Some(OwnPlay {
+            play_id: PlayId([5; 16]),
+            asset: a,
+            group: [0; 16],
+        });
+    }
+    assert!(rt.drop_entries(C, &[a], false).is_empty());
+    assert!(rt.clips.get(a).is_none(), "the cached file is deleted");
+    let st = lock(&rt.st);
+    assert!(st.playing.contains_key(&BOB), "bob's sound plays out");
+    assert!(st.own.is_some(), "the own sound plays out");
+}
+
+/// Round 1, I4: the clips and favourite keys of communities this account left while the client was closed are purged
+/// once the community list is read.
+#[test]
+fn a_community_left_while_closed_is_purged() {
+    let rt = Runtime::new(ClipStore::memory());
+    let other = CommunityId([2; 16]);
+    let (a, b) = (AssetId([1; 16]), AssetId([2; 16]));
+    rt.clips.put(C, a, Arc::from(vec![1i16; 4])).unwrap();
+    rt.clips.put(other, b, Arc::from(vec![1i16; 4])).unwrap();
+    rt.clips.mark_bad(C, AssetId([3; 16])).unwrap();
+    let keys = vec![
+        favourite_key(C, a),
+        favourite_key(other, b),
+        favourite_key(CommunityId([9; 16]), AssetId([9; 16])),
+    ];
+    let present: HashSet<CommunityId> = [other].into();
+    let mut tombstones = rt.purge_absent(&present, &keys);
+    tombstones.sort();
+    let mut want = vec![
+        favourite_key(C, a),
+        favourite_key(CommunityId([9; 16]), AssetId([9; 16])),
+    ];
+    want.sort();
+    assert_eq!(tombstones, want);
+    assert!(rt.clips.get(a).is_none());
+    assert!(!rt.clips.is_bad(AssetId([3; 16])));
+    assert!(rt.clips.get(b).is_some());
+}
+
+/// Round 1, I4: a download that finishes after its community was forgotten keeps nothing.
+#[test]
+fn a_download_finishing_after_forget_keeps_nothing() {
+    let rt = Runtime::new(ClipStore::memory());
+    let a = AssetId([1; 16]);
+    lock(&rt.st).plan_rows.insert(C, vec![(a, [1; 32], 4)]);
+    let claimed = rt.claim(rt.plan(Instant::now()));
+    assert_eq!(claimed.len(), 1);
+    let generation = claimed[0].4;
+    let _ = rt.forget_community(C, &[]);
+    assert!(!rt.keep_download(C, a, Arc::from(vec![1i16; 4]), generation));
+    assert!(rt.clips.get(a).is_none());
+    // A community the list no longer names keeps nothing either.
+    let b = AssetId([2; 16]);
+    let other = CommunityId([2; 16]);
+    lock(&rt.st).known = Some(HashSet::new());
+    assert!(!rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0));
+    lock(&rt.st).known = Some([other].into());
+    assert!(rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0));
+}
+
+/// Round 1, m2: a join that keeps failing backs off (10 s doubling to 10 min) and stops on a final refusal.
+#[test]
+fn join_retry_backs_off_and_stops_on_terminal_codes() {
+    assert_eq!(next_join_retry(None), JOIN_RETRY);
+    assert_eq!(next_join_retry(Some(JOIN_RETRY)), JOIN_RETRY * 2);
+    let mut d = None;
+    for _ in 0..20 {
+        d = Some(next_join_retry(d));
+    }
+    assert_eq!(d, Some(JOIN_RETRY_MAX));
+    assert!(join_error_terminal(403));
+    assert!(join_error_terminal(404));
+    for s in [0, 409, 429, 500, 503] {
+        assert!(!join_error_terminal(s), "{s}");
+    }
 }

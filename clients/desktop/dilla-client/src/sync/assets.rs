@@ -146,6 +146,17 @@ impl Engine {
             if self.state_of(g).await == Some(2) {
                 return Ok(g);
             }
+            // A row needing a resync (state 3, a restore or a lost membership) is rejoined by the engine's resync, on the
+            // group's lane, rather than waited on.
+            if self.state_of(g).await == Some(3) {
+                let this = Arc::clone(self);
+                self.lanes
+                    .run(&key(&g), async move { this.resync_group(g, true).await })
+                    .await;
+                if self.state_of(g).await == Some(2) {
+                    return Ok(g);
+                }
+            }
             self.poll_welcomes().await;
             if self.state_of(g).await == Some(2) {
                 return Ok(g);

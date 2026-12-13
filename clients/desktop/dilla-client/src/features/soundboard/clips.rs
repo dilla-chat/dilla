@@ -32,6 +32,9 @@ impl From<rusqlite::Error> for ClipStoreError {
 /// A decoded clip held in memory, with its community.
 type Held = (CommunityId, Arc<[i16]>);
 
+/// How long a clip write waits for the core's writes on the same database file.
+const CLIP_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The clip store of one client.
 pub struct ClipStore {
     conn: Mutex<Connection>,
@@ -63,6 +66,8 @@ impl ClipStore {
     /// The store over `conn`, its table created if it is not there.
     pub fn open(conn: Connection) -> Result<Self, ClipStoreError> {
         conn.execute_batch(SCHEMA)?;
+        // A clip write (up to about 1 MB) waits out the core's writes rather than failing at the store's 2 s.
+        conn.busy_timeout(CLIP_BUSY_TIMEOUT)?;
         Ok(Self {
             conn: Mutex::new(conn),
             mem: Mutex::default(),
@@ -132,6 +137,20 @@ impl ClipStore {
             [community.0.as_slice()],
         )?;
         Ok(held.into_iter().map(|(a, _)| a).collect())
+    }
+
+    /// Every community the store holds a clip or a bad mark of.
+    pub fn communities(&self) -> Result<Vec<CommunityId>, ClipStoreError> {
+        let conn = lock(&self.conn);
+        let mut stmt = conn.prepare("SELECT DISTINCT community_id FROM sound_clips")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            if let Ok(id) = <[u8; 16]>::try_from(r?.as_slice()) {
+                out.push(CommunityId(id));
+            }
+        }
+        Ok(out)
     }
 
     /// Marks `asset` bad: its blob failed to open or validate. Its clip, if any, is dropped.

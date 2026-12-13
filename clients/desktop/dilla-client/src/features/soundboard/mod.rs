@@ -141,6 +141,7 @@ pub const REQUEST_BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
 pub const JOIN_GRACE: Duration = Duration::from_secs(10 * 60);
 /// How long a community whose assets group was not joined waits before it is reconciled again.
 pub const JOIN_RETRY: Duration = Duration::from_secs(10);
+pub const JOIN_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
 /// A sound's clip, in seconds of play, when the catalog cannot say (never longer than the 10 s cap).
 const DEFAULT_PLAY: Duration = Duration::from_secs(10);
 
@@ -211,6 +212,26 @@ pub fn play_refused_of_api(e: &ApiError) -> PlayRefused {
         },
         _ => PlayRefused::Forbidden,
     }
+}
+
+/// Whether a failed add drops its unsent outbox row (so its name is free again): only when no reference can be left
+/// behind. `put_status` is the PUT's refusal (`None`: the PUT landed and the confirm failed); `deleted` whether the
+/// DELETE of the reference that may be left answered `Ok` (`None`: none was sent). Otherwise the row stays, so the
+/// outbox's 24 h deadline deletes the reference (`assets_due` action 4).
+pub(crate) fn failed_add_frees_name(put_status: Option<u16>, deleted: Option<bool>) -> bool {
+    matches!(put_status, Some(400..=499)) || deleted == Some(true)
+}
+
+/// The wait before a community whose assets group was not joined is reconciled again: [`JOIN_RETRY`], doubling up to
+/// [`JOIN_RETRY_MAX`].
+pub(crate) fn next_join_retry(prev: Option<Duration>) -> Duration {
+    prev.map_or(JOIN_RETRY, |d| d.saturating_mul(2).min(JOIN_RETRY_MAX))
+}
+
+/// Whether a join's refusal is final until the next ready or op 54: the instance refused it (`403`) or has no such
+/// community or group (`404`).
+pub(crate) fn join_error_terminal(status: u16) -> bool {
+    matches!(status, 403 | 404)
 }
 
 // ---- the catalog ---------------------------------------------------------------------------------------------------
@@ -462,6 +483,12 @@ struct RtState {
     /// Who plays what now, by user: the stop rule's `(play_id, asset)`.
     playing: HashMap<UserId, (PlayId, AssetId)>,
     own: Option<OwnPlay>,
+    /// Each community's generation, raised when it is forgotten: a download started before keeps nothing after.
+    generation: HashMap<CommunityId, u64>,
+    /// The communities this account is in, once the list was read (`None` before).
+    known: Option<HashSet<CommunityId>>,
+    /// The next wait of each community whose assets group was not joined (doubling; cleared on ready and op 54).
+    join_retry: HashMap<CommunityId, Duration>,
 }
 
 /// The soundboard's per-client state ([`Inner`] holds one).
@@ -580,6 +607,69 @@ impl Runtime {
         prefetch_plan(&st.plan_rows, &held, &st.in_flight, &backoff, now)
     }
 
+    /// Takes download slots for `plan`'s sounds, at most [`MAX_DOWNLOADS`] in flight, each sound once: answers what this
+    /// caller is to download, each with its community's generation.
+    pub(crate) fn claim(
+        &self,
+        plan: Vec<(CommunityId, AssetId, [u8; 32], u64)>,
+    ) -> Vec<(CommunityId, AssetId, [u8; 32], u64, u64)> {
+        let mut out = Vec::new();
+        let mut st = lock(&self.st);
+        for (c, a, b, size) in plan {
+            if st.in_flight.len() >= MAX_DOWNLOADS {
+                break;
+            }
+            if !st.in_flight.insert(a) {
+                continue;
+            }
+            let g = st.generation.get(&c).copied().unwrap_or(0);
+            out.push((c, a, b, size, g));
+        }
+        out
+    }
+
+    /// A finished download's clip kept, unless its community was forgotten since (or is no longer known).
+    pub(crate) fn keep_download(
+        &self,
+        community: CommunityId,
+        asset: AssetId,
+        pcm: Arc<[i16]>,
+        generation: u64,
+    ) -> bool {
+        // Checked and kept under the state lock, so a forget cannot fall between (the lock order is state, then clips).
+        let st = lock(&self.st);
+        if st.generation.get(&community).copied().unwrap_or(0) != generation
+            || st.known.as_ref().is_some_and(|k| !k.contains(&community))
+        {
+            return false;
+        }
+        self.clips.put(community, asset, pcm).is_ok()
+    }
+
+    /// The communities this account is in, read: the clips of every other community go (left while this client was
+    /// closed, or on another device), and their favourite keys among `prefs_keys` are answered to tombstone.
+    pub(crate) fn purge_absent(
+        &self,
+        present: &HashSet<CommunityId>,
+        prefs_keys: &[String],
+    ) -> Vec<String> {
+        lock(&self.st).known = Some(present.clone());
+        for c in self.clips.communities().unwrap_or_default() {
+            if !present.contains(&c) {
+                let _ = self.clips.delete_community(c);
+            }
+        }
+        prefs_keys
+            .iter()
+            .filter(|k| {
+                k.strip_prefix(FAV_PREFIX)
+                    .and_then(|rest| rest.split_once('.'))
+                    .is_some_and(|(c, _)| !present.iter().any(|p| p.hex() == c))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Forgets `community` (left, kicked, banned or deleted): its clips and bad marks, its catalog's rows, what plays
     /// from it. Answers the sounds it held and the favourite keys among `prefs_keys` to tombstone.
     pub(crate) fn forget_community(
@@ -598,9 +688,11 @@ impl Runtime {
             if let Some(rows) = st.plan_rows.remove(&community) {
                 gone.extend(rows.into_iter().map(|(a, _, _)| a));
             }
+            *st.generation.entry(community).or_default() += 1;
             st.reconciled.remove(&community);
             st.active.remove(&community);
             st.joined_at.remove(&community);
+            st.join_retry.remove(&community);
             st.live_refs.remove(&community);
             st.signature.remove(&community);
             st.requests.remove(&community);
@@ -619,9 +711,14 @@ impl Runtime {
         (gone, keys)
     }
 
-    /// The sounds `assets` were dropped from `community`'s catalog: their clips go, and whatever plays them stops here.
-    /// Answers the stop events.
-    fn drop_entries(&self, community: CommunityId, assets: &[AssetId]) -> Vec<SoundEvent> {
+    /// The sounds `assets` were dropped from `community`'s catalog: their clips go; with `stop_here` (this device removed
+    /// them) whatever plays them stops at once, and the stop events are answered.
+    fn drop_entries(
+        &self,
+        community: CommunityId,
+        assets: &[AssetId],
+        stop_here: bool,
+    ) -> Vec<SoundEvent> {
         let mut out = Vec::new();
         for a in assets {
             let _ = self.clips.delete(*a);
@@ -631,6 +728,10 @@ impl Runtime {
         st.fetch.retain(|a, _| !gone.contains(a));
         if let Some(rows) = st.plan_rows.get_mut(&community) {
             rows.retain(|(a, _, _)| !gone.contains(a));
+        }
+        // A list read's drop: what plays plays out (spec § 6). Only the remover's own device stops it at once.
+        if !stop_here {
+            return out;
         }
         let stopped: Vec<(UserId, PlayId)> = st
             .playing
@@ -809,7 +910,10 @@ async fn add_flow(
     if let Err(e) = inner.engine().ensure_assets_group(c).await {
         log::info!("soundboard: the assets group is not held: {}", e.code());
     }
-    let pcm = clip::validate_clip(&sound.clip).ok();
+    // A clip that is not canonical never becomes a reference.
+    let Ok(pcm) = clip::validate_clip(&sound.clip) else {
+        return Err(AddError::Other);
+    };
     let NewSound {
         clip,
         name,
@@ -830,8 +934,12 @@ async fn add_flow(
             a[2].as_bytes().ok_or(AddError::Other)?.to_vec(),
         )
     };
-    let discard = |inner: Arc<Inner>| async move {
-        let _ = core_call(&inner, move |core| core.asset_discard(&asset.0)).await;
+    // The unsent add is dropped (its name free again) only when no reference can be left; otherwise it stays, and the
+    // outbox's 24 h deadline deletes the reference (`assets_due` action 4).
+    let settle = |inner: Arc<Inner>, put_status: Option<u16>, deleted: Option<bool>| async move {
+        if failed_add_frees_name(put_status, deleted) {
+            let _ = core_call(&inner, move |core| core.asset_discard(&asset.0)).await;
+        }
     };
     let api = inner.api().clone();
     if let Err(e) = api.put_asset(&c, &blob, stored).await {
@@ -840,11 +948,13 @@ async fn add_flow(
             e.status,
             e.code
         );
-        // An answer that never came may have left a reference.
-        if e.status == 0 || e.status >= 500 {
-            let _ = api.delete_asset(&c, &blob).await;
-        }
-        discard(inner.clone()).await;
+        // An answer that never came (or a 5xx) may have left a reference.
+        let deleted = if (400..500).contains(&e.status) {
+            None
+        } else {
+            Some(api.delete_asset(&c, &blob).await.is_ok())
+        };
+        settle(inner.clone(), Some(e.status), deleted).await;
         return Err(add_error_of_api(&e));
     }
     if let Err(e) = api.confirm_asset(&c, &blob).await {
@@ -853,14 +963,12 @@ async fn add_flow(
             e.status,
             e.code
         );
-        let _ = api.delete_asset(&c, &blob).await;
-        discard(inner.clone()).await;
+        let deleted = api.delete_asset(&c, &blob).await.is_ok();
+        settle(inner.clone(), None, Some(deleted)).await;
         return Err(add_error_of_api(&e));
     }
     // The uploader holds the clip already: it never downloads its own sound.
-    if let Some(pcm) = pcm {
-        let _ = inner.soundboard().clips.put(community, asset, pcm);
-    }
+    let _ = inner.soundboard().clips.put(community, asset, pcm);
     // The add: a pending commit or proposal holds it a moment; the core's outbox retries it after a minute anyway.
     let mut tries = 0;
     let upload = loop {
@@ -952,7 +1060,7 @@ async fn remove_flow(
     {
         let _ = stop_flow(inner.clone()).await;
     }
-    dropped_here(&inner, community, &[asset]).await;
+    dropped_here(&inner, community, &[asset], true).await;
     refresh_list(&inner, community).await;
     Ok(())
 }
@@ -1103,7 +1211,9 @@ async fn stop_flow(inner: Arc<Inner>) -> Result<(), PlayRefused> {
 
 /// A new connection: every community is reconciled again.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
-    lock(&inner.soundboard().st).reconciled.clear();
+    let mut st = lock(&inner.soundboard().st);
+    st.reconciled.clear();
+    st.join_retry.clear();
 }
 
 /// Op 54 for `community` (or a Welcome this device did not expect): it is reconciled again at the next tick.
@@ -1112,8 +1222,12 @@ pub(crate) fn on_community_changed(inner: &Arc<Inner>, community: Option<Communi
     match community {
         Some(c) => {
             st.reconciled.remove(&c);
+            st.join_retry.remove(&c);
         }
-        None => st.reconciled.clear(),
+        None => {
+            st.reconciled.clear();
+            st.join_retry.clear();
+        }
     }
 }
 
@@ -1129,6 +1243,7 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
     match inner.engine().ensure_assets_group(c).await {
         Ok(_) => {
             let mut st = lock(&inner.soundboard().st);
+            st.join_retry.remove(&community);
             st.active.insert(community);
             if !was_active {
                 st.joined_at.insert(community, Instant::now());
@@ -1136,11 +1251,22 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
         }
         Err(e) => {
             log::info!("soundboard: the assets group was not joined: {}", e.code());
-            lock(&inner.soundboard().st).active.remove(&community);
-            // Tried again after a while (the next ready and op 54 retry too).
+            let status = e.api().map_or(0, |a| a.status);
+            let wait = {
+                let mut st = lock(&inner.soundboard().st);
+                st.active.remove(&community);
+                let wait = next_join_retry(st.join_retry.get(&community).copied());
+                st.join_retry.insert(community, wait);
+                wait
+            };
+            // A final refusal waits for the next ready or op 54; any other is tried again, backing off.
+            if join_error_terminal(status) {
+                refresh_list(inner, community).await;
+                return;
+            }
             let weak = Arc::downgrade(inner);
             drop(inner.spawn(async move {
-                tokio::time::sleep(JOIN_RETRY).await;
+                tokio::time::sleep(wait).await;
                 if let Some(inner) = weak.upgrade() {
                     lock(&inner.soundboard().st).reconciled.remove(&community);
                 }
@@ -1179,7 +1305,7 @@ async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
     match report.as_deref().ok().and_then(report_of) {
         Some((dropped, users)) => {
             if !dropped.is_empty() {
-                dropped_here(inner, community, &dropped).await;
+                dropped_here(inner, community, &dropped, false).await;
             }
             fetch_histories(inner, community, &users).await;
         }
@@ -1191,7 +1317,7 @@ async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
 /// Each uploader's device-list history from version 1, for the parked records the core cannot judge yet.
 async fn fetch_histories(inner: &Arc<Inner>, community: CommunityId, users: &[[u8; 16]]) {
     let c = community.0;
-    let mut refreshed = false;
+    let mut stale: Vec<([u8; 16], Vec<u8>)> = Vec::new();
     for user in users {
         let user = *user;
         let Ok((_, history)) =
@@ -1209,35 +1335,46 @@ async fn fetch_histories(inner: &Arc<Inner>, community: CommunityId, users: &[[u
         .await
         {
             Ok(_) => {}
-            // No list of the uploader is trusted here yet: the trust pass reads the group's unjudged leaves (once per
-            // call), then the history is offered again.
-            Err(code) if code == "E_DEVICE_LIST_STALE" && !refreshed => {
-                refreshed = true;
-                inner.engine().refresh_trust().await;
-                if let Err(code) = core_call(inner, move |core| {
-                    core.asset_history_ingest(&c, &user, &again)
-                })
-                .await
-                {
-                    log::info!("soundboard: an uploader's device-list history was refused: {code}");
-                }
-            }
+            // No list of the uploader is trusted here yet: offered again after one trust pass (below).
+            Err(code) if code == "E_DEVICE_LIST_STALE" => stale.push((user, again)),
             Err(code) => {
                 log::info!("soundboard: an uploader's device-list history was refused: {code}")
             }
         }
     }
+    if stale.is_empty() {
+        return;
+    }
+    // The trust pass reads the groups' unjudged leaves once; then every stale uploader's history is offered again.
+    inner.engine().refresh_trust().await;
+    for (user, history) in stale {
+        if let Err(code) = core_call(inner, move |core| {
+            core.asset_history_ingest(&c, &user, &history)
+        })
+        .await
+        {
+            log::info!("soundboard: an uploader's device-list history was refused: {code}");
+        }
+    }
 }
 
-/// Entries dropped from `community`'s catalog here: clips deleted, favourites tombstoned, playing copies stopped.
-async fn dropped_here(inner: &Arc<Inner>, community: CommunityId, assets: &[AssetId]) {
+/// Entries dropped from `community`'s catalog here: clips deleted, favourites tombstoned; playing copies stop only when
+/// this device removed them (`stop_here`), else they play out.
+async fn dropped_here(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    assets: &[AssetId],
+    stop_here: bool,
+) {
     let rt = inner.soundboard();
-    let events = rt.drop_entries(community, assets);
+    let events = rt.drop_entries(community, assets, stop_here);
     for e in &events {
         rt.emit(*e);
     }
-    let gone: HashSet<AssetId> = assets.iter().copied().collect();
-    inner.publish(move |s| s.soundboard.playing.retain(|_, p| !gone.contains(&p.asset)));
+    if stop_here {
+        let gone: HashSet<AssetId> = assets.iter().copied().collect();
+        inner.publish(move |s| s.soundboard.playing.retain(|_, p| !gone.contains(&p.asset)));
+    }
     for a in assets {
         tombstone(inner, &favourite_key(community, *a));
     }
@@ -1420,6 +1557,11 @@ pub(crate) fn on_moderation(
         for u in &stopped {
             st.playing.remove(u);
         }
+        // This device's own user: its sound is stopped, so a later stop() sends nothing.
+        let own_user = inner.snapshot().account.user_id;
+        if own_user.is_some_and(|u| stopped.contains(&u)) {
+            st.own = None;
+        }
         stopped
     };
     if stopped.is_empty() {
@@ -1442,18 +1584,11 @@ pub(crate) fn prefetch(inner: &Arc<Inner>) {
     let fetcher = lock(&rt.fetcher)
         .clone()
         .unwrap_or_else(|| Arc::new(InstanceAssets(Arc::downgrade(inner))));
-    for (community, asset, blob, size) in plan {
-        {
-            let mut st = lock(&rt.st);
-            if st.in_flight.len() >= MAX_DOWNLOADS {
-                return;
-            }
-            st.in_flight.insert(asset);
-        }
+    for (community, asset, blob, size, generation) in rt.claim(plan) {
         let me = inner.clone();
         let fetcher = fetcher.clone();
         drop(inner.spawn(async move {
-            download(&me, &*fetcher, community, asset, blob, size).await;
+            download(&me, &*fetcher, community, asset, blob, size, generation).await;
             lock(&me.soundboard().st).in_flight.remove(&asset);
             prefetch(&me);
             Ok(())
@@ -1469,6 +1604,7 @@ async fn download(
     asset: AssetId,
     blob: [u8; 32],
     size: u64,
+    generation: u64,
 ) {
     let rt = inner.soundboard();
     let cap = size.saturating_add(16);
@@ -1521,8 +1657,22 @@ async fn download(
     };
     match opened.map(|clip| clip::validate_clip(&clip)) {
         Some(Ok(pcm)) => {
-            let _ = rt.clips.put(community, asset, pcm);
-            lock(&rt.st).fetch.remove(&asset);
+            if rt.keep_download(community, asset, pcm, generation) {
+                lock(&rt.st).fetch.remove(&asset);
+            } else if lock(&rt.st)
+                .generation
+                .get(&community)
+                .copied()
+                .unwrap_or(0)
+                == generation
+            {
+                // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
+                backoff(rt);
+                return;
+            } else {
+                // Forgotten meanwhile: nothing is kept, nothing published.
+                return;
+            }
         }
         _ => {
             log::info!("soundboard: a sound failed validation and is shown unavailable");
@@ -1608,6 +1758,18 @@ async fn step(inner: &Arc<Inner>) {
     // A community left: forgotten here.
     if s.communities_loaded {
         let present: HashSet<CommunityId> = s.communities.iter().map(|c| c.id).collect();
+        // Communities left while this client was closed (or on another device): their clips and favourites go too.
+        if lock(&rt.st).known.as_ref() != Some(&present) {
+            let keys: Vec<String> = inner
+                .prefs()
+                .text_values()
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect();
+            for k in rt.purge_absent(&present, &keys) {
+                tombstone(inner, &k);
+            }
+        }
         let gone: Vec<CommunityId> = s
             .soundboard
             .catalogs

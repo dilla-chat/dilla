@@ -146,7 +146,7 @@ impl SyncError {
         }
     }
 
-    fn api(&self) -> Option<&ApiError> {
+    pub(crate) fn api(&self) -> Option<&ApiError> {
         match self {
             Self::Api(e) => Some(e),
             _ => None,
