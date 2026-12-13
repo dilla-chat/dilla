@@ -361,17 +361,20 @@ catalog. It gets one as a **snapshot**.
   without a gap. So a device that joins while the list is empty is complete from the start, with an empty catalog,
   and has nothing to wait for. A device that hits `E_PRUNED` or a gap reads the list again and sends a request if
   entries are missing.
-- **Only the committer answers an Add.** The device that made an Add commit sends **one** snapshot after it, if its
-  catalog is complete and not empty. The snapshot is an application message to the whole group, so it covers every
+- **Only the committer answers an Add.** The device that made an Add commit sends **one** snapshot after it, if it
+  has read the reference list since joining and its catalog is not empty. A sound whose reference has no add is only
+  missing from the snapshot; completeness decides a joiner's wait and the `soundboard.arriving` line, nothing else. The snapshot is an application message to the whole group, so it covers every
   device that commit added (§ 3, the snapshot format). When the group is first created, the creator's catalog is
   empty, so it sends no snapshot, and the devices its creation batches add are complete because the list is empty
-  (or will be once they read it). A committer whose catalog is incomplete, or whose send is blocked (§ 1, send
+  (or will be once they read it). A committer that has not read the list, or whose send is blocked (§ 1, send
   policy), sends nothing; the joiner's timeout covers that.
 - **An external commit has no answering committer.** The joiner is its own committer and holds no catalog. So after
   an external join, the joiner sends op 3 at once if the reference list holds a live sound.
-- **Requests and the timeout.** A joiner whose catalog is still incomplete **30 s** after joining, with no snapshot
-  received for its join epoch or later, sends op 3. Any device with a complete catalog that reads an op 3 waits a
-  random **0 to 5 s**. It then sends one snapshot only if no snapshot has appeared in the group since the request.
+- **Requests and the timeout.** A joiner whose catalog is still incomplete **30 s** after joining sends op 3; a
+  snapshot that leaves it incomplete does not end the wait. Any device that has read the list since joining, with a
+  non-empty catalog, that reads an op 3 waits a random **0 to 5 s**. It then sends one snapshot unless a whole
+  snapshot (every part, from one sender) read since the request carried exactly the records it holds for every
+  live, confirmed reference; a narrower or altered one cancels nothing.
   A device that comes online later catches up the log, sees a request with no snapshot after it, and answers by the
   same rule, so a joiner gets the list once another member device is online. This needs no new instance state.
   Duplicates from the backoff race are harmless (rule 4).

@@ -154,6 +154,21 @@ pub(super) fn list_read(
     Ok(read.is_none_or(|v| v != 0))
 }
 
+/// Whether snapshot records are deferred to the list read: this device joined and has not read
+/// the list since (a joiner that waits for its snapshot). A prune does not defer: after it, records
+/// park under the usual caps.
+pub(super) fn defers(c: &rusqlite::Connection, community: &[u8; 16]) -> Result<bool, StorageError> {
+    let defers: Option<bool> = c
+        .query_row(
+            "SELECT joined_epoch IS NOT NULL AND complete=0 FROM app_asset_state \
+             WHERE community_id=?1",
+            [community.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(defers.unwrap_or(false))
+}
+
 /// `asset_refs_ingest` read the list: the judgment is backed from now on.
 pub(super) fn mark_list_read(
     c: &rusqlite::Connection,
@@ -632,8 +647,8 @@ impl ClientCore {
 
     /// The committer of an Add commit into an assets group, after `commit_confirm`: `[[group_id,
     /// upload_body], …]`, the parts of one snapshot of its catalog (spec § 4, only the committer
-    /// answers an Add). Empty when the commit added no device, the catalog is incomplete or
-    /// empty, or the send is blocked (the joiner's timeout covers that).
+    /// answers an Add). Empty when the commit added no device, the list was not read since the
+    /// join, the catalog is empty, or the send is blocked (the joiner's timeout covers that).
     pub fn assets_after_commit(&mut self, group_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         self.own()?;
         let empty = || {
@@ -675,7 +690,10 @@ impl ClientCore {
             })
             .map_err(Into::into)
         })?;
-        if !owed || !self.read(|c| judged_complete(c, &community))? {
+        // Fix round 1 (I2): any catalog backed by a list read answers; a sound whose reference has
+        // no add is only missing from the snapshot. "Complete" is the joiner's wait alone.
+        let backed = self.read(|c| Ok(self::state(c, &community)?.is_some_and(|s| s.complete)))?;
+        if !owed || !backed {
             return Ok(empty());
         }
         let records = self.catalog_records(&community)?;
@@ -704,8 +722,8 @@ impl ClientCore {
     ///   most once a minute, and either the join waits for its snapshot past 30 s (at once after an
     ///   external join) or a confirmed reference has had no entry for 60 s.
     /// - `1` answer (op 2): a request read and its deadline (0 to 5 s, drawn on the first call
-    ///   after it was read) passed with no snapshot read since; only from a complete, non-empty
-    ///   catalog.
+    ///   after it was read) passed with no covering snapshot read since; from any non-empty
+    ///   catalog backed by a list read since the join (fix round 1, I2).
     /// - `2` re-announce (op 2): after joining a re-created group, past its deadline (0 to 10 s),
     ///   the held records with their original signatures that the new group has not carried.
     /// - `3` retry an unsent add: an own add prepared over a minute ago whose reference the list
@@ -784,7 +802,7 @@ impl ClientCore {
         // 1: an answer.
         if st.answer_since_seq.is_some()
             && st.answer_due_ms.is_some_and(|d| now_ms >= d)
-            && complete_now
+            && st.complete
         {
             let records = self.catalog_records(community)?;
             if records.is_empty() {

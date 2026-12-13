@@ -39,19 +39,20 @@ pub(crate) const E_ASSET_NAME_TAKEN: &str = "E_ASSET_NAME_TAKEN";
 pub(crate) const ASSET_DROPPED: &str = "asset_dropped";
 /// At most this many records wait per community; a flood beyond it is dropped.
 const MAX_PARKED: i64 = 1024;
-/// At most this many records whose signature verified under the uploader device's member leaf
-/// wait per MLS sender device, the device that sent them (a community holds 48 sounds).
+/// At most this many records wait per MLS sender device, the device that sent them, of every
+/// kind together (a community holds 48 sounds).
 const MAX_PARKED_PER_DEVICE: i64 = 64;
 /// At most this many records whose signature could not be verified (the uploader device holds no
-/// leaf, or its leaf key does not verify) wait per MLS sender device, and at most one per sender
-/// and `blob_id`: only a later record from the same sender replaces it. Every cap is keyed on the
-/// MLS-authenticated sender, never on the `uploader_device` the record names (review M1, N1, N2).
+/// leaf, or its leaf key does not verify) wait for a reference (`WAIT_REFERENCE`) per MLS sender
+/// device, always: before the first list read and after every prune too. Every unverified record
+/// is at most one per sender and `blob_id`: only a later record from the same sender replaces it.
+/// Every cap is keyed on the MLS-authenticated sender, never on the `uploader_device` the record
+/// names (review M1, N1, N2).
 ///
-/// Two kinds of unverified record wait under `MAX_PARKED_PER_DEVICE` instead (Task 2 review m1):
-/// one whose confirmed reference already names its uploader device and that waits only for the
-/// uploader's history (at most one per sender and live reference), and one that arrives before
-/// this device has read the list since joining, which the first list read settles. So a joiner's
-/// snapshot of records from departed devices is not cut to 8 per relaying member.
+/// Unverified records waiting for a history behind a confirmed reference naming their uploader
+/// device (`WAIT_HISTORY`), and a joiner's snapshot records deferred to its first list read
+/// (`WAIT_LIST`), count only against `MAX_PARKED_PER_DEVICE`. So a joiner's snapshot of records
+/// from departed devices is not cut to 8 per relaying member (Task 2 review m1, Task 3 fix 1).
 const MAX_UNVERIFIED_PER_DEVICE: i64 = 8;
 /// A reference list longer than this is refused (`E_CORE_LIMIT`); a community holds 48 sounds.
 const MAX_REFS: usize = 4096;
@@ -59,6 +60,9 @@ const MAX_REFS: usize = 4096;
 const WAIT_REFERENCE: i64 = 0;
 /// `app_asset_parked.waiting`: the record waits for its uploader's device-list history.
 const WAIT_HISTORY: i64 = 1;
+/// `app_asset_parked.waiting`: a snapshot record a joiner read before its first list read; that
+/// read settles it, so it is never judged without the list (Task 3 fix round 1).
+pub(super) const WAIT_LIST: i64 = 2;
 
 /// The catalog's tables. Additive, with no schema bump: an older client ignores them.
 /// - `app_asset_refs`: the community's reference list as last read (kind 0).
@@ -104,7 +108,7 @@ CREATE TABLE IF NOT EXISTS app_asset_parked (
   sender_device   BLOB    NOT NULL CHECK (length(sender_device) = 16),
   verified        INTEGER NOT NULL CHECK (verified IN (0, 1)),
   uploader_user   BLOB    CHECK (uploader_user IS NULL OR length(uploader_user) = 16),
-  waiting         INTEGER NOT NULL CHECK (waiting IN (0, 1)),
+  waiting         INTEGER NOT NULL CHECK (waiting IN (0, 1, 2)),
   received_at     INTEGER NOT NULL CHECK (received_at >= 0),
   PRIMARY KEY (community_id, record_hash)
 ) WITHOUT ROWID;
@@ -312,22 +316,25 @@ fn accept_record(
         return Ok(Outcome::Dropped);
     }
     // Rule 4: one entry per `asset_id` and per `blob_id`; the first accepted wins.
-    let held: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = c
+    // `Held` means this very record, every field equal (fix round 1, I1): a copy that keeps the
+    // genuine `sig` but changes `key`, `meta` or any other field is dropped, so it never counts as
+    // snapshot coverage or as carried.
+    let held: Option<(AssetRecord, [u8; 16], u64)> = c
         .query_row(
-            "SELECT asset_id,blob_id,sig FROM app_asset_catalog WHERE community_id=?1 \
-             AND (asset_id=?2 OR blob_id=?3) LIMIT 1",
+            &format!(
+                "SELECT {ENTRY_COLUMNS} FROM app_asset_catalog a \
+                 WHERE a.community_id=?1 AND (a.asset_id=?2 OR a.blob_id=?3) LIMIT 1"
+            ),
             params![
                 community.as_slice(),
                 record.asset_id.as_slice(),
                 record.blob_id.as_slice()
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            entry_record,
         )
         .optional()?;
-    if let Some((asset_id, blob_id, sig)) = held {
-        let same = asset_id == record.asset_id
-            && blob_id == record.blob_id
-            && sig == record.sig.as_slice();
+    if let Some((stored, _, _)) = held {
+        let same = stored.encode() == record.encode();
         return Ok(if same {
             Outcome::Held
         } else {
@@ -410,12 +417,15 @@ fn insert_entry(
 
 /// How a record arrived: the MLS-authenticated device that sent the message carrying it (the
 /// uploader for an add, the relaying member for a snapshot), whether its signature verified under
-/// the uploader device's member leaf key then, and the row's `recv_ts`.
+/// the uploader device's member leaf key then, and the row's `recv_ts`. `deferred`: a joiner's
+/// snapshot record before its first list read, which waits for that read (`WAIT_LIST`) instead of
+/// for a reference or history.
 #[derive(Clone, Copy)]
 struct Arrival {
     sender: [u8; 16],
     verified: bool,
     received_at: u64,
+    deferred: bool,
 }
 
 /// Parks `record`. Caps count rows per MLS sender (`arrival.sender`), never per the record's own
@@ -433,14 +443,38 @@ fn park(
 ) -> Result<bool, StorageError> {
     let bytes = record.encode();
     let hash = crate::identity::sha256(&bytes);
-    let exists = c
+    let unverified_waiting_reference = |sender: &[u8]| -> Result<i64, StorageError> {
+        Ok(c.query_row(
+            "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+             AND sender_device=?2 AND verified=0 AND waiting=?3",
+            params![community.as_slice(), sender, WAIT_REFERENCE],
+            |r| r.get(0),
+        )?)
+    };
+    let existing: Option<(i64, i64, Vec<u8>)> = c
         .query_row(
-            "SELECT 1 FROM app_asset_parked WHERE community_id=?1 AND record_hash=?2",
+            "SELECT waiting,verified,sender_device FROM app_asset_parked \
+             WHERE community_id=?1 AND record_hash=?2",
             params![community.as_slice(), hash.as_slice()],
-            |r| r.get::<_, i64>(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()?
-        .is_some();
+        .optional()?;
+    let exists = existing.is_some();
+    // A waiting row that turns into an unverified `WAIT_REFERENCE` row meets that cap too (a
+    // deferred snapshot record re-sent before the list read, say); over it, it goes (fail closed).
+    if let Some((was, verified, sender)) = existing
+        && waiting == WAIT_REFERENCE
+        && was != WAIT_REFERENCE
+        && verified == 0
+        && !arrival.verified
+        && unverified_waiting_reference(&sender)? >= MAX_UNVERIFIED_PER_DEVICE
+    {
+        c.execute(
+            "DELETE FROM app_asset_parked WHERE community_id=?1 AND record_hash=?2",
+            params![community.as_slice(), hash.as_slice()],
+        )?;
+        return Ok(false);
+    }
     if !exists {
         // The sender's own earlier unverified row for this blob, which this one replaces.
         let replaces: Option<Vec<u8>> = if arrival.verified {
@@ -458,38 +492,38 @@ fn park(
             )
             .optional()?
         };
-        if replaces.is_none() {
-            let held: i64 = c.query_row(
-                "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1",
-                [community.as_slice()],
+        // Every cap is counted without the row this one replaces, so a replacement cannot move a
+        // sender past a cap either (an unverified history row turned into a reference row).
+        let other = replaces.as_deref().unwrap_or(&[]);
+        let held: i64 = c.query_row(
+            "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 AND record_hash<>?2",
+            params![community.as_slice(), other],
+            |r| r.get(0),
+        )?;
+        // One cap of 64 over every row of the sender, of every kind together.
+        let per_sender: i64 = c.query_row(
+            "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+             AND sender_device=?2 AND record_hash<>?3",
+            params![community.as_slice(), arrival.sender.as_slice(), other],
+            |r| r.get(0),
+        )?;
+        // And of those, at most 8 unverified rows wait for a reference, always.
+        let over_reference = !arrival.verified && waiting == WAIT_REFERENCE && {
+            let n: i64 = c.query_row(
+                "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+                 AND sender_device=?2 AND verified=0 AND waiting=?3 AND record_hash<>?4",
+                params![
+                    community.as_slice(),
+                    arrival.sender.as_slice(),
+                    WAIT_REFERENCE,
+                    other
+                ],
                 |r| r.get(0),
             )?;
-            // Verified rows count together; unverified rows count per `waiting`, those waiting
-            // for a history (reference-backed) apart from those waiting for a list.
-            let per_sender: i64 = if arrival.verified {
-                c.query_row(
-                    "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
-                     AND sender_device=?2 AND verified=1",
-                    params![community.as_slice(), arrival.sender.as_slice()],
-                    |r| r.get(0),
-                )?
-            } else {
-                c.query_row(
-                    "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
-                     AND sender_device=?2 AND verified=0 AND waiting=?3",
-                    params![community.as_slice(), arrival.sender.as_slice(), waiting],
-                    |r| r.get(0),
-                )?
-            };
-            let backed = waiting == WAIT_HISTORY || !snapshot::list_read(c, community)?;
-            let sender_cap = if arrival.verified || backed {
-                MAX_PARKED_PER_DEVICE
-            } else {
-                MAX_UNVERIFIED_PER_DEVICE
-            };
-            if held >= MAX_PARKED || per_sender >= sender_cap {
-                return Ok(false);
-            }
+            n >= MAX_UNVERIFIED_PER_DEVICE
+        };
+        if held >= MAX_PARKED || per_sender >= MAX_PARKED_PER_DEVICE || over_reference {
+            return Ok(false);
         }
         if let Some(old) = replaces {
             c.execute(
@@ -576,6 +610,16 @@ fn settle(
             unpark(c, community, record)?;
             count_dropped(c)?;
             Settled::Dropped
+        }
+        Outcome::ParkReference | Outcome::ParkHistory(_) if arrival.deferred => {
+            // The first list read settles it; meanwhile the caller is told to read the list.
+            let parked = park(c, community, record, arrival, None, WAIT_LIST)?;
+            if parked {
+                out.hint_remove = true;
+            } else {
+                count_dropped(c)?;
+            }
+            parked_or_dropped(parked)
         }
         Outcome::ParkReference => {
             let parked = park(c, community, record, arrival, None, WAIT_REFERENCE)?;
@@ -672,6 +716,7 @@ pub(super) fn apply_row(
                         sender: sender_device,
                         verified: verified(record),
                         received_at,
+                        deferred: false,
                     };
                     let settled = settle(c, community, record, arrival, None, false, &mut out)?;
                     if settled == Settled::Holds {
@@ -687,11 +732,15 @@ pub(super) fn apply_row(
             } => {
                 out.snapshot_seen_epoch = Some(*epoch);
                 let mut carried = Vec::new();
+                // A joiner before its first list read defers what it cannot settle yet; the read
+                // judges it against the list (Task 3 fix round 1).
+                let deferred = snapshot::defers(c, community)?;
                 for record in records {
                     let arrival = Arrival {
                         sender: sender_device,
                         verified: verified(record),
                         received_at,
+                        deferred,
                     };
                     if settle(c, community, record, arrival, None, false, &mut out)?
                         == Settled::Holds
@@ -804,6 +853,7 @@ fn parked(
                     sender,
                     verified: verified != 0,
                     received_at: at as u64,
+                    deferred: false,
                 },
             )),
             Err(_) => {

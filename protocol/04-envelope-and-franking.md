@@ -407,15 +407,17 @@ device that meets `E_PRUNED` or a gap reads the list again and sends a request i
 missing.
 
 - Only the committer answers an Add: the device that made an Add commit sends one snapshot after
-  it, if its catalog is complete and not empty. A committer whose catalog is incomplete, or whose
-  send is blocked (`01` § The assets group), sends nothing. At the group's creation the creator's
-  catalog is empty, so it sends none.
+  it, if it has read the reference list since joining and its catalog is not empty; a sound whose
+  reference has no add is only missing from the snapshot. A committer that has not read the list,
+  or whose send is blocked (`01` § The assets group), sends nothing. At the group's creation the
+  creator's catalog is empty, so it sends none. Completeness decides only a joiner's wait.
 - An external joiner has no answering committer, so after an external join it sends op 3 at once if
   the reference list holds a live sound.
-- A joiner whose catalog is still incomplete 30 s after joining, with no snapshot received for its
-  join epoch or later, sends op 3. Any device with a complete catalog that reads an op 3 waits a
-  random 0 to 5 s, then sends one snapshot only if no snapshot has appeared in the group since the
-  request. A device that comes online later and catches up a request with no snapshot after it
+- A joiner whose catalog is still incomplete 30 s after joining sends op 3 (a snapshot that leaves
+  it incomplete does not end the wait). Any device that has read the list since joining, with a
+  non-empty catalog, that reads an op 3 waits a random 0 to 5 s, then sends one snapshot unless a
+  whole snapshot (every part, from one sender) read since the request carried exactly the records
+  it holds for every live, confirmed reference. A device that comes online later and catches up a request with no snapshot after it
   answers by the same rule. Duplicates are harmless (rule 4).
 - A device whose catalog stays incomplete sends op 3 at most once a minute.
 - After a restore re-creates the group (`01` § The assets group), each member device holding

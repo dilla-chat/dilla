@@ -1081,7 +1081,8 @@ fn unverified_variants_do_not_fill_the_parking_cap() {
         );
     }
     apply(&mut alice, &relay);
-    assert_eq!(parked(&alice), 1 + 64);
+    // Task 3 fix round 1: one cap of 64 over every row of the sender, of every kind.
+    assert_eq!(parked(&alice), 64);
 }
 
 // ---------------------------------------------------------------------------------------------

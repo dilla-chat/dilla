@@ -509,12 +509,69 @@ fn committer_answers_add_with_one_snapshot() {
     assert!(after_commit(&mut alice).is_empty());
 }
 
+/// Fix round 1 (I2): one confirmed reference with no add stops no committer snapshot, and the
+/// joiner still receives every sound that does have an add.
 #[test]
-fn committer_sends_nothing_when_incomplete_or_blocked() {
-    // Incomplete: blob 2's record never arrived.
-    let (instance, mut relay, mut alice, bob, _) = complete_alice(&[1]);
-    ingest_refs(&mut alice, &[live(&bob, 1, OLD), live(&bob, 2, OLD)]);
-    assert!(!alice.core.assets_complete(&COMMUNITY));
+fn committer_snapshot_not_stopped_by_a_reference_without_an_add() {
+    let (instance, mut relay, mut alice, bob, records) = complete_alice(&[1]);
+    let refs = [live(&bob, 1, OLD), live(&bob, 2, OLD)];
+    assert!(!ingest_refs(&mut alice, &refs), "blob 2's add never came");
+    let mut carol = ready_core(0xc1, "carol");
+    let uploads = welcome_join(&mut alice, &mut relay, &instance, &mut [&mut carol]);
+    assert_eq!(uploads.len(), 1, "a snapshot of what Alice holds");
+    post(&mut relay, alice.device, &uploads);
+    carol.sync(&relay);
+    ingest_list_body(
+        &mut carol,
+        &relay,
+        bob.user,
+        bob.device,
+        &bob.device_list_body(),
+    );
+    assert!(!ingest_refs(&mut carol, &refs));
+    assert_eq!(
+        ids(&carol),
+        sorted(records.iter().map(|r| r.asset_id).collect())
+    );
+    assert_eq!((dropped(&carol), parked(&carol)), (0, 0));
+}
+
+#[test]
+fn answer_not_stopped_by_a_reference_without_an_add() {
+    let (_, mut relay, mut alice, mut bob, records) = complete_alice(&[1, 2]);
+    assert!(!ingest_refs(
+        &mut alice,
+        &[live(&bob, 1, OLD), live(&bob, 2, OLD), live(&bob, 3, OLD)]
+    ));
+    send_op(
+        &mut bob,
+        &mut relay,
+        &AssetOp::Request {
+            for_device: [0x77; 16],
+        },
+    );
+    alice.sync(&relay);
+    due(&mut alice, T0);
+    let out = due(&mut alice, T0 + 5_000);
+    let answers: Vec<&Due> = out.iter().filter(|d| d.action == 1).collect();
+    assert_eq!(answers.len(), 1, "{out:?}");
+    match read_op(
+        &mut bob,
+        &answers[0].uploads.as_ref().expect("uploads")[0].1,
+    ) {
+        AssetOp::Snapshot { records: sent, .. } => assert_eq!(sent, records),
+        other => panic!("expected a snapshot, got {other:?}"),
+    }
+}
+
+#[test]
+fn committer_sends_nothing_without_a_list_read_or_when_blocked() {
+    // No list read since a prune.
+    let (instance, mut relay, mut alice, _bob, _) = complete_alice(&[1]);
+    alice
+        .core
+        .asset_mark_pruned(&COMMUNITY)
+        .expect("asset_mark_pruned");
     let mut carol = ready_core(0xc1, "carol");
     assert!(welcome_join(&mut alice, &mut relay, &instance, &mut [&mut carol]).is_empty());
 
@@ -759,6 +816,123 @@ fn single_record_snapshot_from_a_hostile_member_does_not_cancel_an_answer() {
         AssetOp::Snapshot { records: sent, .. } => assert_eq!(sent, records),
         other => panic!("expected a snapshot, got {other:?}"),
     }
+}
+
+/// Copies of every held record that keep the genuine `sig` but change one other field.
+fn sig_preserving_copies(records: &[AssetRecord]) -> [Vec<AssetRecord>; 2] {
+    let rekeyed = records
+        .iter()
+        .map(|r| {
+            let mut copy = r.clone();
+            copy.key[0] ^= 0x01;
+            copy
+        })
+        .collect();
+    let renamed = records
+        .iter()
+        .map(|r| {
+            let mut copy = r.clone();
+            copy.meta = meta("Forged");
+            copy
+        })
+        .collect();
+    [rekeyed, renamed]
+}
+
+/// Fix round 1 (I1): a whole snapshot of copies with the genuine `sig` and a changed `key` or
+/// `meta` is not the held record: it cancels no answer.
+#[test]
+fn sig_preserving_copies_cancel_no_answer() {
+    for which in 0..2 {
+        let (_, mut relay, mut alice, mut bob, records) = complete_alice(&[1, 2]);
+        let copies = sig_preserving_copies(&records)[which].clone();
+        send_op(
+            &mut bob,
+            &mut relay,
+            &AssetOp::Request {
+                for_device: [0x77; 16],
+            },
+        );
+        alice.sync(&relay);
+        due(&mut alice, T0);
+        snap(&mut bob, &mut relay, 0, 1, copies);
+        alice.sync(&relay);
+        assert!(
+            state_col(&alice, "answer_since_seq").is_some(),
+            "still owed"
+        );
+        assert_eq!(dropped(&alice), 2, "both copies refused");
+        let out = due(&mut alice, T0 + 5_000);
+        assert_eq!(actions(&out), vec![1]);
+        match read_op(&mut bob, &out[0].uploads.as_ref().expect("uploads")[0].1) {
+            AssetOp::Snapshot { records: sent, .. } => assert_eq!(sent, records),
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+}
+
+/// Fix round 1 (I1): the same copies, carried in a re-created group, suppress no re-announce.
+#[test]
+fn sig_preserving_copies_suppress_no_reannounce() {
+    for which in 0..2 {
+        let (instance, _relay, mut alice, _bob, records) = complete_alice(&[1, 2, 3]);
+        let copies = sig_preserving_copies(&records)[which].clone();
+        alice.core.assets_test_seed(11).expect("seed");
+        let (mut relay2, mut carol) = recreate(&mut alice, &instance);
+        snap(&mut carol, &mut relay2, 0, 1, copies);
+        alice.sync(&relay2);
+        due(&mut alice, T0);
+        let out = due(&mut alice, T0 + 10_000);
+        assert_eq!(actions(&out), vec![2]);
+        match read_op(&mut carol, &out[0].uploads.as_ref().expect("uploads")[0].1) {
+            AssetOp::Snapshot { records: sent, .. } => {
+                assert_eq!(sent, records, "every original record re-announced")
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+}
+
+/// Security finding, fix round 1: before the first list read one sender's unsigned records with
+/// no reference park at most 8 (`WAIT_REFERENCE`), as they do after a prune.
+#[test]
+fn unsigned_records_without_reference_park_at_most_eight_before_the_first_list_read() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(ASSETS);
+    let mut alice = ready_core(0xa1, "alice");
+    create_assets(&mut alice, &mut relay, &instance);
+    let mut dave = ready_core(0xd1, "dave");
+    welcome_join(&mut alice, &mut relay, &instance, &mut [&mut dave]);
+    let mut mallory = RawPeer::new(0xe2, 0xe3);
+    mallory.join_external_as(&mut relay, &assets_binding());
+    dave.sync(&relay);
+    assert!(
+        state_col(&dave, "joined_epoch").is_some(),
+        "before the list read"
+    );
+    for blob in 40..60u8 {
+        let mut add = record(&mallory, blob, "Junk");
+        add.sig = [blob; 64];
+        send_op(&mut mallory, &mut relay, &AssetOp::Add(add));
+    }
+    dave.sync(&relay);
+    assert_eq!(parked(&dave), 8, "the cap of 8 holds before the read");
+    // And after a prune, for a member that read the list.
+    let (_, mut relay, mut alice, _bob, _) = complete_alice(&[1]);
+    alice
+        .core
+        .asset_mark_pruned(&COMMUNITY)
+        .expect("asset_mark_pruned");
+    let mut mallory = RawPeer::new(0xe2, 0xe3);
+    mallory.join_external_as(&mut relay, &assets_binding());
+    alice.sync(&relay);
+    for blob in 40..60u8 {
+        let mut add = record(&mallory, blob, "Junk");
+        add.sig = [blob; 64];
+        send_op(&mut mallory, &mut relay, &AssetOp::Add(add));
+    }
+    alice.sync(&relay);
+    assert_eq!(parked(&alice), 8, "the cap of 8 holds after a prune");
 }
 
 /// A joiner (Dave) and a member joined after him (who relays), from `complete_alice(blobs)`;
