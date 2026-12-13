@@ -107,11 +107,26 @@ pub enum IconName {
     TimerOff,
     Printer,
     AudioLines,
+    Upload,
+    Drum,
+    Zap,
+    Flame,
+    Star,
+    Heart,
+    Frown,
+    Trophy,
+    ThumbsUp,
+    ThumbsDown,
+    Clock,
+    Gift,
+    Bug,
+    Wind,
+    Disc,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 101] = [
+    pub const ALL: [IconName; 116] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -213,6 +228,21 @@ impl IconName {
         IconName::TimerOff,
         IconName::Printer,
         IconName::AudioLines,
+        IconName::Upload,
+        IconName::Drum,
+        IconName::Zap,
+        IconName::Flame,
+        IconName::Star,
+        IconName::Heart,
+        IconName::Frown,
+        IconName::Trophy,
+        IconName::ThumbsUp,
+        IconName::ThumbsDown,
+        IconName::Clock,
+        IconName::Gift,
+        IconName::Bug,
+        IconName::Wind,
+        IconName::Disc,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -319,6 +349,21 @@ impl IconName {
             IconName::TimerOff => "timer-off",
             IconName::Printer => "printer",
             IconName::AudioLines => "audio-lines",
+            IconName::Upload => "upload",
+            IconName::Drum => "drum",
+            IconName::Zap => "zap",
+            IconName::Flame => "flame",
+            IconName::Star => "star",
+            IconName::Heart => "heart",
+            IconName::Frown => "frown",
+            IconName::Trophy => "trophy",
+            IconName::ThumbsUp => "thumbs-up",
+            IconName::ThumbsDown => "thumbs-down",
+            IconName::Clock => "clock",
+            IconName::Gift => "gift",
+            IconName::Bug => "bug",
+            IconName::Wind => "wind",
+            IconName::Disc => "disc",
         }
     }
 
@@ -426,6 +471,21 @@ impl IconName {
             IconName::TimerOff => "icons/timer-off.svg",
             IconName::Printer => "icons/printer.svg",
             IconName::AudioLines => "icons/audio-lines.svg",
+            IconName::Upload => "icons/upload.svg",
+            IconName::Drum => "icons/drum.svg",
+            IconName::Zap => "icons/zap.svg",
+            IconName::Flame => "icons/flame.svg",
+            IconName::Star => "icons/star.svg",
+            IconName::Heart => "icons/heart.svg",
+            IconName::Frown => "icons/frown.svg",
+            IconName::Trophy => "icons/trophy.svg",
+            IconName::ThumbsUp => "icons/thumbs-up.svg",
+            IconName::ThumbsDown => "icons/thumbs-down.svg",
+            IconName::Clock => "icons/clock.svg",
+            IconName::Gift => "icons/gift.svg",
+            IconName::Bug => "icons/bug.svg",
+            IconName::Wind => "icons/wind.svg",
+            IconName::Disc => "icons/disc.svg",
         }
     }
 
@@ -533,6 +593,21 @@ impl IconName {
             IconName::TimerOff => include_bytes!("../assets/icons/timer-off.svg"),
             IconName::Printer => include_bytes!("../assets/icons/printer.svg"),
             IconName::AudioLines => include_bytes!("../assets/icons/audio-lines.svg"),
+            IconName::Upload => include_bytes!("../assets/icons/upload.svg"),
+            IconName::Drum => include_bytes!("../assets/icons/drum.svg"),
+            IconName::Zap => include_bytes!("../assets/icons/zap.svg"),
+            IconName::Flame => include_bytes!("../assets/icons/flame.svg"),
+            IconName::Star => include_bytes!("../assets/icons/star.svg"),
+            IconName::Heart => include_bytes!("../assets/icons/heart.svg"),
+            IconName::Frown => include_bytes!("../assets/icons/frown.svg"),
+            IconName::Trophy => include_bytes!("../assets/icons/trophy.svg"),
+            IconName::ThumbsUp => include_bytes!("../assets/icons/thumbs-up.svg"),
+            IconName::ThumbsDown => include_bytes!("../assets/icons/thumbs-down.svg"),
+            IconName::Clock => include_bytes!("../assets/icons/clock.svg"),
+            IconName::Gift => include_bytes!("../assets/icons/gift.svg"),
+            IconName::Bug => include_bytes!("../assets/icons/bug.svg"),
+            IconName::Wind => include_bytes!("../assets/icons/wind.svg"),
+            IconName::Disc => include_bytes!("../assets/icons/disc.svg"),
         }
     }
 }

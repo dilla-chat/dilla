@@ -3404,10 +3404,18 @@ pub fn dock(
     }
     let music = if live { music } else { None };
     let region = panel::draw(&drawn, music, live, &frame, connected, window, cx);
+    // The soundboard's picker hangs from the panel's top-left corner; its dialogs are modal (soundboard plan Task 10).
+    let sounds = if live {
+        crate::screens::soundboard::picker::overlay(w, &drawn, window, cx)
+    } else {
+        Vec::new()
+    };
     Some(
         div()
+            .relative()
             .flex()
             .flex_col()
+            .children(sounds)
             .child(tracked_box(
                 "voice-dock",
                 dilla_desktop_ui::motion::clipped_height(region, frame.height).w_full(),

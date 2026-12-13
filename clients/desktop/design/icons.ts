@@ -108,6 +108,21 @@
  *   icons/shuffle.svg  e6f5b2698e2501c44a0531277a3ae17f7447d15c2acbebf6c3968b705a7d6b5f
  *   icons/repeat.svg  5452d083297f8c3873284b24fde83cc351b1476c9e6d5ff2c94e337948a8df43
  *   icons/timer-off.svg  2045ffa8bc3e3df5a2beb2ff1d36f1e2479665eca3c137a333a5deae3ea5182c
+ *   icons/upload.svg  1bc554482cd8d9a3672dbd605c1d5966b20ecdb4f61db274ffc941786bbfc08a
+ *   icons/drum.svg  5f095052ac87e948b1cf95798eb03c54537694bc16dd21d22eae61300983247e
+ *   icons/zap.svg  6b0fa365d240b3a16b2aa2a3412a1d3a575fd086bae39017852dc8859c914b28
+ *   icons/flame.svg  d0c4babb367884dbbf57a725dbe49422e48152a8e2e885ca70607153090f5310
+ *   icons/star.svg  fd6ecd43d9c252b5fc81e2caba526967b55a5b4d7d947ae3d4519e2433f3f3cd
+ *   icons/heart.svg  b03f7b8cadd021fb043e3706313bb012ec5ab9c64e309c0a7ea68acd3c4d7d2e
+ *   icons/frown.svg  6578e27dee4f535678f88bbe5b174f4ad255f078f576ae714dee2a9d1785b89b
+ *   icons/trophy.svg  3bf871e1d260b710ab892208e32b26d92879a7ecc6746dc6d92ddcad9f2e2e1d
+ *   icons/thumbs-up.svg  f4025dfc71a6f90483809813f47afffacc088513a5dfd22398d5b050aa8ae431
+ *   icons/thumbs-down.svg  119c8fe76c22741080b64412e57983e66c5fa9f943eb4a9eeeb2ece50ebe3e63
+ *   icons/clock.svg  0d31d21e71012e06d06705940c2df922c8975021c58c48433bb0a2a2da9d3070
+ *   icons/gift.svg  d7a7d0acd23c8fe6e9026908db6a17cdbfd9e79a30ccd7c48fd41d62b3a14edb
+ *   icons/bug.svg  a253547c738012b1dcd0e85772914003fdd45f7e986f1edbce66eacd1c24082b
+ *   icons/wind.svg  e041c6351b9e36c8cb8e6aee734eb7d69c8e194ebd2fadb93790aee0c5e9f895
+ *   icons/disc.svg  5f910fba57bcaca42767d32f2bf10b66c3a4705929aecef2396a62a5587c917d
  *
  * Lucide's licence (LICENSE at 1.57.0):
  *
@@ -678,6 +693,101 @@ export const ICONS = {
     ['path', { d: 'M14 8v7' }],
     ['path', { d: 'M18 5v13' }],
     ['path', { d: 'M22 10v3' }],
+  ],
+  // Soundboard (2026-12-13).
+  'upload': [
+    ['path', { d: 'M12 3v12' }],
+    ['path', { d: 'm17 8-5-5-5 5' }],
+    ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+  ],
+  // Soundboard (2026-12-13).
+  'drum': [
+    ['path', { d: 'm2 2 8 8' }],
+    ['path', { d: 'm22 2-8 8' }],
+    ['ellipse', { cx: '12', cy: '9', rx: '10', ry: '5' }],
+    ['path', { d: 'M7 13.4v7.9' }],
+    ['path', { d: 'M12 14v8' }],
+    ['path', { d: 'M17 13.4v7.9' }],
+    ['path', { d: 'M2 9v8a10 5 0 0 0 20 0V9' }],
+  ],
+  // Soundboard (2026-12-13).
+  'zap': [
+    ['path', { d: 'M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z' }],
+  ],
+  // Soundboard (2026-12-13).
+  'flame': [
+    ['path', { d: 'M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4' }],
+  ],
+  // Soundboard (2026-12-13).
+  'star': [
+    ['path', { d: 'M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z' }],
+  ],
+  // Soundboard (2026-12-13).
+  'heart': [
+    ['path', { d: 'M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5' }],
+  ],
+  // Soundboard (2026-12-13).
+  'frown': [
+    ['path', { d: 'M15 10V9' }],
+    ['path', { d: 'M9 10V9' }],
+    ['path', { d: 'M9 16a5 5 0 016 0' }],
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+  ],
+  // Soundboard (2026-12-13).
+  'trophy': [
+    ['path', { d: 'M10 14.66V17a1 1 0 0 1-1 1 2 2 0 0 0-2 2v2' }],
+    ['path', { d: 'M14 14.66V17a1 1 0 0 0 1 1 2 2 0 0 1 2 2v2' }],
+    ['path', { d: 'M17.916 10H19.5A2.5 2.5 0 0 0 22 7.5V5a1 1 0 0 0-1-1h-3' }],
+    ['path', { d: 'M4 22h16' }],
+    ['path', { d: 'M6 9a6 6 0 0 0 12 0V3a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1z' }],
+    ['path', { d: 'M6.084 10H4.5A2.5 2.5 0 0 1 2 7.5V5a1 1 0 0 1 1-1h3' }],
+  ],
+  // Soundboard (2026-12-13).
+  'thumbs-up': [
+    ['path', { d: 'M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z' }],
+    ['path', { d: 'M7 10v12' }],
+  ],
+  // Soundboard (2026-12-13).
+  'thumbs-down': [
+    ['path', { d: 'M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z' }],
+    ['path', { d: 'M17 14V2' }],
+  ],
+  // Soundboard (2026-12-13).
+  'clock': [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['path', { d: 'M12 6v6l4 2' }],
+  ],
+  // Soundboard (2026-12-13).
+  'gift': [
+    ['path', { d: 'M12 7v14' }],
+    ['path', { d: 'M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8' }],
+    ['path', { d: 'M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5' }],
+    ['rect', { x: '3', y: '7', width: '18', height: '4', rx: '1' }],
+  ],
+  // Soundboard (2026-12-13).
+  'bug': [
+    ['path', { d: 'M12 20v-9' }],
+    ['path', { d: 'M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z' }],
+    ['path', { d: 'M14.12 3.88 16 2' }],
+    ['path', { d: 'M21 21a4 4 0 0 0-3.81-4' }],
+    ['path', { d: 'M21 5a4 4 0 0 1-3.55 3.97' }],
+    ['path', { d: 'M22 13h-4' }],
+    ['path', { d: 'M3 21a4 4 0 0 1 3.81-4' }],
+    ['path', { d: 'M3 5a4 4 0 0 0 3.55 3.97' }],
+    ['path', { d: 'M6 13H2' }],
+    ['path', { d: 'm8 2 1.88 1.88' }],
+    ['path', { d: 'M9 7.13V6a3 3 0 1 1 6 0v1.13' }],
+  ],
+  // Soundboard (2026-12-13).
+  'wind': [
+    ['path', { d: 'M12.8 19.6A2 2 0 1 0 14 16H2' }],
+    ['path', { d: 'M17.5 8a2.5 2.5 0 1 1 2 4H2' }],
+    ['path', { d: 'M9.8 4.4A2 2 0 1 1 11 8H2' }],
+  ],
+  // Soundboard (2026-12-13).
+  'disc': [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['circle', { cx: '12', cy: '12', r: '2' }],
   ],
 } as const satisfies Record<string, readonly IconElement[]>;
 

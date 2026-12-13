@@ -575,7 +575,7 @@ fn the_toolbar_camera_buttons_are_pressed_while_the_camera_is_on_its_way_up(
     }
 }
 
-/// R1, R5: the action row holds camera and share, each half the row; with camera and share running both report
+/// R1, R5: the action row holds camera, share and (in a community call) the soundboard, each an equal share of the row; with camera and share running both report
 /// pressed; with no media session (nor client) a press on any control changes nothing and does not panic.
 #[gpui::test]
 fn the_panel_controls_do_what_they_say(cx: &mut TestAppContext) {
@@ -597,16 +597,21 @@ fn the_panel_controls_do_what_they_say(cx: &mut TestAppContext) {
         f32::from(share.size.width),
         f32::from(row.size.width),
     );
-    assert!((cw - sw).abs() <= 1.0, "equal halves: {cw} and {sw}");
+    assert!((cw - sw).abs() <= 1.0, "equal shares: {cw} and {sw}");
     assert_eq!(camera.left(), row.left(), "camera starts the row");
-    assert_eq!(
-        share.right(),
-        row.right(),
-        "share ends it: two buttons only"
+    // In a community call the soundboard is the third (soundboard plan Task 10); share is next to it.
+    let sound = vcx
+        .debug_bounds("voice-dock-soundboard")
+        .expect("the soundboard");
+    assert!(share.right() <= sound.left(), "share, then the soundboard");
+    assert_eq!(sound.right(), row.right(), "the soundboard ends it");
+    assert!(
+        (f32::from(sound.size.width) - sw).abs() <= 1.0,
+        "a third each"
     );
     assert!(
-        (cw + sw + 6.0 - rw).abs() <= 1.0,
-        "6px apart: {cw} + {sw} in {rw}"
+        (cw + sw + f32::from(sound.size.width) + 2.0 * 6.0 - rw).abs() <= 1.0,
+        "6px apart: three of {cw} in {rw}"
     );
     assert_eq!(f32::from(camera.size.height), 32.0);
     assert_eq!(
@@ -691,7 +696,8 @@ fn a_long_place_truncates_and_the_ping_stays_at_the_narrowest_sidebar(cx: &mut T
     assert_eq!(ping.size.width, alone.size.width, "not truncated");
 }
 
-/// Accessibility: Tab from the status block visits noise, leave, camera and share in that order, then leaves the panel.
+/// Accessibility: Tab from the status block visits noise, leave, camera, share and the soundboard in that order, then
+/// leaves the panel.
 #[gpui::test]
 fn the_tab_order_runs_name_noise_leave_camera_share(cx: &mut TestAppContext) {
     let vcx = panel_host(cx, 244.0, state(3));
@@ -710,6 +716,7 @@ fn the_tab_order_runs_name_noise_leave_camera_share(cx: &mut TestAppContext) {
         "leave",
         "camera",
         "share screen",
+        "soundboard",
         "after the panel",
     ] {
         press(vcx, "tab");
