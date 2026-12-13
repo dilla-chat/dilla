@@ -376,7 +376,8 @@ An envelope refused at decoding is dropped whole, never logged with ids.
    the one whose reference is later in the list's order is shown with " (2)" after its name,
    locally, until one is removed.
 6. A record the receiver accepts is stored in the core's per-community catalog with its key; the
-   blob is prefetched, at most 4 at a time.
+   blob is prefetched in the background, at most 4 at a time, retried with the prefetcher's own
+   backoff. Prefetching is driven by the catalog alone, never by a play.
 
 **Reconciliation.** On every op 54 `community_changed` for the community, and on start, the client
 re-reads the reference list and drops entries without a live reference. A live confirmed reference
@@ -443,7 +444,10 @@ A receiver surfaces a play only if all of these hold, and drops it silently othe
    and `GET …/voice-moderation`).
 4. The sender's last accepted play on this client is at least 2.5 s older, by local receive time.
 5. The `asset_id` is in the catalog with a validated cached clip. A play of a sound not cached yet
-   is skipped and the blob fetched for next time.
+   is skipped. Nothing a play or a stop does starts, reorders or retries a blob fetch: the
+   background prefetcher (§ Asset envelope, receiver rule 6: at most 4 at a time, with its own
+   backoff) is the only thing that downloads asset blobs, so the instance cannot match a class-3
+   upload to the fetch of one blob after it.
 
 `sent_ms` drives no rule. A stop names the `play_id` it stops and clears that sender's sound only
 while that play is the one playing.

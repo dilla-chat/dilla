@@ -68,6 +68,9 @@ Stated plainly in the product's documentation and onboarding:
 
 - **Server assets (wire 8).** A community's sounds are end-to-end encrypted (`04` § Asset
   envelope): the instance never learns a sound's audio, name or icon, nor which sound was played.
+  The last holds because blob downloads are decoupled from plays: the background prefetcher fetches
+  every catalog entry's blob whatever is played, and a play of an uncached sound is skipped
+  without starting, reordering or retrying a fetch (`04` § Play payload, rule 5).
   What it does learn: who uploaded an asset blob of what size and when, who fetched it, the
   community's count of sound references, who deleted one, and that a device in a call sent a padded
   256-byte message of class 3 (a play) or 4 (a stop) at a given time. Class 5 messages tell it that a

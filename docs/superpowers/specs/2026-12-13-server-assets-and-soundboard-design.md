@@ -478,8 +478,10 @@ locally at once. Pressing another tile while one plays sends a new play, which r
    `GET …/voice-moderation`).
 4. The sender's last accepted play on this client is at least 2.5 s older, by local receive time (3 s minus jitter
    slack).
-5. The `asset_id` is in the catalog with a validated cached clip. A play of a sound not cached yet is skipped and the
-   blob fetched for next time: a sound arriving late is worse than one missed.
+5. The `asset_id` is in the catalog with a validated cached clip. A play of a sound not cached yet is skipped: a
+   sound arriving late is worse than one missed. Nothing a play does starts, reorders or retries a fetch; the
+   background prefetcher (at most 4 at a time, its own backoff) is the only thing that downloads blobs, so the
+   instance cannot match a class-3 upload to the GETs of one blob right after it and learn which sound was played.
 
 The app then plays it unless: this client is deafened; the soundboard slider is at 0 (the clip is not even decoded);
 or the sender is muted locally on this client **(Claude's ruling — Jonas may overrule)**.
@@ -587,7 +589,7 @@ These keep the later kinds wire-compatible; none of them is built now.
 | An instance restore, or the assets group missing | Healed by invariant 11; otherwise re-created by any member device, and members re-announce their cached, originally signed records (§ 1). |
 | A text channel switched to readable | No effect on the assets group (§ 1, mode changes). |
 | A remove races a play | The DS cannot see which sound a play names, so it relays it. A receiver that has already dropped the entry skips the play (rule 5). One that has not yet plays it once, from its cache. Both converge on the next reconciliation. A sound playing when its entry is dropped plays out; the cached file is deleted after. |
-| A play of a sound one receiver does not have yet (just added) | Skipped on that receiver and fetched; the next press plays. |
+| A play of a sound one receiver does not have yet (just added) | Skipped on that receiver; its background prefetcher fetches the new entry on its own, and a press after that plays. |
 | The 48 cap is reached | `PUT` is `409 E_ASSET_LIMIT`; the dialog says so. The cap counts pending references, so an abandoned upload holds a place until `blobs.pending_ttl`; the uploader's client deletes a reference it did not confirm. |
 | Two adds race for the 48th place | The community lock admits one; the other gets `409 E_ASSET_LIMIT`. |
 | A reference with no add (uploader crashed after confirming) | Receivers ignore it (no record). The uploader's client retries op 0 on restart from its outbox; after 24 h unsent it deletes the reference. Reconciliation's snapshot request finds nothing to send, harmlessly. |

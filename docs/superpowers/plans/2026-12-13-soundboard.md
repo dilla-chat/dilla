@@ -238,8 +238,9 @@ Abbreviations:
   - Never hand-edit `ui/tokens.rs`, `ui/icon_names.rs`, `ui/assets/icons/*.svg`, `D/dilla-desktop/src/strings.rs`,
     sqlc output (`pgdb/`, `sqlitedb/`) or `protocol/vectors/*.json` except `permissions.json`.
   - Every generator's `--check` passes.
-- **Socket routes:** every new authenticated route goes in `protocol/socket-routes.ts` beside the channel blob routes,
-  and `scripts/check-socket-routes.mjs` passes.
+- **Socket routes:** the asset routes and the assets-group route stay on HTTP like the channel blob routes (Task 1
+  fix round 1 ruling): each goes in `HTTP_ONLY_ROUTES` in `protocol/socket-routes.ts` beside the channel blob routes
+  when its handler is registered, and `scripts/check-socket-routes.mjs` passes.
 - **Layout:**
   - No `px(<digit>)` in `D/dilla-desktop/src/screens/`. The guard is `no_window_coordinates_in_screens`
     (`D/parity/tests/screen.rs:792`). Never raise `screens-px-baseline.txt`.
@@ -695,8 +696,8 @@ Abbreviations:
   - Every other row, including any other class, stays skipped and is never decrypted, as today.
   - Accepted plays go into the result's new element `plays` (the 8th, index 7, after Task 2's `assets`):
     `[[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]]`.
-  - A play whose `asset_id` is not in the community's catalog is still returned. `dc` rule 5 decides, and it fetches
-    the blob.
+  - A play whose `asset_id` is not in the community's catalog is still returned. `dc` rule 5 decides: an uncached
+    sound is skipped, and nothing a play does starts, reorders or retries a fetch (only the prefetcher downloads).
 - Update the L-CORE-52 comments at `sync.rs:849` and `messages.rs:1906` to say "except play payloads (wire 8)".
 
 **Interfaces:**
@@ -739,8 +740,9 @@ Abbreviations:
   - `internal/store/store.go`, both `repo.go`s.
 - Routes:
   - `internal/api/assets.go` (new) and `internal/api/assets_test.go`;
-  - registered in `internal/dillad/server.go` beside `Blobs`;
-  - `protocol/socket-routes.ts`.
+  - registered in `internal/dillad/server.go` beside `Blobs`, as HTTP routes;
+  - `protocol/socket-routes.ts` `HTTP_ONLY_ROUTES`;
+  - `internal/dillad/factor_owed_test.go`: delete the six asset entries of `notServedYet`.
 - Errors: `internal/server/errors.go` gains `CodeAssetLimit = "E_ASSET_LIMIT"` → 409. Add it to the Bot's known
   codes too (`internal/bot/client/client.go:543`).
 - GC: `internal/blob/gc.go`. Pending community references expire after `pendingTTL`. A blob with no channel and no
@@ -879,7 +881,8 @@ Abbreviations:
     kind-4 group inserts after the up; rows of an existing kind-0 group in `mls_app_messages`, `mls_handshakes`,
     `mls_members` and `pending_joins` survive the up unchanged; `PRAGMA foreign_keys` reads 1 after it; up, down, up passes.
 - `internal/api/assetsgroup.go` (new): `GET /v1/communities/{id}/assets-group` answers `200 [group_id|null]`, to
-  members only; non-members and Bots get 404. Add it to `protocol/socket-routes.ts`.
+  members only; non-members and Bots get 404. It is an HTTP route: add it to `HTTP_ONLY_ROUTES` in
+  `protocol/socket-routes.ts`, and delete its `notServedYet` entry in `internal/dillad/factor_owed_test.go`.
 - `internal/bot` registration guard: `RegisterWithBotReceipt` refuses kind 4 (`registry.go:89` pattern).
 - Tests: `internal/ds/assets_group_test.go` and `internal/api/assetsgroup_test.go`. They run against the DS's WASI
   core, which must include Task 2's `GroupKind::Assets` (pre-flight F6).
@@ -1011,7 +1014,7 @@ Abbreviations:
 
 **Files:**
 - `dc/http/routes.rs`: `PutAsset`, `ConfirmAsset`, `GetAsset`, `DeleteAsset`, `ListAssets` and `GetAssetsGroup`, all
-  socket routes as the channel blob routes are.
+  HTTP routes (`Http`) as the channel blob routes are.
 - `dc/sync/api.rs`: the matching `Api` methods.
 - `dc/sync/mod.rs`:
   - **Start and on op 54:** for each community, read `GetAssetsGroup`; `null` → `group_create_assets` → `post_group`
@@ -1025,7 +1028,9 @@ Abbreviations:
   - **`commit_now`:** after `commit_confirm` (:1559), upload what `assets_after_commit` returns.
   - **`E_PRUNED` on a kind-4 group** → `asset_mark_pruned`.
   - **A 1 s tick** runs `assets_due` for each community and acts on each action.
-  - **Prefetch:** after added entries, at most 4 downloads at a time; then `open_sound` → validate → `ClipStore::put`.
+  - **Prefetch:** after added entries, at most 4 downloads at a time, with its own backoff; then `open_sound` →
+    validate → `ClipStore::put`. The prefetcher is the only downloader: a play never starts, reorders or retries a
+    fetch (`04` § Play payload rule 5).
 - `dc/features/soundboard/mod.rs` (new), `gate.rs`, `clip.rs` and `clips.rs`. Register `Area::Soundboard`.
   `mod.rs` re-exports the core's `name_key` and `normalise_name` (pre-flight F28).
 - `dc/state/mod.rs`: `AppState.soundboard: SoundboardState`.
