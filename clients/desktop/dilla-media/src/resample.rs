@@ -46,6 +46,14 @@ impl Linear {
     }
 }
 
+/// The scratch held the last block's samples: a soundboard clip's plaintext, or a call's audio. Zeroized when it goes.
+impl Drop for Linear {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.buf);
+        self.last = 0.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dilla_client::features::soundboard::clip::{SAMPLE_RATE, canonical_wav};
 use dilla_media::resample::Linear;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::screens::attachments::media::{MediaDecoder, open_audio};
 
@@ -50,11 +50,31 @@ pub struct Selection {
     pub end_ms: u32,
 }
 
-/// A decoded file: mono samples at 48 kHz, in -1.0 to 1.0.
+/// A decoded file: mono samples at 48 kHz, in -1.0 to 1.0. They are the plaintext of a sound that becomes an end-to-end
+/// encrypted asset, so they are zeroized when it goes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decoded {
     pub mono: Vec<f32>,
     pub duration_ms: u32,
+}
+
+impl Drop for Decoded {
+    fn drop(&mut self) {
+        self.mono.zeroize();
+    }
+}
+
+/// Appends `src` to `dst`, growing it by hand so that no outgrown buffer is freed without being zeroized (a plain
+/// `Vec` leaves its old allocation as it was when it grows).
+fn append(dst: &mut Zeroizing<Vec<f32>>, src: &[f32]) {
+    if dst.capacity() - dst.len() < src.len() {
+        let mut grown = Zeroizing::new(Vec::with_capacity(
+            (dst.capacity() * 2).max(dst.len() + src.len()),
+        ));
+        grown.extend_from_slice(dst);
+        *dst = grown;
+    }
+    dst.extend_from_slice(src);
 }
 
 fn dbfs(db: f32) -> f32 {
@@ -76,9 +96,12 @@ pub fn decode_file(bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Result<Decoded
     let max_frames = u64::from(rate) * u64::from(MAX_DECODED_MS / 1000);
     let mut resampler = (rate != SAMPLE_RATE).then(|| Linear::new(rate, SAMPLE_RATE));
     let mut frames: u64 = 0;
-    let mut block_mono: Vec<f32> = Vec::new();
-    let mut mono: Vec<f32> = Vec::new();
+    // Every buffer that holds the file's samples is zeroized when it goes (review m7).
+    let mut block_mono: Zeroizing<Vec<f32>> = Zeroizing::new(Vec::new());
+    let mut resampled: Zeroizing<Vec<f32>> = Zeroizing::new(Vec::new());
+    let mut mono: Zeroizing<Vec<f32>> = Zeroizing::new(Vec::new());
     while let Some(block) = decoder.next_block() {
+        let block = Zeroizing::new(block);
         frames += (block.len() / channels) as u64;
         if frames > max_frames {
             return Err(DecodeError::TooLong);
@@ -92,15 +115,22 @@ pub fn decode_file(bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Result<Decoded
             sum / channels as f32
         }));
         match resampler.as_mut() {
-            Some(r) => r.run(&block_mono, &mut mono),
-            None => mono.extend_from_slice(&block_mono),
+            Some(r) => {
+                resampled.clear();
+                r.run(&block_mono, &mut resampled);
+                append(&mut mono, &resampled);
+            }
+            None => append(&mut mono, &block_mono),
         }
     }
     if mono.is_empty() {
         return Err(DecodeError::Unreadable);
     }
     let duration_ms = (mono.len() / PER_MS) as u32;
-    Ok(Decoded { mono, duration_ms })
+    Ok(Decoded {
+        mono: std::mem::take(&mut *mono),
+        duration_ms,
+    })
 }
 
 /// Levels `samples` in place to voice loudness: one gain that brings the RMS level to −20 dBFS, lowered where needed so
@@ -144,12 +174,13 @@ pub fn canonical(decoded: &Decoded, sel: Selection) -> Result<(Vec<u8>, u32), De
     if duration_ms < MIN_CLIP_MS {
         return Err(DecodeError::Selection);
     }
-    let mut clip = decoded.mono[start..end].to_vec();
+    let mut clip = Zeroizing::new(decoded.mono[start..end].to_vec());
     level(&mut clip);
-    let pcm: Vec<i16> = clip
-        .iter()
-        .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16)
-        .collect();
+    let pcm: Zeroizing<Vec<i16>> = Zeroizing::new(
+        clip.iter()
+            .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16)
+            .collect(),
+    );
     Ok((canonical_wav(&pcm), duration_ms))
 }
 

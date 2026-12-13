@@ -497,11 +497,18 @@ pub const SOUND_TICK: std::time::Duration = std::time::Duration::from_millis(10)
 /// half the sink's 200 ms cap, so the cap never cuts a sound short.
 pub const SOUND_LEAD: usize = 4_800;
 
+/// How long a replacing sound waits for the slot its predecessor is giving back (the device callback empties it within
+/// one callback, about 10 ms); past it the sound is skipped.
+pub const SOUND_SLOT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// One playing sound: its samples and how far they are queued.
 struct SoundFeed {
     samples: Arc<[i16]>,
     sent: usize,
-    started: Instant,
+    /// When it started to play; `None` while it waits for a slot (a replace in a full sink).
+    started: Option<Instant>,
+    /// When it was asked for.
+    asked: Instant,
 }
 
 /// The call's soundboard sounds (plan R10): each is fed to the call's `PlayoutSink` in [`SOUND_FRAME`]s, kept
@@ -528,36 +535,43 @@ impl SoundFeeder {
     pub fn apply(&mut self, command: SoundCommand, now: Instant) {
         match command {
             SoundCommand::Play { source, samples } => {
-                self.stop(&source);
+                let replacing = self.stop(&source);
                 if samples.is_empty() {
                     return;
                 }
-                // Sounds take free slots and never evict a voice: with none free the play is skipped.
-                if self.sink.sources() >= dilla_media::playout::SLOTS {
+                // Sounds take free slots and never evict a voice: with none free the play is skipped. A replace waits
+                // for the slot its predecessor gives back (the speaker empties it within a callback), and then starts
+                // from its first sample.
+                if !replacing && !self.sink.has_free_slot() {
                     log::info!("soundboard: a sound was skipped: no free playout slot");
                     return;
                 }
-                self.sink.group(&source, SOUND_GROUP);
                 self.sounds.insert(
-                    source.clone(),
+                    source,
                     SoundFeed {
                         samples,
                         sent: 0,
-                        started: now,
+                        started: None,
+                        asked: now,
                     },
                 );
                 self.feed(now);
             }
-            SoundCommand::Stop { source } => self.stop(&source),
+            SoundCommand::Stop { source } => {
+                self.stop(&source);
+            }
             SoundCommand::StopAll => self.stop_all(),
             SoundCommand::Gain(gain) => self.sink.set_gain(SOUND_GROUP, gain),
         }
     }
 
-    fn stop(&mut self, source: &str) {
-        if self.sounds.remove(source).is_some() {
+    /// Stops `source`; whether it was playing.
+    fn stop(&mut self, source: &str) -> bool {
+        let playing = self.sounds.remove(source).is_some();
+        if playing {
             self.sink.remove(source);
         }
+        playing
     }
 
     fn stop_all(&mut self) {
@@ -571,7 +585,21 @@ impl SoundFeeder {
     pub fn feed(&mut self, now: Instant) {
         let sink = &self.sink;
         self.sounds.retain(|source, feed| {
-            let played = (now.saturating_duration_since(feed.started).as_secs_f64()
+            let started = match feed.started {
+                Some(started) => started,
+                None if sink.has_free_slot() => {
+                    sink.group(source, SOUND_GROUP);
+                    *feed.started.insert(now)
+                }
+                None => {
+                    let gave_up = now.saturating_duration_since(feed.asked) > SOUND_SLOT_WAIT;
+                    if gave_up {
+                        log::info!("soundboard: a sound was skipped: no free playout slot");
+                    }
+                    return !gave_up;
+                }
+            };
+            let played = (now.saturating_duration_since(started).as_secs_f64()
                 * f64::from(dilla_media::noise::RATE)) as usize;
             let len = feed.samples.len();
             let due = played.saturating_add(SOUND_LEAD).min(len);
@@ -600,7 +628,15 @@ impl SoundFeeder {
     }
 
     /// The call ends: every sound stops at once ([`SoundCommand::StopAll`]) and the feeder goes with it.
-    pub fn end(mut self) {
+    pub fn end(self) {
+        drop(self);
+    }
+}
+
+/// However the feeder goes (the call's end, a move, the session's drop cancelling the call's loop), its sounds stop
+/// with it: none outlives its call.
+impl Drop for SoundFeeder {
+    fn drop(&mut self) {
         self.stop_all();
     }
 }
@@ -4733,6 +4769,94 @@ mod soundboard_feed {
         }
     }
 
+    /// Fix round 1 (I1): a replace in a full sink. The user's own slot is being emptied by the speaker, so no slot is
+    /// free at the press: the new sound waits for the slot rather than losing its first frames, and starts from its
+    /// first sample once the speaker has emptied it.
+    #[test]
+    fn a_replace_in_a_full_sink_starts_the_new_sound_from_its_first_sample() {
+        let (sink, _) = PlayoutSink::recording();
+        for i in 0..dilla_media::playout::SLOTS - 1 {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.apply(play("sound:a", 48_000), t0);
+        assert_eq!(sink.sources(), dilla_media::playout::SLOTS);
+        let ramp: Arc<[i16]> = (0..48_000).map(|i| (i % 30_000) as i16).collect();
+        feeder.apply(
+            SoundCommand::Play {
+                source: "sound:a".into(),
+                samples: ramp,
+            },
+            t0 + Duration::from_millis(5),
+        );
+        assert!(
+            !feeder.is_idle(),
+            "the replace waits for its slot, it is not skipped"
+        );
+        // The speaker empties the old sound's slot; the next tick starts the new sound.
+        let mut out = [0i16; 16];
+        sink.mix(&mut out);
+        feeder.feed(t0 + Duration::from_millis(10));
+        let mut out = [0i16; 10];
+        sink.mix(&mut out);
+        assert_eq!(out, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+
+    /// Fix round 1 (m4): the feeder ends its sounds when it goes, however the call's loop ends (a leave, a move, the
+    /// session's drop cancelling it): `in_call` holds it as a local, so its end cannot be skipped by any return.
+    #[test]
+    fn dropping_the_feeder_stops_every_sound() {
+        let (sink, recorder) = PlayoutSink::recording();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        feeder.apply(play("sound:a", 480_000), Instant::now());
+        feeder.apply(play("sound:b", 480_000), Instant::now());
+        drop(feeder);
+        let removed = recorder
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, SinkCall::Remove(_)))
+            .count();
+        assert_eq!(removed, 2);
+        assert_eq!(sink.sources(), 0);
+    }
+
+    /// Fix round 1 (m2): a sound in a call plays through the call's one speaker stream. On a fake sound card: playing
+    /// it opens no second output and no input, and its samples come out of the speaker.
+    #[test]
+    fn a_sound_plays_through_the_one_speaker_stream_and_opens_nothing_else() {
+        let host = crate::screens::voice_settings::testing::FakeHost::new();
+        let speaker = dilla_media::playout::Speaker::open_waiting(
+            Arc::new(host.clone()),
+            dilla_media::apm::Apm::default(),
+            None,
+            None,
+        )
+        .expect("the call's speaker");
+        assert_eq!((host.outputs_opened(), host.inputs_opened()), (1, 0));
+        let mut feeder = SoundFeeder::new(speaker.sink());
+        feeder.apply(play("sound:a", 48_000), Instant::now());
+        let out = host.pull(480);
+        assert!(
+            out.iter().all(|s| *s == 500),
+            "the clip comes out of the speaker"
+        );
+        assert_eq!(
+            (
+                host.outputs_opened(),
+                host.inputs_opened(),
+                host.inputs_open()
+            ),
+            (1, 0, 0),
+            "no second output stream and no capture"
+        );
+        drop(feeder);
+        assert!(
+            host.pull(480).iter().all(|s| *s == 0),
+            "stopped with its feeder"
+        );
+    }
+
     fn pushed(calls: &[SinkCall], source: &str) -> usize {
         calls
             .iter()
@@ -4765,6 +4889,13 @@ mod soundboard_feed {
             let played = (ms as usize * 48).min(480_000);
             let sent = pushed(&recorder.calls(), "sound:a");
             assert!(sent <= (played + SOUND_LEAD).min(480_000), "{ms} ms");
+            // Never behind either: at least the lead less one frame is queued (review m5).
+            assert!(
+                sent >= (played + SOUND_LEAD)
+                    .saturating_sub(SOUND_FRAME)
+                    .min(480_000),
+                "{ms} ms: {sent} queued for {played} played"
+            );
             assert!(ms < 11_000, "the feeder never finished");
         }
         assert_eq!(pushed(&recorder.calls(), "sound:a"), 480_000);

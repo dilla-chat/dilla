@@ -195,7 +195,7 @@ impl PlayoutSink {
                 let Some(i) = free else {
                     if keys.refused.insert(source.to_owned()) {
                         log::warn!(
-                            "dilla-media: more than {SLOTS} remote sources: {source} is not played"
+                            "dilla-media: more than {SLOTS} remote sources: one is not played"
                         );
                     }
                     return;
@@ -211,6 +211,16 @@ impl PlayoutSink {
             }
         };
         self.pool.slots[index].ring.push(samples);
+    }
+
+    /// Whether a new source would get a slot now, as [`push`](Self::push) looks for one: a slot the device callback has
+    /// not yet emptied after a [`remove`](Self::remove) is still taken.
+    pub fn has_free_slot(&self) -> bool {
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        (0..SLOTS).any(|i| {
+            !keys.slots.values().any(|u| *u == i)
+                && !self.pool.slots[i].clear.load(Ordering::Acquire)
+        })
     }
 
     /// Forgets a source (its track ended): its slot is emptied by the device callback and then
@@ -705,5 +715,63 @@ mod tests {
         assert_eq!(out, [500; 4]);
         // A plain sink has no recorder.
         assert!(PlayoutSink::default().recorder.is_none());
+    }
+
+    /// Every log line of this test binary, kept for the assertions (installed once).
+    fn captured() -> &'static Mutex<Vec<String>> {
+        struct Capture(&'static Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static LINES: std::sync::OnceLock<&'static Mutex<Vec<String>>> = std::sync::OnceLock::new();
+        LINES.get_or_init(|| {
+            let lines: &'static Mutex<Vec<String>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+            if log::set_boxed_logger(Box::new(Capture(lines))).is_ok() {
+                log::set_max_level(log::LevelFilter::Trace);
+            }
+            lines
+        })
+    }
+
+    /// Fix round 1 (I1): a slot being emptied is not free, as `push` sees it.
+    #[test]
+    fn a_slot_still_being_emptied_is_not_free() {
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS {
+            sink.push(&format!("s{i}"), &[0; 4]);
+        }
+        assert!(!sink.has_free_slot());
+        sink.remove("s0");
+        assert_eq!(sink.sources(), SLOTS - 1);
+        assert!(!sink.has_free_slot(), "the callback has not emptied it yet");
+        sink.mix(&mut [0; 4]);
+        assert!(sink.has_free_slot());
+    }
+
+    /// Fix round 1 (I1): a source refused for want of a slot is said, but never named: a sound's key carries a user
+    /// id, a voice's a device id.
+    #[test]
+    fn a_refused_source_is_never_named_in_the_log() {
+        let lines = captured();
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS {
+            sink.push(&format!("voice{i}"), &[0; 4]);
+        }
+        sink.push("sound:5ec2e7", &[0; 4]);
+        let lines = lines.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            lines.iter().any(|l| l.contains("remote sources")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("5ec2e7")), "{lines:?}");
     }
 }
