@@ -76,11 +76,35 @@ Abbreviations:
   (target, kind) under `lockTarget` (:644). So the community's assets group needs **no new column**: it is the live
   group with target = community id and kind 4.
 - **Migrations** end at `00062_releases.sql` in both stores. The sqlc schema series ends at `055_releases.sql`.
-  So: migration 00063 with schema 056, and migration 00064 with schema 057.
+  `internal/store/migration_sequence_test.go` (`TestMigrationsAreNumberedWithoutGaps`,
+  `TestSchemaFilesAreNumberedWithoutGaps`) refuses any gap, so each migration takes the next number in the task
+  order (pre-flight F1):
+  - 00063 `wire8` (schema 056), Task 1;
+  - 00064 `soundboard_bits` (schema 057) and 00065 `community_blob_refs` (schema 058), Task 5;
+  - 00066 `assets_group_kind` (schema 059), Task 6;
+  - 00067 `sound_upload_classes` (schema 060), Task 7.
+- **Three database `CHECK`s refuse wire 8's values** (pre-flight F1, F4, F5):
+  - `sessions.wire_version IN (0, 2, 3, 4, 5, 6, 7)` (`00061_history_requests.sql:6`, both stores);
+  - `mls_groups.kind IN (0, 1, 2, 3)` (`00002_mls.sql`, both stores);
+  - `mls_app_messages.class IN (0, 1, 2)` (`00061`, both stores).
+  - `message_fingerprints.class` needs no change: only a text group (kind 0) writes a fingerprint
+    (`internal/ds/message.go:190`), and classes 3 to 5 never go into one.
+  - SQLite runs with `foreign_keys(ON)` (`internal/store/sqlite/open.go:53`), and nine tables reference
+    `mls_groups`. Rebuilding `mls_groups` inside goose's transaction would cascade-delete their rows (Task 6).
 - **Wire constants:**
   - Go: `internal/auth/session.go:1009`; the Bot's own `internal/bot/client/models.go:7`.
   - Rust: `C/lib.rs:36`, pinned by `core/dilla-core/tests/workspace_policy.rs:36`.
+  - The client and the testkit (pre-flight F2): `dc/gateway/mod.rs:54` `WIRE_PREFERENCE` and its unit assert at
+    :1184; `dc/http/routes.rs:406` `NEGOTIATE_OFFER`; `D/dilla-client/tests/gateway.rs:383,1148` and
+    `tests/diagnostics.rs:36`; `D/dilla-desktop/src/fixture/diagnostics.rs:19` `WIRE`; `testkit/src/ds/remote.rs:34`.
+  - About 40 Go test sites hard-code 7 (`RecordCapabilities(…, 7, 1, 1)`, `WireVersion: 7`); the list is in
+    `.superpowers/sdd/2026-12-13-soundboard/preflight.md` § C.2.
   - The Bot's known codes are listed at `internal/bot/client/client.go:543`.
+- **The WASI core:** the DS runs the core as `internal/mlswasi/testdata/dilla_core_wasi.wasm` (git-ignored), which Go
+  tests read (`internal/ds/harness_test.go:784`, `internal/api/helpers_test.go:54`). The Go vector runner pins the
+  suite list in `internal/mlswasi/vectors_test.go` and `testdata/vectors_suites.golden`.
+- **`ApplyResult::decode`** (`dc/sync/timeline.rs:162`) requires exactly 6 elements (`arr(&v, 6)`), so a longer
+  `group_apply` result breaks dilla-client (pre-flight F21).
 - **Permissions:**
   - `perm.go:23-75,314`, `permbits.go`, and `bot/intake/authz.go:26-28`, which is stale at bits 0 to 25.
   - `everyoneRoleAllow` is at `communities.go:217`.
@@ -98,10 +122,12 @@ Abbreviations:
     not pushed whole.
   - It has 16 slots (:46).
   - `Call` has no public sink accessor (`dm/room.rs:1054-1794`).
+  - `dilla-media` has no `[features]` section and no recording test hook.
   - The desktop reaches the call through `MediaSession` commands (`dd/voice/session.rs:439`, `perform` :2197).
 - **Decoding:**
   - `open_audio` (`dd/attachments/media.rs:123`) decodes MP3, OGG (Vorbis, Opus), WAV and FLAC to interleaved f32.
   - No resampler crate exists; `dm/devices.rs:1014` has a private linear one.
+  - `ffmpeg` is installed with `libmp3lame`, `libvorbis`, `libopus` and `flac`; `sox` is not.
 - **The speaking ring** comes from `speaking_set` (`dd/voice/session.rs:144`), passed to `Voice::set_speaking` at
   :1598, :1640 and :1651.
 - **The action row** is in `dd/voice/panel.rs:602-628`. `action()` (:969) is hard-wired to `toggle_share`.
@@ -129,7 +155,12 @@ Abbreviations:
     - `internal/bot/client/models.go` `WireVersion`, made `= auth.WireVersion` if the import is allowed, else pinned
       equal by a test;
     - `C/lib.rs` `WIRE_VERSION` and `tests/workspace_policy.rs`;
+    - the client's `WIRE_PREFERENCE` and `NEGOTIATE_OFFER`, the desktop fixture's `WIRE`, the testkit's
+      `WIRE_VERSION`, and their tests;
+    - every Go test that hard-codes 7, which uses `auth.WireVersion` instead;
+    - migration 00063, so that sessions may record wire 8;
     - the protocol documents and one `07` row.
+  - After Task 1, dillad and the client speak wire 8 to each other.
   - `e2ee_version` stays 1 and `media_version` stays 1.
   - Both release notes end with the line `Wire: 8`.
 - **Ship together:** server and desktop ship in one release, as `docs/releases/server/0.3.0.md` and
@@ -137,11 +168,10 @@ Abbreviations:
 - **Docs:** the user docs (`docs/user/`) and the README "What works today" are updated in Task 12.
 - **Fixtures:** every seeded test fixture must be reachable from the shipping client. Reviews start from an empty
   instance.
-- **The remove UI is not designed.**
-  - The protocol and the client API for removing a sound are built and tested.
-  - No tile menu, context menu, shortcut or other remove control is drawn.
-  - Renaming is not built at all.
-  - Both are follow-ups for Jonas (end of plan).
+- **Removal and the tile menu (Jonas, 2026-12-13).**
+  - Removal is built end to end: the protocol, the client API (Task 8), and Jonas's tile menu and confirm dialog
+    (Task 10, with its exact copy).
+  - Renaming a sound and changing its icon are not built at all. Both are follow-ups for Jonas (end of plan).
 - **Limits** (spec § Limits), copied exactly:
 
   | limit | value |
@@ -160,8 +190,11 @@ Abbreviations:
   - upload classes 3 (play), 4 (stop) and 5 (asset message);
   - bits 27 `manage_sounds` and 28 `use_soundboard`, giving `PermAll = 1<<29 - 1` = 536870911;
   - the migration ORs in `402653184`;
-  - `aad = "dilla sound v1"`;
+  - `aad = "dilla sound v1"` (the sound blob's AES-GCM);
   - the signature context `"dilla asset v1"`;
+  - the MLS `authenticated_data` of a kind-4 application message, `"dilla asset v1"`, and of a play or stop,
+    `"dilla play v1"`;
+  - migrations 00063 (wire 8), 00064 (bits), 00065 (references), 00066 (group kind 4) and 00067 (classes 3 to 5);
   - envelope `v` = 1 and play `v` = 1;
   - a snapshot part holds at most 48 records, and `parts` is at most 64.
 - **Timings:**
@@ -182,6 +215,17 @@ Abbreviations:
   - **Rust:** `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg cargo …`, one cargo command at a time, with `--locked`.
   - **Tests backed by dillad:** run with `--ignored` and `DILLA_E2E_HOST_DATA_ROOT=/var/tmp/dci-1000/dw`.
   - **After any Go change, before them:** `go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost`.
+  - **After any core change, before Go tests or dillad-backed tests (the WASI rebuild):**
+    1. `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked`;
+    2. `cp target/wasm32-wasip1/release/dilla_core_wasi.wasm internal/mlswasi/testdata/dilla_core_wasi.wasm`, where
+       the Go tests read it;
+    3. then the test host build above.
+
+    Dillad-backed tests also get `DILLA_TESTHOST=$PWD/target/dilla-testhost` and
+    `DILLA_CORE_WASI=$PWD/target/wasm32-wasip1/release/dilla_core_wasi.wasm`, as `ci:local` sets them.
+  - **Red until Task 12:** `npm run check:release-notes`, and so `npm run ci:local`, fail from Task 1 until Task 12
+    writes the `Wire: 8` notes. No task before 12 pushes, and no task gate before 12 runs either; each gate runs its
+    own narrower commands.
   - **GPUI click tests on animated elements:** set reduced motion (`cx.set_reduce_motion(true)`), because the test
     executor clock never advances.
 - **Cargo and disk:**
@@ -209,13 +253,16 @@ Abbreviations:
   - every message ends with:
     `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
     `Claude-Session: https://claude.ai/code/session_012Nny5K2B969mk49QX3XSXG`
-- **Before the push:** `npm run ci:local` is green. Do not commit this plan's execution notes into the spec.
+- **Before the push:** `npm run ci:local` is green (it can be from Task 12 on; see Tests). Do not commit this plan's
+  execution notes into the spec.
 - **Order:** the tasks run one after another in this worktree: the protocol (1), then the core (2 to 4), then the
   server's enforcement (5 to 7), then the client and the UI (8 to 11), then the release (12).
 - **Tiers:**
   - **opus** implementer and opus review: tasks touching E2EE, authz or protocol (1 to 8 and 11), and the UI
     layout (10);
-  - **sonnet:** fully specified tasks (9, and the code half of 12);
+  - **sonnet** implementer with an **opus** review: Task 9 (the feeder lifecycle and the public `dilla-media`
+    changes);
+  - **sonnet:** the code half of 12;
   - **haiku:** the docs half of 12.
 
 ## Rulings (where the spec meets the code)
@@ -239,6 +286,9 @@ Abbreviations:
   This is the spec's "core API the desktop calls", left to the builder.
 - **R2: The class table covers kinds 0, 1 and 4.**
   - Pairing groups (kind 2) keep today's classes 0 to 2 unchecked, since the spec's table does not name them.
+  - **This deviates on purpose from the spec's class table**, which reads "text only" for every group but call and
+    assets groups. Device pairing sends application messages in kind-2 groups, and must not break (pre-flight F25,
+    controller ruling). The spec gets a one-line erratum for Jonas.
   - Classes 0, 1 and 2 into a call group become `403 E_FORBIDDEN`. No client sends them today. Task 7 greps the Bot
     and the core to confirm it.
 - **R3: Advertising classes.** The spec says "`GET /v1/instance` and `hello` advertise the new list" without a
@@ -256,17 +306,27 @@ Abbreviations:
   adds a test that an external Add into kind 4 is accepted on the credential, as for text groups.
 - **R6: Go and the vectors.** The DS reads no asset content, so Go checks only the kind-4 binding vector (through
   `decodeBinding`). Rust checks every new vector. TypeScript generates them.
-- **R7: Migrations.**
-  - 00063 holds the `@everyone` bits only (the spec names it).
-  - 00064 holds `community_blob_refs`.
+- **R7: Migrations.** One per piece, in the task that first needs it, numbered without gaps (see Findings):
+  - 00063 `wire8` (Task 1): `sessions.wire_version` admits 8.
+  - 00064 `soundboard_bits` (Task 5): the `@everyone` bits only. The spec calls this migration "00063"; it moves to
+    00064 because Task 1 needs 00063 first and the gap test refuses a hole. The content is the spec's, unchanged.
+  - 00065 `community_blob_refs` (Task 5).
+  - 00066 `assets_group_kind` (Task 6): `mls_groups.kind` admits 4.
+  - 00067 `sound_upload_classes` (Task 7): `mls_app_messages.class` admits 3, 4 and 5.
   - The assets group needs no column (see Findings).
+- **R11: The name's byte limit** applies to the raw wire `tstr`, before NFC; the scalar limit applies after NFC and
+  trimming. So a name of 24 scalars after NFC but 97 raw bytes (decomposed sequences) is refused (pre-flight F20).
+- **R12: The play mark is undone if the upload fails.** `CheckPlay` reserves `lastPlay` under `soundMu`, so two
+  devices cannot both pass; it returns an `undo` that the upload path calls when the upload's transaction does not
+  commit. Only an accepted, stored class-3 upload keeps the mark (spec § 5; pre-flight F24).
 - **R8: The clip store.**
   - Decrypted, validated clips are kept as PCM in a new table of `dc/store.rs`'s encrypted store, keyed by
     `asset_id`.
   - A decoded copy is held in memory only for the community of the live call.
   - Leaving a community deletes its catalog and clips (Review Focus 5).
 - **R9: Preview needs a call.** The picker exists only in a call, so preview always has the call's sink, as source
-  `sound:preview` in group `soundboard`.
+  `sound:preview` in group `soundboard`. Preview is local: it sends no play. Task 9 produces it as
+  `Player::preview` and `Player::stop_preview` (pre-flight F13).
 - **R10: Feeding the sink.** A sound is fed to `PlayoutSink` in 10 ms frames by a feeder on the media session's
   loop, so that the 200 ms queue cap never truncates it. Replace calls `remove(source)`, then feeds the new clip.
   Stop calls `remove(source)`.
@@ -318,8 +378,12 @@ Abbreviations:
   - `protocol/03-identity.md`: the asset-record exception to "a revoked device's messages are final" (spec § 3,
     "Add-time key validity").
   - `protocol/04-envelope-and-franking.md`: new § Asset envelope and § Play payload (spec § 3, § 5, verbatim CDDL).
+    Both sections also state the MLS `authenticated_data`: `"dilla asset v1"` on every kind-4 application message
+    and `"dilla play v1"` on every play and stop, and that the name's 96-byte limit applies to the raw `tstr` (R11)
+    (pre-flight F19, F20).
   - `protocol/06-backup-archive.md`: § Section bodies gains the `soundboard.fav.` prefix, in the tier of keys naming a channel or community the device knows.
-  - `protocol/07-versioning.md`: the wire-8 row (exact text below) and the "currently 8" lines.
+  - `protocol/07-versioning.md`: the wire-8 row (exact text below), the "currently 8" lines, and the frozen list,
+    which names both aad strings.
   - `protocol/08-threat-model.md`: § Residual trust gains what the instance learns (spec § Constraints, Privacy) and
     the backdating trade-off (spec § 3).
   - `protocol/09-http-api.md`: the assets routes, the assets-group route, bits 27 and 28, `GET /v1/instance`
@@ -333,9 +397,29 @@ Abbreviations:
   - `internal/auth/session.go:1005-1009`, `internal/bot/client/models.go:7`;
   - `C/lib.rs:36`, `core/dilla-core/tests/workspace_policy.rs:36`;
   - the comments at `C/client/wire.rs:31,937`.
-- Rust vector runner: `C/vectors/mod.rs` and `core/dilla-core/tests/vectors_native.rs` (8 suites). The runner calls
-  Task 2's codec, so this task adds `run_assets` behind a stub that Task 2 fills. See Step 6.
+- The client, the desktop fixture and the testkit at 8 (pre-flight F2):
+  - `dc/gateway/mod.rs:54` `WIRE_PREFERENCE = &[8]`, and its unit assert at :1184;
+  - `dc/http/routes.rs:406` `NEGOTIATE_OFFER = (8, 1, 1)`;
+  - `D/dilla-client/tests/gateway.rs:383,1148` and `D/dilla-client/tests/diagnostics.rs:36`;
+  - `D/dilla-desktop/src/fixture/diagnostics.rs:19` `WIRE`;
+  - `testkit/src/ds/remote.rs:34` `WIRE_VERSION`.
+- Go tests that hard-code wire 7 (pre-flight F3; the full list is in `preflight.md` § C.2): each literal becomes
+  `auth.WireVersion` (or `8` where the package cannot import `auth`). They are in `internal/api`, `internal/auth`,
+  `internal/bot/{client,gatewayclient,service}`, `internal/ds`, `internal/gateway`, `internal/dillad` (with
+  `dilladtest`) and `cmd/dillabot`. Find them all with
+  `grep -rnE 'WireVersion: 7|, 7, 1, 1\)' --include='*_test.go' internal cmd` (quote the glob: the shell is zsh).
+- Comments that still say wire 7: `internal/dillad/options.go:31`, `internal/api/compatibility.go:30`,
+  `internal/gateway/session.go:578`, `internal/gateway/sockettest/sockettest.go:41`, `internal/server/errors.go:70`,
+  and the help text at `cmd/dilla-testhost/main.go:110,131`. The reference copy
+  `D/reference/web-client/client-core/http/negotiate-session.ts:12` is read by no test or script; refresh its
+  comment only.
+- Migration 00063 (pre-flight F1): `internal/store/{postgres,sqlite}/migrations/00063_wire8.sql` with schema
+  `internal/store/{postgres,sqlite}/schema/056_wire8.sql`.
+  - Up: `sessions.wire_version` admits 8, by the column swap of `00061_history_requests.sql:6-9` in both stores.
+  - Down: `UPDATE sessions SET wire_version = 7 WHERE wire_version = 8`, then the swap back to `(0, 2, 3, 4, 5, 6, 7)`.
+  - Test: `internal/store/wire8_migration_test.go` `TestWire8SessionMigration`, on both stores.
 - Go: `internal/ds/state_test.go`, with a kind-4 binding vector decoded by `decodeBinding`.
+- No Rust vector runner change: Task 2 embeds `assets.json` with its codec (pre-flight F7).
 
 **Interfaces:**
 - Produces:
@@ -344,15 +428,18 @@ Abbreviations:
     `plays` (a play and a stop) and `sound_blob` (`clip`, `key`, `nonce`, `stored`, `blob_id`).
   - `rejects`, each with an `error` of:
     - `E_ASSET_STRUCTURE`: wrong `v`, unknown op, wrong lengths, extra elements, non-deterministic CBOR;
-    - `E_ASSET_META`: name 0 or 25 scalars, 97 bytes, a control character, icon 33 bytes, `duration_ms` 0 or
-      10 001, `format` 1;
+    - `E_ASSET_META`: name 0 or 25 scalars; a name of 24 scalars after NFC but 97 raw bytes (R11; for example
+      8 decomposed Hangul syllables of 9 bytes, 3 four-byte emoji and 13 ASCII letters); a control character; icon
+      33 bytes; `duration_ms` 0 or 10 001; `format` 1;
     - `E_ASSET_KIND`: record kind 1;
     - `E_ASSET_SNAPSHOT`: 49 records, `parts` 65, `part ≥ parts`;
     - `E_PLAY_STRUCTURE`: a play with a null `asset_id`, a stop with an `asset_id`, wrong `v`.
-  - The wire constants all at 8.
+  - The wire constants all at 8, in the server, the core, the client, the desktop fixture and the testkit; dillad
+    records wire-8 sessions (migration 00063).
 - The `07` row, verbatim: "Wire 8: server assets group (kind 4), community asset references, call-group play
   messages (classes 3–5). Forced: old cores cannot join kind-4 groups." Under it, list what wire 8 adds and
-  freezes (spec § 8). Note migration 00063 (bits) and 00064 (references).
+  freezes (spec § 8), with both aad strings. Note migrations 00063 (wire 8 sessions), 00064 (bits), 00065
+  (references), 00066 (group kind 4) and 00067 (classes 3 to 5).
 
 - [ ] **Step 1: Write the failing TS tests** in `assets.test.ts`:
   - `a sound record signs the context, the community and the first nine elements`: the record's `sig` verifies under
@@ -363,22 +450,30 @@ Abbreviations:
 - [ ] **Step 2:** run `npm test --workspace packages/protocol-vectors -- assets` and see it fail.
 - [ ] **Step 3: Implement the encoders in `assets.ts`** with the existing `cbor.ts`, `ed25519.ts` and `attachment.ts`
   helpers, wire them into `generate.ts`, then run `npm run vectors`.
-- [ ] **Step 4: Write the protocol text.** The CDDL of spec § 3 and § 5 is copied verbatim into `04`. The routes
-  table of spec § 2 goes into `09` with the bits table of § 7. Bump the wire constants, the doc lines that say 7,
-  and the managed Bot's constant.
+- [ ] **Step 4: Write the protocol text.** The CDDL of spec § 3 and § 5 is copied verbatim into `04`, with the aad
+  strings and R11. The routes table of spec § 2 goes into `09` with the bits table of § 7. Bump the wire constants,
+  the doc lines that say 7, and the managed Bot's constant.
 - [ ] **Step 5: Go test** `TestBindingKind4Vector`. `decodeBinding` of `binding_kind4` gives kind 4 with
-  `TargetID == CommunityID` and `MediaVersion == 0`. The DS still refuses kind 4 here; Task 6 accepts it, so this
-  test only decodes.
-- [ ] **Step 6: Rust.** Embed `assets.json` with `vector_json!`. `every_suite_passes` expects 8 suites; `run_assets`
-  is `#[ignore = "Task 2 fills the codec"]` until Task 2. Update `workspace_policy.rs` to `WIRE_VERSION == 8`.
+  `TargetID == CommunityID` and `MediaVersion == 0`. `decodeBinding` (`internal/ds/state.go:483`) decodes any kind,
+  so this test passes here (pre-flight F8, checked); the DS still refuses kind 4 at registration until Task 6.
+- [ ] **Step 6: Wire 8 everywhere.**
+  - Update `workspace_policy.rs` to `WIRE_VERSION == 8`.
+  - Bump the client, fixture and testkit constants and their asserts.
+  - Replace every Go test literal 7 with `auth.WireVersion`, and refresh the comments listed above.
+  - Write migration 00063 and `TestWire8SessionMigration` (a wire-8 session inserts; the down turns it into 7; up,
+    down, up passes on both stores).
 - [ ] **Step 7:** run:
   - `npm run vectors`, which leaves no diff;
   - `npm run check:docs`;
   - `node --test scripts/check-protocol-docs.test.mjs`;
-  - `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/auth/... ./internal/ds/... ./internal/api/... ./internal/bot/...`;
-  - `cargo test -p dilla-core --test workspace_policy --test vectors_native --locked`.
+  - `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/... ./cmd/...`;
+  - `cargo test -p dilla-core --test workspace_policy --test vectors_native --locked` (still 7 suites);
+  - `cargo test -p dilla-client --lib --locked`;
+  - `cargo test -p dilla-testkit --locked`;
+  - the WASI rebuild and the test host build (Global Tests), then, to prove dillad and the client meet at wire 8:
+    `DILLA_E2E_HOST_DATA_ROOT=/var/tmp/dci-1000/dw cargo test -p dilla-client --test gateway --test diagnostics --locked -- --ignored`.
 
-  All pass.
+  All pass. `npm run check:release-notes` stays red until Task 12 (Global Tests).
 - [ ] **Step 8:** commit `protocol: wire 8 — the server assets group, asset references and sound plays`.
 
 ### Task 2: The core's assets group, asset codec and catalog (opus · E2EE)
@@ -408,15 +503,29 @@ Abbreviations:
     history;
   - `app_asset_outbox(community_id, asset_id, record_cbor, created_at, sent)`.
 - `C/client/sync.rs` `group_apply_scoped`: kind-4 rows go to `assets::apply_row`. The result gains an `assets`
-  element (below).
+  element (below), as its 7th element (index 6).
+- `dc/sync/timeline.rs` `ApplyResult::decode` (:162): `arr(&v, 6)` becomes `at_least(&v, 6)`
+  (`dc/sync/value.rs:41`), so that dilla-client still decodes the longer result; the new elements are read in
+  Task 8. Add the unit test `apply_results_accept_trailing_elements` (pre-flight F21).
 - `C/client/messages.rs` `send_prepare_with_id` (:1905): kind 4 is allowed only through `assets::send_*`, which run
   `trust::send_block` (`C/client/trust.rs:1083`) unchanged and upload class 5.
-- `C/vectors/mod.rs`: fill `run_assets` and remove the Task 1 `#[ignore]`.
+- The assets vector suite (pre-flight F7), all in this task:
+  - `C/vectors/mod.rs`: embed `assets.json` as `ASSETS_JSON` with `vector_json!`, add `run_assets`, and call it from
+    `run_all`, which now has 8 suites;
+  - `core/dilla-core/tests/vectors_native.rs`: `every_suite_passes` (8 suites),
+    `each_suite_reports_the_expected_number_of_cases` (the assets count, pinned exactly),
+    `the_report_encodes_as_deterministic_cbor_and_decodes_back` and `to_text_names_every_suite`;
+  - `core/dilla-core/tests/vectors_wasm.rs` if it pins the suite count;
+  - the Go wazero runner: the per-suite count table of `TestSuiteCaseCountsMatchTheNativeAndNodeRuns` in
+    `internal/mlswasi/vectors_test.go`, and
+    `internal/mlswasi/testdata/vectors_suites.golden`, rewritten with `-update-golden` after the WASI rebuild and
+    then read over.
 - Tests: `core/dilla-core/tests/client_assets.rs`, and unit tests in `C/assets/`.
 
 **Interfaces:**
-- Consumes: Task 1's vectors.
+- Consumes: Task 1's `protocol/vectors/assets.json`.
 - Produces:
+  - `run_assets` and the 8-suite vector report, in the core and in the Go wazero runner.
   - In `C/assets`:
     - `pub const AAD_SOUND: &[u8] = b"dilla sound v1"; pub const SIG_CONTEXT: &str = "dilla asset v1";`
     - `pub struct AssetRecord { pub asset_id: [u8;16], pub kind: u8, pub blob_id: [u8;32], pub key: [u8;32], pub nonce: [u8;12], pub size: u64, pub meta: AssetMeta, pub uploader_device: [u8;16], pub created_ms: u64, pub sig: [u8;64] }`
@@ -428,8 +537,9 @@ Abbreviations:
     - `pub fn seal_sound(key, nonce, clip) -> Vec<u8>` and `pub fn open_sound(key, nonce, blob_id, size, stored) -> Result<Vec<u8>, AssetError>`
     - `pub enum AssetError { Structure, Meta, Kind, Snapshot, Sig, Play }`, whose `code()` gives the `E_ASSET_*`
       and `E_PLAY_STRUCTURE` strings.
-    - `pub fn normalise_name(s: &str) -> Option<String>` (NFC, trim, the limits) and
-      `pub fn name_key(s: &str) -> String` (NFC, trim, case fold), which Task 10 uses for the dialog.
+    - `pub fn normalise_name(s: &str) -> Option<String>` (the 96-byte limit on the raw string (R11), then NFC,
+      trim and the scalar limit) and `pub fn name_key(s: &str) -> String` (NFC, trim, case fold), which Task 8
+      re-exports and Task 10 uses for the dialog.
   - `ClientCore` methods, each returning a CBOR body as the core does today:
     - `group_create_assets(&mut self, id: &[u8;16], community: &[u8;16], external: &[u8;32]) -> Result<Vec<u8>, ClientError>`
     - `group_join_assets_external(&mut self, id, community, info_body, tree_body) -> Result<Vec<u8>, ClientError>`
@@ -463,10 +573,11 @@ Abbreviations:
 
 - [ ] **Step 1: Write the failing tests.**
   - In `C/assets`:
-    - `run_assets` passes every vector, so the Task 1 suite is un-ignored.
+    - `run_assets` passes every vector of `assets.json`.
     - `sound_meta_limits_count_scalars_after_nfc` (Review Focus 2):
       - 24 four-byte emoji pass at 96 bytes;
       - 25 scalars fail;
+      - 24 scalars after NFC but 97 raw bytes fail (R11);
       - "A\u{30A}" normalises to "Å" and counts 1;
       - " tada " trims;
       - `\u{7}` fails.
@@ -494,7 +605,14 @@ Abbreviations:
   - `archive::signed_by_listed` (`C/client/archive.rs:254`) as the model for "listed at that time";
   - `attachment.rs`'s AES-GCM helpers with `AAD_SOUND`;
   - `account_kind::attested_kind` for the Bot rule.
-- [ ] **Step 4:** run the Step 2 commands, then `cargo test -p dilla-core --locked`. All pass.
+- [ ] **Step 4:** run:
+  - the Step 2 commands, then `cargo test -p dilla-core --locked`;
+  - `cargo test -p dilla-client --lib --locked` (the longer `group_apply` result);
+  - the WASI rebuild (Global Tests), then
+    `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/mlswasi/ -run TestVectorSuiteGolden -update-golden`, a read of the golden's
+    diff (only `assets` lines are new), and `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/mlswasi/...`.
+
+  All pass.
 - [ ] **Step 5:** commit `core: the server assets group, signed sound records and the sound catalog`.
 
 ### Task 3: Snapshots, joiners, restore and favourites in the core (opus · E2EE)
@@ -575,7 +693,7 @@ Abbreviations:
   - It is accepted only if it decodes as a `PlayPayload` whose op matches the class (3 ↔ play, 4 ↔ stop) and whose
     sender is attested not a Bot.
   - Every other row, including any other class, stays skipped and is never decrypted, as today.
-  - Accepted plays go into the result's new element `plays`:
+  - Accepted plays go into the result's new element `plays` (the 8th, index 7, after Task 2's `assets`):
     `[[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]]`.
   - A play whose `asset_id` is not in the community's catalog is still returned. `dc` rule 5 decides, and it fetches
     the blob.
@@ -595,7 +713,8 @@ Abbreviations:
   - `stop_names_play_id`.
 - [ ] **Step 2:** run `cargo test -p dilla-core --test client_calls_play --locked` and see it fail.
 - [ ] **Step 3:** implement as listed.
-- [ ] **Step 4:** run the Step 2 command, then `cargo test -p dilla-core --locked`. All pass.
+- [ ] **Step 4:** run the Step 2 command, then `cargo test -p dilla-core --locked`, then
+  `cargo test -p dilla-client --lib --locked` (pre-flight F21). All pass.
 - [ ] **Step 5:** commit `core: sound plays travel encrypted in the call's own group`.
 
 ### Task 5: Permission bits and community asset references (opus · authz)
@@ -607,10 +726,10 @@ Abbreviations:
   - `internal/permbits/permbits.go`: `All = 1<<29 - 1`.
   - `internal/bot/intake/authz.go:26-28`: `PermAll = 1<<29 - 1`.
   - `internal/api/communities.go:217`: both bits in `everyoneRoleAllow`.
-- Migration 00063, at `internal/store/{postgres,sqlite}/migrations/00063_soundboard_bits.sql` with schema
-  `056_soundboard_bits.sql`:
+- Migration 00064 (the spec's "00063"; R7), at `internal/store/{postgres,sqlite}/migrations/00064_soundboard_bits.sql`
+  with schema `057_soundboard_bits.sql`:
   `UPDATE roles SET allow = allow | 402653184 WHERE position = 0`. It is idempotent; the down is a no-op comment.
-- Migration 00064, at `…/00064_community_blob_refs.sql` with schema `057_community_blob_refs.sql`:
+- Migration 00065, at `…/00065_community_blob_refs.sql` with schema `058_community_blob_refs.sql`:
   - the table `community_blob_refs(blob_id, community_id, kind, uploader_user, uploader_device, size, created_at,
     confirmed_at)`, with primary key `(community_id, blob_id)` and indexes on `(community_id, kind, created_at,
     blob_id)` and `(confirmed_at) WHERE confirmed_at IS NULL`;
@@ -629,7 +748,8 @@ Abbreviations:
 - Vectors: `protocol/vectors/permissions.json`, with a case for each new bit and the all-bits value `536870911`.
 - Desktop permissions:
   - `dc/features/roles.rs`: `perm::MANAGE_SOUNDS`, `perm::USE_SOUNDBOARD`, `PERM_ALL = 0x1fff_ffff`, two `PermKey`s
-    (`ALL: [PermKey; 29]`), and both in the voice group of `ROLE_PERM_GROUPS`;
+    (`ALL: [PermKey; 29]`), and both in the voice group of `ROLE_PERM_GROUPS`; `COMMUNITY_BITS` (:60), the mirror of
+    Go's `communityBits`, gains `MANAGE_SOUNDS`, with a vector case (pre-flight F22);
   - `dc/features/server_admin.rs`: its copy, `ALL = 0x1fff_ffff`, and the voice overwrite group gains
     `use_soundboard`; `overwrite_valid` allows bit 28 and refuses 27, and its comment drops "26-bit";
   - `D/strings/perm.ts`: `perm.manageSounds` "Manage sounds", `perm.manageSounds.hint` "Add and remove this server's
@@ -700,15 +820,16 @@ Abbreviations:
     successes and refusals; assert that no blob id hex, community id hex or user id hex appears.
 - [ ] **Step 2:** run `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/store/... ./internal/api/... ./internal/blob/... -run 'Soundboard|Asset|ManageSounds|UseSoundboard|CommunityRef|BotNever'`
   and see them fail.
-- [ ] **Step 3: Implement the bits, the two migrations, the queries and the routes.**
+- [ ] **Step 3: Implement the bits, the two migrations (00064 and 00065), the queries and the routes.**
   - The handler reuses the channel blob code paths (`internal/api/blobs.go` `put` :384, `get` :700, `confirm` :755,
     `delete` :801, quota :444-454, `UploadMeter`).
   - The 48-count check and the insert run in one transaction under the community lock.
   - Timeouts use `requireNotTimedOut` (`internal/api/readable.go:591`).
 - [ ] **Step 4: Desktop bits.**
   - Add the failing Rust tests `perm_all_is_29_bits` and `overwrite_valid_allows_28_refuses_27`
-    (`server_admin.rs`), and make the existing vector loop pass against the new `permissions.json`.
-  - Run `cargo test -p dilla-client --lib roles server_admin --locked`.
+    (`server_admin.rs`), and `community_bits_include_manage_sounds` (`roles.rs`), and make the existing vector loop
+    pass against the new `permissions.json`.
+  - Run `cargo test -p dilla-client --lib --locked -- roles server_admin`.
 - [ ] **Step 5:** run:
   - the Go command of Step 2, then `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/...`;
   - `node scripts/check-socket-routes.mjs`;
@@ -741,14 +862,33 @@ Abbreviations:
 - `internal/ds/retention.go`: kind 4 is skipped for archival expiry, with a guard comment citing spec § 1; delivery
   retention is unchanged.
 - `internal/ds/heal.go` `closeUnhealedGroups` closes kind 4 like any group; the route then answers `null`.
+- Migration 00066 (pre-flight F4), at `internal/store/{postgres,sqlite}/migrations/00066_assets_group_kind.sql`
+  with schema `059_assets_group_kind.sql`: `mls_groups.kind` admits 4.
+  - Postgres: drop and re-add the `CHECK` in place (read its real name from `00002_mls.sql` or `\d mls_groups`).
+  - SQLite cannot alter a `CHECK`, so `mls_groups` is rebuilt. Nine tables reference it with `ON DELETE CASCADE`,
+    and the store runs with `foreign_keys(ON)`, so a plain rebuild inside goose's transaction would delete their
+    rows. Use SQLite's documented twelve-step rebuild:
+    - `-- +goose NO TRANSACTION`, then `PRAGMA foreign_keys = OFF;` outside any transaction (the write pool is one
+      connection, so the pragma holds for the migration);
+    - `BEGIN;` create `mls_groups_next` with every column in order and the new `CHECK`, copy the rows, drop
+      `mls_groups`, rename `mls_groups_next` to `mls_groups`, recreate `mls_groups_by_target` and any other index or
+      trigger on it;
+    - `PRAGMA foreign_key_check;` must return nothing; `COMMIT;` then `PRAGMA foreign_keys = ON;`.
+  - Down: delete kind-4 groups (their rows cascade), then restore `(0, 1, 2, 3)` the same way.
+  - Test: `internal/store/assets_group_kind_migration_test.go` `TestAssetsGroupKindMigration` on both stores: a
+    kind-4 group inserts after the up; rows of an existing kind-0 group in `mls_app_messages`, `mls_handshakes`,
+    `mls_members` and `pending_joins` survive the up unchanged; `PRAGMA foreign_keys` reads 1 after it; up, down, up passes.
 - `internal/api/assetsgroup.go` (new): `GET /v1/communities/{id}/assets-group` answers `200 [group_id|null]`, to
   members only; non-members and Bots get 404. Add it to `protocol/socket-routes.ts`.
 - `internal/bot` registration guard: `RegisterWithBotReceipt` refuses kind 4 (`registry.go:89` pattern).
-- Tests: `internal/ds/assets_group_test.go` and `internal/api/assetsgroup_test.go`.
+- Tests: `internal/ds/assets_group_test.go` and `internal/api/assetsgroup_test.go`. They run against the DS's WASI
+  core, which must include Task 2's `GroupKind::Assets` (pre-flight F6).
 
 **Interfaces:**
-- Consumes: Task 5's community lock (the assets group itself needs no permission bit: it is open to every member).
+- Consumes: Task 5's community lock (the assets group itself needs no permission bit: it is open to every member),
+  and Task 2's kind-4 core, through the rebuilt `internal/mlswasi/testdata/dilla_core_wasi.wasm`.
 - Produces:
+  - migration 00066;
   - `api.GroupAssets`, `ds.groupKindAssets`;
   - the route `GET /v1/communities/{id}/assets-group` with the CBOR answer `[bstr16 | null]`;
   - `api.assetsGroupOf(ctx, repo, community) (*id.ID, error)`.
@@ -771,7 +911,10 @@ Abbreviations:
   - `TestChannelModeChangeLeavesAssetsGroup`: a `PATCH` that takes a channel out of E2EE closes its text group only.
   - `TestAssetsGroupClosedOnCommunityDelete`.
   - `TestAssetsGroupRouteLogsNoIds`.
-- [ ] **Step 2:** run `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/ds/... ./internal/api/... -run AssetsGroup\|ChannelModeChangeLeaves`
+  - `TestAssetsGroupKindMigration` (above).
+- [ ] **Step 2:** first run the WASI rebuild (Global Tests), so that the DS's core knows kind 4 and a failure is the
+  missing Go code, not a stale module. Then run
+  `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/store/... ./internal/ds/... ./internal/api/... -run 'AssetsGroup|ChannelModeChangeLeaves'`
   and see them fail.
 - [ ] **Step 3:** implement as listed.
 - [ ] **Step 4:** run the Step 2 command, then `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/...` and
@@ -782,37 +925,56 @@ Abbreviations:
 
 **Files:**
 - `internal/api/messages.go` (`decodeUpload` :146-153: `c > 5` is refused), and `internal/ds/message.go:41`.
+- Migration 00067 (pre-flight F5), at `internal/store/{postgres,sqlite}/migrations/00067_sound_upload_classes.sql`
+  with schema `060_sound_upload_classes.sql`: `mls_app_messages.class` admits 3, 4 and 5.
+  - Postgres swaps the `CHECK` in place, and SQLite rebuilds `mls_app_messages`, both exactly as
+    `00061_history_requests.sql` does (nothing references `mls_app_messages`, so the SQLite rebuild is safe in
+    goose's transaction).
+  - `message_fingerprints.class` is unchanged: only text groups write fingerprints (Findings).
+  - Down: delete rows of class 3, 4 or 5, then restore `(0, 1, 2)`.
+  - Test: `internal/store/sound_classes_migration_test.go` `TestSoundUploadClassesMigration` on both stores: rows of
+    class 3 to 5 insert, class 6 is refused, up, down, up passes.
 - `internal/ds/classes.go` (new):
   - `const UploadClassSoundPlay = 3, UploadClassSoundStop = 4, UploadClassAsset = 5`;
-  - `func ClassAllowed(kind uint8, class uint8) bool`, with the table of R2.
+  - one table, `var uploadClasses = []KindClasses{{0, []uint8{0, 1, 2}}, {1, []uint8{3, 4}}, {2, []uint8{0, 1, 2}}, {4, []uint8{5}}}`
+    (R2, R3);
+  - `func ClassAllowed(kind uint8, class uint8) bool`, which reads that table;
+  - `func UploadClasses() []KindClasses`, a copy of it for the advertisement, so the two never drift (pre-flight
+    F23).
 - `internal/api/postpolicy.go` `check` (:72). Before the early return at :96, it runs
   `if !ds.ClassAllowed(g.Kind, class) { return E_FORBIDDEN }`, then the per-class branches below.
 - `internal/api/soundgate.go` (new) on `Calls` (`internal/api/calls.go:184`):
-  - `type SoundGate interface { CheckPlay(ctx context.Context, g store.GroupRow, user id.ID, now int64) error; CheckStop(ctx context.Context, user id.ID, now int64) error; CheckAsset(ctx context.Context, g store.GroupRow, user id.ID, now int64) error }`,
+  - `type SoundGate interface { CheckPlay(ctx context.Context, g store.GroupRow, user id.ID) (undo func(), err error); CheckStop(ctx context.Context, user id.ID) error; CheckAsset(ctx context.Context, g store.GroupRow, user id.ID) error }`,
     implemented by `*Calls`;
-  - a new mutex `soundMu` guards `lastPlay map[[2]id.ID]int64` (keyed by call id and user) and two token buckets:
-    stops at 10 per 10 s, assets at 60 per minute;
+  - **the clock is milliseconds** (pre-flight F9): the gate reads `nowMs := h.clk.Now().UnixMilli()` from
+    `Calls.clk` (`internal/api/calls.go:189`), never the policy's `now`, which is unix seconds
+    (`postpolicy.go:53`). Timeout checks that need seconds use `nowMs / 1000`. Tests drive the fake clock;
+  - a new mutex `soundMu` guards `lastPlay map[[2]id.ID]int64` (unix ms, keyed by call id and user) and two token
+    buckets: stops at 10 per 10 s, assets at 60 per minute;
   - `PostPolicy` gains the field `Sounds SoundGate`, wired in `internal/dillad/server.go`.
 - `CheckPlay`, in order and reading no content:
   1. Bot → 403.
   2. Call group → `callIDOf` → `GetVoiceSession` → channel; a DM or group DM gives 403.
-  3. `ResolveChannel(user, channel)` has `PermUseSoundboard`, else 403.
+  3. `resolver.Resolve(ctx, userID, ch)` (`postpolicy.go:116`) has `PermUseSoundboard`, else 403.
   4. `voiceModerationIn` gives muted or deafened → 403; a read error fails closed (403).
   5. `requireNotTimedOut` → 403.
-  6. `now - lastPlay < 3000` → `429 E_RATE_LIMITED` with `retry_after_ms = 3000 - (now - lastPlay)`.
-  7. Accept and set `lastPlay = now`. The mark is raised only on acceptance, under the group lock.
+  6. `nowMs - lastPlay < 3000` → `429 E_RATE_LIMITED` with `retry_after_ms = 3000 - (nowMs - lastPlay)`.
+  7. Accept: under `soundMu`, set `lastPlay = nowMs` and return an `undo` that restores the previous value (R12).
+     The upload path calls `undo()` when the upload's transaction does not commit, so only a stored play keeps the
+     mark (pre-flight F24).
 - `CheckStop`: not a Bot; the stop bucket.
 - `CheckAsset`: the group is kind 4; not a Bot; not timed out; the asset bucket.
 - The current-leaf check stays where it is today, before PostPolicy.
 - `lastPlay` entries for a call are dropped when the call ends (the existing end-of-call cleanup).
 - Advertisement (R3): `internal/api/instance.go:82-96` and `internal/gateway/codec.go:22` `HelloPayload` gain
-  `upload_classes` as the last element.
-- Tests: `internal/api/soundgate_test.go` and `internal/api/instance_test.go`.
+  `upload_classes` as the last element, built from `ds.UploadClasses()`.
+- Tests: `internal/api/soundgate_test.go` and `internal/api/instance_test.go`. The kind-4 cases run against the
+  WASI core rebuilt in Task 6 (rebuild it again if the core changed since).
 
 **Interfaces:**
-- Consumes: Task 5's `PermUseSoundboard` and Task 6's `GroupAssets`.
-- Produces: `ds.UploadClassSoundPlay`, `ds.UploadClassSoundStop`, `ds.UploadClassAsset`, `ds.ClassAllowed`, and
-  `upload_classes` in instance and hello.
+- Consumes: Task 5's `PermUseSoundboard` and Task 6's `GroupAssets` and migration 00066.
+- Produces: migration 00067, `ds.UploadClassSoundPlay`, `ds.UploadClassSoundStop`, `ds.UploadClassAsset`,
+  `ds.ClassAllowed`, `ds.UploadClasses`, and `upload_classes` in instance and hello.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestClassTable`: each class 0 to 6 in each kind 0, 1, 2 and 4 gives the R2 answer; class 6 is 400 at decode.
@@ -822,7 +984,13 @@ Abbreviations:
   - `TestPlayModerationReadErrorFailsClosed`.
   - `TestPlayRefusedFromBot`, and `TestPlayRefusedInDMCall` and `TestPlayRefusedInGroupDMCall` (classes 3 and 4).
   - `TestPlayCooldown3s`: a play at t, then 429 at t+1000 with `retry_after_ms == 2000`, then 200 at t+3000. Another
-    device of the same user at t+1000 is also 429. A refused play does not move the mark.
+    device of the same user at t+1000 is also 429. A refused play does not move the mark. The times are fake-clock
+    milliseconds.
+  - `TestPlayMarkUndoneWhenTheStoreFails`: a play whose upload transaction fails leaves the mark where it was, so
+    the next play is not 429 (R12).
+  - `TestAdvertisedClassesAreTheClassTable`: `upload_classes` equals `ds.UploadClasses()` and agrees with
+    `ClassAllowed` for every kind and class.
+  - `TestSoundUploadClassesMigration` (above).
   - `TestStopFreeOfCooldownAndModeration`: a stop right after a play is 200, even while muted or timed out; the 11th
     stop in 10 s is 429.
   - `TestAssetClassOnlyInAssetsGroup`, `TestAssetClassRefusedTimedOut`, `TestAssetClassLimit60PerMinute`.
@@ -830,7 +998,7 @@ Abbreviations:
   - `TestRefusedUploadStoresNothing`.
   - `TestInstanceAndHelloAdvertiseUploadClasses`.
   - `TestSoundGateLogsNoIds`.
-- [ ] **Step 2:** run `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/api/... ./internal/ds/... ./internal/gateway/... -run 'Class|Play|Stop|Asset|Advertise|SoundGate'`
+- [ ] **Step 2:** run `GOTMPDIR=/var/tmp/dci-1000 go test ./internal/store/... ./internal/api/... ./internal/ds/... ./internal/gateway/... -run 'Class|Play|Stop|Asset|Advertise|SoundGate'`
   and see them fail.
 - [ ] **Step 3:** grep the Bot (`internal/bot/...`) and the core for any upload into a call group. Expect none; if
   one exists, stop and report it.
@@ -851,13 +1019,15 @@ Abbreviations:
     `ListAssets` → `asset_refs_ingest`, and fetch the history for each `needs_history` user (`get_device_list_history`
     pages, `dc/sync/trust.rs:215-250` pattern) → `asset_history_ingest`.
   - **A new community** creates its assets group with its first channel groups, from the creator's device.
-  - **`apply_hook`:** on the `assets` element, re-read the list on `hint_remove`; on the `plays` element, pass
+  - **`apply_hook`:** `ApplyResult` (`dc/sync/timeline.rs`) gains `assets` (index 6) and `plays` (index 7), both
+    optional on decode. On the `assets` element, re-read the list on `hint_remove`; on the `plays` element, pass
     `(play, Source)` to `SyncHooks::sound_play`.
   - **`commit_now`:** after `commit_confirm` (:1559), upload what `assets_after_commit` returns.
   - **`E_PRUNED` on a kind-4 group** → `asset_mark_pruned`.
   - **A 1 s tick** runs `assets_due` for each community and acts on each action.
   - **Prefetch:** after added entries, at most 4 downloads at a time; then `open_sound` → validate → `ClipStore::put`.
 - `dc/features/soundboard/mod.rs` (new), `gate.rs`, `clip.rs` and `clips.rs`. Register `Area::Soundboard`.
+  `mod.rs` re-exports the core's `name_key` and `normalise_name` (pre-flight F28).
 - `dc/state/mod.rs`: `AppState.soundboard: SoundboardState`.
 - `dc/store.rs`: the table `sound_clips(community_id, asset_id PRIMARY KEY, pcm BLOB, bad INTEGER)`.
 - `dc/client.rs`: `community_changed` (:402) also triggers the soundboard reconcile. A community left or removed
@@ -876,10 +1046,11 @@ Abbreviations:
       `NewSound { clip: Vec<u8> /* canonical WAV */, name: String, icon: String, duration_ms: u32 }`. The four steps
       are prepare, `PUT`, confirm and `asset_send_add`; a failure after the `PUT` deletes an unconfirmed reference.
     - `async fn remove(&self, community: CommunityId, asset: AssetId) -> Result<(), RemoveError>`: `DELETE`, then op
-      1, then local drop. There is no UI (Global Constraints); the e2e test calls it.
+      1, then local drop. Task 10's tile menu and confirm dialog call it (Global Constraints, Removal), and so does
+      the e2e test.
     - `async fn play(&self, asset: AssetId) -> Result<PlayId, PlayRefused>` and `async fn stop(&self) -> Result<(), PlayRefused>`.
-    - `fn set_favourite(&self, community: CommunityId, asset: AssetId, on: bool)`, through `sync::write_recorded`
-      with `"1"` or a tombstone.
+    - `fn set_favourite(&self, community: CommunityId, asset: AssetId, on: bool)`, through
+      `features::sync::write_recorded` (`dc/features/sync.rs:560`) with `"1"` or a tombstone.
     - `fn set_volume(&self, percent: u8)`, a local pref `soundboard.volume` (default 100).
     - `fn clip(&self, asset: AssetId) -> Option<Arc<[i16]>>`.
   - The errors:
@@ -890,7 +1061,9 @@ Abbreviations:
     from `Client::sound_events() -> tokio::sync::broadcast::Receiver<SoundEvent>`.
   - `pub struct SoundboardState { pub catalogs: BTreeMap<CommunityId, Catalog>, pub playing: BTreeMap<UserId, Playing>, pub notice: Option<(PlayNotice, Instant)>, pub volume: u8 }`, with:
     - `Catalog { entries: Vec<SoundEntry>, complete: bool, live_refs: u32 }`;
-    - `SoundEntry { asset: AssetId, name: String, icon: String, duration_ms: u32, suffix: u8, cached: bool, bad: bool, favourite: bool }`;
+    - `SoundEntry { asset: AssetId, name: String, icon: String, duration_ms: u32, uploader: UserId, suffix: u8, cached: bool, bad: bool, favourite: bool }`,
+      where `uploader` comes from the `assets_catalog` row's `uploader_user`, for Task 10's "Remove sound" rule
+      (pre-flight F11);
     - `Playing { play_id, asset, started: Instant, duration: Duration }`;
     - `enum PlayNotice { Cooldown, Forbidden }`.
   - In `gate.rs`: `pub struct PlayGate` with
@@ -902,6 +1075,7 @@ Abbreviations:
     PCM 1, 1 channel, 48 000 Hz and 16 bits, then at most 480 000 samples.
   - In `clip.rs`: `pub fn canonical_wav(samples: &[i16]) -> Vec<u8>`.
   - In `clips.rs`: `ClipStore::{put, get, delete, delete_community, mark_bad, is_bad}`.
+  - `features::soundboard::{name_key, normalise_name}`, re-exported from the core for Task 10.
   - On op 54 bringing a new server mute or deafen for a user who is playing, emit `SoundEvent::StopUser`.
 
 - [ ] **Step 1: Write the failing unit tests.**
@@ -917,6 +1091,8 @@ Abbreviations:
   - `add_error_maps_each_code`.
   - `leaving_a_community_drops_its_catalog_and_clips` (Review Focus 5).
   - `new_mute_of_a_playing_user_emits_stop_user`.
+  - `sound_entry_carries_its_uploader`.
+  - `apply_result_reads_assets_and_plays` (in `dc/sync/timeline.rs`; a 6-element result still decodes).
 - [ ] **Step 2: Write the failing dillad-backed tests** in `tests/soundboard.rs`:
   - `assets_group_created_lazily_and_race_joins_winner`;
   - `add_then_other_online_device_has_entry_and_clip`;
@@ -925,10 +1101,10 @@ Abbreviations:
   - `remove_drops_entry_and_clip_on_both`;
   - `timed_out_member_cannot_add_or_play`;
   - `play_reaches_other_client_as_event_and_cooldown_429_maps`.
-- [ ] **Step 3:** run `cargo test -p dilla-client --lib soundboard --locked` (then the ignored ones, below) and see
-  them fail.
+- [ ] **Step 3:** run `cargo test -p dilla-client --lib --locked -- soundboard apply_result` (then the ignored ones,
+  below) and see them fail.
 - [ ] **Step 4:** implement as listed.
-- [ ] **Step 5:** rebuild the test host, then run:
+- [ ] **Step 5:** run the WASI rebuild and the test host build (Global Tests), then:
   - `cargo test -p dilla-client --lib soundboard --locked`;
   - `DILLA_E2E_HOST_DATA_ROOT=/var/tmp/dci-1000/dw cargo test -p dilla-client --test soundboard --locked -- --ignored`;
   - `cargo test -p dilla-client --locked`.
@@ -936,65 +1112,100 @@ Abbreviations:
   All pass.
 - [ ] **Step 6:** commit `client: server sounds — adding, the catalog, plays and the clip store`.
 
-### Task 9: The canonical clip and playback into the call (sonnet · fully specified)
+### Task 9: The canonical clip and playback into the call (sonnet implementer · opus review)
 
 **Files:**
-- `dd/soundboard/clip.rs` (new):
+- `dd/soundboard/clip.rs` (new). Its error type is `DecodeError`, so that it does not clash with `dc`'s `ClipError`
+  (pre-flight F28):
   - `pub struct Selection { pub start_ms: u32, pub end_ms: u32 }`.
   - `pub struct Decoded { pub mono: Vec<f32> /* 48 kHz */, pub duration_ms: u32 }`.
-  - `pub fn decode_file(bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Result<Decoded, ClipError>`:
+  - `pub fn decode_file(bytes: Arc<Zeroizing<Vec<u8>>>, mime: &str) -> Result<Decoded, DecodeError>`:
     - through `open_audio` (`dd/attachments/media.rs:123`);
     - downmix by averaging the channels;
-    - resample with a moved, `pub` copy of `dm/devices.rs`'s `Linear`, as `dilla_media::resample::Linear`;
+    - resample with `dilla_media::resample::Linear` (below);
     - refuse over 50 MB in or 10 minutes decoded.
   - `pub fn level(samples: &mut [f32])`: RMS levelling to −20 dBFS, peak-limited to −1 dBFS. Silence stays silent.
-  - `pub fn canonical(decoded: &Decoded, sel: Selection) -> Result<(Vec<u8>, u32), ClipError>`: trims to `sel` and
+  - `pub fn canonical(decoded: &Decoded, sel: Selection) -> Result<(Vec<u8>, u32), DecodeError>`: trims to `sel` and
     refuses over 10 000 ms or under 10 ms; levels; quantises to i16; returns
     `dilla_client::…::canonical_wav(..)` and `duration_ms`.
   - `pub fn waveform(decoded: &Decoded, buckets: usize) -> Vec<f32>`: peak per bucket, for the dialog.
+- `dm/resample.rs` (new): `dm/devices.rs`'s private `Linear` (:1014) moves here as `pub`, and `devices.rs` uses it
+  from here. There is one copy, not two (pre-flight F16).
 - `dm/room.rs`: `pub fn playout(&self) -> Option<PlayoutSink>` on `Call`.
+- The recording sink (pre-flight F18), in `dm/playout.rs`, behind a new `testing` feature of `dilla-media`
+  (`[features] testing = []`, compiled under `#[cfg(any(test, feature = "testing"))]`):
+  - `pub enum SinkCall { Push { source: String, samples: usize }, Remove(String), Group { source: String, group: String }, Gain { group: String, gain: f32 } }`;
+  - `PlayoutSink::recording() -> (PlayoutSink, Recorder)`: a working sink that also appends every `push`, `remove`,
+    `group` and `set_gain` to the `Recorder`;
+  - `Recorder::calls(&self) -> Vec<SinkCall>`, in order;
+  - `dilla-desktop` gains a `testing` feature that enables `dilla-media/testing`, and `dd/voice/session.rs` accepts
+    a sink override under it, so a test can hand the media session a recording sink. Task 9's unit tests use it in
+    place of a hand-written fake, and Task 11 uses it end to end.
 - `dd/voice/session.rs`:
   - `Command::Sound(SoundCommand)` with
     `pub enum SoundCommand { Play { source: String, samples: Arc<[i16]> }, Stop { source: String }, StopAll, Gain(f32) }`;
   - a feeder on the session loop (R10) pushes 10 ms frames per active source;
   - every source is grouped as `soundboard` with gain `volume / 100.0`;
   - with no free slot (`sink.sources() >= 16`), a play is skipped;
-  - the call ending runs `StopAll` and drops the feeder (Review Focus 3).
+  - the call ending runs `StopAll` and drops the feeder (Review Focus 3);
+  - its tests live in a `#[cfg(test)] mod soundboard_feed` inside `session.rs`, so that the `soundboard` test
+    filter runs them (pre-flight F15).
 - `dd/soundboard/player.rs` (new): subscribes to `sound_events` and drives `SoundCommand`s.
   - Sources are `sound:<user hex>` for plays and `sound:preview` for preview.
+  - **Preview** (pre-flight F13; R9): `pub fn preview(&self, samples: Arc<[i16]>)` plays a clip on source
+    `sound:preview`, in group `soundboard`, replacing any preview already playing; `pub fn stop_preview(&self)`
+    removes it. Preview sends no play and needs no catalog entry, so the add dialog previews its selection with it
+    too. It honours deafen and volume 0 like a play.
   - Nothing plays while deafened, at volume 0 (and nothing is decoded then), or when the sender is muted for me
     (volume 0 in `VoiceValues`).
   - A new play of the same user replaces; a stop with the current `play_id` clears; `StopUser` clears.
   - A sound playing when its entry is dropped plays out.
 - `dd/voice/session.rs` `speaking_set` callers (:1598, :1640, :1651) merge the devices whose sound is playing, for the
   clip's length.
-- Tests: units in `dd/soundboard/clip.rs` and `player.rs`, with fixtures under
-  `D/dilla-desktop/tests/fixtures/sounds/`: `tone.mp3`, `tone.ogg` (Vorbis), `tone.opus.ogg`, `tone.wav` and
-  `tone.flac`, each 12 s, 44.1 kHz stereo, at most 300 KB each, generated by a committed script
-  `D/dilla-desktop/tests/fixtures/sounds/make.sh` (sox or ffmpeg, run once by hand).
+- Tests: units in `dd/soundboard/clip.rs` and `player.rs`. Fixtures (pre-flight F14):
+  - `tone.wav` is **generated in the test**: 12 s, 44.1 kHz, stereo, 16-bit, written to a temp dir under
+    `/home/thim/.cache/dg` (it would be about 2.1 MB, too large to commit).
+  - The compressed ones are committed under `D/dilla-desktop/tests/fixtures/sounds/`: `tone.mp3`, `tone.ogg`
+    (Vorbis), `tone.opus.ogg` and `tone.flac`, each 12 s, 44.1 kHz stereo, **at most 1 MB each**, generated once by
+    a committed script `D/dilla-desktop/tests/fixtures/sounds/make.sh` with `ffmpeg` (installed with `libmp3lame`,
+    `libvorbis`, `libopus` and `flac`; `sox` is not installed).
 
 **Interfaces:**
 - Consumes: Task 8's `canonical_wav`, `validate_clip`, `SoundEvent`, `Client::soundboard().clip()` and
   `SoundboardState.volume`.
-- Produces: `clip::{decode_file, canonical, waveform, level, Selection, Decoded}`, `Call::playout`,
-  `SoundCommand`, and `soundboard::player::Player::start(client, session)`.
+- Produces:
+  - `clip::{decode_file, canonical, waveform, level, Selection, Decoded, DecodeError}`;
+  - `dilla_media::resample::Linear`, `Call::playout`, and `SoundCommand`;
+  - `soundboard::player::Player::start(client, session)`, with `Player::preview(samples: Arc<[i16]>)` and
+    `Player::stop_preview()`;
+  - the `testing` features of `dilla-media` and `dilla-desktop`: `PlayoutSink::recording()`, `Recorder`, `SinkCall`,
+    and the media session's sink override.
 
 - [ ] **Step 1: Write the failing tests.**
   - `each_format_becomes_a_canonical_clip_within_10s_and_2mib`: for every fixture, a selection of 0 to 12 000 ms is
     refused, while 0 to 10 000 passes `validate_clip`, at 480 000 samples and under 2 097 152 bytes.
   - `levelling_handles_silence_and_full_scale_and_tiny_selections` (Review Focus 1).
   - `oversized_input_refused`: 50 MB + 1 byte.
-  - `mix_uses_soundboard_gain_group`: a fake sink records `group(source, "soundboard")` and
+  - `mix_uses_soundboard_gain_group`: the recording sink records `group(source, "soundboard")` and
     `set_gain("soundboard", 0.8)` at volume 80.
+  - `preview_plays_on_the_preview_source_and_stop_preview_removes_it`.
+  - In `dilla-media`: `recording_sink_logs_every_call_in_order`, and the existing `devices.rs` resampler tests pass
+    against `resample::Linear`.
   - `same_user_play_replaces`, `stop_with_current_play_id_clears`, `stop_with_old_play_id_ignored`.
   - `volume_zero_does_not_decode`, `deafened_plays_nothing`, `muted_for_me_plays_nothing`.
   - `no_free_slot_skips`.
   - `leaving_the_call_stops_every_sound_and_its_feeder` (Review Focus 3).
   - `playing_sound_lights_the_senders_ring_for_its_length`.
-- [ ] **Step 2:** run `cargo test -p dilla-desktop --lib soundboard --locked` and see them fail.
+- [ ] **Step 2:** run `cargo test -p dilla-desktop --lib --features testing --locked -- soundboard` and see them
+  fail. The filter matches `dd/soundboard/*` and `voice::session::soundboard_feed`.
 - [ ] **Step 3:** implement as listed.
-- [ ] **Step 4:** run `cargo test -p dilla-desktop --lib soundboard --locked`, then
-  `cargo test -p dilla-media --locked`. Both pass.
+- [ ] **Step 4:** run:
+  - the Step 2 command;
+  - `cargo test -p dilla-media --features testing --locked`;
+  - `cargo test -p dilla-media --locked` (the default build has no recording sink);
+  - `cargo test -p dilla-desktop --lib --locked` (the default build still compiles).
+
+  All pass.
 - [ ] **Step 5:** commit `desktop: sounds are levelled clips mixed into the call`.
 
 ### Task 10: The soundboard button, picker and add dialog (opus · layout; follows the interface spec exactly)
@@ -1050,7 +1261,19 @@ Abbreviations:
     - `soundboard.add.limit` "This server already has 48 sounds.";
     - `soundboard.add.tooLarge` "This sound is too large to add.";
     - `soundboard.add.forbidden` "You can no longer add sounds here.";
-    - `soundboard.add.cancel` "Cancel".
+    - `soundboard.add.cancel` "Cancel";
+    - `soundboard.add.cap` "48 of 48 sounds. Remove one to add another.".
+  - The tile menu (pre-flight F12; the copy is Jonas's, below):
+    - `soundboard.menu.favourite` "Favourite";
+    - `soundboard.menu.unfavourite` "Unfavourite";
+    - `soundboard.menu.preview` "Preview";
+    - `soundboard.menu.remove` "Remove sound".
+  - The remove dialog:
+    - `soundboard.remove.title` "Remove {name}?";
+    - `soundboard.remove.body` "It is removed for everyone in {server}. This can't be undone.";
+    - `soundboard.remove.cancel` "Cancel";
+    - `soundboard.remove.confirm` "Remove sound";
+    - `soundboard.remove.removed` "Removed {name}".
 - `dd/voice/panel.rs`:
   - the action row (:602-628) gains a third `flex_1` button with id `voice-dock-soundboard` and `IconName::LayoutGrid`;
   - `action()` takes an `on_press` closure instead of the hard-wired `toggle_share`;
@@ -1061,8 +1284,9 @@ Abbreviations:
 - `D/dilla-desktop/tests/soundboard.rs` (gpui tests).
 
 **Interfaces:**
-- Consumes: Task 8's `Soundboard`, `SoundboardState` and `AddError`/`PlayRefused`; Task 9's `clip::*` and the
-  player's preview; Task 2's `name_key` (re-exported by `dc`).
+- Consumes: Task 8's `Soundboard` (with `remove`), `SoundboardState` (with `SoundEntry.uploader`) and
+  `AddError`/`PlayRefused`; Task 9's `clip::*` and `Player::preview`/`Player::stop_preview`; Task 2's `name_key`,
+  through Task 8's `features::soundboard::name_key` re-export.
 - Produces the ids:
   - `voice-dock-soundboard`, `soundboard-picker`, `soundboard-search`, `soundboard-grid`, `soundboard-tile-<n>`,
     `soundboard-volume`, `soundboard-add`;
@@ -1089,19 +1313,19 @@ Abbreviations:
     `soundboard-menu-favourite`, `soundboard-menu-preview`, `soundboard-menu-remove`.
   - **Items, in order:**
     - "Favourite" or "Unfavourite";
-    - "Preview" (only I hear it, through Task 9's local preview, not the call);
+    - "Preview" (only I hear it, through Task 9's `Player::preview`, not a play to the call);
     - a divider;
     - "Remove sound" in `color::DANGER`.
-  - "Remove sound" shows only to the sound's uploader (the record's uploader user is you) and to holders of
+  - "Remove sound" shows only to the sound's uploader (`SoundEntry.uploader` is you) and to holders of
     `manage_sounds`. For everyone else, both the divider and the item are absent.
-  - **Confirm dialog** (`soundboard-remove-dialog`):
+  - **Confirm dialog** (`soundboard-remove-dialog`), all copy from the `soundboard.remove.*` keys above:
     - title "Remove {name}?";
     - body "It is removed for everyone in {server}. This can't be undone.";
     - buttons "Cancel" and a danger "Remove sound" (`soundboard-remove-confirm`).
   - **On confirm:** call Task 8's `Soundboard::remove`. If the sound is playing locally, stop it at once. On success,
     show the toast "Removed {name}". On failure, keep the dialog open and show the error line under the body.
   - **At the cap** (48 live references): "Add sound" is disabled, with "48 of 48 sounds. Remove one to add another."
-    next to it (`soundboard-add-cap`), in the muted text style.
+    next to it (id `soundboard-add-cap`, key `soundboard.add.cap`), in the muted text style.
 
 - [ ] **Step 1: Write the failing gpui tests** (reduced motion on). They seed state through the test fixtures, and
   every fixture is one the shipping client can reach:
@@ -1134,7 +1358,7 @@ Abbreviations:
     - `confirming_remove_stops_a_playing_sound_and_toasts`;
     - `a_failed_remove_keeps_the_dialog_with_its_error`;
     - `at_48_sounds_add_is_disabled_with_the_cap_line`.
-- [ ] **Step 2:** run `cargo test -p dilla-desktop --test soundboard --locked` and see them fail.
+- [ ] **Step 2:** run `cargo test -p dilla-desktop --test soundboard --features testing --locked` and see them fail.
 - [ ] **Step 3:** vendor the icons, add the strings, and regenerate both.
 - [ ] **Step 4:** implement the button, the picker and the dialog. Use:
   - the popover placement of `ui/popover.rs` with `deferred(anchored())`;
@@ -1143,7 +1367,8 @@ Abbreviations:
   - `cx.prompt_for_paths` and `.on_drop(ExternalPaths)` as `dd/attachments` does;
   - the `share_picker`/`reactions::grid` `grid_next` pattern with three columns.
 - [ ] **Step 5:** run:
-  - `cargo test -p dilla-desktop --test soundboard --test voice --locked`;
+  - `cargo test -p dilla-desktop --test soundboard --features testing --locked`, then
+    `cargo test -p dilla-desktop --test voice --locked`;
   - `cargo test -p dilla-parity --test screen no_window_coordinates_in_screens --locked`;
   - `node scripts/gen-gpui-tokens.mjs --check`;
   - `node scripts/gen-gpui-strings.mjs --check`;
@@ -1162,11 +1387,12 @@ Abbreviations:
   `expect_played`/`expect_not_played`. Document them in `02` § Testkit scenario DSL.
 
 **Interfaces:**
-- Consumes everything above.
+- Consumes everything above, in particular Task 9's recording sink and Task 1's wire-8 testkit
+  (`testkit/src/ds/remote.rs`).
 
 - [ ] **Step 1: Write the failing e2e tests:**
-  - `a_adds_b_online_sees_it_and_hears_a_press`: assert on B's sink receiving `sound:<A hex>` frames, through a
-    recording `PlayoutSink` test hook;
+  - `a_adds_b_online_sees_it_and_hears_a_press`: assert on B's sink receiving `sound:<A hex>` frames, through Task
+    9's `PlayoutSink::recording()` handed to B's media session (the `testing` feature);
   - `b_joins_later_and_gets_the_snapshot`;
   - `a_moderator_removes_it_and_both_caches_are_gone`;
   - `a_server_mute_mid_sound_stops_it_on_b`.
@@ -1177,8 +1403,8 @@ Abbreviations:
 - [ ] **Step 3:** run them and see them fail. Use `cargo run -p dilla-testkit -- testkit/scenarios/assets-*.scn`
   and the ignored test command below.
 - [ ] **Step 4:** fix what they find. Each fix goes into the owning task's files, with a test there.
-- [ ] **Step 5:** rebuild the test host, then run:
-  - `DILLA_E2E_HOST_DATA_ROOT=/var/tmp/dci-1000/dw cargo test -p dilla-desktop --test soundboard_e2e --locked -- --ignored`;
+- [ ] **Step 5:** run the WASI rebuild and the test host build (Global Tests), then:
+  - `DILLA_E2E_HOST_DATA_ROOT=/var/tmp/dci-1000/dw cargo test -p dilla-desktop --test soundboard_e2e --features testing --locked -- --ignored`;
   - the scenarios;
   - `grep -rn` over the captured dillad and desktop logs of these runs for every asset, blob and play id hex the
     tests used, which must find nothing.
@@ -1211,8 +1437,9 @@ Abbreviations:
   `soundboard-open` and `add-sound-trim` under `D/parity/references/linux/native/`, blessed once and looked at.
 - `D/dilla-desktop/Cargo.toml`: `0.2.0-alpha.37`.
 - `docs/releases/server/0.3.0.md`:
-  - "Before you upgrade": migrations 00063 and 00064, with no rollback without a database restore; every desktop
-    must update (wire 8).
+  - "Before you upgrade": migrations 00063 (wire-8 sessions), 00064 (the two permissions for `@everyone`), 00065
+    (community asset references), 00066 (the assets group kind) and 00067 (the sound upload classes), with no
+    rollback without a database restore; every desktop must update (wire 8) (pre-flight F27).
   - "What changes": server sounds, the two permissions on for everyone.
   - "Protocol": wire 8, with the `07` row in brief.
   - It ends with `Wire: 8`.
@@ -1228,7 +1455,8 @@ Abbreviations:
 - [ ] **Step 2:** add the goldens and docs shots. Name each beside its drawing in the task report, for Jonas:
   `soundboard-open` beside `docs/design/signal/voice-panel/png/soundboard.png`, and `add-sound-trim` beside
   `png/add-sound.png`.
-- [ ] **Step 3:** write the docs and the release notes, then run `npm run check:docs`, `npm run check:release-notes`,
+- [ ] **Step 3:** write the docs and the release notes (this is where `check:release-notes`, red since Task 1, turns
+  green), then run `npm run check:docs`, `npm run check:release-notes`,
   `node --test scripts/check-release-notes.test.mjs` and `npm run check:docs-shots`.
 - [ ] **Step 4:** run:
   - `node scripts/gen-gpui-tokens.mjs --check`;
@@ -1246,6 +1474,8 @@ Abbreviations:
 
 - **Rename and change icon (needs Jonas).** Removal is in Task 10, as Jonas specified on 2026-12-13. Renaming a sound
   and changing its icon come later, and need his design.
+- **Spec errata for Jonas** (deliberate deviations, both recorded in Rulings): pairing groups keep classes 0 to 2
+  (R2, pre-flight F25), and the spec's migration "00063" ships as 00064 (R7, pre-flight F1).
 - Whether `GET …/assets-group` folds into the community snapshot.
 - Whether `PlayoutSink`'s 16 slots need raising for busy calls.
 - An Ogg Opus canonical format (`format` 1) once an encoder is checked.
