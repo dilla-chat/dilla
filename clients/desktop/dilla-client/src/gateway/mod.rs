@@ -190,6 +190,15 @@ fn uints(v: &Value) -> Result<Vec<u64>, FrameError> {
 impl HelloInfo {
     /// gateway.ts `readHello`.
     pub fn from_payload(p: &[Value]) -> Result<Self, FrameError> {
+        // Wire 8's tenth element, `upload_classes` (protocol/02 § hello), is information only: its
+        // shape is checked and it is not kept. A nine-element hello still decodes.
+        let p = match p {
+            [head @ .., classes] if p.len() == 10 => {
+                classes.as_array().ok_or(FrameError::Shape)?;
+                head
+            }
+            _ => p,
+        };
         let [
             wire,
             e2ee,
@@ -1110,6 +1119,38 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wire 8 (soundboard Task 7): dillad's hello carries `upload_classes` as a tenth element, information only. It is
+    /// accepted when it is an array, refused when it is not, and a nine-element hello still decodes.
+    #[test]
+    fn hello_takes_the_upload_classes_element() {
+        let mut hello = vec![
+            Value::Array(vec![Value::Uint(8)]),
+            Value::Array(vec![Value::Uint(1)]),
+            Value::Array(vec![Value::Uint(1)]),
+            Value::Uint(30_000),
+            Value::Uint(131_584),
+            Value::Bytes(vec![1; 16]),
+            Value::Uint(1),
+            Value::Uint(300),
+            Value::Uint(300),
+        ];
+        assert_eq!(
+            HelloInfo::from_payload(&hello).unwrap().backoff_jitter_ms,
+            300
+        );
+        hello.push(Value::Array(vec![Value::Array(vec![
+            Value::Uint(1),
+            Value::Array(vec![Value::Uint(3), Value::Uint(4)]),
+        ])]));
+        let info = HelloInfo::from_payload(&hello).unwrap();
+        assert_eq!((info.heartbeat_ms, info.backoff_jitter_ms), (30_000, 300));
+        hello[9] = Value::Uint(5);
+        assert!(HelloInfo::from_payload(&hello).is_err());
+        hello[9] = Value::Array(vec![]);
+        hello.push(Value::Array(vec![]));
+        assert!(HelloInfo::from_payload(&hello).is_err());
+    }
 
     /// Task 8 minor (screens plan Task 2): a hello's `heartbeat_ms` of 0 beats at the floor, never in a tight loop,
     /// and a `reconnect` frame's huge `after_ms` is capped, so the reconnect deadline can neither overflow nor park the

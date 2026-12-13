@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
+	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -14,12 +15,17 @@ import (
 // host's two rules for an end-to-end encrypted upload into a community text group. Active member timeouts block every community text upload,
 // including class-1 folds, before the class-1 shortcut. A class-0 upload (a post) also needs
 // send_messages in the channel and waits out slow mode unless the user holds bypass_slowmode.
-// Direct messages and call groups are unchecked.
+// Direct messages are unchecked. Every group kind takes only its classes of the wire-8 class table
+// (ds.ClassAllowed): a call group takes plays and stops (classes 3 and 4), an assets group asset
+// messages (class 5), each decided by Sounds.
 type PostPolicy struct {
 	Repo     store.Repository
 	Resolver *Resolver
 	// History is the [history] section: share_bytes_per_day bounds the class-2 uploads (Task 21).
 	History HistoryLimits
+	// Sounds decides the wire-8 classes 3 (a sound play), 4 (a sound stop) and 5 (an asset message)
+	// once the class table admits them (soundgate.go); nil refuses all three, fail closed.
+	Sounds SoundGate
 }
 
 // CheckHistoryTx is the delivery service's ds.HistoryEnvelopePolicy (Part C wave 4 Task 21,
@@ -92,6 +98,37 @@ func (p PostPolicy) check(ctx context.Context, repo store.Repository, resolver *
 			return server.Errorf(server.CodeForbidden, "managed bot installation is not ready for sends")
 		}
 		bot = managed
+	}
+	// The class table (wire 8, plan rulings R2 and R3): any other class in a group of a given kind is
+	// refused, so a class 0 to 2 into a call group is too, and class 5 outside an assets group.
+	if !ds.ClassAllowed(g.Kind, class) {
+		return server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	switch class {
+	case ds.UploadClassSoundPlay:
+		if p.Sounds == nil {
+			return server.Errorf(server.CodeForbidden, "missing permission")
+		}
+		undo, err := p.Sounds.CheckPlay(ctx, repo, g, userID)
+		if err != nil {
+			return err
+		}
+		// Only a stored play keeps the cooldown mark (ruling R12): the upload undoes it when its
+		// transaction does not commit, and a check outside an upload stores nothing.
+		if !ds.OnUploadRollback(ctx, undo) {
+			undo()
+		}
+		return nil
+	case ds.UploadClassSoundStop:
+		if p.Sounds == nil {
+			return server.Errorf(server.CodeForbidden, "missing permission")
+		}
+		return p.Sounds.CheckStop(ctx, repo, g, userID)
+	case ds.UploadClassAsset:
+		if p.Sounds == nil {
+			return server.Errorf(server.CodeForbidden, "missing permission")
+		}
+		return p.Sounds.CheckAsset(ctx, repo, g, userID)
 	}
 	if g.Kind != GroupText || g.CommunityID == nil {
 		return nil

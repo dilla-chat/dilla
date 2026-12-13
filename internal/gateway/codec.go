@@ -17,11 +17,15 @@ func payload(items ...any) (cbor.RawMessage, error) {
 	return cbor.RawMessage(b), nil
 }
 
-// HelloPayload is the first frame the instance sends on every connection. Its last two elements are
-// invariant 7's back-off window in milliseconds (deviation B23).
-func HelloPayload(wire, e2ee, media []uint64, heartbeatMS, maxFrameBytes uint64, instanceID id.ID, generation, backoffMS, backoffJitterMS uint64) (cbor.RawMessage, error) {
+// HelloPayload is the first frame the instance sends on every connection. Its 8th and 9th elements
+// are invariant 7's back-off window in milliseconds (deviation B23); the 10th, upload_classes (wire 8,
+// plan ruling R3), is the class table `[[group_kind, [class]]]`, information only for a client.
+func HelloPayload(wire, e2ee, media []uint64, heartbeatMS, maxFrameBytes uint64, instanceID id.ID, generation, backoffMS, backoffJitterMS uint64, uploadClasses []any) (cbor.RawMessage, error) {
+	if uploadClasses == nil {
+		uploadClasses = []any{}
+	}
 	return payload(wire, e2ee, media, heartbeatMS, maxFrameBytes, instanceID, generation,
-		backoffMS, backoffJitterMS)
+		backoffMS, backoffJitterMS, uploadClasses)
 }
 
 // GroupDigest is one entry of ready's per-group catch-up list.

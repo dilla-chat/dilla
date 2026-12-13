@@ -45,9 +45,19 @@ func (c *Client) DiscoverObserved(ctx context.Context) (Discovery, ResponseObser
 	if err != nil {
 		return Discovery{}, observation, err
 	}
-	a, err := decode(raw, 11)
+	a, err := decode(raw, -1)
 	if err != nil {
 		return Discovery{}, observation, err
+	}
+	// Wire 8's twelfth element, upload_classes, is information only; a document without it still decodes.
+	if len(a) == 12 {
+		if _, ok := a[11].([]any); !ok {
+			return Discovery{}, observation, ErrProtocol
+		}
+		a = a[:11]
+	}
+	if len(a) != 11 {
+		return Discovery{}, observation, ErrProtocol
 	}
 	var d Discovery
 	d.WireVersions, err = uints(a[0])

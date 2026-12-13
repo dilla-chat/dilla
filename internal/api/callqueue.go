@@ -366,6 +366,10 @@ func (h *Calls) endRow(ctx context.Context, row store.VoiceSessionRow) (bool, er
 		ended = true
 		return nil
 	})
+	if err == nil && ended {
+		// Every end of a call passes here: its play marks go with it (soundgate.go).
+		h.forgetPlays(row.CallID)
+	}
 	return ended, err
 }
 

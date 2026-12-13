@@ -124,8 +124,8 @@ func (h *dsHarness) helloBackoff(t *testing.T) (backoff, jitter uint64) {
 	t.Helper()
 	g := h.groupWithMembers(t, 1)
 	h.online(g.members[0])
-	if len(h.hello.payload) != 9 {
-		t.Fatalf("hello has %d elements, want 9", len(h.hello.payload))
+	if len(h.hello.payload) != 10 {
+		t.Fatalf("hello has %d elements, want 10", len(h.hello.payload))
 	}
 	if err := cborx.Unmarshal(h.hello.payload[7], &backoff); err != nil {
 		t.Fatalf("hello backoff_ms: %v", err)

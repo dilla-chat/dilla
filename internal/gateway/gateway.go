@@ -104,6 +104,11 @@ type Options struct {
 	Backoff       time.Duration
 	BackoffJitter time.Duration
 
+	// UploadClasses is hello's last element (wire 8, plan ruling R3): `[[group_kind, [class]]]`, the
+	// delivery service's class table (ds.AdvertisedUploadClasses), which the composition root passes
+	// in because this package cannot import ds. nil advertises an empty list.
+	UploadClasses []any
+
 	// FramesPerSecond and FrameBurst are the inbound token bucket every connection reads through
 	// (facts-gateway-design §6.3: 60 frames/s, burst 120; `gateway.frame_burst` and
 	// `gateway.frame_burst_max`). Inbound is control-only, so a client past it is misbehaving:

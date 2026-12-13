@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/auth"
+	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/server"
 )
 
@@ -24,7 +25,7 @@ func registerInstance(m *server.Mux, d Deps) {
 	m.Handle("GET /v1/instance/limits", http.HandlerFunc(d.InstanceLimits))
 }
 
-// InstanceDocument serves GET /v1/instance: the eleven-element discovery document of
+// InstanceDocument serves GET /v1/instance: the twelve-element discovery document of
 // protocol/09-http-api.md § Instance. It is unauthenticated unless
 // instance.discovery = "session"; Register decides which by wrapping this
 // handler. registration_mode is 0 invite-only, 1 open, 2 closed; auth_methods
@@ -104,6 +105,9 @@ func (d Deps) InstanceDocument(w http.ResponseWriter, r *http.Request) {
 		d.Instance.PolicyVersion,
 		d.Instance.ExternalSenderKeyID, // external_sender_key_id
 		d.ExternalSenderPub,            // external_sender_pub
+		// upload_classes (wire 8, plan ruling R3): the delivery service's class table, the same list
+		// hello carries, built from the one table ds.ClassAllowed reads.
+		ds.AdvertisedUploadClasses(),
 	}
 	d.generation(w)
 	if err := server.EncodeBody(w, http.StatusOK, doc); err != nil {

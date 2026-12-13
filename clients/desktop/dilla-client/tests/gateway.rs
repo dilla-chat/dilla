@@ -230,6 +230,22 @@ fn hello_frame(s: Script) -> Vec<u8> {
             Value::Uint(1),
             Value::Uint(300),
             Value::Uint(300),
+            // upload_classes (wire 8), as dillad sends it.
+            Value::Array(vec![
+                Value::Array(vec![
+                    Value::Uint(0),
+                    Value::Array(vec![Value::Uint(0), Value::Uint(1), Value::Uint(2)]),
+                ]),
+                Value::Array(vec![
+                    Value::Uint(1),
+                    Value::Array(vec![Value::Uint(3), Value::Uint(4)]),
+                ]),
+                Value::Array(vec![
+                    Value::Uint(2),
+                    Value::Array(vec![Value::Uint(0), Value::Uint(1), Value::Uint(2)]),
+                ]),
+                Value::Array(vec![Value::Uint(4), Value::Array(vec![Value::Uint(5)])]),
+            ]),
         ],
     })
     .unwrap()

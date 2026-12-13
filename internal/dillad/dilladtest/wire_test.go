@@ -59,7 +59,7 @@ func wireLists(t *testing.T, h *Host) (hello, instance []uint64) {
 		t.Fatalf("GET /v1/instance = %d (%v)", res.StatusCode, err)
 	}
 	var doc []any
-	if err := cborx.Unmarshal(body, &doc); err != nil || len(doc) != 11 {
+	if err := cborx.Unmarshal(body, &doc); err != nil || len(doc) != 12 {
 		t.Fatalf("the instance document %x: %v", body, err)
 	}
 	return hello, toUints(t, doc[0])

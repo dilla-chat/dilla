@@ -98,8 +98,9 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
         Value::Uint(0),
     ];
     if let Some(class) = p.get(6) {
-        if !matches!(class, Value::Null | Value::Uint(0..=2)) {
-            return Err(DecodeError("class is 0, 1, 2 or null"));
+        // 3 to 5 (wire 8): sound plays and stops in a call group, asset messages; the core decides them.
+        if !matches!(class, Value::Null | Value::Uint(0..=5)) {
+            return Err(DecodeError("class is 0 to 5 or null"));
         }
         row.push(class.clone());
     }
@@ -266,7 +267,10 @@ mod tests {
         );
         seven[6] = Value::Uint(2);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
-        seven[6] = Value::Uint(3);
+        // Wire 8: 3 to 5 reach the core, which decides them; 6 names no class.
+        seven[6] = Value::Uint(5);
+        assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
+        seven[6] = Value::Uint(6);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven)).is_err());
         let mut short = base;
         short[4] = Value::Bytes(vec![4; 31]);

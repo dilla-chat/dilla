@@ -285,16 +285,8 @@ func TestDirectMessagesAreUnchecked(t *testing.T) {
 	}
 }
 
-func TestACallGroupIsUnchecked(t *testing.T) {
-	for engine, repo := range policyEngines(t) {
-		t.Run(engine, func(t *testing.T) {
-			f := newPolicyFixture(t, repo, api.PermViewChannel, 10)
-			cid := f.cid
-			call := f.newGroup(1, &cid)
-			wantPolicyNil(t, "a call group, no send, class 0", f.check(call, 0, policyT0))
-		})
-	}
-}
+// A call group takes no text class since wire 8 (the class table, R2): TestTextClassesRefusedInCallGroup
+// in soundgate_test.go replaces the web3.7 "a call group is unchecked" case.
 
 func TestAnAdministratorDoesNotWait(t *testing.T) {
 	for engine, repo := range policyEngines(t) {

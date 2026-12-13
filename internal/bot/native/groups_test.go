@@ -396,7 +396,8 @@ func TestNativeGroupApplyAllowsBodyAboveDirectFrameLimitAndHonorsCanceledGate(t 
 }
 
 // Part C wave 4 (Task 22b): a messages row of class 2 (a history envelope) reaches the helper like any other, so group
-// sync never stalls on one; the core inside ignores it. A class above 2 names no class and is refused before the call.
+// sync never stalls on one; the core inside ignores it. So do the wire-8 classes 3 to 5 (sound plays and stops in a call
+// group the Bot is in). A class above 5 names no class and is refused before the call.
 func TestNativeGroupApplyPassesTheHistoryClass(t *testing.T) {
 	row := func(class uint64) []byte {
 		b, e := cborx.Marshal([]any{[]any{uint64(3), uint64(0), testID(5), []byte{1}, nil, make([]byte, 32), uint64(100), uint64(0), class}})
@@ -406,7 +407,7 @@ func TestNativeGroupApplyPassesTheHistoryClass(t *testing.T) {
 		return b
 	}
 	body, _ := cborx.Marshal([]any{uint64(2), uint64(0), uint64(4), []any{uint64(3)}, uint64(0), uint64(0)})
-	for _, class := range []uint64{0, 1, 2} {
+	for _, class := range []uint64{0, 1, 2, 3, 4, 5} {
 		f := &fakeTransport{responses: [][]any{{body}}}
 		c := newFakeClient(t, f)
 		if _, e := c.ApplyGroup(context.Background(), testID(31), []byte{0x80}, row(class), 3); e != nil || f.groupApplies != 1 {
@@ -415,8 +416,8 @@ func TestNativeGroupApplyPassesTheHistoryClass(t *testing.T) {
 	}
 	f := &fakeTransport{}
 	c := newFakeClient(t, f)
-	if _, e := c.ApplyGroup(context.Background(), testID(31), []byte{0x80}, row(3), 3); e == nil || len(f.calls) != 0 || f.groupApplies != 0 {
-		t.Fatalf("class 3: %v calls=%v staged=%d", e, f.calls, f.groupApplies)
+	if _, e := c.ApplyGroup(context.Background(), testID(31), []byte{0x80}, row(6), 3); e == nil || len(f.calls) != 0 || f.groupApplies != 0 {
+		t.Fatalf("class 6: %v calls=%v staged=%d", e, f.calls, f.groupApplies)
 	}
 }
 

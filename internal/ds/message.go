@@ -1,10 +1,12 @@
 package ds
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -34,12 +36,16 @@ type UploadResult struct {
 // 2 a history envelope (Part C wave 4, Task 21). Every upload names one (web3.8 S1: the two-element
 // legacy body is refused at the route). It is stored on the row and relayed as message.ct's 7th
 // element; the post policy, when one is set, decides classes 0 and 1 by it, and its history rule
-// (HistoryEnvelopePolicy) decides class 2, which nothing else may take.
+// (HistoryEnvelopePolicy) decides class 2, which nothing else may take. Classes 3 (a sound play), 4
+// (a sound stop) and 5 (an asset message) arrived with wire 8: the post policy decides them against
+// the class table (ClassAllowed) and the host's sound rules, and without a policy they are refused.
+// They carry a fixed authenticated_data in place of the franking commitment and store none.
 func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64, pm []byte, class uint8) (UploadResult, error) {
-	// The class set is 0, 1 and 2 (protocol/02 § Upload class). The route refuses anything else at
-	// decode; this keeps the service from relying on it (S1 fix round 1, m4), with the route's text.
-	if class > 2 {
-		return UploadResult{}, errInvalid("class must be 0, 1 or 2")
+	// The class set is 0 to 5 (protocol/02 § Upload class; 3 to 5 since wire 8). The route refuses
+	// anything else at decode; this keeps the service from relying on it (S1 fix round 1, m4), with
+	// the route's text.
+	if class > maxUploadClass {
+		return UploadResult{}, errInvalid("class must be 0 to 5")
 	}
 	if len(pm) > d.opts.Policy.MaxCiphertextBytes {
 		return UploadResult{}, errTooLarge(len(pm), d.opts.Policy.MaxCiphertextBytes)
@@ -61,6 +67,9 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 
 	var row store.GroupRow
 	var out UploadResult
+	// A sound play's cooldown mark is reserved by the post policy before the message is stored; it is
+	// undone when this upload does not commit, so only a stored play keeps it (ruling R12).
+	ctx, rollback := WithUploadRollback(ctx)
 	err = d.opts.Store.Tx(ctx, func(tx store.Repository) error {
 		// The community row serializes permission and managed-installation changes;
 		// the MLS row then serializes epoch, membership, freeze and sequence state.
@@ -130,6 +139,10 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 			if err := policy.CheckHistoryTx(ctx, tx, row, s.UserID, s.DeviceID, uint64(len(pm)), recvAt); err != nil {
 				return err
 			}
+		} else if class > 2 && d.opts.PostPolicy == nil {
+			// Classes 3 to 5 (wire 8) are decided only by the host's sound rules; without a policy
+			// they are refused, fail closed.
+			return errForbidden("this instance takes no sound or asset message")
 		} else if policy, ok := d.opts.PostPolicy.(TransactionalPostPolicy); ok {
 			if err := policy.CheckTx(ctx, tx, row, s.UserID, class, recvAt); err != nil {
 				return err
@@ -147,7 +160,16 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 		if err != nil {
 			return errCommitmentInvalid(0)
 		}
-		if len(meta.AuthenticatedData) != 32 {
+		// Invariant 8, per class (protocol/02 § Upload class): classes 0 to 2 carry the 32-byte
+		// franking commitment C; a play or a stop carries "dilla play v1" and an asset message
+		// "dilla asset v1" instead, and stores no commitment, since it is never franked for a report.
+		commitment := meta.AuthenticatedData
+		if want := fixedAAD(class); want != nil {
+			if !bytes.Equal(meta.AuthenticatedData, want) {
+				return errCommitmentInvalid(len(meta.AuthenticatedData))
+			}
+			commitment = nil
+		} else if len(meta.AuthenticatedData) != 32 {
 			return errCommitmentInvalid(len(meta.AuthenticatedData))
 		}
 		if meta.ContentType != contentTypeApplication {
@@ -168,7 +190,7 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 			Epoch:          row.Epoch,
 			UploaderDevice: s.DeviceID,
 			Blob:           pm,
-			CommitmentC:    meta.AuthenticatedData,
+			CommitmentC:    commitment,
 			FrankingTag:    tag,
 			Size:           uint64(len(pm)),
 			Created:        int64(recvTS), //nolint:gosec // G115: a unix second, far below 2^63
@@ -216,6 +238,7 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 		return nil
 	})
 	if err != nil {
+		rollback()
 		return UploadResult{}, err
 	}
 
@@ -385,4 +408,45 @@ func (d *DS) putFingerprint(ctx context.Context, tx store.Repository, f store.Fi
 		return err
 	}
 	return tx.PutFingerprint(ctx, f)
+}
+
+// uploadRollbackKey carries an Upload's rollback list in the context its post policy runs under.
+type uploadRollbackKey struct{}
+
+// uploadRollbacks is what an Upload runs when its transaction does not commit.
+type uploadRollbacks struct {
+	mu sync.Mutex
+	fs []func()
+}
+
+func (r *uploadRollbacks) run() {
+	r.mu.Lock()
+	fs := r.fs
+	r.fs = nil
+	r.mu.Unlock()
+	for i := len(fs) - 1; i >= 0; i-- {
+		fs[i]()
+	}
+}
+
+// WithUploadRollback is ctx carrying a fresh rollback list, and the function that runs what was
+// registered on it (OnUploadRollback), newest first, once. Upload runs it when its transaction does
+// not commit; a caller that stands in for an upload (a test of the post policy) may too.
+func WithUploadRollback(ctx context.Context) (context.Context, func()) {
+	rb := &uploadRollbacks{}
+	return context.WithValue(ctx, uploadRollbackKey{}, rb), rb.run
+}
+
+// OnUploadRollback registers f to run if the upload whose post policy ctx belongs to does not commit
+// (ruling R12: a sound play's cooldown mark is kept only by a stored play). It reports false, and
+// registers nothing, outside an Upload.
+func OnUploadRollback(ctx context.Context, f func()) bool {
+	r, ok := ctx.Value(uploadRollbackKey{}).(*uploadRollbacks)
+	if !ok || r == nil {
+		return false
+	}
+	r.mu.Lock()
+	r.fs = append(r.fs, f)
+	r.mu.Unlock()
+	return true
 }

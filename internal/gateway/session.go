@@ -453,7 +453,8 @@ func (g *Gateway) serveConn(ctx context.Context, s sink, token string, peer *bot
 	wire, e2ee, media := g.advertised()
 	hello, err := HelloPayload(wire, e2ee, media,
 		g.opts.HeartbeatMS, g.opts.MaxFrameBytes, g.opts.InstanceID, g.Generation(),
-		uint64(g.opts.Backoff/time.Millisecond), uint64(g.opts.BackoffJitter/time.Millisecond)) //nolint:gosec // G115: a non-negative duration in milliseconds
+		uint64(g.opts.Backoff/time.Millisecond), uint64(g.opts.BackoffJitter/time.Millisecond), //nolint:gosec // G115: a non-negative duration in milliseconds
+		g.opts.UploadClasses)
 	if err != nil {
 		s.close(CloseUnknown, "hello")
 		return

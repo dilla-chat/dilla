@@ -10,7 +10,8 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 )
 
-// parityFixtureMark is the twelfth element dilla-testhost appends to GET /v1/instance under -parity-fixture
+// parityFixtureMark is the last element dilla-testhost appends to GET /v1/instance under -parity-fixture (the thirteenth
+// since wire 8 added upload_classes as the twelfth)
 // (client-core's PARITY_FIXTURE_MARK, Task 6c). The web client then shows deterministic diagnostics (no live round trips,
 // no key-package report), so a reference shot of the Diagnostics section is the same on every run. It exists only in this
 // test host: dillad never serves it.

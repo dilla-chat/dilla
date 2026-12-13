@@ -168,3 +168,18 @@ func (a *Assertions) LiveForTest() int {
 
 // ReplayWaitersForTest is how many duplicates are parked on a running replay entry.
 func (d *SocketDispatcher) ReplayWaitersForTest() int64 { return d.waiters.Load() }
+
+// SoundPlayMarks is how many play marks the sound gate holds (soundboard Task 7).
+func SoundPlayMarks(h *Calls) int {
+	h.soundMu.Lock()
+	defer h.soundMu.Unlock()
+	if h.sound == nil {
+		return 0
+	}
+	return len(h.sound.lastPlay)
+}
+
+// EndCallRow ends row's call in the record, the step every end of a call passes through.
+func EndCallRow(h *Calls, ctx context.Context, row store.VoiceSessionRow) (bool, error) {
+	return h.endRow(ctx, row)
+}

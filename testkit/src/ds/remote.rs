@@ -438,7 +438,7 @@ pub struct InstanceDocument {
 }
 
 /// `GET /v1/instance`: elements 3 (instance_id), 9 (external_sender_key_id) and 10
-/// (external_sender_pub) of the eleven-element discovery document.
+/// (external_sender_pub) of the discovery document (twelve elements since wire 8).
 fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocument, DsError> {
     let (status, out) = call(agent, "GET", &format!("{base}/v1/instance"), None, None)?;
     check_status(status, &out)?;
@@ -447,7 +447,14 @@ fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocum
 
 fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> {
     decode_strict(body, |d| {
-        d.array(11)?;
+        // Wire 8 appends upload_classes as a twelfth element, information only and skipped.
+        let len = d.array_len()?;
+        if len != 11 && len != 12 {
+            return Err(CborError::WrongArrayLen {
+                expected: 12,
+                actual: len,
+            });
+        }
         for _ in 0..3 {
             d.skip()?;
         }
@@ -457,6 +464,9 @@ fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> 
         }
         let external_sender_key_id = d.bytes_exact::<16>()?;
         let external_sender_pub = d.bytes_exact::<32>()?;
+        if len == 12 {
+            d.skip()?;
+        }
         Ok(InstanceDocument {
             instance_id,
             external_sender_key_id,
@@ -596,10 +606,14 @@ fn decode_frame(bytes: &[u8]) -> Result<(u64, Inbound), DsError> {
         };
         let inbound = match op {
             0 => {
-                expect(9)?;
+                // Wire 8's tenth element, upload_classes, is information only and skipped; a
+                // nine-element hello still decodes.
+                if len != 10 {
+                    expect(9)?;
+                }
                 let (wire, e2ee, media) = (uint_list(d)?, uint_list(d)?, uint_list(d)?);
                 let heartbeat_ms = d.uint()?;
-                for _ in 4..9 {
+                for _ in 4..len {
                     d.skip()?;
                 }
                 Inbound::Hello {
@@ -3687,6 +3701,18 @@ mod tests {
                 external_sender_pub: [0x33; 32],
             }
         );
+        // Wire 8's twelve-element document, upload_classes last, reads the same.
+        let wire8 = cbor(|e| {
+            e.array(12);
+            e.array(1).uint(8);
+            e.array(1).uint(1);
+            e.array(1).uint(1);
+            e.bytes(&[0x11; 16]).uint(1).text("dilla.test").uint(0);
+            e.array(2).uint(0).uint(1);
+            e.uint(1).bytes(&[0x22; 16]).bytes(&[0x33; 32]);
+            e.array(1).array(2).uint(4).array(1).uint(5);
+        });
+        assert_eq!(decode_instance_document(&wire8).unwrap(), got);
         // The nine-element document of before the key was published is refused, not misread.
         let old = cbor(|e| {
             e.array(9);

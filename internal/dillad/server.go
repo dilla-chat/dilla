@@ -313,6 +313,10 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// factor-reset hooks close over it: all run only on requests or ticks, which reach the mux
 	// and the gateway after New has returned.
 	var callRoutes *api.Calls
+	// sounds is the post policy's sound gate (classes 3 to 5, wire 8): the call routes hold the play
+	// marks, and are pointed at once mountPlanTwo has built them. Until then it refuses every class 3
+	// to 5 upload; nothing can upload before New returns.
+	sounds := &api.LateSoundGate{}
 	cutFromCalls := func(ctx context.Context, device id.ID) {
 		if callRoutes != nil {
 			callRoutes.CutDevice(ctx, device)
@@ -415,6 +419,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		// Invariant 7's back-off window, advertised in hello (deviation B23).
 		Backoff:       policy.Backoff,
 		BackoffJitter: policy.BackoffJitter,
+		// hello's upload_classes (wire 8, R3): the delivery service's one class table, as GET /v1/instance has it.
+		UploadClasses: ds.AdvertisedUploadClasses(),
 		// The inbound frame bucket: gateway.frame_burst frames a second, gateway.frame_burst_max
 		// at once.
 		FramesPerSecond: float64(o.Config.Gateway.FrameBurst),
@@ -467,7 +473,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		ACL:           acl,
 		// send_messages and slow mode on end-to-end encrypted posts, by the upload class (web3.7
 		// SB1, protocol/02 § Upload class), and the history envelopes of class 2 (Part C wave 4 Task 21).
-		PostPolicy: api.PostPolicy{Repo: o.Repo, Resolver: api.NewResolver(o.Repo), History: historyLimitsFromConfig(o.Config)},
+		// Plays, stops and asset messages (classes 3 to 5, wire 8) through the call routes' sound gate.
+		PostPolicy: api.PostPolicy{Repo: o.Repo, Resolver: api.NewResolver(o.Repo), History: historyLimitsFromConfig(o.Config), Sounds: sounds},
 		// The device lists are verified in the guest (NV-B8, deviation B32).
 		DeviceLists: deviceLists,
 		// A fork-quarantined device is queued to be cut from every live call; the hook only enqueues,
@@ -710,6 +717,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		botEvents: deps.BotChannelEvents, botFeed: botFeed, history: history,
 	})
 	stopAFK = callRoutes.StopAFK
+	sounds.Set(callRoutes)
 	(&api.Messages{
 		DS:                 delivery,
 		MaxCiphertextBytes: o.Config.Limits.MaxCiphertextBytes,
