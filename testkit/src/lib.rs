@@ -23,7 +23,7 @@ mod scenario;
 mod totp;
 mod web_driver;
 
-pub use client::{Received, TestClient};
+pub use client::{RawReceived, Received, TestClient};
 pub use ds::{
     CommitAccepted, CommitRequest, CommitResult, CommitUpload, DeliveryService, Device, DsError,
     DsStub, Enrolled, ErrorExtras, Frame, GroupId, GroupInfoResp, GroupInfoResponse,

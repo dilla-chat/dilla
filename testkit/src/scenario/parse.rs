@@ -95,10 +95,13 @@ pub enum Stmt {
     /// and 6). With `community=` the kick is the production one: the test host sends
     /// `DELETE /v1/communities/{community}/members/{target}` in `actor`'s name, and whatever that
     /// route does to the groups is what happens.
+    ///
+    /// Wire 8: `community=<name>` names a community a `community` statement made; its id is the instance's.
     Kick {
         actor: String,
         target: String,
         community: Option<[u8; 16]>,
+        community_name: Option<String>,
     },
     /// `advance_clock <duration>`: `30s`, `5m`, `24h` or `90d`.
     AdvanceClock {
@@ -219,6 +222,75 @@ pub enum Stmt {
         mode: String,
         members: Vec<String>,
         community: Option<[u8; 16]>,
+    },
+    /// Wire 8, against an instance only: `community <name> owner=<client> [members=<client>,…]`. The owner creates a
+    /// community through `/v1` with one voice channel, `room`, and every member joins it by the owner's invite. Later
+    /// statements name it by `<name>`.
+    Community {
+        name: String,
+        owner: String,
+        members: Vec<String>,
+    },
+    /// Wire 8: `assets_group <group> <community> creator=<client>`: the creator registers the community's assets group
+    /// (kind 4, bound to the community as target and community, the instance its external sender) and commits any
+    /// Adds the instance proposes for it. Other members join it with `join <client> <group> via=external`, which
+    /// also sends the joiner's snapshot request (op 3).
+    AssetsGroup {
+        name: String,
+        community: String,
+        creator: String,
+    },
+    /// Wire 8: `call_start <group> <community> creator=<client>`: the creator starts the call of the community's voice
+    /// channel (`POST /v1/channels/{id}/calls`) and registers its call group. Others join it with `join <client>
+    /// <group> via=external`.
+    CallStart {
+        name: String,
+        community: String,
+        creator: String,
+    },
+    /// Wire 8: `asset_add <client> <group> <sound>`: the client seals a short clip, stores it as a reference of the
+    /// group's community (`PUT …/assets/{blob_id}?kind=0`, then confirm) and sends its signed add (op 0, class 5)
+    /// into the assets group. `<sound>` is the sound's name and how later statements name it.
+    AssetAdd {
+        client: String,
+        group: String,
+        sound: String,
+    },
+    /// Wire 8: `asset_remove <client> <group> <sound>`: the client deletes the sound's reference (`DELETE
+    /// …/assets/{blob_id}`) and sends the remove hint (op 1, class 5).
+    AssetRemove {
+        client: String,
+        group: String,
+        sound: String,
+    },
+    /// Wire 8: `play <client> <call> <sound>`: the client sends a play (op 0, class 3) of the sound into the call group.
+    Play {
+        client: String,
+        call: String,
+        sound: String,
+    },
+    /// Wire 8: `expect_catalog <client> <group> <sound>,<sound>…|none`: the client's catalog of the assets group holds
+    /// exactly these sounds, each accepted by the receiver rules (signature, asset id, reference). It syncs until so.
+    ExpectCatalog {
+        client: String,
+        group: String,
+        sounds: Vec<String>,
+    },
+    /// Wire 8: `expect_played <client> <call> <sound> from=<client>`: the client received a play of the sound from that
+    /// client in the call group, and accepted it: the sound is in its catalog then. It syncs until so.
+    ExpectPlayed {
+        client: String,
+        call: String,
+        sound: String,
+        from: String,
+    },
+    /// Wire 8: `expect_not_played <client> <call> <sound>`: the client receives the last play of the sound in the call
+    /// group and drops it (the sound is not in its catalog). It syncs until the play arrives; a play the instance
+    /// refused never arrives, and a scenario says so with `expect_reject … play …` instead.
+    ExpectNotPlayed {
+        client: String,
+        call: String,
+        sound: String,
     },
 }
 
@@ -609,10 +681,19 @@ fn parse_stmt(line_no: usize, tokens: &[&str], rest: &str) -> Result<Stmt, Parse
         }
         "kick" => {
             need(2)?;
+            // A 32-hex-digit value is a community id; anything else names a `community` statement's community.
+            let (community, community_name) = match named(args, "community=") {
+                Some(v) if v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    (Some(hex16(v, line_no)?), None)
+                }
+                Some(v) => (None, Some(v.to_owned())),
+                None => (None, None),
+            };
             Stmt::Kick {
                 actor: args[0].to_owned(),
                 target: args[1].to_owned(),
-                community: opt_hex16(args, "community=", line_no)?,
+                community,
+                community_name,
             }
         }
         "advance_clock" => {
@@ -806,6 +887,92 @@ fn parse_stmt(line_no: usize, tokens: &[&str], rest: &str) -> Result<Stmt, Parse
                 mode: mode.to_owned(),
                 members,
                 community,
+            }
+        }
+        "community" => {
+            need(1)?;
+            let owner = named(args, "owner=")
+                .ok_or_else(|| err(line_no, "community needs owner="))?
+                .to_owned();
+            Stmt::Community {
+                name: args[0].to_owned(),
+                owner,
+                members: name_list(args, "members=", line_no)?,
+            }
+        }
+        "assets_group" | "call_start" => {
+            need(2)?;
+            let creator = named(args, "creator=")
+                .ok_or_else(|| err(line_no, format!("{verb} needs creator=")))?
+                .to_owned();
+            let (name, community) = (args[0].to_owned(), args[1].to_owned());
+            if verb == "assets_group" {
+                Stmt::AssetsGroup {
+                    name,
+                    community,
+                    creator,
+                }
+            } else {
+                Stmt::CallStart {
+                    name,
+                    community,
+                    creator,
+                }
+            }
+        }
+        "asset_add" | "asset_remove" | "play" | "expect_not_played" => {
+            need(3)?;
+            let (client, group, sound) =
+                (args[0].to_owned(), args[1].to_owned(), args[2].to_owned());
+            match verb {
+                "asset_add" => Stmt::AssetAdd {
+                    client,
+                    group,
+                    sound,
+                },
+                "asset_remove" => Stmt::AssetRemove {
+                    client,
+                    group,
+                    sound,
+                },
+                "play" => Stmt::Play {
+                    client,
+                    call: group,
+                    sound,
+                },
+                _ => Stmt::ExpectNotPlayed {
+                    client,
+                    call: group,
+                    sound,
+                },
+            }
+        }
+        "expect_played" => {
+            need(3)?;
+            let from = named(args, "from=")
+                .ok_or_else(|| err(line_no, "expect_played needs from="))?
+                .to_owned();
+            Stmt::ExpectPlayed {
+                client: args[0].to_owned(),
+                call: args[1].to_owned(),
+                sound: args[2].to_owned(),
+                from,
+            }
+        }
+        "expect_catalog" => {
+            need(3)?;
+            let sounds = if args[2] == "none" {
+                Vec::new()
+            } else {
+                args[2].split(',').map(str::to_owned).collect::<Vec<_>>()
+            };
+            if sounds.iter().any(String::is_empty) {
+                return Err(err(line_no, "expect_catalog names an empty sound"));
+            }
+            Stmt::ExpectCatalog {
+                client: args[0].to_owned(),
+                group: args[1].to_owned(),
+                sounds,
             }
         }
         other => return Err(err(line_no, format!("unknown statement {other:?}"))),
@@ -1035,6 +1202,7 @@ expect_reject E_BINDING join bob chat
                 actor: "alice".into(),
                 target: "bob".into(),
                 community: None,
+                community_name: None,
             }
         );
         refused("kick alice", "kick needs 2");
@@ -1050,9 +1218,113 @@ expect_reject E_BINDING join bob chat
                 actor: "alice".into(),
                 target: "bob".into(),
                 community: Some([0xc1; 16]),
+                community_name: None,
             }
         );
-        refused("kick alice bob community=c1", "32 lowercase hex");
+        // Wire 8: anything but 32 hex digits names a `community` statement's community.
+        assert_eq!(
+            one("kick alice bob community=guild").unwrap(),
+            Stmt::Kick {
+                actor: "alice".into(),
+                target: "bob".into(),
+                community: None,
+                community_name: Some("guild".into()),
+            }
+        );
+    }
+
+    /// Wire 8's soundboard verbs (protocol/02 § Testkit scenario DSL).
+    #[test]
+    fn the_asset_verbs_parse() {
+        assert_eq!(
+            one("community guild owner=alice members=bob,carol").unwrap(),
+            Stmt::Community {
+                name: "guild".into(),
+                owner: "alice".into(),
+                members: vec!["bob".into(), "carol".into()],
+            }
+        );
+        assert_eq!(
+            one("assets_group sounds guild creator=alice").unwrap(),
+            Stmt::AssetsGroup {
+                name: "sounds".into(),
+                community: "guild".into(),
+                creator: "alice".into(),
+            }
+        );
+        assert_eq!(
+            one("call_start room guild creator=bob").unwrap(),
+            Stmt::CallStart {
+                name: "room".into(),
+                community: "guild".into(),
+                creator: "bob".into(),
+            }
+        );
+        assert_eq!(
+            one("asset_add alice sounds bell").unwrap(),
+            Stmt::AssetAdd {
+                client: "alice".into(),
+                group: "sounds".into(),
+                sound: "bell".into(),
+            }
+        );
+        assert_eq!(
+            one("asset_remove alice sounds bell").unwrap(),
+            Stmt::AssetRemove {
+                client: "alice".into(),
+                group: "sounds".into(),
+                sound: "bell".into(),
+            }
+        );
+        assert_eq!(
+            one("play bob room bell").unwrap(),
+            Stmt::Play {
+                client: "bob".into(),
+                call: "room".into(),
+                sound: "bell".into(),
+            }
+        );
+        assert_eq!(
+            one("expect_catalog carol sounds bell,horn").unwrap(),
+            Stmt::ExpectCatalog {
+                client: "carol".into(),
+                group: "sounds".into(),
+                sounds: vec!["bell".into(), "horn".into()],
+            }
+        );
+        assert_eq!(
+            one("expect_catalog carol sounds none").unwrap(),
+            Stmt::ExpectCatalog {
+                client: "carol".into(),
+                group: "sounds".into(),
+                sounds: vec![],
+            }
+        );
+        assert_eq!(
+            one("expect_played carol room bell from=bob").unwrap(),
+            Stmt::ExpectPlayed {
+                client: "carol".into(),
+                call: "room".into(),
+                sound: "bell".into(),
+                from: "bob".into(),
+            }
+        );
+        assert_eq!(
+            one("expect_not_played carol room bell").unwrap(),
+            Stmt::ExpectNotPlayed {
+                client: "carol".into(),
+                call: "room".into(),
+                sound: "bell".into(),
+            }
+        );
+        refused("community guild", "owner=");
+        refused("assets_group sounds guild", "creator=");
+        refused("expect_played carol room bell", "from=");
+        refused("expect_catalog carol sounds bell,,horn", "empty sound");
+        assert!(matches!(
+            one("expect_reject E_FORBIDDEN play bob room bell").unwrap(),
+            Stmt::ExpectReject { .. }
+        ));
     }
 
     #[test]

@@ -119,6 +119,18 @@ pub struct ChannelCall {
     pub participants: Vec<([u8; 16], [u8; 16], u64)>,
 }
 
+/// One row of `GET /v1/communities/{id}/assets?kind=0` (wire 8): `[blob_id, uploader_user, uploader_device,
+/// created_ts, size, confirmed]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetReference {
+    pub blob_id: [u8; 32],
+    pub uploader_user: [u8; 16],
+    pub uploader_device: [u8; 16],
+    pub created_ts: u64,
+    pub size: u64,
+    pub confirmed: bool,
+}
+
 /// What `redeem_invite` returns: the identifiers the instance minted.
 #[derive(Clone, Debug)]
 pub struct Enrolled {
@@ -2140,6 +2152,118 @@ impl HttpDs {
         Err(DsError::Protocol(format!(
             "GET {path}: unexpected status {status}"
         )))
+    }
+
+    fn asset_path(community: &[u8; 16], blob_id: &[u8; 32]) -> String {
+        format!(
+            "/v1/communities/{}/assets/{}",
+            hex::encode(community),
+            hex::encode(blob_id)
+        )
+    }
+
+    /// Wire 8: `PUT /v1/communities/{id}/assets/{blob_id}?kind=0` with the sound's ciphertext. Answers whether the
+    /// reference is new (`201`) rather than already present (`200`).
+    pub fn put_asset(
+        &self,
+        community: &[u8; 16],
+        blob_id: &[u8; 32],
+        stored: &[u8],
+    ) -> Result<bool, DsError> {
+        let path = format!("{}?kind=0", Self::asset_path(community, blob_id));
+        let (status, out) = call(
+            &self.agent,
+            "PUT",
+            &self.url(&path),
+            Some(&self.token),
+            Some(("application/octet-stream", stored)),
+        )?;
+        check_status(status, &out)?;
+        let (answered, size) = decode_strict(&out, |d| {
+            d.array(2)?;
+            Ok((d.bytes_exact::<32>()?, d.uint()?))
+        })
+        .map_err(protocol)?;
+        if answered != *blob_id || size != stored.len() as u64 {
+            return Err(DsError::Protocol(
+                "PUT asset: the instance answered another blob".into(),
+            ));
+        }
+        Ok(status == 201)
+    }
+
+    /// Wire 8: `POST /v1/communities/{id}/assets/{blob_id}/confirm` (`204`).
+    pub fn confirm_asset(&self, community: &[u8; 16], blob_id: &[u8; 32]) -> Result<(), DsError> {
+        let path = format!("{}/confirm", Self::asset_path(community, blob_id));
+        let (status, out) = call(
+            &self.agent,
+            "POST",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)
+    }
+
+    /// Wire 8: `DELETE /v1/communities/{id}/assets/{blob_id}` (`204`, also when already gone).
+    pub fn delete_asset(&self, community: &[u8; 16], blob_id: &[u8; 32]) -> Result<(), DsError> {
+        let path = Self::asset_path(community, blob_id);
+        let (status, out) = call(
+            &self.agent,
+            "DELETE",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)
+    }
+
+    /// Wire 8: `GET /v1/communities/{id}/assets?kind=0`, the community's live references in the instance's order.
+    pub fn list_assets(&self, community: &[u8; 16]) -> Result<Vec<AssetReference>, DsError> {
+        let path = format!("/v1/communities/{}/assets?kind=0", hex::encode(community));
+        let (status, out) = call(
+            &self.agent,
+            "GET",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)?;
+        decode_strict(&out, |d| {
+            let n = d.array_len()?;
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                d.array(6)?;
+                rows.push(AssetReference {
+                    blob_id: d.bytes_exact::<32>()?,
+                    uploader_user: d.bytes_exact::<16>()?,
+                    uploader_device: d.bytes_exact::<16>()?,
+                    created_ts: d.uint()?,
+                    size: d.uint()?,
+                    confirmed: d.uint()? != 0,
+                });
+            }
+            Ok(rows)
+        })
+        .map_err(protocol)
+    }
+
+    /// Wire 8: `GET /v1/communities/{id}/assets-group`, the community's open assets group, if any.
+    pub fn get_assets_group(&self, community: &[u8; 16]) -> Result<Option<[u8; 16]>, DsError> {
+        let path = format!("/v1/communities/{}/assets-group", hex::encode(community));
+        let (status, out) = call(
+            &self.agent,
+            "GET",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)?;
+        decode_strict(&out, |d| {
+            d.array(1)?;
+            d.opt_bytes_exact::<16>()
+        })
+        .map_err(protocol)
     }
 
     /// POST /v1/communities [name, policy bstr "{}", 0, 0].

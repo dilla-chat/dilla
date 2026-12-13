@@ -1,0 +1,24 @@
+# Wire 8, soundboard spec § 4 (joining): a member who joins the community after a sound was added gets no Add from
+# the instance; its device joins the assets group by external commit and asks for the catalog (op 3). Every other
+# device is offline then, so nobody answers and its catalog stays empty. Then alice comes online: she processes the
+# joiner's commit and its request, answers with a snapshot (op 2), and carol accepts its record - signed by alice's
+# device, its asset id derived, its reference live and confirmed. bob, online later, sees the same catalog.
+instance dilla
+client alice
+client bob
+client carol
+community guild owner=alice members=bob
+assets_group sounds guild creator=alice
+join bob sounds
+asset_add alice sounds bell
+expect_catalog bob sounds bell
+go_offline alice
+go_offline bob
+community guild owner=alice members=carol
+join carol sounds via=external
+expect_catalog carol sounds none
+go_online alice
+sync alice
+expect_catalog carol sounds bell
+go_online bob
+expect_catalog bob sounds bell

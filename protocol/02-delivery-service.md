@@ -1192,6 +1192,34 @@ Probes for invariants 1, 4 and 8, which break exactly one rule each:
 - `group <name> kind=assets target=<community> community=<community> creator=<client>` — wire 8:
   the community's assets group (kind 4), bound to the community as both `target_id` and
   `community_id` (`01` § The assets group).
+- Wire 8, the soundboard (against an instance only; the in-memory delivery service refuses them):
+  - `community <name> owner=<client> [members=<client>,…]` — the owner creates a community through
+    `/v1` with one voice channel, and the members join it by the owner's invite. Repeated, it adds
+    members. Later statements name the community by `<name>`, and so may `kick … community=<name>`.
+  - `assets_group <group> <community> creator=<client>` — the creator registers the community's
+    assets group (kind 4, the instance its external sender). `join <client> <group>` then adds a
+    member as for any group (the instance's Add, the creator's commit, the Welcome), and
+    `join … via=external` joins by external commit. Either join sends the joiner's snapshot
+    request (op 3).
+  - `call_start <group> <community> creator=<client>` — the creator registers the call group of
+    the community's voice channel and starts its call (`POST /v1/channels/{id}/calls`).
+  - `asset_add <client> <group> <sound>` — the client seals a clip, stores it as a reference of
+    the community (`PUT …/assets/{blob_id}?kind=0`, then the confirm) and sends its signed add
+    (op 0, class 5). `<sound>` is the sound's name.
+  - `asset_remove <client> <group> <sound>` — the client deletes the reference and sends the
+    remove hint (op 1, class 5).
+  - `play <client> <call> <sound>` — a play of the sound (op 0, class 3) in the call group.
+  - `expect_catalog <client> <group> <sound>,…|none` — the client's catalog holds exactly these
+    sounds; the client syncs until it does.
+  - `expect_played <client> <call> <sound> from=<client>` — the client accepted the last play of
+    the sound; `expect_not_played <client> <call> <sound>` — it received that play and dropped it.
+
+  The runner is each client's receiver. It applies the rules of `04` § Asset envelope that need no
+  clock: the signature under the uploader device's key, the derived `asset_id`, and the live,
+  confirmed reference by that device. A remove hint is read against the reference list. A
+  snapshot's records are judged as adds. For a play it checks one rule: the sound is in the
+  receiver's catalog. A client that holds a catalog answers another device's request with a
+  one-part snapshot.
 - `channel <target> [visibility=private|invite|discoverable] [mode=e2ee|readable]
   [members=<client>,…]` — the test host records the channel invariant 1 checks a `text` group
   against; with `members=` it also stores a community-less channel with those clients' users as its

@@ -1,0 +1,27 @@
+# Wire 8, soundboard spec § 5: a kick during a call with a play in flight. bob presses bell; before carol has read it,
+# alice kicks bob from the community (DELETE /v1/communities/{cid}/members/{user}). The play the instance accepted
+# before the kick still reaches carol and plays: it was bob's to send. Once the kick lands, bob can play nothing in
+# the call: the instance refuses the upload while its Remove of his leaf is uncommitted, and once alice commits it
+# his leaf is gone.
+instance dilla
+client alice
+client bob
+client carol
+community guild owner=alice members=bob,carol
+assets_group sounds guild creator=alice
+join bob sounds
+join carol sounds
+asset_add alice sounds bell
+expect_catalog carol sounds bell
+call_start room guild creator=bob
+join carol room via=external
+join alice room via=external
+sync bob
+sync carol
+play bob room bell
+kick alice bob community=guild
+expect_played carol room bell from=bob
+advance_clock 5s
+expect_425 play bob room bell
+commit alice room
+expect_reject E_LEAF_NOT_CURRENT play bob room bell
