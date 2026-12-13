@@ -1351,11 +1351,23 @@ pub(super) fn validate_cached_sender(
     group_id: &[u8; 16],
     received: &ReceivedApplication,
 ) -> Result<(), ClientError> {
+    validate_cached_leaf_sender(c, group, group_id, received.sender_leaf, &received.sender)
+}
+
+/// `validate_cached_sender` for a message read raw (`DillaProcessed::Raw`: a play payload): the
+/// sender's leaf `sender_leaf`, carrying `sender`, validates against its cached signed list now.
+pub(super) fn validate_cached_leaf_sender(
+    c: &rusqlite::Connection,
+    group: &DillaGroup,
+    group_id: &[u8; 16],
+    sender_leaf: u32,
+    sender: &CredentialIdentity,
+) -> Result<(), ClientError> {
     let member = group
-        .member_at(received.sender_leaf)
+        .member_at(sender_leaf)
         .ok_or_else(|| failure(E_CREDENTIAL))?;
     let leaf = extract_leaf(group_id, group, [0; 32], member)?;
-    if leaf.credential != received.sender {
+    if leaf.credential != *sender {
         return Err(failure(E_CREDENTIAL));
     }
     validate_cached_leaf(c, &leaf)

@@ -259,9 +259,10 @@ pub struct Applied {
 pub fn decode_applied(bytes: &[u8]) -> Applied {
     decode_strict(bytes, |d| {
         // Six elements; an assets group's result (wire 8) has a seventh, which
-        // `tests/client_assets.rs` reads itself.
+        // `tests/client_assets.rs` reads itself, and a call group's an eighth (its plays, after a
+        // null seventh), which `tests/client_calls_play.rs` reads.
         let len = d.array_len()?;
-        if len != 6 && len != 7 {
+        if !(6..=8).contains(&len) {
             return Err(dilla_core::cbor::CborError::WrongArrayLen {
                 expected: 6,
                 actual: len,
@@ -283,7 +284,7 @@ pub fn decode_applied(bytes: &[u8]) -> Applied {
             proposals_pending: d.uint()?,
             flags: d.uint()?,
         };
-        if len == 7 {
+        for _ in 6..len {
             d.skip()?;
         }
         Ok(applied)
@@ -1765,8 +1766,9 @@ impl Relay {
             Ok((epoch, blob, class))
         })
         .map_err(|_| "E_INVALID_REQUEST")?;
-        // Classes 0 and 1 (text), and 5 (an asset message, wire 8).
-        if epoch != self.epoch() || class.is_some_and(|c| c > 1 && c != 5) {
+        // Classes 0 and 1 (text), 3 and 4 (a sound play and stop) and 5 (an asset message),
+        // wire 8.
+        if epoch != self.epoch() || class.is_some_and(|c| c == 2 || c > 5) {
             return Err(if epoch != self.epoch() {
                 "E_COMMIT_INVALID"
             } else {

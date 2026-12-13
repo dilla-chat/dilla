@@ -30,8 +30,8 @@ pub(crate) struct MessageRow {
     /// The upload class the host stored (web3.7): 0 for a post, 2 for a history envelope (Part C
     /// wave 4, wire 7), 1 for every other type, `None` for a legacy row (eight elements, or a null
     /// ninth). Wire 8's class 5 is an asset message (assets groups only; `sync` refuses it in any
-    /// other group as a class mismatch); its classes 3 and 4 (a sound play and stop, call groups)
-    /// are never text rows.
+    /// other group as a class mismatch); its classes 3 and 4 (a sound play and stop) are read only
+    /// in a call group, as play payloads, and are never text rows.
     pub class: Option<u64>,
 }
 pub(crate) struct ApplyResult {
@@ -44,6 +44,22 @@ pub(crate) struct ApplyResult {
     /// Wire 8: an assets group's seventh element (`client::assets::ApplyAssets`); `None` for every
     /// other group, whose result keeps its six elements.
     pub assets: Option<super::assets::ApplyAssets>,
+    /// Wire 8: a call group's eighth element, the accepted play payloads, after a null seventh;
+    /// `None` for every other group and for a Bot's core, whose call-group result keeps the six
+    /// elements the Go Bot's `decodeApply` requires.
+    pub plays: Option<Vec<AcceptedPlay>>,
+}
+/// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
+/// returns it: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]`.
+/// Whether it is played (live, fresh, cooldown, cached) is the app's to decide.
+pub(crate) struct AcceptedPlay {
+    pub sender_user: [u8; 16],
+    pub sender_device: [u8; 16],
+    pub op: u8,
+    pub play_id: [u8; 16],
+    pub asset_id: Option<[u8; 16]>,
+    pub recv_ts: u64,
+    pub community: [u8; 16],
 }
 pub(crate) struct ProposalItem {
     pub reference: Vec<u8>,
@@ -505,9 +521,9 @@ pub(crate) fn decode_message_rows(bytes: &[u8]) -> Result<Vec<MessageRow>, Clien
                 if deleted > 1 {
                     return Err(shape("messages", format!("deleted {deleted} at seq {seq}")));
                 }
-                // Wire 8 adds class 5 (an asset message, assets groups); classes 3 and 4 (a
-                // sound play and stop, call groups) are still refused until plays are read.
-                if class.is_some_and(|c| c > 2 && c != 5) {
+                // Wire 8 adds classes 3 and 4 (a sound play and stop, call groups) and 5 (an
+                // asset message, assets groups); `sync` judges each against its group's kind.
+                if class.is_some_and(|c| c > 5) {
                     return Err(shape("messages", format!("class {class:?} at seq {seq}")));
                 }
                 Ok(MessageRow {
@@ -599,7 +615,14 @@ pub(crate) fn decode_send_response(bytes: &[u8]) -> Result<SendResponse, ClientE
 }
 pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     let mut e = Encoder::new();
-    e.array(if r.assets.is_some() { 7 } else { 6 })
+    let len = if r.plays.is_some() {
+        8
+    } else if r.assets.is_some() {
+        7
+    } else {
+        6
+    };
+    e.array(len)
         .uint(u64::from(r.state))
         .uint(r.epoch)
         .uint(r.next_seq)
@@ -610,6 +633,21 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     e.uint(r.proposals_pending).uint(u64::from(r.flags));
     if let Some(assets) = &r.assets {
         assets.encode_into(&mut e);
+    } else if r.plays.is_some() {
+        e.null();
+    }
+    if let Some(plays) = &r.plays {
+        e.array(plays.len());
+        for p in plays {
+            e.array(7)
+                .bytes(&p.sender_user)
+                .bytes(&p.sender_device)
+                .uint(u64::from(p.op))
+                .bytes(&p.play_id)
+                .opt_bytes(p.asset_id.as_ref().map(|a| a.as_slice()))
+                .uint(p.recv_ts)
+                .bytes(&p.community);
+        }
     }
     e.into_vec()
 }
@@ -938,19 +976,20 @@ mod message_row_tests {
     }
 
     #[test]
-    fn ten_elements_or_a_class_of_three_is_a_shape_error() {
+    fn ten_elements_is_a_shape_error() {
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
         assert_eq!(code(rows(Some(Some(0)), true)), Some(E_CORE_INPUT));
-        assert_eq!(code(rows(Some(Some(3)), false)), Some(E_CORE_INPUT));
     }
 
-    /// Wire 8: class 5 is an asset message's (assets groups); 6 and up are refused.
+    /// Wire 8: classes 3 and 4 are a sound play's and stop's (call groups), 5 an asset message's
+    /// (assets groups); 6 and up are refused.
     #[test]
-    fn a_class_of_five_is_an_asset_row_and_six_is_a_shape_error() {
-        let row = &decode_message_rows(&rows(Some(Some(5)), false)).expect("class 5")[0];
-        assert_eq!(row.class, Some(5));
+    fn classes_three_to_five_are_wire_8_rows_and_six_is_a_shape_error() {
+        for class in [3, 4, 5] {
+            let row = &decode_message_rows(&rows(Some(Some(class)), false)).expect("wire 8")[0];
+            assert_eq!(row.class, Some(class));
+        }
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
-        assert_eq!(code(rows(Some(Some(4)), false)), Some(E_CORE_INPUT));
         assert_eq!(code(rows(Some(Some(6)), false)), Some(E_CORE_INPUT));
     }
 

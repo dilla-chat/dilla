@@ -664,6 +664,7 @@ impl ClientCore {
                     proposals_pending: 0,
                     flags: 1,
                     assets: None,
+                    plays: None,
                 }))
             });
             if result.is_ok() {
@@ -803,6 +804,7 @@ impl ClientCore {
             proposals_pending: proposals as u64,
             flags: 0,
             assets: None,
+            plays: None,
         }))
     }
 
@@ -857,8 +859,26 @@ impl ClientCore {
                 format!("group state {}", r.state),
             ));
         }
-        // L-CORE-52: a call group's application messages are skipped, never decrypted or folded.
+        // L-CORE-52: a call group's application messages are skipped, never decrypted or folded,
+        // except play payloads (wire 8): a class-3 or class-4 row of a community voice channel's
+        // call is decrypted and accepted only as a play payload (`calls::apply_play_row`).
         let call = r.kind == super::groups::row_kind(crate::mls::GroupKind::Call);
+        // A Bot's core reads no plays: its call-group result keeps six elements (the Go Bot's
+        // `decodeApply`), and a DM or group-DM call has no soundboard (spec § 5).
+        let reads_plays = call && own.kind != crate::identity::Kind::Bot.as_u8();
+        let plays_community: Option<[u8; 16]> = if reads_plays {
+            r.community_id
+                .as_deref()
+                .map(|c| {
+                    c.try_into().map_err(|_| {
+                        ClientError::new(E_CORE_STORAGE, "app_groups community_id is malformed")
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let mut plays_out: Option<Vec<wire::AcceptedPlay>> = reads_plays.then(Vec::new);
         // Wire 8: an assets group's application messages are asset envelopes
         // (`assets::apply_row`), never timeline rows; its result carries a seventh element.
         let assets_community: Option<[u8; 16]> = if super::assets::is_assets_row(r.kind) {
@@ -881,7 +901,7 @@ impl ClientCore {
                 continue;
             }
             checked("seq", seq)?;
-            let (changed, adopted, epoch_changed, stop, contributed) = self.retry_reload(id, |this| {
+            let (changed, adopted, epoch_changed, stop, contributed, played) = self.retry_reload(id, |this| {
                 let mut group = this.take_group(id)?.ok_or_else(absent)?;
                 let mut mls_failed = false;
                 let result = this.write(|ctx, u| {
@@ -890,6 +910,7 @@ impl ClientCore {
                     let mut epoch_changed = false;
                     let mut stop = false;
                     let mut contributed = None;
+                    let mut played = None;
                     match &row {
                         Row::Handshake(h) => {
                             let hs_epoch = checked("handshakes: epoch", h.epoch)?;
@@ -994,6 +1015,28 @@ impl ClientCore {
                                 )?;
                                 mls_failed = failed;
                                 contributed = Some(out);
+                            }
+                        }
+                        Row::Message(m)
+                            if plays_community.is_some() && matches!(m.class, Some(3 | 4)) =>
+                        {
+                            // An own row, a deleted row or one without a blob carries nothing to
+                            // read; next_seq moves past it. Nothing here fetches (play rule 5).
+                            if let Some(community) = plays_community
+                                && !(m.deleted
+                                    || m.blob.is_none()
+                                    || m.uploader_device == own.device_id)
+                            {
+                                let (play, failed) = super::calls::apply_play_row(
+                                    ctx.provider,
+                                    u,
+                                    &mut group,
+                                    id,
+                                    &community,
+                                    m,
+                                )?;
+                                mls_failed = failed;
+                                played = play;
                             }
                         }
                         Row::Message(m) => {
@@ -1176,9 +1219,9 @@ impl ClientCore {
                     if !stop || matches!(&row, Row::Handshake(_)) && !mls_failed {
                         u.with_conn(|c| { c.execute("UPDATE app_groups SET next_seq=?2 WHERE group_id=?1", params![id.as_slice(), seq as i64 + 1])?; Ok(()) })?;
                     }
-                    Ok((changed, adopted, epoch_changed, stop, contributed))
+                    Ok((changed, adopted, epoch_changed, stop, contributed, played))
                 });
-                if result.is_ok() && !mls_failed && !matches!(&result, Ok((_,_,_,true,_))) {
+                if result.is_ok() && !mls_failed && !matches!(&result, Ok((_,_,_,true,_,_))) {
                     this.keep_group(*id, group);
                 }
                 result
@@ -1191,6 +1234,9 @@ impl ClientCore {
             }
             if let (Some(all), Some(row)) = (assets_out.as_mut(), contributed) {
                 all.merge(row);
+            }
+            if let (Some(all), Some(play)) = (plays_out.as_mut(), played) {
+                all.push(play);
             }
             if adopted {
                 flags |= 2;
@@ -1240,6 +1286,7 @@ impl ClientCore {
             proposals_pending: proposals,
             flags,
             assets: assets_out,
+            plays: plays_out,
         }))
     }
 }
