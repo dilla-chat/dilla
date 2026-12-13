@@ -1082,7 +1082,26 @@ Abbreviations:
 - The "arriving" line replaces "No sounds yet" while `live_refs > 0 && !complete`.
 - Under the grid, the press notices show for 3 s.
 - A name in the catalog with `suffix == 2` shows " (2)" after it.
-- No rename and no remove control is drawn.
+- **The tile menu and removal (Jonas, 2026-12-13; use this exact copy).** There is no rename and no icon change;
+  both come later.
+  - **Opening:** right-click a tile, or press the menu key or Shift+F10 on the focused tile. Use the existing context
+    menu component and style. Esc closes it, and focus returns to the tile. Ids: `soundboard-tile-menu`,
+    `soundboard-menu-favourite`, `soundboard-menu-preview`, `soundboard-menu-remove`.
+  - **Items, in order:**
+    - "Favourite" or "Unfavourite";
+    - "Preview" (only I hear it, through Task 9's local preview, not the call);
+    - a divider;
+    - "Remove sound" in `color::DANGER`.
+  - "Remove sound" shows only to the sound's uploader (the record's uploader user is you) and to holders of
+    `manage_sounds`. For everyone else, both the divider and the item are absent.
+  - **Confirm dialog** (`soundboard-remove-dialog`):
+    - title "Remove {name}?";
+    - body "It is removed for everyone in {server}. This can't be undone.";
+    - buttons "Cancel" and a danger "Remove sound" (`soundboard-remove-confirm`).
+  - **On confirm:** call Task 8's `Soundboard::remove`. If the sound is playing locally, stop it at once. On success,
+    show the toast "Removed {name}". On failure, keep the dialog open and show the error line under the body.
+  - **At the cap** (48 live references): "Add sound" is disabled, with "48 of 48 sounds. Remove one to add another."
+    next to it (`soundboard-add-cap`), in the muted text style.
 
 - [ ] **Step 1: Write the failing gpui tests** (reduced motion on). They seed state through the test fixtures, and
   every fixture is one the shipping client can reach:
@@ -1106,6 +1125,15 @@ Abbreviations:
     - `limit_error_keeps_the_dialog_with_its_message`;
     - `added_closes_flashes_and_toasts`;
     - `icon_popover_arrows_enter_esc`.
+  - For the tile menu and removal:
+    - `the_tile_menu_opens_by_right_click_and_by_shift_f10_and_esc_returns_focus`;
+    - `the_menu_items_are_favourite_preview_divider_remove_in_order`;
+    - `remove_shows_only_for_the_uploader_and_manage_sounds`;
+    - `preview_plays_locally_and_sends_no_play`;
+    - `the_remove_dialog_has_the_exact_copy`;
+    - `confirming_remove_stops_a_playing_sound_and_toasts`;
+    - `a_failed_remove_keeps_the_dialog_with_its_error`;
+    - `at_48_sounds_add_is_disabled_with_the_cap_line`.
 - [ ] **Step 2:** run `cargo test -p dilla-desktop --test soundboard --locked` and see them fail.
 - [ ] **Step 3:** vendor the icons, add the strings, and regenerate both.
 - [ ] **Step 4:** implement the button, the picker and the dialog. Use:
@@ -1161,8 +1189,8 @@ Abbreviations:
 **Files:**
 - `docs/superpowers/specs/2026-12-12-soundboard-design.md`:
   - "5 seconds" becomes 10 s (:63, :72-73, :75 `"3.6 s of 10 s"`, :89);
-  - its "Not designed yet" section points to the 2026-12-13 spec, except item 5 (rename and remove), which stays
-    open.
+  - its "Not designed yet" section points to the 2026-12-13 spec. Item 5 records Jonas's tile menu and remove dialog
+    (2026-12-13); rename and change icon stay open.
 - `docs/user/voice.md`: a new "## Soundboard" section before "## Sounds" (:435). It covers:
   - the button;
   - playing and stopping;
@@ -1172,10 +1200,12 @@ Abbreviations:
   - who may do what (the two permissions);
   - "sounds are on their way";
   - and that a server mute or timeout stops your sounds.
-  - Add Known limits (:528): sounds cannot be renamed or removed from the app yet.
+  - removing a sound (the tile menu, by right-click or Shift+F10, for its uploader and Manage-sounds holders) and the
+    48-sound cap.
+  - Add Known limits (:528): sounds cannot be renamed, or given a new icon, yet.
 - `docs/user/desktop.md`: one line in the voice part.
-- `README.md` "What works today" (:86): the soundboard in the voice row. "What is not there yet" (:104): renaming and
-  removing sounds.
+- `README.md` "What works today" (:86): the soundboard in the voice row. "What is not there yet" (:104): renaming
+  sounds.
 - `docs/user/screenshots/manifest.json` and new shots `soundboard.png` and `add-sound.png`, through
   `npm run docs:shots:desktop`, from a fixture reachable from the shipping client. Add native goldens
   `soundboard-open` and `add-sound-trim` under `D/parity/references/linux/native/`, blessed once and looked at.
@@ -1188,7 +1218,7 @@ Abbreviations:
   - It ends with `Wire: 8`.
 - `docs/releases/desktop/0.2.0-alpha.37.md`:
   - "Needs server v0.3.0 (wire 8)";
-  - bullets: the soundboard button, playing, favourites, adding;
+  - bullets: the soundboard button, playing, favourites, adding, removing (tile menu);
   - "Please check" items: add a sound and hear it on a second account; a joiner gets the sounds; a server mute stops
     a sound;
   - it ends with `Wire: 8`.
@@ -1214,9 +1244,8 @@ Abbreviations:
 
 ## Follow-ups (not in this plan)
 
-- **Remove and rename UI (needs Jonas).** The tile menu is not drawn. The protocol and `Soundboard::remove` exist, but
-  until a design lands nobody can remove a sound from the app. That includes reaching the 48 cap with no way back,
-  short of a test or admin path. Ask Jonas for the design before alpha.38.
+- **Rename and change icon (needs Jonas).** Removal is in Task 10, as Jonas specified on 2026-12-13. Renaming a sound
+  and changing its icon come later, and need his design.
 - Whether `GET …/assets-group` folds into the community snapshot.
 - Whether `PlayoutSink`'s 16 slots need raising for busy calls.
 - An Ogg Opus canonical format (`format` 1) once an encoder is checked.
