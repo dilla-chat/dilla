@@ -507,6 +507,11 @@ pub struct RegistrationGroup {
     pub commit_hex: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_group_info_hex: Option<String>,
+    /// Member proposals by the creator's leaf at the creation epoch, by name (`assets-one-leaf-0`
+    /// only): what a member may not propose (`add`, `gce`, `psk`, `reinit`) and what it may (`remove`
+    /// of its own leaf).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub proposals_hex: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -619,6 +624,7 @@ pub fn gen_registration_groups(
             leaves: group.member_count(),
             commit_hex: None,
             commit_group_info_hex: None,
+            proposals_hex: Default::default(),
         });
     }
     // Two honest one-leaf text groups that each carry one commit by the creator at their creation
@@ -681,6 +687,7 @@ pub fn gen_registration_groups(
             leaves: 1,
             commit_hex: Some(hex(&serialize(&commit)?)),
             commit_group_info_hex: Some(hex(&commit_group_info)),
+            proposals_hex: Default::default(),
         });
     }
     // Two one-leaf `pairing` groups for DS-MEMBERSHIP-01, by the same creator on their own target:
@@ -755,6 +762,7 @@ pub fn gen_registration_groups(
             leaves: group.member_count(),
             commit_hex: None,
             commit_group_info_hex: None,
+            proposals_hex: Default::default(),
         });
     }
     // A genuinely community-bound text group gives the Go registration path a signed GroupInfo
@@ -791,7 +799,75 @@ pub fn gen_registration_groups(
         leaves: community_group.member_count(),
         commit_hex: None,
         commit_group_info_hex: None,
+        proposals_hex: Default::default(),
     });
+    // Wire 8's assets groups (kind 4) of the same community: `assets-one-leaf-0` and `-1` are honest
+    // ones (target = the community, media_version 0), two so a test can race two registrations or
+    // re-create a closed group; `assets-wrong-target` names a channel instead of the community and
+    // `assets-media` carries media_version 1, the two binding shapes the instance refuses for kind 4.
+    let assets_binding = DillaBinding {
+        community_id: Some(CommunityId::from_bytes(community_id)),
+        target_id: community_id,
+        kind: GroupKind::Assets,
+        media_version: GroupKind::Assets.media_version(),
+        ..binding.clone()
+    };
+    for (name, last, shape) in [
+        ("assets-one-leaf-0", 0x00u8, assets_binding.clone()),
+        ("assets-one-leaf-1", 0x01, assets_binding.clone()),
+        (
+            "assets-wrong-target",
+            0x02,
+            DillaBinding {
+                target_id: community_target,
+                ..assets_binding.clone()
+            },
+        ),
+        (
+            "assets-media",
+            0x03,
+            DillaBinding {
+                media_version: 1,
+                ..assets_binding.clone()
+            },
+        ),
+    ] {
+        let mut id = [0x6b; 16];
+        id[15] = last;
+        let group_id = GroupId::from_slice(&id);
+        let group = DillaGroup::create_fixture(
+            creator.provider(),
+            creator.signer(),
+            creator.credential(),
+            group_id.clone(),
+            shape.clone(),
+            Some(external_senders(
+                SignaturePublicKey::from(instance.signer().public()),
+                &shape.instance_id,
+            )),
+        )?;
+        let group_info_hex = hex(&serialize(
+            &group.export_group_info(creator.provider(), creator.signer())?,
+        )?);
+        let ratchet_tree_hex = hex(&serialize(&group.export_ratchet_tree())?);
+        let leaves = group.member_count();
+        let proposals_hex = if last == 0x00 {
+            assets_member_proposals(&creator, &group_id, &shape, spec.seed)?
+        } else {
+            Default::default()
+        };
+        groups.push(RegistrationGroup {
+            name: name.to_owned(),
+            group_id_hex: hex(group_id.as_slice()),
+            binding_hex: hex(&shape.encode()),
+            group_info_hex,
+            ratchet_tree_hex,
+            leaves,
+            commit_hex: None,
+            commit_group_info_hex: None,
+            proposals_hex,
+        });
+    }
     // Every leaf here, the creator's and the nameless one, carries `FIXTURE_LIFETIME_SECS` from
     // `now` (read before the first group was created), and `from_external` validates every leaf's
     // lifetime, so this is the fixture's expiry.
@@ -810,4 +886,89 @@ pub fn gen_registration_groups(
     std::fs::write(spec.out.join("manifest.json"), format!("{json}\n"))
         .map_err(|e| TestkitError::Scenario(e.to_string()))?;
     Ok(manifest)
+}
+
+/// The member proposals of `assets-one-leaf-0`, each by the creator's leaf at the creation epoch and
+/// each made on its own copy of the group's state, so every one is a proposal against the registered
+/// epoch: an `add` of another device's KeyPackage, a `gce` that rewrites the extensions unchanged, an
+/// external `psk`, a `reinit`, and a `remove` of the creator's own leaf (the one a member may send).
+fn assets_member_proposals(
+    creator: &TestClient,
+    group_id: &GroupId,
+    binding: &DillaBinding,
+    seed: u64,
+) -> Result<std::collections::BTreeMap<String, String>, TestkitError> {
+    let scenario = |e: String| TestkitError::Scenario(e);
+    let other = TestClient::new(
+        "other",
+        UserId::from_bytes([0x02; 16]),
+        Tier::Native,
+        Kind::User,
+        seed.wrapping_add(8_000_000),
+    )?;
+    let kp = build_fixture_key_package(other.provider(), other.signer(), other.credential())?;
+    let mut out = std::collections::BTreeMap::new();
+    for name in ["add", "gce", "psk", "reinit", "remove"] {
+        let mut raw = MlsGroup::load(creator.provider().storage(), group_id)
+            .map_err(|e| scenario(format!("{e:?}")))?
+            .ok_or_else(|| scenario("the created group is not stored".into()))?;
+        let message = match name {
+            "add" => {
+                raw.propose_add_member(creator.provider(), creator.signer(), kp.key_package())
+                    .map_err(|e| scenario(format!("{e:?}")))?
+                    .0
+            }
+            "gce" => {
+                raw.propose_group_context_extensions(
+                    creator.provider(),
+                    group_context_extensions(
+                        binding,
+                        Some(external_senders(
+                            SignaturePublicKey::from(creator.signer().public()),
+                            &binding.instance_id,
+                        )),
+                    )?,
+                    creator.signer(),
+                )
+                .map_err(|e| scenario(format!("{e:?}")))?
+                .0
+            }
+            "psk" => {
+                let psk = PreSharedKeyId::external(b"dilla fixture psk".to_vec(), vec![0x5a; 32]);
+                psk.store(creator.provider(), &[0x33; 32])
+                    .map_err(|e| scenario(format!("{e:?}")))?;
+                raw.propose_pre_shared_key(creator.provider(), creator.signer(), psk)
+                    .map_err(|e| scenario(format!("{e:?}")))?
+                    .0
+            }
+            "reinit" => {
+                raw.propose_reinit(
+                    creator.provider(),
+                    ReInitProposal::new(
+                        GroupId::from_slice(&[0x6c; 16]),
+                        ProtocolVersion::default(),
+                        CIPHERSUITE,
+                        raw.extensions().clone(),
+                    ),
+                    creator.signer(),
+                )
+                .map_err(|e| scenario(format!("{e:?}")))?
+                .0
+            }
+            _ => {
+                raw.propose_remove_member(
+                    creator.provider(),
+                    creator.signer(),
+                    raw.own_leaf_index(),
+                )
+                .map_err(|e| scenario(format!("{e:?}")))?
+                .0
+            }
+        };
+        out.insert(name.to_owned(), hex(&serialize(&message)?));
+        // Each proposal is made against the registered state alone: the queued one is dropped.
+        raw.clear_pending_proposals(creator.provider().storage())
+            .map_err(|e| scenario(format!("{e:?}")))?;
+    }
+    Ok(out)
 }

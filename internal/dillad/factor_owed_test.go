@@ -190,22 +190,12 @@ func concrete(t *testing.T, r docRoute) string {
 	})
 }
 
-// notServedYet is the soundboard's routes that protocol/09 documents (Task 1) before the instance
-// serves them: the assets-group route lands in Task 6, which deletes its entry here (the community
-// asset routes came in Task 5). Until then the instance answers it 404, not E_FACTOR_REQUIRED.
-var notServedYet = map[string]bool{
-	"GET /v1/communities/{id}/assets-group": true, // Task 6
-}
-
 // sweepRoutes is every documented /v1 route an owed session is swept over, with its class.
 func sweepRoutes(t *testing.T) map[docRoute]sweepClass {
 	t.Helper()
 	out := map[docRoute]sweepClass{}
 	for _, doc := range []string{"09-http-api.md", "02-delivery-service.md"} {
 		for _, r := range docRoutes(t, doc) {
-			if notServedYet[r.method+" "+r.path] {
-				continue
-			}
 			if c := classify(t, r); c != sweepSkip {
 				out[r] = c
 			}

@@ -3,6 +3,7 @@ package ds
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
@@ -131,7 +132,16 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 			if err != nil {
 				return report, err
 			}
-			pruned, err := d.opts.Store.PruneAppMessages(ctx, g.GroupID, floor, messageFloor, now.Unix())
+			// GUARD: an assets group (kind 4) is exempt from archival retention, so a community policy
+			// never deletes catalog messages (docs/superpowers/specs/2026-12-13-server-assets-and-
+			// soundboard-design.md § 1, Retention). Its archival cutoff is the earliest instant, which
+			// no `expires` is at or before; delivery retention (the cursor and 30-day floors) is
+			// unchanged.
+			archivalNow := now.Unix()
+			if g.Kind == groupKindAssets {
+				archivalNow = math.MinInt64
+			}
+			pruned, err := d.opts.Store.PruneAppMessages(ctx, g.GroupID, floor, messageFloor, archivalNow)
 			if err != nil {
 				return report, err
 			}

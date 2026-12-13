@@ -228,6 +228,7 @@ export const HTTP_ONLY_ROUTES: readonly SocketRoute[] = [
   { method: 'PUT', pattern: '/v1/communities/{id}/assets/{blob_id}' },
   { method: 'DELETE', pattern: '/v1/communities/{id}/assets/{blob_id}' },
   { method: 'POST', pattern: '/v1/communities/{id}/assets/{blob_id}/confirm' },
+  { method: 'GET', pattern: '/v1/communities/{id}/assets-group' }, // the community's assets group id (wire 8, Task 1 ruling I1)
   { method: 'GET', pattern: '/v1/communities/{id}/gifs/media/{gif_id}' },
   { method: 'POST', pattern: '/v1/devices/{device_id}/sessions' },
   { method: 'DELETE', pattern: '/v1/devices/{device_id}/sessions' },

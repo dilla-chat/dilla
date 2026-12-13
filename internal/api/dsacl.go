@@ -32,6 +32,8 @@ import (
 //   - text or call with no community, bound to a live DM or group DM: the DM's
 //     participants, task 6's channel_members, which the resolver answers with
 //     the DM bits (Resolver.resolveDM).
+//   - assets (kind 4, wire 8): a member of the group's community whose account
+//     is not a Bot (assetsEligible); the Bot never is one.
 //   - everything else — a pairing group, an interaction group, a DM-shaped
 //     group whose target is no channel — keeps Plan 1's rule: eligible only
 //     where the user is already in the group.
@@ -75,6 +77,15 @@ func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool,
 			binding.CommunityID != *g.CommunityID || g.Kind != groupText && g.Kind != groupCall) {
 			return false, nil
 		}
+	}
+	// An assets group (wire 8): every member of its community whose account is not a Bot. The Bot was
+	// refused above, whatever its installation state; the device's own revocation is the delivery
+	// service's check (invariant 4's Add clause and the external joiner's leaf).
+	if g.Kind == GroupAssets {
+		if g.CommunityID == nil || isBot {
+			return false, nil
+		}
+		return assetsEligible(ctx, a.Repo, *g.CommunityID, userID)
 	}
 	if g.Kind != groupText && g.Kind != groupCall {
 		return ds.DenyUnlessMember{Store: a.Repo}.Eligible(ctx, groupID, userID)

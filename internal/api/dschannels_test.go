@@ -155,7 +155,11 @@ func TestStructureChannelsGatesRegistrationOnMembership(t *testing.T) {
 		// Bot v2 Task 23 fix round 1: the interaction kind (3) is retired; nobody registers one.
 		{"an interaction group", f.outsider, binding(nil, id.New(), 3), ds.ErrBindingTarget},
 		{"a member's interaction group", f.member, binding(c, f.text, 3), ds.ErrBindingTarget},
-		{"an unknown group kind", f.member, binding(c, f.text, 4), ds.ErrBindingTarget},
+		// Soundboard Task 6: kind 4 is the community's assets group; the binding shape is the delivery
+		// service's check (target_id = community_id), membership is this one.
+		{"a member's assets group", f.member, binding(c, *c, 4), nil},
+		{"an outsider's assets group", f.outsider, binding(c, *c, 4), ds.ErrNotEligible},
+		{"an unknown group kind", f.member, binding(c, f.text, 5), ds.ErrBindingTarget},
 	} {
 		err := f.src.MayRegister(ctx, tc.user, tc.b)
 		switch {

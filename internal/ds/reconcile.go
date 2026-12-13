@@ -17,7 +17,8 @@ const reconcilePage = 64
 // wave C3). A kick, a ban or a leave commits first and proposes its Removes afterwards; if that
 // second half dies — a crash, a fault in the middle of the loop — nothing else re-drives it: the
 // ACL gates only Adds and joins, commit and upload check only leaf currency, and the inactivity
-// sweep skips active devices. So each tick takes the next page of open text and call groups and,
+// sweep skips active devices. So each tick takes the next page of open text, call and assets
+// groups (an assets group's rule: the community no longer admits the user, spec § 1) and,
 // in each, proposes an instance Remove for every live leaf whose user the ACL no longer admits and
 // that no outstanding INSTANCE Remove already targets. A member's own Remove of the leaf does not
 // count: a member proposal never stands in for an instance proposal.
@@ -55,7 +56,7 @@ func (d *DS) reconcileLeaves(ctx context.Context) (int, error) {
 			continue
 		}
 		unlock := d.lock(g.GroupID)
-		n, err := d.reconcileGroupLocked(ctx, g.GroupID, isChannelGroupKind(g.Kind))
+		n, err := d.reconcileGroupLocked(ctx, g.GroupID, isGovernedGroupKind(g.Kind))
 		unlock()
 		proposed += n
 		if err != nil {
@@ -86,8 +87,8 @@ func (d *DS) leafHoldersEligible(ctx context.Context, groupID id.ID, members []s
 	return d.eligibleUsers(ctx, groupID, users)
 }
 
-// reconcileGroupLocked is reconcileLeaves for one group, with its lock held. With acl set (a text or
-// call group) it first voids the outstanding Adds no commit could carry (VoidIneligibleAdds), so
+// reconcileGroupLocked is reconcileLeaves for one group, with its lock held. With acl set (a text,
+// call or assets group) it first voids the outstanding Adds no commit could carry (VoidIneligibleAdds), so
 // the Removes it issues land in a group that can commit them, proposes a Remove for every leaf
 // whose user the ACL no longer admits, and one for every leaf whose device is quarantined or
 // revoked. Without acl (a pairing or interaction group, which carries no external sender) it

@@ -490,11 +490,12 @@ func (d *DS) lock(groupID id.ID) func() {
 
 func (d *DS) now() int64 { return d.opts.Clock.Now().Unix() }
 
-// groupKindText and groupKindCall are GroupRow.Kind for a text and a call group (protocol/01
-// § Group kinds).
+// groupKindText, groupKindCall and groupKindAssets are GroupRow.Kind for a text, a call and an
+// assets group (protocol/01 § Group kinds; the assets group is wire 8's, one per community).
 const (
-	groupKindText uint8 = 0
-	groupKindCall uint8 = 1
+	groupKindText   uint8 = 0
+	groupKindCall   uint8 = 1
+	groupKindAssets uint8 = 4
 )
 
 // CallEvictor receives the devices a member-set writer removed from a call group.

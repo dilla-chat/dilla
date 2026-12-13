@@ -75,36 +75,46 @@ func RemoveUserFromChannelGroups(ctx context.Context, repo store.Repository, dsv
 	}
 	var errs []error
 	for _, kind := range []uint8{groupText, groupCall} {
-		groups, err := repo.GroupsForTarget(ctx, channelID, kind)
-		if err != nil {
-			return err
+		if err := removeUserFromGroupsOf(ctx, repo, dsvc, channelID, kind, userID); err != nil {
+			errs = append(errs, err)
 		}
-		for _, g := range groups {
-			// The user may hold an outstanding Add here rather than (or as well as) a leaf.
-			if err := dsvc.VoidIneligibleAdds(ctx, g.GroupID); err != nil {
-				errs = append(errs, err)
-			}
-			members, err := repo.ListMembers(ctx, g.GroupID)
-			if err != nil {
-				errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// removeUserFromGroupsOf is RemoveUserFromChannelGroups for the open groups of one kind bound to
+// target: a channel's text or call groups, or a community's assets group.
+func removeUserFromGroupsOf(ctx context.Context, repo store.Repository, dsvc DS, target id.ID, kind uint8, userID id.ID) error {
+	groups, err := repo.GroupsForTarget(ctx, target, kind)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, g := range groups {
+		// The user may hold an outstanding Add here rather than (or as well as) a leaf.
+		if err := dsvc.VoidIneligibleAdds(ctx, g.GroupID); err != nil {
+			errs = append(errs, err)
+		}
+		members, err := repo.ListMembers(ctx, g.GroupID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, m := range members {
+			if m.UserID != userID || m.RemovedEpoch != nil {
 				continue
 			}
-			for _, m := range members {
-				if m.UserID != userID || m.RemovedEpoch != nil {
-					continue
-				}
-				var err error
-				if kind == groupCall {
-					// DEV-45: by device, under the group lock, never stacked on a standing instance Remove.
-					err = dsvc.ProposeRemoveDevice(ctx, g.GroupID, m.DeviceID, id.New())
-				} else {
-					// The leaf was read above, outside the group lock: the Remove names the device
-					// it is for, so a leaf reused since then is refused rather than redirected.
-					err = dsvc.ProposeRemoveOf(ctx, g.GroupID, m.LeafIndex, m.DeviceID, id.New())
-				}
-				if err != nil {
-					errs = append(errs, err)
-				}
+			var err error
+			if kind == groupCall {
+				// DEV-45: by device, under the group lock, never stacked on a standing instance Remove.
+				err = dsvc.ProposeRemoveDevice(ctx, g.GroupID, m.DeviceID, id.New())
+			} else {
+				// The leaf was read above, outside the group lock: the Remove names the device
+				// it is for, so a leaf reused since then is refused rather than redirected.
+				err = dsvc.ProposeRemoveOf(ctx, g.GroupID, m.LeafIndex, m.DeviceID, id.New())
+			}
+			if err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
@@ -112,7 +122,8 @@ func RemoveUserFromChannelGroups(ctx context.Context, repo store.Repository, dsv
 }
 
 // RemoveUserFromCommunityGroups does the same across every live channel of a
-// community. It is the kick, ban and leave path.
+// community, and in the community's assets group. It is the kick, ban and leave
+// path.
 //
 // It MUST NOT be called from inside a store.Repository.Tx. internal/ds writes
 // through its own store.Repository, which is the same *sql.DB write pool, and
@@ -137,6 +148,10 @@ func RemoveUserFromCommunityGroups(ctx context.Context, repo store.Repository, d
 		if err := RemoveUserFromChannelGroups(ctx, repo, dsvc, ch.ID, userID); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	// The community's assets group (wire 8) follows membership too: its target is the community.
+	if err := removeUserFromGroupsOf(ctx, repo, dsvc, communityID, GroupAssets, userID); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

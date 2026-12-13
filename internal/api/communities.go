@@ -1069,6 +1069,15 @@ func (c *Communities) delete(w http.ResponseWriter, r *http.Request) {
 		if toClose, err = openChannelGroups(r.Context(), tx, ids); err != nil {
 			return err
 		}
+		// Its assets group (wire 8) closes with it (spec § 1: "a community deleted closes its assets
+		// group").
+		assets, err := tx.GroupsForTarget(r.Context(), row.ID, GroupAssets)
+		if err != nil {
+			return err
+		}
+		for _, g := range assets {
+			toClose = append(toClose, g.GroupID)
+		}
 		// The community's channels go with it, in the same transaction.
 		if _, err := tx.DeleteChannelsOfCommunity(r.Context(), row.ID, now); err != nil {
 			return err
