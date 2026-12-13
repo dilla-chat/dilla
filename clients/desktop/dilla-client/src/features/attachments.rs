@@ -21,6 +21,7 @@ use crate::gateway::frames::Value;
 use crate::http::routes::{self as r, NoBody, Raw};
 use crate::state::attachments::{TrayItem, TrayPhase};
 use crate::state::{ChannelId, MessageId, hex};
+use crate::sync::GroupRow;
 use crate::sync::api::{Api, ApiError, with_core};
 use crate::sync::value;
 
@@ -1282,6 +1283,16 @@ pub struct Attachments {
     inner: Arc<Inner>,
 }
 
+/// The active text group (kind 0) of `channel` among `groups`. A voice channel's call group has the channel as its
+/// target too, and takes no message (wire 8's class table), so it is never the one.
+fn text_group_of(groups: &[GroupRow], channel: ChannelId) -> Result<[u8; 16], AttachmentError> {
+    groups
+        .iter()
+        .find(|g| g.kind == 0 && g.target_id == channel.0 && g.state == 2)
+        .map(|g| g.group_id)
+        .ok_or(AttachmentError::NoGroup)
+}
+
 impl Client {
     /// The [`Attachments`] handle.
     pub fn attachments(&self) -> Attachments {
@@ -1301,14 +1312,7 @@ impl Attachments {
 
     /// The text group of `channel` this device holds, active (the worker's `timelineGroup`).
     async fn group_of(inner: &Inner, channel: ChannelId) -> Result<[u8; 16], AttachmentError> {
-        inner
-            .engine()
-            .groups()
-            .await
-            .into_iter()
-            .find(|g| g.target_id == channel.0 && g.state == 2)
-            .map(|g| g.group_id)
-            .ok_or(AttachmentError::NoGroup)
+        text_group_of(&inner.engine().groups().await, channel)
     }
 
     /// A new, empty tray for `channel` that publishes its entries in `AppState::attachments.trays`. The caller keeps
@@ -1520,6 +1524,30 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn a_channels_call_group_is_never_its_attachment_group() {
+        let row = |id: u8, kind: u64, state: u8| GroupRow {
+            group_id: [id; 16],
+            kind,
+            community_id: None,
+            target_id: [9; 16],
+            state,
+            epoch: 0,
+            next_seq: 0,
+            proposals_pending: 0,
+            pending_commit: false,
+        };
+        let channel = ChannelId([9; 16]);
+        // The call group (kind 1) comes first and is active: the text group is still the one.
+        let groups = [row(1, 1, 2), row(2, 0, 3), row(3, 0, 2)];
+        assert_eq!(text_group_of(&groups, channel).unwrap(), [3; 16]);
+        // Only a call group: no attachment group.
+        assert!(matches!(
+            text_group_of(&groups[..2], channel),
+            Err(AttachmentError::NoGroup)
+        ));
+    }
 
     #[test]
     fn safe_name_matches_name_test_ts() {

@@ -1373,7 +1373,7 @@ impl Runner {
             ids.push(self.device_of(m)?.to_hex());
             ids.push(self.user_of(m)?.to_hex());
         }
-        note_ids(&ids);
+        note_ids(&ids)?;
         let count = members.len() as u64;
         let code = self.with_http(owner, |_, ds| Ok(ds.create_invite(&id, count, 3600)?))?;
         for m in members {
@@ -1546,7 +1546,7 @@ impl Runner {
             hex::encode(record.blob_id),
             hex::encode(device),
             self.user_of(client)?.to_hex(),
-        ]);
+        ])?;
         self.sounds
             .insert(sound.to_owned(), SoundRef { community, record });
         Ok(())
@@ -1600,7 +1600,7 @@ impl Runner {
             hex::encode(play_id),
             self.device_of(client)?.to_hex(),
             self.user_of(client)?.to_hex(),
-        ]);
+        ])?;
         self.with_client(client, |c, ds| {
             c.send_raw(ds, &id, &payload, AAD_PLAY_MLS, 3).map(|_| ())
         })
@@ -1858,20 +1858,27 @@ impl Runner {
 /// The log check (soundboard plan Task 11): with `DILLA_TESTKIT_IDS=<file>` set, every user, device, asset, blob and
 /// play id the soundboard statements use is appended to that file (hex, one per line), never printed, so a `grep` of a
 /// run's captured instance log for each of them must find nothing.
-fn note_ids(ids: &[String]) {
-    let Some(path) = std::env::var_os("DILLA_TESTKIT_IDS") else {
-        return;
+fn note_ids(ids: &[String]) -> Result<(), TestkitError> {
+    note_ids_to(std::env::var_os("DILLA_TESTKIT_IDS"), ids)
+}
+
+/// [`note_ids`] into `path`, if any.
+fn note_ids_to(path: Option<std::ffi::OsString>, ids: &[String]) -> Result<(), TestkitError> {
+    let Some(path) = path else {
+        return Ok(());
     };
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    // A run asked for the id file and cannot have it: the log check it feeds would pass on nothing, so the step fails.
+    let fail = |e: std::io::Error| TestkitError::Scenario(format!("DILLA_TESTKIT_IDS: {e}"));
+    let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        for id in ids {
-            let _ = writeln!(f, "{id}");
-        }
+        .map_err(fail)?;
+    for id in ids {
+        writeln!(f, "{id}").map_err(fail)?;
     }
+    Ok(())
 }
 
 /// A short canonical clip (RIFF, PCM16, mono, 48 kHz): 250 ms of a square tone. Nothing in a scenario plays it; the
@@ -1948,4 +1955,19 @@ fn community_field(community: Option<&[u8; 16]>) -> String {
 /// A JSON string literal, for the one free-text value the control bodies carry.
 fn json_string(s: &str) -> String {
     serde_json::Value::String(s.to_owned()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_file_that_cannot_be_written_fails_the_step() {
+        // A directory is not a file it can append to.
+        let dir = std::env::temp_dir();
+        let err = note_ids_to(Some(dir.into_os_string()), &["00".into()]).unwrap_err();
+        assert!(matches!(err, TestkitError::Scenario(m) if m.starts_with("DILLA_TESTKIT_IDS")));
+        // No file asked for: nothing to write, no failure.
+        note_ids_to(None, &["00".into()]).unwrap();
+    }
 }

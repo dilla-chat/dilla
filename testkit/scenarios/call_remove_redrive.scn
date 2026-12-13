@@ -1,6 +1,11 @@
 # F9, DEV-50: a call-group Remove the 30 s TTL voids while its leaf is still present is re-driven by
 # the instance with the same action, so the call stays frozen and the member is still removed by the
 # next commit. A void alone would lift the freeze and leave carol decrypting the call.
+#
+# Wire 8 (rulings R2/R3): a call group carries no class-0 message, so every plain send into it is 403
+# E_FORBIDDEN by the class table. The delivery service checks the freeze (425) and the sender's leaf
+# (E_LEAF_NOT_CURRENT) before the class, so that 403 is the probe that the freeze has lifted and the
+# sender's leaf is current at the new epoch: alice's after her commit, bob's after his sync.
 instance dilla
 client alice
 client bob
@@ -18,5 +23,5 @@ expect_425 send alice call the re-driven remove still holds the call
 commit alice call
 sync bob
 expect_reject E_LEAF_NOT_CURRENT send carol call am I still in the call
-send alice call carol is out
-expect_decrypts bob call carol is out
+expect_reject E_FORBIDDEN send alice call carol is out
+expect_reject E_FORBIDDEN send bob call carol is out

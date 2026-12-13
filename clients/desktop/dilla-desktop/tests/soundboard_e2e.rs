@@ -28,7 +28,7 @@ use dilla_client::features::soundboard::{AssetId, NewSound};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
     Host, Person, advance_clock, clear_session, community_with, second_device, sign_up, start,
-    start_sfu_host, wait_for,
+    start_sfu_host_logging, wait_for,
 };
 use dilla_desktop::screens::soundboard::player::{Player, source_of};
 use dilla_desktop::screens::voice::session::{MediaSession, default_sources};
@@ -179,12 +179,13 @@ fn sound(name: &str, ms: usize) -> NewSound {
 }
 
 /// The host, with `names` signed up; the first owns the community `sounds` (a voice channel `room`), every other one
-/// is a member. The host is `start_sfu_host`'s, whose call starts name its own listener as the LiveKit URL, so the
+/// is a member. The instance logs at debug level (its stderr is the test's), so the log check reads all it says. The
+/// host is `start_sfu_host`'s, whose call starts name its own listener as the LiveKit URL, so the
 /// listener's media reaches the SFU (`start_host_with_sfu`'s parity rooms name `wss://dilla.test`, for the browser
 /// fixtures, which a desktop media session cannot reach). The host's clock is moved past the sign-ups: an add is judged by its reference's instance time, which
 /// must not be earlier than the uploader's device-list entry (the strict rule, no skew window).
 async fn world(tag: &'static str, names: &[&str]) -> (Host, Vec<Person>, CommunityId) {
-    let host = tokio::task::spawn_blocking(move || start_sfu_host(tag))
+    let host = tokio::task::spawn_blocking(move || start_sfu_host_logging(tag, "debug"))
         .await
         .unwrap();
     let invite = host.invites.last().unwrap().clone();
@@ -479,6 +480,11 @@ fn b_joins_later_and_gets_the_snapshot() {
     drop(b);
     clear_session(&bob);
     let (d, root) = rt.block_on(second_device(&host, &mut bob, tag));
+    // Bob's second device is a device of this run too: the log check looks for its id.
+    let s = rt.block_on(wait_for(&d, WAIT, "the second device's id", |s| {
+        s.account.device_id.is_some()
+    }));
+    note_ids([hex(&s.account.device_id.expect("a device id").0)]);
     rt.block_on(cached(&d, c, asset));
     drop(rt);
     drop((a, d));

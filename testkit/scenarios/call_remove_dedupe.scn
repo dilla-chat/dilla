@@ -16,7 +16,13 @@
 # "Out" is checked through the instance, not by the leaver sending: a client holding its own
 # pending Remove cannot create an application message (OpenMLS refuses with PendingProposal). A
 # repeated kick of a device that still held a leaf would leave a Remove outstanding and the send
-# after it would answer 425; a kick of a device that is gone is dropped, and the send goes through.
+# after it would answer 425; a kick of a device that is gone is dropped, and the send gets past the
+# freeze (to the class table's 403, below).
+#
+# Wire 8 (rulings R2/R3): a call group carries no class-0 message, so every plain send into it is 403
+# E_FORBIDDEN by the class table. The delivery service checks the freeze (425) and the sender's leaf
+# (E_LEAF_NOT_CURRENT) before the class, so that 403 is the probe that the freeze has lifted and the
+# sender's leaf is current at the new epoch: alice's after her commit, bob's after his sync.
 instance dilla
 client alice
 client bob
@@ -39,13 +45,13 @@ commit alice call
 sync bob
 sync dave
 kick alice carol
-send alice call carol is out after order one
-expect_decrypts bob call carol is out after order one
+expect_reject E_FORBIDDEN send alice call carol is out after order one
+expect_reject E_FORBIDDEN send bob call carol is out after order one
 leave dave call
 kick alice dave
 expect_425 send alice call the kick is issued over dave's own remove
 commit alice call
 sync bob
 kick alice dave
-send alice call carol and dave are out
-expect_decrypts bob call carol and dave are out
+expect_reject E_FORBIDDEN send alice call carol and dave are out
+expect_reject E_FORBIDDEN send bob call carol and dave are out

@@ -119,6 +119,19 @@ pub fn start_sfu_host(tag: &str) -> Host {
     launch_with(tag, "127.0.0.1:0", None, false, Sfu::Music)
 }
 
+/// [`start_sfu_host`] whose instance logs at `level` (debug, info, warn or error) instead of warn: a log check reads
+/// everything the instance says (soundboard plan Task 11). The later `-log-level` wins over the default one.
+pub fn start_sfu_host_logging(tag: &str, level: &str) -> Host {
+    launch_with_args(
+        tag,
+        "127.0.0.1:0",
+        None,
+        false,
+        Sfu::Music,
+        &["-log-level".to_owned(), level.to_owned()],
+    )
+}
+
 /// The host's in-process LiveKit SFU, if any.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sfu {

@@ -8,6 +8,11 @@
 # TTL, and charged the committer a lost round each time. Now it is accepted: carol's leaf is gone,
 # the instance's row is deleted with the commit, and nothing is re-issued at the new epoch. The Go
 # test that runs this reads the instance afterwards.
+#
+# Wire 8 (rulings R2/R3): a call group carries no class-0 message, so every plain send into it is 403
+# E_FORBIDDEN by the class table. The delivery service checks the freeze (425) and the sender's leaf
+# (E_LEAF_NOT_CURRENT) before the class, so that 403 is the probe that the freeze has lifted and the
+# sender's leaf is current at the new epoch: alice's after her commit, bob's after his sync.
 instance dilla
 client alice
 client bob
@@ -25,5 +30,5 @@ sync alice
 commit alice call member_removes_last
 sync bob
 kick alice carol
-send alice call carol is out
-expect_decrypts bob call carol is out
+expect_reject E_FORBIDDEN send alice call carol is out
+expect_reject E_FORBIDDEN send bob call carol is out
