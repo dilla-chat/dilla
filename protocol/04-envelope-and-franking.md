@@ -276,7 +276,7 @@ the upload to the same string (`02` § Upload class).
 
 ```
 [
-  asset_id,         ; bstr 16: random, chosen by the uploader
+  asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16]
   kind,             ; uint: the asset kind, 0 sound
   blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
   key,              ; bstr 32: random per asset
@@ -294,6 +294,12 @@ The signed bytes are the deterministic CBOR of one **eleven-element** array: the
 `"dilla asset v1"`, the community id (bstr 16), then the record's first nine elements in place,
 `asset_id` to `created_ms`, not nested in an inner array. The community id is that of the assets
 group's binding, so a record signed for one community never verifies in another.
+
+`asset_id` is never chosen: it is the first 16 bytes of SHA-256(`"dilla asset id v1"` ‖
+community_id (16 bytes) ‖ `blob_id`). A `blob_id` belongs to exactly one uploader's confirmed
+reference, so two records with the same `asset_id` name the same reference, and no member can claim
+another member's `asset_id`. A receiver refuses a record whose `asset_id` is not that derivation as
+malformed (`E_ASSET_STRUCTURE`, receiver rule 2).
 
 For a sound (kind 0), the stored ciphertext is `AES-256-GCM(key, nonce, aad = "dilla sound v1")`
 over the **canonical clip**: a WAV file, PCM 16-bit little-endian, one channel, 48 000 Hz, at most
@@ -355,6 +361,8 @@ An envelope refused at decoding is dropped whole, never logged with ids.
 
 1. The MLS sender's leaf passes the `01` § Joining checks, and the sender is not a Bot.
 2. A record is accepted only if all of these hold:
+   - `asset_id` is the derivation above from the assets group's community and `blob_id`; any other
+     is refused as malformed (`E_ASSET_STRUCTURE`);
    - `sig` verifies under the `dsk_pub` that `uploader_device` had **when the asset was added**:
      the add-time key validity of `03` § Device list (the reference's `created_ts` against the
      uploader's validated device-list history);
@@ -365,6 +373,13 @@ An envelope refused at decoding is dropped whole, never logged with ids.
    - no entry the receiver holds already names the same `blob_id` or the same `asset_id` (rule 4).
 
    A record that fails is dropped silently (counted in a debug counter, never logged with ids).
+
+   A record **waits** (is parked, not dropped) while the receiver lacks a fact that may still
+   arrive: until the reference list it reads holds `blob_id` confirmed (a record whose reference
+   is missing or unconfirmed waits for the next read, and is dropped if that read still lacks a
+   confirmed reference), or until the uploader's validated device-list history arrives when the
+   cached list does not name `uploader_device`. A record whose signature does not verify under the
+   uploader device's current leaf key waits only as the one such record of its `blob_id`.
 3. A **remove** is a hint: the receiver re-reads the reference list and drops every catalog entry
    whose `blob_id` has no live reference. A forged remove therefore removes nothing.
 4. **One entry per `blob_id`.** The receiver refuses a second record naming a `blob_id` or an
@@ -562,7 +577,7 @@ file's own nonce and stored bytes shorter than the tag (`E_BLOB_OPEN`).
 
 `vectors/assets.json` (wire 8) carries `binding_kind4`, a kind-4 `dilla_binding`; `records`, three
 signed asset records, each with its `community_id`, the `dsk_seed` that signs it, `record_cbor`,
-`signing_bytes` and `sig`; `envelopes`, one per op 0 to 3 (the snapshot a full part of 48 records),
+`signing_bytes` and `sig`, and each `asset_id` derived from its `community_id` and `blob_id`; `envelopes`, one per op 0 to 3 (the snapshot a full part of 48 records),
 as unpadded `cbor`; `plays`, a play (class 3) and a stop (class 4); `sound_blob`, a canonical clip
 sealed under `"dilla sound v1"` with its `key`, `nonce`, `stored` bytes and `blob_id`; and the two
 MLS `authenticated_data` strings. An implementation conforms when it verifies every `sig` over its
@@ -573,7 +588,8 @@ request, a non-minimal `v`), `E_ASSET_META` (an empty name, 25 scalar values, 24
 NFC but 97 raw bytes, a control character, a 33-byte icon, `duration_ms` 0 or 10 001, `format` 1),
 `E_ASSET_KIND` (asset kind 1), `E_ASSET_SNAPSHOT` (49 records, 65 parts, part 1 of 1) and
 `E_PLAY_STRUCTURE` (a play with a null `asset_id`, a stop with one, a `v` of 2); `target` names the
-decoder, `envelope` or `play`.
+decoder, `envelope` or `play`, or `record` for the receiver's `asset_id` check under the entry's
+`community_id` (`E_ASSET_STRUCTURE`: an `asset_id` derived from another blob).
 
 ## Error codes
 

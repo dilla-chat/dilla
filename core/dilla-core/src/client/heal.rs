@@ -56,7 +56,8 @@ impl ClientCore {
         let Some((kind, community, target, state, epoch, max_epoch, pending)) = row else {
             return Err(refused());
         };
-        if !matches!(kind, 0 | 1 | 3)
+        // Wire 8 adds kind 4, an assets group; the binding is checked below.
+        if !matches!(kind, 0 | 1 | 3 | 4)
             || !matches!(state, STATE_ACTIVE | STATE_NEEDS_RESYNC)
             || pending != 0
         {

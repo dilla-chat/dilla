@@ -19,8 +19,8 @@ use super::groups::{STATE_ACTIVE, checked};
 use super::{ClientCore, ClientError, schema, wire};
 use crate::assets::{
     AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetError, AssetMeta, AssetOp, AssetRecord, MAX_DURATION_MS,
-    MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, decode_op, encode_op,
-    name_key, normalise_name, record_verifies, seal_sound,
+    MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, check_asset_id, decode_op,
+    derive_asset_id, encode_op, name_key, normalise_name, record_verifies, seal_sound,
 };
 use crate::cbor::{Encoder, decode_strict};
 use crate::identity::{DeviceList, Kind};
@@ -37,6 +37,13 @@ pub(crate) const E_ASSET_NAME_TAKEN: &str = "E_ASSET_NAME_TAKEN";
 pub(crate) const ASSET_DROPPED: &str = "asset_dropped";
 /// At most this many records wait per community; a flood beyond it is dropped.
 const MAX_PARKED: i64 = 1024;
+/// At most this many records whose signature verified under the uploader device's member leaf
+/// wait per uploader device (a community holds 48 sounds).
+const MAX_PARKED_PER_DEVICE: i64 = 64;
+/// At most this many records whose signature could not be verified (the uploader device holds no
+/// leaf, or its leaf key does not verify) wait per uploader device, and at most one per `blob_id`:
+/// a later one replaces it. So unsigned variants cannot fill the community's cap (review M1).
+const MAX_UNVERIFIED_PER_DEVICE: i64 = 8;
 /// A reference list longer than this is refused (`E_CORE_LIMIT`); a community holds 48 sounds.
 const MAX_REFS: usize = 4096;
 /// `app_asset_parked.waiting`: the record waits for a reference list that holds its reference.
@@ -80,12 +87,15 @@ CREATE TABLE IF NOT EXISTS app_asset_catalog (
   UNIQUE (community_id, blob_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_asset_parked (
-  community_id  BLOB    NOT NULL CHECK (length(community_id) = 16),
-  record_hash   BLOB    NOT NULL CHECK (length(record_hash) = 32),
-  record_cbor   BLOB    NOT NULL,
-  uploader_user BLOB    CHECK (uploader_user IS NULL OR length(uploader_user) = 16),
-  waiting       INTEGER NOT NULL CHECK (waiting IN (0, 1)),
-  received_at   INTEGER NOT NULL CHECK (received_at >= 0),
+  community_id    BLOB    NOT NULL CHECK (length(community_id) = 16),
+  record_hash     BLOB    NOT NULL CHECK (length(record_hash) = 32),
+  record_cbor     BLOB    NOT NULL,
+  blob_id         BLOB    NOT NULL CHECK (length(blob_id) = 32),
+  uploader_device BLOB    NOT NULL CHECK (length(uploader_device) = 16),
+  verified        INTEGER NOT NULL CHECK (verified IN (0, 1)),
+  uploader_user   BLOB    CHECK (uploader_user IS NULL OR length(uploader_user) = 16),
+  waiting         INTEGER NOT NULL CHECK (waiting IN (0, 1)),
+  received_at     INTEGER NOT NULL CHECK (received_at >= 0),
   PRIMARY KEY (community_id, record_hash)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_asset_outbox (
@@ -284,6 +294,11 @@ fn accept_record(
     history: Option<&[DeviceList]>,
     fresh: bool,
 ) -> Result<Outcome, StorageError> {
+    // `asset_id` is derived from the community and `blob_id`; any other is a malformed record, so
+    // no member can claim another member's `asset_id` (protocol/04 § Asset envelope).
+    if check_asset_id(community, record).is_err() {
+        return Ok(Outcome::Dropped);
+    }
     // Rule 4: one entry per `asset_id` and per `blob_id`; the first accepted wins.
     let held: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> = c
         .query_row(
@@ -381,21 +396,21 @@ fn insert_entry(
     Ok(())
 }
 
+/// Parks `record`. `verified` says its signature verified under the uploader device's member leaf
+/// key when it arrived; an unverified record waits only as the one unverified row of its `blob_id`
+/// (replacing an earlier one) and within `MAX_UNVERIFIED_PER_DEVICE`, so it never counts toward
+/// the caps of verified records beyond that. Answers whether it is parked.
 fn park(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     record: &AssetRecord,
+    verified: bool,
     uploader_user: Option<&[u8; 16]>,
     waiting: i64,
     received_at: u64,
 ) -> Result<bool, StorageError> {
     let bytes = record.encode();
     let hash = crate::identity::sha256(&bytes);
-    let held: i64 = c.query_row(
-        "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1",
-        [community.as_slice()],
-        |r| r.get(0),
-    )?;
     let exists = c
         .query_row(
             "SELECT 1 FROM app_asset_parked WHERE community_id=?1 AND record_hash=?2",
@@ -404,17 +419,50 @@ fn park(
         )
         .optional()?
         .is_some();
-    if !exists && held >= MAX_PARKED {
-        return Ok(false);
+    if !exists {
+        if !verified {
+            c.execute(
+                "DELETE FROM app_asset_parked WHERE community_id=?1 AND blob_id=?2 AND verified=0",
+                params![community.as_slice(), record.blob_id.as_slice()],
+            )?;
+        }
+        let held: i64 = c.query_row(
+            "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1",
+            [community.as_slice()],
+            |r| r.get(0),
+        )?;
+        let per_device: i64 = c.query_row(
+            "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+             AND uploader_device=?2 AND verified=?3",
+            params![
+                community.as_slice(),
+                record.uploader_device.as_slice(),
+                i64::from(verified)
+            ],
+            |r| r.get(0),
+        )?;
+        let device_cap = if verified {
+            MAX_PARKED_PER_DEVICE
+        } else {
+            MAX_UNVERIFIED_PER_DEVICE
+        };
+        if held >= MAX_PARKED || per_device >= device_cap {
+            return Ok(false);
+        }
     }
     c.execute(
-        "INSERT INTO app_asset_parked(community_id,record_hash,record_cbor,uploader_user,waiting,received_at) \
-         VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(community_id,record_hash) DO UPDATE SET \
-         uploader_user=excluded.uploader_user,waiting=excluded.waiting",
+        "INSERT INTO app_asset_parked(community_id,record_hash,record_cbor,blob_id,uploader_device,\
+         verified,uploader_user,waiting,received_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(community_id,record_hash) DO UPDATE SET \
+         uploader_user=excluded.uploader_user,waiting=excluded.waiting,\
+         verified=MAX(verified,excluded.verified)",
         params![
             community.as_slice(),
             hash.as_slice(),
             bytes,
+            record.blob_id.as_slice(),
+            record.uploader_device.as_slice(),
+            i64::from(verified),
             uploader_user.map(|u| u.as_slice()),
             waiting,
             i64::try_from(received_at).unwrap_or(i64::MAX)
@@ -439,10 +487,12 @@ fn unpark(
 }
 
 /// One record through `accept_record`, with its outcome written: parked, counted, or reported.
+#[allow(clippy::too_many_arguments)] // Each is one fact about this record's arrival.
 fn settle(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     record: &AssetRecord,
+    verified: bool,
     history: Option<&[DeviceList]>,
     fresh: bool,
     received_at: u64,
@@ -459,14 +509,30 @@ fn settle(
             count_dropped(c)?;
         }
         Outcome::ParkReference => {
-            if park(c, community, record, None, WAIT_REFERENCE, received_at)? {
+            if park(
+                c,
+                community,
+                record,
+                verified,
+                None,
+                WAIT_REFERENCE,
+                received_at,
+            )? {
                 out.hint_remove = true;
             } else {
                 count_dropped(c)?;
             }
         }
         Outcome::ParkHistory(user) => {
-            if park(c, community, record, Some(&user), WAIT_HISTORY, received_at)? {
+            if park(
+                c,
+                community,
+                record,
+                verified,
+                Some(&user),
+                WAIT_HISTORY,
+                received_at,
+            )? {
                 out.needs_history.insert(user);
             } else {
                 count_dropped(c)?;
@@ -526,6 +592,18 @@ pub(super) fn apply_row(
     };
     let sender_device = *raw.sender.device_id.as_bytes();
     let received_at = row.recv_ts;
+    // Review M1: a record whose signature verifies under its uploader device's member leaf key may
+    // wait as one of many; one that cannot be verified here waits only as its blob's one row.
+    let leaf_keys: std::collections::BTreeMap<[u8; 16], [u8; 32]> =
+        super::trust::member_devices(group)
+            .into_iter()
+            .map(|(_, device, dsk)| (device, dsk))
+            .collect();
+    let verified = |record: &AssetRecord| {
+        leaf_keys
+            .get(&record.uploader_device)
+            .is_some_and(|dsk| record_verifies(community, record, dsk))
+    };
     u.with_conn(|c| {
         match &op {
             AssetOp::Add(record) => {
@@ -533,13 +611,15 @@ pub(super) fn apply_row(
                 if record.uploader_device != sender_device {
                     count_dropped(c)?;
                 } else {
-                    settle(c, community, record, None, false, received_at, &mut out)?;
+                    let ok = verified(record);
+                    settle(c, community, record, ok, None, false, received_at, &mut out)?;
                 }
             }
             AssetOp::Snapshot { epoch, records, .. } => {
                 out.snapshot_seen_epoch = Some(*epoch);
                 for record in records {
-                    settle(c, community, record, None, false, received_at, &mut out)?;
+                    let ok = verified(record);
+                    settle(c, community, record, ok, None, false, received_at, &mut out)?;
                 }
             }
             // Rule 3: a remove is a hint; the caller re-reads the list.
@@ -601,10 +681,10 @@ fn parked(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     user: Option<&[u8; 16]>,
-) -> Result<Vec<(AssetRecord, u64)>, StorageError> {
-    let rows: Vec<(Vec<u8>, Vec<u8>, i64)> = {
+) -> Result<Vec<(AssetRecord, u64, bool)>, StorageError> {
+    let rows: Vec<(Vec<u8>, Vec<u8>, i64, i64)> = {
         let mut stmt = c.prepare(
-            "SELECT record_hash,record_cbor,received_at FROM app_asset_parked WHERE community_id=?1 \
+            "SELECT record_hash,record_cbor,received_at,verified FROM app_asset_parked WHERE community_id=?1 \
              AND (?2 IS NULL OR (waiting=?3 AND uploader_user=?2)) ORDER BY received_at,record_hash",
         )?;
         stmt.query_map(
@@ -613,14 +693,14 @@ fn parked(
                 user.map(|u| u.as_slice()),
                 WAIT_HISTORY
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?
         .collect::<Result<_, _>>()?
     };
     let mut out = Vec::with_capacity(rows.len());
-    for (hash, bytes, at) in rows {
+    for (hash, bytes, at, verified) in rows {
         match AssetRecord::decode(&bytes) {
-            Ok(record) => out.push((record, at as u64)),
+            Ok(record) => out.push((record, at as u64, verified != 0)),
             Err(_) => {
                 c.execute(
                     "DELETE FROM app_asset_parked WHERE community_id=?1 AND record_hash=?2",
@@ -813,8 +893,8 @@ impl ClientCore {
                     )?;
                 }
                 let mut out = ApplyAssets::default();
-                for (record, at) in parked(c, community, None)? {
-                    settle(c, community, &record, None, true, at, &mut out)?;
+                for (record, at, verified) in parked(c, community, None)? {
+                    settle(c, community, &record, verified, None, true, at, &mut out)?;
                 }
                 report(c, community, &dropped)
             })
@@ -839,8 +919,17 @@ impl ClientCore {
                 u.with_conn(|c| Ok(super::trust::asset_history(c, user, history_body)))??;
             u.with_conn(|c| {
                 let mut out = ApplyAssets::default();
-                for (record, at) in parked(c, community, Some(user))? {
-                    settle(c, community, &record, Some(&lists), false, at, &mut out)?;
+                for (record, at, verified) in parked(c, community, Some(user))? {
+                    settle(
+                        c,
+                        community,
+                        &record,
+                        verified,
+                        Some(&lists),
+                        false,
+                        at,
+                        &mut out,
+                    )?;
                 }
                 report(c, community, &[])
             })
@@ -848,8 +937,9 @@ impl ClientCore {
         })
     }
 
-    /// Prepares this device's own sound: a random `asset_id`, `key` and `nonce`, the clip sealed
-    /// under them, and the record kept unsent in the asset outbox. Refuses a name `normalise_name`
+    /// Prepares this device's own sound: a random `key` and `nonce`, the clip sealed under them, the
+    /// `asset_id` derived from the community and the sealed blob's `blob_id`, and the record kept unsent
+    /// in the asset outbox. Refuses a name `normalise_name`
     /// refuses, an icon over 32 bytes or a duration outside 1 to 10 000 ms (`E_ASSET_META`), a clip
     /// whose ciphertext would pass the 2 MiB cap (`E_CORE_LIMIT`), and a name whose `name_key` the
     /// community's catalog already holds (`E_ASSET_NAME_TAKEN`). Answers `[asset_id, blob_id,
@@ -898,11 +988,12 @@ impl ClientCore {
         if taken {
             return Err(ClientError::new(E_ASSET_NAME_TAKEN, ""));
         }
-        let asset_id = self.random_asset::<16>()?;
         let sound_key = self.random_asset::<32>()?;
         let nonce = self.random_asset::<12>()?;
         let stored = seal_sound(&sound_key, &nonce, clip);
         let blob_id = crate::attachment::blob_id(&stored);
+        // Never random: derived from the community and the blob (protocol/04 § Asset envelope).
+        let asset_id = derive_asset_id(community, &blob_id);
         let record = AssetRecord {
             asset_id,
             kind: ASSET_KIND_SOUND,

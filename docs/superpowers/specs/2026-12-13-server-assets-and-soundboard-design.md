@@ -248,7 +248,7 @@ an assets group is **upload class 5** (§ 5).
 
 ```
 [
-  asset_id,         ; bstr 16: random, chosen by the uploader
+  asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16]
   kind,             ; uint: the asset kind, 0 sound
   blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
   key,              ; bstr 32: random per asset
@@ -264,6 +264,13 @@ an assets group is **upload class 5** (§ 5).
 
 The ciphertext is `AES-256-GCM(key, nonce, aad = "dilla sound v1")` over the canonical clip (§ 6). Later kinds use
 their own `aad`.
+
+`asset_id` is never chosen: it is the first 16 bytes of
+SHA-256(`"dilla asset id v1"` ‖ community_id (16 bytes) ‖ `blob_id`). A `blob_id` belongs to exactly one
+uploader's confirmed reference, so two records with the same `asset_id` name the same reference, and no member can
+claim another member's `asset_id`. A receiver refuses a record whose `asset_id` is not that derivation as malformed
+(`E_ASSET_STRUCTURE`). **(Ruling T2-I2, 2026-12-13: replaces an uploader-chosen random `asset_id`, under which the
+first record accepted for an `asset_id` let a member hijack another member's sound on a device still catching up.)**
 
 **Sound meta** (kind 0):
 
@@ -297,6 +304,7 @@ without a new op. A receiver merges parts as they come and needs no reassembly.
 
 1. The MLS sender's leaf passes the `01` § Joining checks, and the sender is not a Bot.
 2. A record is accepted only if all of these hold:
+   - `asset_id` is derived from the community and `blob_id` (above); any other is refused as malformed;
    - `sig` verifies under the `dsk_pub` that `uploader_device` had **when the sound was added** (below);
    - the community's reference list holds `blob_id` with that `uploader_device`, confirmed, of the same kind;
    - the meta passes the kind's limits;
@@ -452,8 +460,8 @@ play a stale one (§ 6).
 `symphonia`, `opus-pure`; recon §4), trim to the selection, downmix to mono, resample to 48 kHz, level to voice
 loudness, and write the **canonical clip**: a WAV file, PCM 16-bit little-endian, one channel, 48 000 Hz, at most
 480 000 samples (about 960 KB, inside the 2 MiB cap) **(Claude's ruling — Jonas may overrule; Ogg Opus would be about
-60 KB but needs an encoder nobody has checked yet, and `format` leaves room for it)**. Then: random `asset_id`, `key`
-and `nonce`; encrypt; `PUT` the reference; confirm; send op 0. The dialog's "Adding…" covers all four steps; any
+60 KB but needs an encoder nobody has checked yet, and `format` leaves room for it)**. Then: random `key` and `nonce`;
+encrypt, and derive `asset_id` from the community and the sealed blob's `blob_id` (§ 3); `PUT` the reference; confirm; send op 0. The dialog's "Adding…" covers all four steps; any
 failure keeps the dialog open with its reason (`E_ASSET_LIMIT`: "This server already has 48 sounds."; `E_TOO_LARGE`:
 "This sound is too large to add."; `403`: "You can no longer add sounds here.").
 

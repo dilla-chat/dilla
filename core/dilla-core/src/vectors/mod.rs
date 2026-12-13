@@ -1112,15 +1112,16 @@ pub fn run_attachment() -> SuiteReport {
 
 /// protocol/04 § Asset envelope and § Play payload (wire 8): `assets.json`, every part of its
 /// conformance statement in one suite. The kind-4 binding (`cbor` and `decode`); each signed record
-/// (`record_cbor` re-encoded from its decode, `signing_bytes`, `dsk_pub` and `sig` re-derived from
-/// its `dsk_seed`, and `verify`); each envelope (`cbor` re-encoded from its decode, and `length`);
+/// (`record_cbor` re-encoded from its decode, its `asset_id` derived from the community and
+/// `blob_id`, `signing_bytes`, `dsk_pub` and `sig` re-derived from its `dsk_seed`, and `verify`); each envelope (`cbor` re-encoded from its decode, and `length`);
 /// each play (`cbor`, and the `class` its op travels as); the sound blob (`stored`, `blob_id`,
 /// `open` and `aad`); the two MLS `authenticated_data` strings; and every `rejects` entry, refused
-/// by its `target` decoder with its `error`.
+/// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check).
 pub fn run_assets() -> SuiteReport {
     use crate::assets::{
-        AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, decode_op, decode_play, encode_op,
-        encode_play, open_sound, record_verifies, seal_sound, signing_bytes,
+        AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, check_asset_id, decode_op,
+        decode_play, derive_asset_id, encode_op, encode_play, open_sound, record_verifies,
+        seal_sound, signing_bytes,
     };
     use crate::mls::{DillaBinding, GroupKind};
     let mut cases = Vec::new();
@@ -1172,6 +1173,20 @@ pub fn run_assets() -> SuiteReport {
             decoded
                 .as_ref()
                 .map_or_else(|e| code(*e), |d| hex(&d.encode())),
+        );
+        push(
+            "asset_id",
+            "derived",
+            decoded.as_ref().map_or_else(
+                |e| code(*e),
+                |d| {
+                    if derive_asset_id(&community, &d.blob_id) == d.asset_id {
+                        "derived".to_owned()
+                    } else {
+                        hex(&d.asset_id)
+                    }
+                },
+            ),
         );
         push(
             "signing_bytes",
@@ -1308,6 +1323,14 @@ pub fn run_assets() -> SuiteReport {
         let actual = match reject["target"].as_str() {
             Some("envelope") => decode_op(&bytes).map_or_else(code, |_| "accepted".to_owned()),
             Some("play") => decode_play(&bytes).map_or_else(code, |_| "accepted".to_owned()),
+            // A receiver rule under the entry's community: the record decodes, its asset_id is
+            // checked against the derivation.
+            Some("record") => {
+                let community = unhex_n::<16>(&text(&reject["community_id"]));
+                AssetRecord::decode(&bytes)
+                    .and_then(|r| check_asset_id(&community, &r))
+                    .map_or_else(code, |()| "accepted".to_owned())
+            }
             _ => "unknown target".to_owned(),
         };
         cases.push(CaseReport::compare(

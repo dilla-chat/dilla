@@ -6,6 +6,8 @@ import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, sign } from './ed25519.ts';
 import { sha256 } from './hmac.ts';
 
+/** The asset_id derivation's context string (04 § Asset envelope). */
+export const ASSET_ID_CONTEXT = 'dilla asset id v1';
 /** The record signature's context string (04 § Asset envelope). */
 export const SIG_CONTEXT = 'dilla asset v1';
 /** The MLS `authenticated_data` of every application message in a kind-4 group. */
@@ -69,6 +71,11 @@ export async function signRecord(dskSeed: Uint8Array, communityId: Uint8Array, r
 }
 
 export const recordValue = (r: AssetRecord): CborValue[] => [...unsigned(r), r.sig];
+
+/** `asset_id` = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). */
+export async function deriveAssetId(communityId: Uint8Array, blobId: Uint8Array): Promise<Uint8Array> {
+  return (await sha256(concat(utf8(ASSET_ID_CONTEXT), communityId, blobId))).subarray(0, 16);
+}
 
 export function encodeEnvelope(op: number, body: CborValue): Uint8Array { return encode([ENVELOPE_V, op, body]); }
 export const addBody = (r: AssetRecord): CborValue => recordValue(r);
@@ -195,6 +202,15 @@ export function checkEnvelope(bytes: Uint8Array): { op: AssetOp; records: number
   return { op: op as AssetOp, records: records.length };
 }
 
+/** A receiver rule needing the community: a record whose asset_id is not derived from its
+ * community and blob_id is refused as malformed (E_ASSET_STRUCTURE). The record must decode first. */
+export async function checkRecordAssetId(communityId: Uint8Array, recordBytes: Uint8Array): Promise<void> {
+  const r = checkRecordShape(strictDecode(recordBytes, 'E_ASSET_STRUCTURE'));
+  checkRecordValues(r);
+  const want = await deriveAssetId(communityId, r[2] as Uint8Array);
+  if (hex(want) !== hex(r[0] as Uint8Array)) throw new AssetVectorError('E_ASSET_STRUCTURE', 'asset_id is not derived from community_id and blob_id');
+}
+
 /** Decodes and checks a play payload; throws AssetVectorError('E_PLAY_STRUCTURE'). */
 export function checkPlay(bytes: Uint8Array): { op: PlayOp } {
   const s = 'E_PLAY_STRUCTURE';
@@ -241,17 +257,17 @@ export async function assetVectors() {
   const devB = (await keyFromSeed(DSK_SEED_B));
   const deviceA = fill(16, 0x87);
   const deviceB = fill(16, 0x88);
-  const base = (i: number, meta: SoundMeta, dev: Uint8Array): Omit<AssetRecord, 'sig'> => ({
-    assetId: seqId(16, 0x10 + i), kind: ASSET_KIND_SOUND, blobId: seqId(32, 0x40 + i), key: seqId(32, 0x90 + i),
+  const base = async (i: number, meta: SoundMeta, dev: Uint8Array): Promise<Omit<AssetRecord, 'sig'>> => ({
+    assetId: await deriveAssetId(COMMUNITY_ID, seqId(32, 0x40 + i)), kind: ASSET_KIND_SOUND, blobId: seqId(32, 0x40 + i), key: seqId(32, 0x90 + i),
     nonce: seqId(12, 0xc0 + i), size: 960_044, meta: soundMeta(meta), uploaderDevice: dev, createdMs: 1_765_620_000_000 + i,
   });
 
   const recordInputs: Array<{ name: string; seed: Uint8Array; rec: Omit<AssetRecord, 'sig'> }> = [
     { name: 'a sound named Tada, the sound blob below', seed: DSK_SEED_A, rec: {
-      assetId: fill(16, 0x89), kind: ASSET_KIND_SOUND, blobId, key: blobKey, nonce: blobNonce, size: clip.length,
+      assetId: await deriveAssetId(COMMUNITY_ID, blobId), kind: ASSET_KIND_SOUND, blobId, key: blobKey, nonce: blobNonce, size: clip.length,
       meta: soundMeta({ name: 'Tada', icon: 'party-popper', durationMs: 10, format: 0 }), uploaderDevice: deviceA, createdMs: 1_765_620_000_000 } },
-    { name: 'a name of 24 four-byte emoji (96 bytes)', seed: DSK_SEED_B, rec: base(1, { name: NAME_24_EMOJI, icon: 'megaphone', durationMs: 10_000, format: 0 }, deviceB) },
-    { name: 'a decomposed name of 96 raw bytes (23 scalar values after NFC)', seed: DSK_SEED_A, rec: base(2, { name: NAME_96_RAW_BYTES, icon: 'an-icon-name-of-exactly-32-bytes', durationMs: 1, format: 0 }, deviceA) },
+    { name: 'a name of 24 four-byte emoji (96 bytes)', seed: DSK_SEED_B, rec: await base(1, { name: NAME_24_EMOJI, icon: 'megaphone', durationMs: 10_000, format: 0 }, deviceB) },
+    { name: 'a decomposed name of 96 raw bytes (23 scalar values after NFC)', seed: DSK_SEED_A, rec: await base(2, { name: NAME_96_RAW_BYTES, icon: 'an-icon-name-of-exactly-32-bytes', durationMs: 1, format: 0 }, deviceA) },
   ];
   const records = [];
   const signed: AssetRecord[] = [];
@@ -265,7 +281,7 @@ export async function assetVectors() {
   // 48 distinct records, the most a snapshot part may carry.
   const full: AssetRecord[] = [];
   for (let i = 0; i < MAX_RECORDS_PER_PART; i++) {
-    full.push(await signRecord(DSK_SEED_A, COMMUNITY_ID, base(0x40 + i, { name: `Sound ${i + 1}`, icon: 'volume-2', durationMs: 2_500 + i, format: 0 }, deviceA)));
+    full.push(await signRecord(DSK_SEED_A, COMMUNITY_ID, await base(0x40 + i, { name: `Sound ${i + 1}`, icon: 'volume-2', durationMs: 2_500 + i, format: 0 }, deviceA)));
   }
   const envelopeCases: Array<[string, AssetOp, CborValue]> = [
     ['add', AssetOp.Add, addBody(signed[0]!)],
@@ -305,6 +321,10 @@ export async function assetVectors() {
   const nonMinimal = concat(new Uint8Array([0x83, 0x18, 0x01]), goodAdd.subarray(2));
   const env = (name: string, cbor: Uint8Array, error: AssetCode) => ({ name, target: 'envelope', cbor, error });
   const play = (name: string, cbor: Uint8Array) => ({ name, target: 'play', cbor, error: 'E_PLAY_STRUCTURE' as AssetCode });
+  // A receiver rule: the record decodes, but its asset_id is not derived from community_id and blob_id
+  // (here another blob's id, as a member claiming someone else's asset_id would sign it).
+  const claimed = await withRecord({ assetId: await deriveAssetId(COMMUNITY_ID, seqId(32, 0x41)) });
+  const record = (name: string, cbor: Uint8Array) => ({ name, target: 'record', community_id: COMMUNITY_ID, cbor, error: 'E_ASSET_STRUCTURE' as AssetCode });
   const rejects = [
     env('envelope v 2', encode([2, AssetOp.Add, addBody(good)]), 'E_ASSET_STRUCTURE'),
     env('unknown op 4', encode([1, 4, requestBody(deviceB)]), 'E_ASSET_STRUCTURE'),
@@ -330,11 +350,12 @@ export async function assetVectors() {
     play('a play with a null asset_id', encodePlay(PlayOp.Play, fill(16, 0x8a), null, 1_765_620_001_234)),
     play('a stop with an asset_id', encodePlay(PlayOp.Stop, fill(16, 0x8a), good.assetId, 1_765_620_002_000)),
     play('a play of v 2', encode([2, PlayOp.Play, fill(16, 0x8a), good.assetId, 1_765_620_001_234])),
+    record('an asset_id not derived from its community and blob_id', encode(recordValue(claimed))),
   ];
 
   return {
     version: 1,
-    description: 'wire 8 server assets (01 § Group kinds, 04 § Asset envelope, § Play payload). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group and "dilla play v1" for a play or stop. sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder.',
+    description: 'wire 8 server assets (01 § Group kinds, 04 § Asset envelope, § Play payload). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group and "dilla play v1" for a play or stop. sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
     aad_asset_mls: utf8(AAD_ASSET_MLS),
     aad_play_mls: utf8(AAD_PLAY_MLS),
     binding_kind4,

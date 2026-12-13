@@ -65,10 +65,11 @@ fn each_suite_reports_the_expected_number_of_cases() {
     let rejects = run_rejects();
     assert_eq!(rejects.cases.len(), 105);
     // Wire 8's assets.json (soundboard Task 2): the kind-4 binding (cbor, decode), 3 signed
-    // records x 5 fields (record_cbor, signing_bytes, dsk_pub, sig, verify), 4 envelopes x 2
-    // (cbor, length), 2 plays x 2 (cbor, class), the sound blob x 4 (stored, blob_id, open, aad),
-    // the 2 MLS authenticated_data strings and its 24 rejects (2 + 15 + 8 + 4 + 4 + 2 + 24 = 59).
-    assert_eq!(run_assets().cases.len(), 59);
+    // records x 6 fields (record_cbor, asset_id, signing_bytes, dsk_pub, sig, verify), 4 envelopes
+    // x 2 (cbor, length), 2 plays x 2 (cbor, class), the sound blob x 4 (stored, blob_id, open,
+    // aad), the 2 MLS authenticated_data strings and its 25 rejects, one of them the receiver's
+    // asset_id check (2 + 18 + 8 + 4 + 4 + 2 + 25 = 63).
+    assert_eq!(run_assets().cases.len(), 63);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",

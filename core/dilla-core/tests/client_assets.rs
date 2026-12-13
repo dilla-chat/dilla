@@ -6,8 +6,8 @@ mod client_support;
 
 use client_support::*;
 use dilla_core::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta, encode_op,
-    signing_bytes,
+    AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta, derive_asset_id,
+    encode_op, signing_bytes,
 };
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::identity::{DeviceEntry, DeviceList, Tier};
@@ -113,14 +113,19 @@ fn resign(signer: &RawPeer, record: &mut AssetRecord) {
         .expect("64 bytes");
 }
 
-/// Bob's own record.
-fn record(bob: &RawPeer, asset_id: u8, blob_id: u8, name: &str) -> AssetRecord {
-    signed_by(bob, bob.device, [asset_id; 16], [blob_id; 32], name)
+/// The `asset_id` of blob `[b; 32]` in COMMUNITY: derived, never chosen.
+fn aid(b: u8) -> [u8; 16] {
+    derive_asset_id(&COMMUNITY, &[b; 32])
+}
+
+/// Bob's own record, its `asset_id` derived from its blob.
+fn record(bob: &RawPeer, blob_id: u8, name: &str) -> AssetRecord {
+    signed_by(bob, bob.device, aid(blob_id), [blob_id; 32], name)
 }
 
 /// Bob's own record for `asset_id` and `blob_id`, sent as an add.
-fn add(peer: &mut RawPeer, relay: &mut Relay, asset_id: u8, blob_id: u8, name: &str) -> u64 {
-    let r = record(peer, asset_id, blob_id, name);
+fn add(peer: &mut RawPeer, relay: &mut Relay, blob_id: u8, name: &str) -> u64 {
+    let r = record(peer, blob_id, name);
     send_op(peer, relay, &AssetOp::Add(r))
 }
 
@@ -463,14 +468,14 @@ fn bad_signature_dropped() {
         &mut alice,
         &[live(&bob, 1, NOW + 10), live(&bob, 2, NOW + 11)],
     );
-    let mut bad = record(&bob, 0x11, 1, "Tada");
+    let mut bad = record(&bob, 1, "Tada");
     bad.sig[0] ^= 1;
     send_op(&mut bob, &mut relay, &AssetOp::Add(bad));
-    let good = record(&bob, 0x12, 2, "Horn");
+    let good = record(&bob, 2, "Horn");
     send_op(&mut bob, &mut relay, &AssetOp::Add(good));
     let out = apply(&mut alice, &relay);
-    assert_eq!(out.added, vec![[0x12; 16]]);
-    assert_eq!(ids(&alice), vec![[0x12; 16]]);
+    assert_eq!(out.added, vec![aid(2)]);
+    assert_eq!(ids(&alice), vec![aid(2)]);
     assert_eq!(dropped(&alice), 1);
     let entry = &catalog(&alice)[0];
     assert_eq!(
@@ -490,7 +495,7 @@ fn bad_signature_dropped() {
 fn no_reference_dropped() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Tada");
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty());
     assert!(out.hint_remove, "the caller re-reads the list");
@@ -519,12 +524,12 @@ fn unconfirmed_reference_dropped() {
         ..live(bob, blob, NOW + 10)
     };
     ingest_refs(&mut alice, &[unconfirmed(&bob, 1), unconfirmed(&bob, 2)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
-    add(&mut bob, &mut relay, 0x12, 2, "Horn");
+    add(&mut bob, &mut relay, 1, "Tada");
+    add(&mut bob, &mut relay, 2, "Horn");
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty() && out.hint_remove);
     let report = ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10), unconfirmed(&bob, 2)]);
-    assert_eq!(ids(&alice), vec![[0x11; 16]]);
+    assert_eq!(ids(&alice), vec![aid(1)]);
     assert!(report.complete, "an unconfirmed reference needs no entry");
     assert_eq!(dropped(&alice), 1);
     assert_eq!(parked(&alice), 0);
@@ -537,11 +542,11 @@ fn unconfirmed_reference_dropped() {
 fn wrong_kind_reference_dropped() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    let mut other = record(&bob, 0x11, 1, "Tada");
+    let mut other = record(&bob, 1, "Tada");
     other.kind = 1;
     resign(&bob, &mut other);
     send_op(&mut bob, &mut relay, &AssetOp::Add(other));
-    add(&mut bob, &mut relay, 0x12, 2, "Horn");
+    add(&mut bob, &mut relay, 2, "Horn");
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty());
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
@@ -567,18 +572,18 @@ fn add_from_non_uploader_device_dropped() {
         &[live(&bob, 1, NOW + 10), live(&second, 2, NOW + 10)],
     );
     // Signed by the second device and naming it, sent by the first.
-    let relayed = signed_by(&second, second.device, [0x11; 16], [2; 32], "Tada");
+    let relayed = signed_by(&second, second.device, aid(2), [2; 32], "Tada");
     send_op(&mut bob, &mut relay, &AssetOp::Add(relayed));
     // Bob's own, but the reference for blob 2 names the second device.
-    let mismatch = record(&bob, 0x12, 2, "Horn");
+    let mismatch = record(&bob, 2, "Horn");
     send_op(&mut bob, &mut relay, &AssetOp::Add(mismatch));
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty());
     assert_eq!(dropped(&alice), 2);
     // The second device's own add of the same record is accepted.
-    let own = signed_by(&second, second.device, [0x11; 16], [2; 32], "Tada");
+    let own = signed_by(&second, second.device, aid(2), [2; 32], "Tada");
     send_op(&mut second, &mut relay, &AssetOp::Add(own));
-    assert_eq!(apply(&mut alice, &relay).added, vec![[0x11; 16]]);
+    assert_eq!(apply(&mut alice, &relay).added, vec![aid(2)]);
 }
 
 /// A remove is a hint: it removes nothing; the re-read keeps the entry while its reference lives,
@@ -587,28 +592,24 @@ fn add_from_non_uploader_device_dropped() {
 fn forged_remove_removes_nothing() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Tada");
     apply(&mut alice, &relay);
     send_op(
         &mut bob,
         &mut relay,
         &AssetOp::Remove {
-            asset_id: [0x11; 16],
+            asset_id: aid(1),
             kind: 0,
         },
     );
     let out = apply(&mut alice, &relay);
     assert!(out.hint_remove);
-    assert_eq!(
-        ids(&alice),
-        vec![[0x11; 16]],
-        "the hint alone removes nothing"
-    );
+    assert_eq!(ids(&alice), vec![aid(1)], "the hint alone removes nothing");
     let report = ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
     assert!(report.dropped.is_empty());
-    assert_eq!(ids(&alice), vec![[0x11; 16]]);
+    assert_eq!(ids(&alice), vec![aid(1)]);
     let report = ingest_refs(&mut alice, &[]);
-    assert_eq!(report.dropped, vec![[0x11; 16]]);
+    assert_eq!(report.dropped, vec![aid(1)]);
     assert!(ids(&alice).is_empty());
 }
 
@@ -616,10 +617,10 @@ fn forged_remove_removes_nothing() {
 fn second_record_for_one_blob_refused() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
-    add(&mut bob, &mut relay, 0x12, 1, "Horn");
-    assert_eq!(apply(&mut alice, &relay).added, vec![[0x11; 16]]);
-    assert_eq!(ids(&alice), vec![[0x11; 16]]);
+    add(&mut bob, &mut relay, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Horn");
+    assert_eq!(apply(&mut alice, &relay).added, vec![aid(1)]);
+    assert_eq!(ids(&alice), vec![aid(1)]);
     assert_eq!(dropped(&alice), 1);
 }
 
@@ -630,9 +631,11 @@ fn second_record_for_one_asset_id_refused() {
         &mut alice,
         &[live(&bob, 1, NOW + 10), live(&bob, 2, NOW + 11)],
     );
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
-    add(&mut bob, &mut relay, 0x11, 2, "Horn");
-    assert_eq!(apply(&mut alice, &relay).added, vec![[0x11; 16]]);
+    add(&mut bob, &mut relay, 1, "Tada");
+    // Blob 2 under blob 1's asset_id: not derived from its blob, so refused whatever rule 4 says.
+    let claimed = signed_by(&bob, bob.device, aid(1), [2; 32], "Horn");
+    send_op(&mut bob, &mut relay, &AssetOp::Add(claimed));
+    assert_eq!(apply(&mut alice, &relay).added, vec![aid(1)]);
     let held = catalog(&alice);
     assert_eq!((held.len(), held[0].blob_id), (1, [1; 32]));
     assert_eq!(dropped(&alice), 1);
@@ -644,8 +647,8 @@ fn second_record_for_one_asset_id_refused() {
 fn first_accepted_wins() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    let first = record(&bob, 0x11, 1, "Tada");
-    let mut later = record(&bob, 0x12, 1, "Horn");
+    let first = record(&bob, 1, "Tada");
+    let mut later = record(&bob, 1, "Horn");
     later.created_ms = first.created_ms - 1;
     resign(&bob, &mut later);
     send_op(
@@ -660,7 +663,7 @@ fn first_accepted_wins() {
     );
     send_op(&mut bob, &mut relay, &AssetOp::Add(first));
     let out = apply(&mut alice, &relay);
-    assert_eq!(out.added, vec![[0x11; 16]]);
+    assert_eq!(out.added, vec![aid(1)]);
     assert_eq!(out.snapshot_seen_epoch, Some(1));
     assert_eq!(catalog(&alice)[0].name, "Tada");
     assert_eq!(dropped(&alice), 1, "only the other record is dropped");
@@ -682,8 +685,8 @@ fn revoked_after_created_ts_still_verifies() {
     );
     call_ingest(&mut alice, &relay, &bob.user, second.device, &[&v1, &v2]);
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 1)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
-    assert_eq!(apply(&mut alice, &relay).added, vec![[0x11; 16]]);
+    add(&mut bob, &mut relay, 1, "Tada");
+    assert_eq!(apply(&mut alice, &relay).added, vec![aid(1)]);
 }
 
 #[test]
@@ -700,8 +703,8 @@ fn revoked_before_created_ts_refused() {
         &mut alice,
         &[live(&bob, 1, NOW + 2), live(&bob, 2, NOW + 5)],
     );
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
-    add(&mut bob, &mut relay, 0x12, 2, "Horn");
+    add(&mut bob, &mut relay, 1, "Tada");
+    add(&mut bob, &mut relay, 2, "Horn");
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty(), "revoked at or before created_ts");
     assert!(out.needs_history.is_empty());
@@ -717,7 +720,7 @@ fn unlisted_device_found_in_older_version_verifies() {
     let v2 = sec_next(&v1, vec![entry(&second, NOW, None)], 0xf2);
     call_ingest(&mut alice, &relay, &bob.user, second.device, &[&v1, &v2]);
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Tada");
     let out = apply(&mut alice, &relay);
     assert!(out.added.is_empty());
     assert_eq!(out.needs_history, vec![bob.user]);
@@ -735,7 +738,7 @@ fn unlisted_device_found_in_older_version_verifies() {
             complete: true
         }
     );
-    assert_eq!(ids(&alice), vec![[0x11; 16]]);
+    assert_eq!(ids(&alice), vec![aid(1)]);
 }
 
 /// With no list of Bob held, his record waits for his history; once his list is trusted, the
@@ -744,7 +747,7 @@ fn unlisted_device_found_in_older_version_verifies() {
 fn missing_history_parks_then_accepts_on_ingest() {
     let (_, mut relay, mut alice, mut bob) = alice_and_raw_bob();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Tada");
     let out = apply(&mut alice, &relay);
     assert_eq!(out.needs_history, vec![bob.user]);
     let report = ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
@@ -760,7 +763,7 @@ fn missing_history_parks_then_accepts_on_ingest() {
             .expect("asset_history_ingest"),
     );
     assert!(report.needs_history.is_empty() && report.complete);
-    assert_eq!(ids(&alice), vec![[0x11; 16]]);
+    assert_eq!(ids(&alice), vec![aid(1)]);
 }
 
 /// A history that cannot be had (none trusted, or one that does not chain) changes nothing: the
@@ -769,7 +772,7 @@ fn missing_history_parks_then_accepts_on_ingest() {
 fn history_unavailable_stays_parked() {
     let (_, mut relay, mut alice, mut bob) = alice_and_raw_bob();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 1, "Tada");
     apply(&mut alice, &relay);
     let v1 = list_of(&bob.device_list_body());
     assert!(
@@ -900,13 +903,13 @@ fn bot_sender_dropped() {
         &mut alice,
         &[live(&bot, 1, NOW + 10), live(&bob, 2, NOW + 10)],
     );
-    add(&mut bot, &mut relay, 0x11, 1, "Beep");
+    add(&mut bot, &mut relay, 1, "Beep");
     assert!(apply(&mut alice, &relay).added.is_empty());
     alice
         .core
         .account_kind_ingest(&bob.user, &account_kind_attestation(&bob.user, 1))
         .expect("attested Bot");
-    add(&mut bob, &mut relay, 0x12, 2, "Boop");
+    add(&mut bob, &mut relay, 2, "Boop");
     assert!(apply(&mut alice, &relay).added.is_empty());
     assert!(ids(&alice).is_empty());
     assert_eq!(dropped(&alice), 2);
@@ -920,15 +923,15 @@ fn race_suffix_marks_the_later_reference() {
         &mut alice,
         &[live(&bob, 2, NOW + 20), live(&bob, 1, NOW + 10)],
     );
-    add(&mut bob, &mut relay, 0x12, 2, "tada ");
-    add(&mut bob, &mut relay, 0x11, 1, "Tada");
+    add(&mut bob, &mut relay, 2, "tada ");
+    add(&mut bob, &mut relay, 1, "Tada");
     assert_eq!(apply(&mut alice, &relay).added.len(), 2);
     let held = catalog(&alice);
     assert_eq!(
         held.iter()
             .map(|e| (e.asset_id, e.suffix))
             .collect::<Vec<_>>(),
-        vec![([0x11; 16], 0), ([0x12; 16], 2)]
+        vec![(aid(1), 0), (aid(2), 2)]
     );
 }
 
@@ -938,7 +941,7 @@ fn race_suffix_marks_the_later_reference() {
 fn prepare_refuses_taken_name() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    add(&mut bob, &mut relay, 0x11, 1, "Ä-Horn");
+    add(&mut bob, &mut relay, 1, "Ä-Horn");
     apply(&mut alice, &relay);
     assert_eq!(
         prepare(&mut alice, " a\u{308}-horn "),
@@ -956,7 +959,7 @@ fn prepare_refuses_taken_name() {
 fn class_aad_and_requests() {
     let (_, mut relay, mut alice, mut bob, _) = trusted();
     ingest_refs(&mut alice, &[live(&bob, 1, NOW + 10)]);
-    let add = encode_op(&AssetOp::Add(record(&bob, 0x11, 1, "Tada")));
+    let add = encode_op(&AssetOp::Add(record(&bob, 1, "Tada")));
     send_raw(&mut bob, &mut relay, &add, b"dilla play v1", 5);
     send_raw(&mut bob, &mut relay, &add, AAD_ASSET_MLS, 1);
     send_op(
@@ -970,4 +973,113 @@ fn class_aad_and_requests() {
     assert!(out.added.is_empty());
     assert_eq!(out.requests, vec![[0x77; 16]]);
     assert_eq!(dropped(&alice), 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1.
+
+/// Review I1: a member device heals an assets group like any group (spec § 1 Restore).
+#[test]
+fn an_assets_group_heals() {
+    let (_, _relay, alice, _bob) = alice_and_raw_bob();
+    let snapshot = alice
+        .core
+        .group_heal_snapshot(&ASSETS)
+        .expect("an assets group's heal snapshot");
+    decode_strict(&snapshot, |d| {
+        d.array(3)?;
+        d.bytes()?;
+        assert_eq!(d.array_len()?, 0);
+        d.bytes()?;
+        Ok(())
+    })
+    .expect("[GroupInfo, [], ratchet tree]");
+}
+
+/// Review I2: Mallory, a member with a confirmed reference of her own, signs a record naming Bob's
+/// `asset_id` with her own blob. It is refused whether it arrives before or after Bob's, as an add
+/// or relayed in a snapshot, and Bob's record is accepted.
+#[test]
+fn a_claimed_asset_id_is_refused_whatever_the_order() {
+    for mallory_first in [true, false] {
+        let (_, mut relay, mut alice, mut bob, _) = trusted();
+        let mut mallory = RawPeer::new(0xc2, 0xc3);
+        let seq = mallory.join_external_as(&mut relay, &assets_binding());
+        alice.sync(&relay);
+        bob.apply_commit(&relay, seq);
+        ingest_list_body(
+            &mut alice,
+            &relay,
+            mallory.user,
+            mallory.device,
+            &mallory.device_list_body(),
+        );
+        ingest_refs(
+            &mut alice,
+            &[live(&bob, 1, NOW + 10), live(&mallory, 3, NOW + 5)],
+        );
+        let claimed = signed_by(&mallory, mallory.device, aid(1), [3; 32], "Tada");
+        let hijack = |mallory: &mut RawPeer, relay: &mut Relay| {
+            send_op(mallory, relay, &AssetOp::Add(claimed.clone()));
+            send_op(
+                mallory,
+                relay,
+                &AssetOp::Snapshot {
+                    epoch: 2,
+                    part: 0,
+                    parts: 1,
+                    records: vec![claimed.clone()],
+                },
+            );
+        };
+        if mallory_first {
+            hijack(&mut mallory, &mut relay);
+            assert!(apply(&mut alice, &relay).added.is_empty());
+            add(&mut bob, &mut relay, 1, "Tada");
+        } else {
+            add(&mut bob, &mut relay, 1, "Tada");
+            hijack(&mut mallory, &mut relay);
+        }
+        apply(&mut alice, &relay);
+        let held = catalog(&alice);
+        assert_eq!(held.len(), 1, "mallory first: {mallory_first}");
+        assert_eq!(
+            (held[0].asset_id, held[0].blob_id, held[0].uploader_user),
+            (aid(1), [1; 32], bob.user),
+            "mallory first: {mallory_first}"
+        );
+        assert_eq!(dropped(&alice), 2, "mallory first: {mallory_first}");
+    }
+}
+
+/// Review M1: a record whose signature does not verify under its uploader device's leaf key waits
+/// only as its blob's one unverified row, so unsigned variants cannot fill the parking cap; records
+/// that verify wait at most 64 per uploader device.
+#[test]
+fn unverified_variants_do_not_fill_the_parking_cap() {
+    let (_, mut relay, mut alice, mut bob, _) = trusted();
+    ingest_refs(&mut alice, &[]);
+    for i in 0..20u64 {
+        let mut variant = record(&bob, 1, "Tada");
+        variant.created_ms += i;
+        variant.sig = [i as u8; 64];
+        send_op(&mut bob, &mut relay, &AssetOp::Add(variant));
+    }
+    apply(&mut alice, &relay);
+    assert_eq!(parked(&alice), 1, "one unverified row for blob 1");
+    let signed: Vec<AssetRecord> = (10..90u8).map(|b| record(&bob, b, "Horn")).collect();
+    for (part, chunk) in signed.chunks(40).enumerate() {
+        send_op(
+            &mut bob,
+            &mut relay,
+            &AssetOp::Snapshot {
+                epoch: 1,
+                part: part as u32,
+                parts: 2,
+                records: chunk.to_vec(),
+            },
+        );
+    }
+    apply(&mut alice, &relay);
+    assert_eq!(parked(&alice), 1 + 64);
 }

@@ -85,7 +85,8 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Releases Task 12 adds envelope.json's five sender_limits rows (one `accepted` field each) and its
 // message body one byte over 16000 reject: envelope 21 -> 26, rejects 104 -> 105, total 381 -> 387;
 // its fix round adds the type 0 of 16000 bytes case (3 fields): envelope 26 -> 29, total 387 -> 390.
-// Wire 8 (soundboard Task 2) adds the eighth suite, assets.json's 59 cases: total 390 -> 449.
+// Wire 8 (soundboard Task 2) adds the eighth suite, assets.json's 59 cases: total 390 -> 449; its fix round 1
+// derives asset_id (one more field per record, 3, and the record reject, 1): assets 59 -> 63, total 449 -> 453.
 var wantSuiteCases = map[string]int{
 	"envelope":   29,
 	"franking":   4,
@@ -94,12 +95,12 @@ var wantSuiteCases = map[string]int{
 	"frames":     45,
 	"attachment": 14,
 	"rejects":    105,
-	"assets":     59,
+	"assets":     63,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 449
+const wantTotalCases = 453
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

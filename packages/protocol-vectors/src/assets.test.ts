@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, nameProblem,
+import { AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
   NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, openSound } from './assets.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, verify } from './ed25519.ts';
@@ -12,7 +12,7 @@ import { VECTORS_DIR } from './generate.ts';
 type Rec = { name: string; community_id: string; dsk_seed: string; dsk_pub: string; record_cbor: string; signing_bytes: string; sig: string };
 type Env = { name: string; op: number; cbor: string; length: number };
 type Play = { name: string; op: number; class: number; cbor: string };
-type Reject = { name: string; target: 'envelope' | 'play'; cbor: string; error: string };
+type Reject = { name: string; target: 'envelope' | 'play' | 'record'; community_id?: string; cbor: string; error: string };
 const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) as {
   version: number; aad_asset_mls: string; aad_play_mls: string;
   binding_kind4: { community_id: string; target_id: string; kind: number; media_version: number; e2ee_version: number; cbor: string };
@@ -24,10 +24,13 @@ const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) 
 function codeOf(f: () => unknown): string {
   try { f(); return 'accepted'; } catch (e) { if (e instanceof AssetVectorError) return e.code; throw e; }
 }
+async function codeOfAsync(f: () => Promise<unknown>): Promise<string> {
+  try { await f(); return 'accepted'; } catch (e) { if (e instanceof AssetVectorError) return e.code; throw e; }
+}
 
 describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   it('names the frozen strings', () => {
-    expect([SIG_CONTEXT, AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND]).toEqual(['dilla asset v1', 'dilla asset v1', 'dilla play v1', 'dilla sound v1']);
+    expect([SIG_CONTEXT, AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT]).toEqual(['dilla asset v1', 'dilla asset v1', 'dilla play v1', 'dilla sound v1', 'dilla asset id v1']);
     expect(file.aad_asset_mls).toBe(hex(utf8('dilla asset v1')));
     expect(file.aad_play_mls).toBe(hex(utf8('dilla play v1')));
     expect(file.sound_blob.aad).toBe(hex(utf8('dilla sound v1')));
@@ -58,6 +61,10 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
       // Another community's context does not verify.
       expect(await verify(pub, encode([SIG_CONTEXT, new Uint8Array(16), ...rec.slice(0, 9)]), fromHex(r.sig)), r.name).toBe(false);
       expect(codeOf(() => checkEnvelope(encode([1, 0, rec]))), r.name).toBe('accepted');
+      // asset_id is derived from the community and blob_id.
+      expect(hex(rec[0] as Uint8Array), r.name).toBe(hex(await deriveAssetId(fromHex(r.community_id), rec[2] as Uint8Array)));
+      expect(await codeOfAsync(() => checkRecordAssetId(fromHex(r.community_id), fromHex(r.record_cbor))), r.name).toBe('accepted');
+      expect(await codeOfAsync(() => checkRecordAssetId(new Uint8Array(16), fromHex(r.record_cbor))), r.name).toBe('E_ASSET_STRUCTURE');
     }
   });
 
@@ -107,13 +114,17 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     expect(nameProblem('  ')).not.toBe(null);
   });
 
-  it('every reject names its code', () => {
+  it('every reject names its code', async () => {
     const codes = new Set(['E_ASSET_STRUCTURE', 'E_ASSET_META', 'E_ASSET_KIND', 'E_ASSET_SNAPSHOT', 'E_PLAY_STRUCTURE']);
     for (const code of codes) expect(file.rejects.some((r) => r.error === code), code).toBe(true);
     for (const r of file.rejects) {
       expect(codes.has(r.error), r.name).toBe(true);
-      const got = codeOf(() => r.target === 'envelope' ? checkEnvelope(fromHex(r.cbor)) : checkPlay(fromHex(r.cbor)));
+      const got = r.target === 'record'
+        ? await codeOfAsync(() => checkRecordAssetId(fromHex(r.community_id!), fromHex(r.cbor)))
+        : codeOf(() => r.target === 'envelope' ? checkEnvelope(fromHex(r.cbor)) : checkPlay(fromHex(r.cbor)));
       expect(got, r.name).toBe(r.error);
+      // A record reject decodes as an add: only the receiver's asset_id check refuses it.
+      if (r.target === 'record') expect(codeOf(() => checkEnvelope(encode([1, 0, decode(fromHex(r.cbor))]))), r.name).toBe('accepted');
       expect(r.target === 'play', r.name).toBe(r.error === 'E_PLAY_STRUCTURE');
     }
   });

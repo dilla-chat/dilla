@@ -1,3 +1,4 @@
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	asset_id
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	dsk_pub
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	record_cbor
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	sig
@@ -5,11 +6,13 @@ assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	signing_by
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	verify
 assets	a full snapshot part of 48 records	cbor
 assets	a full snapshot part of 48 records	length
+assets	a name of 24 four-byte emoji (96 bytes)	asset_id
 assets	a name of 24 four-byte emoji (96 bytes)	dsk_pub
 assets	a name of 24 four-byte emoji (96 bytes)	record_cbor
 assets	a name of 24 four-byte emoji (96 bytes)	sig
 assets	a name of 24 four-byte emoji (96 bytes)	signing_bytes
 assets	a name of 24 four-byte emoji (96 bytes)	verify
+assets	a sound named Tada, the sound blob below	asset_id
 assets	a sound named Tada, the sound blob below	dsk_pub
 assets	a sound named Tada, the sound blob below	record_cbor
 assets	a sound named Tada, the sound blob below	sig
@@ -29,6 +32,7 @@ assets	assets reject: a snapshot part 1 of 1	error
 assets	assets reject: a snapshot part of 49 records	error
 assets	assets reject: a snapshot request of two elements	error
 assets	assets reject: a stop with an asset_id	error
+assets	assets reject: an asset_id not derived from its community and blob_id	error
 assets	assets reject: an empty name	error
 assets	assets reject: an envelope of four elements	error
 assets	assets reject: an icon of 33 bytes	error

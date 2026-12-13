@@ -551,7 +551,8 @@ Abbreviations:
       validates the chain against the trusted SSK (the existing `check_chain`), verifies that user's parked records
       by add-time key validity, and returns the same report.
     - `asset_prepare_sound(&mut self, community, clip: &[u8], name: &str, icon: &str, duration_ms: u32, now_ms) -> Result<Vec<u8>, ClientError>`:
-      random `asset_id`, `key` and `nonce`; seals; stores the unsent record in `app_asset_outbox`; returns
+      random `key` and `nonce`; seals; derives `asset_id` = SHA-256("dilla asset id v1" || community_id ||
+      blob_id)[0..16] (ruling T2-I2, never random); stores the unsent record in `app_asset_outbox`; returns
       `[asset_id, blob_id, stored]`. It refuses a name that `normalise_name` refuses, or one whose `name_key` is held
       (`E_ASSET_NAME_TAKEN`).
     - `asset_send_add(&mut self, asset_id) -> Result<Vec<u8>, ClientError>`: signs and returns `[group_id, upload_body]`

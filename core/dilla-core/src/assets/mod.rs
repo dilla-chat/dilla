@@ -19,6 +19,8 @@ pub use record::{
 
 /// The AES-256-GCM aad of a sound blob (asset kind 0).
 pub const AAD_SOUND: &[u8] = b"dilla sound v1";
+/// The context string of the `asset_id` derivation (`derive_asset_id`).
+pub const ASSET_ID_CONTEXT: &[u8] = b"dilla asset id v1";
 /// The record signature's context string, the first element of `signing_bytes`.
 pub const SIG_CONTEXT: &str = "dilla asset v1";
 /// The MLS `authenticated_data` of every application message in an assets group (kind 4).
@@ -100,6 +102,30 @@ pub fn open_sound(
     Ok(clip)
 }
 
+/// A record's `asset_id`: the first 16 bytes of SHA-256("dilla asset id v1" || community_id ||
+/// blob_id) (protocol/04 § Asset envelope). It is never chosen by the uploader: a `blob_id` is bound to
+/// one uploader's confirmed reference, so no member can claim another member's `asset_id`.
+pub fn derive_asset_id(community: &[u8; 16], blob_id: &[u8; 32]) -> [u8; 16] {
+    let mut input = Vec::with_capacity(ASSET_ID_CONTEXT.len() + 48);
+    input.extend_from_slice(ASSET_ID_CONTEXT);
+    input.extend_from_slice(community);
+    input.extend_from_slice(blob_id);
+    let digest = crate::identity::sha256(&input);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    id
+}
+
+/// The receiver's check that needs the community: a record whose `asset_id` is not
+/// `derive_asset_id(community, blob_id)` is malformed (`E_ASSET_STRUCTURE`).
+pub fn check_asset_id(community: &[u8; 16], record: &AssetRecord) -> Result<(), AssetError> {
+    if derive_asset_id(community, &record.blob_id) == record.asset_id {
+        Ok(())
+    } else {
+        Err(AssetError::Structure)
+    }
+}
+
 /// Whether `sig` over `signing_bytes(community, record)` verifies under `dsk_pub` (strict
 /// Ed25519, as every dilla signature).
 pub fn record_verifies(community: &[u8; 16], record: &AssetRecord, dsk_pub: &[u8; 32]) -> bool {
@@ -111,10 +137,25 @@ pub fn record_verifies(community: &[u8; 16], record: &AssetRecord, dsk_pub: &[u8
 mod tests {
     use super::*;
 
+    /// The derivation is SHA-256("dilla asset id v1" || community || blob_id), truncated to 16
+    /// bytes; another community or another blob gives another id, which `check_asset_id` refuses.
+    #[test]
+    fn asset_id_is_derived_from_the_community_and_blob() {
+        let mut input = b"dilla asset id v1".to_vec();
+        input.extend_from_slice(&[0x22; 16]);
+        input.extend_from_slice(&[0x01; 32]);
+        let want = crate::identity::sha256(&input);
+        let id = derive_asset_id(&[0x22; 16], &[0x01; 32]);
+        assert_eq!(id.as_slice(), &want[..16]);
+        assert_ne!(id, derive_asset_id(&[0x23; 16], &[0x01; 32]));
+        assert_ne!(id, derive_asset_id(&[0x22; 16], &[0x02; 32]));
+    }
+
     #[test]
     fn the_constants_are_the_protocol_values() {
         assert_eq!(AAD_SOUND, b"dilla sound v1");
         assert_eq!(SIG_CONTEXT, "dilla asset v1");
+        assert_eq!(ASSET_ID_CONTEXT, b"dilla asset id v1");
         assert_eq!(AAD_ASSET_MLS, b"dilla asset v1");
         assert_eq!(AAD_PLAY_MLS, b"dilla play v1");
         assert_eq!(UPLOAD_CLASS_ASSET, 5);
