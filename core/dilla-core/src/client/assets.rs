@@ -31,6 +31,8 @@ use openmls_traits::random::OpenMlsRand;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
+pub(super) mod snapshot;
+
 /// The client's refusal of a name the catalog already holds (spec § 3 rule 5).
 pub(crate) const E_ASSET_NAME_TAKEN: &str = "E_ASSET_NAME_TAKEN";
 /// The `app_meta` key of the dropped-record debug counter (8 bytes, big-endian).
@@ -44,6 +46,12 @@ const MAX_PARKED_PER_DEVICE: i64 = 64;
 /// leaf, or its leaf key does not verify) wait per MLS sender device, and at most one per sender
 /// and `blob_id`: only a later record from the same sender replaces it. Every cap is keyed on the
 /// MLS-authenticated sender, never on the `uploader_device` the record names (review M1, N1, N2).
+///
+/// Two kinds of unverified record wait under `MAX_PARKED_PER_DEVICE` instead (Task 2 review m1):
+/// one whose confirmed reference already names its uploader device and that waits only for the
+/// uploader's history (at most one per sender and live reference), and one that arrives before
+/// this device has read the list since joining, which the first list read settles. So a joiner's
+/// snapshot of records from departed devices is not cut to 8 per relaying member.
 const MAX_UNVERIFIED_PER_DEVICE: i64 = 8;
 /// A reference list longer than this is refused (`E_CORE_LIMIT`); a community holds 48 sounds.
 const MAX_REFS: usize = 4096;
@@ -456,17 +464,25 @@ fn park(
                 [community.as_slice()],
                 |r| r.get(0),
             )?;
-            let per_sender: i64 = c.query_row(
-                "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
-                 AND sender_device=?2 AND verified=?3",
-                params![
-                    community.as_slice(),
-                    arrival.sender.as_slice(),
-                    i64::from(arrival.verified)
-                ],
-                |r| r.get(0),
-            )?;
-            let sender_cap = if arrival.verified {
+            // Verified rows count together; unverified rows count per `waiting`, those waiting
+            // for a history (reference-backed) apart from those waiting for a list.
+            let per_sender: i64 = if arrival.verified {
+                c.query_row(
+                    "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+                     AND sender_device=?2 AND verified=1",
+                    params![community.as_slice(), arrival.sender.as_slice()],
+                    |r| r.get(0),
+                )?
+            } else {
+                c.query_row(
+                    "SELECT COUNT(*) FROM app_asset_parked WHERE community_id=?1 \
+                     AND sender_device=?2 AND verified=0 AND waiting=?3",
+                    params![community.as_slice(), arrival.sender.as_slice(), waiting],
+                    |r| r.get(0),
+                )?
+            };
+            let backed = waiting == WAIT_HISTORY || !snapshot::list_read(c, community)?;
+            let sender_cap = if arrival.verified || backed {
                 MAX_PARKED_PER_DEVICE
             } else {
                 MAX_UNVERIFIED_PER_DEVICE
@@ -520,6 +536,15 @@ fn unpark(
     Ok(())
 }
 
+/// Where `settle` left a record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// The catalog holds this very record: accepted now, or already held as it is.
+    Holds,
+    Parked,
+    Dropped,
+}
+
 /// One record through `accept_record`, with its outcome written: parked, counted, or reported.
 fn settle(
     c: &rusqlite::Connection,
@@ -529,33 +554,48 @@ fn settle(
     history: Option<&[DeviceList]>,
     fresh: bool,
     out: &mut ApplyAssets,
-) -> Result<(), StorageError> {
-    match accept_record(c, community, record, history, fresh)? {
+) -> Result<Settled, StorageError> {
+    let parked_or_dropped = |parked: bool| {
+        if parked {
+            Settled::Parked
+        } else {
+            Settled::Dropped
+        }
+    };
+    Ok(match accept_record(c, community, record, history, fresh)? {
         Outcome::Accepted => {
             unpark(c, community, record)?;
             out.added.push(record.asset_id);
+            Settled::Holds
         }
-        Outcome::Held => unpark(c, community, record)?,
+        Outcome::Held => {
+            unpark(c, community, record)?;
+            Settled::Holds
+        }
         Outcome::Dropped => {
             unpark(c, community, record)?;
             count_dropped(c)?;
+            Settled::Dropped
         }
         Outcome::ParkReference => {
-            if park(c, community, record, arrival, None, WAIT_REFERENCE)? {
+            let parked = park(c, community, record, arrival, None, WAIT_REFERENCE)?;
+            if parked {
                 out.hint_remove = true;
             } else {
                 count_dropped(c)?;
             }
+            parked_or_dropped(parked)
         }
         Outcome::ParkHistory(user) => {
-            if park(c, community, record, arrival, Some(&user), WAIT_HISTORY)? {
+            let parked = park(c, community, record, arrival, Some(&user), WAIT_HISTORY)?;
+            if parked {
                 out.needs_history.insert(user);
             } else {
                 count_dropped(c)?;
             }
+            parked_or_dropped(parked)
         }
-    }
-    Ok(())
+    })
 }
 
 /// One kind-4 application row of `group_apply` (protocol/04 receiver rules). Anything that is not
@@ -609,7 +649,8 @@ pub(super) fn apply_row(
     let sender_device = *raw.sender.device_id.as_bytes();
     let received_at = row.recv_ts;
     // Review M1: a record whose signature verifies under its uploader device's member leaf key may
-    // wait as one of many; one that cannot be verified here waits only as its blob's one row.
+    // wait as one of many; one that cannot be verified here waits only as its sender's one row for
+    // its blob (one row per sender per blob).
     let leaf_keys: std::collections::BTreeMap<[u8; 16], [u8; 32]> =
         super::trust::member_devices(group)
             .into_iter()
@@ -632,23 +673,52 @@ pub(super) fn apply_row(
                         verified: verified(record),
                         received_at,
                     };
-                    settle(c, community, record, arrival, None, false, &mut out)?;
+                    let settled = settle(c, community, record, arrival, None, false, &mut out)?;
+                    if settled == Settled::Holds {
+                        snapshot::on_carried(c, community, &[record.blob_id])?;
+                    }
                 }
             }
-            AssetOp::Snapshot { epoch, records, .. } => {
+            AssetOp::Snapshot {
+                epoch,
+                part,
+                parts,
+                records,
+            } => {
                 out.snapshot_seen_epoch = Some(*epoch);
+                let mut carried = Vec::new();
                 for record in records {
                     let arrival = Arrival {
                         sender: sender_device,
                         verified: verified(record),
                         received_at,
                     };
-                    settle(c, community, record, arrival, None, false, &mut out)?;
+                    if settle(c, community, record, arrival, None, false, &mut out)?
+                        == Settled::Holds
+                    {
+                        carried.push(record.blob_id);
+                    }
                 }
+                snapshot::on_carried(c, community, &carried)?;
+                // Spec § 4: a pending answer is cancelled only by a whole snapshot (every part,
+                // one sender, one epoch) that covers this device's catalog, and a joiner stops
+                // waiting only once its catalog is complete. One hostile member's partial or
+                // single-record snapshot silences nobody (security review of Task 3).
+                let part = snapshot::Part {
+                    sender: sender_device,
+                    seq: row.seq,
+                    epoch: *epoch,
+                    part: *part,
+                    parts: *parts,
+                };
+                snapshot::on_snapshot(c, community, &part, &carried)?;
             }
             // Rule 3: a remove is a hint; the caller re-reads the list.
             AssetOp::Remove { .. } => out.hint_remove = true,
-            AssetOp::Request { for_device } => out.requests.push(*for_device),
+            AssetOp::Request { for_device } => {
+                out.requests.push(*for_device);
+                snapshot::on_request(c, community, row.seq)?;
+            }
         }
         Ok(())
     })?;
@@ -669,7 +739,7 @@ fn report(
         stmt.query_map(params![community.as_slice(), WAIT_HISTORY], |r| r.get(0))?
             .collect::<Result<_, _>>()?
     };
-    let complete = complete(c, community)?;
+    let complete = snapshot::settle_join(c, community)?;
     let mut e = Encoder::new();
     e.array(3).array(dropped.len());
     for d in dropped {
@@ -683,8 +753,8 @@ fn report(
     Ok(e.into_vec())
 }
 
-/// Spec § 4: the catalog is complete when it holds an accepted entry for every live, confirmed
-/// reference of the list as last read.
+/// Spec § 4: the catalog holds an accepted entry for every live, confirmed reference of the list
+/// as last read (`snapshot::judged_complete` adds that a list read since the join backs it).
 pub(super) fn complete(
     c: &rusqlite::Connection,
     community: &[u8; 16],
@@ -841,14 +911,16 @@ impl ClientCore {
         policy: u64,
         external: &[u8; 32],
     ) -> Result<Vec<u8>, ClientError> {
-        self.group_create_kind(
+        let body = self.group_create_kind(
             id,
             Some(community),
             community,
             policy,
             external,
             crate::mls::GroupKind::Assets,
-        )
+        )?;
+        self.assets_joined(id, snapshot::Joined::Created)?;
+        Ok(body)
     }
 
     /// Joins the community's assets group by external commit, as `group_join_external` does a
@@ -861,7 +933,7 @@ impl ClientCore {
         info_body: &[u8],
         tree_body: &[u8],
     ) -> Result<Vec<u8>, ClientError> {
-        self.group_join_kind(
+        let body = self.group_join_kind(
             id,
             Some(community),
             community,
@@ -869,7 +941,9 @@ impl ClientCore {
             info_body,
             tree_body,
             crate::mls::GroupKind::Assets,
-        )
+        )?;
+        self.assets_joined(id, snapshot::Joined::External)?;
+        Ok(body)
     }
 
     /// Stores the community's reference list (`GET …/assets?kind=0`), drops every catalog entry
@@ -896,6 +970,7 @@ impl ClientCore {
                     "DELETE FROM app_asset_refs WHERE community_id=?1",
                     [community.as_slice()],
                 )?;
+                snapshot::mark_list_read(c, community)?;
                 for r in &refs {
                     c.execute(
                         "INSERT OR REPLACE INTO app_asset_refs(community_id,blob_id,kind,uploader_user,\

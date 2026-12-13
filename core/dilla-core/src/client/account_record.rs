@@ -875,13 +875,16 @@ pub const SYNCED_SETTINGS: &[&str] = &[
 ];
 /// Key prefixes that sync: a key is the prefix and at least one more byte.
 /// Each names a channel (`notify.mute.channel.`, `notify.channel.`) or a community (the others) by
-/// the lowercase hex of its 16-byte id; ruling R19 adds the notification modes.
+/// the lowercase hex of its 16-byte id; ruling R19 adds the notification modes. Wire 8 adds the
+/// soundboard favourites, `soundboard.fav.<community id hex>.<asset_id hex>` (80 bytes), value
+/// `"1"` or a tombstone (protocol/06 § Section bodies).
 pub const SYNCED_SETTING_PREFIXES: &[&str] = &[
     "notify.mute.channel.",
     "notify.mute.community.",
     "notify.channel.",
     "notify.community.",
     "notify.everyone.community.",
+    "soundboard.fav.",
 ];
 /// The meta key marking a store whose synced preferences were seeded.
 const SETTINGS_SEEDED: &str = "sync_settings_seeded_v1";
@@ -1285,20 +1288,30 @@ type Pruned = (Vec<u8>, (u64, u64));
 /// A body and the stored keys outside its budget.
 type Selected = (Zeroizing<Vec<u8>>, Vec<Pruned>);
 
-/// Whether a synced-prefix setting (a mute or a notification mode) names a channel or community
-/// this device knows (a group whose target or community it is); its id is the lowercase hex of 16
-/// bytes.
+/// Whether a synced-prefix setting (a mute, a notification mode or a soundboard favourite) names a
+/// channel or community this device knows (a group whose target or community it is); its id is the
+/// lowercase hex of 16 bytes. A favourite names its community, then `.` and the sound's `asset_id`
+/// in the same hex.
 fn known_mute(c: &rusqlite::Connection, key: &str) -> Result<bool, StorageError> {
     let channel = ["notify.mute.channel.", "notify.channel."]
         .iter()
         .find_map(|p| key.strip_prefix(p));
+    let favourite = key.strip_prefix("soundboard.fav.").and_then(|rest| {
+        let (community, asset) = rest.split_once('.')?;
+        let asset_hex = asset.len() == 32
+            && asset
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        asset_hex.then_some(community)
+    });
     let community = [
         "notify.mute.community.",
         "notify.community.",
         "notify.everyone.community.",
     ]
     .iter()
-    .find_map(|p| key.strip_prefix(p));
+    .find_map(|p| key.strip_prefix(p))
+    .or(favourite);
     let (column, hex) = match (channel, community) {
         (Some(h), _) => ("target_id", h),
         (None, Some(h)) => ("community_id", h),

@@ -625,6 +625,15 @@ impl ClientCore {
                             merged,
                             Some(&old_devices),
                             &current_devices,
+                        )?;
+                        // Wire 8: an own commit that added devices to an assets group owes them
+                        // one snapshot (`assets_after_commit`, spec § 4).
+                        super::assets::snapshot::note_own_commit(
+                            c,
+                            id,
+                            merged,
+                            &old_devices,
+                            &current_devices,
                         )
                     })?;
                 }

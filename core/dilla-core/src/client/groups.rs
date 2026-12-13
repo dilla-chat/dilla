@@ -824,7 +824,13 @@ impl ClientCore {
                 "an assets group's target is its community",
             ));
         }
-        self.welcomes_apply_kind(welcomes_body, expected, GroupKind::Assets, None)
+        let outcomes =
+            self.welcomes_apply_kind(welcomes_body, expected, GroupKind::Assets, None)?;
+        // Wire 8: a joiner by Welcome waits for its committer's snapshot (spec § 4).
+        for id in super::assets::snapshot::joined_by_welcome(&outcomes)? {
+            self.assets_joined(&id, super::assets::snapshot::Joined::Welcome)?;
+        }
+        Ok(outcomes)
     }
 
     /// Apply server-expected welcomes for a bound native Bot installation. Unlike the general

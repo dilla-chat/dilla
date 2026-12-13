@@ -748,6 +748,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_asset_parked",
             "app_asset_parked_unverified",
             "app_asset_refs",
+            "app_asset_snapshot_rx",
+            "app_asset_state",
             "app_authority",
             "app_authority_known",
             "app_authority_mentionable",

@@ -3251,3 +3251,104 @@ fn after_an_own_upload_below_the_floor_a_copy_lacking_x_sends_it_again() {
         "A sends X again"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Wire 8: soundboard favourites (spec § 6, protocol/06 § Section bodies).
+
+fn fav_key(community: &[u8; 16], asset: &[u8; 16]) -> String {
+    format!("soundboard.fav.{}.{}", hex(community), hex(asset))
+}
+
+/// Gives `core` an active assets group row (kind 4) of `community`, as a member holds.
+fn hold_community(core: &Core, community: &[u8; 16]) {
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 4, ?2, ?2, 2, 1)",
+            rusqlite::params![[0x4au8; 16].as_slice(), community.as_slice()],
+        )
+        .expect("a held group");
+}
+
+/// A favourite syncs, and is applied (tier 1) once its community is known; until then it is
+/// relayed and held. A malformed favourite of a known community is never applied.
+#[test]
+fn favourite_key_is_synced_tier1_for_a_known_community() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let community = [0x6e; 16];
+    let key = fav_key(&community, &[0x7a; 16]);
+    let malformed = format!("soundboard.fav.{}.{}", hex(&community), "7A".repeat(16));
+    assert!(dilla_core::client::synced_setting(&key));
+    let body = settings_body(&[(malformed, NOW_MS, "1"), (key.clone(), NOW_MS, "1")]);
+    let changed = ship(&mut b, &mut a, SETTINGS, 1, &body, NOW_MS + 1)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![],
+        "the community is unknown"
+    );
+    hold_community(&a, &community);
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![(key, Some("1".to_owned()))],
+        "delivered when the server appears"
+    );
+}
+
+/// `"soundboard.fav." + 32 hex + "." + 32 hex` is 80 bytes, inside the 128-byte key cap.
+#[test]
+fn favourite_key_fits_128() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let key = fav_key(&[0xff; 16], &[0xee; 16]);
+    assert_eq!(key.len(), 80);
+    assert!(dilla_core::client::synced_setting(&key));
+    a.core
+        .sync_setting_record(&key, Some("1"), NOW_MS)
+        .expect("a favourite is a synced key");
+}
+
+/// Unstarring writes a tombstone that wins over an older star, and loses to a newer one.
+#[test]
+fn favourite_tombstone_merges_lww() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let community = [0x6e; 16];
+    hold_community(&a, &community);
+    hold_community(&b, &community);
+    let key = fav_key(&community, &[0x7a; 16]);
+    a.core
+        .sync_setting_record(&key, Some("1"), NOW_MS)
+        .expect("A stars it");
+    b.core
+        .sync_setting_record(&key, None, NOW_MS + 10)
+        .expect("B unstars it");
+    let body = b.core.account_section_body(SETTINGS).expect("B's body");
+    let changed = ship(&mut b, &mut a, SETTINGS, 1, &body, NOW_MS + 20)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(changed_settings(&changed), vec![(key.clone(), None)]);
+    // An older star loses; a newer one wins.
+    let changed = a
+        .core
+        .account_section_merge(
+            SETTINGS,
+            &setting_body(&key, NOW_MS + 5, 0, "1"),
+            NOW_MS + 20,
+        )
+        .expect("merge");
+    assert_eq!(changed_settings(&changed), vec![]);
+    let changed = a
+        .core
+        .account_section_merge(
+            SETTINGS,
+            &setting_body(&key, NOW_MS + 30, 0, "1"),
+            NOW_MS + 40,
+        )
+        .expect("merge");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![(key, Some("1".to_owned()))]
+    );
+}
