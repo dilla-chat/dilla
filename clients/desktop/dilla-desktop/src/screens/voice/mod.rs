@@ -312,6 +312,8 @@ pub struct VoiceUi {
     pub state: Arc<AppState>,
     client: Option<Rc<Client>>,
     session: Option<Rc<MediaSession>>,
+    /// The soundboard's player on that session (Task 9): plays the call's sounds and the previews.
+    player: Option<Rc<crate::screens::soundboard::player::Player>>,
     /// The stage's focused stream (focus layout), `None`: the grid.
     pub focused: Option<TileKey>,
     /// The person chose the stage's focus during this call (a click on a tile, Enter on one, Escape or Grid back to the
@@ -566,6 +568,24 @@ pub fn client_of(window: WindowId, cx: &App) -> Option<Rc<Client>> {
 pub fn session_of(window: WindowId, cx: &App) -> Option<Rc<MediaSession>> {
     ui_of(window, cx)?.session.clone()
 }
+
+/// The soundboard player of `window`'s media session (its previews: [`Player::preview`]).
+///
+/// [`Player::preview`]: crate::screens::soundboard::player::Player::preview
+pub fn player_of(
+    window: WindowId,
+    cx: &App,
+) -> Option<Rc<crate::screens::soundboard::player::Player>> {
+    ui_of(window, cx)?.player.clone()
+}
+
+/// Tests (the `testing` feature): every media session started from here plays its soundboard sounds into this sink
+/// (a recording one) instead of the call's speaker ([`MediaSession::start_with_sink`]).
+#[cfg(feature = "testing")]
+pub struct TestSoundSink(pub dilla_media::playout::PlayoutSink);
+
+#[cfg(feature = "testing")]
+impl gpui::Global for TestSoundSink {}
 
 /// The window whose call is this device's (one call per device), else the active window: where the app-wide mute and
 /// deafen keys act.
@@ -1407,13 +1427,26 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         let host = cx
             .try_global::<AudioHostChoice>()
             .map_or_else(dilla_media::devices::system, |h| h.0.clone());
-        let session = MediaSession::start_on(client, sources, host)
+        #[cfg(feature = "testing")]
+        let started = match cx.try_global::<TestSoundSink>() {
+            Some(sink) => MediaSession::start_with_sink(client, sources, host, sink.0.clone()),
+            None => MediaSession::start_on(client, sources, host),
+        };
+        #[cfg(not(feature = "testing"))]
+        let started = MediaSession::start_on(client, sources, host);
+        let session = started
             .map(Rc::new)
             .map_err(|e| log::warn!("voice: no media session: {e}"))
             .ok();
+        let player = session
+            .as_ref()
+            .map(|s| Rc::new(crate::screens::soundboard::player::Player::start(client, s)));
         let ui = ui_mut(window, cx);
         ui.client = Some(client.clone());
+        // The old player stops following before its session goes.
+        ui.player = None;
         ui.session = session;
+        ui.player = player;
         ui.told_in_call = None;
         ui.told_roster = None;
     }

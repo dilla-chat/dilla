@@ -10,6 +10,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# The recording `PlayoutSink` (`PlayoutSink::recording`, soundboard Task 9): a working sink that also logs every call, for
+# dilla-desktop's soundboard tests. Never in a shipping build.
+testing = []
+
 [dependencies]
 dilla-core = { path = "../../../core/dilla-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

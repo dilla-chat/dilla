@@ -466,6 +466,183 @@ pub enum Command {
     /// The window's call ended (the person left, or was taken out): no start kept from before runs any more, not even in
     /// a rejoin of the same call id.
     Forget,
+    /// The soundboard's player (soundboard Task 9): runs at once in the call that runs, through its [`SoundFeeder`].
+    /// Never kept: one that reaches the session outside a call is dropped, so a play answered after a leave starts
+    /// nothing, in this call or the next.
+    Sound(SoundCommand),
+}
+
+/// What the soundboard's player asks of the call's speaker mix ([`Command::Sound`]). Each sound is a source of the
+/// call's own `PlayoutSink`, so it goes out through the output stream the call already has and never reaches the call
+/// as media (see [`SoundFeeder`]).
+#[derive(Clone, Debug)]
+pub enum SoundCommand {
+    /// Plays `samples` (48 kHz mono) as `source`, replacing what that source plays.
+    Play { source: String, samples: Arc<[i16]> },
+    /// Stops `source` at once.
+    Stop { source: String },
+    /// Stops every sound at once.
+    StopAll,
+    /// The soundboard slider: every sound plays at this gain (0.0 to 1.0).
+    Gain(f32),
+}
+
+/// The gain group every sound is in: the soundboard slider is its gain, and no person's volume applies.
+pub const SOUND_GROUP: &str = "soundboard";
+/// What the feeder pushes at a time: 10 ms at 48 kHz.
+pub const SOUND_FRAME: usize = 480;
+/// How often the call's loop feeds the playing sounds.
+pub const SOUND_TICK: std::time::Duration = std::time::Duration::from_millis(10);
+/// How far ahead of the speaker each sound is queued: 100 ms at 48 kHz, so a loop held up for less loses nothing, and
+/// half the sink's 200 ms cap, so the cap never cuts a sound short.
+pub const SOUND_LEAD: usize = 4_800;
+
+/// One playing sound: its samples and how far they are queued.
+struct SoundFeed {
+    samples: Arc<[i16]>,
+    sent: usize,
+    started: Instant,
+}
+
+/// The call's soundboard sounds (plan R10): each is fed to the call's `PlayoutSink` in [`SOUND_FRAME`]s, kept
+/// [`SOUND_LEAD`] ahead of the speaker by the wall clock, so the sink's 200 ms queue cap never truncates a 10 s clip.
+/// One per call: made from [`dilla_media::Call::playout`] when the call joins and ended with it ([`SoundFeeder::end`]).
+///
+/// The sink is the call's own speaker mix: the one output stream of this process, which share audio never captures
+/// (`dilla_media::app_audio`'s own-process exclusion) and which the echo canceller takes as its render reference. The
+/// feeder opens no device and touches no capture, so a sound is never sent as call media.
+pub struct SoundFeeder {
+    sink: dilla_media::playout::PlayoutSink,
+    sounds: HashMap<String, SoundFeed>,
+}
+
+impl SoundFeeder {
+    pub fn new(sink: dilla_media::playout::PlayoutSink) -> Self {
+        Self {
+            sink,
+            sounds: HashMap::new(),
+        }
+    }
+
+    /// Runs one of the player's commands at `now`.
+    pub fn apply(&mut self, command: SoundCommand, now: Instant) {
+        match command {
+            SoundCommand::Play { source, samples } => {
+                self.stop(&source);
+                if samples.is_empty() {
+                    return;
+                }
+                // Sounds take free slots and never evict a voice: with none free the play is skipped.
+                if self.sink.sources() >= dilla_media::playout::SLOTS {
+                    log::info!("soundboard: a sound was skipped: no free playout slot");
+                    return;
+                }
+                self.sink.group(&source, SOUND_GROUP);
+                self.sounds.insert(
+                    source.clone(),
+                    SoundFeed {
+                        samples,
+                        sent: 0,
+                        started: now,
+                    },
+                );
+                self.feed(now);
+            }
+            SoundCommand::Stop { source } => self.stop(&source),
+            SoundCommand::StopAll => self.stop_all(),
+            SoundCommand::Gain(gain) => self.sink.set_gain(SOUND_GROUP, gain),
+        }
+    }
+
+    fn stop(&mut self, source: &str) {
+        if self.sounds.remove(source).is_some() {
+            self.sink.remove(source);
+        }
+    }
+
+    fn stop_all(&mut self) {
+        for source in self.sounds.keys() {
+            self.sink.remove(source);
+        }
+        self.sounds.clear();
+    }
+
+    /// Queues what is due of every sound at `now`; a sound that has played out gives its slot back.
+    pub fn feed(&mut self, now: Instant) {
+        let sink = &self.sink;
+        self.sounds.retain(|source, feed| {
+            let played = (now.saturating_duration_since(feed.started).as_secs_f64()
+                * f64::from(dilla_media::noise::RATE)) as usize;
+            let len = feed.samples.len();
+            let due = played.saturating_add(SOUND_LEAD).min(len);
+            while feed.sent < due {
+                let end = (feed.sent + SOUND_FRAME).min(due);
+                sink.push(source, &feed.samples[feed.sent..end]);
+                feed.sent = end;
+            }
+            // Removed only once the speaker has had the last frame (a remove empties what is still queued).
+            let done = feed.sent >= len && played >= len + SOUND_LEAD;
+            if done {
+                sink.remove(source);
+            }
+            !done
+        });
+    }
+
+    /// No sound is playing.
+    pub fn is_idle(&self) -> bool {
+        self.sounds.is_empty()
+    }
+
+    /// The sources playing now.
+    pub fn playing(&self) -> BTreeSet<String> {
+        self.sounds.keys().cloned().collect()
+    }
+
+    /// The call ends: every sound stops at once ([`SoundCommand::StopAll`]) and the feeder goes with it.
+    pub fn end(mut self) {
+        self.stop_all();
+    }
+}
+
+/// The devices whose user plays a sound in this device's call at `now` (spec § 6: the speaking ring is driven from the
+/// accepted play for the clip's length, not from a level), and when the first of those sounds ends.
+pub fn sound_ring(s: &AppState, now: Instant) -> (BTreeSet<DeviceId>, Option<Instant>) {
+    let mut ring = BTreeSet::new();
+    let mut next: Option<Instant> = None;
+    let Some(channel) = s.voice.call.channel else {
+        return (ring, next);
+    };
+    let participants = s.voice.participants(channel);
+    for (user, playing) in &s.soundboard.playing {
+        let end = playing.started + playing.duration;
+        if now >= end {
+            continue;
+        }
+        let devices: Vec<DeviceId> = participants
+            .iter()
+            .filter(|p| p.user_id == *user)
+            .map(|p| p.device_id)
+            .collect();
+        if devices.is_empty() {
+            continue;
+        }
+        ring.extend(devices);
+        next = Some(next.map_or(end, |n| n.min(end)));
+    }
+    (ring, next)
+}
+
+/// [`speaking_set`] with the devices whose sound is playing ([`sound_ring`]) lit as well, this device's own included.
+pub fn speaking_with_sounds(
+    remote: &BTreeSet<String>,
+    own: Option<DeviceId>,
+    own_on: bool,
+    sounds: &BTreeSet<DeviceId>,
+) -> BTreeSet<DeviceId> {
+    let mut set = speaking_set(remote, own, own_on);
+    set.extend(sounds.iter().copied());
+    set
 }
 
 /// Which of the kept commands a newer one replaces ([`Pending`]).
@@ -486,7 +663,7 @@ impl Command {
         match self {
             Command::Share(_, _, _, call) | Command::AppAudio(_, call) => *call,
             Command::ShareScreen { call, .. } | Command::Quality(_, call) => Some(*call),
-            Command::WindowSound(..) | Command::Forget => None,
+            Command::WindowSound(..) | Command::Forget | Command::Sound(_) => None,
         }
     }
 
@@ -506,7 +683,7 @@ impl Command {
             Command::Quality(..) => Slot::Quality,
             Command::AppAudio(..) => Slot::AppAudio,
             Command::WindowSound(token, _) => Slot::WindowSound(*token),
-            Command::Forget => return None,
+            Command::Forget | Command::Sound(_) => return None,
         })
     }
 }
@@ -531,6 +708,8 @@ impl Pending {
                 return;
             }
             Command::WindowSound(token, _) if !self.starts(token) => return,
+            // A sound outside its call is dropped (it never carries into a later one).
+            Command::Sound(_) => return,
             _ => {}
         }
         self.cancel(&command);
@@ -843,6 +1022,33 @@ impl MediaSession {
         sources: SourceFactory,
         host: Arc<dyn AudioHost>,
     ) -> std::io::Result<MediaSession> {
+        Self::start_inner(
+            client,
+            sources,
+            host,
+            #[cfg(feature = "testing")]
+            None,
+        )
+    }
+
+    /// Tests (the `testing` feature): as [`start_on`](MediaSession::start_on), with every call's soundboard sounds
+    /// played into `sink` (a recording one, `PlayoutSink::recording`) instead of the call's speaker.
+    #[cfg(feature = "testing")]
+    pub fn start_with_sink(
+        client: &Client,
+        sources: SourceFactory,
+        host: Arc<dyn AudioHost>,
+        sink: dilla_media::playout::PlayoutSink,
+    ) -> std::io::Result<MediaSession> {
+        Self::start_inner(client, sources, host, Some(sink))
+    }
+
+    fn start_inner(
+        client: &Client,
+        sources: SourceFactory,
+        host: Arc<dyn AudioHost>,
+        #[cfg(feature = "testing")] sound_sink: Option<dilla_media::playout::PlayoutSink>,
+    ) -> std::io::Result<MediaSession> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("dilla-call")
@@ -877,6 +1083,8 @@ impl MediaSession {
             closed,
             #[cfg(feature = "test-hooks")]
             held,
+            #[cfg(feature = "testing")]
+            sound_sink,
         };
         let task = runtime.spawn(run(ctx, rx));
         Ok(MediaSession {
@@ -954,6 +1162,22 @@ impl MediaSession {
         if let Some(commands) = &self.commands {
             let _ = commands.send(command);
         }
+    }
+
+    /// Where the soundboard's player sends its [`SoundCommand`]s ([`SoundSender`]); `None` once the session is dropping.
+    pub fn sound_sender(&self) -> Option<SoundSender> {
+        self.commands.clone().map(SoundSender)
+    }
+
+    /// Runs `task` on the session's runtime (the soundboard's player follows the client's sound events there); `None`
+    /// for a session without one (a recording session in tests). The task ends with the runtime at the latest.
+    pub fn spawn(
+        &self,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        self.running
+            .as_ref()
+            .map(|(runtime, _)| runtime.spawn(task))
     }
 
     /// Starts or stops the camera, or stops the screen share ([`MediaSession::share_screen`] starts one). A start runs in
@@ -1058,6 +1282,16 @@ impl MediaSession {
     }
 }
 
+/// The soundboard player's way into the session: cheap to clone, `Send`, usable from any thread.
+#[derive(Clone)]
+pub struct SoundSender(mpsc::UnboundedSender<Command>);
+
+impl SoundSender {
+    pub fn send(&self, command: SoundCommand) {
+        let _ = self.0.send(Command::Sound(command));
+    }
+}
+
 impl Drop for MediaSession {
     /// Leaves the call the way a leave does, not by tearing its runtime down under it. Dropping the runtime cancelled the
     /// call's task: the `Call` was dropped on a runtime that was shutting down, so its room was never closed and its
@@ -1144,6 +1378,10 @@ struct Ctx {
     /// Test hook ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     held: watch::Receiver<bool>,
+    /// Tests (the `testing` feature): the sink every call's sounds go to instead of the call's own speaker
+    /// ([`MediaSession::start_with_sink`]).
+    #[cfg(feature = "testing")]
+    sound_sink: Option<dilla_media::playout::PlayoutSink>,
 }
 
 /// Whether a call's media is live in the session: from the start of a join until the call's media ended (or the join
@@ -1264,6 +1502,15 @@ impl Ctx {
             room_closes: self.room_closes.clone(),
             ..call_options(self.values())
         }
+    }
+
+    /// Where `call`'s sounds play: its own speaker mix (or, in tests, the session's override).
+    fn sound_sink(&self, call: &Call) -> Option<dilla_media::playout::PlayoutSink> {
+        #[cfg(feature = "testing")]
+        if let Some(sink) = &self.sound_sink {
+            return Some(sink.clone());
+        }
+        call.playout()
     }
 }
 
@@ -1559,6 +1806,13 @@ async fn in_call(
     let mut sound = AppSoundSlot::default();
     let (opened_tx, mut opened) = mpsc::unbounded_channel::<Opened>();
     let mut gained = std::collections::BTreeMap::new();
+    // The soundboard's sounds play into the call's own speaker mix, fed from this loop (plan R10); none without playout.
+    let mut sounds = ctx.sound_sink(&call).map(SoundFeeder::new);
+    let mut sound_tick = tokio::time::interval(SOUND_TICK);
+    sound_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // The devices whose sound plays (their ring lights for the clip's length), and when the first of those ends.
+    let mut sound_lit: BTreeSet<DeviceId> = BTreeSet::new();
+    let mut sound_ends: Option<Instant> = None;
     // The loop is cancelled outright when the session is dropped: whatever an arm was awaiting (a share being
     // published, an answer from the client) is let go, as a dropped runtime let it go, and the call's media ends at
     // once below.
@@ -1592,10 +1846,25 @@ async fn in_call(
             // Task 5: this device speaks only while its microphone sends; a mute, deafen, pause or released key takes
             // its speaking away at once, not at the next level.
             own_sending = own_gate(&s, ctx.ptt_mode());
+            let (lit, ends) = sound_ring(&s, Instant::now());
+            sound_ends = ends;
+            let lit_changed = lit != sound_lit;
+            sound_lit = lit;
             if !own_sending && own_on {
                 own_on = false;
-                ctx.voice
-                    .set_speaking(speaking_set(&remote_speaking, own, own_on));
+                ctx.voice.set_speaking(speaking_with_sounds(
+                    &remote_speaking,
+                    own,
+                    own_on,
+                    &sound_lit,
+                ));
+            } else if lit_changed {
+                ctx.voice.set_speaking(speaking_with_sounds(
+                    &remote_speaking,
+                    own,
+                    own_on,
+                    &sound_lit,
+                ));
             }
             // The per-person volumes (the stage's person menu writes them, which wakes this loop as a mode switch does).
             let now = gains(&ctx.values(), &s);
@@ -1637,7 +1906,7 @@ async fn in_call(
                         audio_peers.retain(|d| Some(*d) != own);
                         publish_peers(ctx, &sfu_peers, &audio_peers, &video_peers, &screen_peers);
                         remote_speaking = speaking.update(&heard, Instant::now());
-                        ctx.voice.set_speaking(speaking_set(&remote_speaking, own, own_on));
+                        ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                     }
                 }
                 // Task 5, 8: this device's own level, one per 20 ms sent, read when it changes (no tick). The set is
@@ -1648,7 +1917,7 @@ async fn in_call(
                         let on = own_speaking.update(rms, own_sending, Instant::now());
                         if on != own_on {
                             own_on = on;
-                            ctx.voice.set_speaking(speaking_set(&remote_speaking, own, own_on));
+                            ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                         }
                     }
                 }
@@ -1727,9 +1996,27 @@ async fn in_call(
                 // A command for another call (the one a move goes to, pressed there while this call's loop still ran) is
                 // kept for it.
                 // A stop applies at once to whatever share runs, and cancels any kept start of its kind.
+                // A sound's play went out or ended: the next pass reads the ring again and lights or darkens it.
+                () = async {
+                    match sound_ends {
+                        Some(end) => tokio::time::sleep_until(tokio::time::Instant::from_std(end)).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+                _ = sound_tick.tick(), if sounds.as_ref().is_some_and(|f| !f.is_idle()) => {
+                    if let Some(feeder) = sounds.as_mut() {
+                        feeder.feed(Instant::now());
+                    }
+                }
                 cmd = commands.recv() => match cmd {
                     None => break,
                     Some(Command::Forget) => pending.keep(Command::Forget),
+                    // The player's sounds run at once in this call (never kept for another).
+                    Some(Command::Sound(c)) => {
+                        if let Some(feeder) = sounds.as_mut() {
+                            feeder.apply(c, Instant::now());
+                        }
+                    }
                     Some(c) if c.is_stop() => {
                         pending.cancel(&c);
                         handle_command(ctx, &call, &mut opens, &opened_tx, &mut sound, c).await;
@@ -1798,6 +2085,10 @@ async fn in_call(
         biased;
         () = session_closed(ctx.closed.clone()) => {}
         () = session => {}
+    }
+    // Every sound stops with the call, and its feeder goes: none outlives the call or reaches the next one.
+    if let Some(feeder) = sounds.take() {
+        feeder.end();
     }
     // Shares still opening let their sources go now, not after the room's close.
     drop(opened);
@@ -1869,8 +2160,8 @@ async fn handle_command(
         Command::WindowSound(token, app) => {
             perform(ctx, call, sound.window_found(token, app)).await;
         }
-        // The kept starts already went (the loop's own `Pending`).
-        Command::Forget => {}
+        // The kept starts already went (the loop's own `Pending`); a sound is never kept, and the loop runs one itself.
+        Command::Forget | Command::Sound(_) => {}
         Command::Quality(options, _) => {
             if ctx.states.borrow().voice.share.screen
                 && let Err(e) = call.configure_video(ShareKind::Screen, options).await
@@ -2795,6 +3086,7 @@ mod tests {
                 Command::AppAudio(_, call) => ("sound", byte(call)),
                 Command::WindowSound(token, _) => ("window", *token),
                 Command::Forget => ("forget", 0),
+                Command::Sound(_) => ("sound-command", 0),
             })
             .collect()
     }
@@ -4416,5 +4708,215 @@ mod tests {
             "{log:?}"
         );
         assert_eq!(log.last(), Some(&Ev::Start(CameraStart::Idle)));
+    }
+}
+
+/// The soundboard's feeder and ring (Task 9), named so the `soundboard` test filter runs them (pre-flight F15).
+#[cfg(all(test, feature = "testing"))]
+mod soundboard_feed {
+    use super::*;
+    use dilla_client::features::soundboard::{AssetId, PlayId};
+    use dilla_client::state::soundboard::Playing;
+    use dilla_client::state::voice::VoiceParticipant;
+    use dilla_client::state::{ChannelId, UserId};
+    use dilla_media::playout::{PlayoutSink, SinkCall};
+    use std::time::Duration;
+
+    fn clip(len: usize) -> Arc<[i16]> {
+        Arc::from(vec![500i16; len])
+    }
+
+    fn play(source: &str, len: usize) -> SoundCommand {
+        SoundCommand::Play {
+            source: source.into(),
+            samples: clip(len),
+        }
+    }
+
+    fn pushed(calls: &[SinkCall], source: &str) -> usize {
+        calls
+            .iter()
+            .filter_map(|c| match c {
+                SinkCall::Push { source: s, samples } if s == source => Some(*samples),
+                _ => None,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_ten_second_sound_is_fed_in_frames_ahead_of_the_speaker_and_never_cut() {
+        let (sink, recorder) = PlayoutSink::recording();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.apply(play("sound:a", 480_000), t0);
+        // At once: the lead, in 10 ms frames.
+        let calls = recorder.calls();
+        assert_eq!(pushed(&calls, "sound:a"), SOUND_LEAD);
+        assert!(calls.iter().all(|c| match c {
+            SinkCall::Push { samples, .. } => *samples == SOUND_FRAME,
+            _ => true,
+        }));
+        // Fed by the clock: never more than the lead ahead of what has played, so the sink's 200 ms cap never drops any.
+        let mut ms = 0u64;
+        while !feeder.is_idle() {
+            ms += 10;
+            let now = t0 + Duration::from_millis(ms);
+            feeder.feed(now);
+            let played = (ms as usize * 48).min(480_000);
+            let sent = pushed(&recorder.calls(), "sound:a");
+            assert!(sent <= (played + SOUND_LEAD).min(480_000), "{ms} ms");
+            assert!(ms < 11_000, "the feeder never finished");
+        }
+        assert_eq!(pushed(&recorder.calls(), "sound:a"), 480_000);
+        // Played out, its slot is given back.
+        assert_eq!(
+            recorder.calls().last(),
+            Some(&SinkCall::Remove("sound:a".into()))
+        );
+        assert_eq!(sink.sources(), 0);
+    }
+
+    #[test]
+    fn no_free_slot_skips() {
+        let (sink, recorder) = PlayoutSink::recording();
+        for i in 0..dilla_media::playout::SLOTS {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let before = recorder.calls().len();
+        feeder.apply(play("sound:a", 4_800), Instant::now());
+        assert_eq!(recorder.calls().len(), before, "nothing reaches the sink");
+        assert!(feeder.is_idle());
+        // A voice is never evicted for it.
+        assert_eq!(sink.sources(), dilla_media::playout::SLOTS);
+        // With a slot free again (the speaker emptied it), the next play plays.
+        sink.remove("voice0");
+        sink.mix(&mut [0; 16]);
+        feeder.apply(play("sound:a", 4_800), Instant::now());
+        assert!(!feeder.is_idle());
+        assert!(recorder.calls().contains(&SinkCall::Group {
+            source: "sound:a".into(),
+            group: SOUND_GROUP.into()
+        }));
+    }
+
+    #[test]
+    fn leaving_the_call_stops_every_sound_and_its_feeder() {
+        let (sink, recorder) = PlayoutSink::recording();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let now = Instant::now();
+        feeder.apply(play("sound:a", 480_000), now);
+        feeder.apply(play("sound:b", 480_000), now);
+        feeder.apply(play("sound:preview", 480_000), now);
+        assert_eq!(sink.sources(), 3);
+        // The call's end: every sound stops at once and the feeder goes (`end` takes it).
+        feeder.end();
+        let mut removed: Vec<String> = recorder
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                SinkCall::Remove(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        removed.sort();
+        assert_eq!(removed, vec!["sound:a", "sound:b", "sound:preview"]);
+        assert_eq!(sink.sources(), 0);
+        let after = recorder.calls().len();
+        // A play answered after the leave reaches the session outside any call: it is never kept, so it starts nothing
+        // now and nothing in the next call.
+        let mut pending = Pending::default();
+        pending.keep(Command::Sound(play("sound:a", 4_800)));
+        pending.keep(Command::Sound(SoundCommand::StopAll));
+        assert!(pending.take_for([1; 16]).is_empty());
+        assert!(pending.0.is_empty());
+        assert_eq!(
+            recorder.calls().len(),
+            after,
+            "the old call's sink hears nothing more"
+        );
+        // The next call's feeder starts empty, on its own sink.
+        let (next_sink, next) = PlayoutSink::recording();
+        let next_feeder = SoundFeeder::new(next_sink);
+        assert!(next_feeder.is_idle());
+        assert!(next.calls().is_empty());
+        // A sound command is not a share command: it names no call and is never a stop the loop keeps.
+        let c = Command::Sound(SoundCommand::StopAll);
+        assert!(c.call().is_none() && !c.is_stop() && c.slot().is_none());
+    }
+
+    #[test]
+    fn playing_sound_lights_the_senders_ring_for_its_length() {
+        let alice = UserId([0xa1; 16]);
+        let bob = UserId([0xb0; 16]);
+        let me = UserId([0xee; 16]);
+        let (alice_dev, bob_dev, own_dev) =
+            (DeviceId([1; 16]), DeviceId([2; 16]), DeviceId([3; 16]));
+        let channel = ChannelId([9; 16]);
+        let mut s = AppState::default();
+        s.voice.call.channel = Some(channel);
+        s.voice.place(
+            channel,
+            Some([9; 16]),
+            vec![
+                VoiceParticipant {
+                    user_id: alice,
+                    device_id: alice_dev,
+                    flags: 0,
+                    own: false,
+                },
+                VoiceParticipant {
+                    user_id: bob,
+                    device_id: bob_dev,
+                    flags: 0,
+                    own: false,
+                },
+                VoiceParticipant {
+                    user_id: me,
+                    device_id: own_dev,
+                    flags: 0,
+                    own: true,
+                },
+            ],
+        );
+        let t0 = Instant::now();
+        let playing = |ms: u64| Playing {
+            play_id: PlayId([1; 16]),
+            asset: AssetId([2; 16]),
+            started: t0,
+            duration: Duration::from_millis(ms),
+        };
+        s.soundboard.playing.insert(alice, playing(2_000));
+        s.soundboard.playing.insert(me, playing(500));
+        // Both rings light, until the first sound's end.
+        let (ring, next) = sound_ring(&s, t0 + Duration::from_millis(100));
+        assert_eq!(ring, BTreeSet::from([alice_dev, own_dev]));
+        assert_eq!(next, Some(t0 + Duration::from_millis(500)));
+        // Merged into the speaking set: the own device lights for its sound though its microphone is quiet.
+        let remote = BTreeSet::from([bob_dev
+            .0
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()]);
+        assert_eq!(
+            speaking_with_sounds(&remote, Some(own_dev), false, &ring),
+            BTreeSet::from([alice_dev, bob_dev, own_dev])
+        );
+        // Past the own sound's length only the sender still playing lights.
+        let (ring, next) = sound_ring(&s, t0 + Duration::from_millis(600));
+        assert_eq!(ring, BTreeSet::from([alice_dev]));
+        assert_eq!(next, Some(t0 + Duration::from_millis(2_000)));
+        // Past every length: dark, and nothing more to wait for.
+        assert_eq!(
+            sound_ring(&s, t0 + Duration::from_millis(2_000)),
+            (BTreeSet::new(), None)
+        );
+        // A stop takes the entry away: dark at once.
+        s.soundboard.playing.remove(&alice);
+        assert!(sound_ring(&s, t0).0.contains(&own_dev));
+        assert!(!sound_ring(&s, t0).0.contains(&alice_dev));
+        // Outside a call nothing lights.
+        s.voice.call.channel = None;
+        assert_eq!(sound_ring(&s, t0), (BTreeSet::new(), None));
     }
 }

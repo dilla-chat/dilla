@@ -15,6 +15,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::MediaError;
 use crate::noise::{FRAME_SAMPLES, RATE};
+use crate::resample::{Linear, SCRATCH};
 
 #[cfg(any(test, target_os = "linux"))]
 mod linux;
@@ -1008,48 +1009,6 @@ pub(crate) fn lost_kind(kind: cpal::ErrorKind, message: &str) -> bool {
             .any(|w| m.contains(w))
         }
         _ => false,
-    }
-}
-
-/// A streaming linear resampler (mono). Voice-grade; the common case (48 kHz devices) bypasses it.
-struct Linear {
-    step: f64,
-    pos: f64,
-    last: f32,
-    /// Scratch, reserved once: a callback never allocates unless the device delivers more than
-    /// [`SCRATCH`] samples at once.
-    buf: Vec<f32>,
-}
-
-/// Samples reserved per real-time scratch buffer (about 170 ms at 48 kHz).
-const SCRATCH: usize = 8192;
-
-impl Linear {
-    fn new(from: u32, to: u32) -> Self {
-        Self {
-            step: f64::from(from) / f64::from(to),
-            pos: 0.0,
-            last: 0.0,
-            buf: Vec::with_capacity(SCRATCH),
-        }
-    }
-
-    fn run(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        self.buf.clear();
-        self.buf.push(self.last);
-        self.buf.extend_from_slice(input);
-        let buf = &self.buf;
-        loop {
-            let i = self.pos as usize;
-            if i + 1 >= buf.len() {
-                break;
-            }
-            let frac = (self.pos - i as f64) as f32;
-            out.push(buf[i] + (buf[i + 1] - buf[i]) * frac);
-            self.pos += self.step;
-        }
-        self.pos -= (buf.len() - 1) as f64;
-        self.last = buf[buf.len() - 1];
     }
 }
 

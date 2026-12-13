@@ -42,8 +42,9 @@ use crate::{MediaEvent, Side};
 /// The most a source may queue: 200 ms. A source that delivers faster than the device plays (a
 /// burst after a stall) loses its oldest samples instead of adding delay.
 const MAX_QUEUED: usize = RATE as usize / 5;
-/// How many remote sources can play at once; one more is dropped with a warning.
-const SLOTS: usize = 16;
+/// How many remote sources can play at once; one more is dropped with a warning. The soundboard skips a sound when
+/// [`PlayoutSink::sources`] reaches it.
+pub const SLOTS: usize = 16;
 /// The mixing step: the callback works in chunks of this size on the stack.
 const CHUNK: usize = 1024;
 /// How often the worker moves the render reference into the APM and reads the stream's latency.
@@ -99,6 +100,40 @@ impl Keys {
 #[derive(Clone)]
 pub struct PlayoutSink {
     pool: Arc<Pool>,
+    /// The recording sink's log ([`PlayoutSink::recording`]); `None` for every other sink.
+    #[cfg(any(test, feature = "testing"))]
+    recorder: Option<Recorder>,
+}
+
+/// One call a recording sink saw ([`PlayoutSink::recording`]).
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Debug, PartialEq)]
+pub enum SinkCall {
+    /// [`PlayoutSink::push`] of `samples` samples.
+    Push { source: String, samples: usize },
+    /// [`PlayoutSink::remove`].
+    Remove(String),
+    /// [`PlayoutSink::group`].
+    Group { source: String, group: String },
+    /// [`PlayoutSink::set_gain`], with the gain as asked (before the clamp).
+    Gain { group: String, gain: f32 },
+}
+
+/// The log of a recording sink: every call, in order. Cheap to clone; clones share the log.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Default)]
+pub struct Recorder(Arc<Mutex<Vec<SinkCall>>>);
+
+#[cfg(any(test, feature = "testing"))]
+impl Recorder {
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<SinkCall> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn log(&self, call: SinkCall) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
 }
 
 impl Default for PlayoutSink {
@@ -116,13 +151,39 @@ impl Default for PlayoutSink {
                 keys: Mutex::new(Keys::default()),
                 deafened: AtomicBool::new(false),
             }),
+            #[cfg(any(test, feature = "testing"))]
+            recorder: None,
         }
     }
 }
 
 impl PlayoutSink {
+    /// Tests: a working sink (it mixes as any other) that also logs every [`push`](Self::push),
+    /// [`remove`](Self::remove), [`group`](Self::group) and [`set_gain`](Self::set_gain) to the [`Recorder`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn recording() -> (PlayoutSink, Recorder) {
+        let recorder = Recorder::default();
+        let sink = PlayoutSink {
+            recorder: Some(recorder.clone()),
+            ..PlayoutSink::default()
+        };
+        (sink, recorder)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn record(&self, call: impl FnOnce() -> SinkCall) {
+        if let Some(r) = &self.recorder {
+            r.log(call());
+        }
+    }
+
     /// Queues 48 kHz mono samples of one remote source (any stable key: device and track).
     pub fn push(&self, source: &str, samples: &[i16]) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Push {
+            source: source.to_owned(),
+            samples: samples.len(),
+        });
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         let index = match keys.slots.get(source) {
             Some(i) => *i,
@@ -155,6 +216,8 @@ impl PlayoutSink {
     /// Forgets a source (its track ended): its slot is emptied by the device callback and then
     /// free again.
     pub fn remove(&self, source: &str) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Remove(source.to_owned()));
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         keys.refused.remove(source);
         if let Some(i) = keys.slots.remove(source) {
@@ -167,6 +230,11 @@ impl PlayoutSink {
     /// Puts `source` in the gain group `group` (a person's voice or their stream's sound, any stable
     /// key): it plays at that group's gain from now on.
     pub fn group(&self, source: &str, group: &str) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Group {
+            source: source.to_owned(),
+            group: group.to_owned(),
+        });
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         keys.groups.insert(source.to_owned(), group.to_owned());
         let gain = keys.gain_of(source);
@@ -180,6 +248,11 @@ impl PlayoutSink {
     /// Plays every source of `group` at `gain` (0 is silence, 1 as received, at most [`MAX_GAIN`]):
     /// the per-person volume (call/volume.ts `gainOf`).
     pub fn set_gain(&self, group: &str, gain: f32) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Gain {
+            group: group.to_owned(),
+            gain,
+        });
         let gain = if gain.is_finite() {
             gain.clamp(0.0, MAX_GAIN)
         } else {
@@ -590,5 +663,47 @@ impl Drop for Speaker {
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_sink_logs_every_call_in_order() {
+        let (sink, recorder) = PlayoutSink::recording();
+        sink.group("sound:ab", "soundboard");
+        sink.set_gain("soundboard", 0.8);
+        sink.push("sound:ab", &[1000; 480]);
+        sink.remove("sound:ab");
+        assert_eq!(
+            recorder.calls(),
+            vec![
+                SinkCall::Group {
+                    source: "sound:ab".into(),
+                    group: "soundboard".into()
+                },
+                SinkCall::Gain {
+                    group: "soundboard".into(),
+                    gain: 0.8
+                },
+                SinkCall::Push {
+                    source: "sound:ab".into(),
+                    samples: 480
+                },
+                SinkCall::Remove("sound:ab".into()),
+            ]
+        );
+        // A working sink: what is pushed is mixed, at its group's gain.
+        let (sink, _) = PlayoutSink::recording();
+        sink.group("a", "g");
+        sink.set_gain("g", 0.5);
+        sink.push("a", &[1000; 4]);
+        let mut out = [0i16; 4];
+        sink.mix(&mut out);
+        assert_eq!(out, [500; 4]);
+        // A plain sink has no recorder.
+        assert!(PlayoutSink::default().recorder.is_none());
     }
 }
