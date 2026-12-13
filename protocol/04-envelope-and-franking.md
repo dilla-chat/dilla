@@ -378,8 +378,10 @@ An envelope refused at decoding is dropped whole, never logged with ids.
    arrive: until the reference list it reads holds `blob_id` confirmed (a record whose reference
    is missing or unconfirmed waits for the next read, and is dropped if that read still lacks a
    confirmed reference), or until the uploader's validated device-list history arrives when the
-   cached list does not name `uploader_device`. A record whose signature does not verify under the
-   uploader device's current leaf key waits only as the one such record of its `blob_id`.
+   cached list does not name `uploader_device`. Waiting records are bounded per MLS sender (the
+   device whose message carried them), never per the `uploader_device` a record names: a record
+   whose signature does not verify under the uploader device's current leaf key waits only as its
+   sender's one such record for that `blob_id`, and no sender's record displaces another's.
 3. A **remove** is a hint: the receiver re-reads the reference list and drops every catalog entry
    whose `blob_id` has no live reference. A forged remove therefore removes nothing.
 4. **One entry per `blob_id`.** The receiver refuses a second record naming a `blob_id` or an

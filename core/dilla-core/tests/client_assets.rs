@@ -1083,3 +1083,129 @@ fn unverified_variants_do_not_fill_the_parking_cap() {
     apply(&mut alice, &relay);
     assert_eq!(parked(&alice), 1 + 64);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 2: parking is keyed on the MLS-authenticated sender.
+
+/// A second fixture member joined to the assets group; Bob merges the join.
+fn join_member(
+    relay: &mut Relay,
+    alice: &mut Core,
+    bob: &mut RawPeer,
+    user: u8,
+    device: u8,
+) -> RawPeer {
+    let mut peer = RawPeer::new(user, device);
+    let seq = peer.join_external_as(relay, &assets_binding());
+    alice.sync(relay);
+    bob.apply_commit(relay, seq);
+    peer
+}
+
+/// The parked rows' MLS sender devices and record hashes, in a stable order.
+fn parked_rows(alice: &Core) -> Vec<([u8; 16], Vec<u8>)> {
+    let guard = alice.probe.lock().expect("lock");
+    let mut stmt = guard
+        .prepare("SELECT sender_device,record_hash FROM app_asset_parked ORDER BY sender_device,record_hash")
+        .expect("prepare");
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+fn snapshot(records: Vec<AssetRecord>) -> AssetOp {
+    AssetOp::Snapshot {
+        epoch: 1,
+        part: 0,
+        parts: 1,
+        records,
+    }
+}
+
+/// N2: Carol's unsigned records for Bob's blob never evict Bob's own parked unverified row; Carol
+/// only ever replaces her own.
+#[test]
+fn another_sender_cannot_evict_a_parked_unverified_row() {
+    let (_, mut relay, mut alice, mut bob, _) = trusted();
+    let mut carol = join_member(&mut relay, &mut alice, &mut bob, 0xc2, 0xc3);
+    ingest_refs(&mut alice, &[]);
+    let mut bobs = record(&bob, 1, "Tada");
+    bobs.sig = [0x01; 64];
+    send_op(&mut bob, &mut relay, &AssetOp::Add(bobs));
+    apply(&mut alice, &relay);
+    let before = parked_rows(&alice);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].0, bob.device);
+    for i in 0..5u64 {
+        let mut hostile = record(&bob, 1, "Tada");
+        hostile.created_ms += i + 1;
+        hostile.sig = [0x02 + i as u8; 64];
+        send_op(&mut carol, &mut relay, &snapshot(vec![hostile]));
+    }
+    apply(&mut alice, &relay);
+    let after = parked_rows(&alice);
+    assert_eq!(after.len(), 2, "one row per sender for the blob");
+    assert!(after.contains(&before[0]), "Bob's row is intact");
+    assert!(after.iter().any(|(sender, _)| *sender == carol.device));
+}
+
+/// N1: one sender's unsigned records naming 20 different uploader devices park at most 8.
+#[test]
+fn one_sender_parks_at_most_eight_unverified_rows_whatever_uploader_they_name() {
+    let (_, mut relay, mut alice, mut bob, _) = trusted();
+    ingest_refs(&mut alice, &[]);
+    let forged: Vec<AssetRecord> = (0..20u8)
+        .map(|i| {
+            let mut r = signed_by(&bob, [0x40 + i; 16], aid(100 + i), [100 + i; 32], "Horn");
+            r.sig = [i; 64];
+            r
+        })
+        .collect();
+    send_op(&mut bob, &mut relay, &snapshot(forged));
+    apply(&mut alice, &relay);
+    assert_eq!(parked(&alice), 8);
+    assert!(
+        parked_rows(&alice)
+            .iter()
+            .all(|(sender, _)| *sender == bob.device)
+    );
+}
+
+/// A genuine record whose uploader device holds no leaf (it left, or never joined this group) is
+/// relayed by Carol's snapshot; Bob's hostile unsigned record for the same blob does not displace
+/// it, and the next reference list accepts the genuine record only.
+#[test]
+fn a_relayed_record_survives_a_hostile_record_for_its_blob() {
+    let (_, mut relay, mut alice, mut bob, v1) = trusted();
+    let mut carol = join_member(&mut relay, &mut alice, &mut bob, 0xc2, 0xc3);
+    // Bob's other device, listed but not in the group.
+    let ghost = RawPeer::new_with_keys(0xb2, 0xb5, 0xb2, 0xf2);
+    let v2 = sec_next(
+        &v1,
+        vec![entry(&bob, NOW, None), entry(&ghost, NOW, None)],
+        0xf2,
+    );
+    call_ingest(&mut alice, &relay, &bob.user, bob.device, &[&v1, &v2]);
+    ingest_refs(&mut alice, &[]);
+    let genuine = signed_by(&ghost, ghost.device, aid(1), [1; 32], "Tada");
+    send_op(&mut carol, &mut relay, &snapshot(vec![genuine]));
+    let mut hostile = signed_by(&ghost, ghost.device, aid(1), [1; 32], "Boo");
+    hostile.sig = [0x07; 64];
+    send_op(&mut bob, &mut relay, &snapshot(vec![hostile]));
+    apply(&mut alice, &relay);
+    assert_eq!(parked(&alice), 2);
+    let report = ingest_refs(&mut alice, &[live(&ghost, 1, NOW + 10)]);
+    assert!(report.complete);
+    let held = catalog(&alice);
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        (
+            held[0].asset_id,
+            held[0].name.as_str(),
+            held[0].uploader_user
+        ),
+        (aid(1), "Tada", bob.user)
+    );
+    assert_eq!(parked(&alice), 0);
+}
