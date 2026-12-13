@@ -29,7 +29,8 @@ pub(crate) struct MessageRow {
     pub deleted: bool,
     /// The upload class the host stored (web3.7): 0 for a post, 2 for a history envelope (Part C
     /// wave 4, wire 7), 1 for every other type, `None` for a legacy row (eight elements, or a null
-    /// ninth).
+    /// ninth). Wire 8's classes 3 and 4 (a sound play and stop, call groups) and 5 (an asset
+    /// message, assets groups) are never text rows.
     pub class: Option<u64>,
 }
 pub(crate) struct ApplyResult {
@@ -934,7 +935,8 @@ mod message_row_tests {
         assert_eq!(code(rows(Some(Some(3)), false)), Some(E_CORE_INPUT));
     }
 
-    /// Part C wave 4 (wire 7): class 2 is a history envelope's; `sync` checks it against the type.
+    /// Part C wave 4 (wire 7, unchanged at wire 8): class 2 is a history envelope's; `sync` checks
+    /// it against the type.
     #[test]
     fn a_class_of_two_is_a_history_row() {
         let row = &decode_message_rows(&rows(Some(Some(2)), false)).expect("class 2")[0];

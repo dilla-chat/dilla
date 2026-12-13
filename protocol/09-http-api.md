@@ -31,7 +31,7 @@ chain an HTTP request would take, with the connection's own session in place of 
 by `id`, in any order. A connection has at most 64 requests in flight. A 65th, or one that would take
 the connection's request and response bytes past 32 MiB, is answered `429 E_BUSY` at once and the client
 queues it. A client whose socket is down queues its requests, keeps each mutation's `idem`, and sends
-them in order after it reconnects. A connection that is not on wire 7 is answered `426 E_UPGRADE_REQUIRED`
+them in order after it reconnects. A connection that is not on wire 8 is answered `426 E_UPGRADE_REQUIRED`
 to every request, and an `identify` or `POST /v1/sessions/negotiate` that offers only older wires is
 refused with the same code (`07` § Versions).
 
@@ -1223,6 +1223,79 @@ are CBOR as everywhere else.
   attachments indefinitely. Deleting a channel removes its references. Attachment retention never
   follows `02`'s 30-day delivery window, because an archive restore needs attachments far older.
 
+### Server assets
+
+Wire 8. A community's shared end-to-end encrypted assets (the soundboard's sounds) are stored like
+attachments: the ciphertext under its own SHA-256, `blob_id`, published by a **community asset
+reference**, which belongs to a community instead of a channel. Keys and metadata never reach the
+instance: they travel in the community's `assets` group (`01` § The assets group, `04` § Asset
+envelope). Every route is `E` and a socket route (§ Socket requests), as the channel blob routes
+are; bodies are raw octets as in § Blobs.
+
+The **asset kind** is shared with the asset records of `04`: `0` is a sound. Kinds `1` and up are
+reserved for later kinds (server icon, custom emoji, avatar) and are `400 E_INVALID_REQUEST` until a
+later spec defines them, on every route that names a kind. Caps and the add and remove permission
+are per kind, in one table, so a later kind adds a row, not a route:
+
+| kind | stored ciphertext | live references per community | add and remove |
+|---|---|---|---|
+| 0 sound | at most 2 097 152 bytes | 48 | `manage_sounds` |
+
+| Method and path | Request | Response | Permission |
+|---|---|---|---|
+| `PUT /v1/communities/{id}/assets/{blob_id}?kind=0` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over the kind's cap; `409 E_ASSET_LIMIT` at the kind's count cap; `422 E_INVALID_REQUEST` on a hash mismatch | kind 0: `manage_sounds`, and not under a timeout |
+| `POST /v1/communities/{id}/assets/{blob_id}/confirm` | — | `204` | the uploading user, not under a timeout |
+| `GET /v1/communities/{id}/assets/{blob_id}` | — | `200` the ciphertext, `206` for `Range` | community membership, not a Bot |
+| `HEAD /v1/communities/{id}/assets/{blob_id}` | — | as `GET`, no body | community membership, not a Bot |
+| `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or kind 0: `manage_sounds`; either way not under a timeout |
+| `GET /v1/communities/{id}/assets?kind=0` | — | `200 [[blob_id(bstr32), uploader_user(bstr16), uploader_device(bstr16), created_ts(uint), size(uint), confirmed(uint)]]`, sorted by `created_ts` then `blob_id` | community membership, not a Bot |
+| `GET /v1/communities/{id}/assets-group` | — | `200 [group_id(bstr16)\|null]`: the community's open `assets` group, or `null` when it has none | community membership, not a Bot |
+
+The routes follow § Blobs (the body, the headers, the hash, the quota, the upload rate and `Range`)
+unless stated here:
+
+- **Caps for kind 0.** A ciphertext of at most 2 097 152 bytes, checked on `Content-Length` before
+  the body is read and on the bytes read (`413 E_TOO_LARGE`), and at most **48** live references,
+  pending or confirmed, in the community: the 49th `PUT` is `409 E_ASSET_LIMIT` (`02` § Errors). The
+  count and the insert happen under the community lock, so two racing uploads cannot both take the
+  48th place.
+- **Timeouts.** A member under a timeout cannot add or remove sounds: `PUT`, confirm and `DELETE`
+  answer `403 E_FORBIDDEN`, as class 5 does (`02` § Upload class). Reading stays open to them.
+  Server mute and deafen are voice penalties: they gate plays, not adds or removes.
+- **One reference per blob.** A community holds one reference per `blob_id`, as a channel does, and
+  receivers keep one catalog entry per `blob_id`, so the 48 references the instance counts are at
+  most 48 sounds.
+- **Reading** answers `404 E_NOT_FOUND` whenever the community holds no reference to the blob, as
+  for channels, and `404` to a non-member exactly as to an unknown community. A Bot account reads
+  nothing here (`404`).
+- **Pending and confirmed** work as for channels: the uploader confirms before sending the add
+  envelope; an unconfirmed reference expires after `blobs.pending_ttl`. Receivers ignore unconfirmed
+  references (`04` § Asset envelope).
+- **Deleting** removes the reference, not the bytes. Unlike a channel reference, a holder of
+  `manage_sounds` may delete another user's sound reference: the instance enforces it as an ACL, reads
+  no content and needs no signed moderation event. Every accepted delete writes an audit row
+  `sound.delete` naming the actor and the uploader, and no id. After a delete the instance sends op 54
+  `community_changed` to the community's members, so a client that missed the remove envelope still
+  reconciles.
+- **The reference list is the authority.** Receivers accept a catalog entry only while its
+  `blob_id` has a live, confirmed reference of the right kind (`04`), so a removal is final even if
+  a remove envelope is lost, and a snapshot cannot bring back a removed sound. `created_ts` is the
+  instance's time of the `PUT` and is the add time a receiver judges the uploader's key at (`03`
+  § Device list).
+- **GC.** When the last reference to a blob goes, the instance marks it unreferenced and unlinks it
+  after `blobs.gc_grace`, as for every blob.
+- **Retention.** Community references are outside the community retention sweep, which applies to
+  channel content. They live until deleted, until the community is deleted, or until an instance
+  administrator purges the blob (`410 E_PRUNED`).
+- **Quota.** A sound counts against its uploader's `blobs.quota_bytes_per_user` and spends the
+  upload-rate budget, as an attachment does.
+- **A leaver's sounds stay.** Leaving, a kick or a ban does not touch that user's community
+  references. A deleted account's references stay too and stop counting against any quota.
+  "Manage sounds" holders can remove them.
+- **The assets group route.** `GET /v1/communities/{id}/assets-group` names the community's open
+  `assets` group. A client that reads `null` creates it with `POST /v1/groups` (`01` § The assets
+  group); the loser of a creation race gets `409 E_GROUP_EXISTS` and reads this route again.
+
 ### GIFs
 
 An optional GIF picker, per server. A server manager enters that server's Giphy API key in its settings; a server
@@ -2158,6 +2231,8 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 24 | `moderate_members` | community |
 | 25 | `control_music` | channel |
 | 26 | `share_history` | channel |
+| 27 | `manage_sounds` | community |
+| 28 | `use_soundboard` | channel |
 
 `control_music` lets a member control the managed Bot's music in a voice channel: play,
 queue, skip, stop, seek and volume. The Bot resolves it for the call's voice channel with
@@ -2173,6 +2248,16 @@ allows. Owners and administrators hold it as they hold every bit. A Bot account 
 whatever its roles, overwrites or approved capabilities say: the instance clears it from a Bot's
 resolved permissions (R74). An older client masks the bit out
 when it reads a role, so an older admin client that saves a role drops it.
+
+`manage_sounds` ("Manage sounds", wire 8) lets a member add and remove the server's sounds, any
+uploader's (§ Server assets). It is a community bit, so channel overwrites cannot grant or remove it.
+`use_soundboard` ("Use soundboard", wire 8) lets a member play sounds in a voice channel's call
+(`02` § Upload class, class 3). It is channel-scoped like `connect`, `speak` and `control_music`, so
+an overwrite can grant or deny it per voice channel. New communities give both to `@everyone`, and
+migration 00064 adds both (`402653184`) to every existing community's `@everyone` role, so the
+all-bits value becomes `536870911` (2^29 − 1). A Bot account never holds either, whatever its
+roles, overwrites or approved capabilities say. An older client masks the bits out when it reads a
+role.
 
 `moderate_members` allows warning a member and applying or removing a text timeout. It is a
 community permission, so channel overwrites cannot grant or remove it. In a community that
@@ -2245,7 +2330,7 @@ on every other CBOR route;
 | `GET /v1/instance` | — or E, F (`instance.discovery`) | — | the discovery document below | `401` |
 | `GET /v1/instance/limits` | — | — | the limits array below | — |
 
-The discovery document is an eleven-element array, in this order:
+The discovery document is a twelve-element array, in this order:
 
 ```
 [
@@ -2259,12 +2344,16 @@ The discovery document is an eleven-element array, in this order:
   auth_methods,            ; [uint], ascending, no duplicates
   policy_version,          ; uint
   external_sender_key_id,  ; bstr 16
-  external_sender_pub      ; bstr 32
+  external_sender_pub,     ; bstr 32
+  upload_classes           ; [[group_kind(uint), [class(uint)]]], wire 8
 ]
 ```
 
-`wire_versions` is the list the gateway's `hello` offers, from the same value: `[6]` in this
+`wire_versions` is the list the gateway's `hello` offers, from the same value: `[8]` in this
 version (`02` § Gateway frames, op 0; `10` § Session capability and compatibility). `e2ee_versions` and `media_versions` are `[1]`.
+`upload_classes` (wire 8) is the classes each group kind takes, the table of `02` § Upload class and
+the same value as `hello`'s: `[[0,[0,1,2]],[1,[3,4]],[2,[0,1,2]],[4,[5]]]`. A client reads it as
+information only.
 
 `external_sender_key_id` and `external_sender_pub` are the key id and the Ed25519 public key of the
 instance's current external-sender signing key (`03-identity.md` § Instance keys): the entry of

@@ -251,6 +251,203 @@ group reads it). Threads apply to every text group: community channel groups, DM
   A thread has no read marker of its own in this version: reading the channel marks its threads'
   replies read too, and a mention in a thread still counts in the channel's activity until then.
 
+## Asset envelope
+
+Wire 8. A community's `assets` group (`01` § The assets group) carries its own application payload,
+the **asset envelope**, not the nine-element envelope above (that format stays `text`-group only).
+It is deterministic CBOR (§ Deterministic CBOR), padded by MLS to 256 bytes like all application
+data (`01`), and uploaded as **class 5** (`02` § Upload class). Every application message in a
+kind-4 group carries the MLS `authenticated_data` `"dilla asset v1"` (the 14 UTF-8 bytes, the same
+string as the record signature's context below), in place of a franking commitment: a receiver
+refuses a kind-4 application message with any other `authenticated_data`, and the instance holds
+the upload to the same string (`02` § Upload class).
+
+**Asset envelope:**
+
+```
+[
+  v,       ; uint, = 1
+  op,      ; uint: 0 add, 1 remove, 2 snapshot, 3 snapshot request
+  body     ; per op, below
+]
+```
+
+**An asset record** (used by add and snapshot):
+
+```
+[
+  asset_id,         ; bstr 16: random, chosen by the uploader
+  kind,             ; uint: the asset kind, 0 sound
+  blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
+  key,              ; bstr 32: random per asset
+  nonce,            ; bstr 12: random per asset
+  size,             ; uint: plaintext bytes
+  meta,             ; array: kind-specific, below
+  uploader_device,  ; bstr 16
+  created_ms,       ; uint: the uploader's clock, for ordering only
+  sig               ; bstr 64: Ed25519 under the uploader device's signature key (dsk) over the
+                    ;   deterministic CBOR of ["dilla asset v1", community_id, the record's first nine elements]
+]
+```
+
+The signed bytes are the deterministic CBOR of one **eleven-element** array: the text string
+`"dilla asset v1"`, the community id (bstr 16), then the record's first nine elements in place,
+`asset_id` to `created_ms`, not nested in an inner array. The community id is that of the assets
+group's binding, so a record signed for one community never verifies in another.
+
+For a sound (kind 0), the stored ciphertext is `AES-256-GCM(key, nonce, aad = "dilla sound v1")`
+over the **canonical clip**: a WAV file, PCM 16-bit little-endian, one channel, 48 000 Hz, at most
+480 000 samples (10 s). Later kinds use their own `aad`. The stored bytes are the ciphertext followed
+by its 16-byte tag, exactly as an attachment's (§ Attachments), `blob_id` is their SHA-256, and a
+community asset reference publishes them (`09` § Server assets).
+
+**Sound meta** (kind 0):
+
+```
+[
+  name,         ; tstr: 1 to 24 Unicode scalar values after NFC and trimming, at most 96 bytes, no control characters
+  icon,         ; tstr: at most 32 bytes, an icon name of the add dialog's 24 (e.g. "megaphone"); unknown shows "volume-2"
+  duration_ms,  ; uint: 1 to 10 000
+  format        ; uint: 0 = WAV, PCM 16-bit little-endian, mono, 48 kHz; others reserved
+]
+```
+
+The name's two limits apply at different points: the **96-byte limit applies to the raw `tstr`**
+as it is on the wire, before any normalisation, and the 1-to-24 scalar limit applies after NFC and
+trimming white space. So a name of 24 scalar values after NFC that is 97 bytes as sent (decomposed
+sequences) is refused, and 24 four-byte emoji (96 bytes) are accepted. A control character is a
+scalar of the Unicode general category `Cc`, anywhere in the raw string.
+
+**Bodies:**
+
+| op | body | sent by |
+|---|---|---|
+| 0 add | `asset` (one record) | the uploader's device, after confirming the reference |
+| 1 remove | `[asset_id(bstr16), kind(uint)]` | the device that deleted the reference |
+| 2 snapshot | `[epoch(uint), part(uint), parts(uint), [asset, …]]` | the committer of an Add commit, or the answerer of a request (below) |
+| 3 snapshot request | `[for_device(bstr16)]` | a member device whose catalog is incomplete or stale |
+
+**The snapshot format is frozen by wire 8 as above.** A snapshot is an application message to the
+whole group, so it names no device. It covers every device that holds the epoch it was sent in:
+`epoch` is the group epoch the sender was in when it sent it, which is the epoch its Add commit
+created, or the epoch in which it answered a request. A snapshot part carries at most **48**
+records; `part` counts from 0 and `parts` is at most **64**. A sound catalog of 48 records is one
+part of about 11 KB. A receiver merges parts as they come and needs no reassembly.
+
+**Decoding.** A receiver refuses, in this order, with these codes:
+
+- `E_ASSET_STRUCTURE`: bytes that are not deterministic CBOR (a non-minimal integer, an
+  indefinite length, trailing bytes); an envelope that is not a three-element array, or whose `v`
+  is not 1, or whose `op` is not 0 to 3; a body, a record or a sound meta of the wrong element
+  count, or an element of the wrong type or length (`asset_id` and `uploader_device` 16 bytes,
+  `blob_id` and `key` 32, `nonce` 12, `sig` 64; `for_device` 16).
+- `E_ASSET_SNAPSHOT`: a snapshot whose `parts` is over 64, whose `part` is not below `parts`, or
+  whose part carries more than 48 records.
+- `E_ASSET_KIND`: a record, or a remove, of an asset kind other than 0. Kinds 1 and up are
+  reserved for later specs (server icons, custom emoji, avatars) and are refused, not ignored.
+- `E_ASSET_META`: a sound meta outside its limits: a name over 96 raw bytes, holding a control
+  character, or of 0 or more than 24 scalar values after NFC and trimming; an icon over 32 bytes; a
+  `duration_ms` of 0 or over 10 000; a `format` other than 0.
+
+An envelope refused at decoding is dropped whole, never logged with ids.
+
+**Receiver rules** (the core, before anything reaches the app):
+
+1. The MLS sender's leaf passes the `01` § Joining checks, and the sender is not a Bot.
+2. A record is accepted only if all of these hold:
+   - `sig` verifies under the `dsk_pub` that `uploader_device` had **when the asset was added**:
+     the add-time key validity of `03` § Device list (the reference's `created_ts` against the
+     uploader's validated device-list history);
+   - the community's reference list (`09` § Server assets) holds `blob_id` with that
+     `uploader_device`, confirmed, of the same kind;
+   - the meta passes the kind's limits;
+   - for an **add**, the MLS sender is `uploader_device` itself;
+   - no entry the receiver holds already names the same `blob_id` or the same `asset_id` (rule 4).
+
+   A record that fails is dropped silently (counted in a debug counter, never logged with ids).
+3. A **remove** is a hint: the receiver re-reads the reference list and drops every catalog entry
+   whose `blob_id` has no live reference. A forged remove therefore removes nothing.
+4. **One entry per `blob_id`.** The receiver refuses a second record naming a `blob_id` or an
+   `asset_id` it already holds, so one uploader cannot spread many names over one reference. The
+   first record accepted wins. A snapshot merges by these keys, and records already held are kept as
+   they are. Records are re-checked against the reference list read after the snapshot arrives.
+5. Name uniqueness is the clients' job. The add dialog refuses a name already in the catalog,
+   compared after NFC, trimming and case folding. If two adds race and both land, both sounds stay;
+   the one whose reference is later in the list's order is shown with " (2)" after its name,
+   locally, until one is removed.
+6. A record the receiver accepts is stored in the core's per-community catalog with its key; the
+   blob is prefetched, at most 4 at a time.
+
+**Reconciliation.** On every op 54 `community_changed` for the community, and on start, the client
+re-reads the reference list and drops entries without a live reference. A live confirmed reference
+with no catalog entry for more than 60 s makes the client send a snapshot request.
+
+**Snapshots.** A device's catalog is **complete** when it holds an accepted entry for every live,
+confirmed reference in the reference list, and stays complete while it applies every group message
+without a gap; a device that joins while the list is empty is complete with an empty catalog. A
+device that meets `E_PRUNED` or a gap reads the list again and sends a request if entries are
+missing.
+
+- Only the committer answers an Add: the device that made an Add commit sends one snapshot after
+  it, if its catalog is complete and not empty. A committer whose catalog is incomplete, or whose
+  send is blocked (`01` § The assets group), sends nothing. At the group's creation the creator's
+  catalog is empty, so it sends none.
+- An external joiner has no answering committer, so after an external join it sends op 3 at once if
+  the reference list holds a live sound.
+- A joiner whose catalog is still incomplete 30 s after joining, with no snapshot received for its
+  join epoch or later, sends op 3. Any device with a complete catalog that reads an op 3 waits a
+  random 0 to 5 s, then sends one snapshot only if no snapshot has appeared in the group since the
+  request. A device that comes online later and catches up a request with no snapshot after it
+  answers by the same rule. Duplicates are harmless (rule 4).
+- A device whose catalog stays incomplete sends op 3 at most once a minute.
+- After a restore re-creates the group (`01` § The assets group), each member device holding
+  cached records re-announces them, after a random 0 to 10 s, as op 2 snapshots of the records the
+  new group has not yet carried; they keep their uploaders' signatures.
+
+**Removing** an asset (its uploader, or for kind 0 a `manage_sounds` holder): `DELETE` the reference
+(`09` § Server assets), then send op 1. Every app drops its catalog entry and deletes its cached
+ciphertext and decoded samples.
+
+## Play payload
+
+Wire 8. A press of a soundboard tile sends a **play payload**, an MLS application message in the
+call's own `call` group (`01`). A core decrypts a `call` group's application message only to read a
+play payload, and still skips any other. Every play and stop carries the MLS
+`authenticated_data` `"dilla play v1"` (the 13 UTF-8 bytes); a receiver refuses a call-group
+application message with any other `authenticated_data`, and the instance holds the upload to the
+same string (`02` § Upload class).
+
+```
+[
+  v,         ; uint, = 1
+  op,        ; uint: 0 play, 1 stop
+  play_id,   ; bstr 16: random per press; a stop names the play it stops
+  asset_id,  ; bstr 16 for a play; null for a stop
+  sent_ms    ; uint: the sender's clock, for ordering and the progress line only
+]
+```
+
+Padded to 256 bytes. A play is **upload class 3**; a stop is **upload class 4**. Receivers drop a
+payload whose class disagrees with its `op` (3 with play, 4 with stop). A payload that is not
+deterministic CBOR, is not a five-element array, has a `v` other than 1 or an `op` other than 0 or
+1, a play whose `asset_id` is not 16 bytes, or a stop whose `asset_id` is not null, is refused with
+`E_PLAY_STRUCTURE`.
+
+A receiver surfaces a play only if all of these hold, and drops it silently otherwise:
+
+1. It arrived **live** (`message.ct` while this device is in the call). A play read from a backfill
+   page is folded as seen and never played.
+2. Its `recv_ts` is no more than 5 s behind the instance clock as the client estimates it from its
+   own uploads' `recv_ts`.
+3. The sender's user is not on the community's server mute or deafen list the client holds (op 54
+   and `GET …/voice-moderation`).
+4. The sender's last accepted play on this client is at least 2.5 s older, by local receive time.
+5. The `asset_id` is in the catalog with a validated cached clip. A play of a sound not cached yet
+   is skipped and the blob fetched for next time.
+
+`sent_ms` drives no rule. A stop names the `play_id` it stops and clears that sender's sound only
+while that play is the one playing.
+
 ## Deterministic CBOR
 
 RFC 8949 §4.2.1 core deterministic encoding: shortest integer form, definite lengths, no maps,
@@ -359,6 +556,24 @@ must refuse, each with its code — a `blob_id` that does not match (`E_BLOB_HAS
 bit, a file sealed under the thumbnail AAD, a `size` that disagrees, a thumbnail sealed under the
 file's own nonce and stored bytes shorter than the tag (`E_BLOB_OPEN`).
 
+`vectors/assets.json` (wire 8) carries `binding_kind4`, a kind-4 `dilla_binding`; `records`, three
+signed asset records, each with its `community_id`, the `dsk_seed` that signs it, `record_cbor`,
+`signing_bytes` and `sig`; `envelopes`, one per op 0 to 3 (the snapshot a full part of 48 records),
+as unpadded `cbor`; `plays`, a play (class 3) and a stop (class 4); `sound_blob`, a canonical clip
+sealed under `"dilla sound v1"` with its `key`, `nonce`, `stored` bytes and `blob_id`; and the two
+MLS `authenticated_data` strings. An implementation conforms when it verifies every `sig` over its
+`signing_bytes`, decodes every envelope and play, opens the sound blob, and refuses each entry of
+its `rejects` array with the entry's `error`: `E_ASSET_STRUCTURE` (a `v` of 2, op 4, an
+`asset_id`, `blob_id` or `sig` of the wrong length, an extra element in the envelope, a record or a
+request, a non-minimal `v`), `E_ASSET_META` (an empty name, 25 scalar values, 24 scalar values after
+NFC but 97 raw bytes, a control character, a 33-byte icon, `duration_ms` 0 or 10 001, `format` 1),
+`E_ASSET_KIND` (asset kind 1), `E_ASSET_SNAPSHOT` (49 records, 65 parts, part 1 of 1) and
+`E_PLAY_STRUCTURE` (a play with a null `asset_id`, a stop with one, a `v` of 2); `target` names the
+decoder, `envelope` or `play`.
+
 ## Error codes
 
-`E_ENVELOPE_SHAPE`, `E_ENVELOPE_TYPE`, `E_ENVELOPE_LIMIT`, `E_FRANK_MISMATCH`, `E_BLOB_HASH`, `E_BLOB_OPEN`.
+`E_ENVELOPE_SHAPE`, `E_ENVELOPE_TYPE`, `E_ENVELOPE_LIMIT`, `E_FRANK_MISMATCH`, `E_BLOB_HASH`, `E_BLOB_OPEN`,
+and wire 8's receiver codes `E_ASSET_STRUCTURE`, `E_ASSET_META`, `E_ASSET_KIND`, `E_ASSET_SNAPSHOT`
+and `E_PLAY_STRUCTURE`, which name a dropped message in diagnostics and are never sent to the
+instance.

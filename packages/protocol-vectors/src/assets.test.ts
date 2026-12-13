@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, nameProblem,
+  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, openSound } from './assets.ts';
+import { decode, encode, type CborValue } from './cbor.ts';
+import { keyFromSeed, verify } from './ed25519.ts';
+import { sha256 } from './hmac.ts';
+import { fromHex, hex, utf8 } from './bytes.ts';
+import { VECTORS_DIR } from './generate.ts';
+
+type Rec = { name: string; community_id: string; dsk_seed: string; dsk_pub: string; record_cbor: string; signing_bytes: string; sig: string };
+type Env = { name: string; op: number; cbor: string; length: number };
+type Play = { name: string; op: number; class: number; cbor: string };
+type Reject = { name: string; target: 'envelope' | 'play'; cbor: string; error: string };
+const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) as {
+  version: number; aad_asset_mls: string; aad_play_mls: string;
+  binding_kind4: { community_id: string; target_id: string; kind: number; media_version: number; e2ee_version: number; cbor: string };
+  records: Rec[]; envelopes: Env[]; plays: Play[];
+  sound_blob: { aad: string; clip: string; key: string; nonce: string; stored: string; blob_id: string; size: number };
+  rejects: Reject[];
+};
+
+function codeOf(f: () => unknown): string {
+  try { f(); return 'accepted'; } catch (e) { if (e instanceof AssetVectorError) return e.code; throw e; }
+}
+
+describe('wire 8 assets (protocol/vectors/assets.json)', () => {
+  it('names the frozen strings', () => {
+    expect([SIG_CONTEXT, AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND]).toEqual(['dilla asset v1', 'dilla asset v1', 'dilla play v1', 'dilla sound v1']);
+    expect(file.aad_asset_mls).toBe(hex(utf8('dilla asset v1')));
+    expect(file.aad_play_mls).toBe(hex(utf8('dilla play v1')));
+    expect(file.sound_blob.aad).toBe(hex(utf8('dilla sound v1')));
+  });
+
+  it('binds a kind-4 group to its community', () => {
+    const b = file.binding_kind4;
+    expect([b.kind, b.media_version, b.e2ee_version]).toEqual([4, 0, 1]);
+    expect(b.target_id).toBe(b.community_id);
+    const arr = decode(fromHex(b.cbor)) as CborValue[];
+    expect(arr.length).toBe(8);
+    expect(hex(arr[2] as Uint8Array)).toBe(b.community_id);
+    expect(hex(arr[3] as Uint8Array)).toBe(b.target_id);
+    expect(arr[4]).toBe(4);
+  });
+
+  it('a sound record signs the context, the community and the first nine elements', async () => {
+    expect(file.records.length).toBe(3);
+    for (const r of file.records) {
+      const rec = decode(fromHex(r.record_cbor)) as CborValue[];
+      expect(rec.length, r.name).toBe(10);
+      const want = encode([SIG_CONTEXT, fromHex(r.community_id), ...rec.slice(0, 9)]);
+      expect(r.signing_bytes, r.name).toBe(hex(want));
+      expect(hex(rec[9] as Uint8Array), r.name).toBe(r.sig);
+      const pub = (await keyFromSeed(fromHex(r.dsk_seed))).publicKey;
+      expect(hex(pub), r.name).toBe(r.dsk_pub);
+      expect(await verify(pub, want, fromHex(r.sig)), r.name).toBe(true);
+      // Another community's context does not verify.
+      expect(await verify(pub, encode([SIG_CONTEXT, new Uint8Array(16), ...rec.slice(0, 9)]), fromHex(r.sig)), r.name).toBe(false);
+      expect(codeOf(() => checkEnvelope(encode([1, 0, rec]))), r.name).toBe('accepted');
+    }
+  });
+
+  it('carries one envelope per op, each accepted', () => {
+    expect(file.envelopes.map((e) => e.op)).toEqual([0, 1, 2, 3]);
+    for (const e of file.envelopes) {
+      expect(checkEnvelope(fromHex(e.cbor)).op, e.name).toBe(e.op);
+      expect(fromHex(e.cbor).length, e.name).toBe(e.length);
+    }
+  });
+
+  it('a snapshot of 48 records is one part under 16 KB', () => {
+    const snap = file.envelopes.find((e) => e.op === 2)!;
+    const body = (decode(fromHex(snap.cbor)) as CborValue[])[2] as CborValue[];
+    expect([body[1], body[2]]).toEqual([0, 1]);
+    expect((body[3] as CborValue[]).length).toBe(48);
+    expect(checkEnvelope(fromHex(snap.cbor)).records).toBe(48);
+    expect(snap.length).toBeLessThan(16 * 1024);
+  });
+
+  it('carries a play and a stop with their classes', () => {
+    expect(file.plays.map((p) => [p.op, p.class])).toEqual([[0, 3], [1, 4]]);
+    for (const p of file.plays) expect(checkPlay(fromHex(p.cbor)).op, p.name).toBe(p.op);
+    const [play, stop] = file.plays.map((p) => decode(fromHex(p.cbor)) as CborValue[]);
+    expect(hex(stop![2] as Uint8Array)).toBe(hex(play![2] as Uint8Array));
+    expect(stop![3]).toBe(null);
+  });
+
+  it('the sound blob opens with aad "dilla sound v1" and blob_id is sha256(stored)', async () => {
+    const s = file.sound_blob;
+    expect(hex(await sha256(fromHex(s.stored)))).toBe(s.blob_id);
+    const clip = await openSound(fromHex(s.key), fromHex(s.nonce), fromHex(s.stored));
+    expect(hex(clip)).toBe(s.clip);
+    expect(clip.length).toBe(s.size);
+    expect(new TextDecoder().decode(clip.subarray(0, 4))).toBe('RIFF');
+    // The record that names it carries its blob_id, key, nonce and size.
+    const rec = decode(fromHex(file.records[0]!.record_cbor)) as CborValue[];
+    expect([hex(rec[2] as Uint8Array), hex(rec[3] as Uint8Array), hex(rec[4] as Uint8Array), rec[5]]).toEqual([s.blob_id, s.key, s.nonce, s.size]);
+  });
+
+  it('applies the name byte limit to the raw string and the scalar limit after NFC (R11)', () => {
+    expect(nameProblem(NAME_24_EMOJI)).toBe(null);
+    expect(utf8(NAME_24_EMOJI).length).toBe(96);
+    expect(nameProblem(NAME_96_RAW_BYTES)).toBe(null);
+    expect([utf8(NAME_97_RAW_BYTES).length, [...NAME_97_RAW_BYTES.normalize('NFC')].length]).toEqual([97, 24]);
+    expect(nameProblem(NAME_97_RAW_BYTES)).toBe('name over 96 bytes');
+    expect(nameProblem('  ')).not.toBe(null);
+  });
+
+  it('every reject names its code', () => {
+    const codes = new Set(['E_ASSET_STRUCTURE', 'E_ASSET_META', 'E_ASSET_KIND', 'E_ASSET_SNAPSHOT', 'E_PLAY_STRUCTURE']);
+    for (const code of codes) expect(file.rejects.some((r) => r.error === code), code).toBe(true);
+    for (const r of file.rejects) {
+      expect(codes.has(r.error), r.name).toBe(true);
+      const got = codeOf(() => r.target === 'envelope' ? checkEnvelope(fromHex(r.cbor)) : checkPlay(fromHex(r.cbor)));
+      expect(got, r.name).toBe(r.error);
+      expect(r.target === 'play', r.name).toBe(r.error === 'E_PLAY_STRUCTURE');
+    }
+  });
+
+  it('is deterministic', async () => {
+    const j = (o: unknown) => JSON.stringify(o, (_, v) => v instanceof Uint8Array ? hex(v) : v);
+    expect(j(await assetVectors())).toBe(j(await assetVectors()));
+  });
+});

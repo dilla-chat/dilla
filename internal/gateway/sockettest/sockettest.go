@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/gateway"
 )
@@ -38,7 +39,7 @@ type Client struct {
 
 // Dial connects to a gateway served at baseURL (an httptest server URL; the path /gateway is not
 // added, so pass the URL of a server whose handler is Gateway.Handler) and identifies with bearer
-// at wire 7, the current wire.
+// at auth.WireVersion, the current wire.
 func Dial(t testing.TB, baseURL, bearer string) *Client {
 	t.Helper()
 	c, err := DialContext(context.Background(), baseURL, bearer)
@@ -88,7 +89,7 @@ func dial(ctx context.Context, url string, opts *websocket.DialOptions, bearer s
 	if _, _, err := ws.Read(readCtx); err != nil { // hello
 		return nil, fmt.Errorf("hello: %w", err)
 	}
-	identify, err := cborx.Marshal([]any{bearer, uint64(7), uint64(1), uint64(1), uint64(0)})
+	identify, err := cborx.Marshal([]any{bearer, uint64(auth.WireVersion), uint64(1), uint64(1), uint64(0)})
 	if err != nil {
 		return nil, err
 	}
