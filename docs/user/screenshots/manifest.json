@@ -1,6 +1,7 @@
 {
   "shots": {
     "activity-inbox.png": { "test": "shell::native_activity_inbox", "frame": "native-activity-inbox-gpui-2x.png" },
+    "add-sound.png": { "test": "voice::native_add_sound_trim", "frame": "native-add-sound-trim-gpui-2x.png" },
     "attachments-cards.png": { "test": "attachments::parity_attachments_cards", "frame": "attachments-cards-gpui-2x.png" },
     "attachments-lightbox.png": { "test": "attachments::parity_attachments_lightbox", "frame": "attachments-lightbox-gpui-2x.png" },
     "attachments-media-player.png": { "test": "attachments::parity_attachments_media_player", "frame": "attachments-media-player-gpui-2x.png" },
@@ -68,6 +69,7 @@
     "sign-in-form.png": { "test": "sign_in::parity_sign_in_form", "frame": "sign-in-form-gpui-2x.png" },
     "sign-in-key.png": { "test": "sign_in::native_sign_in_key", "frame": "native-sign-in-key-gpui-2x.png" },
     "sign-in-welcome.png": { "test": "sign_in::parity_sign_in_welcome", "frame": "sign-in-welcome-gpui-2x.png" },
+    "soundboard.png": { "test": "voice::native_soundboard_open", "frame": "native-soundboard-open-gpui-2x.png" },
     "threads-command-list.png": { "test": "threads::parity_threads_command_list", "frame": "native-threads-command-list-gpui-2x.png" },
     "user-settings-devices-named.png": { "test": "user_settings::native_user_settings_devices_named", "frame": "native-user-settings-devices-named-gpui-2x.png" },
     "user-settings-devices-sign-out-named.png": { "test": "user_settings::native_user_settings_devices_sign_out_named", "frame": "native-user-settings-devices-sign-out-named-gpui-2x.png" },

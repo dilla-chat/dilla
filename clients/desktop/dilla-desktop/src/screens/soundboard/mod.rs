@@ -465,3 +465,47 @@ pub(crate) fn remove_sound(
         None => Box::pin(std::future::ready(Err(RemoveError::Other))),
     }
 }
+
+/// The automation build's `sound-sim <what>` (feature `test-hooks`): `open` presses the soundboard button; `add` presses
+/// "Add sound" and chooses a twelve-second test tone called `vuvuzela.wav` as a picked file would be; `trim` then sets the
+/// selection to 2.4 s to 6.0 s, where a person drags the two handles.
+#[cfg(feature = "test-hooks")]
+pub fn simulate(
+    w: WindowId,
+    window: &mut gpui::Window,
+    what: &str,
+    cx: &mut App,
+) -> Result<(), String> {
+    let community = voice::ui_of(w, cx)
+        .and_then(|u| call_community(&u.state))
+        .ok_or("this device is in no community call")?;
+    match what {
+        "open" => picker::open(w, window, cx),
+        "add" => {
+            picker::open(w, window, cx);
+            add::open(w, community, window, cx);
+            let samples: Vec<i16> = (0..48_000 * 12)
+                .map(|i| {
+                    let t = i as f32 / 48_000.0;
+                    let swell = 0.35 + 0.65 * (t * 3.1).sin().abs();
+                    ((t * 440.0 * std::f32::consts::TAU).sin() * swell * 12_000.0) as i16
+                })
+                .collect();
+            let wav = dilla_client::features::soundboard::clip::canonical_wav(&samples);
+            add::load_bytes(w, "vuvuzela.wav", wav, cx);
+        }
+        "trim" => {
+            let d = ui_mut(w, cx)
+                .add
+                .as_mut()
+                .ok_or("the add dialog is not open")?;
+            d.selection = clip::Selection {
+                start_ms: 2_400,
+                end_ms: 6_000,
+            };
+        }
+        other => return Err(format!("`{other}` is not `open`, `add` or `trim`")),
+    }
+    cx.refresh_windows();
+    Ok(())
+}

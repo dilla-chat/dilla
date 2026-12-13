@@ -467,6 +467,9 @@ A receiver surfaces a play only if all of these hold, and drops it silently othe
    background prefetcher (§ Asset envelope, receiver rule 6: at most 4 at a time, with its own
    backoff) is the only thing that downloads asset blobs, so the instance cannot match a class-3
    upload to the fetch of one blob after it.
+6. Its sender's leaf validates against the cached signed list the client holds for the call (the same
+   check the call gate makes at join, RV-1): a play from a leaf that list does not vouch for is
+   dropped.
 
 `sent_ms` drives no rule. A stop names the `play_id` it stops and clears that sender's sound only
 while that play is the one playing.

@@ -97,6 +97,8 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - `/announcement create` schedules an announcement and `/rolepanel create` posts a role panel, both from the message box.
 - The Bot's "started music" message carries a now-playing card, and the voice stage has a now-playing bar
   ([music](music.md)).
+- In a server's call, the call panel's soundboard button opens the server's short sounds, which anyone in the call can
+  play, favourite and add to ([the soundboard](voice.md#soundboard)).
 
 **Settings and moderation**
 

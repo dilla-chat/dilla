@@ -5310,6 +5310,51 @@ fn parity_music_stage_bar() {
     shoot_fixture("music-stage-bar", "music-stage-bar", &[]);
 }
 
+/// Soundboard plan Task 12: the picker open over Ada's call in Harbour (`voice/soundboard`: three favourites among twelve
+/// sounds, the slider at 80 %, Ada the owner), beside the design's `voice-panel/png/soundboard.png` "Open".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_soundboard_open() {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("soundboard"),
+        "soundboard-open",
+        |driver| {
+            let reply = driver.request("sound-sim open");
+            assert_eq!(reply, "ok", "sound-sim open: {reply}");
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/soundboard-open differs from its golden shot: {e}"));
+}
+
+/// Soundboard plan Task 12: the add dialog's second step (a twelve-second file chosen, its selection trimmed to 2.4 s to
+/// 6.0 s, the icon and name beside it), beside the design's `voice-panel/png/add-sound.png` "2 - Trim, icon and name".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_add_sound_trim() {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("soundboard"),
+        "add-sound-trim",
+        |driver| {
+            let reply = driver.request("sound-sim add");
+            assert_eq!(reply, "ok", "sound-sim add: {reply}");
+            // The decode runs in the background: settle until the waveform is drawn, then trim.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            driver.wait_idle();
+            let reply = driver.request("sound-sim trim");
+            assert_eq!(reply, "ok", "sound-sim trim: {reply}");
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/add-sound-trim differs from its golden shot: {e}"));
+}
+
 /// #37 (desktop polish 1, Task 12): your own live share sends no sound (`voice/share-no-sound`: Ada alone in the Lounge,
 /// sharing, `voice-sim share ada test-pattern`). Its tile's caption reads "LIVE Your screen", then the no-sound glyph and
 /// "Sharing without sound" in `--warn`, then Add sound, which opens the application chooser.

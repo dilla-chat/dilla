@@ -1051,9 +1051,13 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    fresh `identify`; a client catches each group up over HTTP after every `ready`.
 8. **Current-leaf sends.** Application messages are accepted only from a device session whose
    leaf is in the current `PublicGroup` (`403 E_LEAF_NOT_CURRENT`). The DS reads the franking
-   commitment `C` from `private_message.authenticated_data` and MUST reject an upload whose
-   `authenticated_data` is not exactly 32 bytes (`422 E_COMMITMENT_INVALID`); it then computes and
-   stores the franking tag `T` over that value (`04-envelope-and-franking.md`, "Franking").
+   commitment `C` from `private_message.authenticated_data` and MUST reject an upload of class 0
+   to 2 whose `authenticated_data` is not exactly 32 bytes (`422 E_COMMITMENT_INVALID`); it then
+   computes and stores the franking tag `T` over that value (`04-envelope-and-franking.md`,
+   "Franking"). An upload of class 3 or 4 (a play or a stop) MUST carry exactly the 13 bytes
+   `"dilla play v1"`, and one of class 5 (an asset message) exactly the 14 bytes `"dilla asset v1"`
+   (`422 E_COMMITMENT_INVALID` otherwise); the DS stores no commitment for them and computes no
+   franking tag (§ Upload class).
 9. **Fork handling.** A member that cannot process an accepted Commit reports it
    (`POST /fork-report`) and resyncs to the DS head by external commit. Three distinct reports
    against one Commit quarantine the committer: a flag on the device and a DS Remove of the leaf
@@ -1301,7 +1305,7 @@ three-element array.
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
 | 413 | `E_TOO_LARGE` | the object exceeds the instance limit | split or attach |
 | 422 | `E_COMMIT_INVALID` | structural or policy failure; `rule` names the clause. Two rules are timing, not the commit: `"epoch"` (the group changed while the commit was prepared; on `POST /resync`, an external commit framed for an epoch the group has left) and `"outstanding_proposals"` (for an external commit, invariant 5's freeze met inside the commit) | do not retry unchanged; resync if behind. On `"epoch"`, stage the commit again on the group as it is now; on `"outstanding_proposals"`, wait for a member's commit as for `425 E_COMMIT_REQUIRED`. Every other rule is final |
-| 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not exactly 32 bytes | recompute `C` and resend |
+| 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not what the upload's class requires: exactly 32 bytes for classes 0 to 2, `"dilla play v1"` for 3 and 4, `"dilla asset v1"` for 5 | recompute `C` (classes 0 to 2) and resend |
 | 425 | `E_COMMIT_REQUIRED` | outstanding DS proposals must be committed first | commit them (or wait for `mls.commit_needed`), then resend |
 | 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 8; older clients are not served) | stop retrying and tell the user to update the app |
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |

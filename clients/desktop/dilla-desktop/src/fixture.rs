@@ -47,6 +47,7 @@ mod polls;
 pub mod pre_account;
 mod roles;
 mod server_admin;
+mod soundboard;
 mod sync;
 mod threads;
 
@@ -385,6 +386,7 @@ pub fn build_state(
     factors::apply(&fixture.name, fixture.clock + shift, &mut state);
     gifs::apply(&fixture.name, &mut state);
     invites::apply(&fixture.name, fixture.clock + shift, &mut state);
+    soundboard::apply(&fixture.name, ids.user("mira"), &mut state);
     sync::apply(&fixture.name, fixture.clock + shift, &mut state);
     threads::apply(world, viewer, &mut state);
     state

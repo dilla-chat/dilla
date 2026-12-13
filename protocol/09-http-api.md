@@ -81,7 +81,9 @@ installation is still enrolling, which the gateway does not admit. The retired `
 - *Before a session exists.* Sign-up and sign-in, the session ceremonies, the passkey, TOTP and
   recovery legs, device enrollment, and `POST /v1/gateway/ticket` (the one-time ticket a browser's
   socket upgrade spends). There is no socket yet to carry them.
-- *Large binary bodies.* Blob upload and download (`/v1/channels/{id}/blobs/…`), GIF media bytes
+- *Large binary bodies.* Blob upload and download (`/v1/channels/{id}/blobs/…`), the community
+  asset routes (`/v1/communities/{id}/assets…`, and `/v1/communities/{id}/assets-group`, § Server
+  assets), GIF media bytes
   (`GET …/gifs/media/{gif_id}`), the webhook avatars the instance fetched (`GET
   /v1/communities/{community}/bot/webhook-avatars/{avatar_id}`) and the backup chunks
   (`/v1/backups/…`, bodies up to 4 MiB + 1 KiB, above the 197120-byte frame; their small index,

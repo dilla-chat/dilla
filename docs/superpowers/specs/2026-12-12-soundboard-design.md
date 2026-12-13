@@ -60,7 +60,7 @@ titled "Add sound", with the line "Everyone in {server} can play it in a call." 
 row: Cancel, and a primary "Add sound" that is disabled until the sound can be added.
 
 **1. Choose a file.** A dashed drop area, 168px tall: an upload icon, "Drop an audio file here" and a "Choose file"
-button that opens the system's file picker. Under it: "MP3, OGG, WAV or FLAC. You trim it to 5 seconds or less in
+button that opens the system's file picker. Under it: "MP3, OGG, WAV or FLAC. You trim it to 10 seconds or less in
 the next step." Dropping a file anywhere on the dialog counts. A file that cannot be read keeps this step and says
 "This file can't be read as audio." in `color::DANGER` under the drop area.
 
@@ -69,10 +69,10 @@ the next step." Dropping a file anywhere on the dialog counts. A file that canno
 - **The file row**: a file icon, the file's name (ellipsis), its length, and "Replace", which goes back to step 1.
 - **The waveform**: 76px tall, on `color::BG_2` with a hairline border. The selected part is `color::ACCENT` on an
   `color::ACCENT_SOFT` band between two handles (8×24px); the rest is `#3A4049`. Drag a handle to trim, drag the
-  band to move it. A 1px playhead shows where the preview is. A file of 5 seconds or less starts fully selected; a
-  longer one starts with its first 5 seconds selected.
+  band to move it. A 1px playhead shows where the preview is. A file of 10 seconds or less starts fully selected; a
+  longer one starts with its first 10 seconds selected.
 - **Under it**: a round play button that previews the selection to you only, the selection's start and end
-  ("0:02.4 – 0:06.0"), and its length against the limit ("3.6 s of 5 s").
+  ("0:02.4 – 0:06.0"), and its length against the limit ("3.6 s of 10 s").
 - **Icon**: a 34px square button left of the name, showing the sound's icon. It opens a small popover under it
   with 24 icons from the app's own set, eight to a row in 30px cells; the chosen one is `color::ACCENT` on
   `color::ACCENT_SOFT` with a 1px ring. A press picks it and closes the popover; arrow keys move, Enter picks, Esc
@@ -86,7 +86,7 @@ the next step." Dropping a file anywhere on the dialog counts. A file that canno
   sound is louder than a person speaking; there is no control for it.
 
 **Selection too long.** The band, the handles and the length turn `color::WARN`, the note becomes "Shorten the
-selection to 5 seconds or less." with a warning icon, and "Add sound" is disabled.
+selection to 10 seconds or less." with a warning icon, and "Add sound" is disabled.
 
 **Adding.** The button shows a spinner and "Adding…", and the dialog cannot be closed by a press outside. On failure
 the dialog stays with what was entered and says why in `color::DANGER`.
@@ -104,14 +104,15 @@ preview when the waveform has focus; Enter in the name field adds when it can.
 - A tile's name is "play {name}", or "stop {name}" while it plays. Do not announce every sound other people play.
 - Reduced motion: the progress line stands still; the playing state is the fill and border alone.
 
-## Not designed yet (needs answers before planning)
+## Not designed yet
 
-1. **Storage and playback.** The encrypted shared asset, who holds the key, and whether each client plays the clip
-   locally (as the roadmap says) or it is sent as audio.
-2. **Limits.** The add dialog is drawn with these proposals, which are not decided: at most 5 seconds, names up to
-   24 characters, MP3, OGG, WAV or FLAC. Also open: a size cap and a cap on sounds per server.
-3. **Who may add, remove and play.** Proposed: a "Manage sounds" permission to add and remove, and a "Use
-   soundboard" permission to play, both on by default for members.
-4. **Abuse.** A cooldown between plays, and whether a moderator's server mute also silences your sounds.
-5. **Renaming and removing a sound** (a menu on the tile) is not drawn.
-6. **Sounds from other servers** are out of scope.
+Items 1 to 4 and 6 were decided in the 2026-12-13 spec, `2026-12-13-server-assets-and-soundboard-design.md`: the
+encrypted shared asset and local playback, the limits (10 seconds, 24-character names, 48 sounds, MP3, OGG, WAV or
+FLAC), the two permissions (Manage sounds and Use soundboard), the cooldown and the server mute, and sounds from other
+servers being out of scope.
+
+5. **Renaming and removing a sound.** Removing is designed (Jonas, 2026-12-13): a menu on the tile, opened by
+   right-click or Shift+F10, with Favourite or Unfavourite, Preview and "Remove sound" (to the sound's uploader and to
+   holders of Manage sounds). "Remove sound" asks "Remove {name}?" with "It is removed for everyone in {server}. This
+   can’t be undone." and the buttons Cancel and "Remove sound". Renaming a sound and changing its icon are not designed
+   yet.
