@@ -80,6 +80,9 @@ jobs:
       # Hand-written release notes after v0.1.0-gpui7 never state byte identity: the release workflow generates it.
       # Every notes file under docs/releases states its wire on one line, and the newest of each product states the current one.
       - run: npm run check:release-notes
+      # The Microsoft Store identity and version mapping, and the committed MSIX logos at their sizes.
+      - run: npm run test:store-identity
+      - run: npm run check:msix-logos
       # The workflow checker against the real tree; it reads the Go tests for the race and Postgres rules, so it
       # must run whatever the change was.
       - run: npm run check:ci

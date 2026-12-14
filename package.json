@@ -20,6 +20,8 @@
     "check:docs-shots": "node scripts/check-docs-shots.mjs",
     "check:private-refs": "node scripts/check-private-refs.mjs",
     "check:release-notes": "node scripts/server-release-notes.mjs check && node scripts/check-release-notes.mjs",
+    "check:msix-logos": "node scripts/msix-logos.mjs check",
+    "test:store-identity": "node --test scripts/store-identity.test.mjs scripts/msix-logos.test.mjs",
     "test:docs-shots-check": "node --test scripts/check-docs-shots.test.mjs",
     "check:brief": "node scripts/check-design-brief.mjs",
     "test:brief-check": "node --test scripts/check-design-brief.test.mjs",
