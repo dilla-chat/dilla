@@ -794,6 +794,45 @@ mod tests {
         );
     }
 
+    /// The updater's moved notice is routed to the Store page before the live notices are looked up; a message
+    /// notification's body click still withdraws it and opens no Store page.
+    #[gpui::test]
+    fn the_moved_notice_opens_the_store_and_messages_route_as_before(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = WindowId::from(4242);
+        cx.update(|cx| {
+            install(cx);
+            show(Owner::Window(window), &note("dilla:c1"), cx);
+            let before = live_tags(cx);
+            assert_eq!(before.len(), 1);
+            respond(
+                SystemNotificationResponse {
+                    tag: SharedString::new_static(crate::updater::MOVED_TAG),
+                    action_id: None,
+                },
+                cx,
+            );
+            assert_eq!(live_tags(cx), before, "the moved notice touches no message");
+        });
+        let store = crate::native::packaging::identity().store_page();
+        assert_eq!(cx.opened_url(), Some(store.clone()));
+        cx.update(|cx| {
+            let tag = live_tags(cx).remove(0);
+            assert!(tag.starts_with("dilla:"), "{tag}");
+            respond(
+                SystemNotificationResponse {
+                    tag,
+                    action_id: None,
+                },
+                cx,
+            );
+            assert!(live_tags(cx).is_empty(), "a body click withdraws it");
+        });
+        // No second Store open: the message went to its window (closed here), not to the updater.
+        assert_eq!(cx.opened_url(), Some(store));
+    }
+
     /// Security review: after a release, a notification its engine delivers late (or queued before) shows nothing.
     #[gpui::test]
     fn a_late_show_after_release_shows_nothing(cx: &mut gpui::TestAppContext) {

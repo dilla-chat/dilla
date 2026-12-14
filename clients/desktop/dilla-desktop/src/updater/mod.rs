@@ -161,6 +161,17 @@ pub fn installed() -> Installed {
     platform::installed()
 }
 
+/// Where a copy installed as `installed` sweeps the staging directories an earlier run left: its own staging parent,
+/// and for a copy moved to the Store the temporary directory `temp` the bridge installer was staged in (Windows stages
+/// under it). Other copies stage nothing.
+pub fn leftover_staging(installed: &Installed, temp: &Path) -> Option<PathBuf> {
+    match installed {
+        Installed::SelfUpdating { staging } => Some(staging.clone()),
+        Installed::MovedToStore => Some(temp.to_owned()),
+        Installed::PackageManager | Installed::Store | Installed::Manual => None,
+    }
+}
+
 /// Whether a copy installed as `installed` reads the feed: never for a Store copy or a copy moved to the Store.
 pub fn checks_feed(installed: &Installed) -> bool {
     !matches!(installed, Installed::Store | Installed::MovedToStore)
@@ -391,9 +402,8 @@ impl Global for Updater {}
 /// every [`CHECK_EVERY`].
 pub fn install(cx: &mut App) {
     let installed = installed();
-    if let Installed::SelfUpdating { staging } = &installed {
-        let staging = staging.clone();
-        std::thread::spawn(move || sweep(&staging));
+    if let Some(parent) = leftover_staging(&installed, &std::env::temp_dir()) {
+        std::thread::spawn(move || sweep(&parent));
     }
     let checks = checks_feed(&installed);
     let moved = installed == Installed::MovedToStore;
@@ -460,13 +470,27 @@ pub fn is_moved_notice(tag: &str) -> bool {
     tag == MOVED_TAG
 }
 
+/// A Store copy's one row: while the listing is not public (`listed` false) it only says where updates come from, since
+/// the Store page does not exist yet; once listed it opens the Store page.
+fn store_row(listed: bool) -> TrayItem {
+    let label = t("desktop.update.store");
+    if listed {
+        TrayItem::action(label, open_store_page)
+    } else {
+        TrayItem::Action {
+            label: label.into(),
+            enabled: false,
+            run: Rc::new(|_| {}),
+        }
+    }
+}
+
 /// The tray rows for `phase` of a copy installed as `installed` (beta.5 `refreshMenu`). A Store copy and a copy moved to
-/// the Store have one row, which opens the Store page, and no "Check for updates".
+/// the Store have one row and no "Check for updates"; a moved copy's row opens the Store page, and a Store copy's does once
+/// the listing is public ([`store_row`]).
 pub fn rows(phase: &Phase, installed: &Installed) -> Vec<TrayItem> {
     match installed {
-        Installed::Store => {
-            return vec![TrayItem::action(t("desktop.update.store"), open_store_page)];
-        }
+        Installed::Store => return vec![store_row(crate::native::packaging::identity().listed)],
         Installed::MovedToStore => {
             return vec![TrayItem::action(
                 t("desktop.update.moved.row"),
@@ -821,7 +845,10 @@ mod tests {
             );
             assert_eq!(
                 labels_for(phase, &Installed::Store),
-                [("Updates come from the Microsoft Store".into(), true)],
+                [(
+                    "Updates come from the Microsoft Store".into(),
+                    crate::native::packaging::identity().listed
+                )],
                 "{phase:?}"
             );
         }
@@ -840,6 +867,55 @@ mod tests {
                 [("Check for updates".into(), true)],
                 "{installed:?}"
             );
+        }
+    }
+
+    /// The spec's gate: a Store copy's row points to the Store page only once the listing is public. Not listed, it is
+    /// a disabled label whose run opens nothing; listed, it is enabled and opens the Store page.
+    #[gpui::test]
+    fn the_store_row_links_only_when_listed(cx: &mut gpui::TestAppContext) {
+        for listed in [false, true] {
+            let TrayItem::Action {
+                label,
+                enabled,
+                run,
+            } = store_row(listed)
+            else {
+                panic!("an action row");
+            };
+            assert_eq!(label.as_ref(), "Updates come from the Microsoft Store");
+            assert_eq!(enabled, listed);
+            cx.update(|cx| run(cx));
+            let expected = listed.then(|| crate::native::packaging::identity().store_page());
+            assert_eq!(cx.opened_url(), expected, "listed {listed}");
+        }
+    }
+
+    /// The staging left by an earlier run is swept for a self-updating copy and for a copy moved to the Store (the
+    /// bridge installer was staged under the temporary directory), and nowhere else.
+    #[test]
+    fn leftover_staging_is_swept_for_self_updating_and_moved_copies() {
+        let temp = Path::new("/tmp/t");
+        let staging = PathBuf::from("/tmp/staging");
+        assert_eq!(
+            leftover_staging(
+                &Installed::SelfUpdating {
+                    staging: staging.clone()
+                },
+                temp
+            ),
+            Some(staging)
+        );
+        assert_eq!(
+            leftover_staging(&Installed::MovedToStore, temp),
+            Some(temp.to_owned())
+        );
+        for installed in [
+            Installed::PackageManager,
+            Installed::Store,
+            Installed::Manual,
+        ] {
+            assert_eq!(leftover_staging(&installed, temp), None, "{installed:?}");
         }
     }
 
