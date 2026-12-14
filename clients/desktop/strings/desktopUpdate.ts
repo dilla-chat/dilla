@@ -19,4 +19,11 @@ export const desktopUpdate = {
   // New copy (for Jonas's approval), Windows Store plan Task 2: the Store package's "Start Dilla at login" when Windows
   // Settings (or a policy) holds the startup task, so Dilla cannot change it.
   'desktop.autostart.windowsSettings': 'Turn this on in Windows Settings › Apps › Startup.',
+  // New copy (for Jonas's approval), Windows Store plan Task 3: the Store package's one update row, and an installer copy
+  // after the move to the Store (the notice at each launch and its tray row).
+  'desktop.update.store': 'Updates come from the Microsoft Store',
+  'desktop.update.moved.title': 'Dilla for Windows moved to the Microsoft Store',
+  'desktop.update.moved.body':
+    'This copy no longer updates. Get Dilla from the Microsoft Store to keep getting updates. The Store app signs in as a new device.',
+  'desktop.update.moved.row': 'Get Dilla from the Microsoft Store',
 };

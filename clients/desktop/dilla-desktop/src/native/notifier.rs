@@ -604,6 +604,11 @@ pub fn respond(response: SystemNotificationResponse, cx: &mut App) {
     if NativeShell::is_quitting(cx) {
         return;
     }
+    // The updater's "moved to the Microsoft Store" notice is no message: its click opens the Store page.
+    if crate::updater::is_moved_notice(&response.tag) {
+        crate::updater::open_store_page(cx);
+        return;
+    }
     let Some(live) = cx
         .try_global::<Notices>()
         .and_then(|n| n.live.iter().find(|l| l.tag == response.tag).cloned())

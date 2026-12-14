@@ -4,8 +4,15 @@
 //! `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /relaunch=1` while the app exits. The installer replaces the files under
 //! `%LOCALAPPDATA%\Programs\Dilla` and, for `/relaunch=1`, starts the new app (Task 13's `[Run]` entry).
 //!
-//! Only the per-user install updates itself; any other copy (a debug build, a copy run from elsewhere) shows the release
-//! page instead.
+//! How a copy is installed ([`decide`], Windows Store plan Task 3):
+//!
+//! - **Store**: a copy with package identity (the MSIX, `packaging::packaged`). The Store updates it; it never reads the
+//!   feed, and its one update row opens the Store page.
+//! - **MovedToStore**: the per-user install of a release build once the Store listing is public
+//!   (`store-identity.json`'s `listed`), the bridge the last installer brings. It never reads the feed or updates itself
+//!   again; its row and a notice at each launch point to the Store page.
+//! - **SelfUpdating**: the per-user install of a release build while the listing is not public, as before.
+//! - **Manual**: any other copy (a debug build, a copy run from elsewhere) shows the release page instead.
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
@@ -13,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Error, Installed, RELAUNCHED};
+use crate::native::packaging;
 
 /// The installer's arguments: silent, no message boxes, no reboot, and start Dilla again when done.
 pub const SETUP_ARGS: [&str; 4] = [
@@ -28,20 +36,40 @@ pub fn per_user_install(exe: &Path, local_app_data: &Path) -> bool {
         .is_some_and(|dir| dir == local_app_data.join("Programs").join("Dilla"))
 }
 
+/// How a copy is installed: `packaged` (it has package identity), `per_user` (its binary is the per-user install's),
+/// `listed` (the Store listing is public), `debug` (a debug build); a self-updating copy stages under `staging`.
+pub fn decide(
+    packaged: bool,
+    per_user: bool,
+    listed: bool,
+    debug: bool,
+    staging: PathBuf,
+) -> Installed {
+    if packaged {
+        Installed::Store
+    } else if !per_user || debug {
+        Installed::Manual
+    } else if listed {
+        Installed::MovedToStore
+    } else {
+        Installed::SelfUpdating { staging }
+    }
+}
+
 /// How this copy is installed.
 pub fn installed() -> Installed {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let ours = match (std::env::current_exe(), local) {
+    let per_user = match (std::env::current_exe(), local) {
         (Ok(exe), Some(local)) => per_user_install(&exe, &local),
         _ => false,
     };
-    if ours && !cfg!(debug_assertions) {
-        Installed::SelfUpdating {
-            staging: std::env::temp_dir(),
-        }
-    } else {
-        Installed::Manual
-    }
+    decide(
+        packaging::packaged(),
+        per_user,
+        packaging::identity().listed,
+        cfg!(debug_assertions),
+        std::env::temp_dir(),
+    )
 }
 
 /// The checked installer runs as it is.
@@ -87,6 +115,48 @@ mod tests {
             Path::new("/tmp/dilla-desktop.exe"),
             local
         ));
+    }
+
+    /// The Windows Store plan's table: a packaged copy is the Store's; an installer copy (a release build in the per-user
+    /// folder) self-updates until the listing is public, then is moved to the Store; anything else is manual.
+    #[test]
+    fn decide_table() {
+        let staging = || PathBuf::from("/tmp/staging");
+        for per_user in [false, true] {
+            for listed in [false, true] {
+                for debug in [false, true] {
+                    assert_eq!(
+                        decide(true, per_user, listed, debug, staging()),
+                        Installed::Store,
+                        "packaged, per_user {per_user}, listed {listed}, debug {debug}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            decide(false, true, true, false, staging()),
+            Installed::MovedToStore
+        );
+        assert_eq!(
+            decide(false, true, false, false, staging()),
+            Installed::SelfUpdating { staging: staging() }
+        );
+        assert_eq!(
+            decide(false, true, true, true, staging()),
+            Installed::Manual
+        );
+        assert_eq!(
+            decide(false, false, true, false, staging()),
+            Installed::Manual
+        );
+        assert_eq!(
+            decide(false, false, false, false, staging()),
+            Installed::Manual
+        );
+        assert_eq!(
+            decide(false, true, false, true, staging()),
+            Installed::Manual
+        );
     }
 
     #[test]

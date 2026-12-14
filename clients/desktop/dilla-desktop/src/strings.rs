@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2497] = [
+pub static STRINGS: [(&str, &str); 2501] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -681,10 +681,14 @@ pub static STRINGS: [(&str, &str); 2497] = [
     ("desktop.update.error.invalid", "The update did not pass its checks, so Dilla did not install it."),
     ("desktop.update.error.network", "Dilla could not reach the update server. Try again later."),
     ("desktop.update.failedTitle", "Could not update Dilla"),
+    ("desktop.update.moved.body", "This copy no longer updates. Get Dilla from the Microsoft Store to keep getting updates. The Store app signs in as a new device."),
+    ("desktop.update.moved.row", "Get Dilla from the Microsoft Store"),
+    ("desktop.update.moved.title", "Dilla for Windows moved to the Microsoft Store"),
     ("desktop.update.packageManager", "Update using your package manager"),
     ("desktop.update.releasePage", "Open the release page"),
     ("desktop.update.restart", "Restart to update"),
     ("desktop.update.retry", "Update failed — retry"),
+    ("desktop.update.store", "Updates come from the Microsoft Store"),
     ("desktop.update.upToDate", "Dilla is up to date."),
     ("devices.body", "Every device that holds your keys."),
     ("devices.cap.one", "One device"),
