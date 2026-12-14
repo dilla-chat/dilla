@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -171,6 +172,9 @@ type Feed struct {
 	// WindowsStore is the Microsoft Store page the signed feed names for Windows, or "". Only a
 	// format-2 document's value that passes validStoreURL is kept; anything else reads as absent.
 	WindowsStore string
+	// storeRejected is the fixed reason a present windowsStore value was dropped ("type" or
+	// "shape"), never the value itself; "" when it was absent or accepted.
+	storeRejected string
 }
 
 const storeURLPrefix = "https://apps.microsoft.com/detail/"
@@ -268,9 +272,14 @@ func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now ti
 	for _, a := range doc.Assets {
 		f.assets[a.Name]++
 	}
-	if ch.format() == 2 {
+	if ch.format() == 2 && len(doc.WindowsStore) > 0 && string(doc.WindowsStore) != "null" {
 		var link string
-		if json.Unmarshal(doc.WindowsStore, &link) == nil && validStoreURL(link) {
+		switch {
+		case json.Unmarshal(doc.WindowsStore, &link) != nil:
+			f.storeRejected = "type"
+		case !validStoreURL(link):
+			f.storeRejected = "shape"
+		default:
 			f.WindowsStore = link
 		}
 	}
@@ -322,6 +331,9 @@ type Options struct {
 	Client  *http.Client
 	Keys    []ed25519.PublicKey
 	Now     func() time.Time
+	// Log receives one fixed-reason line when a verified feed's windowsStore value is rejected.
+	// Nil logs nothing.
+	Log *slog.Logger
 }
 
 // Handler serves GET /download/{platform}.
@@ -331,6 +343,7 @@ type Handler struct {
 	client  *http.Client
 	keys    []ed25519.PublicKey
 	now     func() time.Time
+	log     *slog.Logger
 
 	mu        sync.Mutex
 	feed      *Feed
@@ -340,7 +353,7 @@ type Handler struct {
 
 // New returns a Handler over the channel feed.
 func New(o Options) *Handler {
-	h := &Handler{channel: o.Channel.orBeta(), feedURL: o.FeedURL, client: o.Client, keys: o.Keys, now: o.Now}
+	h := &Handler{channel: o.Channel.orBeta(), feedURL: o.FeedURL, client: o.Client, keys: o.Keys, now: o.Now, log: o.Log}
 	if h.feedURL == "" {
 		h.feedURL = h.channel.FeedURL
 	}
@@ -419,7 +432,12 @@ func (h *Handler) fetch(ctx context.Context, now time.Time) (Feed, error) {
 	if err != nil {
 		return Feed{}, err
 	}
-	return Verify(h.channel, feed, sig, h.keys, now)
+	verified, err := Verify(h.channel, feed, sig, h.keys, now)
+	if err == nil && verified.storeRejected != "" && h.log != nil {
+		// The reason only: the value is never logged.
+		h.log.WarnContext(ctx, "desktop feed windowsStore rejected", "reason", verified.storeRejected)
+	}
+	return verified, err
 }
 
 func (h *Handler) get(ctx context.Context, url string, limit int64) ([]byte, error) {

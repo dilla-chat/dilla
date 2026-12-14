@@ -776,7 +776,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// /download/{platform} redirects to the verified desktop release asset of the configured channel.
 	downloads := o.DesktopDownloadRoutes
 	if downloads == nil {
-		downloads = desktopdownload.New(desktopdownload.Options{Channel: o.DesktopDownloadChannel})
+		downloads = desktopdownload.New(desktopdownload.Options{Channel: o.DesktopDownloadChannel, Log: o.Log})
 	}
 	mux.Handle("GET /download/{platform}", downloads)
 	// The download pages answer only what no route and no reserved prefix answers
