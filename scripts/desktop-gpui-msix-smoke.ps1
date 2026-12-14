@@ -6,7 +6,7 @@
 #    2 its PFX, under a random password (never shown)  7 --self-check through the alias: all five true
 #    3 its public part trusted in LocalMachine\TrustedPeople
 #    4 a copy of the MSIX signed with it              8 the installed manifest's protocol and startup task, the Start
-#    5 Add-AppxPackage; the Store version installed     entry, and no loose dilla: key in HKCU classes
+#    5 Add-AppxPackage; the Store version installed     entry, and the HKCU dilla: key as it was before
 #                                                     9 a launch through shell:AppsFolder lives 10 s, then is stopped
 #   10 always (finally): the package removed, both certificates removed, the work folder deleted.
 #
@@ -168,6 +168,18 @@ function Invoke-Alias([string]$Argument) {
   [pscustomobject]@{ Code = $p.ExitCode; Out = "$(Get-Content -Raw -LiteralPath $out)".Trim() }
 }
 
+# HKCU\Software\Classes\dilla as a comparable state: absent, or present with its shell\open\command default value. The
+# installer smokes earlier in the job write this key (dilla.iss), so checks 8 and 9 compare it with the state taken just
+# before Add-AppxPackage instead of requiring it absent. Kept in memory only, never printed (F11).
+function Get-DillaKeyState {
+  $key = 'HKCU:\Software\Classes\dilla'
+  if (-not (Test-Path -LiteralPath $key)) { return 'absent' }
+  $command = $null
+  $open = Join-Path $key 'shell\open\command'
+  if (Test-Path -LiteralPath $open) { $command = (Get-Item -LiteralPath $open).GetValue('') }
+  "present|$command"
+}
+
 function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while ($true) {
@@ -207,6 +219,7 @@ try {
   $null = Invoke-Tool 'signtool sign' $signtool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $password, $copy) -Hide @($password)
 
   Step '5/10 Add-AppxPackage'
+  $keyBefore = Get-DillaKeyState
   $added = $true
   # The HRESULTs only (0x800B0109: untrusted chain, 0x80073CF3: dependency or conflict, ...): the message names paths.
   $since = (Get-Date).AddSeconds(-5)
@@ -262,8 +275,8 @@ try {
   if ($task.Count -ne 1) { Fail 'the installed manifest has no windows.startupTask DillaStartup' }
   $start = Wait-Until 30 { @(Get-StartApps | Where-Object { $_.AppID -eq $aumid }).Count -ge 1 }
   if (-not $start) { Fail "Get-StartApps has no entry with the package's AppID" }
-  # Only the package registers dilla:, so no loose key (the Inno smoke's uninstall removed the installer's).
-  if (Test-Path -LiteralPath 'HKCU:\Software\Classes\dilla') { Fail 'a loose dilla: key exists in the user classes: dilla: is registered outside the package' }
+  # The package registers dilla: through its manifest, so the install leaves the loose HKCU key as it found it.
+  if ((Get-DillaKeyState) -ne $keyBefore) { Fail "the install changed the user classes' dilla: key: dilla: is registered outside the package" }
 
   Step '9/10 a launch through shell:AppsFolder'
   if (@(Get-PackageProcess).Count -ne 0) { Fail 'a packaged dilla-desktop is running before the launch' }
@@ -275,8 +288,8 @@ try {
   if ($proc.HasExited) { Fail 'dilla-desktop exited within 10 s of its start' }
   Stop-Process -Id $proc.Id -Force
   if (-not $proc.WaitForExit(30000)) { Fail 'dilla-desktop did not stop within 30 s' }
-  # The running app registered no loose dilla: key either.
-  if (Test-Path -LiteralPath 'HKCU:\Software\Classes\dilla') { Fail 'a loose dilla: key exists in the user classes after the launch: the app registered dilla: itself' }
+  # The running app left it as it was, too (a weak check: a packaged process's HKCU writes may go to its private hive).
+  if ((Get-DillaKeyState) -ne $keyBefore) { Fail "the launch changed the user classes' dilla: key: the app registered dilla: itself" }
 
   Write-Host 'msix-smoke: all checks passed'
 } catch {
