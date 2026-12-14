@@ -9,26 +9,120 @@
 //!   LaunchAgent needs no new framework binding and works for an unbundled build too. The system lists it under Login
 //!   Items → "Allow in the background".
 //! - **Windows**: the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Dilla`, `"<executable>" --hidden`.
+//! - **Windows, the Store package** (Windows Store plan Task 2): the manifest's `StartupTask` [`STARTUP_TASK_ID`],
+//!   through the WinRT `StartupTask` API (a package's Run-key writes are unreliable). The task passes no arguments: a
+//!   launch whose activation kind is `StartupTask` is the hidden start. The person may turn it off in Windows Settings
+//!   (`DisabledByUser`), and then only Windows Settings turns it back on ([`startup_toggle`]). The blocking WinRT calls
+//!   run on the background executor; the tray shows the last state read ([`StartupCache`]).
 //!
-//! The setting is what the system holds (the entry, the agent, the value): nothing is kept beside it. As beta.5, only
-//! an installed build offers it: a debug build's toggle does nothing and says so in the log.
+//! The setting is what the system holds (the entry, the agent, the value, the task): nothing is kept beside it. As
+//! beta.5, only an installed build offers it: a debug build's toggle does nothing and says so in the log.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use gpui::App;
+use gpui::{App, SharedString, SystemNotification};
 
-use super::{NativeShell, TrayItem, TraySection, TraySlot};
+use super::{NativeShell, TrayItem, TraySection, TraySlot, packaging};
+use crate::strings::t;
 
 /// The tray row (beta.5 `refreshMenu`).
 pub const START_AT_LOGIN: &str = "Start Dilla at login";
 /// The flag a login start passes.
 pub const HIDDEN: &str = "--hidden";
+/// The Store package's startup task (`AppxManifest.xml.in`, `desktop:StartupTask TaskId`).
+pub const STARTUP_TASK_ID: &str = "DillaStartup";
 
-/// Whether this launch starts in the tray with no window (`--hidden`, autostart). `argv` is the whole command line,
-/// the program name first. `main.rs` skips the first windows of a hidden start only while
+/// Whether this launch starts in the tray with no window: `--hidden` (a login start), or the package's StartupTask
+/// launched it (`startup_activated`, [`packaging::startup_activated`]). `argv` is the whole command line, the program
+/// name first. `main.rs` skips the first windows of a hidden start only while
 /// [`super::NativeShell::stays_in_background`] is on (a tray to come back from).
-pub fn hidden_start(argv: &[String]) -> bool {
-    argv.iter().skip(1).any(|a| a == HIDDEN)
+pub fn hidden_start(argv: &[String], startup_activated: bool) -> bool {
+    startup_activated || argv.iter().skip(1).any(|a| a == HIDDEN)
+}
+
+/// The Store package's startup task state (WinRT `StartupTaskState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupState {
+    Enabled,
+    Disabled,
+    /// Turned off in Windows Settings (or Task Manager): only the person turns it back on, there.
+    DisabledByUser,
+    DisabledByPolicy,
+    EnabledByPolicy,
+}
+
+/// The tray row for `s`: whether it is on, and whether Dilla may change it.
+pub fn startup_toggle(s: StartupState) -> (bool /* on */, bool /* changeable */) {
+    match s {
+        StartupState::Enabled => (true, true),
+        StartupState::Disabled => (false, true),
+        StartupState::DisabledByUser | StartupState::DisabledByPolicy => (false, false),
+        StartupState::EnabledByPolicy => (true, false),
+    }
+}
+
+/// What turning the task to `want` asks of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupAction {
+    Nothing,
+    RequestEnable,
+    Disable,
+}
+
+/// The call that takes the task from `state` to `want`: none when it already is so; when it is not Dilla's to change,
+/// the copy that points to Windows Settings (`desktop.autostart.windowsSettings`).
+pub fn startup_request(state: StartupState, want: bool) -> Result<StartupAction, String> {
+    let (on, changeable) = startup_toggle(state);
+    if on == want {
+        Ok(StartupAction::Nothing)
+    } else if !changeable {
+        Err(t("desktop.autostart.windowsSettings").to_owned())
+    } else if want {
+        Ok(StartupAction::RequestEnable)
+    } else {
+        Ok(StartupAction::Disable)
+    }
+}
+
+/// The last startup task state read (the tray reads it on the UI thread; the background executor writes it).
+struct StartupCache;
+
+static STARTUP_STATE: AtomicU8 = AtomicU8::new(0);
+
+impl StartupCache {
+    fn get() -> Option<StartupState> {
+        match STARTUP_STATE.load(Ordering::Relaxed) {
+            1 => Some(StartupState::Enabled),
+            2 => Some(StartupState::Disabled),
+            3 => Some(StartupState::DisabledByUser),
+            4 => Some(StartupState::DisabledByPolicy),
+            5 => Some(StartupState::EnabledByPolicy),
+            _ => None,
+        }
+    }
+
+    fn set(state: Option<StartupState>) {
+        let n = match state {
+            None => 0,
+            Some(StartupState::Enabled) => 1,
+            Some(StartupState::Disabled) => 2,
+            Some(StartupState::DisabledByUser) => 3,
+            Some(StartupState::DisabledByPolicy) => 4,
+            Some(StartupState::EnabledByPolicy) => 5,
+        };
+        STARTUP_STATE.store(n, Ordering::Relaxed);
+    }
+}
+
+/// Whether autostart goes through the package's StartupTask (a packaged Windows copy) rather than the Run key.
+fn uses_startup_task() -> bool {
+    cfg!(target_os = "windows") && packaging::packaged()
+}
+
+/// Whether `StartupTask::GetAsync` finds the manifest's task (blocking; `--self-check` only). Off the package, false.
+pub fn startup_task_found() -> bool {
+    uses_startup_task() && startup_task::state().is_some()
 }
 
 /// beta.5 `desktopEntry`: the autostart entry for `executable`, quoted for the `Exec` key (not a shell command): `%`
@@ -167,9 +261,12 @@ fn mac_agent() -> Option<PathBuf> {
     home().map(|h| h.join(format!("Library/LaunchAgents/{}.plist", crate::APP_ID)))
 }
 
-/// Whether Dilla starts at login now (what the system holds).
+/// Whether Dilla starts at login now (what the system holds; for the package, the last task state read, since the
+/// tray asks on the UI thread).
 pub fn enabled() -> bool {
-    if cfg!(target_os = "linux") {
+    if uses_startup_task() {
+        StartupCache::get().is_some_and(|s| startup_toggle(s).0)
+    } else if cfg!(target_os = "linux") {
         linux_config().is_some_and(|c| linux_enabled(&c))
     } else if cfg!(target_os = "macos") {
         mac_agent().is_some_and(|p| p.is_file())
@@ -178,8 +275,13 @@ pub fn enabled() -> bool {
     }
 }
 
-/// Turns the login start on or off.
+/// Turns the login start on or off. For the package this blocks on WinRT: call it on the background executor.
 pub fn set_enabled(on: bool) -> Result<(), String> {
+    if uses_startup_task() {
+        let result = startup_task::set(on);
+        StartupCache::set(startup_task::state());
+        return result;
+    }
     let exe = executable().ok_or("the executable is unknown")?;
     let exe = exe.to_str().ok_or("the executable's path is not UTF-8")?;
     if cfg!(target_os = "linux") {
@@ -210,14 +312,52 @@ fn toggle(cx: &mut App) {
         return;
     }
     let want = !enabled();
+    if uses_startup_task() {
+        // WinRT's blocking calls stay off the UI thread; the tray is drawn again with the state they leave.
+        let task = cx
+            .background_executor()
+            .spawn(async move { set_enabled(want) });
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                if let Err(message) = result {
+                    // The message is the Windows Settings copy or an HRESULT: never an id or a path.
+                    log::warn!("dilla-desktop: the startup task was not changed: {message}");
+                    // Off by the person or by policy: tell them where it is changed.
+                    if message == t("desktop.autostart.windowsSettings") {
+                        cx.show_system_notification(SystemNotification {
+                            tag: SharedString::new_static("dilla-autostart"),
+                            title: SharedString::new_static(START_AT_LOGIN),
+                            body: SharedString::from(message),
+                            actions: Vec::new(),
+                        });
+                    }
+                }
+                NativeShell::refresh_tray(cx);
+            });
+        })
+        .detach();
+        return;
+    }
     if let Err(e) = set_enabled(want) {
         log::warn!("dilla-desktop: could not change the startup preference: {e}");
     }
     NativeShell::refresh_tray(cx);
 }
 
-/// Called once by [`super::install`]: the tray's "Start Dilla at login" row.
+/// Called once by [`super::install`]: the tray's "Start Dilla at login" row. For the package, the task's state is read
+/// once on the background executor and the tray drawn again with it.
 pub fn install(cx: &mut App) {
+    if uses_startup_task() {
+        let task = cx
+            .background_executor()
+            .spawn(async { StartupCache::set(startup_task::state()) });
+        cx.spawn(async move |cx| {
+            task.await;
+            cx.update(NativeShell::refresh_tray);
+        })
+        .detach();
+    }
     NativeShell::add_tray_section(
         TraySection::new(TraySlot::Autostart, |_| {
             vec![TrayItem::Check {
@@ -312,6 +452,78 @@ mod windows {
     }
 }
 
+/// The Store package's `StartupTask` (WinRT). Every call blocks: the background executor, or `--self-check` before any
+/// window. Errors carry the HRESULT only.
+#[cfg(target_os = "windows")]
+mod startup_task {
+    use ::windows::ApplicationModel::{StartupTask, StartupTaskState};
+    use ::windows::core::HSTRING;
+
+    use super::{STARTUP_TASK_ID, StartupAction, StartupState, startup_request};
+
+    fn task() -> ::windows::core::Result<StartupTask> {
+        StartupTask::GetAsync(&HSTRING::from(STARTUP_TASK_ID))?.join()
+    }
+
+    fn state_of(s: StartupTaskState) -> Option<StartupState> {
+        match s {
+            StartupTaskState::Enabled => Some(StartupState::Enabled),
+            StartupTaskState::Disabled => Some(StartupState::Disabled),
+            StartupTaskState::DisabledByUser => Some(StartupState::DisabledByUser),
+            StartupTaskState::DisabledByPolicy => Some(StartupState::DisabledByPolicy),
+            StartupTaskState::EnabledByPolicy => Some(StartupState::EnabledByPolicy),
+            _ => None,
+        }
+    }
+
+    fn failed(e: ::windows::core::Error) -> String {
+        format!("the startup task did not answer ({:#010x})", e.code().0)
+    }
+
+    /// The task's state; `None` when the task is not found (no package, or a manifest without it).
+    pub fn state() -> Option<StartupState> {
+        task().ok()?.State().ok().and_then(state_of)
+    }
+
+    /// Turns the task on (`RequestEnableAsync`) or off (`Disable`). A state Dilla may not change, or a request Windows
+    /// leaves off, answers with the Windows Settings copy.
+    pub fn set(on: bool) -> Result<(), String> {
+        let task = task().map_err(failed)?;
+        let state = task
+            .State()
+            .ok()
+            .and_then(state_of)
+            .ok_or("the startup task's state is unknown")?;
+        match startup_request(state, on)? {
+            StartupAction::Nothing => Ok(()),
+            StartupAction::Disable => task.Disable().map_err(failed),
+            StartupAction::RequestEnable => {
+                let now = task
+                    .RequestEnableAsync()
+                    .and_then(|op| op.join())
+                    .map_err(failed)?;
+                match state_of(now) {
+                    Some(s) if super::startup_toggle(s).0 => Ok(()),
+                    _ => Err(super::t("desktop.autostart.windowsSettings").to_owned()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod startup_task {
+    use super::StartupState;
+
+    pub fn state() -> Option<StartupState> {
+        None
+    }
+
+    pub fn set(_on: bool) -> Result<(), String> {
+        Err("no startup task on this platform".into())
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 mod windows {
     pub fn enabled() -> bool {
@@ -333,17 +545,98 @@ mod tests {
 
     #[test]
     fn hidden_is_a_flag_after_the_program() {
-        assert!(hidden_start(&argv(&["dilla-desktop", "--hidden"])));
-        assert!(hidden_start(&argv(&[
-            "dilla-desktop",
-            "dilla://invite/a/b",
-            "--hidden"
-        ])));
+        assert!(hidden_start(&argv(&["dilla-desktop", "--hidden"]), false));
+        assert!(hidden_start(
+            &argv(&["dilla-desktop", "dilla://invite/a/b", "--hidden"]),
+            false
+        ));
         assert!(
-            !hidden_start(&argv(&["--hidden"])),
+            !hidden_start(&argv(&["--hidden"]), false),
             "the program name is not a flag"
         );
-        assert!(!hidden_start(&argv(&["dilla-desktop", "--hidden=1"])));
+        assert!(!hidden_start(
+            &argv(&["dilla-desktop", "--hidden=1"]),
+            false
+        ));
+    }
+
+    /// The package's StartupTask passes no arguments: the activation kind is the hidden start.
+    #[test]
+    fn startup_activation_starts_hidden() {
+        assert!(hidden_start(&argv(&["x"]), true));
+        assert!(!hidden_start(&argv(&["x"]), false));
+        assert!(hidden_start(&argv(&["x", "--hidden"]), false));
+    }
+
+    #[test]
+    fn startup_disabled_by_user_cannot_be_enabled_here() {
+        assert_eq!(startup_toggle(StartupState::DisabledByUser), (false, false));
+        assert_eq!(
+            startup_toggle(StartupState::DisabledByPolicy),
+            (false, false)
+        );
+        assert_eq!(startup_toggle(StartupState::EnabledByPolicy), (true, false));
+        assert_eq!(startup_toggle(StartupState::Enabled), (true, true));
+        assert_eq!(startup_toggle(StartupState::Disabled), (false, true));
+    }
+
+    /// What a click asks the StartupTask for: nothing when it already is so, the Windows Settings copy when the state
+    /// is not Dilla's to change.
+    #[test]
+    fn a_startup_request_follows_the_toggle() {
+        use StartupState::*;
+        assert_eq!(
+            startup_request(Disabled, true),
+            Ok(StartupAction::RequestEnable)
+        );
+        assert_eq!(startup_request(Enabled, false), Ok(StartupAction::Disable));
+        assert_eq!(startup_request(Enabled, true), Ok(StartupAction::Nothing));
+        assert_eq!(startup_request(Disabled, false), Ok(StartupAction::Nothing));
+        assert_eq!(
+            startup_request(EnabledByPolicy, true),
+            Ok(StartupAction::Nothing)
+        );
+        for (state, want) in [
+            (DisabledByUser, true),
+            (DisabledByPolicy, true),
+            (EnabledByPolicy, false),
+        ] {
+            assert_eq!(
+                startup_request(state, want),
+                Err(crate::strings::t("desktop.autostart.windowsSettings").to_owned()),
+                "{state:?}"
+            );
+        }
+        assert_eq!(
+            crate::strings::t("desktop.autostart.windowsSettings"),
+            "Turn this on in Windows Settings › Apps › Startup."
+        );
+    }
+
+    /// The tray's copy of the task state keeps every state (this test alone touches it).
+    #[test]
+    fn the_startup_cache_keeps_every_state() {
+        use StartupState::*;
+        for state in [
+            None,
+            Some(Enabled),
+            Some(Disabled),
+            Some(DisabledByUser),
+            Some(DisabledByPolicy),
+            Some(EnabledByPolicy),
+        ] {
+            StartupCache::set(state);
+            assert_eq!(StartupCache::get(), state);
+        }
+    }
+
+    /// The task id the app asks for is the manifest's.
+    #[test]
+    fn the_startup_task_id_is_the_manifests() {
+        let manifest = include_str!("../../../packaging/windows/AppxManifest.xml.in");
+        assert!(manifest.contains(&format!(
+            r#"<desktop:StartupTask TaskId="{STARTUP_TASK_ID}""#
+        )));
     }
 
     /// beta.5 `test/autostart` (desktopEntry): Exec quoting, then the key-value layer's backslashes; relative paths and

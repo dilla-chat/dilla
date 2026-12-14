@@ -92,7 +92,7 @@ pub fn claim(argv: &[String]) -> Claim {
     if cfg!(debug_assertions) && argv.iter().any(|a| a.starts_with("--instance=")) {
         return Claim::Primary(Primary::default());
     }
-    match dilla_client::instances::default_root() {
+    match super::packaging::data_root() {
         Ok(root) => claim_at(&root, argv),
         // No data root: nothing to share either; the app shows why it cannot store anything.
         Err(_) => Claim::Primary(Primary::default()),

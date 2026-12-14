@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | [`tray`] | 5 | `install(cx)`: draws the OS tray from [`NativeShell::tray_menu`], re-drawn on [`NativeShell::on_tray_changed`] |
 //! | [`badge`] | 5 | `install(cx)`: a [`NativeShell::add_badge_sink`] that sets the dock, overlay or launcher count |
-//! | [`autostart`] | 5 | `hidden_start(argv)`, `install(cx)` (its tray section) |
+//! | [`autostart`] | 5 | `hidden_start(argv, startup_activated)`, `install(cx)` (its tray section) |
 //! | [`menus`] | 5 | `prepare(app)` (`on_reopen`, before the run loop), `install(cx)` (`set_menus`, full screen) |
 //! | [`notifier`] | 4 | `install(cx)`: the OS notifier; withdraws a window's notifications on [`WindowEvent::Closed`] |
 //! | [`links`] | 6 | `prepare(app)` (`on_open_urls`), `parse(raw)`, `install(cx)` (its [`NativeShell::on_link`] handler) |
@@ -39,6 +39,9 @@ pub mod idle;
 pub mod links;
 pub mod menus;
 pub mod notifier;
+/// The Microsoft Store package: whether this process runs in it, and the choices that follow (data root, logs, AUMID,
+/// consent key, autostart).
+pub mod packaging;
 pub mod permissions;
 #[cfg(windows)]
 mod pipe_windows;
@@ -334,7 +337,8 @@ pub struct Host {
 
 /// What [`claim`] found on the command line, for [`install`].
 pub struct Startup {
-    /// `--hidden` (autostart): start in the tray with no window ([`autostart::hidden_start`]).
+    /// `--hidden` or the Store package's StartupTask (autostart): start in the tray with no window
+    /// ([`autostart::hidden_start`]).
     pub hidden: bool,
     /// The `dilla://` links on the command line, parsed; they are queued for the link handler.
     pub links: Vec<Link>,
@@ -706,15 +710,20 @@ impl NativeShell {
 /// Before the run loop: takes the single-process lock, or hands this launch's argv (the program name first) to the
 /// running app.
 pub fn claim(argv: &[String]) -> Claimed {
-    claimed(single_instance::claim(argv), argv)
+    claimed(
+        single_instance::claim(argv),
+        argv,
+        packaging::startup_activated(),
+    )
 }
 
-/// What `claim` answers for the lock's answer `claim` and the command line `argv`.
-fn claimed(claim: single_instance::Claim, argv: &[String]) -> Claimed {
+/// What `claim` answers for the lock's answer `claim`, the command line `argv` and whether the package's StartupTask
+/// launched this process (`startup_activated`).
+fn claimed(claim: single_instance::Claim, argv: &[String], startup_activated: bool) -> Claimed {
     match claim {
         single_instance::Claim::HandedOver => Claimed::HandedOver,
         single_instance::Claim::Primary(primary) => Claimed::Primary(Startup {
-            hidden: autostart::hidden_start(argv),
+            hidden: autostart::hidden_start(argv, startup_activated),
             links: argv
                 .iter()
                 .skip(1)
@@ -1010,7 +1019,7 @@ mod tests {
             "dilla://invite/chat.example/CODE".to_owned(),
             "dilla://invite/b/code?token=secret".to_owned(),
         ];
-        let first = claimed(single_instance::claim_at(&root, &argv), &argv);
+        let first = claimed(single_instance::claim_at(&root, &argv), &argv, false);
         match &first {
             Claimed::Primary(startup) => {
                 assert!(!startup.hidden);
@@ -1025,7 +1034,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         startup.primary.serve_for_test(tx);
         assert!(matches!(
-            claimed(single_instance::claim_at(&root, &argv), &argv),
+            claimed(single_instance::claim_at(&root, &argv), &argv, false),
             Claimed::HandedOver
         ));
     }

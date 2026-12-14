@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2496] = [
+pub static STRINGS: [(&str, &str); 2497] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -672,6 +672,7 @@ pub static STRINGS: [(&str, &str); 2496] = [
     ("create.server.retry", "Try again"),
     ("create.server.submit", "Create"),
     ("create.server.title", "Start a server"),
+    ("desktop.autostart.windowsSettings", "Turn this on in Windows Settings › Apps › Startup."),
     ("desktop.update.available", "Dilla {version} is available. Update using your package manager."),
     ("desktop.update.availableDownload", "Dilla {version} is available. Download it from the release page."),
     ("desktop.update.check", "Check for updates"),

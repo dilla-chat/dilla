@@ -16,4 +16,7 @@ export const desktopUpdate = {
   'desktop.update.releasePage': 'Open the release page',
   'desktop.update.error.network': 'Dilla could not reach the update server. Try again later.',
   'desktop.update.error.invalid': 'The update did not pass its checks, so Dilla did not install it.',
+  // New copy (for Jonas's approval), Windows Store plan Task 2: the Store package's "Start Dilla at login" when Windows
+  // Settings (or a policy) holds the startup task, so Dilla cannot change it.
+  'desktop.autostart.windowsSettings': 'Turn this on in Windows Settings › Apps › Startup.',
 };

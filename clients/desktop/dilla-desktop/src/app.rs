@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dilla_client::instances::{Instances, default_root};
+use dilla_client::instances::Instances;
 use dilla_client::keychain::OsKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::{Client, ClientError};
@@ -74,9 +74,13 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// The shipping app: the OS data dir and the OS keychain (service `dev.dilla.desktop.preview`).
+    /// The shipping app: the OS data dir (the package's own folder in the Store package, `packaging::data_root`) and the
+    /// OS keychain (service `dev.dilla.desktop.preview`).
     pub fn os() -> Self {
-        Self::live(default_root().ok(), Arc::new(OsKeychain::new()))
+        Self::live(
+            crate::native::packaging::data_root().ok(),
+            Arc::new(OsKeychain::new()),
+        )
     }
 
     /// A data root and a keychain of the caller's.

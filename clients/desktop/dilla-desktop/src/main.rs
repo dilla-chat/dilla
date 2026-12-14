@@ -13,12 +13,14 @@ use dilla_desktop::{Launch, native, windows};
 /// What the command line asks for. `--instance=<n>` opens only instance `n` (a dev flag: a second copy of the app on
 /// another instance beside the first); `--allow-loopback` admits `http://localhost` instances (a debug build only);
 /// `--version` / `-V` prints [`version_line`] and exits before any window or display is touched (the release
-/// packages' smoke tests run it in containers with no display).
+/// packages' smoke tests run it in containers with no display); `--self-check` prints the Store package's check
+/// ([`native::packaging::SelfCheck::line`], booleans only) and exits the same way.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     instance: Option<InstanceId>,
     allow_loopback: bool,
     version: bool,
+    self_check: bool,
 }
 
 /// `Dilla <version> (<commit>)`: the crate version (equal to the release tag's) and the first 12 characters of the
@@ -40,6 +42,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         instance: None,
         allow_loopback: false,
         version: false,
+        self_check: false,
     };
     for arg in args {
         if let Some(n) = arg.strip_prefix("--instance=") {
@@ -50,6 +53,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             parsed.instance = Some(InstanceId(id));
         } else if arg == "--allow-loopback" {
             parsed.allow_loopback = cfg!(debug_assertions);
+        } else if arg == "--self-check" {
+            parsed.self_check = true;
         } else if arg == "--version" || arg == "-V" {
             parsed.version = true;
         }
@@ -141,6 +146,14 @@ fn main() {
             "{}",
             version_line(option_env!("DILLA_BUILD_SHA"))
         );
+        return;
+    }
+    if args.self_check {
+        // The Store package's check (Windows Store plan Task 2), run through the `dilla.exe` alias by CI: booleans only
+        // (`SelfCheck::line`), before the logger, so it never logs and leaves no log file.
+        cli_console(Stream::Out);
+        let line = native::packaging::SelfCheck::current().line();
+        let _ = writeln!(std::io::stdout().lock(), "{line}");
         return;
     }
     // The logger before anything else that can log (stderr and the OS log file, src/logging.rs). After `--version`
@@ -252,6 +265,13 @@ mod tests {
         assert!(parse(&["-V"]).unwrap().version);
         assert!(parse(&["--other", "--version"]).unwrap().version);
         assert!(!parse(&["--versions", "-v"]).unwrap().version);
+    }
+
+    #[test]
+    fn self_check_flag_is_recognised() {
+        assert!(parse(&["--self-check"]).unwrap().self_check);
+        assert!(!parse(&["--version"]).unwrap().self_check);
+        assert!(!parse(&["--self-check=1"]).unwrap().self_check);
     }
 
     #[test]
