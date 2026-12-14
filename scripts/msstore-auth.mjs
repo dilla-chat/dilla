@@ -12,8 +12,10 @@
 // wins when both exist; federation does, so the secret is never sent while federation works.
 //
 // `check` is the read-only proof (store-auth-check.yml): one GET of the app, and it prints exactly
-// `token: federated|secret` and `app: readable|unlinked`, or one ::notice skip line, and exits 0; a thrown error is one
-// ::error line and exit 1. Nothing it prints names a token, a tenant, client or product id, or a response body: messages
+// `token: federated|secret` and `app: readable`, and exits 0. Anything short of that proof fails it (fix round 1,
+// controller ruling): a skip storeToken returns (a var missing, federation refused or no OIDC token, and no fallback
+// secret), `app: unlinked` and a thrown error are each one ::error line and exit 1. storeToken keeps its skip result for
+// Task 6's submit job, where the release must still publish. Nothing it prints names a token, a tenant, client or product id, or a response body: messages
 // name the check, never a value. Every credential is masked (`::add-mask::`, which the runner removes from the log)
 // before anything else touches it. Task 6's store-submit job uses storeToken and the Store request helpers.
 import { readFileSync } from 'node:fs';
@@ -44,7 +46,7 @@ async function request(fetch, what, url, init) {
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
-    const code = typeof error?.cause?.code === 'string' && /^[A-Z_]+$/.test(error.cause.code) ? ` ${error.cause.code}` : '';
+    const code = error?.name === 'TimeoutError' ? ' timeout' : typeof error?.cause?.code === 'string' && /^[A-Z_]+$/.test(error.cause.code) ? ` ${error.cause.code}` : '';
     throw new Error(`${what} (network error${code})`);
   }
 }
@@ -139,8 +141,9 @@ export async function appReadable(token, productId, fetch) {
   throw new Error(`Store API: GET application failed (status ${status})`);
 }
 
+/** The committed Store identity. Its errors name neither the runner path nor the file's content. */
 export function readIdentity(path = IDENTITY_PATH) {
-  return JSON.parse(readFileSync(path, 'utf8'));
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error('store-identity.json is missing or invalid'); }
 }
 
 /** The `check` command. Returns the exit code; never throws. */
@@ -149,16 +152,18 @@ export async function runCheck({ env, fetch, identity, out = { stdout: (s) => pr
   const stderr = (text) => out.stderr(`${text}\n`);
   try {
     for (const name of ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID']) {
-      if (!set(env[name])) { stdout(`::notice title=${TITLE}::${TITLE} skipped: ${name} is not set`); return 0; }
+      if (!set(env[name])) throw new Error(`auth not proven: ${name} is not set`);
     }
     mask(env.MS_STORE_TENANT_ID.trim(), stdout);
     mask(env.MS_STORE_CLIENT_ID.trim(), stdout);
     const productId = env.MS_STORE_PRODUCT_ID.trim();
     if (productId !== (identity ?? readIdentity()).productId) throw new Error('MS_STORE_PRODUCT_ID does not match store-identity.json productId');
     const got = await storeToken({ env, fetch, out: stdout });
-    if (got.skip) { stdout(`::notice title=${TITLE}::${TITLE} skipped: ${got.skip}${got.detail ? ` (${got.detail})` : ''}`); return 0; }
+    if (got.skip) throw new Error(`auth not proven: ${got.skip}${got.detail ? ` (${got.detail})` : ''}`);
     stdout(`token: ${got.via}`);
-    stdout(`app: ${await appReadable(got.token, productId, fetch)}`);
+    const app = await appReadable(got.token, productId, fetch);
+    stdout(`app: ${app}`);
+    if (app !== 'readable') throw new Error('auth not proven: the Store API refused the app (401/403); link the Entra app in Partner Center');
     return 0;
   } catch (error) {
     stderr(`::error title=${TITLE}::${error instanceof Error ? error.message : 'failed'}`);

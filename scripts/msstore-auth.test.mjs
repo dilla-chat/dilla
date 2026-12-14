@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appReadable, AUDIENCE, runCheck, SCOPE, STORE_API, storeGet, storeToken } from './msstore-auth.mjs';
+import { appReadable, AUDIENCE, readIdentity, runCheck, SCOPE, STORE_API, storeGet, storeToken } from './msstore-auth.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./msstore-auth.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT), '..');
@@ -72,14 +72,14 @@ const check = (env, fetch, identity = IDENTITY) => capture((sink) => runCheck({ 
 /** The visible lines: the runner removes `::add-mask::` commands from the log. */
 const visible = (lines) => lines.filter((l) => !l.startsWith('::add-mask::'));
 
-test('missing_var_skips_with_notice', async () => {
+test('missing_var_skips_with_notice (storeToken), and fails the check', async () => {
   for (const name of ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID']) {
     const { fetch, calls } = mockFetch({});
     const { result, lines } = await check(envFor({ [name]: '' }), fetch);
-    assert.equal(result, 0, name);
+    assert.equal(result, 1, name);
     assert.equal(calls.length, 0, `${name}: no request`);
     assert.deepEqual(visible(lines).length, 1, name);
-    assert.match(visible(lines)[0], new RegExp(`^::notice title=Store auth check::.*${name} is not set`));
+    assert.equal(visible(lines)[0], `::error title=Store auth check::auth not proven: ${name} is not set`);
   }
   // storeToken alone refuses too, without a request.
   const { fetch, calls } = mockFetch({});
@@ -139,8 +139,8 @@ test('refused_federation_without_secret_skips', async () => {
   }
   const { fetch } = mockFetch({ oidc: oidcOk, token: () => refused() });
   const { result, lines } = await check(envFor(), fetch);
-  assert.equal(result, 0);
-  assert.deepEqual(visible(lines), ['::notice title=Store auth check::Store auth check skipped: federated exchange refused and no fallback secret (invalid_client, AADSTS700213)']);
+  assert.equal(result, 1, 'the proof fails when federation is refused and no secret exists');
+  assert.deepEqual(visible(lines), ['::error title=Store auth check::auth not proven: federated exchange refused and no fallback secret (invalid_client, AADSTS700213)']);
 });
 
 test('no OIDC token in the job: the secret is the fallback, else a skip', async () => {
@@ -154,6 +154,11 @@ test('no OIDC token in the job: the secret is the fallback, else a skip', async 
   // GitHub refusing the OIDC request (4xx) counts as unavailable too.
   m = mockFetch({ oidc: () => new Response('denied', { status: 403 }), token: tokenOk });
   assert.deepEqual(await storeToken({ env: envFor({ MS_STORE_CLIENT_SECRET: SECRET }), fetch: m.fetch, out: () => {} }), { token: ACCESS, via: 'secret' });
+  // The check fails on that skip.
+  m = mockFetch({});
+  const { result, lines } = await check(envFor(noOidc), m.fetch);
+  assert.equal(result, 1);
+  assert.deepEqual(visible(lines), ['::error title=Store auth check::auth not proven: no OIDC token (id-token: write) and no fallback secret']);
 });
 
 test('network errors and 5xx answers throw named failures without a value', async () => {
@@ -167,6 +172,7 @@ test('network errors and 5xx answers throw named failures without a value', asyn
     // A 200 without an access token.
     [{ oidc: oidcOk, token: () => Response.json({ nope: CLIENT }) }, /^token endpoint answered without an access token$/],
     [{ oidc: () => Response.json({ nope: 1 }) }, /^OIDC token request answered without a token$/],
+    [{ oidc: () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); } }, /^OIDC token request failed \(network error timeout\)$/],
   ];
   for (const [routes, message] of cases) {
     const { fetch } = mockFetch(routes);
@@ -177,7 +183,7 @@ test('network errors and 5xx answers throw named failures without a value', asyn
   await assert.rejects(storeToken({ env: envFor({ MS_STORE_CLIENT_SECRET: SECRET }), fetch, out: () => {} }), /^Error: fallback secret refused by the token endpoint \(status 400, invalid_client, AADSTS7000215\)$/);
 });
 
-test('unlinked_app_skips_with_notice', async () => {
+test('unlinked_app_skips_with_notice (appReadable), and fails the check', async () => {
   for (const status of [401, 403]) {
     const { fetch, calls } = mockFetch({ api: () => Response.json({ code: 'Unauthorized', id: PRODUCT }, { status }) });
     assert.equal(await appReadable(ACCESS, PRODUCT, fetch), 'unlinked');
@@ -199,8 +205,8 @@ test('unlinked_app_skips_with_notice', async () => {
   // The CLI prints the outcome and exits 0.
   m = mockFetch({ oidc: oidcOk, token: tokenOk, api: () => Response.json({}, { status: 403 }) });
   const { result, lines } = await check(envFor(), m.fetch);
-  assert.equal(result, 0);
-  assert.deepEqual(visible(lines), ['token: federated', 'app: unlinked']);
+  assert.equal(result, 1, 'an unlinked app is not a proof');
+  assert.deepEqual(visible(lines), ['token: federated', 'app: unlinked', '::error title=Store auth check::auth not proven: the Store API refused the app (401/403); link the Entra app in Partner Center']);
 });
 
 test('the happy path prints exactly the two lines, masks first', async () => {
@@ -223,6 +229,8 @@ test('product_id_must_match_identity', async () => {
   // The committed identity is what the CLI compares against.
   const { fetch: f2 } = mockFetch({});
   assert.equal((await check(envFor({ MS_STORE_PRODUCT_ID: '9ZZZZZZZZZZZ' }), f2, undefined)).result, 1);
+  // A missing or broken identity file names neither its path nor its content.
+  assert.throws(() => readIdentity('/nonexistent/store-identity.json'), (e) => e.message === 'store-identity.json is missing or invalid');
 });
 
 test('output_names_no_secret', async () => {
@@ -248,12 +256,12 @@ test('output_names_no_secret', async () => {
   }
 });
 
-test('the CLI: check runs without env and skips, anything else exits 1', () => {
+test('the CLI: check without env fails as not proven, anything else exits 1', () => {
   const env = { PATH: process.env.PATH };
   let r = spawnSync(process.execPath, [SCRIPT, 'check'], { env, encoding: 'utf8', cwd: REPO_ROOT });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, '::notice title=Store auth check::Store auth check skipped: MS_STORE_TENANT_ID is not set\n');
-  assert.equal(r.stderr, '');
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr, '::error title=Store auth check::auth not proven: MS_STORE_TENANT_ID is not set\n');
   r = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /usage: node scripts\/msstore-auth\.mjs check/);

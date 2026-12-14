@@ -1,8 +1,9 @@
 name: store auth check
 # The read-only proof of the Microsoft Store submission auth (Windows Store plan, Task 5): one Partner Center token,
 # federated first (GitHub OIDC -> Entra), the client secret only if federation is refused, and one GET of the app.
-# It prints only `token: federated|secret` and `app: readable|unlinked` (or one ::notice skip line) and changes
-# nothing in Partner Center. Run by hand on main once the Entra app is linked in Partner Center; the desktop-release
+# It prints only `token: federated|secret` and `app: readable|unlinked` and changes nothing in Partner Center. It is
+# green only when auth is proven: a missing var, a refused federation without a secret, or an unlinked app is one
+# ::error line and a red run. Run by hand on main once the Entra app is linked in Partner Center; the desktop-release
 # environment admits only main. Pinned by checkStoreAuthCheckWorkflow in scripts/check-ci-workflow.mjs.
 on: workflow_dispatch
 permissions: {}
