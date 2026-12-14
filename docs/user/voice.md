@@ -432,6 +432,45 @@ not to calls in direct messages.
 
 ![The voice channel list with a lock badge on a person a moderator muted](screenshots/voice-moderated-markers.png)
 
+## Soundboard
+
+A server keeps a set of short sounds that anyone in a call there can play for the room. Press the **soundboard**
+button, the third one under the call panel's camera and share buttons, to open the picker. It shows in a call in a
+server's voice channel, not in a direct-message call, and it is off while you are deafened (you would not hear what you
+play).
+
+![The soundboard open over a call: favourites, the server's sounds, the volume and Add sound](screenshots/soundboard.png)
+
+- **Playing and stopping.** Press a sound's tile to play it, or move with the arrow keys and press Enter or Space.
+  Everyone in the call hears it, you too. Press the tile again to stop it. A sound plays for its length, and the
+  ring round the player's avatar lights for that long on every device the player has in the call. Playing a second
+  sound replaces your first. After a play you wait a moment before the next ("Wait a moment before playing another
+  sound.").
+- **Favourites.** Press the star on a tile, or `f` on it, to favourite a sound. Your favourites sit on top in their own
+  row and stay in their place among the server's sounds. They are yours alone and follow you to your other devices.
+- **Your volume.** The slider at the bottom sets how loud the soundboard is for you, and only for you.
+- **Preview.** A hovered tile has a preview control that plays the sound to you alone.
+- **Adding a sound.** Press **Add sound** and choose an MP3, OGG, WAV or FLAC file, or drop one on the dialog (a file
+  of at most 50 MB and 10 minutes). Trim it to 10 seconds or less by dragging the two handles on the waveform (or with
+  the arrow keys: 0.1 seconds a press, 1 second with Shift), pick an icon and give it a name of 1 to 24 characters
+  that no other sound on the server has (capital letters do not make it a different name). The play button previews your
+  selection to you alone. dilla levels the sound to voice loudness when it is added.
+
+  ![The add dialog with a trimmed selection, an icon and a name](screenshots/add-sound.png)
+
+- **Who may do what.** Two permissions in the server's roles, both on for everyone at first. **Use soundboard** lets a
+  person play sounds; it is set per channel, like Speak. **Manage sounds** lets a person add sounds and remove any
+  sound. A sound's uploader can also remove their own, unless they are under a timeout.
+- **Removing a sound.** Right-click a tile, or press Shift+F10 on it, for its menu: Favourite, Preview and **Remove
+  sound**, which asks you to confirm ("It is removed for everyone in {server}. This can’t be undone.").
+- **The limit.** A server holds 48 sounds. At 48 the picker says so, and **Add sound** is off until someone removes one.
+- **Sounds are on their way.** The sounds are end-to-end encrypted: the server stores them but cannot play them, and
+  the keys travel between members. When you join a server or open dilla after a while, the picker may say "Sounds are on their way. They arrive when
+  another member is online." and fill up when another member's dilla answers.
+- **Muted, deafened or timed out.** A moderator's server mute or server deafen stops your sounds: one that is already
+  playing stops at once, and you cannot play another until it is lifted. A member under a timeout cannot play, add or
+  remove sounds, their own included.
+
 ## Sounds
 
 dilla makes three short sounds of its own: one when you or someone else joins the call you are in, another when you or
@@ -535,3 +574,4 @@ more than a moment, ask the missing person to leave and join again.
 - Blocking a person ([Blocking](getting-started.md#blocking)) stops their calls ringing, but in a voice channel you
   share you still hear them until you use **Mute for me**, and unblocking does not undo that mute.
 - A moderator's server mute and deafen work in community voice channels only, not in direct-message calls.
+- Sounds cannot be renamed, or given a new icon, yet: remove one and add it again.

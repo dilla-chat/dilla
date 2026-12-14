@@ -1410,22 +1410,45 @@ impl WebDriver {
         rotated.remove(&mut ds, &group, old_device)?;
         self.retire_replaced_calls(&name)?;
         // The old leaf has left the text group: the replacement is the peer's acting device from now on (its sends,
-        // syncs and trust witness), and the old device is held only so that a second rotation or enrolment stays
-        // refused. `rotate_umk` refuses while a second device exists, so the second actor holds no call group here.
+        // syncs and trust witness), and the old device (revoked below) is held only so that a second rotation or
+        // enrolment stays refused. `rotate_umk` refuses while a second device exists, so the second actor holds no call
+        // group here.
         let (old, old_ds) = self.runner.replace_member(&name, rotated, ds)?;
         self.replaced_devices.push(old.device_id());
+        // The replaced device holds no leaf anywhere and is never added again: the replacement revokes it in the next
+        // list, as an app's device replacement does. The instance then removes its leaf from every group it is still in
+        // (wire 8: the community's assets group, which a member's soundboard registers and the instance fills with every
+        // unrevoked device, this one too, before or after the rotation) and leaves it out of any group made later. A
+        // leaf under the replaced key left in a group the browser shares would withdraw the browser's verification of
+        // the new key (a contact with a current leaf under another key is a key change). Revoked here, after the
+        // external join and the Remove above, so no instance Remove races the replacement's join of the text group.
+        let old_device = *old.device_id().as_bytes();
+        let revoked = self.runner.with_session(&name, |first, ds| {
+            let served = ds.get_device_list(&user)?;
+            let prev = Self::served_list(&served.blob, served.version)?;
+            let mut entries = prev.unsigned.entries.clone();
+            let entry = entries
+                .iter_mut()
+                .find(|e| e.device_id.as_bytes() == &old_device && e.revoked_at.is_none())
+                .ok_or_else(|| scenario("the replaced device is not an unrevoked entry"))?;
+            entry.revoked_at = Some(Self::now_unix());
+            let revoked = first.sign_device_list_v(&prev, entries);
+            ds.put_device_list(&user, &revoked)?;
+            Ok(revoked)
+        })?;
         self.second = Some(Second {
             client: old,
             ds: old_ds,
             replaced: true,
         });
-        Ok(json!({"user": hex::encode(user), "version": next.unsigned.version}))
+        Ok(json!({"user": hex::encode(user), "version": revoked.unsigned.version}))
     }
 
     fn retire_replaced_calls(&mut self, name: &str) -> Result<(), TestkitError> {
-        // Keep the old call leaf until the replacement's `call_join` removes it. Posting an own Remove here
-        // lets another member advance the epoch while the replacement builds its external join, turning that
-        // join into E_COMMIT_INVALID. Rotation still forgets the old device's local call state immediately.
+        // No own Remove of the old call leaf here: one posted now lets another member advance the epoch while the
+        // replacement builds its external join, turning that join into E_COMMIT_INVALID. The revocation at the end of
+        // the rotation has the instance propose it instead, and the replacement's `call_join` removes a leaf still
+        // left. Rotation still forgets the old device's local call state immediately.
         let left: Vec<([u8; 16], Vec<u8>)> = self
             .calls
             .iter()
@@ -1545,8 +1568,9 @@ impl WebDriver {
                     } else {
                         c.join_external(ds, &group, &binding)?;
                     }
-                    // Rotation forgets the replaced device's local call state without proposing a Remove.
-                    // Its leaf stays until the replacement joins and commits this removal itself.
+                    // Rotation forgets the replaced device's local call state without proposing a Remove itself;
+                    // its revocation has the instance propose one. A leaf of it still here (no other member has
+                    // committed that Remove) is removed by the replacement now.
                     let stale: Vec<DeviceId> = c
                         .roster(&group)
                         .unwrap_or_default()

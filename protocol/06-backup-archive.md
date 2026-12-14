@@ -190,7 +190,9 @@ settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `notify.
 `notify.sound.ring`, `keys.mute`, `keys.deafen`, `voice.pttChord`, and keys under
 `notify.mute.channel.`, `notify.mute.community.`, `notify.channel.`, `notify.community.` and
 `notify.everyone.community.` (each followed by the lowercase hex of a channel's or community's
-id). Per-device
+id), and, from wire 8, keys under `soundboard.fav.`: one per starred sound,
+`soundboard.fav.<community id hex>.<asset_id hex>` (80 bytes), value `"1"`, and a `null`
+tombstone when unstarred or when the device drops the sound's catalog entry. Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 
@@ -202,9 +204,9 @@ their encoded sizes fit, emitted in key order, and is deterministic for the same
 tiers, first kept first:
 
 - read markers: groups and threads of groups the device holds; then the others;
-- settings: the exact synced keys; mute and notification-mode keys naming a channel or community
-  the device knows (a group of that channel or community); everything else, including those of
-  channels or communities it does not know;
+- settings: the exact synced keys; mute and notification-mode keys and `soundboard.fav.` keys
+  naming a channel or community the device knows (a group of that channel or community); everything
+  else, including those of channels or communities it does not know;
 - blocks: the device's own explicit blocks and unblocks; users it has pinned; then the others;
 - verifications: contacts the device has pinned (a pending change included); then the others.
 

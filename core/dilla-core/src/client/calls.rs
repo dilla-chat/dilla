@@ -1,5 +1,7 @@
 //! Call groups in the browser core (L-CORE-50): create and join a call group, read each epoch's
-//! media key only through the call gate, leave, rotate and forget.
+//! media key only through the call gate, leave, rotate and forget; and, wire 8, send and read the
+//! soundboard's play payloads (protocol/04 § Play payload), the one application message a call
+//! group carries.
 //!
 //! The gate is the core's answer to "may this device's audio reach every leaf of this tree": a
 //! stored failed or changed-key verdict of a leaf (the send block), a leaf that does not validate
@@ -8,14 +10,17 @@
 //! tree, so neither the worker nor the instance can skip it, and before any key byte is derived.
 
 use super::error::{E_BINDING, E_DEVICE_LIST_STALE, E_UMK_CHANGED};
-use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_NOT_FOUND, E_CORE_STATE};
+use super::error::{
+    E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_NOT_FOUND, E_CORE_RELOAD, E_CORE_STATE, E_CORE_STORAGE,
+};
 use super::groups::{
     GroupRow, STATE_ACTIVE, STATE_GONE, STATE_JOINING, group_row, holder, row_kind,
 };
 use super::{ClientCore, ClientError, Own, trust, wire};
+use crate::assets::{AAD_PLAY_MLS, PlayOp, PlayPayload, decode_play, encode_play};
 use crate::cbor::Encoder;
-use crate::identity::{CredentialIdentity, DISPLAY_GROUP, group_digits, sas};
-use crate::mls::{DillaGroup, DillaProvider, GroupKind, StorageError, UnitScope};
+use crate::identity::{CredentialIdentity, DISPLAY_GROUP, Kind, group_digits, sas};
+use crate::mls::{DillaGroup, DillaProcessed, DillaProvider, GroupKind, StorageError, UnitScope};
 use openmls::prelude::{BasicCredential, GroupId};
 use rusqlite::params;
 
@@ -161,6 +166,83 @@ fn refusal(
         }
     }
     Ok(refused(code))
+}
+
+/// One class-3 or class-4 row of a community voice channel's call group (`group_apply`; spec § 5,
+/// protocol/04 § Play payload). L-CORE-52 is lifted for this row only: it is decrypted raw and
+/// accepted only as a well-formed play payload whose op matches its class (3 a play, 4 a stop),
+/// carrying the play `authenticated_data`, from its uploading device, whose leaf validates against
+/// its cached signed list, and which is not a Bot (its credential, or the instance's attestation).
+/// Anything else is dropped whole, silently. Answers the accepted play, and whether MLS refused the
+/// row (the group is then reloaded, as for a text row).
+///
+/// Nothing here reads the catalog or fetches: a play of a sound not cached is returned all the
+/// same, and the app skips it (play rule 5); only the prefetcher downloads blobs.
+pub(super) fn apply_play_row(
+    provider: &DillaProvider,
+    u: &UnitScope<'_>,
+    group: &mut DillaGroup,
+    group_id: &[u8; 16],
+    community: &[u8; 16],
+    row: &wire::MessageRow,
+) -> Result<(Option<wire::AcceptedPlay>, bool), ClientError> {
+    let processed = wire::protocol_message(row.blob.as_deref().unwrap_or_default()).and_then(|m| {
+        group
+            .process_raw_message(provider, m)
+            .map_err(ClientError::from)
+    });
+    let raw = match processed {
+        Ok(DillaProcessed::Raw(raw)) => raw,
+        Ok(_) => return Ok((None, false)),
+        Err(e) if e.code == E_CORE_STORAGE || e.code == E_CORE_RELOAD => return Err(e),
+        Err(_) => return Ok((None, true)),
+    };
+    if raw.aad.as_slice() != AAD_PLAY_MLS
+        || raw.sender.device_id.as_bytes() != &row.uploader_device
+        || raw.sender.kind == Kind::Bot
+    {
+        return Ok((None, false));
+    }
+    let Ok(payload) = decode_play(&raw.plaintext) else {
+        return Ok((None, false));
+    };
+    if row.class != Some(payload.op.upload_class()) {
+        return Ok((None, false));
+    }
+    let user = *raw.sender.user_id.as_bytes();
+    let refused = u.with_conn(|c| {
+        if super::account_kind::attested_kind(c, &user)? == Some(Kind::Bot.as_u8()) {
+            return Ok(Ok(true));
+        }
+        Ok(
+            match trust::validate_cached_leaf_sender(
+                c,
+                group,
+                group_id,
+                raw.sender_leaf,
+                &raw.sender,
+            ) {
+                Ok(()) => Ok(false),
+                Err(e) if e.code == E_CORE_STORAGE => Err(e),
+                Err(_) => Ok(true),
+            },
+        )
+    })??;
+    if refused {
+        return Ok((None, false));
+    }
+    Ok((
+        Some(wire::AcceptedPlay {
+            sender_user: user,
+            sender_device: *raw.sender.device_id.as_bytes(),
+            op: payload.op.as_u8(),
+            play_id: payload.play_id,
+            asset_id: payload.asset_id,
+            recv_ts: row.recv_ts,
+            community: *community,
+        }),
+        false,
+    ))
 }
 
 fn not_call() -> ClientError {
@@ -347,6 +429,99 @@ impl ClientCore {
         self.call_row(id)?;
         // An empty `[proposals]` body: the rotation commits only what is already queued.
         self.commit_build_inner(id, &[0x80], true)
+    }
+
+    /// Encrypts a play (`op` 0, naming `asset_id`) or a stop (`op` 1, no `asset_id`, naming the
+    /// `play_id` it stops) into the call group: `[group_id, upload_body]`, the body
+    /// `[epoch, private_message, class]` of `POST …/message` with class 3 for a play and 4 for a
+    /// stop. `now_ms` is the payload's `sent_ms`. The MLS `authenticated_data` is
+    /// `"dilla play v1"`.
+    ///
+    /// `E_CORE_INPUT` for an op that disagrees with its `asset_id`, a group that is not a call
+    /// group, a DM or group-DM call (no soundboard, spec § 5) and a Bot's core; `E_CORE_STATE`
+    /// while the group is not active or a commit or a proposal is pending. The send gate is the
+    /// call's own (`call_gate`, which pauses the call's audio), not `trust::send_block` alone: a
+    /// leaf that does not validate refuses with its code.
+    pub fn call_play_send(
+        &mut self,
+        group_id: &[u8; 16],
+        op: u8,
+        play_id: &[u8; 16],
+        asset_id: Option<&[u8; 16]>,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let op = match (op, asset_id) {
+            (0, Some(_)) => PlayOp::Play,
+            (1, None) => PlayOp::Stop,
+            _ => return Err(ClientError::new(E_CORE_INPUT, "op and asset_id disagree")),
+        };
+        if own.kind != Kind::User.as_u8() {
+            return Err(ClientError::new(E_CORE_INPUT, "a Bot sends no plays"));
+        }
+        let row = self.call_row(group_id)?;
+        if row.state != STATE_ACTIVE {
+            return Err(state(row.state));
+        }
+        if row.community_id.is_none() {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "a DM call has no soundboard",
+            ));
+        }
+        let proposals: i64 = self.read(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM app_proposals WHERE group_id=?1",
+                [group_id.as_slice()],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })?;
+        if proposals > 0 {
+            return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
+        }
+        self.signer()?;
+        let plaintext = encode_play(&PlayPayload {
+            op,
+            play_id: *play_id,
+            asset_id: asset_id.copied(),
+            sent_ms: now_ms,
+        });
+        let id = *group_id;
+        self.retry_reload(&id, |this| {
+            let mut group = this
+                .take_group(&id)?
+                .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, ""))?;
+            if group.has_pending_commit() {
+                this.keep_group(id, group);
+                return Err(ClientError::new(E_CORE_STATE, "a commit is pending"));
+            }
+            if let Err(e) = this.call_gate(&group, &id) {
+                this.keep_group(id, group);
+                return Err(e);
+            }
+            let result = this.write(|ctx, _| {
+                let signer = ctx
+                    .signer
+                    .ok_or_else(|| ClientError::new(E_CORE_NO_IDENTITY, ""))?;
+                let epoch = group.epoch();
+                let message =
+                    group.create_raw_message(ctx.provider, signer, &plaintext, AAD_PLAY_MLS)?;
+                let mut body = Encoder::new();
+                body.array(3)
+                    .uint(epoch)
+                    .bytes(&wire::tls(&message)?)
+                    .uint(op.upload_class());
+                Ok(body.into_vec())
+            });
+            if result.is_ok() {
+                this.keep_group(id, group);
+            }
+            let body = result?;
+            let mut e = Encoder::new();
+            e.array(2).bytes(&id).bytes(&body);
+            Ok(e.into_vec())
+        })
     }
 
     /// Deletes the call group's MLS state, its proposals, handshake tail and every per-group trust

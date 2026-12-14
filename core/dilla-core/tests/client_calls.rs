@@ -106,9 +106,10 @@ fn joining_a_call_group_that_already_holds_a_failed_leaf_is_refused_before_any_c
     assert_eq!(call.handshakes_from(0).len(), before);
 }
 
-/// L-CORE-52: a call group carries no messages. An application message a member uploads to it is
-/// skipped (never decrypted, stored or folded) while `next_seq` moves past it, and sending to it
-/// is refused before anything is queued.
+/// L-CORE-52: a call group carries no messages, except play payloads (wire 8;
+/// `tests/client_calls_play.rs`). Any other application message a member uploads to it is skipped
+/// (never decrypted, stored or folded) while `next_seq` moves past it, and sending to it is
+/// refused before anything is queued.
 #[test]
 fn a_call_group_skips_messages_and_refuses_sending() {
     let (mut call, mut alice, mut bob, _) = call_raw_bob();

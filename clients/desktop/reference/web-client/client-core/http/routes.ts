@@ -20,10 +20,10 @@ const BACKUP_TIMEOUT_MS = 120_000;
 
 export interface Instance { instanceId: Uint8Array; generation: bigint; name: string; registrationMode: 0 | 1 | 2;
   authMethods: number[]; policyVersion: bigint; externalSenderPub: Uint8Array;
-  /** Task 6c (parity only): dilla-testhost in its fixture mode appends [`PARITY_FIXTURE_MARK`] as a twelfth element; the
+  /** Task 6c (parity only): dilla-testhost in its fixture mode appends [`PARITY_FIXTURE_MARK`] as the last element (after wire 8's upload_classes); the
    *  diagnostics then report no live round trips. dillad never serves it. */
   parityFixture?: true; }
-/** The twelfth element dilla-testhost's fixture mode (`-parity-fixture`) appends to GET /v1/instance. */
+/** The last element dilla-testhost's fixture mode (`-parity-fixture`) appends to GET /v1/instance. */
 export const PARITY_FIXTURE_MARK = 'dilla-testhost/parity-fixture';
 export interface InviteInfo { communityId: Uint8Array | null; communityName: string | null; expires: bigint; }
 export interface AccountCreated { userId: Uint8Array; deviceId: Uint8Array; token: string; expires: bigint; }
@@ -449,7 +449,7 @@ export class Routes {
     const a = atLeast(decode(await this.body('GET', '/v1/instance', 'read', true)), 11);
     return { instanceId: bin(a[3], 16), generation: u64(a[4]), name: str(a[5]), registrationMode: oneOf(a[6], [0, 1, 2]),
       authMethods: arr(a[7]).map(u53), policyVersion: u64(a[8]), externalSenderPub: bin(a[10], 32),
-      ...(a[11] === PARITY_FIXTURE_MARK ? { parityFixture: true as const } : {}) };
+      ...(a[a.length - 1] === PARITY_FIXTURE_MARK ? { parityFixture: true as const } : {}) };
   }
   async getInvite(code: string): Promise<InviteInfo> {
     const a = atLeast(decode(await this.body('GET', '/i/' + encodeURIComponent(code), 'none', true,
@@ -1347,6 +1347,35 @@ export class Routes {
   }
   async deleteBlob(channelId: Uint8Array, blobId: Uint8Array): Promise<void> {
     await this.body('DELETE', blobPath(channelId, blobId), 'write', true, { ok: [204, 404] });
+  }
+
+  // ---- wire 8: the community asset references and the assets group (protocol/09 § Server assets), HTTP routes as
+  // the channel blob routes are (Task 1 ruling I1). Kind 0 (a sound) is the only kind served. ----
+
+  async putAsset(communityId: Uint8Array, blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}?kind=0`, body: stored,
+      contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
+  async confirmAsset(communityId: Uint8Array, blobId: Uint8Array): Promise<void> {
+    await this.body('POST', `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}/confirm`, 'write', true, { ok: [204] });
+  }
+  async getAsset(communityId: Uint8Array, blobId: Uint8Array, maxBytes?: number): Promise<Uint8Array | null> {
+    const response = await this.send({ method: 'GET', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}`,
+      bucket: 'read', idempotent: true, ok: [200, 404], maxBodyBytes: maxBytes, timeoutMs: null });
+    return response.status === 404 ? null : response.body;
+  }
+  async deleteAsset(communityId: Uint8Array, blobId: Uint8Array): Promise<void> {
+    await this.body('DELETE', `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}`, 'write', true, { ok: [204, 404] });
+  }
+  /** GET /v1/communities/{id}/assets?kind=0: the raw reference list, for the core's `asset_refs_ingest`. */
+  async listAssets(communityId: Uint8Array): Promise<Uint8Array> {
+    return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets?kind=0`, 'read', true);
+  }
+  /** GET /v1/communities/{id}/assets-group: `[group_id | null]`, raw. */
+  async getAssetsGroup(communityId: Uint8Array): Promise<Uint8Array> {
+    return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets-group`, 'read', true);
   }
 
   // ---- web-3 calls (L-HTTP-100..104, L-TS-55) ----

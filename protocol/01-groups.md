@@ -2,7 +2,7 @@
 
 ## Group kinds
 
-Every end-to-end encrypted conversation or session is one MLS group. There are three kinds in use:
+Every end-to-end encrypted conversation or session is one MLS group. There are four kinds in use:
 
 | kind | value | one per | members (leaves) | external sender |
 |---|---|---|---|---|
@@ -10,10 +10,13 @@ Every end-to-end encrypted conversation or session is one MLS group. There are t
 | `call` | 1 | voice session in a voice channel, DM call or group-DM call | every device present in the call | the instance |
 | `pairing` | 2 | device enrolment | exactly two leaves: the authorising device and the new device | none |
 | (reserved) | 3 | the retired `interaction` kind: refused, never created; the value is reserved and is never reused | — | — |
+| `assets` | 4 | community (wire 8) | every unrevoked device of every member of the community, never a Bot account | the instance |
 
 A `readable` text channel has no group. A call in any voice channel, including a voice channel of
 a community whose text channels are `readable`, always has a `call` group: calls are always
-end-to-end encrypted.
+end-to-end encrypted. Every community has one `assets` group, readable communities included:
+`E_MODE_READABLE` never applies to kind 4. It carries the community's shared end-to-end encrypted
+assets (the soundboard's sounds; § The assets group, `04` § Asset envelope).
 
 The instance keeps a `call` group to the devices present in the call. A device that stays out of
 the call's room while it holds a leaf — its leave report lost, or disconnected by the instance and
@@ -33,7 +36,8 @@ Group configuration:
   `[basic]`. `external_senders` is not listed in `extension_types` because RFC 9420 §7.2 forbids
   listing default extension types in `required_capabilities`.
 - Past epoch secrets: a client keeps the message secrets of past epochs for 300 seconds in `text`
-  groups, 10 seconds in `call` groups, and 0 seconds in `pairing` groups, then deletes them.
+  and `assets` groups, 10 seconds in `call` groups, and 0 seconds in `pairing` groups, then deletes
+  them.
 
 ## The Bot in groups
 
@@ -61,8 +65,9 @@ Every group carries a GroupContext extension of type `0xF001` (RFC 9420 private-
   instance_id,     ; bstr, 16 bytes
   community_id,    ; bstr, 16 bytes, or null for DMs, group DMs and pairing
   target_id,       ; bstr, 16 bytes: channel_id for text and call groups in a community;
-                   ;   dm_id for DMs and their calls; the new device_id for pairing
-  kind,            ; uint, 0..2 as in the table above (3 is retired)
+                   ;   dm_id for DMs and their calls; the new device_id for pairing;
+                   ;   the community_id again for the assets group
+  kind,            ; uint, 0..2 or 4 as in the table above (3 is retired)
   policy_version,  ; uint, the instance's policy version at group creation (see 02, invariant 1)
   e2ee_version,    ; uint, = 1
   media_version    ; uint, = 1 for call groups, 0 for the other kinds
@@ -72,6 +77,12 @@ Every group carries a GroupContext extension of type `0xF001` (RFC 9420 private-
 The interaction kind (3) and its typed v2 binding are retired (Bot v2, `10` § Retired v1
 surfaces). The value 3 is reserved and is never given another meaning. A client, the Bot and the instance refuse a kind-3 binding, and each deletes any kind-3
 group it still holds.
+
+The `assets` kind (4, wire 8) binds `community_id` to the community, `target_id` to the same
+community id, and `media_version` to 0. A client accepts a kind-4 binding under rule 1 as it accepts
+kinds 0 to 2, matching it against the community it expects. A core older than wire 8 does not know
+kind 4 and refuses it, which is why wire 8 is forced (`07` § Negotiation). `vectors/assets.json`
+carries a kind-4 binding (`binding_kind4`).
 
 Rules:
 
@@ -103,7 +114,7 @@ Rules:
 
 ## External senders
 
-`text` and `call` groups carry the instance signing key in the `external_senders` GroupContext
+`text`, `call` and `assets` groups carry the instance signing key in the `external_senders` GroupContext
 extension (RFC 9420 §12.1.8.1), with a `basic` credential whose identity is the CBOR array
 `[v = 1, "instance", instance_id]`. `pairing` groups MUST NOT carry any external
 sender; a client MUST reject a `pairing` GroupInfo or Welcome that has one
@@ -111,9 +122,9 @@ sender; a client MUST reject a `pairing` GroupInfo or Welcome that has one
 
 Client policy for proposals from the external sender:
 
-| proposal | text / call | pairing |
+| proposal | text / call / assets | pairing |
 |---|---|---|
-| Add | accept if the credential passes `03-identity.md` checks and the user is eligible per the client's role snapshot | reject |
+| Add | accept if the credential passes `03-identity.md` checks and the user is eligible per the client's role snapshot (for `assets`: a member of the community who is not a Bot) | reject |
 | Remove | accept | reject |
 | GroupContextExtensions | accept only if the sole change is to `external_senders` and the new instance key is signed by the old one (`03-identity.md`, "Instance key rotation") | reject |
 | ReInit, PreSharedKey, Update, any other | reject | reject |
@@ -156,15 +167,17 @@ Client policy for proposals from members:
   order it received them in, and keeps both queued. A commit that applies the member's instead is
   still accepted: it removes the same device, and the DS counts the instance's `Remove` as
   satisfied (`02-delivery-service.md`, invariant 4).
-- `Add`: accept only in `pairing` (first join of the second leaf); reject in `text` and `call` groups.
+- `Add`: accept only in `pairing` (first join of the second leaf); reject in `text`, `call` and
+  `assets` groups.
 - `GroupContextExtensions`, `ReInit`, `PreSharedKey`: reject. dilla has no feature that changes a
   group's context extensions after creation, so a `GroupContextExtensions` proposal is refused
   standalone (before queueing) and in a commit, by value or by reference, whoever sent it, and the
   group state is left unchanged; the DS refuses the same (`02-delivery-service.md`, invariant 4),
   so a member cannot replace `external_senders` with a key the instance does not hold.
 
-External commits (RFC 9420 §12.4.3.2) are accepted in `text` and `call` groups for: joining a
-community's channels, adding a new device of an existing member, joining a call, and resyncing.
+External commits (RFC 9420 §12.4.3.2) are accepted in `text`, `call` and `assets` groups for:
+joining a community's channels or its assets group, adding a new device of an existing member,
+joining a call, and resyncing.
 The `Remove` proposal inside an external commit MUST target only a leaf with the joiner's own
 `device_id`; otherwise the client rejects the commit (`E_EXTERNAL_COMMIT_REMOVE`).
 
@@ -220,6 +233,54 @@ the send block for that group alone; it does not verify the changed key or relea
   previous key; `08` § Residual trust states the window.
   The call goes on for the other members either way.
 
+### The assets group
+
+A community's `assets` group (kind 4, wire 8) holds every member device of the community, so every
+member device holds the community's shared asset catalog and keys (`04` § Asset envelope). The
+instance never reads it.
+
+- **Creation.** One per community, created lazily. `GET /v1/communities/{id}/assets-group`
+  (`09` § Server assets) answers `200 [group_id(bstr16)|null]` to a member. A client that reads
+  `null` creates the group with `POST /v1/groups` and a kind-4 binding. The instance accepts it from
+  any non-Bot member device of the community while the community has no open assets group, under
+  the community lock, and answers `409 E_GROUP_EXISTS` to the loser of a race, which reads the
+  route again and joins the winner by external commit. After the `201`, the instance issues `Add`
+  proposals for every other eligible device, at most 256 per commit, as for creating a private
+  channel (§ Joining). A new community creates its assets group with its first channel groups, from
+  the creator's device.
+- **Who is eligible.** Every unrevoked device of every member of the community whose account kind
+  is not Bot. The Bot is never in an assets group; the instance's eligibility check (`02`
+  invariant 4) refuses a Bot's leaf in kind 4, an external commit from a Bot included.
+- **Joining follows community membership, driven by the instance.** The instance proposes `Add`s
+  only after the group's registration, as above. A member who joins the community (an invite, a
+  rejoin after a ban is lifted) and a member's newly enrolled device join by external commit, as
+  they join their channels' groups.
+- **Leaving.** A member leaves, is kicked or banned, or revokes a device: the instance proposes a
+  `Remove` of each of its leaves. The periodic reconcile that removes stale `text` group leaves
+  (`02` invariants 9 and 11) covers kind 4 too, with "the community no longer admits the user" as
+  its rule. Deleting the community closes its assets group.
+- **Member proposals** follow the text-group policy (§ External senders): a member may `Remove`
+  only its own leaves; a member's `Add`, `GroupContextExtensions`, `ReInit` and `PreSharedKey` are
+  refused.
+- **Sending.** Every application message in a kind-4 group is an asset envelope, uploaded as class
+  5 (`02` § Upload class) with the MLS `authenticated_data` `"dilla asset v1"`. A client sends into
+  it under the send gate of `text` groups, unchanged: a member leaf with a stored failed or
+  changed-key verdict blocks sending into the group (a changed UMK wins as the reason), and a leaf
+  only pending its signed device list does not.
+- **Retention.** Kind-4 groups are exempt from the community's archival retention (`02` § Retention);
+  delivery retention is unchanged. The catalog's source is the snapshot (`04` § Asset envelope), not
+  the log, so a device that meets `E_PRUNED` asks for a snapshot.
+- **Restore.** Invariant 11 (`02`) applies as to every group: a member device heals it. If no heal
+  succeeds within 24 hours, or the group is missing, the instance closes it, the route answers
+  `null`, and any non-Bot member device re-creates it by the creation path above (not the owner's
+  alone). Each member device holding cached records then re-announces them after a random wait of 0
+  to 10 s, as snapshots; receivers accept them by the record rules of `04`, so only sounds whose
+  references still exist come back.
+- **Mode changes** leave the assets group alone: a channel's mode change closes that channel's
+  `text` group only, and a kind-4 group belongs to no channel.
+- **Size.** The group is as large as the community's member device count, like the `text` group of
+  a public channel, and costs one commit per membership change.
+
 ### History after the join
 
 A joiner holds keys from its join epoch on, so the messages before it reach the joiner only as
@@ -260,7 +321,7 @@ they already hold that history, so nothing new leaks to them, and they never sho
 - **Inactivity:** a device that has not connected for **90 days** is removed from every group by a
   DS `Remove` proposal (founder decision 2026-09-23). It rejoins by external commit.
 - **Quarantined and revoked devices:** the leaf of a device that is quarantined (`02` invariant 9)
-  or revoked is removed from every `text` and `call` group (DMs included) by a DS `Remove`, which
+  or revoked is removed from every `text`, `call` and `assets` group (DMs included) by a DS `Remove`, which
   the instance's periodic reconcile proposes again for as long as the device holds a leaf there
   with no DS `Remove` of it outstanding (`02` invariants 9 and 11). Each such `Remove` freezes its
   group until a member commits it, so a revocation is followed by a membership commit in every

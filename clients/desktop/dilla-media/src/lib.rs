@@ -11,6 +11,7 @@
 //! - [`capture`], [`playout`], [`apm`]: the device microphone and speaker with echo cancellation
 //!   (libwebrtc's audio processing module, the render side fed by the speaker), and the enhanced
 //!   noise mode on the device microphone.
+//! - [`resample`]: the streaming linear resampler the devices and the soundboard's clips share.
 //! - [`noise`]: the microphone's noise suppression modes (off, standard, enhanced).
 //! - [`gate`], [`voice`]: the microphone's input stage: voice activity on RNNoise's voice probability, then the level
 //!   gate.
@@ -27,6 +28,7 @@ pub mod ffi;
 pub mod gate;
 pub mod noise;
 pub mod playout;
+pub mod resample;
 pub mod ring;
 pub mod room;
 pub mod sources;

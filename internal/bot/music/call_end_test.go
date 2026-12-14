@@ -56,6 +56,7 @@ type callEndRig struct {
 	ctx       context.Context
 	mu        sync.Mutex
 	skipped   []string
+	skipSeen  chan struct{} // signalled after each skip notice is recorded
 	automatic int
 }
 
@@ -67,7 +68,7 @@ func newCallEndRig(t *testing.T, firstDurationMS int64) *callEndRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &callEndRig{starter: &callEndStarter{itemStarter: newItemStarter()}, log: &lockedLog{}}
+	r := &callEndRig{starter: &callEndStarter{itemStarter: newItemStarter()}, log: &lockedLog{}, skipSeen: make(chan struct{}, 16)}
 	r.store = pauseStore{supervisorStore: supervisorStore{inner: inner}, paused: make(chan music.State, 16)}
 	logger := slog.New(slog.NewJSONHandler(r.log, nil))
 	r.ctx = music.WithPlaybackLogger(t.Context(), logger)
@@ -86,6 +87,10 @@ func newCallEndRig(t *testing.T, firstDurationMS int64) *callEndRig {
 			defer r.mu.Unlock()
 			for _, skip := range skips {
 				r.skipped = append(r.skipped, skip.Track.ID)
+			}
+			select {
+			case r.skipSeen <- struct{}{}:
+			default:
 			}
 		}),
 		music.WithAutomaticPlaybackFailure(func(context.Context, error) {
@@ -115,6 +120,17 @@ func (r *callEndRig) waitPaused(t *testing.T) music.State {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the queue was never saved paused")
 		return music.State{}
+	}
+}
+
+// waitSkipNotice waits for the skip notice. The supervisor saves the paused state under its lock and reports the
+// skips only after releasing it (reportSkipped), so the paused save can be seen before the notice is recorded.
+func (r *callEndRig) waitSkipNotice(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.skipSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the skip notice never arrived")
 	}
 }
 
@@ -220,6 +236,7 @@ func TestAHelperFailureAtCallEndStillRemovesTheTrack(t *testing.T) {
 			if state.Current == nil || state.Current.ID != "second" || len(state.Queue) != 0 {
 				t.Fatalf("state = %+v, want first removed and second current, paused", state)
 			}
+			r.waitSkipNotice(t)
 			r.mu.Lock()
 			skipped := slices.Clone(r.skipped)
 			r.mu.Unlock()

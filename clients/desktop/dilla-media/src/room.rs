@@ -1639,6 +1639,14 @@ impl Call {
         }
     }
 
+    /// The call's own speaker mix, `None` with playout off: what the soundboard plays a sound into (soundboard Task 9),
+    /// so a sound goes out through the one output stream the call already has. That stream is this process's, which
+    /// share audio never captures (`app_audio`), and it is the echo canceller's render reference, so no microphone
+    /// sends it back: a sound never reaches the call as media.
+    pub fn playout(&self) -> Option<PlayoutSink> {
+        self.speaker.as_ref().map(|s| s.sink())
+    }
+
     /// The call plays through an output device (false with playout off, or while there is none).
     pub fn is_playing(&self) -> bool {
         self.speaker.as_ref().is_some_and(|s| s.is_playing())

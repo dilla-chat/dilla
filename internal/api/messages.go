@@ -113,11 +113,11 @@ func (h *Messages) upload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// decodeUpload reads endpoint 7's body, [epoch, private_message(bstr), class(uint 0|1)] (web3.7
+// decodeUpload reads endpoint 7's body, [epoch, private_message(bstr), class(uint 0..5)] (web3.7
 // SB1, protocol/02 § Upload class), as decodeCreateChannel reads its own: the raw array first,
 // then the first two elements re-encoded and decoded into uploadRequest. Any length but 3 is 400,
 // the two-element legacy upload web3.7 accepted included (web3.8 S1), and so is a class that is
-// not the uint 0 or 1.
+// not a uint from 0 to 5.
 func (h *Messages) decodeUpload(w http.ResponseWriter, r *http.Request) (uploadRequest, uint8, error) {
 	var body uploadRequest
 	var raw []cbor.RawMessage
@@ -141,16 +141,17 @@ func (h *Messages) decodeUpload(w http.ResponseWriter, r *http.Request) (uploadR
 		return body, 0, shape(err)
 	}
 	// A null decodes into a uint64 without error, so it is refused by its bytes first: the wire
-	// is uint 0, 1 or 2 (SB1 fix round 1; 2 since Task 21).
+	// is uint 0 to 5 (SB1 fix round 1; 2 since Task 21; 3 to 5 since wire 8). Which group kind takes
+	// which class is the post policy's (ds.ClassAllowed), a 403, not a shape error.
 	if bytes.Equal(raw[2], []byte{0xf6}) {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 to 5")
 	}
 	var c uint64
 	if err := cborx.Unmarshal(raw[2], &c); err != nil {
 		return body, 0, shape(err)
 	}
-	if c > 2 {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
+	if c > uint64(ds.UploadClassAsset) {
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 to 5")
 	}
 	return body, uint8(c), nil
 }

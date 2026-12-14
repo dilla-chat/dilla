@@ -294,8 +294,8 @@ does.
 
 | op | label | dir | payload |
 |---|---|---|---|
-| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — the last two are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[7]`: wire 7 (Part C wave 4) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 7 gets `E_UPGRADE_REQUIRED` and close 4006. Every upload names its class (§ Upload class), and `GET /v1/instance` advertises the same list (`09` § Instance) |
-| 1 | `identify` | C→S | `[session_token(tstr), wire_version(uint), e2ee_version(uint), media_version(uint), caps(uint)]` — each version is one the `hello` offered; any other, wire version 1 included, is an `error` naming `E_VERSION` and close 4006 (`version_unsupported`), except a wire version older than every one offered, which is an `error` naming `E_UPGRADE_REQUIRED` and close 4006 whose reason is that code (Part C wave 4: wire 7, no older clients) |
+| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — `backoff_ms` and `backoff_jitter_ms` are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[8]`: wire 8 (the server assets group) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 8 gets `E_UPGRADE_REQUIRED` and close 4006. `hello` keeps exactly these nine elements on wire 8: a wire-7 desktop decodes it strictly, and must reach its version check to offer "Update dilla". The class table of § Upload class is advertised only in `GET /v1/instance` (`09` § Instance). A client still tolerates a tenth array element and ignores it |
+| 1 | `identify` | C→S | `[session_token(tstr), wire_version(uint), e2ee_version(uint), media_version(uint), caps(uint)]` — each version is one the `hello` offered; any other, wire version 1 included, is an `error` naming `E_VERSION` and close 4006 (`version_unsupported`), except a wire version older than every one offered, which is an `error` naming `E_UPGRADE_REQUIRED` and close 4006 whose reason is that code (wire 8, no older clients) |
 | 2 | `resume` | C→S | `[session_token(tstr), resume_token(bstr 32), generation(uint), last_n(uint)]` |
 | 3 | `ready` | S→C | `[device_id(bstr 16), user_id(bstr 16), generation(uint), resume_token(bstr 32), wire_version(uint), e2ee_version(uint), media_version(uint), keypackages_remaining(uint), groups([[group_id(bstr 16), epoch(uint), last_seq(uint), proposals_outstanding(uint)]]), boot_id(bstr 16)]` — `boot_id` is random per dillad process and never persisted: a client that wrote a request and lost the socket does not write a mutation again on a ready with another `boot_id`, `generation` or instance id (the process that took it, and its replay record, is gone), and treats the outcome as unknown. `epoch` and `last_seq` are the device's own acknowledged cursor for the group (`POST …/cursor`; `0, 0` before the first), not the group head |
 | 4 | `resumed` | S→C | `[replayed_from(uint), replayed_to(uint), resume_token(bstr 32)]` — the token rotates on every `resumed`, so the frame that announces a resume also issues the credential for the next one; a client that keeps the token from `ready` after resuming is refused |
@@ -457,7 +457,7 @@ overshot by at most one in-flight frame read (a request frame is read whole befo
 and one body answered from the replay record. An admitted request frame does not spend the
 connection's inbound frame allowance (the bucket that closes a connection with 4008 when a client floods it);
 the 64 in flight, the byte budget and the route's own rate limit bound it instead. That covers the cheap
-answers the dispatcher gives without running a handler: `426` for a connection not on wire 7, `400` for a
+answers the dispatcher gives without running a handler: `426` for a connection not on wire 8, `400` for a
 malformed route or body, `404` for a route that is not on the socket table, and the guard's `401`. None of
 them is charged to that allowance, and at most 64 of them can be in flight at once. A frame the instance
 refuses before admitting it (`E_BUSY`, no dispatcher, shutting down) is charged to the allowance. A request frame may be
@@ -760,8 +760,8 @@ An application message upload names its **upload class**, the third element of
 read the envelope, so the class is what lets it enforce a channel's posting rules on end-to-end
 encrypted messages without throttling the folds. It stores the class with the message and relays
 it as the 9th element of a `GET /v1/groups/{id}/messages` row and the 7th of `message.ct`, `null`
-for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0,
-1 or 2 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
+for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0
+to 5 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
 the two-element body is refused, and so is every other length. A client reads a row of eight
 elements and a `message.ct` of six, from an instance before the class, as carrying a null class; a
 class other than 0, 1 or null is a shape error (`E_FRAME_SHAPE` for the frame).
@@ -804,6 +804,52 @@ again under the group lock, so a commit that loses the race with the close gets 
 
 Receivers drop a row whose class disagrees with its decrypted type (`04` § Semantics).
 
+**Classes 3, 4 and 5 (wire 8).** Class **3** is a sound play and class **4** a sound stop, the play
+payload of `04` § Play payload, each an MLS application message in the `call` group of a community
+voice call. Class **5** is an asset message, the asset envelope of `04` § Asset envelope, in a
+community's `assets` group (`01` § The assets group). Migration 00067 lets the store hold them. Each
+group kind takes these classes:
+
+| class | meaning | groups that take it |
+|---|---|---|
+| 0, 1, 2 | as above | `text`, and `pairing` unchecked as before |
+| 3 | sound play | `call` of a community voice channel only |
+| 4 | sound stop | `call` of a community voice channel only |
+| 5 | asset message | `assets` only |
+
+Any other class in a group of a given kind, and a class 3 or 4 in the call of a DM or group DM, is
+`403 E_FORBIDDEN`; so a class 0, 1 or 2 into a `call` group is refused too (no client sends one).
+`pairing` groups keep taking classes 0 to 2 unchecked, because device pairing sends application
+messages in them. The same table is `GET /v1/instance`'s `upload_classes`
+(`09` § Instance); `hello` does not carry it. Every upload of class 3 or 4 carries the MLS `authenticated_data` `"dilla play
+v1"` and every upload of class 5 `"dilla asset v1"` (`04`), in place of a franking commitment:
+invariant 8's 32-byte rule applies to classes 0 to 2, and the instance holds an upload of class 3
+to 5 to its fixed string instead (`422 E_COMMITMENT_INVALID` otherwise). Such a message is never
+franked for a report.
+
+The instance reads no content of these classes. It decides them under the group's lock, after the
+current-leaf check, and stores and relays nothing it refuses:
+
+- **Class 3**, in this order: the uploader is not a Bot; the uploader's user holds `use_soundboard`
+  in the call's voice channel, overwrites applied (`09` § Permissions); the user is not server
+  muted, not server deafened (`09` § Voice moderation) and not under a timeout, a failed read of
+  these failing closed. Any failure of these is `403 E_FORBIDDEN`. Then the user's last accepted
+  class-3 upload in this call, from any of their devices, must be at least **3 s** old; otherwise
+  `429 E_RATE_LIMITED` with `retry_after_ms` the time left. The mark is per call and user, held in
+  memory beside the call, and raised only by an accepted, stored class-3 upload; replacing a playing
+  sound is a new play and counts.
+- **Class 4**: the uploader is not a Bot. A stop is free of the cooldown and of the mute, deafen and
+  timeout rules (stopping is always allowed); a per-user limiter of 10 stops per 10 s answers
+  `429 E_RATE_LIMITED` past it.
+- **Class 5**: the group is an assets group; the uploader is not a Bot and not under a timeout
+  (`403 E_FORBIDDEN`); a per-user limiter of 60 messages a minute answers `429 E_RATE_LIMITED`
+  past it. "Manage sounds" is enforced on the reference routes (`09` § Server assets), and receivers
+  bind every record to a reference (`04`), so the class needs no permission of its own.
+
+Class-3 and class-4 rows are stored like any call-group message and go with the call group;
+receivers never play a stale one (`04` § Play payload). Receivers drop a play payload whose class
+disagrees with its `op` (3 with a play, 4 with a stop).
+
 ## Invariants
 
 Each invariant has a chaos scenario in `dilla-testkit` named after it.
@@ -827,8 +873,13 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    whose target already has an open group of the same kind is `409 E_GROUP_EXISTS`, decided under
    a lock on the target so two first registrations cannot both pass, with one exception, invariant
    11's re-creation: while every open group of the target is epoch-unknown, the channel owner's
-   device (the community owner; any participant of a DM) may register its replacement. `pairing`
-   and `interaction` groups are not channel groups and are not gated here. A registration adopts
+   device (the community owner; any participant of a DM) may register its replacement. An
+   `assets` group (kind 4, wire 8) binds the community as both `community_id` and `target_id`
+   (`01` § The assets group); any device of a member of that community whose account is not a Bot
+   may register it while the community has no open assets group, decided under the community lock
+   (`409 E_GROUP_EXISTS` to the loser of a race), and a closed or missing one is re-created the
+   same way, by any such device, not the owner's alone. `E_MODE_READABLE` never applies to kind 4.
+   `pairing` and `interaction` groups are not channel groups and are not gated here. A registration adopts
    exactly one leaf, the registering device's own: the uploaded tree holds one leaf (counted in
    the tree, a leaf whose credential is no dilla identity included), whose credential names the
    session's device and user, whose `signature_key` is that device's registered key, and whose
@@ -881,7 +932,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    registered key of the device its credential names, and a
    credential whose user is eligible under the channel's
    ACL (for a community group, the same permission invariant 1 asks of a registrant, resolved
-   through `09` § Permissions; for a DM or group DM, being one of its participants; for any other
+   through `09` § Permissions; for a DM or group DM, being one of its participants; for an
+   `assets` group, being a member of its community whose account kind is not Bot, so a Bot's leaf
+   never enters kind 4, by an `Add` or by an external commit; for any other
    group, being in it already) and whose device the
    newest signed device list the DS holds names, by its `device_id` and DSK in one unrevoked
    entry (§ Device sessions item 4); the `PublicGroup` validates
@@ -998,9 +1051,13 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    fresh `identify`; a client catches each group up over HTTP after every `ready`.
 8. **Current-leaf sends.** Application messages are accepted only from a device session whose
    leaf is in the current `PublicGroup` (`403 E_LEAF_NOT_CURRENT`). The DS reads the franking
-   commitment `C` from `private_message.authenticated_data` and MUST reject an upload whose
-   `authenticated_data` is not exactly 32 bytes (`422 E_COMMITMENT_INVALID`); it then computes and
-   stores the franking tag `T` over that value (`04-envelope-and-franking.md`, "Franking").
+   commitment `C` from `private_message.authenticated_data` and MUST reject an upload of class 0
+   to 2 whose `authenticated_data` is not exactly 32 bytes (`422 E_COMMITMENT_INVALID`); it then
+   computes and stores the franking tag `T` over that value (`04-envelope-and-franking.md`,
+   "Franking"). An upload of class 3 or 4 (a play or a stop) MUST carry exactly the 13 bytes
+   `"dilla play v1"`, and one of class 5 (an asset message) exactly the 14 bytes `"dilla asset v1"`
+   (`422 E_COMMITMENT_INVALID` otherwise); the DS stores no commitment for them and computes no
+   franking tag (§ Upload class).
 9. **Fork handling.** A member that cannot process an accepted Commit reports it
    (`POST /fork-report`) and resyncs to the DS head by external commit. Three distinct reports
    against one Commit quarantine the committer: a flag on the device and a DS Remove of the leaf
@@ -1018,8 +1075,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     passed it or 30 days, whichever comes first; Welcomes 30 days; KeyPackages until consumed or
     until their MLS lifetime expires. **Archival retention** is the community's own policy for
     application ciphertext that every cursor has already passed (default: indefinite), recorded per
-    message in `expires`, where an absent value means "retained". An instance MAY shorten either
-    half per community policy; it MUST NOT lengthen the handshake window beyond 30 days without also
+    message in `expires`, where an absent value means "retained". An `assets` group (kind 4) is
+    exempt from archival retention: its messages are never given an `expires` (§ Retention). An
+    instance MAY shorten either half per community policy; it MUST NOT lengthen the handshake window beyond 30 days without also
     lengthening client-side past-epoch retention, which this version does not allow. Cursors are per
     device. Only a **delivery** deletion moves the `E_PRUNED` high-water of a stream; an archival
     deletion never does. `expires` need not grow with `seq` (a community that shortens its policy
@@ -1135,6 +1193,37 @@ Probes for invariants 1, 4 and 8, which break exactly one rule each:
   session, the window a revocation can race.
 - `send_bad_commitment <client> <group> <len>` — a message whose `authenticated_data` is `len`
   bytes rather than 32 (invariant 8).
+- `group <name> kind=assets target=<community> community=<community> creator=<client>` — wire 8:
+  the community's assets group (kind 4), bound to the community as both `target_id` and
+  `community_id` (`01` § The assets group).
+- Wire 8, the soundboard (against an instance only; the in-memory delivery service refuses them):
+  - `community <name> owner=<client> [members=<client>,…]` — the owner creates a community through
+    `/v1` with one voice channel, and the members join it by the owner's invite. Repeated, it adds
+    members. Later statements name the community by `<name>`, and so may `kick … community=<name>`.
+  - `assets_group <group> <community> creator=<client>` — the creator registers the community's
+    assets group (kind 4, the instance its external sender). `join <client> <group>` then adds a
+    member as for any group (the instance's Add, the creator's commit, the Welcome), and
+    `join … via=external` joins by external commit. Either join sends the joiner's snapshot
+    request (op 3).
+  - `call_start <group> <community> creator=<client>` — the creator registers the call group of
+    the community's voice channel and starts its call (`POST /v1/channels/{id}/calls`).
+  - `asset_add <client> <group> <sound>` — the client seals a clip, stores it as a reference of
+    the community (`PUT …/assets/{blob_id}?kind=0`, then the confirm) and sends its signed add
+    (op 0, class 5). `<sound>` is the sound's name.
+  - `asset_remove <client> <group> <sound>` — the client deletes the reference and sends the
+    remove hint (op 1, class 5).
+  - `play <client> <call> <sound>` — a play of the sound (op 0, class 3) in the call group.
+  - `expect_catalog <client> <group> <sound>,…|none` — the client's catalog holds exactly these
+    sounds; the client syncs until it does.
+  - `expect_played <client> <call> <sound> from=<client>` — the client accepted the last play of
+    the sound; `expect_not_played <client> <call> <sound>` — it received that play and dropped it.
+
+  The runner is each client's receiver. It applies the rules of `04` § Asset envelope that need no
+  clock: the signature under the uploader device's key, the derived `asset_id`, and the live,
+  confirmed reference by that device. A remove hint is read against the reference list. A
+  snapshot's records are judged as adds. For a play it checks one rule: the sound is in the
+  receiver's catalog. A client that holds a catalog answers another device's request with a
+  one-part snapshot.
 - `channel <target> [visibility=private|invite|discoverable] [mode=e2ee|readable]
   [members=<client>,…]` — the test host records the channel invariant 1 checks a `text` group
   against; with `members=` it also stores a community-less channel with those clients' users as its
@@ -1207,6 +1296,7 @@ three-element array.
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
+| 409 | `E_ASSET_LIMIT` | a community asset reference `PUT` (`09` § Server assets) at its kind's count cap: 48 live sound references (pending or confirmed) in the community | remove a sound first; the add dialog says "This server already has 48 sounds." |
 | 409 | `E_RELEASES_UNAVAILABLE` | turning the releases channel on (`PUT /v1/communities/{community}/releases`) while the instance runs no Bot, its releases feed is off, or the community's Bot is not installed and ready | read the availability from `GET …/releases`; install the Bot first |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
 | 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
@@ -1215,9 +1305,9 @@ three-element array.
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
 | 413 | `E_TOO_LARGE` | the object exceeds the instance limit | split or attach |
 | 422 | `E_COMMIT_INVALID` | structural or policy failure; `rule` names the clause. Two rules are timing, not the commit: `"epoch"` (the group changed while the commit was prepared; on `POST /resync`, an external commit framed for an epoch the group has left) and `"outstanding_proposals"` (for an external commit, invariant 5's freeze met inside the commit) | do not retry unchanged; resync if behind. On `"epoch"`, stage the commit again on the group as it is now; on `"outstanding_proposals"`, wait for a member's commit as for `425 E_COMMIT_REQUIRED`. Every other rule is final |
-| 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not exactly 32 bytes | recompute `C` and resend |
+| 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not what the upload's class requires: exactly 32 bytes for classes 0 to 2, `"dilla play v1"` for 3 and 4, `"dilla asset v1"` for 5 | recompute `C` (classes 0 to 2) and resend |
 | 425 | `E_COMMIT_REQUIRED` | outstanding DS proposals must be committed first | commit them (or wait for `mls.commit_needed`), then resend |
-| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 7; older clients are not served) | stop retrying and tell the user to update the app |
+| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 8; older clients are not served) | stop retrying and tell the user to update the app |
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |
 | 429 | `E_BUSY` | the instance or the managed Bot is at capacity for this kind of work | retry later |
 | 500 | `E_INTERNAL` | an unexpected server fault; the detail is always empty | retry with backoff |
@@ -1275,6 +1365,9 @@ compare-and-swap (`09` § Backups), and the refusal carries the stored version a
 element, so the losing device knows which version to fetch and merge. It is not a delivery-service
 code. `E_RELEASES_UNAVAILABLE` (409) came with the releases channel: a turn-on while the feature is
 unavailable on the instance or in the community. It is not a delivery-service code.
+`E_ASSET_LIMIT` (409) came with wire 8's server assets: a community asset reference `PUT` at its
+kind's count cap (48 sounds), decided with the count under the community lock, so two racing
+uploads cannot both take the last place. It is not a delivery-service code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope
@@ -1309,6 +1402,14 @@ lengthening client-side past-epoch retention, which this version does not allow.
 (`09` § Blobs) have no delivery half: they follow the community's archival retention only (default:
 indefinite) and never the 30-day window, because a device restoring an archive needs attachments
 far older than that.
+
+`assets` groups (kind 4, wire 8) are exempt from the community's archival retention: a community
+policy never deletes their messages, so it never deletes the asset catalog. Delivery retention is
+unchanged for them: a row stays until every cursor has passed it, or 30 days. The catalog's source
+is a snapshot (`04` § Asset envelope), not the log, so a device that comes back to a pruned log
+(`E_PRUNED`) asks for a snapshot. Community asset references (`09` § Server assets) are outside
+the retention sweep as well: they live until deleted, until their community is deleted, or until an
+instance administrator purges the blob.
 
 Fingerprint rows: with each message in a text group whose channel is live, the instance stores
 the message's fingerprint row, `(seq, epoch, uploader_user, uploader_device, C, T, recv_ts)`, the

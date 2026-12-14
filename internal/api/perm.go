@@ -55,6 +55,12 @@ const (
 	// (Part C wave 4): only a device holding it in that channel, overwrites applied, may claim one.
 	// It is channel-scoped, so an overwrite can grant or deny it in one channel.
 	PermShareHistory Bits = 1 << 26
+	// PermManageSounds lets a member add and remove the community's sounds, any uploader's (the
+	// soundboard). It is a community bit: a channel overwrite can neither grant nor remove it.
+	PermManageSounds Bits = 1 << 27
+	// PermUseSoundboard lets a member play sounds in a voice channel's call. It is channel-scoped, like
+	// connect and speak: an overwrite can grant or deny it per voice channel.
+	PermUseSoundboard Bits = 1 << 28
 
 	// PermAll is every defined bit. A stored value is masked with it on read, so
 	// a bit written by a newer binary is ignored rather than silently granted.
@@ -64,7 +70,7 @@ const (
 		PermManageChannels | PermManageRoles | PermManageCommunity | PermViewAuditLog |
 		PermMentionEveryone | PermBypassSlowmode | PermAdministrator | PermMuteMembers |
 		PermMoveMembers | PermManageNicknames | PermModerateMembers | PermControlMusic |
-		PermShareHistory
+		PermShareHistory | PermManageSounds | PermUseSoundboard
 
 	// communityBits are the permissions a channel overwrite may not touch: they
 	// are about the community, not about one channel, so an overwrite that
@@ -72,7 +78,7 @@ const (
 	// troll controls.
 	communityBits = PermKickMembers | PermBanMembers | PermManageCommunity |
 		PermManageRoles | PermViewAuditLog | PermAdministrator | PermManageNicknames |
-		PermModerateMembers
+		PermModerateMembers | PermManageSounds
 )
 
 // Has reports whether every bit of want is set in b.
@@ -310,8 +316,10 @@ const botElevatedBits = botRestrictedBits | PermManageMessages | PermKickMembers
 
 // botNeverBits are bits no Bot holds whatever its roles, overwrites or approved capabilities say.
 // share_history (R74, Part C wave 4): a Bot never answers a newcomer's history request, so a
-// community cannot route its members' history through the managed Bot's keys.
-const botNeverBits = PermShareHistory
+// community cannot route its members' history through the managed Bot's keys. manage_sounds and
+// use_soundboard (the soundboard): the Bot is never in an assets group, so it neither adds, removes
+// nor plays a sound.
+const botNeverBits = PermShareHistory | PermManageSounds | PermUseSoundboard
 
 func clampBotAllow(allow, approved Bits) Bits {
 	return allow &^ botRestrictedBits &^ botNeverBits &^ (botElevatedBits &^ approved)

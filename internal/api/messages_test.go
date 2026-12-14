@@ -449,7 +449,7 @@ func (h *groupsAPI) listen(t *testing.T, token string) func() []cbor.RawMessage 
 		t.Fatalf("first frame op %d, want hello", op)
 	}
 	identify, err := gateway.Encode(gateway.Frame{Op: gateway.OpIdentify,
-		Payload: cborx.Raw(mustCBOR(t, []any{"", uint64(7), uint64(1), uint64(1), uint64(0)}))}, 1)
+		Payload: cborx.Raw(mustCBOR(t, []any{"", uint64(8), uint64(1), uint64(1), uint64(0)}))}, 1)
 	if err != nil {
 		t.Fatalf("encode identify: %v", err)
 	}
@@ -657,7 +657,7 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}{
 		{"one element", []any{epoch}, ""},
 		{"four elements", []any{epoch, pm, uint64(0), uint64(0)}, ""},
-		{"class 3", []any{epoch, pm, uint64(3)}, "class must be 0, 1 or 2"},
+		{"class 6", []any{epoch, pm, uint64(6)}, "class must be 0 to 5"},
 		{"a text class", []any{epoch, pm, "0"}, ""},
 		// SB1 fix round 1: the wire is uint 0 or 1; a null third element is not a legacy upload.
 		{"a null class", []any{epoch, pm, nil}, ""},

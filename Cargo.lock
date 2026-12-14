@@ -2214,6 +2214,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tls_codec",
  "trybuild",
+ "unicode-normalization",
  "wasm-bindgen-test",
  "zeroize",
 ]
@@ -2251,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "dilla-desktop"
-version = "0.2.0-alpha.37"
+version = "0.2.0-alpha.38"
 dependencies = [
  "ashpd",
  "block2 0.6.2",

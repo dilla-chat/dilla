@@ -62,8 +62,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_count_is_101() {
-        assert_eq!(IconName::ALL.len(), 101);
+    fn icon_count_is_116() {
+        assert_eq!(IconName::ALL.len(), 116);
     }
 
     #[test]
@@ -71,7 +71,7 @@ mod tests {
         let mut names: Vec<_> = IconName::ALL.iter().map(|i| i.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 101);
+        assert_eq!(names.len(), IconName::ALL.len());
         assert_eq!(IconName::Volume2.name(), "volume-2");
         assert_eq!(IconName::Volume2.path(), "icons/volume-2.svg");
     }

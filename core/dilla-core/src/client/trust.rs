@@ -158,6 +158,42 @@ fn check_chain<'a>(
     Ok(previous)
 }
 
+/// Wire 8 (protocol/03 § Device list, asset records): `user`'s signed device-list history from
+/// version 1, validated against the SSK this device already trusts for the user
+/// (`trusted_anchor`): every row links to the one before it and is signed under that SSK
+/// (`check_chain`), and the cached list appears in it byte for byte, so the history is the one the
+/// trusted list belongs to. Lists newer than the cached one are returned too; nothing is cached or
+/// pinned here (the trust tables keep one writer). Refused with the anchor's code when the user
+/// has no trusted list (`E_DEVICE_LIST_STALE`, `E_UMK_CHANGED`, `E_CREDENTIAL`), and with
+/// `E_DEVICE_LIST_STALE` or `E_CREDENTIAL` for a history that does not chain.
+pub(super) fn asset_history(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    history_body: &[u8],
+) -> Result<Vec<DeviceList>, ClientError> {
+    if history_body.len() > 4 * 1024 * 1024 {
+        return Err(failure(E_CORE_LIMIT));
+    }
+    let (cached, ssk) = trusted_anchor(c, user)?.map_err(failure)?;
+    let count = Decoder::new(history_body)
+        .array_len()
+        .map_err(|_| failure(E_DEVICE_LIST_STALE))?;
+    if count > 1024 {
+        return Err(failure(E_CORE_LIMIT));
+    }
+    let rows = wire::decode_history_body(history_body).map_err(|_| failure(E_DEVICE_LIST_STALE))?;
+    let lists = lists_from_rows(
+        rows.iter()
+            .map(|r| (r.version, r.blob.as_slice(), &r.ssk_signature, &r.prev_hash)),
+    )?;
+    check_chain(user, &ssk, lists.iter(), None)?.ok_or_else(|| failure(E_DEVICE_LIST_STALE))?;
+    let anchored = cached.encode();
+    if !lists.iter().any(|l| l.encode() == anchored) {
+        return Err(failure(E_DEVICE_LIST_STALE));
+    }
+    Ok(lists)
+}
+
 /// Verify every signed link against the authenticated leaf and the exact candidate head.
 #[allow(dead_code)] // L-CORE-44 direct-verifier test seam.
 pub(crate) fn validate_history(
@@ -1315,11 +1351,23 @@ pub(super) fn validate_cached_sender(
     group_id: &[u8; 16],
     received: &ReceivedApplication,
 ) -> Result<(), ClientError> {
+    validate_cached_leaf_sender(c, group, group_id, received.sender_leaf, &received.sender)
+}
+
+/// `validate_cached_sender` for a message read raw (`DillaProcessed::Raw`: a play payload): the
+/// sender's leaf `sender_leaf`, carrying `sender`, validates against its cached signed list now.
+pub(super) fn validate_cached_leaf_sender(
+    c: &rusqlite::Connection,
+    group: &DillaGroup,
+    group_id: &[u8; 16],
+    sender_leaf: u32,
+    sender: &CredentialIdentity,
+) -> Result<(), ClientError> {
     let member = group
-        .member_at(received.sender_leaf)
+        .member_at(sender_leaf)
         .ok_or_else(|| failure(E_CREDENTIAL))?;
     let leaf = extract_leaf(group_id, group, [0; 32], member)?;
-    if leaf.credential != received.sender {
+    if leaf.credential != *sender {
         return Err(failure(E_CREDENTIAL));
     }
     validate_cached_leaf(c, &leaf)

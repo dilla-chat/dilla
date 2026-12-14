@@ -729,6 +729,94 @@ impl Api {
         Ok((raw, rows))
     }
 
+    // ---- wire 8: the community asset references and the assets group ----
+    // The reference list and the assets group id are socket routes, as every list the app reads with its socket up; the
+    // asset bodies and their confirm and delete stay on HTTP, as the channel blob routes do.
+
+    /// routes.ts `getAssetsGroup`: the community's assets group, `None` while it has none.
+    pub async fn get_assets_group(
+        &self,
+        community: &[u8; 16],
+    ) -> Result<Option<[u8; 16]>, ApiError> {
+        let raw = self
+            .socket_call::<r::GetAssetsGroup>(&[&hex(community)], None, None, true)
+            .await?
+            .body;
+        let v = value::decode(&raw).map_err(ApiError::decode)?;
+        let a = arr(&v, 1).map_err(ApiError::decode)?;
+        value::opt(&a[0], bin16).map_err(ApiError::decode)
+    }
+
+    /// routes.ts `listAssets`: the raw reference list of kind 0, for the core's `asset_refs_ingest`.
+    pub async fn list_assets(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
+        Ok(self
+            .socket_call::<r::ListAssets>(&[&hex(community)], None, None, true)
+            .await?
+            .body)
+    }
+
+    /// routes.ts `putAsset`: the sealed sound under its `blob_id`, as a pending reference of kind 0.
+    pub async fn put_asset(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+        stored: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        self.http_call::<r::PutAsset>(&[&hex(community), &hex(blob)], Raw(stored), true)
+            .await
+            .map(|_| ())
+    }
+
+    /// routes.ts `confirmAsset`.
+    pub async fn confirm_asset(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+    ) -> Result<(), ApiError> {
+        self.http_call::<r::ConfirmAsset>(&[&hex(community), &hex(blob)], NoBody, true)
+            .await
+    }
+
+    /// routes.ts `getAsset(.., cap)`: the stored bytes, `None` on 404; a body over `cap` is refused unread.
+    pub async fn get_asset(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let reply = self
+            .http_call_bounded::<r::GetAsset>(
+                &[&hex(community), &hex(blob)],
+                NoBody,
+                true,
+                Some(cap),
+                &[],
+                true,
+            )
+            .await?;
+        Ok((reply.status == 200).then_some(reply.body))
+    }
+
+    /// routes.ts `deleteAsset`: `204` also when the reference is already gone.
+    pub async fn delete_asset(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+    ) -> Result<(), ApiError> {
+        self.http_call::<r::DeleteAsset>(&[&hex(community), &hex(blob)], NoBody, true)
+            .await
+    }
+
+    /// `POST /v1/groups/{id}/message` of an upload the core built outside the outbox (an asset message, a sound play
+    /// or stop): the raw answer `[seq, franking_tag, recv_ts]`. Its idempotency key is the body's own (the body names
+    /// no message id), and a 429 comes back to the caller (`retry_after_ms`), never waited out here.
+    pub async fn post_upload(&self, g: &[u8; 16], body: Vec<u8>) -> Result<Vec<u8>, ApiError> {
+        let digest = dilla_core::identity::sha256(&body);
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&digest[..16]);
+        self.post_message(g, body, &id).await
+    }
+
     // ---- socket routes ----
 
     pub async fn list_communities(&self) -> Result<Vec<u8>, ApiError> {

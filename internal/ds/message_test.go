@@ -490,6 +490,9 @@ type recordingPostPolicy struct {
 	// its one answer.
 	history    []historyCall
 	historyErr error
+	// onCheck, when set, runs on every Check with the upload's context (soundboard Task 7: a play's
+	// cooldown mark registers its undo there).
+	onCheck func(ctx context.Context)
 }
 
 type historyCall struct {
@@ -522,10 +525,13 @@ type postPolicyCall struct {
 	now   int64
 }
 
-func (p *recordingPostPolicy) Check(_ context.Context, g store.GroupRow, userID id.ID, class uint8, now int64) error {
+func (p *recordingPostPolicy) Check(ctx context.Context, g store.GroupRow, userID id.ID, class uint8, now int64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, postPolicyCall{group: g, user: userID, class: class, now: now})
+	if p.onCheck != nil {
+		p.onCheck(ctx)
+	}
 	return p.err
 }
 
@@ -611,11 +617,11 @@ func TestUploadAsksThePostPolicyAndItsRefusalIsTheAnswer(t *testing.T) {
 	}
 }
 
-// S1 fix round 1 (m4): Upload range-checks the class itself, not only the route: 3 and 255 are
+// S1 fix round 1 (m4): Upload range-checks the class itself, not only the route: 6 and 255 are
 // 400 E_INVALID_REQUEST before the policy is asked or anything is stored (class 2 is a history
-// envelope since Part C wave 4, Task 21). The control is class 1 into the same group, which is
-// accepted.
-func TestUploadRefusesAClassOutsideZeroToTwo(t *testing.T) {
+// envelope since Part C wave 4, Task 21; 3 to 5 the sound classes since wire 8). The control is
+// class 1 into the same group, which is accepted.
+func TestUploadRefusesAClassOutsideZeroToFive(t *testing.T) {
 	h := newDSHarness(t)
 	g := h.group(t)
 	ctx := context.Background()
@@ -623,7 +629,7 @@ func TestUploadRefusesAClassOutsideZeroToTwo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetGroup: %v", err)
 	}
-	for _, class := range []uint8{3, 255} {
+	for _, class := range []uint8{6, 255} {
 		_, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), class)
 		var dsErr *ds.Error
 		if !errors.As(err, &dsErr) || dsErr.Code != "E_INVALID_REQUEST" || dsErr.Status != 400 {

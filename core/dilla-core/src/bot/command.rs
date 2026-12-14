@@ -389,7 +389,7 @@ impl CommandKeyPublication {
     }
 }
 
-fn sign_ed25519(dsk: &SignatureKeyPair, message: &[u8]) -> Result<[u8; 64], CoreError> {
+pub(crate) fn sign_ed25519(dsk: &SignatureKeyPair, message: &[u8]) -> Result<[u8; 64], CoreError> {
     if dsk.signature_scheme() != SignatureScheme::ED25519 {
         return Err(CoreError::Crypto("signer is not Ed25519".into()));
     }
@@ -400,7 +400,11 @@ fn sign_ed25519(dsk: &SignatureKeyPair, message: &[u8]) -> Result<[u8; 64], Core
         .map_err(|_| CoreError::Crypto("signature is not 64 bytes".into()))
 }
 
-fn verify_ed25519(key: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> Result<(), CommandRefusal> {
+pub(crate) fn verify_ed25519(
+    key: &[u8; 32],
+    message: &[u8],
+    sig: &[u8; 64],
+) -> Result<(), CommandRefusal> {
     // `verify_strict` rejects small-order keys and non-canonical signatures.
     let key = VerifyingKey::from_bytes(key).map_err(|_| CommandRefusal::BadSignature)?;
     key.verify_strict(message, &Signature::from_bytes(sig))

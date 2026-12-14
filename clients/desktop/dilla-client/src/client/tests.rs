@@ -587,8 +587,24 @@ fn offline_publisher() -> (
     CoreHandle,
     Arc<Engine>,
 ) {
+    offline_publisher_on(Arc::new(Mutex::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    )))
+}
+
+/// [`offline_publisher`] on the store `conn` (a test that writes the store under the core keeps it).
+#[allow(clippy::type_complexity)]
+fn offline_publisher_on(
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (
+    Publisher,
+    mpsc::UnboundedReceiver<Update>,
+    watch::Receiver<Arc<AppState>>,
+    CoreHandle,
+    Arc<Engine>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (core, api, engine) = offline_parts(tx.clone());
+    let (core, api, engine) = offline_parts_on(conn, tx.clone());
     let link = offline_link(engine.clone(), tx.clone());
     let (state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
     let initial = AppState {
@@ -621,6 +637,8 @@ fn offline_publisher() -> (
         settling: None,
         pages: HashMap::new(),
         not_member: HashSet::new(),
+        first_list_resyncs: HashMap::new(),
+        late_rejoined: HashSet::new(),
         privacy_due: None,
         resyncing: HashSet::new(),
         listed: None,
@@ -1365,6 +1383,9 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         sync_applier: crate::features::sync::Applier::default(),
         sharer: Arc::default(),
         receiver: Arc::default(),
+        soundboard: Arc::new(crate::features::soundboard::Runtime::new(
+            crate::features::soundboard::clips::ClipStore::memory(),
+        )),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1485,6 +1506,9 @@ fn offline_client_tapped(
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
             receiver: Arc::default(),
+            soundboard: Arc::new(crate::features::soundboard::Runtime::new(
+                crate::features::soundboard::clips::ClipStore::memory(),
+            )),
             taps: Taps::default(),
         })
     };
@@ -2338,4 +2362,147 @@ fn saved_ids_are_judged_by_whole_tag_against_mixed_lists() {
         [AudioNotice::InputReset]
     );
     assert!(judge("alsa:a", &["pulseaudio:a", "alsa:b"]).is_empty());
+}
+
+/// A publisher on a store holding one lost channel group `G` (kind 0, state 3) of the server `midgard`, and the list
+/// that shows `midgard` with that channel.
+fn first_list_publisher() -> (
+    Publisher,
+    mpsc::UnboundedReceiver<Update>,
+    GroupId,
+    CommunityId,
+    Loaded,
+) {
+    use crate::state::{Channel, ChannelGroupState, Community};
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (p, rx, _state, _core, _engine) = offline_publisher_on(conn.clone());
+    let (g, midgard, general) = (
+        GroupId([0x47; 16]),
+        CommunityId([7; 16]),
+        ChannelId([8; 16]),
+    );
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 0, ?2, ?3, 3, 1)",
+            rusqlite::params![g.0.as_slice(), general.0.as_slice(), midgard.0.as_slice()],
+        )
+        .unwrap();
+    let loaded = Loaded {
+        communities: vec![Community {
+            id: midgard,
+            name: "Midgard".into(),
+            owner: UserId([1; 16]),
+            policy_version: 1,
+        }],
+        channels: vec![Channel {
+            id: general,
+            community_id: midgard,
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: Some(g),
+            group: ChannelGroupState::None,
+            private: false,
+        }],
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due: Some(HashSet::new()),
+    };
+    (p, rx, g, midgard, loaded)
+}
+
+/// Lands `loaded` as the publisher's next structure read.
+async fn lands(p: &mut Publisher, loaded: Loaded) {
+    let read = p.structure.start();
+    assert!(p.structure.lands(read));
+    p.on_loaded(loaded).await;
+}
+
+/// The readmit flake of PR #264: the ready's resync of `G` was refused before the readmission, and its not-member
+/// report reaches the publisher after the first list, which already shows the server. That late report is the server
+/// joined again: its removal feeds are read first and the engine resyncs. Once: the same report again does nothing.
+#[tokio::test]
+async fn a_not_member_reported_after_the_first_list_rejoins_its_server_once() {
+    let (mut p, _rx, g, midgard, loaded) = first_list_publisher();
+    p.on_membership(g, Membership::Resyncing).await;
+    lands(&mut p, loaded).await;
+    assert_eq!(p.first_list_resyncs, HashMap::from([(g, midgard)]));
+    assert!(p.removals.unread.is_empty(), "not known joined again yet");
+
+    p.on_membership(g, Membership::NotMember).await;
+    assert!(p.first_list_resyncs.is_empty());
+    assert!(
+        p.removals.unread.contains(&g.0),
+        "the server is joined again"
+    );
+    assert!(p.late_rejoined.contains(&midgard));
+
+    p.removals.unread.clear();
+    p.on_membership(g, Membership::NotMember).await;
+    assert!(p.removals.unread.is_empty(), "once");
+}
+
+/// The window is the ready's resyncs still out at the first list: a not-member reported later in the session (a resync
+/// that failed for another reason, a revoked private channel) is never a rejoin.
+#[tokio::test]
+async fn a_not_member_after_the_first_list_window_is_no_rejoin() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    lands(&mut p, loaded).await;
+    assert!(
+        p.first_list_resyncs.is_empty(),
+        "no resync out at the first list"
+    );
+    p.on_membership(g, Membership::Resyncing).await;
+    p.on_membership(g, Membership::NotMember).await;
+    assert!(p.removals.unread.is_empty());
+    assert!(p.late_rejoined.is_empty());
+}
+
+/// A member report ends a group's window: a later not-member of it is no rejoin.
+#[tokio::test]
+async fn a_member_report_ends_the_first_list_window() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    p.on_membership(g, Membership::Resyncing).await;
+    lands(&mut p, loaded).await;
+    p.on_membership(g, Membership::Member).await;
+    assert!(p.first_list_resyncs.is_empty());
+    p.on_membership(g, Membership::NotMember).await;
+    assert!(p.removals.unread.is_empty());
+}
+
+/// A server a later list leaves out (a kick) is out of the window: its late not-member is no rejoin.
+#[tokio::test]
+async fn a_server_a_later_list_drops_is_no_late_rejoin() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    p.on_membership(g, Membership::Resyncing).await;
+    lands(&mut p, loaded).await;
+    let empty = Loaded {
+        communities: Vec::new(),
+        channels: Vec::new(),
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due: Some(HashSet::new()),
+    };
+    lands(&mut p, empty).await;
+    assert!(p.first_list_resyncs.is_empty());
+    p.on_membership(g, Membership::NotMember).await;
+    assert!(p.removals.unread.is_empty());
+}
+
+/// The report landing before the first list: that list counts the server joined again at once (`before == None`), and
+/// nothing is left in the window.
+#[tokio::test]
+async fn a_not_member_before_the_first_list_rejoins_at_that_list() {
+    let (mut p, _rx, g, _midgard, loaded) = first_list_publisher();
+    p.on_membership(g, Membership::Resyncing).await;
+    p.on_membership(g, Membership::NotMember).await;
+    lands(&mut p, loaded).await;
+    assert!(p.removals.unread.contains(&g.0));
+    assert!(p.first_list_resyncs.is_empty());
 }

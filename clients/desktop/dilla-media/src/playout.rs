@@ -43,7 +43,11 @@ use crate::{MediaEvent, Side};
 /// burst after a stall) loses its oldest samples instead of adding delay.
 const MAX_QUEUED: usize = RATE as usize / 5;
 /// How many remote sources can play at once; one more is dropped with a warning.
-const SLOTS: usize = 16;
+pub const SLOTS: usize = 16;
+/// How many of the [`SLOTS`] only voices may take (final review M3): a sound takes a slot only while fewer than
+/// `SLOTS - VOICE_RESERVE` sources play ([`PlayoutSink::has_free_sound_slot`]), so a voice that arrives after sounds
+/// filled their share still plays.
+pub const VOICE_RESERVE: usize = 4;
 /// The mixing step: the callback works in chunks of this size on the stack.
 const CHUNK: usize = 1024;
 /// How often the worker moves the render reference into the APM and reads the stream's latency.
@@ -99,6 +103,40 @@ impl Keys {
 #[derive(Clone)]
 pub struct PlayoutSink {
     pool: Arc<Pool>,
+    /// The recording sink's log ([`PlayoutSink::recording`]); `None` for every other sink.
+    #[cfg(any(test, feature = "testing"))]
+    recorder: Option<Recorder>,
+}
+
+/// One call a recording sink saw ([`PlayoutSink::recording`]).
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Debug, PartialEq)]
+pub enum SinkCall {
+    /// [`PlayoutSink::push`] of `samples` samples.
+    Push { source: String, samples: usize },
+    /// [`PlayoutSink::remove`].
+    Remove(String),
+    /// [`PlayoutSink::group`].
+    Group { source: String, group: String },
+    /// [`PlayoutSink::set_gain`], with the gain as asked (before the clamp).
+    Gain { group: String, gain: f32 },
+}
+
+/// The log of a recording sink: every call, in order. Cheap to clone; clones share the log.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Default)]
+pub struct Recorder(Arc<Mutex<Vec<SinkCall>>>);
+
+#[cfg(any(test, feature = "testing"))]
+impl Recorder {
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<SinkCall> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn log(&self, call: SinkCall) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
 }
 
 impl Default for PlayoutSink {
@@ -116,13 +154,39 @@ impl Default for PlayoutSink {
                 keys: Mutex::new(Keys::default()),
                 deafened: AtomicBool::new(false),
             }),
+            #[cfg(any(test, feature = "testing"))]
+            recorder: None,
         }
     }
 }
 
 impl PlayoutSink {
+    /// Tests: a working sink (it mixes as any other) that also logs every [`push`](Self::push),
+    /// [`remove`](Self::remove), [`group`](Self::group) and [`set_gain`](Self::set_gain) to the [`Recorder`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn recording() -> (PlayoutSink, Recorder) {
+        let recorder = Recorder::default();
+        let sink = PlayoutSink {
+            recorder: Some(recorder.clone()),
+            ..PlayoutSink::default()
+        };
+        (sink, recorder)
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn record(&self, call: impl FnOnce() -> SinkCall) {
+        if let Some(r) = &self.recorder {
+            r.log(call());
+        }
+    }
+
     /// Queues 48 kHz mono samples of one remote source (any stable key: device and track).
     pub fn push(&self, source: &str, samples: &[i16]) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Push {
+            source: source.to_owned(),
+            samples: samples.len(),
+        });
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         let index = match keys.slots.get(source) {
             Some(i) => *i,
@@ -134,7 +198,7 @@ impl PlayoutSink {
                 let Some(i) = free else {
                     if keys.refused.insert(source.to_owned()) {
                         log::warn!(
-                            "dilla-media: more than {SLOTS} remote sources: {source} is not played"
+                            "dilla-media: more than {SLOTS} remote sources: one is not played"
                         );
                     }
                     return;
@@ -152,9 +216,32 @@ impl PlayoutSink {
         self.pool.slots[index].ring.push(samples);
     }
 
+    /// Whether a new source would get a slot now, as [`push`](Self::push) looks for one: a slot the device callback has
+    /// not yet emptied after a [`remove`](Self::remove) is still taken.
+    pub fn has_free_slot(&self) -> bool {
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        (0..SLOTS).any(|i| {
+            !keys.slots.values().any(|u| *u == i)
+                && !self.pool.slots[i].clear.load(Ordering::Acquire)
+        })
+    }
+
+    /// Whether a new sound may take a slot now: a slot is free ([`has_free_slot`](Self::has_free_slot)) and fewer than
+    /// `SLOTS - VOICE_RESERVE` sources hold one, so the last [`VOICE_RESERVE`] stay for voices.
+    pub fn has_free_sound_slot(&self) -> bool {
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        keys.slots.len() < SLOTS - VOICE_RESERVE
+            && (0..SLOTS).any(|i| {
+                !keys.slots.values().any(|u| *u == i)
+                    && !self.pool.slots[i].clear.load(Ordering::Acquire)
+            })
+    }
+
     /// Forgets a source (its track ended): its slot is emptied by the device callback and then
     /// free again.
     pub fn remove(&self, source: &str) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Remove(source.to_owned()));
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         keys.refused.remove(source);
         if let Some(i) = keys.slots.remove(source) {
@@ -167,6 +254,11 @@ impl PlayoutSink {
     /// Puts `source` in the gain group `group` (a person's voice or their stream's sound, any stable
     /// key): it plays at that group's gain from now on.
     pub fn group(&self, source: &str, group: &str) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Group {
+            source: source.to_owned(),
+            group: group.to_owned(),
+        });
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
         keys.groups.insert(source.to_owned(), group.to_owned());
         let gain = keys.gain_of(source);
@@ -180,6 +272,11 @@ impl PlayoutSink {
     /// Plays every source of `group` at `gain` (0 is silence, 1 as received, at most [`MAX_GAIN`]):
     /// the per-person volume (call/volume.ts `gainOf`).
     pub fn set_gain(&self, group: &str, gain: f32) {
+        #[cfg(any(test, feature = "testing"))]
+        self.record(|| SinkCall::Gain {
+            group: group.to_owned(),
+            gain,
+        });
         let gain = if gain.is_finite() {
             gain.clamp(0.0, MAX_GAIN)
         } else {
@@ -590,5 +687,123 @@ impl Drop for Speaker {
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_sink_logs_every_call_in_order() {
+        let (sink, recorder) = PlayoutSink::recording();
+        sink.group("sound:ab", "soundboard");
+        sink.set_gain("soundboard", 0.8);
+        sink.push("sound:ab", &[1000; 480]);
+        sink.remove("sound:ab");
+        assert_eq!(
+            recorder.calls(),
+            vec![
+                SinkCall::Group {
+                    source: "sound:ab".into(),
+                    group: "soundboard".into()
+                },
+                SinkCall::Gain {
+                    group: "soundboard".into(),
+                    gain: 0.8
+                },
+                SinkCall::Push {
+                    source: "sound:ab".into(),
+                    samples: 480
+                },
+                SinkCall::Remove("sound:ab".into()),
+            ]
+        );
+        // A working sink: what is pushed is mixed, at its group's gain.
+        let (sink, _) = PlayoutSink::recording();
+        sink.group("a", "g");
+        sink.set_gain("g", 0.5);
+        sink.push("a", &[1000; 4]);
+        let mut out = [0i16; 4];
+        sink.mix(&mut out);
+        assert_eq!(out, [500; 4]);
+        // A plain sink has no recorder.
+        assert!(PlayoutSink::default().recorder.is_none());
+    }
+
+    /// Every log line of this test binary, kept for the assertions (installed once).
+    fn captured() -> &'static Mutex<Vec<String>> {
+        struct Capture(&'static Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static LINES: std::sync::OnceLock<&'static Mutex<Vec<String>>> = std::sync::OnceLock::new();
+        LINES.get_or_init(|| {
+            let lines: &'static Mutex<Vec<String>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+            if log::set_boxed_logger(Box::new(Capture(lines))).is_ok() {
+                log::set_max_level(log::LevelFilter::Trace);
+            }
+            lines
+        })
+    }
+
+    /// Fix round 1 (I1): a slot being emptied is not free, as `push` sees it.
+    #[test]
+    fn a_slot_still_being_emptied_is_not_free() {
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS {
+            sink.push(&format!("s{i}"), &[0; 4]);
+        }
+        assert!(!sink.has_free_slot());
+        sink.remove("s0");
+        assert_eq!(sink.sources(), SLOTS - 1);
+        assert!(!sink.has_free_slot(), "the callback has not emptied it yet");
+        sink.mix(&mut [0; 4]);
+        assert!(sink.has_free_slot());
+    }
+
+    /// Final review M3: sounds stop taking slots at `SLOTS - VOICE_RESERVE` sources, and a voice still gets one of the
+    /// reserved slots.
+    #[test]
+    fn sounds_leave_the_reserve_to_voices() {
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS - VOICE_RESERVE - 1 {
+            sink.push(&format!("s{i}"), &[0; 4]);
+        }
+        assert!(sink.has_free_sound_slot());
+        sink.push("sound:last", &[0; 4]);
+        assert!(!sink.has_free_sound_slot(), "the sound share is full");
+        assert!(sink.has_free_slot(), "the reserve is still free");
+        for i in 0..VOICE_RESERVE {
+            sink.push(&format!("voice{i}"), &[0; 4]);
+        }
+        assert_eq!(sink.sources(), SLOTS, "voices take the reserve");
+    }
+
+    /// Fix round 1 (I1): a source refused for want of a slot is said, but never named: a sound's key carries a user
+    /// id, a voice's a device id.
+    #[test]
+    fn a_refused_source_is_never_named_in_the_log() {
+        let lines = captured();
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS {
+            sink.push(&format!("voice{i}"), &[0; 4]);
+        }
+        sink.push("sound:5ec2e7", &[0; 4]);
+        let lines = lines.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            lines.iter().any(|l| l.contains("remote sources")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("5ec2e7")), "{lines:?}");
     }
 }

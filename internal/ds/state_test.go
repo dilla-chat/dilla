@@ -181,6 +181,45 @@ func TestCredentialIdentityDecodesTheCommittedVector(t *testing.T) {
 	}
 }
 
+// Wire 8: the kind-4 (server assets) binding of protocol/vectors/assets.json decodes as a binding
+// whose target is the community itself. decodeBinding reads any kind; the DS refuses kind 4 at
+// registration until the assets group is served (protocol/01 § Group kinds).
+func TestBindingKind4Vector(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "protocol", "vectors", "assets.json"))
+	if err != nil {
+		t.Fatalf("assets.json: %v", err)
+	}
+	var doc struct {
+		Binding struct {
+			CBOR        string `json:"cbor"`
+			CommunityID string `json:"community_id"`
+		} `json:"binding_kind4"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("assets.json: %v", err)
+	}
+	blob, err := hex.DecodeString(doc.Binding.CBOR)
+	if err != nil || len(blob) == 0 {
+		t.Fatalf("binding_kind4.cbor: %v", err)
+	}
+	b, err := ds.DecodeBindingForTest(blob)
+	if err != nil {
+		t.Fatalf("decodeBinding: %v", err)
+	}
+	if b.Kind != 4 || b.V != 1 || b.E2EEVersion != 1 || b.MediaVersion != 0 {
+		t.Errorf("kind/v/e2ee/media = %d/%d/%d/%d, want 4/1/1/0", b.Kind, b.V, b.E2EEVersion, b.MediaVersion)
+	}
+	if b.CommunityID == nil {
+		t.Fatal("community_id = null, want the community")
+	}
+	if b.TargetID != *b.CommunityID {
+		t.Errorf("target_id = %s, want the community id %s", b.TargetID, *b.CommunityID)
+	}
+	if got := hex.EncodeToString(b.CommunityID[:]); got != doc.Binding.CommunityID {
+		t.Errorf("community_id = %s, want %s", got, doc.Binding.CommunityID)
+	}
+}
+
 // And the binding: the registered group's own dilla_binding, read back out of the column Register
 // stored it in (an honest one-leaf registration since hardening G, bound to the registration
 // fixture's channel target).

@@ -19,6 +19,23 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 	if _, err := DecodeServerFrame(validHello, MaxGatewayFrameBytes); err != nil {
 		t.Fatalf("valid hello rejected: %v", err)
 	}
+	// dillad's hello has nine elements; a tenth array element is tolerated, anything else refused.
+	classes := []any{[]any{uint64(0), []any{uint64(0), uint64(1), uint64(2)}}, []any{uint64(1), []any{uint64(3), uint64(4)}}}
+	for _, c := range []struct {
+		name  string
+		tenth any
+		ok    bool
+	}{{"upload_classes", classes, true}, {"a text tenth element", "x", false}} {
+		raw, err := cborx.Marshal([]any{uint64(OpHello), uint64(0), nil, []any{
+			[]any{uint64(8)}, []any{uint64(1)}, []any{uint64(1)}, uint64(30000), uint64(131584), instance, uint64(1), uint64(300), uint64(300), c.tenth,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeServerFrame(raw, MaxGatewayFrameBytes); (err == nil) != c.ok {
+			t.Fatalf("%s: err %v, want ok %v", c.name, err, c.ok)
+		}
+	}
 	tests := []struct {
 		name  string
 		frame []any
@@ -26,7 +43,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 		{"unknown opcode", []any{uint64(13), uint64(0), nil, []any{}}},
 		{"wrong arity", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{uint64(1), uint64(2)}}},
 		{"wrong scope", []any{uint64(OpHeartbeatAck), uint64(0), make([]byte, 16), []any{uint64(1)}}},
-		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(7), uint64(1), uint64(1), uint64(0)}}},
+		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(8), uint64(1), uint64(1), uint64(0)}}},
 		{"heartbeat ack requires uint", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{"1"}}},
 	}
 	for _, tc := range tests {
@@ -62,7 +79,8 @@ func TestDecodeAcceptsConfiguredCiphertextAboveDefaultFrameSize(t *testing.T) {
 }
 
 // Part C wave 4 (Task 22b): a history envelope travels as upload class 2, so an op 19 frame of class 2 decodes
-// like any other; the Bot's core ignores the envelope inside. A class above 2 names no class and is refused.
+// like any other; the Bot's core ignores the envelope inside. Wire 8 adds classes 3 to 5 (sound plays and stops in a
+// call group, asset messages); a class above 5 names no class and is refused.
 func TestMessageCTAcceptsTheHistoryClass(t *testing.T) {
 	group, uploader := make([]byte, 16), make([]byte, 16)
 	group[0], uploader[0] = 1, 2
@@ -73,7 +91,7 @@ func TestMessageCTAcceptsTheHistoryClass(t *testing.T) {
 		}
 		return raw
 	}
-	for _, class := range []uint64{0, 1, 2} {
+	for _, class := range []uint64{0, 1, 2, 3, 4, 5} {
 		got, err := DecodeServerFrame(frame(class), MaxGatewayFrameBytes)
 		if err != nil || got.MessageCT == nil || got.MessageCT.Class != class || got.MessageCT.ClassNull {
 			t.Fatalf("class %d: %#v %v", class, got.MessageCT, err)
@@ -82,8 +100,8 @@ func TestMessageCTAcceptsTheHistoryClass(t *testing.T) {
 	if got, err := DecodeServerFrame(frame(nil), MaxGatewayFrameBytes); err != nil || got.MessageCT == nil || !got.MessageCT.ClassNull {
 		t.Fatalf("a null class: %#v %v", got.MessageCT, err)
 	}
-	if _, err := DecodeServerFrame(frame(uint64(3)), MaxGatewayFrameBytes); err == nil {
-		t.Fatal("class 3 accepted")
+	if _, err := DecodeServerFrame(frame(uint64(6)), MaxGatewayFrameBytes); err == nil {
+		t.Fatal("class 6 accepted")
 	}
 }
 

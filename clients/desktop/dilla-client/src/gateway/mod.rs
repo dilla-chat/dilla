@@ -50,8 +50,8 @@ pub use crate::auth::AuthToken;
 /// reading. One frame is always accepted on an empty queue (a request frame may be up to `MAX_RESPONSE_FRAME`).
 pub const WRITER_QUEUE_CAP: usize = 32 << 20;
 
-/// gateway.ts `WIRE_PREFERENCE`: wire 7 (Part C wave 4: history envelopes) is the only wire this client speaks.
-pub const WIRE_PREFERENCE: &[u64] = &[7];
+/// gateway.ts `WIRE_PREFERENCE`: wire 8 (the server assets group and sound plays) is the only wire this client speaks.
+pub const WIRE_PREFERENCE: &[u64] = &[8];
 /// gateway.ts `highestCommon(versions[1], [1n])`.
 pub const E2EE_PREFERENCE: &[u64] = &[1];
 /// gateway.ts `highestCommon(versions[2], [1n])`.
@@ -190,6 +190,15 @@ fn uints(v: &Value) -> Result<Vec<u64>, FrameError> {
 impl HelloInfo {
     /// gateway.ts `readHello`.
     pub fn from_payload(p: &[Value]) -> Result<Self, FrameError> {
+        // dillad's hello has nine elements (protocol/02 § hello). A tenth array element is tolerated, for a
+        // later hello that grows: its shape is checked and it is not kept.
+        let p = match p {
+            [head @ .., classes] if p.len() == 10 => {
+                classes.as_array().ok_or(FrameError::Shape)?;
+                head
+            }
+            _ => p,
+        };
         let [
             wire,
             e2ee,
@@ -1111,6 +1120,109 @@ impl Conn {
 mod tests {
     use super::*;
 
+    /// dillad's hello has nine elements; a tenth array element is tolerated (a later hello may grow). It is accepted
+    /// when it is an array, refused when it is not, and the nine-element hello decodes.
+    #[test]
+    fn hello_tolerates_a_tenth_array_element() {
+        let mut hello = vec![
+            Value::Array(vec![Value::Uint(8)]),
+            Value::Array(vec![Value::Uint(1)]),
+            Value::Array(vec![Value::Uint(1)]),
+            Value::Uint(30_000),
+            Value::Uint(131_584),
+            Value::Bytes(vec![1; 16]),
+            Value::Uint(1),
+            Value::Uint(300),
+            Value::Uint(300),
+        ];
+        assert_eq!(
+            HelloInfo::from_payload(&hello).unwrap().backoff_jitter_ms,
+            300
+        );
+        hello.push(Value::Array(vec![Value::Array(vec![
+            Value::Uint(1),
+            Value::Array(vec![Value::Uint(3), Value::Uint(4)]),
+        ])]));
+        let info = HelloInfo::from_payload(&hello).unwrap();
+        assert_eq!((info.heartbeat_ms, info.backoff_jitter_ms), (30_000, 300));
+        hello[9] = Value::Uint(5);
+        assert!(HelloInfo::from_payload(&hello).is_err());
+        hello[9] = Value::Array(vec![]);
+        hello.push(Value::Array(vec![]));
+        assert!(HelloInfo::from_payload(&hello).is_err());
+    }
+
+    /// alpha.37's `HelloInfo::from_payload` (desktop-v0.2.0-alpha.37, cc849532e), kept exactly as strict: nine elements
+    /// or a shape error, which that client tears down as a network failure and retries forever.
+    fn alpha37_hello_wires(p: &[Value]) -> Result<Vec<u64>, FrameError> {
+        let [
+            wire,
+            e2ee,
+            media,
+            heartbeat,
+            max_frame,
+            instance,
+            generation,
+            backoff,
+            jitter,
+        ] = p
+        else {
+            return Err(FrameError::Shape);
+        };
+        uints(e2ee)?;
+        uints(media)?;
+        u53(heartbeat)?;
+        u53(max_frame)?;
+        bin::<16>(instance)?;
+        u64_of(generation)?;
+        u53(backoff)?;
+        u53(jitter)?;
+        uints(wire)
+    }
+
+    /// Soundboard final review C1: the wire-8 hello, as dillad encodes it (frames.json's hello, pinned to Go's
+    /// `HelloPayload` by `TestAWireSevenDesktopDecodesTheWire8HelloAndIsAskedToUpdate`), decodes in alpha.37's strict
+    /// nine-element decoder, and alpha.37's version check (wire preference `[7]`) then asks for the update
+    /// (`Refusal::UpgradeRequired`, the "Update dilla" banner) rather than reconnecting forever.
+    #[test]
+    fn an_alpha37_desktop_decodes_the_wire8_hello_and_reaches_the_update_prompt() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../protocol/vectors/frames.json");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let case = v["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "hello")
+            .expect("frames.json hello");
+        let hex = case["frame"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let frame = frames::decode(&bytes).expect("the hello frame decodes");
+        assert_eq!(frame.op, Op::HELLO);
+        let wires = alpha37_hello_wires(&frame.payload)
+            .expect("alpha.37's strict decoder takes the wire-8 hello");
+        assert_eq!(
+            wires, WIRE_PREFERENCE,
+            "the vector is the wire this client speaks"
+        );
+        let alpha37_preference: &[u64] = &[7];
+        assert_eq!(highest_common(&wires, alpha37_preference), None);
+        assert!(
+            newer_than_all(&wires, alpha37_preference),
+            "alpha.37 sees a newer wire and raises Refusal::UpgradeRequired"
+        );
+        // Today's client decodes the same hello and shares the wire.
+        assert_eq!(
+            HelloInfo::from_payload(&frame.payload)
+                .unwrap()
+                .wire_versions,
+            vec![8]
+        );
+    }
+
     /// Task 8 minor (screens plan Task 2): a hello's `heartbeat_ms` of 0 beats at the floor, never in a tight loop,
     /// and a `reconnect` frame's huge `after_ms` is capped, so the reconnect deadline can neither overflow nor park the
     /// client for good.
@@ -1164,13 +1276,13 @@ mod tests {
 
     #[test]
     fn negotiation_mirrors_gateway_ts() {
-        assert_eq!(highest_common(&[5, 6, 7, 8], WIRE_PREFERENCE), Some(7));
-        assert_eq!(highest_common(&[6], WIRE_PREFERENCE), None);
-        assert_eq!(highest_common(&[8], WIRE_PREFERENCE), None);
-        assert!(newer_than_all(&[8, 9], WIRE_PREFERENCE));
+        assert_eq!(highest_common(&[6, 7, 8, 9], WIRE_PREFERENCE), Some(8));
+        assert_eq!(highest_common(&[7], WIRE_PREFERENCE), None);
+        assert_eq!(highest_common(&[9], WIRE_PREFERENCE), None);
+        assert!(newer_than_all(&[9, 10], WIRE_PREFERENCE));
         assert!(!newer_than_all(&[], WIRE_PREFERENCE));
-        assert!(older_than_all(&[5, 6], WIRE_PREFERENCE));
-        assert!(!older_than_all(&[6, 8], WIRE_PREFERENCE));
+        assert!(older_than_all(&[6, 7], WIRE_PREFERENCE));
+        assert!(!older_than_all(&[7, 9], WIRE_PREFERENCE));
     }
 
     #[test]
@@ -1181,7 +1293,7 @@ mod tests {
             queued: Arc::default(),
             phase: Phase::Ready,
             hello: None,
-            selected: (7, 1, 1),
+            selected: (8, 1, 1),
             last_n: 0,
             refused_upgrade: false,
             handshake_by: Instant::now(),

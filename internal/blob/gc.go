@@ -37,7 +37,7 @@ const maxRetentionDays = 36500
 // and with a 24 h window that race needs a 24 h stall inside one pass.
 //
 // Each pass first drops the references that have expired — those of a deleted
-// channel, those their uploader never confirmed within blobs.pending_ttl, and those older than
+// channel or community, those their uploader never confirmed within blobs.pending_ttl, and those older than
 // their community's archival retention (R28, the policy's retention_days; absent or 0 keeps them
 // indefinitely) — which
 // marks their blobs unreferenced, and then collects the blobs whose grace
@@ -248,9 +248,77 @@ func (s *Sweeper) expireReferences(ctx context.Context, now int64) error {
 			unclaimed++
 		}
 	}
-	if n := len(gone) + expired + pending + len(history) + unclaimed; n > 0 {
+	// The soundboard's community references: a deleted community's go, and a pending one goes after
+	// blobs.pending_ttl as a channel's does. They are outside the retention sweep above, which applies to
+	// channel content.
+	communityGone, err := s.repo.ListCommunityBlobRefsOfDeletedCommunities(ctx, sweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, ref := range communityGone {
+		if err := s.dropCommunityReference(ctx, ref, now, false); err != nil {
+			return err
+		}
+	}
+	var communityPending int
+	if s.pendingTTL > 0 {
+		refs, err := s.repo.ListPendingCommunityBlobRefs(ctx, now-int64(s.pendingTTL/time.Second), sweepBatch)
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if err := s.dropCommunityReference(ctx, ref, now, true); err != nil {
+				return err
+			}
+		}
+		communityPending = len(refs)
+	}
+	if n := len(gone) + expired + pending + len(history) + unclaimed + len(communityGone) + communityPending; n > 0 {
 		s.log.Info("blob references expired", "channel_deleted", len(gone), "retention", expired, "pending", pending,
-			"history", len(history), "history_lapsed", unclaimed)
+			"history", len(history), "history_lapsed", unclaimed, "community_deleted", len(communityGone),
+			"community_pending", communityPending)
+	}
+	return nil
+}
+
+// dropCommunityReference drops one community reference under the blob lock the asset confirm takes
+// too; onlyPending re-reads it first and keeps a reference a confirm landed on after the listing.
+func (s *Sweeper) dropCommunityReference(ctx context.Context, ref store.CommunityBlobRef, now int64, onlyPending bool) error {
+	var dropped bool
+	err := s.repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.LockBlob(ctx, ref.BlobID[:]); err != nil {
+			return err
+		}
+		if onlyPending {
+			current, err := tx.GetCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if current.ConfirmedAt != nil {
+				return nil
+			}
+		}
+		if err := tx.DeleteCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID); err != nil {
+			return err
+		}
+		if err := tx.MarkBlobUnreferenced(ctx, ref.BlobID[:], now); err != nil {
+			return err
+		}
+		dropped = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if dropped {
+		reason := "community_deleted"
+		if onlyPending {
+			reason = "community_pending"
+		}
+		s.metrics.BlobRefExpired(reason)
 	}
 	return nil
 }

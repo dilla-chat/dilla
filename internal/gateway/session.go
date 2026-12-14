@@ -575,7 +575,7 @@ func (g *Gateway) identifyConnection(ctx context.Context, s sink, in Inbound) (*
 		}
 		if !slices.Contains(set, v) {
 			if i == 0 && olderThanAdvertised(v, set) {
-				// Part C wave 4: the instance speaks wire 7 only (Bot v2 made it 6). An older client is told to update; the
+				// The instance speaks wire 8 only (Part C wave 4 made it 7, Bot v2 6). An older client is told to update; the
 				// close reason carries the code so a client can tell it from a plain mismatch.
 				g.refuse(ctx, s, frameErr("E_UPGRADE_REQUIRED",
 					fmt.Sprintf("wire version %d is older than this instance supports (%v); update the app", v, set),
@@ -950,8 +950,8 @@ func (g *Gateway) readLoop(ctx context.Context, c *conn, s sink) {
 		typ, b, err := s.read(ctx)
 		if err != nil {
 			if g.opts.Log != nil {
-				g.opts.Log.Warn("gateway: read loop ended", "device", c.deviceID.String(),
-					"err", err.Error())
+				// No device id, not even a prefix: dillad logs no ids (privacy rule).
+				g.opts.Log.Warn("gateway: read loop ended", "err", err.Error())
 			}
 			return
 		}

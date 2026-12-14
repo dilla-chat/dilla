@@ -346,13 +346,13 @@ func TestRegisterEstablishAndReadTheInstanceDocument(t *testing.T) {
 	if err := cborx.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 		t.Fatalf("decode instance: %v", err)
 	}
-	if len(doc) != 11 {
-		t.Fatalf("the instance document has %d elements, want 11", len(doc))
+	if len(doc) != 12 {
+		t.Fatalf("the instance document has %d elements, want 12", len(doc))
 	}
 	// Every element, in the ORDER protocol/09-http-api.md § Instance fixes: a
 	// transposed pair or an inverted enum passes a length check. wire_versions is the hello's
-	// [7] since Part C wave 4 (no older client is served).
-	for i, want := range [][]uint64{{7}, {1}, {1}} {
+	// [8] since the soundboard's wire 8 (no older client is served).
+	for i, want := range [][]uint64{{8}, {1}, {1}} {
 		names := []string{"wire_versions", "e2ee_versions", "media_versions"}
 		if got := uints(t, doc[i], names[i]); !slices.Equal(got, want) {
 			t.Fatalf("%s = %v, want %v", names[i], got, want)

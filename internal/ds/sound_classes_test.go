@@ -1,0 +1,178 @@
+package ds_test
+
+// Soundboard Task 7 (protocol/02 § Upload class, wire 8): the delivery service's half of classes 3
+// (a sound play), 4 (a sound stop) and 5 (an asset message). Invariant 8 holds each to its fixed
+// authenticated_data instead of the 32-byte franking commitment, and stores no commitment; a mark the
+// post policy registered for rollback is undone when the upload does not commit (ruling R12); and a
+// refused upload stores and relays nothing. Which group kind takes which class is the post policy's
+// (api, ds.ClassAllowed), tested in internal/api.
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/server"
+	"github.com/dilla-chat/dilla/internal/store"
+)
+
+// privateMessageWithAAD frames an application message whose authenticated_data is aad.
+func privateMessageWithAAD(t *testing.T, aad []byte, epoch uint64) []byte {
+	t.Helper()
+	var out []byte
+	out = binary.BigEndian.AppendUint16(out, 1)
+	out = binary.BigEndian.AppendUint16(out, 2)
+	out = appendVLBytes(t, out, []byte("group-id"))
+	out = binary.BigEndian.AppendUint64(out, epoch)
+	out = append(out, contentTypeApplication)
+	out = appendVLBytes(t, out, aad)
+	out = appendVLBytes(t, out, bytes.Repeat([]byte{7}, 16))
+	out = appendVLBytes(t, out, bytes.Repeat([]byte{9}, 64))
+	return out
+}
+
+var (
+	playAAD  = []byte("dilla play v1")
+	assetAAD = []byte("dilla asset v1")
+)
+
+func wantCommitmentInvalid(t *testing.T, label string, err error) {
+	t.Helper()
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != "E_COMMITMENT_INVALID" || dsErr.Status != 422 {
+		t.Fatalf("%s: %v, want 422 E_COMMITMENT_INVALID", label, err)
+	}
+}
+
+func TestSoundClassesCarryTheirFixedAuthenticatedData(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		class uint8
+		aad   []byte
+	}{{ds.UploadClassSoundPlay, playAAD}, {ds.UploadClassSoundStop, playAAD}, {ds.UploadClassAsset, assetAAD}} {
+		out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, c.aad, g.Epoch()), c.class)
+		if err != nil {
+			t.Fatalf("class %d with %q: %v", c.class, c.aad, err)
+		}
+		if len(out.FrankingTag) != 32 {
+			t.Fatalf("class %d: the response's tag is %d bytes, want 32", c.class, len(out.FrankingTag))
+		}
+		row, err := h.repo.GetAppMessage(ctx, g.id, out.Seq)
+		if err != nil || row.Class == nil || *row.Class != c.class {
+			t.Fatalf("class %d: the stored row's class %v (%v)", c.class, row.Class, err)
+		}
+		// Never franked for a report: no commitment is kept.
+		if row.CommitmentC != nil {
+			t.Fatalf("class %d stored a commitment %x, want none", c.class, row.CommitmentC)
+		}
+	}
+	for _, c := range []struct {
+		label string
+		class uint8
+		aad   []byte
+	}{
+		{"a play with a 32-byte commitment", ds.UploadClassSoundPlay, bytes.Repeat([]byte{5}, 32)},
+		{"a play with the asset string", ds.UploadClassSoundPlay, assetAAD},
+		{"a stop with nothing", ds.UploadClassSoundStop, nil},
+		{"an asset message with the play string", ds.UploadClassAsset, playAAD},
+		{"an asset message with a 32-byte commitment", ds.UploadClassAsset, bytes.Repeat([]byte{5}, 32)},
+		{"a post with the play string", 0, playAAD},
+		{"a fold with the asset string", 1, assetAAD},
+	} {
+		_, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, c.aad, g.Epoch()), c.class)
+		wantCommitmentInvalid(t, c.label, err)
+	}
+}
+
+// TestPlayMarkUndoneWhenTheStoreFails (ruling R12): what the post policy registers with
+// ds.OnUploadRollback runs when the upload's transaction does not commit (here the message is
+// refused after the policy, by invariant 8), and never when it commits.
+func TestPlayMarkUndoneWhenTheStoreFails(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	var undone atomic.Int32
+	var registered atomic.Bool
+	h.postPolicy.onCheck = func(ctx context.Context) {
+		registered.Store(ds.OnUploadRollback(ctx, func() { undone.Add(1) }))
+	}
+	// After the policy, the commitment is wrong: nothing is stored, and the mark is undone.
+	_, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, assetAAD, g.Epoch()), ds.UploadClassSoundPlay)
+	wantCommitmentInvalid(t, "a play with the asset string", err)
+	if !registered.Load() || undone.Load() != 1 {
+		t.Fatalf("a play that was not stored: registered %v, undone %d times; want true, 1", registered.Load(), undone.Load())
+	}
+	// A wrong epoch too.
+	_, err = h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, playAAD, g.Epoch()+1), ds.UploadClassSoundPlay)
+	if err == nil || undone.Load() != 2 {
+		t.Fatalf("a play at the wrong epoch: %v, undone %d times; want an error and 2", err, undone.Load())
+	}
+	// A stored play keeps it.
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, playAAD, g.Epoch()), ds.UploadClassSoundPlay); err != nil {
+		t.Fatalf("a well-formed play: %v", err)
+	}
+	if undone.Load() != 2 {
+		t.Fatalf("a stored play undid its mark (%d)", undone.Load())
+	}
+	// Outside an upload nothing is registered.
+	if ds.OnUploadRollback(ctx, func() {}) {
+		t.Fatal("OnUploadRollback registered outside an upload")
+	}
+}
+
+// TestRefusedUploadStoresNothing: a play, a stop or an asset message the post policy refuses is the
+// policy's answer unchanged, and nothing is stored, sequenced or relayed.
+func TestRefusedUploadStoresNothing(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	before, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.online(g.device)
+	for _, c := range []struct {
+		class   uint8
+		aad     []byte
+		refusal error
+	}{
+		{ds.UploadClassSoundPlay, playAAD, server.Errorf(server.CodeForbidden, "missing permission")},
+		{ds.UploadClassSoundPlay, playAAD, server.RateLimited(2000)},
+		{ds.UploadClassSoundStop, playAAD, server.RateLimited(1000)},
+		{ds.UploadClassAsset, assetAAD, server.Errorf(server.CodeForbidden, "missing permission")},
+	} {
+		h.postPolicy.err = c.refusal
+		if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, c.aad, g.Epoch()), c.class); err != c.refusal { //nolint:errorlint // identity: the policy's error comes back unchanged
+			t.Fatalf("class %d under a refusing policy = %v, want %v", c.class, err, c.refusal)
+		}
+	}
+	if calls := h.postPolicy.take(); len(calls) != 4 || !slices.ContainsFunc(calls, func(c postPolicyCall) bool { return c.class == ds.UploadClassAsset }) {
+		t.Fatalf("the policy was asked %+v, want the four refused uploads", calls)
+	}
+	after, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil || after.Seq != before.Seq {
+		t.Fatalf("refused uploads moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
+	}
+	if _, err := h.repo.GetAppMessage(ctx, g.id, before.Seq+1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a refused upload stored a row: %v", err)
+	}
+	// Nothing was relayed: the first message.ct the device sees is the play accepted next.
+	h.postPolicy.err = nil
+	next, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, playAAD, g.Epoch()), ds.UploadClassSoundPlay)
+	if err != nil || next.Seq != before.Seq+1 {
+		t.Fatalf("the accepted play: seq %d (%v), want %d", next.Seq, err, before.Seq+1)
+	}
+	f := h.waitDeviceFrame(t, g.device, "message.ct")
+	var seq uint64
+	if len(f.payload) != 7 || cborx.Unmarshal(f.payload[0], &seq) != nil || seq != next.Seq || !bytes.Equal(f.payload[6], []byte{0x03}) {
+		t.Fatalf("the first message.ct after the refusals = %x, want seq %d with class 3", f.payload, next.Seq)
+	}
+}

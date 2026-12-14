@@ -89,6 +89,11 @@ func (d *DS) RegisterWithBotReceipt(ctx context.Context, r BotRegisterRequest) (
 	if binding, err := decodeBinding(r.Registration.Binding); err == nil && binding.Kind == 3 {
 		return BotRegisterReceipt{}, false, errForbidden("kind-3 groups are not registered")
 	}
+	// The Bot is never in an assets group (wire 8, spec § 1), so it never registers one either; refused
+	// the same way, before a receipt lookup or write.
+	if binding, err := decodeBinding(r.Registration.Binding); err == nil && binding.Kind == groupKindAssets {
+		return BotRegisterReceipt{}, false, errForbidden("managed bots do not register assets groups")
+	}
 	domainBody := append([]byte("dilla bot group registration v1\x00"), r.RegistrationBody...)
 	hash := sha256.Sum256(domainBody)
 	var receipt store.BotGroupRegistrationReceipt
@@ -265,8 +270,12 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 		return RegisterResult{}, nil, errBinding(fmt.Sprintf(
 			"dilla_binding names instance %s; this instance is %s", binding.InstanceID, d.opts.Keys.InstanceID))
 	}
+	if err := checkAssetsBinding(binding); err != nil {
+		return RegisterResult{}, nil, err
+	}
 	// Invariant 1's external senders (DS-MEMBERSHIP-01): the group context names who may propose
-	// from outside the group, and the instance governs a text or call group only through that.
+	// from outside the group, and the instance governs a text, call or assets group only through
+	// that.
 	if problem := d.externalSendersProblem(binding.Kind, state.ExternalSenders); problem != "" {
 		return RegisterResult{}, nil, errBinding(problem)
 	}
@@ -278,11 +287,11 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 	if err := d.checkRegistrant(ctx, r.Session.UserID, binding); err != nil {
 		return RegisterResult{}, nil, err
 	}
-	// One text group per end-to-end-encrypted channel, one call group per voice channel
-	// (protocol/01 § Group kinds). The target lock is held until the group row is written, so two
-	// first registrations for one target cannot both pass the check; it is always taken after the
-	// group lock and nothing takes the two in the other order.
-	if isChannelGroupKind(binding.Kind) {
+	// One text group per end-to-end-encrypted channel, one call group per voice channel, one
+	// assets group per community (protocol/01 § Group kinds). The target lock is held until the
+	// group row is written, so two first registrations for one target cannot both pass the check;
+	// it is always taken after the group lock and nothing takes the two in the other order.
+	if isGovernedGroupKind(binding.Kind) {
 		unlockTarget := d.lockTarget(binding.Kind, binding.TargetID)
 		defer unlockTarget()
 		if err := d.checkNoLiveGroup(ctx, r.Session.UserID, binding); err != nil {
@@ -367,7 +376,7 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 		// fence here also serializes human and managed-bot registrations across DS
 		// processes, so the final channel/ACL/one-live-group reads below cannot be
 		// invalidated before this transaction writes the new group.
-		if isChannelGroupKind(binding.Kind) && binding.CommunityID != nil {
+		if isGovernedGroupKind(binding.Kind) && binding.CommunityID != nil {
 			if err := tx.LockCommunity(ctx, *binding.CommunityID); err != nil {
 				return err
 			}
@@ -382,7 +391,7 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 		if err := d.checkRegistrant(ctx, r.Session.UserID, binding); err != nil {
 			return err
 		}
-		if isChannelGroupKind(binding.Kind) {
+		if isGovernedGroupKind(binding.Kind) {
 			if err := d.checkNoLiveGroup(ctx, r.Session.UserID, binding); err != nil {
 				return err
 			}
@@ -498,7 +507,7 @@ const basicCredentialType = 1
 // build. OpenMLS verifies every external proposal against the group context's external_senders
 // extension, so the instance can add to or remove from a group only when the extension names it:
 //
-//   - a `text` or `call` group carries exactly one entry, this instance's: a basic credential
+//   - a `text`, `call` or `assets` group carries exactly one entry, this instance's: a basic credential
 //     whose identity is CBOR [1, "instance", instance_id] (core/dilla-core/src/mls/binding.rs,
 //     instance_credential_identity) over the public half of the key the delivery service signs
 //     its proposals with (Keys.ExternalSenderPriv, the key GET /v1/instance publishes as
@@ -510,7 +519,7 @@ const basicCredentialType = 1
 // It answers "" when the rule holds and what is wrong otherwise; each caller wraps that in its own
 // refusal.
 func (d *DS) externalSendersProblem(kind uint8, senders []mlswasi.ExternalSender) string {
-	if !isChannelGroupKind(kind) {
+	if !isGovernedGroupKind(kind) {
 		if len(senders) != 0 {
 			return fmt.Sprintf("a group of kind %d carries no external sender; this one names %d", kind, len(senders))
 		}
@@ -518,7 +527,7 @@ func (d *DS) externalSendersProblem(kind uint8, senders []mlswasi.ExternalSender
 	}
 	if len(senders) != 1 {
 		return fmt.Sprintf(
-			"a text or call group names exactly one external sender, this instance; this one names %d", len(senders))
+			"a text, call or assets group names exactly one external sender, this instance; this one names %d", len(senders))
 	}
 	s := senders[0]
 	if s.CredentialType != basicCredentialType || !bytes.Equal(s.Credential, d.instanceCredential) {
@@ -605,6 +614,30 @@ type GroupRecreation interface {
 // call (1). Pairing and interaction groups are not channel groups.
 func isChannelGroupKind(kind uint8) bool { return kind == 0 || kind == 1 }
 
+// isGovernedGroupKind is true for the kinds the instance governs: one open group per target, the
+// instance as the one external sender, membership driven by the ACL. Those are the two channel kinds
+// and wire 8's assets group (4), one per community (spec § 1). Pairing and interaction groups are
+// none of these.
+func isGovernedGroupKind(kind uint8) bool { return isChannelGroupKind(kind) || kind == groupKindAssets }
+
+// checkAssetsBinding is the binding shape of an assets group (spec § 1, Binding): it names its
+// community, its target_id is that community id again, and its media_version is 0. Any other kind
+// passes.
+func checkAssetsBinding(b Binding) error {
+	if b.Kind != groupKindAssets {
+		return nil
+	}
+	switch {
+	case b.CommunityID == nil:
+		return errBinding("an assets group names its community")
+	case b.TargetID != *b.CommunityID:
+		return errBinding("an assets group's target_id is its community_id")
+	case b.MediaVersion != 0:
+		return errBinding("an assets group's media_version is 0")
+	}
+	return nil
+}
+
 // checkNoLiveGroup refuses a registration whose target already has an open group of the same kind
 // (409 E_GROUP_EXISTS). A second text group forks the channel's end-to-end encryption, and every
 // registration starts an Add storm that spends one KeyPackage of every eligible device; a second
@@ -655,7 +688,9 @@ type targetKey struct {
 }
 
 // checkChannelMode is invariant 1's refusal. A call group is allowed on any channel; a text group
-// is refused when the channel's visibility is invite or discoverable, or its mode is readable.
+// is refused when the channel's visibility is invite or discoverable, or its mode is readable. An
+// assets group belongs to no channel and is never refused here: a community whose channels are
+// all readable gets one too (spec § 1, Readable communities).
 func (d *DS) checkChannelMode(ctx context.Context, b Binding) error {
 	const (
 		kindText     = 0

@@ -23,7 +23,8 @@ type StructureChannels struct{ Repo store.Repository }
 var _ ds.Channels = StructureChannels{}
 
 // Group kinds, protocol/01 "Group kinds". The two channel kinds are exported
-// because a binding names them (ExpectedBinding).
+// because a binding names them (ExpectedBinding); GroupAssets (wire 8) is a
+// community's one assets group, which the soundboard's catalog travels in.
 const (
 	GroupText        uint8 = 0
 	GroupCall        uint8 = 1
@@ -31,6 +32,7 @@ const (
 	groupCall              = GroupCall
 	groupPairing     uint8 = 2
 	groupInteraction uint8 = 3
+	GroupAssets      uint8 = 4
 )
 
 // Channel returns the channel's visibility and mode. A target that is not a
@@ -70,6 +72,10 @@ func (c StructureChannels) Channel(ctx context.Context, targetID id.ID) (uint8, 
 //     a managed Bot never binds one.
 //   - interaction (kind 3): retired in Bot v2 (Task 23); refused for everyone
 //     as ds.ErrBindingTarget.
+//   - assets (kind 4, wire 8): a member of the binding's community whose account
+//     is not a Bot, the community live (mayRegisterAssets). The delivery service
+//     has already required target_id = community_id and media_version 0, and it
+//     refuses a second live assets group of the community (E_GROUP_EXISTS).
 //
 // A refusal wraps ds.ErrNotEligible (403 E_FORBIDDEN) or ds.ErrBindingTarget (400
 // E_BINDING_INVALID); any other error is the store's.
@@ -86,6 +92,8 @@ func (c StructureChannels) MayRegister(ctx context.Context, userID id.ID, b ds.B
 		return nil
 	case groupInteraction:
 		return fmt.Errorf("%w: the interaction group kind is retired", ds.ErrBindingTarget)
+	case GroupAssets:
+		return mayRegisterAssets(ctx, c.Repo, userID, b)
 	case groupText, groupCall:
 	default:
 		return fmt.Errorf("%w: unknown group kind %d", ds.ErrBindingTarget, b.Kind)
@@ -153,10 +161,12 @@ var _ ds.GroupRecreation = StructureChannels{}
 // MayRecreate is invariant 11's "re-created by the channel owner's device": while a
 // restore's heal is pending, the channel's replacement text or call group may be
 // registered only by the community's owner. A DM has no owner, and MayRegister has
-// already required a participant, so any participant may. The delivery service
-// asks only after MayRegister admitted the same user and binding.
+// already required a participant, so any participant may. An assets group is
+// re-created by any non-Bot member device, not the owner's alone (spec § 1,
+// Restore), which MayRegister has already required. The delivery service asks
+// only after MayRegister admitted the same user and binding.
 func (c StructureChannels) MayRecreate(ctx context.Context, userID id.ID, b ds.Binding) error {
-	if b.CommunityID == nil {
+	if b.CommunityID == nil || b.Kind == GroupAssets {
 		return nil
 	}
 	com, err := c.Repo.GetCommunity(ctx, *b.CommunityID)
@@ -189,4 +199,52 @@ func mayRegisterWithoutChannel(b ds.Binding) error {
 		return fmt.Errorf("%w: a group with no community must name a live DM", ds.ErrBindingTarget)
 	}
 	return fmt.Errorf("%w: a community channel group must name a live channel of that community", ds.ErrBindingTarget)
+}
+
+// mayRegisterAssets is MayRegister for a kind-4 binding: the community is live and
+// the user is one of its members whose account is not a Bot (spec § 1, "Who is
+// eligible"; the Bot is never in an assets group). Anything else is
+// ds.ErrNotEligible, a binding without a community ds.ErrBindingTarget.
+func mayRegisterAssets(ctx context.Context, repo store.Repository, userID id.ID, b ds.Binding) error {
+	if b.CommunityID == nil {
+		return fmt.Errorf("%w: an assets group names its community", ds.ErrBindingTarget)
+	}
+	ok, err := assetsEligible(ctx, repo, *b.CommunityID, userID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: not a member of this community", ds.ErrNotEligible)
+	}
+	return nil
+}
+
+// assetsEligible is the kind-4 eligibility rule both the registration ACL and
+// invariant 4 read: the community is live, the user is a member of it, and the
+// account is a person's (kind 0), never a Bot's. A community or member row that is
+// gone is false, not an error.
+func assetsEligible(ctx context.Context, repo store.Repository, communityID, userID id.ID) (bool, error) {
+	com, err := repo.GetCommunity(ctx, communityID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if com.DeletedAt != nil {
+		return false, nil
+	}
+	if _, err := repo.GetMember(ctx, communityID, userID); errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	user, err := repo.GetUser(ctx, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return user.Kind == kindHuman && user.DeletedAt == nil, nil
 }

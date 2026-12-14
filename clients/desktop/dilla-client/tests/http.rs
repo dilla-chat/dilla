@@ -609,7 +609,7 @@ async fn the_request_is_what_the_typescript_client_sends() {
 #[tokio::test]
 async fn negotiate_offers_the_versions_of_the_typescript_client() {
     let (url, served) =
-        mock(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\n\x83\x07\x01\x01");
+        mock(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\n\x83\x08\x01\x01");
     let answer = http_at(&url, "t")
         .call::<NegotiateSession>(&[], routes::negotiate_body())
         .await
@@ -617,15 +617,15 @@ async fn negotiate_offers_the_versions_of_the_typescript_client() {
     assert_eq!(
         answer,
         NegotiatedAnswer {
-            wire: 7,
+            wire: 8,
             e2ee: 1,
             media: 1
         }
     );
     let request = served.join().expect("mock");
-    // [[7], [1], [1]], as negotiate-session.ts encodes it.
+    // [[8], [1], [1]], as negotiate-session.ts encodes it.
     assert!(
-        request.ends_with("\u{83}\u{81}\u{7}\u{81}\u{1}\u{81}\u{1}"),
+        request.ends_with("\u{83}\u{81}\u{8}\u{81}\u{1}\u{81}\u{1}"),
         "{request:?}"
     );
     assert!(
@@ -821,14 +821,14 @@ fn typed_answers_decode_strictly() {
     let ok = routes::negotiate_body();
     assert!(!ok.0.is_empty());
     let mut e = Encoder::new();
-    e.array(3).uint(7).uint(1).uint(1);
+    e.array(3).uint(8).uint(1).uint(1);
     assert!(
         ciborium::value::Value::Bytes(e.into_vec())
             .deserialized::<NegotiatedAnswer>()
             .is_ok()
     );
     let mut e = Encoder::new();
-    e.array(3).uint(6).uint(1).uint(1);
+    e.array(3).uint(7).uint(1).uint(1);
     assert!(
         ciborium::value::Value::Bytes(e.into_vec())
             .deserialized::<NegotiatedAnswer>()

@@ -130,9 +130,33 @@ impl core::fmt::Debug for ReceivedApplication {
     }
 }
 
+/// Wire 8: an application message of a group whose payload is not an `Envelope` (an assets
+/// group's asset envelope; a call group's play payload, Task 4), authenticated to its MLS leaf.
+/// The plaintext is returned as MLS framed it, with the `authenticated_data` it carried, which the
+/// caller compares with its group kind's fixed string (protocol/04 § Asset envelope).
+pub struct ReceivedRaw {
+    pub sender_leaf: u32,
+    pub sender: crate::identity::CredentialIdentity,
+    pub epoch: u64,
+    pub plaintext: Vec<u8>,
+    pub aad: Vec<u8>,
+}
+
+impl core::fmt::Debug for ReceivedRaw {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ReceivedRaw")
+            .field("sender_leaf", &self.sender_leaf)
+            .field("epoch", &self.epoch)
+            .field("plaintext_len", &self.plaintext.len())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub enum DillaProcessed {
     Application(Box<ReceivedApplication>),
+    /// Only from `process_raw_message`: an application message it does not decode.
+    Raw(Box<ReceivedRaw>),
     Proposal(Box<QueuedProposal>),
     ExternalJoinProposal(Box<QueuedProposal>),
     StagedCommit(Box<StagedCommit>, ([u8; 16], [u8; 16])),
@@ -672,12 +696,59 @@ impl DillaGroup {
         }
     }
 
+    /// Wire 8: an application message whose plaintext is `plaintext` itself, not an `Envelope`,
+    /// with the MLS `authenticated_data` set to `aad` (protocol/04: `"dilla asset v1"` in an assets
+    /// group, `"dilla play v1"` for a play or stop). Rolled back like `create_message`.
+    pub fn create_raw_message(
+        &mut self,
+        provider: &DillaProvider,
+        signer: &SignatureKeyPair,
+        plaintext: &[u8],
+        aad: &[u8],
+    ) -> Result<MlsMessageOut, MlsError> {
+        let group = &mut self.group;
+        // The same rollback rule as `create_message`: a failed transaction leaves the in-memory
+        // group one generation ahead of the store, so the handle must be reloaded.
+        let result = provider.storage().transaction(|| {
+            group.set_aad(aad.to_vec());
+            group
+                .create_message(provider, signer, plaintext)
+                .map_err(openmls)
+        });
+        match result {
+            Ok(out) => Ok(out),
+            Err(TxError::RolledBack(_)) => Err(MlsError::NeedsReload),
+            Err(other) => Err(MlsError::Tx(format!("{other:?}"))),
+        }
+    }
+
     /// T7 receive. A `PublicMessage` writes nothing; a `PrivateMessage` writes the secret tree
     /// exactly once (gap-7 section 1.2).
     pub fn process_message(
         &mut self,
         provider: &DillaProvider,
         message: ProtocolMessage,
+    ) -> Result<DillaProcessed, MlsError> {
+        self.process_inner(provider, message, false)
+    }
+
+    /// Wire 8: `process_message` for a group whose application payload is not an `Envelope` (an
+    /// assets group; Task 4's plays). An application message comes back as
+    /// `DillaProcessed::Raw` with its plaintext and `authenticated_data`, undecoded; every other
+    /// message (proposals, commits) is processed exactly as `process_message` does.
+    pub fn process_raw_message(
+        &mut self,
+        provider: &DillaProvider,
+        message: ProtocolMessage,
+    ) -> Result<DillaProcessed, MlsError> {
+        self.process_inner(provider, message, true)
+    }
+
+    fn process_inner(
+        &mut self,
+        provider: &DillaProvider,
+        message: ProtocolMessage,
+        raw: bool,
     ) -> Result<DillaProcessed, MlsError> {
         let group = &mut self.group;
         let processed = provider
@@ -706,6 +777,15 @@ impl DillaGroup {
                     .map_err(|_| MlsError::Protocol(ProtocolError::Credential))?;
                 let identity = crate::identity::CredentialIdentity::decode(basic.identity())
                     .map_err(MlsError::Protocol)?;
+                if raw {
+                    return Ok(DillaProcessed::Raw(Box::new(ReceivedRaw {
+                        sender_leaf: leaf.u32(),
+                        sender: identity,
+                        epoch,
+                        plaintext: app.into_bytes(),
+                        aad,
+                    })));
+                }
                 let envelope = Envelope::decode(&app.into_bytes()).map_err(MlsError::Protocol)?;
                 envelope
                     .verify_commitment(&aad)

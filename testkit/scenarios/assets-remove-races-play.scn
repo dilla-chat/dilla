@@ -1,0 +1,27 @@
+# Wire 8, soundboard spec § 3 and § 6: a remove racing a play. bob presses bell in the call while alice (the owner,
+# Manage sounds) removes it. The instance takes both: it cannot read which sound a play names, and the play is from a
+# member with Use soundboard. Whichever carol applies first decides whether that one play sounds; the scenario pins
+# what must hold either way: the reference is gone, both catalogs drop the sound on the hint, and a later play of it
+# - accepted by the instance once the 3 s cooldown has passed - is dropped by every receiver (rule 5: not in the
+# catalog).
+instance dilla
+client alice
+client bob
+client carol
+community guild owner=alice members=bob,carol
+assets_group sounds guild creator=alice
+join bob sounds
+join carol sounds
+asset_add alice sounds bell
+expect_catalog bob sounds bell
+expect_catalog carol sounds bell
+call_start room guild creator=bob
+join carol room via=external
+sync bob
+play bob room bell
+asset_remove alice sounds bell
+expect_catalog carol sounds none
+expect_catalog bob sounds none
+advance_clock 5s
+play bob room bell
+expect_not_played carol room bell

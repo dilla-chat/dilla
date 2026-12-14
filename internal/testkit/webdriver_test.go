@@ -113,12 +113,15 @@ func TestWebDriverTrustListAndRotationUseSignedHistory(t *testing.T) {
 	if before["version"] != float64(1) || before["pin"] == "" || before["changed"] != nil {
 		t.Fatalf("first signed list = %v", before)
 	}
+	// The rotation publishes two lists: version 2 adds the replacement device under the new key, version 3 revokes the
+	// replaced device (so the instance removes its leaves everywhere, as an app's device replacement does). It answers
+	// the newest, and bob reads that one.
 	rotated := alice.ok("rotate_umk", map[string]any{"user": sa["user_id"]})
-	if rotated["user"] != sa["user_id"] || rotated["version"] != float64(2) {
+	if rotated["user"] != sa["user_id"] || rotated["version"] != float64(3) {
 		t.Fatalf("rotation = %v", rotated)
 	}
 	after := bob.ok("trust_list", map[string]any{"user": sa["user_id"]})
-	if after["version"] != float64(2) || after["pin"] != before["pin"] || after["changed"] == nil || after["verified"] != false {
+	if after["version"] != float64(3) || after["pin"] != before["pin"] || after["changed"] == nil || after["verified"] != false {
 		t.Fatalf("changed identity = %v; before = %v", after, before)
 	}
 }
@@ -316,10 +319,10 @@ func TestWebDriverCallStartRingsADMPeer(t *testing.T) {
 }
 
 // Task 4 review I1: rotate_umk replaces the peer's acting device. The old device forgets every call group it held
-// but proposes no Remove there (a Remove another member commits would move the epoch under the replacement's
-// external join); its leaf stays in the roster until the replacement rejoins that channel, and that rejoin commits
-// the Remove of the old leaf itself. The voice channel (with bob in it) and the DM's call group (the old device
-// alone) both end without the old device.
+// but proposes no Remove there itself. Since PR #264 the rotation ends by revoking the old device, so the instance
+// proposes the Remove of its leaves: where another member is online (bob, in the voice channel) that member commits
+// it before the replacement rejoins; where the old device was alone (the DM's call group) the replacement's rejoin
+// leaves it out. The voice channel and the DM's call group both end without the old device.
 func TestWebDriverRotationLeavesTheCallGroups(t *testing.T) {
 	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
 	t.Cleanup(h.Stop)
@@ -348,15 +351,20 @@ func TestWebDriverRotationLeavesTheCallGroups(t *testing.T) {
 
 	peer.ok("sync", nil) // bob's external join moved the text group's epoch
 	peer.ok("rotate_umk", nil)
-	// Rotation posts no Remove in the voice call group: bob's call_members (which commits any outstanding
-	// proposal) still sees the old leaf next to its own.
-	waitCallMembers(t, bob, "peer", voice, old, bobDev)
-	// The replacement's rejoin commits the Remove of the old leaf; bob's roster is then bob and the new device.
-	if j := peer.ok("call_join", map[string]any{"actor": "peer", "channel": voice.String()}); j["leaf"] != float64(2) {
-		t.Fatalf("the replacement's call_join answered %v, want leaf 2 beside the old leaf 0 and bob's leaf 1", j)
+	// Rotation ends by revoking the replaced device in the peer's next list, as an app's device replacement does
+	// (wire 8: otherwise the old device stays in, or is later added to, groups the peer's driver never tracks, such as
+	// a community's assets group). The instance proposes the Remove of every leaf of a revoked device, so bob's
+	// call_members (which commits any outstanding proposal) sees its own leaf alone: the old leaf 0 is gone before the
+	// replacement rejoins.
+	waitCallMembers(t, bob, "peer", voice, bobDev)
+	// The replacement's external join takes the blank leftmost leaf the Remove left; bob's roster is then bob and the
+	// new device.
+	if j := peer.ok("call_join", map[string]any{"actor": "peer", "channel": voice.String()}); j["leaf"] != float64(0) {
+		t.Fatalf("the replacement's call_join answered %v, want leaf 0, the old leaf's blank slot beside bob's leaf 1", j)
 	}
 	waitRosterWithout(t, bob, voice, old, bobDev)
-	// Alone in the DM's call group: the replacement's rejoin takes the old leaf out.
+	// Alone in the DM's call group (no other member commits the instance's Remove): the replacement's rejoin leaves
+	// the old leaf out.
 	peer.ok("call_join", map[string]any{"actor": "peer", "channel": dm.String()})
 	waitRosterWithout(t, peer, dm, old)
 }
@@ -475,7 +483,7 @@ func dialGatewayAs(t *testing.T, h *testkit.Harness, name string, user, device i
 		t.Fatalf("%s's first gateway frame is op %d, want hello", name, op)
 	}
 	// Wire version 6, the one the instance offers (Bot v2, dillad.WireVersion).
-	g.write(dialCtx, t, []any{uint64(1), uint64(1), nil, []any{"", uint64(7), uint64(1), uint64(1), uint64(0)}})
+	g.write(dialCtx, t, []any{uint64(1), uint64(1), nil, []any{"", uint64(8), uint64(1), uint64(1), uint64(0)}})
 	for {
 		op, _ := g.read(dialCtx, t)
 		if op == 3 {

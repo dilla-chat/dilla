@@ -5,6 +5,7 @@
 mod account_kind;
 mod account_record;
 mod archive;
+mod assets;
 mod bot_command;
 mod bot_events;
 mod bot_identity;
@@ -373,7 +374,7 @@ fn matches_row(group: &DillaGroup, group_id: &[u8; 16], row: &groups::GroupRow) 
     };
     matches!(
         binding.kind,
-        crate::mls::GroupKind::Text | crate::mls::GroupKind::Call
+        crate::mls::GroupKind::Text | crate::mls::GroupKind::Call | crate::mls::GroupKind::Assets
     ) && row.kind == groups::row_kind(binding.kind)
         && binding.target_id.as_slice() == row.target_id.as_slice()
         && binding

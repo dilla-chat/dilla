@@ -29,9 +29,9 @@ use super::{
 
 /// The gateway subprotocol `internal/gateway.Handler` negotiates.
 const SUBPROTOCOL: &str = "dilla.v1";
-/// The one wire version this client identifies with (Part C wave 4: wire 7, the only wire the instance
-/// offers; human upload and media shapes are unchanged since wire 2).
-const WIRE_VERSION: u64 = 7;
+/// The one wire version this client identifies with (wire 8, the only wire the instance offers;
+/// human upload and media shapes are unchanged since wire 2).
+const WIRE_VERSION: u64 = 8;
 /// How long a pump waits on an empty socket before it returns. Short, because `drain` is called
 /// once per scenario step and the harness runs every step against loopback.
 const PUMP_WAIT: Duration = Duration::from_millis(50);
@@ -117,6 +117,18 @@ pub struct ChannelCall {
     pub group_id: Option<[u8; 16]>,
     pub call_id: Option<[u8; 16]>,
     pub participants: Vec<([u8; 16], [u8; 16], u64)>,
+}
+
+/// One row of `GET /v1/communities/{id}/assets?kind=0` (wire 8): `[blob_id, uploader_user, uploader_device,
+/// created_ts, size, confirmed]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetReference {
+    pub blob_id: [u8; 32],
+    pub uploader_user: [u8; 16],
+    pub uploader_device: [u8; 16],
+    pub created_ts: u64,
+    pub size: u64,
+    pub confirmed: bool,
 }
 
 /// What `redeem_invite` returns: the identifiers the instance minted.
@@ -438,7 +450,7 @@ pub struct InstanceDocument {
 }
 
 /// `GET /v1/instance`: elements 3 (instance_id), 9 (external_sender_key_id) and 10
-/// (external_sender_pub) of the eleven-element discovery document.
+/// (external_sender_pub) of the discovery document (twelve elements since wire 8).
 fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocument, DsError> {
     let (status, out) = call(agent, "GET", &format!("{base}/v1/instance"), None, None)?;
     check_status(status, &out)?;
@@ -447,7 +459,14 @@ fn instance_document_of(agent: &ureq::Agent, base: &str) -> Result<InstanceDocum
 
 fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> {
     decode_strict(body, |d| {
-        d.array(11)?;
+        // Wire 8 appends upload_classes as a twelfth element, information only and skipped.
+        let len = d.array_len()?;
+        if len != 11 && len != 12 {
+            return Err(CborError::WrongArrayLen {
+                expected: 12,
+                actual: len,
+            });
+        }
         for _ in 0..3 {
             d.skip()?;
         }
@@ -457,6 +476,9 @@ fn decode_instance_document(body: &[u8]) -> Result<InstanceDocument, CborError> 
         }
         let external_sender_key_id = d.bytes_exact::<16>()?;
         let external_sender_pub = d.bytes_exact::<32>()?;
+        if len == 12 {
+            d.skip()?;
+        }
         Ok(InstanceDocument {
             instance_id,
             external_sender_key_id,
@@ -596,10 +618,14 @@ fn decode_frame(bytes: &[u8]) -> Result<(u64, Inbound), DsError> {
         };
         let inbound = match op {
             0 => {
-                expect(9)?;
+                // dillad's hello has nine elements; a tenth (a later hello that grows) is
+                // tolerated and skipped.
+                if len != 10 {
+                    expect(9)?;
+                }
                 let (wire, e2ee, media) = (uint_list(d)?, uint_list(d)?, uint_list(d)?);
                 let heartbeat_ms = d.uint()?;
-                for _ in 4..9 {
+                for _ in 4..len {
                     d.skip()?;
                 }
                 Inbound::Hello {
@@ -2128,6 +2154,101 @@ impl HttpDs {
         )))
     }
 
+    fn asset_path(community: &[u8; 16], blob_id: &[u8; 32]) -> String {
+        format!(
+            "/v1/communities/{}/assets/{}",
+            hex::encode(community),
+            hex::encode(blob_id)
+        )
+    }
+
+    /// Wire 8: `PUT /v1/communities/{id}/assets/{blob_id}?kind=0` with the sound's ciphertext. Answers whether the
+    /// reference is new (`201`) rather than already present (`200`).
+    pub fn put_asset(
+        &self,
+        community: &[u8; 16],
+        blob_id: &[u8; 32],
+        stored: &[u8],
+    ) -> Result<bool, DsError> {
+        let path = format!("{}?kind=0", Self::asset_path(community, blob_id));
+        let (status, out) = call(
+            &self.agent,
+            "PUT",
+            &self.url(&path),
+            Some(&self.token),
+            Some(("application/octet-stream", stored)),
+        )?;
+        check_status(status, &out)?;
+        let (answered, size) = decode_strict(&out, |d| {
+            d.array(2)?;
+            Ok((d.bytes_exact::<32>()?, d.uint()?))
+        })
+        .map_err(protocol)?;
+        if answered != *blob_id || size != stored.len() as u64 {
+            return Err(DsError::Protocol(
+                "PUT asset: the instance answered another blob".into(),
+            ));
+        }
+        Ok(status == 201)
+    }
+
+    /// Wire 8: `POST /v1/communities/{id}/assets/{blob_id}/confirm` (`204`).
+    pub fn confirm_asset(&self, community: &[u8; 16], blob_id: &[u8; 32]) -> Result<(), DsError> {
+        let path = format!("{}/confirm", Self::asset_path(community, blob_id));
+        let (status, out) = call(
+            &self.agent,
+            "POST",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)
+    }
+
+    /// Wire 8: `DELETE /v1/communities/{id}/assets/{blob_id}` (`204`, also when already gone).
+    pub fn delete_asset(&self, community: &[u8; 16], blob_id: &[u8; 32]) -> Result<(), DsError> {
+        let path = Self::asset_path(community, blob_id);
+        let (status, out) = call(
+            &self.agent,
+            "DELETE",
+            &self.url(&path),
+            Some(&self.token),
+            None,
+        )?;
+        check_status(status, &out)
+    }
+
+    /// Wire 8: `GET /v1/communities/{id}/assets?kind=0`, the community's live references in the instance's order.
+    /// A socket route (the asset bodies stay on HTTP).
+    pub fn list_assets(&mut self, community: &[u8; 16]) -> Result<Vec<AssetReference>, DsError> {
+        let path = format!("/v1/communities/{}/assets?kind=0", hex::encode(community));
+        self.socket_get_decoded(&path, |d| {
+            let n = d.array_len()?;
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                d.array(6)?;
+                rows.push(AssetReference {
+                    blob_id: d.bytes_exact::<32>()?,
+                    uploader_user: d.bytes_exact::<16>()?,
+                    uploader_device: d.bytes_exact::<16>()?,
+                    created_ts: d.uint()?,
+                    size: d.uint()?,
+                    confirmed: d.uint()? != 0,
+                });
+            }
+            Ok(rows)
+        })
+    }
+
+    /// Wire 8: `GET /v1/communities/{id}/assets-group`, the community's open assets group, if any (a socket route).
+    pub fn get_assets_group(&mut self, community: &[u8; 16]) -> Result<Option<[u8; 16]>, DsError> {
+        let path = format!("/v1/communities/{}/assets-group", hex::encode(community));
+        self.socket_get_decoded(&path, |d| {
+            d.array(1)?;
+            d.opt_bytes_exact::<16>()
+        })
+    }
+
     /// POST /v1/communities [name, policy bstr "{}", 0, 0].
     pub fn create_community(&mut self, name: &str) -> Result<[u8; 16], DsError> {
         self.socket_post_decoded(
@@ -2369,7 +2490,7 @@ impl HttpDs {
             }
         };
         // protocol/07 "Negotiation": the client takes the highest version it shares with the
-        // instance. This client speaks wire version 7 and version 1 of e2ee and media.
+        // instance. This client speaks wire version 8 and version 1 of e2ee and media.
         for (name, offered, speaks) in [
             ("wire", &wire, WIRE_VERSION),
             ("e2ee", &e2ee, 1),
@@ -3687,6 +3808,18 @@ mod tests {
                 external_sender_pub: [0x33; 32],
             }
         );
+        // Wire 8's twelve-element document, upload_classes last, reads the same.
+        let wire8 = cbor(|e| {
+            e.array(12);
+            e.array(1).uint(8);
+            e.array(1).uint(1);
+            e.array(1).uint(1);
+            e.bytes(&[0x11; 16]).uint(1).text("dilla.test").uint(0);
+            e.array(2).uint(0).uint(1);
+            e.uint(1).bytes(&[0x22; 16]).bytes(&[0x33; 32]);
+            e.array(1).array(2).uint(4).array(1).uint(5);
+        });
+        assert_eq!(decode_instance_document(&wire8).unwrap(), got);
         // The nine-element document of before the key was published is refused, not misread.
         let old = cbor(|e| {
             e.array(9);

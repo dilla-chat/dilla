@@ -60,8 +60,8 @@ export const CLIENT_CLOSE = {
 } as const;
 
 const DEFAULT_MAX_FRAME_BYTES = 131584;
-/** Part C wave 4: wire 7 is the only wire this client speaks. */
-const WIRE_PREFERENCE = [7n] as const;
+/** Wire 8 (the server assets group and sound plays) is the only wire this client speaks. */
+const WIRE_PREFERENCE = [8n] as const;
 const UPGRADE_REQUIRED = 'E_UPGRADE_REQUIRED';
 type TimerName = 'reconnectTimer' | 'handshakeTimer' | 'heartbeatTimer' | 'ackTimer';
 type HelloInfo = Pick<ReadyInfo, 'heartbeatMs' | 'maxFrameBytes' | 'backoffMs' | 'backoffJitterMs'> & {
@@ -69,7 +69,9 @@ type HelloInfo = Pick<ReadyInfo, 'heartbeatMs' | 'maxFrameBytes' | 'backoffMs' |
 };
 
 function readHello(payload: CborValue[]): HelloInfo {
-  const p = arr(payload, 9);
+  // dillad's hello has nine elements; a tenth array element is tolerated: its shape is checked, it is not kept.
+  if (payload.length === 10) arr(payload[9]);
+  const p = arr(payload.length === 10 ? payload.slice(0, 9) : payload, 9);
   const versions = [arr(p[0]).map(u64), arr(p[1]).map(u64), arr(p[2]).map(u64)];
   const heartbeatMs = u53(p[3]);
   const maxFrameBytes = u53(p[4]);

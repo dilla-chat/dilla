@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_client::Client;
+use dilla_client::client::TrustHold;
 use dilla_client::features::attachments::{Descriptor, NewFile};
 use dilla_client::instances::Instances;
 use dilla_client::keychain::MemoryKeychain;
@@ -52,6 +53,37 @@ async fn general(client: &Client, community: [u8; 16]) -> ChannelId {
     s.channel_named(CommunityId(community), "general")
         .unwrap()
         .id
+}
+
+/// Polls `check` every 25 ms until it holds, at most `within`.
+async fn until(within: Duration, what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + within;
+    while !check() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Whether `client`'s core holds a leaf of `user` in `channel`'s group whose signed device list it has not read yet (the
+/// leaf a send to the group is refused for until a trust pass reads it).
+fn unread_leaf(client: &Client, channel: ChannelId, user: [u8; 16]) -> bool {
+    let core = client.core_handle();
+    let core = core.lock().unwrap();
+    let groups = dilla_client::sync::GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+    let Some(group) = groups
+        .iter()
+        .find(|g| g.target_id == channel.0 && g.state == 2)
+        .map(|g| g.group_id)
+    else {
+        return false;
+    };
+    dilla_client::sync::trust::decode_pending_leaves(&core.pending_leaves().unwrap())
+        .unwrap()
+        .iter()
+        .any(|l| l.group_id == group && l.user_id == user)
 }
 
 fn shows(s: &AppState, channel: ChannelId, author: [u8; 16], body: &str) -> bool {
@@ -161,7 +193,15 @@ async fn a_send_right_after_a_new_device_joined_is_delivered() {
 
 /// Alice and bob in one channel, bob's first device has read alice's "before", then bob's second device joins. With
 /// `file`, alice's tray holds one ready file before the join, so the post that carries it can go at once after it.
-/// Answers the clients (alice, bob, bob's second device), the channel, alice's "before" message and the file.
+///
+/// Alice's trust passes are held from before the enrolment until the answered guard is dropped, and this answers once
+/// her core holds the new device's leaf in the channel's group unread: her next send there meets the leaf verdict. The
+/// hold is what makes that so. Unheld, the order is a race: the new device also joins the community's assets group by
+/// external commit as soon as it lists the community (the soundboard, spec § 3), before it opens the channel, and the
+/// pass that epoch change starts on alice's side reads bob's new list; the channel's leaf is then judged at once and the
+/// send is never refused (right, but the retry under test would not run).
+///
+/// Answers the clients (alice, bob, bob's second device), the channel, alice's "before" message, the file and the hold.
 async fn after_a_new_device(
     tag: &str,
     file: bool,
@@ -175,6 +215,7 @@ async fn after_a_new_device(
     ChannelId,
     dilla_client::state::MessageId,
     Vec<Descriptor>,
+    TrustHold,
 ) {
     let (host, pa, mut pb, c) = two_people(tag).await;
     let a = start(&pa).await;
@@ -227,13 +268,41 @@ async fn after_a_new_device(
         .await;
         descriptors = tray.take_all().expect("the file is ready");
     }
+    let hold = a.hold_trust_passes();
     let (b2, kc) = second_device(&host, &mut pb, tag).await;
     general(&b2, c).await;
     b2.open_channel(channel)
         .await
         .unwrap()
         .expect("bob's second device joins");
-    (host, pa, a, b, b2, kc, channel, before, descriptors)
+    until(
+        Duration::from_secs(20),
+        "alice holds the new device's leaf unread",
+        || unread_leaf(&a, channel, pb.user_id),
+    )
+    .await;
+    (host, pa, a, b, b2, kc, channel, before, descriptors, hold)
+}
+
+/// Runs `send` while alice's trust passes are held, and drops `hold` once the send was refused for the new device's
+/// leaf: the retry's pass then reads bob's new list and the send is queued. Answers what the send answered.
+async fn refused_once_then_sent<T>(
+    a: &Client,
+    hold: TrustHold,
+    send: impl std::future::Future<Output = T>,
+) -> T {
+    let retries = a.trust_retries();
+    let release = async {
+        until(
+            Duration::from_secs(20),
+            "the send refused for the new device",
+            || a.trust_retries() > retries,
+        )
+        .await;
+        drop(hold);
+    };
+    let (answer, ()) = tokio::join!(send, release);
+    answer
 }
 
 /// Review I2: a reply sent right after a new device joined goes through the same trust retry as a post (controller.ts
@@ -242,14 +311,18 @@ async fn after_a_new_device(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_reply_right_after_a_new_device_joined_is_delivered() {
-    let (_host, pa, a, b, b2, _kc, channel, before, _) =
+    let (_host, pa, a, b, b2, _kc, channel, before, _, hold) =
         after_a_new_device("newdevreply", false).await;
     let retries = a.trust_retries();
-    a.threads()
-        .reply(channel, before, "reply after".into())
-        .await
-        .unwrap()
-        .expect("the reply is queued, not refused for the new device");
+    let threads = a.threads();
+    refused_once_then_sent(
+        &a,
+        hold,
+        threads.reply(channel, before, "reply after".into()),
+    )
+    .await
+    .unwrap()
+    .expect("the reply is queued, not refused for the new device");
     assert_eq!(
         a.trust_retries(),
         retries + 1,
@@ -270,14 +343,18 @@ async fn a_reply_right_after_a_new_device_joined_is_delivered() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_post_with_a_file_right_after_a_new_device_joined_is_delivered() {
-    let (_host, pa, a, b, b2, _kc, channel, _, descriptors) =
+    let (_host, pa, a, b, b2, _kc, channel, _, descriptors, hold) =
         after_a_new_device("newdevfile", true).await;
     let retries = a.trust_retries();
-    a.attachments()
-        .send(channel, "file after".into(), descriptors, None)
-        .await
-        .unwrap()
-        .expect("the post with a file is queued, not refused for the new device");
+    let attachments = a.attachments();
+    refused_once_then_sent(
+        &a,
+        hold,
+        attachments.send(channel, "file after".into(), descriptors, None),
+    )
+    .await
+    .unwrap()
+    .expect("the post with a file is queued, not refused for the new device");
     assert_eq!(
         a.trust_retries(),
         retries + 1,

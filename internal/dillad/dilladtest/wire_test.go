@@ -59,7 +59,7 @@ func wireLists(t *testing.T, h *Host) (hello, instance []uint64) {
 		t.Fatalf("GET /v1/instance = %d (%v)", res.StatusCode, err)
 	}
 	var doc []any
-	if err := cborx.Unmarshal(body, &doc); err != nil || len(doc) != 11 {
+	if err := cborx.Unmarshal(body, &doc); err != nil || len(doc) != 12 {
 		t.Fatalf("the instance document %x: %v", body, err)
 	}
 	return hello, toUints(t, doc[0])
@@ -102,7 +102,7 @@ func TestTheHostsWireVersionsReachTheHelloAndTheInstanceDocument(t *testing.T) {
 		t.Fatalf("NewHost: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close(context.Background()) })
-	if hello, instance := wireLists(t, d); !slices.Equal(hello, []uint64{7}) || !slices.Equal(instance, []uint64{7}) {
+	if hello, instance := wireLists(t, d); !slices.Equal(hello, []uint64{8}) || !slices.Equal(instance, []uint64{8}) {
 		t.Fatalf("the default host: hello %v, instance %v; want [6] and [6]", hello, instance)
 	}
 }

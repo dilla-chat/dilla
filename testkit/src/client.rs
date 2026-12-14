@@ -48,6 +48,21 @@ pub struct Received {
     pub envelope: Envelope,
 }
 
+/// Wire 8: an application message of an assets group or a call group's play or stop, undecoded: its plaintext is not
+/// an `Envelope` (protocol/04 § Asset envelope, § Play payload). The scenario runner applies the receiver rules.
+#[derive(Clone, Debug)]
+pub struct RawReceived {
+    pub group_id: Vec<u8>,
+    pub seq: u64,
+    /// The upload class the instance recorded (3 play, 4 stop, 5 asset message).
+    pub class: Option<u8>,
+    /// The device authenticated by the MLS sender's credential.
+    pub sender: DeviceId,
+    pub sender_user: UserId,
+    pub aad: Vec<u8>,
+    pub plaintext: Vec<u8>,
+}
+
 /// How many handshakes a client keeps per group for a heal: protocol/02's bound on the tail an
 /// instance accepts, which is also what a client is asked to buffer.
 pub const HEAL_TAIL: usize = 64;
@@ -66,6 +81,8 @@ pub struct TestClient {
     ssk_seed: [u8; 32],
     groups: BTreeMap<Vec<u8>, DillaGroup>,
     inbox: Vec<Received>,
+    /// Wire 8: the raw application messages (classes 3 to 5) not yet taken by `take_raw`.
+    raw_inbox: Vec<RawReceived>,
     /// Every frame `sync` drained, in arrival order, for a scenario's `expect_frame`.
     frames: Vec<Frame>,
     /// The last `HEAL_TAIL` handshakes drained per group, in seq order: what a heal uploads to a
@@ -196,6 +213,7 @@ impl TestClient {
             ssk_seed,
             groups: BTreeMap::new(),
             inbox: Vec::new(),
+            raw_inbox: Vec::new(),
             frames: Vec::new(),
             tails: BTreeMap::new(),
             queued: BTreeMap::new(),
@@ -780,6 +798,44 @@ impl TestClient {
         Ok(ds.post_message_from(group_id, epoch, message, 0)?.seq)
     }
 
+    /// Wire 8: an application message whose plaintext is `plaintext` itself, with the MLS `authenticated_data` `aad`
+    /// (`"dilla asset v1"` in an assets group, `"dilla play v1"` for a play or stop), uploaded as `class` (3 play, 4
+    /// stop, 5 asset message). Answers the delivery service's sequence number.
+    pub fn send_raw(
+        &mut self,
+        ds: &mut dyn DeliveryService,
+        group_id: &[u8],
+        plaintext: &[u8],
+        aad: &[u8],
+        class: u8,
+    ) -> Result<u64, TestkitError> {
+        let group = self
+            .groups
+            .get_mut(group_id)
+            .ok_or_else(|| TestkitError::Scenario("not a member of this group".into()))?;
+        let out = group.create_raw_message(&self.provider, &self.signer, plaintext, aad)?;
+        let epoch = group.epoch();
+        Ok(ds
+            .post_message_from(group_id, epoch, serialize(&out)?, class)?
+            .seq)
+    }
+
+    /// The raw application messages `sync` decrypted since the last call (wire 8, classes 3 to 5).
+    pub fn take_raw(&mut self) -> Vec<RawReceived> {
+        std::mem::take(&mut self.raw_inbox)
+    }
+
+    /// Signs `message` with this device's DSK (Ed25519), as an asset record's `sig` is signed.
+    pub fn sign_with_dsk(&self, message: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer;
+        self.dsk.sign(message).to_bytes()
+    }
+
+    /// This device's DSK public key.
+    pub fn dsk_public(&self) -> [u8; 32] {
+        self.dsk.verifying_key().to_bytes()
+    }
+
     /// Invariant 8's malformed upload: a real message of this group whose `authenticated_data` —
     /// the 32-byte franking commitment — is rewritten to `len` bytes. The field is cleartext in a
     /// `PrivateMessage` (RFC 9420 §6.3), so the rewritten message still parses; only its AEAD no
@@ -1140,6 +1196,33 @@ impl TestClient {
                     if item.deleted {
                         if self.groups.contains_key(&group_id) {
                             self.deleted.push((group_id, item.seq));
+                        }
+                        continue;
+                    }
+                    // Wire 8: a play, a stop or an asset message carries no envelope (protocol/02 § Upload class).
+                    if matches!(item.class, Some(3..=5)) {
+                        if let Some(group) = self.groups.get_mut(&group_id) {
+                            let message = deserialize_protocol(&item.blob)?;
+                            if let DillaProcessed::Raw(raw) =
+                                group.process_raw_message(&self.provider, message)?
+                            {
+                                if raw.sender.device_id != item.uploader_device {
+                                    return Err(TestkitError::Assertion(format!(
+                                        "message seq {} in group {}: the MLS sender is not the uploader",
+                                        item.seq,
+                                        hex::encode(&group_id),
+                                    )));
+                                }
+                                self.raw_inbox.push(RawReceived {
+                                    group_id: group_id.clone(),
+                                    seq: item.seq,
+                                    class: item.class,
+                                    sender: raw.sender.device_id,
+                                    sender_user: raw.sender.user_id,
+                                    aad: raw.aad,
+                                    plaintext: raw.plaintext,
+                                });
+                            }
                         }
                         continue;
                     }

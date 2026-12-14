@@ -128,6 +128,10 @@ var DumpTables = []string{
 	// 055_releases.sql: the releases channel setting and its posts. Their parent is communities (the
 	// cascade); a restore that dropped them would turn the feature off and let the Bot announce old releases.
 	"community_releases", "release_posts",
+	// 058_community_blob_refs.sql (the soundboard): a community's references to its sounds' blobs. Its
+	// parents are blobs and communities; a restore that dropped it would leave every server without its sounds
+	// and let the sweeper collect their bytes.
+	"community_blob_refs",
 	// 020_bot_installations.sql: runtime before installation, then claim/operation/session children.
 	"bot_runtimes", "bot_installations", "bot_join_role_policy", "bot_join_role_grant_receipts", "bot_claims", "bot_operations", "bot_session_bindings",
 	// 032_role_panels.sql: panels reference both channels and installations;

@@ -162,6 +162,12 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	api.NewReadable(repo, res, p.gw, p.keys, clk, log).WithRoles(roles).WithAFK(calls).
 		WithMaxCiphertextBytes(cfg.Limits.MaxCiphertextBytes).Register(m)
 	api.NewBlobs(repo, p.blobs, res, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).WithHistory(historyLimitsFromConfig(cfg)).Register(m)
+	// The soundboard's community asset bodies stay on HTTP beside the channel blob routes, on the same blob
+	// store and upload meter, and their reference list is a socket route; an accepted confirm or delete tells
+	// the members (op 54).
+	api.NewAssets(repo, p.blobs, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).WithNotifier(notify).Register(m)
+	// The community's assets group id (wire 8), a socket route like the reference list; members only.
+	api.NewAssetsGroup(repo, log).Register(m)
 	api.NewReports(repo, p.keys, clk, log).WithMaxCiphertextBytes(cfg.Limits.MaxCiphertextBytes).Register(m)
 	// E8: the GIF picker. The Giphy key is a per-server setting; a server without one answers 404.
 	api.NewGifs(repo, p.limiter, clk, log).Register(m)

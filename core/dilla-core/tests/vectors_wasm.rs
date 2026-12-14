@@ -26,11 +26,11 @@ use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_node_experimental);
 
-/// The seven suites, in the order `run_all()` builds them (Plan B task 17 added `"frames"`; web-2b
-/// task 1 added `"attachment"`). Same
+/// The eight suites, in the order `run_all()` builds them (Plan B task 17 added `"frames"`; web-2b
+/// task 1 added `"attachment"`; wire 8 added `"assets"`). Same
 /// golden as `core/dilla-core-wasm/tests/node.rs`: a suite silently dropped from `run_all()` would
 /// otherwise leave a green report that checks less than it used to.
-const EXPECTED_SUITES: [&str; 7] = [
+const EXPECTED_SUITES: [&str; 8] = [
     "envelope",
     "franking",
     "sframe",
@@ -38,6 +38,7 @@ const EXPECTED_SUITES: [&str; 7] = [
     "frames",
     "attachment",
     "rejects",
+    "assets",
 ];
 
 #[wasm_bindgen_test]
@@ -47,7 +48,7 @@ fn every_vector_suite_passes_on_wasm32() {
     let names: Vec<&str> = report.suites.iter().map(|s| s.name).collect();
     assert_eq!(
         names, EXPECTED_SUITES,
-        "the wasm32 build must run all seven suites, in order"
+        "the wasm32 build must run all eight suites, in order"
     );
 
     // Named per failing field, not just `failed == 0`: on a target with no `std::fs` and no

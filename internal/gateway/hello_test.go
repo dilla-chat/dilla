@@ -27,6 +27,7 @@ func TestHelloAdvertisesTheBackoffWindow(t *testing.T) {
 	if in.Op != OpHello {
 		t.Fatalf("first frame op %d, want hello", in.Op)
 	}
+	// Wire 8 keeps hello at nine elements: the shipped alpha.37 decoder is strict (soundboard C1).
 	if len(in.Payload) != 9 {
 		t.Fatalf("hello has %d elements, want 9", len(in.Payload))
 	}
@@ -52,7 +53,7 @@ func TestTheBackoffWindowDefaultsToInvariant7s(t *testing.T) {
 // Part C wave 4: dillad offers wire 7 alone, because an alpha.12 core refuses a class-2 messages
 // row. A desktop still on wire 6, its session negotiated at 6 before the upgrade, identifies at 6:
 // it gets the error frame naming E_UPGRADE_REQUIRED and close 4006, and nothing is recorded. The
-// same bearer identifying at wire 7 is admitted.
+// same bearer identifying at wire 8 is admitted.
 func TestAWireSixIdentifyIsAskedToUpgrade(t *testing.T) {
 	h := newHarness(t)
 	h.gw.opts.WireVersions = []uint64{auth.WireVersion}
@@ -63,7 +64,7 @@ func TestAWireSixIdentifyIsAskedToUpgrade(t *testing.T) {
 	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 6, E2EEVersion: 1, MediaVersion: 1, TokenHash: hash})
 	sink := newRecordingSink(8, false)
 	if _, ok := h.gw.identifyConnection(context.Background(), sink, identifyInbound(t, token, 6)); ok {
-		t.Fatal("a wire 6 identify was admitted by a wire 7 instance")
+		t.Fatal("a wire 6 identify was admitted by a wire 8 instance")
 	}
 	frame := h.readFrom(t, sink)
 	if frame.Op != OpError {
@@ -79,11 +80,11 @@ func TestAWireSixIdentifyIsAskedToUpgrade(t *testing.T) {
 		t.Fatal("the refused wire 6 identify recorded a selection")
 	}
 	updated := newRecordingSink(8, false)
-	if c, ok := h.gw.identifyConnection(context.Background(), updated, identifyInbound(t, token, 7)); !ok || c == nil {
-		t.Fatal("the same session identifying at wire 7 was refused")
+	if c, ok := h.gw.identifyConnection(context.Background(), updated, identifyInbound(t, token, 8)); !ok || c == nil {
+		t.Fatal("the same session identifying at wire 8 was refused")
 	}
-	if got, ok := recorder.selected(hash); !ok || got != [3]uint64{7, 1, 1} {
-		t.Fatalf("recorded selection = %v %v, want [7 1 1]", got, ok)
+	if got, ok := recorder.selected(hash); !ok || got != [3]uint64{8, 1, 1} {
+		t.Fatalf("recorded selection = %v %v, want [8 1 1]", got, ok)
 	}
 }
 

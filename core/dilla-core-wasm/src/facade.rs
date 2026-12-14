@@ -979,7 +979,8 @@ impl CoreHandle {
         self.with_core(|c| c.welcomes_apply(welcomes_body, expected))
             .map(Vec::into_boxed_slice)
     }
-    /// Calls ClientCore::group_apply; CBOR [state, epoch, next_seq, new_seqs, proposals_pending, flags].
+    /// Calls ClientCore::group_apply; CBOR [state, epoch, next_seq, new_seqs, proposals_pending, flags],
+    /// then an assets group's assets (wire 8), or a call group's null and its plays (wire 8).
     pub fn group_apply(
         &self,
         group_id: &[u8],

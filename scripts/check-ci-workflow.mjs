@@ -1246,6 +1246,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test history --locked -- --ignored',
     '    cargo test -p dilla-client --test voice --locked -- --ignored',
     '    cargo test -p dilla-client --test ring --locked -- --ignored',
+    '    cargo test -p dilla-client --test soundboard --locked -- --ignored',
   ].join('\n'),
   ignoredBot: [
     '- name: Run the ignored tests (Linux, Bot)',
@@ -1271,6 +1272,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
     '    cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_',
     '    cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
+    '    cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
     '    cargo test -p dilla-desktop --test slice --locked -- --ignored',
   ].join('\n'),
   // The media tests need the e2e media suite's prerequisites, which the steps before this one build on Linux.

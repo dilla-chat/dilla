@@ -193,6 +193,11 @@ type Calls struct {
 	// rtts limits POST /v1/calls/{call_id}/rtt per device (callrtt.go; task 8c).
 	rtts rttLimiter
 
+	// soundMu guards sound, the sound gate's memory (soundgate.go): each user's last accepted play per
+	// call, in unix milliseconds, and the stop and asset buckets per user. nil until first used.
+	soundMu sync.Mutex
+	sound   *soundState
+
 	// sweepMu keeps room sweeps from overlapping and guards sweepCursor, the last room a sweep pass
 	// visited, where the next one goes on. sweepEvery is the retry loop's sweep cadence.
 	sweepMu     sync.Mutex

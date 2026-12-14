@@ -8,8 +8,9 @@ export interface SessionCapabilities {
   botAvailable: boolean;
 }
 
-/** Part C wave 4: wire 7 is the only wire this client speaks, for people and managed Bots alike. */
-export const WIRE_VERSION = 7;
+/** Wire 8 (the server assets group and sound plays) is the only wire, for people and managed Bots alike.
+ * A reference copy: the shipping client's offer is `NEGOTIATE_OFFER` in `clients/desktop/dilla-client/src/http/routes.rs`. */
+export const WIRE_VERSION = 8;
 
 /** Negotiate this authenticated bearer session's protocol capabilities. Server refusals, including an
  * unsupported endpoint on an older instance and 426 E_UPGRADE_REQUIRED from a newer one, are passed through as

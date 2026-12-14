@@ -374,13 +374,15 @@ fn check(f: &Frame) -> Result<(), FrameError> {
     let p = &f.payload;
     let at = |i: usize| p.get(i);
     let ok = |b: bool| if b { Ok(()) } else { Err(FrameError::Shape) };
-    // op 19 message.ct: seven elements, the 7th the upload class (0, 1, 2 since wire 7, or null); six from a web3.6
-    // host.
+    // op 19 message.ct: seven elements, the 7th the upload class (0, 1, 2 since wire 7, 3 to 5 since wire 8, or null);
+    // six from a web3.6 host.
     if f.op == Op::MESSAGE_CT {
         ok(p.len() == 6 || (p.len() == 7 && class_or_null(at(6))))?;
     }
     if let Some(elements) = spec(f.op) {
-        ok((f.op == Op::MESSAGE_CT || p.len() == elements)
+        ok((f.op == Op::MESSAGE_CT
+            || p.len() == elements
+            || (f.op == Op::HELLO && p.len() == 10))
             && grouped(f.op) == f.group_id.is_some())?;
     }
     let n0 = f.n == 0;
@@ -442,7 +444,7 @@ fn bit(v: Option<&Value>) -> bool {
 }
 /// The upload class: 0 a post, 1 any other type, 2 a history envelope (Part C wave 4, wire 7), or null.
 fn class_or_null(v: Option<&Value>) -> bool {
-    matches!(v, Some(Value::Null)) || max(v, 2)
+    matches!(v, Some(Value::Null)) || max(v, 5)
 }
 fn http_status(v: Option<&Value>) -> bool {
     v.and_then(Value::as_uint)
@@ -537,6 +539,8 @@ fn arity_precheck(bytes: &[u8]) -> Result<(), FrameError> {
     };
     let fits = match (op, spec(op)) {
         (Op::MESSAGE_CT, _) => len == 6 || len == 7,
+        // dillad's hello has nine elements; a tenth is tolerated (HelloInfo::from_payload).
+        (Op::HELLO, _) => len == 9 || len == 10,
         (_, Some(elements)) => len == elements,
         (_, None) => true,
     };
@@ -1114,7 +1118,11 @@ mod tests {
         assert!(decode(&frame(19, 9, g, ct.clone())).is_ok());
         assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(0), Value::Uint(0)]))).is_err());
         assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(2)]))).is_ok());
-        assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(3)]))).is_err());
+        // Wire 8: 3 and 4 (a sound play and stop) and 5 (an asset message) decode; 6 names no class.
+        for class in 3..=5 {
+            assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(class)]))).is_ok());
+        }
+        assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(6)]))).is_err());
         assert!(decode(&frame(19, 9, g, with(vec![Value::Text("post".into())]))).is_err());
         assert!(decode(&frame(19, 9, None, with(vec![Value::Uint(0)]))).is_err());
     }

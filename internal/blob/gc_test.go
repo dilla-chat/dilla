@@ -659,3 +659,198 @@ func TestAReferenceConfirmedAfterTheListingIsKept(t *testing.T) {
 		t.Fatalf("dilla_blob_refs_expired_total{reason=pending} = %v, want 0", got)
 	}
 }
+
+// communityOf is the community a harness channel belongs to.
+func (h *gcHarness) communityOf(ch id.ID) id.ID {
+	h.t.Helper()
+	row, err := h.Repo.GetChannel(h.t.Context(), ch)
+	if err != nil {
+		h.t.Fatalf("GetChannel: %v", err)
+	}
+	return *row.CommunityID
+}
+
+// UploadSound does what PUT /v1/communities/{id}/assets/{blob_id}?kind=0 does: store the bytes, then
+// write the blobs row and the community's pending reference; confirmed confirms it too.
+func (h *gcHarness) UploadSound(payload []byte, cid id.ID, confirmed bool) [32]byte {
+	h.t.Helper()
+	ctx := h.t.Context()
+	sum := sha256.Sum256(payload)
+	n, _, err := h.Store.Put(ctx, sum[:], bytes.NewReader(payload), 1<<20)
+	if err != nil {
+		h.t.Fatalf("Put: %v", err)
+	}
+	now := h.Clock.Now().Unix()
+	if err := h.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.PutBlob(ctx, store.BlobRow{
+			BlobID: sum[:], Size: uint64(n), StorageRef: blob.StorageRef("fs", sum[:]), Created: now,
+		}); err != nil {
+			return err
+		}
+		if err := tx.ClearBlobUnreferenced(ctx, sum[:]); err != nil {
+			return err
+		}
+		if _, err := tx.PutCommunityBlobRef(ctx, store.CommunityBlobRef{BlobID: sum, CommunityID: cid, UploaderUser: h.owner,
+			UploaderDevice: h.device, Kind: 0, Size: n, CreatedAt: now}); err != nil {
+			return err
+		}
+		if !confirmed {
+			return nil
+		}
+		return tx.ConfirmCommunityBlobRef(ctx, cid, sum, now)
+	}); err != nil {
+		h.t.Fatalf("record sound: %v", err)
+	}
+	return sum
+}
+
+// A sound reference its uploader never confirmed goes after blobs.pending_ttl, as a channel's does, and
+// its blob is then collected after blobs.gc_grace.
+func TestPendingCommunityRefExpires(t *testing.T) {
+	h := newGCHarness(t)
+	cid := h.communityOf(h.NewChannel())
+	sum := h.UploadSound([]byte("a sound never announced"), cid, false)
+	kept := h.UploadSound([]byte("a sound confirmed"), cid, true)
+
+	h.Clock.Advance(23 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 0 {
+		t.Fatalf("SweepOnce inside pending_ttl = (%d, %v)", n, err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, sum); err != nil {
+		t.Fatalf("a pending reference younger than pending_ttl was dropped: %v", err)
+	}
+	h.Clock.Advance(2 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 0 {
+		t.Fatalf("SweepOnce past pending_ttl = (%d, %v); the blob still owes its grace window", n, err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, sum); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the unconfirmed reference survived pending_ttl: %v", err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, kept); err != nil {
+		t.Fatalf("a confirmed reference was swept as pending: %v", err)
+	}
+	row, err := h.Repo.GetBlob(t.Context(), sum[:])
+	if err != nil || row.UnrefSince == nil || *row.UnrefSince != h.Clock.Now().Unix() {
+		t.Fatalf("the swept blob was not marked unreferenced now: %+v, %v", row, err)
+	}
+	if got := h.metric("dilla_blob_refs_expired_total", "reason", "community_pending"); got != 1 {
+		t.Fatalf("dilla_blob_refs_expired_total{reason=community_pending} = %v, want 1", got)
+	}
+	h.Clock.Advance(25 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 1 {
+		t.Fatalf("SweepOnce after the grace window = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err == nil {
+		t.Fatal("the never-confirmed sound's file survived")
+	}
+	if _, err := h.Store.Stat(kept[:]); err != nil {
+		t.Fatalf("the confirmed sound's file was unlinked: %v", err)
+	}
+}
+
+// A community reference keeps its blob alive on its own: dropping the last channel reference to the
+// same bytes leaves them referenced, unmarked and on disk.
+func TestCommunityRefKeepsBlobAlive(t *testing.T) {
+	h := newGCHarness(t)
+	ch := h.NewChannel()
+	cid := h.communityOf(ch)
+	payload := []byte("shared by a channel and a community")
+	sum := h.UploadSound(payload, cid, true)
+	h.Upload(sum[:], payload, ch)
+	if n, err := h.Repo.CountBlobRefs(t.Context(), sum[:]); err != nil || n != 2 {
+		t.Fatalf("CountBlobRefs = %d (%v), want the channel's and the community's", n, err)
+	}
+	h.DeleteRef(sum[:], ch)
+	if row, err := h.Repo.GetBlob(t.Context(), sum[:]); err != nil || row.UnrefSince != nil {
+		t.Fatalf("the blob a community still references was marked unreferenced: %+v, %v", row, err)
+	}
+	h.Clock.Advance(3 * 24 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 0 {
+		t.Fatalf("SweepOnce = (%d, %v), want (0, nil)", n, err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err != nil {
+		t.Fatalf("the community's file was unlinked: %v", err)
+	}
+}
+
+// When a community's last reference to a blob goes, the blob is unreferenced from then, and the
+// sweeper unlinks it only after blobs.gc_grace.
+func TestUnreferencedAfterLastCommunityRefGoesThenUnlinkedAfterGrace(t *testing.T) {
+	h := newGCHarness(t)
+	cid := h.communityOf(h.NewChannel())
+	sum := h.UploadSound([]byte("removed by a manager"), cid, true)
+	ctx := t.Context()
+	if err := h.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.DeleteCommunityBlobRef(ctx, cid, sum); err != nil {
+			return err
+		}
+		return tx.MarkBlobUnreferenced(ctx, sum[:], h.Clock.Now().Unix())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Repo.GetBlob(ctx, sum[:])
+	if err != nil || row.UnrefSince == nil || *row.UnrefSince != h.Clock.Now().Unix() {
+		t.Fatalf("the blob was not marked unreferenced when its last reference went: %+v, %v", row, err)
+	}
+	h.Clock.Advance(23 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(ctx); err != nil || n != 0 {
+		t.Fatalf("SweepOnce inside the grace window = (%d, %v)", n, err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err != nil {
+		t.Fatalf("the file went inside the grace window: %v", err)
+	}
+	h.Clock.Advance(2 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("SweepOnce after the grace window = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err == nil {
+		t.Fatal("the file survived the grace window")
+	}
+}
+
+// Community references are outside the community retention sweep, which applies to channel content;
+// they live until deleted or until their community is.
+func TestCommunityRefsOutsideChannelRetention(t *testing.T) {
+	h := newGCHarness(t)
+	ch := h.NewChannelWithPolicy(api.CommunityPolicy{RetentionDays: 1})
+	cid := h.communityOf(ch)
+	sum := h.UploadSound([]byte("a sound in a one-day community"), cid, true)
+	attachment := []byte("an attachment in the same community")
+	attSum := sha256.Sum256(attachment)
+	h.Upload(attSum[:], attachment, ch)
+	h.Clock.Advance(3 * 24 * time.Hour)
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatalf("SweepOnce: %v", err)
+	}
+	if n, _ := h.Repo.CountBlobRefs(t.Context(), attSum[:]); n != 0 {
+		t.Fatal("the control: the channel's attachment outlived its retention")
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, sum); err != nil {
+		t.Fatalf("the retention sweep dropped a sound: %v", err)
+	}
+	h.Clock.Advance(3 * 24 * time.Hour)
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatalf("SweepOnce: %v", err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err != nil {
+		t.Fatalf("the sound's file was unlinked: %v", err)
+	}
+
+	// The community's deletion takes its references with it.
+	if err := h.Repo.SoftDeleteCommunity(t.Context(), cid, h.Clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatalf("SweepOnce: %v", err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, sum); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a deleted community's reference survived: %v", err)
+	}
+	if got := h.metric("dilla_blob_refs_expired_total", "reason", "community_deleted"); got != 1 {
+		t.Fatalf("dilla_blob_refs_expired_total{reason=community_deleted} = %v, want 1", got)
+	}
+	h.Clock.Advance(25 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 1 {
+		t.Fatalf("SweepOnce after the grace window = (%d, %v), want (1, nil)", n, err)
+	}
+}

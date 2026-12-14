@@ -296,8 +296,10 @@ func validateMessageRows(body []byte) error {
 		}
 		if len(r) == 9 && r[8] != nil {
 			// 0 post, 1 other, 2 history (Part C wave 4); the core ignores a history envelope and drops a class lie.
+			// 3 and 4 (wire 8) are sound plays and stops in a call group, which the Bot's core never decrypts;
+			// 5 an assets-group message, a group the Bot is never in.
 			class, e := groupUint(r[8])
-			if e != nil || class > 2 {
+			if e != nil || class > 5 {
 				return errors.New("message class")
 			}
 		}

@@ -291,6 +291,25 @@ pub fn open_connection(cfg: &InstanceConfig, kc: &dyn Keychain) -> Result<ConnHa
     Ok(Arc::new(Mutex::new(open_keyed(&db, &key, &cfg.data_dir)?)))
 }
 
+/// A second keyed connection on the store [`open_connection`] opened (the soundboard's clip store, which keeps its
+/// own table there): the same key, read from the keychain entry this data dir's generation names. Call it only after
+/// [`open_connection`] succeeded.
+pub fn open_side_connection(
+    cfg: &InstanceConfig,
+    kc: &dyn Keychain,
+) -> Result<Connection, StoreError> {
+    if usize::from(cfg.id.0) >= MAX_INSTANCES {
+        return Err(StoreError::InvalidInstance);
+    }
+    let install_id = install_id_for(&cfg.data_dir, cfg.id)?;
+    let _lock = lock_instance(&cfg.data_dir)?;
+    let generation = read_generation(&cfg.data_dir)?.and_then(|r| r.generation);
+    let account = generation_account(&install_id, cfg.id, generation.as_deref());
+    let key = read_key(kc, &account)?.ok_or(StoreError::KeyMissing)?;
+    let key = as_key(&key).ok_or(StoreError::Locked)?;
+    open_keyed(&cfg.data_dir.join(DB_FILE), &key, &cfg.data_dir)
+}
+
 /// Stores `key` under `account` and checks that it reads back.
 fn store_key(kc: &dyn Keychain, account: &str, key: &[u8; KEY_LEN]) -> Result<(), StoreError> {
     kc.set(account, key.as_slice())

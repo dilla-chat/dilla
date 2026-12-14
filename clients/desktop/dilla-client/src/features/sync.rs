@@ -304,6 +304,11 @@ pub(crate) enum Change {
     PttChord(Option<String>),
     /// The app's mute or deafen key, for the desktop to bind.
     DeviceKey(VoiceAction, Option<String>),
+    /// A soundboard favourite (`soundboard.fav.<community>.<asset>`): `1` or cleared.
+    Favourite {
+        key: String,
+        on: bool,
+    },
 }
 
 /// A synced setting `key` at `value` as this device applies it; `None` when it does not apply here: a key this build
@@ -339,11 +344,31 @@ pub(crate) fn change_of(key: &str, value: Option<&str>) -> Option<Change> {
         voice::PTT_CHORD => Some(Change::PttChord(chord()?)),
         voice::MUTE_CHORD => Some(Change::DeviceKey(VoiceAction::Mute, chord()?)),
         voice::DEAFEN_CHORD => Some(Change::DeviceKey(VoiceAction::Deafen, chord()?)),
+        _ if favourite_key_shape(key) => match value {
+            None => Some(Change::Favourite {
+                key: key.to_owned(),
+                on: false,
+            }),
+            Some("1") => Some(Change::Favourite {
+                key: key.to_owned(),
+                on: true,
+            }),
+            Some(_) => None,
+        },
         _ => match scoped_kind(key)? {
             Scoped::Switch => notify(value.is_none_or(|v| v == "1")),
             Scoped::Mode => notify(value.is_none_or(|v| NotifyMode::parse(v).is_some())),
         },
     }
+}
+
+/// `soundboard.fav.<32 hex>.<32 hex>`, the ids as [`crate::state::hex`] writes them.
+fn favourite_key_shape(key: &str) -> bool {
+    let hexed =
+        |s: &str| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    key.strip_prefix(crate::features::soundboard::FAV_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(c, a)| hexed(c) && hexed(a))
 }
 
 /// What a per-channel or per-server notification key holds.
@@ -827,6 +852,18 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
             drop(core);
             let _pending = pending;
             notify::write_pref(inner, &key, value.as_deref()).map_err(|_| "E_PREFS".to_owned())?;
+            None
+        }
+        Change::Favourite { key, on } => {
+            drop(core);
+            let _pending = pending;
+            let written = if on {
+                inner.prefs().set(&key, &"1".to_owned())
+            } else {
+                inner.prefs().remove(&key)
+            };
+            written.map_err(|_| "E_PREFS".to_owned())?;
+            crate::features::soundboard::favourites_changed(inner);
             None
         }
         Change::PttChord(chord) => {

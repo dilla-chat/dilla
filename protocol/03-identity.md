@@ -278,6 +278,20 @@ dependent edits, reactions and replies, removes derived search rows, and
 invalidates older timeline and search slices before display. Old quarantined rows stay neutral
 after verification unless retained ciphertext is freshly authenticated against the validated leaf.
 
+**Asset records are the one exception (wire 8).** An asset record (`04` § Asset envelope) is
+judged by the key its uploader device had when the asset was added, not by the device's state now.
+The receiver takes the community reference's `created_ts` (the instance's time, from the reference
+list, `09` § Server assets) as the add time, and accepts the record's `sig` if some validated
+version of the uploader's signed device list names `uploader_device` with that `dsk_pub`, with
+`added_at ≤ created_ts`, and either no `revoked_at` or `revoked_at > created_ts`. Revoking,
+unlisting or quarantining the device later does not remove the asset, and a later quarantine of the
+uploader's leaf (a changed UMK, for example) does not retract records already accepted: "a
+revoked device's messages are final" applies to messages, never to asset records. The history is the
+one this section's verifier already fetches (`GET /v1/users/{user_id}/device-list?after=n`). A
+deleted account's list is still served, so its records keep verifying. A receiver that cannot fetch
+the list refuses the record (fail closed); a "Manage sounds" holder can add the sound again, and
+can remove any sound. `08` § Residual trust states what the instance's `created_ts` lets it do.
+
 A verifier first reads the unpaged signed candidate head, then fetches ascending history after
 its cached signed version (`GET /v1/users/{user_id}/device-list?after=n`, `09`), or from version 1
 on first sight. It validates every consecutive signature and hash link, and requires the final

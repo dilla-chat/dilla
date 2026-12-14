@@ -44,7 +44,8 @@ SELECT COUNT(*) FROM blob_refs WHERE blob_id = ?;
 UPDATE blobs SET unref_since = sqlc.arg(at)
 WHERE blobs.blob_id = sqlc.arg(blob_id)
   AND blobs.unref_since IS NULL
-  AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id);
+  AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id);
 
 -- name: ClearBlobUnreferenced :exec
 UPDATE blobs SET unref_since = NULL WHERE blobs.blob_id = ?;
@@ -56,6 +57,7 @@ UPDATE blobs SET unref_since = NULL WHERE blobs.blob_id = ?;
 SELECT blobs.blob_id, blobs.size, blobs.storage_ref, blobs.created, blobs.unref_since FROM blobs
 WHERE blobs.unref_since IS NOT NULL AND blobs.unref_since < CAST(sqlc.arg(before) AS INTEGER)
   AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id)
   AND NOT EXISTS (SELECT 1 FROM backups WHERE backups.blob_id = blobs.blob_id)
 ORDER BY blobs.unref_since
 LIMIT sqlc.arg(max_rows);
@@ -97,6 +99,10 @@ WHERE b.blob_id IN (
   UNION
   SELECT k.blob_id FROM backups k
   WHERE k.user_id = sqlc.arg(user_id) AND k.kind NOT IN (2, 3)
+  UNION
+  SELECT c.blob_id FROM community_blob_refs c
+  JOIN users u ON u.id = c.uploader_user
+  WHERE c.uploader_user = sqlc.arg(user_id) AND u.deleted_at IS NULL
 );
 
 -- name: UserArchiveBytes :one

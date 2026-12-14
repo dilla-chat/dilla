@@ -119,6 +119,19 @@ pub fn start_sfu_host(tag: &str) -> Host {
     launch_with(tag, "127.0.0.1:0", None, false, Sfu::Music)
 }
 
+/// [`start_sfu_host`] whose instance logs at `level` (debug, info, warn or error) instead of warn: a log check reads
+/// everything the instance says (soundboard plan Task 11). The later `-log-level` wins over the default one.
+pub fn start_sfu_host_logging(tag: &str, level: &str) -> Host {
+    launch_with_args(
+        tag,
+        "127.0.0.1:0",
+        None,
+        false,
+        Sfu::Music,
+        &["-log-level".to_owned(), level.to_owned()],
+    )
+}
+
 /// The host's in-process LiveKit SFU, if any.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sfu {
@@ -844,6 +857,36 @@ pub async fn channel_members(client: &Client, channel: crate::state::ChannelId) 
         .collect();
     out.sort_unstable();
     out
+}
+
+/// `GET /v1/communities/{id}/assets?kind=0` as `client`, over the socket (a socket route, wire 8): the `blob_id` of each
+/// of the community's live sound references, in the instance's order.
+pub async fn asset_blobs(client: &Client, community: crate::state::CommunityId) -> Vec<[u8; 32]> {
+    use crate::gateway::frames::Value;
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "GET",
+            format!("/v1/communities/{}/assets?kind=0", community.hex()),
+            zeroize::Zeroizing::new(Vec::new()),
+            None,
+        )
+        .await
+        .expect("GET asset references");
+    assert_eq!(answer.status, 200, "GET asset references");
+    let Ok(Value::Array(rows)) = Value::decode(&answer.body) else {
+        panic!("asset references: not an array");
+    };
+    rows.iter()
+        .map(|row| {
+            row.as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_bytes)
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .expect("asset references: a 32-byte blob id")
+        })
+        .collect()
 }
 
 /// Waits (at most `within`) until `pred` holds for the client's state, answering that state.

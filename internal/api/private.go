@@ -140,6 +140,9 @@ func MaterialiseChannelMembers(ctx context.Context, repo store.Repository, dsvc 
 // The creator's device registered the group holding the only leaf; every other
 // eligible device is proposed here, 256 per commit.
 //
+// A community's assets group (wire 8) is synced the same way against its
+// eligible set, every member whose account is not a Bot (syncAssetsGroup).
+//
 // A group bound to no live channel (a pairing or an interaction group) is left
 // alone. The composition root calls it after POST /v1/groups succeeds, outside
 // any transaction.
@@ -147,6 +150,9 @@ func SyncRegisteredGroup(ctx context.Context, repo store.Repository, dsvc DS, gr
 	g, err := repo.GetGroup(ctx, groupID)
 	if err != nil {
 		return err
+	}
+	if g.Kind == GroupAssets {
+		return syncAssetsGroup(ctx, repo, dsvc, g, now)
 	}
 	if g.Kind != GroupText && g.Kind != GroupCall {
 		return nil
@@ -159,6 +165,37 @@ func SyncRegisteredGroup(ctx context.Context, repo store.Repository, dsvc DS, gr
 		return err
 	}
 	return MaterialiseChannelMembers(ctx, repo, dsvc, ch, now)
+}
+
+// syncAssetsGroup brings a community's assets group in line with its eligible
+// set (spec § 1): every device of every member whose account is not a Bot is
+// proposed for Add, at most 256 per commit (ds.ProposeAddBatch), and a live leaf
+// of anyone else is proposed for Remove. syncGroup decides which devices: an
+// unrevoked, unquarantined device with an available KeyPackage that holds no
+// leaf and no outstanding instance Add. A group whose community is gone or
+// carries none is left alone; the ACL refuses everyone there.
+func syncAssetsGroup(ctx context.Context, repo store.Repository, dsvc DS, g store.GroupRow, now int64) error {
+	if dsvc == nil {
+		return errNoDS
+	}
+	if g.CommunityID == nil || g.ClosedAt != nil {
+		return nil
+	}
+	members, err := communityMemberIDs(ctx, repo, *g.CommunityID)
+	if err != nil {
+		return err
+	}
+	eligible := make([]id.ID, 0, len(members))
+	for _, u := range members {
+		ok, err := assetsEligible(ctx, repo, *g.CommunityID, u)
+		if err != nil {
+			return err
+		}
+		if ok {
+			eligible = append(eligible, u)
+		}
+	}
+	return syncGroup(ctx, repo, dsvc, g, eligible, eligible, now, true)
 }
 
 // syncChannelEligibility brings one user's channel_members rows across every

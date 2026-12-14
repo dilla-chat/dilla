@@ -31,6 +31,7 @@ pub mod roles;
 pub mod search;
 pub mod server_admin;
 pub mod signup;
+pub mod soundboard;
 pub mod sync;
 pub mod threads;
 pub mod trust;
@@ -64,10 +65,12 @@ pub enum Area {
     Onboarding,
     Factors,
     Instances,
+    /// The soundboard (soundboard plan Task 8): consumes no gateway frame of its own.
+    Soundboard,
 }
 
 impl Area {
-    pub const ALL: [Area; 20] = [
+    pub const ALL: [Area; 21] = [
         Area::Shell,
         Area::Messages,
         Area::Reactions,
@@ -88,6 +91,7 @@ impl Area {
         Area::Onboarding,
         Area::Factors,
         Area::Instances,
+        Area::Soundboard,
     ];
 
     /// The screens plan's task that owns the area.
@@ -113,6 +117,7 @@ impl Area {
             Area::Onboarding => 25,
             Area::Factors => 26,
             Area::Instances => 27,
+            Area::Soundboard => 28,
         }
     }
 }
@@ -124,6 +129,6 @@ mod tests {
     #[test]
     fn every_wave_1_task_owns_one_area() {
         let tasks: Vec<u8> = Area::ALL.iter().map(|a| a.task()).collect();
-        assert_eq!(tasks, (8..=27).collect::<Vec<u8>>());
+        assert_eq!(tasks, (8..=28).collect::<Vec<u8>>());
     }
 }

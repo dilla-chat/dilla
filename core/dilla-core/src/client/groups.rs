@@ -175,11 +175,13 @@ fn binding(
         media_version: kind.media_version(),
     }
 }
-/// The `app_groups.kind` of a text or call group.
+/// The `app_groups.kind` of a text, call or assets group (wire 8: an assets group is kind 4,
+/// one per community, its `target_id` the community id).
 pub(super) fn row_kind(kind: GroupKind) -> i64 {
     match kind {
         GroupKind::Call => 1,
-        _ => 0,
+        GroupKind::Assets => 4,
+        GroupKind::Text | GroupKind::Pairing => 0,
     }
 }
 fn credential(own: &Own) -> CredentialWithKey {
@@ -805,6 +807,30 @@ impl ClientCore {
         expected: &[u8],
     ) -> Result<Vec<u8>, ClientError> {
         self.welcomes_apply_kind(welcomes_body, expected, GroupKind::Text, None)
+    }
+
+    /// Wire 8: `welcomes_apply` for assets groups (kind 4). Each expected entry names the
+    /// community as both its community and its target (`[group_id, community, community,
+    /// policy_version]`); the Welcome's binding must say kind 4.
+    pub fn assets_welcomes_apply(
+        &mut self,
+        welcomes_body: &[u8],
+        expected: &[u8],
+    ) -> Result<Vec<u8>, ClientError> {
+        let groups = wire::decode_expected(expected)?;
+        if groups.iter().any(|g| g.community_id != Some(g.channel_id)) {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "an assets group's target is its community",
+            ));
+        }
+        let outcomes =
+            self.welcomes_apply_kind(welcomes_body, expected, GroupKind::Assets, None)?;
+        // Wire 8: a joiner by Welcome waits for its committer's snapshot (spec § 4).
+        for id in super::assets::snapshot::joined_by_welcome(&outcomes)? {
+            self.assets_joined(&id, super::assets::snapshot::Joined::Welcome)?;
+        }
+        Ok(outcomes)
     }
 
     /// Apply server-expected welcomes for a bound native Bot installation. Unlike the general

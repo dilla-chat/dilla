@@ -3495,9 +3495,14 @@ func (r *Repo) DeleteBlobRef(ctx context.Context, blobID []byte, channelID id.ID
 	return wrap(r.w.DeleteBlobRef(ctx, sqlitedb.DeleteBlobRefParams{BlobID: blobID, ChannelID: channelID}))
 }
 
+// CountBlobRefs counts the channel references and the community references (the soundboard) alike.
 func (r *Repo) CountBlobRefs(ctx context.Context, blobID []byte) (int64, error) {
 	n, err := r.r.CountBlobRefs(ctx, sqlitedb.CountBlobRefsParams{BlobID: blobID})
-	return n, wrap(err)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	c, err := r.r.CountCommunityRefsOfBlob(ctx, sqlitedb.CountCommunityRefsOfBlobParams{BlobID: blobID})
+	return n + c, wrap(err)
 }
 
 func (r *Repo) MarkBlobUnreferenced(ctx context.Context, blobID []byte, at int64) error {
@@ -3578,12 +3583,20 @@ func (r *Repo) UserArchiveBytes(ctx context.Context, userID id.ID) (int64, error
 	return n, wrap(err)
 }
 
+// UserReferencesBlob reports whether the user references the blob in a channel or a community.
 func (r *Repo) UserReferencesBlob(ctx context.Context, userID id.ID, blobID []byte) (bool, error) {
 	n, err := r.r.UserReferencesBlob(ctx, sqlitedb.UserReferencesBlobParams{BlobID: blobID, UserID: userID})
 	if err != nil {
 		return false, wrap(err)
 	}
-	return n > 0, nil
+	if n > 0 {
+		return true, nil
+	}
+	c, err := r.r.UserCommunityReferencesBlob(ctx, sqlitedb.UserCommunityReferencesBlobParams{BlobID: blobID, UserID: userID})
+	if err != nil {
+		return false, wrap(err)
+	}
+	return c > 0, nil
 }
 
 func (r *Repo) InstanceBlobBytes(ctx context.Context) (int64, error) {
@@ -3591,9 +3604,14 @@ func (r *Repo) InstanceBlobBytes(ctx context.Context) (int64, error) {
 	return n, wrap(err)
 }
 
+// DeleteAllBlobRefs removes every channel's and every community's reference to the blob.
 func (r *Repo) DeleteAllBlobRefs(ctx context.Context, blobID []byte) (int64, error) {
 	n, err := r.w.DeleteAllBlobRefs(ctx, sqlitedb.DeleteAllBlobRefsParams{BlobID: blobID})
-	return n, wrap(err)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	c, err := r.w.DeleteAllCommunityBlobRefs(ctx, sqlitedb.DeleteAllCommunityBlobRefsParams{BlobID: blobID})
+	return n + c, wrap(err)
 }
 
 func (r *Repo) ListBlobRetentionPolicies(ctx context.Context) ([]store.BlobRetentionRow, error) {

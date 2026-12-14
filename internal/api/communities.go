@@ -211,12 +211,12 @@ const maxMinAccountAgeSeconds = 100 * 365 * 24 * 3600
 const maxMembersPage = 200
 
 // everyoneRoleAllow is the permission base every new community starts from:
-// view, send, attach, react, read history, connect, speak, video, screen share
-// and create invite. The @everyone role's id, not its position, is what task
+// view, send, attach, react, read history, connect, speak, video, screen share,
+// create invite, manage sounds and use soundboard (the soundboard). The @everyone role's id, not its position, is what task
 // 3's resolver reads as the base.
 const everyoneRoleAllow = PermViewChannel | PermSendMessages | PermAttachFiles |
 	PermAddReactions | PermReadHistory | PermConnect | PermSpeak | PermVideo |
-	PermScreenShare | PermCreateInvite
+	PermScreenShare | PermCreateInvite | PermManageSounds | PermUseSoundboard
 
 // DefaultEveryoneAllow is everyoneRoleAllow for a caller outside the package that writes a
 // community's rows itself (the test host's `channel … community=`), so the base it seeds is the
@@ -1068,6 +1068,15 @@ func (c *Communities) delete(w http.ResponseWriter, r *http.Request) {
 		}
 		if toClose, err = openChannelGroups(r.Context(), tx, ids); err != nil {
 			return err
+		}
+		// Its assets group (wire 8) closes with it (spec § 1: "a community deleted closes its assets
+		// group").
+		assets, err := tx.GroupsForTarget(r.Context(), row.ID, GroupAssets)
+		if err != nil {
+			return err
+		}
+		for _, g := range assets {
+			toClose = append(toClose, g.GroupID)
 		}
 		// The community's channels go with it, in the same transaction.
 		if _, err := tx.DeleteChannelsOfCommunity(r.Context(), row.ID, now); err != nil {

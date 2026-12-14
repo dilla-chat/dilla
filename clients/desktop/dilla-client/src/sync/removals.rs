@@ -68,6 +68,8 @@ pub const TRANSIENT_LOCAL: &[&str] = &[
     "E_GROUP_NOT_ACTIVE",
     "E_COMMIT_PENDING",
     "E_PANICKED",
+    // Wire 8: an assets group this device is not a member of yet (its Welcome or external join still to come).
+    "E_SYNC_JOIN",
 ];
 /// The terminal status-0 codes ([`TRANSIENT_LOCAL`]).
 pub const TERMINAL_LOCAL: &[&str] = &[

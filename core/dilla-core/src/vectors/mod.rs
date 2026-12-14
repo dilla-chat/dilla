@@ -1,6 +1,6 @@
 //! The cross-target conformance runner.
 //!
-//! The six vector files are embedded at compile time (`include_bytes!`, minified by
+//! The seven vector files are embedded at compile time (`include_bytes!`, minified by
 //! `vector_json!`) rather than read from disk: `std::fs`
 //! always errors on `wasm32-unknown-unknown`, so this is the only shape that compiles for native,
 //! wasm32-unknown-unknown and wasm32-wasip1 alike. The same functions back the wasi
@@ -92,6 +92,7 @@ pub const SFRAME_JSON: &str = vector_json!("../../../../protocol/vectors/sframe.
 pub const IDENTITY_JSON: &str = vector_json!("../../../../protocol/vectors/identity.json");
 pub const FRAMES_JSON: &str = vector_json!("../../../../protocol/vectors/frames.json");
 pub const ATTACHMENT_JSON: &str = vector_json!("../../../../protocol/vectors/attachment.json");
+pub const ASSETS_JSON: &str = vector_json!("../../../../protocol/vectors/assets.json");
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -1049,6 +1050,7 @@ pub fn run_all() -> VectorReport {
         run_frames(),
         run_attachment(),
         run_rejects(),
+        run_assets(),
     ])
 }
 
@@ -1108,6 +1110,242 @@ pub fn run_attachment() -> SuiteReport {
     }
 }
 
+/// protocol/04 § Asset envelope and § Play payload (wire 8): `assets.json`, every part of its
+/// conformance statement in one suite. The kind-4 binding (`cbor` and `decode`); each signed record
+/// (`record_cbor` re-encoded from its decode, its `asset_id` derived from the community and
+/// `blob_id`, `signing_bytes`, `dsk_pub` and `sig` re-derived from its `dsk_seed`, and `verify`); each envelope (`cbor` re-encoded from its decode, and `length`);
+/// each play (`cbor`, and the `class` its op travels as); the sound blob (`stored`, `blob_id`,
+/// `open` and `aad`); the two MLS `authenticated_data` strings; and every `rejects` entry, refused
+/// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check).
+pub fn run_assets() -> SuiteReport {
+    use crate::assets::{
+        AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, check_asset_id, decode_op,
+        decode_play, derive_asset_id, encode_op, encode_play, open_sound, record_verifies,
+        seal_sound, signing_bytes,
+    };
+    use crate::mls::{DillaBinding, GroupKind};
+    let mut cases = Vec::new();
+    let doc: Value = serde_json::from_str(ASSETS_JSON).unwrap_or(Value::Null);
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    let code = |e: crate::assets::AssetError| e.code().to_owned();
+
+    let b = &doc["binding_kind4"];
+    let binding = DillaBinding {
+        v: int(&b["v"]),
+        instance_id: crate::ids::InstanceId::from_bytes(unhex_n::<16>(&text(&b["instance_id"]))),
+        community_id: b["community_id"]
+            .as_str()
+            .map(|c| crate::ids::CommunityId::from_bytes(unhex_n::<16>(c))),
+        target_id: unhex_n::<16>(&text(&b["target_id"])),
+        kind: GroupKind::from_u64(int(&b["kind"])).unwrap_or(GroupKind::Text),
+        policy_version: int(&b["policy_version"]),
+        e2ee_version: int(&b["e2ee_version"]),
+        media_version: int(&b["media_version"]),
+    };
+    cases.push(CaseReport::compare(
+        "binding kind 4",
+        "cbor",
+        expect_str(&b["cbor"]),
+        hex(&binding.encode()),
+    ));
+    cases.push(CaseReport::compare(
+        "binding kind 4",
+        "decode",
+        expect_int(&b["kind"]),
+        DillaBinding::decode(&unhex(&text(&b["cbor"])))
+            .map_or_else(|e| e.code().to_owned(), |d| d.kind.as_u8().to_string()),
+    ));
+
+    for r in doc["records"].as_array().unwrap_or(&Vec::new()) {
+        let name = r["name"].as_str().unwrap_or("?");
+        let community = unhex_n::<16>(&text(&r["community_id"]));
+        let decoded = AssetRecord::decode(&unhex(&text(&r["record_cbor"])));
+        let seed = unhex_n::<32>(&text(&r["dsk_seed"]));
+        let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let dsk_pub = unhex_n::<32>(&text(&r["dsk_pub"]));
+        let sig = unhex_n::<64>(&text(&r["sig"]));
+        let mut push = |field: &'static str, expected: &str, actual: String| {
+            cases.push(CaseReport::compare(name, field, expected, actual));
+        };
+        push(
+            "record_cbor",
+            expect_str(&r["record_cbor"]),
+            decoded
+                .as_ref()
+                .map_or_else(|e| code(*e), |d| hex(&d.encode())),
+        );
+        push(
+            "asset_id",
+            "derived",
+            decoded.as_ref().map_or_else(
+                |e| code(*e),
+                |d| {
+                    if derive_asset_id(&community, &d.blob_id) == d.asset_id {
+                        "derived".to_owned()
+                    } else {
+                        hex(&d.asset_id)
+                    }
+                },
+            ),
+        );
+        push(
+            "signing_bytes",
+            expect_str(&r["signing_bytes"]),
+            decoded
+                .as_ref()
+                .map_or_else(|e| code(*e), |d| hex(&signing_bytes(&community, d))),
+        );
+        push(
+            "dsk_pub",
+            expect_str(&r["dsk_pub"]),
+            hex(&key.verifying_key().to_bytes()),
+        );
+        push(
+            "sig",
+            expect_str(&r["sig"]),
+            decoded.as_ref().map_or_else(
+                |e| code(*e),
+                |d| {
+                    use ed25519_dalek::Signer as _;
+                    hex(&key.sign(&signing_bytes(&community, d)).to_bytes())
+                },
+            ),
+        );
+        push(
+            "verify",
+            "ok",
+            match &decoded {
+                Ok(d) if d.sig == sig && record_verifies(&community, d, &dsk_pub) => {
+                    "ok".to_owned()
+                }
+                Ok(_) => code(crate::assets::AssetError::Sig),
+                Err(e) => code(*e),
+            },
+        );
+    }
+
+    for env in doc["envelopes"].as_array().unwrap_or(&Vec::new()) {
+        let name = env["name"].as_str().unwrap_or("?");
+        let decoded = decode_op(&unhex(&text(&env["cbor"])));
+        cases.push(CaseReport::compare(
+            name,
+            "cbor",
+            expect_str(&env["cbor"]),
+            decoded
+                .as_ref()
+                .map_or_else(|e| code(*e), |op| hex(&encode_op(op))),
+        ));
+        cases.push(CaseReport::compare(
+            name,
+            "length",
+            expect_int(&env["length"]),
+            decoded.map_or_else(code, |op| encode_op(&op).len().to_string()),
+        ));
+    }
+
+    for play in doc["plays"].as_array().unwrap_or(&Vec::new()) {
+        let name = play["name"].as_str().unwrap_or("?");
+        let decoded = decode_play(&unhex(&text(&play["cbor"])));
+        cases.push(CaseReport::compare(
+            name,
+            "cbor",
+            expect_str(&play["cbor"]),
+            decoded
+                .as_ref()
+                .map_or_else(|e| code(*e), |p| hex(&encode_play(p))),
+        ));
+        let op = int(&play["op"]);
+        cases.push(CaseReport::compare(
+            name,
+            "class",
+            expect_int(&play["class"]),
+            decoded.map_or_else(code, |p| {
+                if u64::from(p.op.as_u8()) == op {
+                    p.op.upload_class().to_string()
+                } else {
+                    "op".to_owned()
+                }
+            }),
+        ));
+    }
+
+    let blob = &doc["sound_blob"];
+    let key = unhex_n::<32>(&text(&blob["key"]));
+    let nonce = unhex_n::<12>(&text(&blob["nonce"]));
+    let stored = unhex(&text(&blob["stored"]));
+    cases.push(CaseReport::compare(
+        "sound blob",
+        "stored",
+        expect_str(&blob["stored"]),
+        hex(&seal_sound(&key, &nonce, &unhex(&text(&blob["clip"])))),
+    ));
+    cases.push(CaseReport::compare(
+        "sound blob",
+        "blob_id",
+        expect_str(&blob["blob_id"]),
+        hex(&crate::attachment::blob_id(&stored)),
+    ));
+    cases.push(CaseReport::compare(
+        "sound blob",
+        "open",
+        expect_str(&blob["clip"]),
+        open_sound(
+            &key,
+            &nonce,
+            &unhex_n::<32>(&text(&blob["blob_id"])),
+            int(&blob["size"]),
+            &stored,
+        )
+        .map_or_else(code, |c| hex(&c)),
+    ));
+    cases.push(CaseReport::compare(
+        "sound blob",
+        "aad",
+        expect_str(&blob["aad"]),
+        hex(AAD_SOUND),
+    ));
+    cases.push(CaseReport::compare(
+        "mls authenticated_data",
+        "asset",
+        expect_str(&doc["aad_asset_mls"]),
+        hex(AAD_ASSET_MLS),
+    ));
+    cases.push(CaseReport::compare(
+        "mls authenticated_data",
+        "play",
+        expect_str(&doc["aad_play_mls"]),
+        hex(AAD_PLAY_MLS),
+    ));
+
+    for reject in doc["rejects"].as_array().unwrap_or(&Vec::new()) {
+        let name = format!("assets reject: {}", reject["name"].as_str().unwrap_or("?"));
+        let bytes = unhex(&text(&reject["cbor"]));
+        let actual = match reject["target"].as_str() {
+            Some("envelope") => decode_op(&bytes).map_or_else(code, |_| "accepted".to_owned()),
+            Some("play") => decode_play(&bytes).map_or_else(code, |_| "accepted".to_owned()),
+            // A receiver rule under the entry's community: the record decodes, its asset_id is
+            // checked against the derivation.
+            Some("record") => {
+                let community = unhex_n::<16>(&text(&reject["community_id"]));
+                AssetRecord::decode(&bytes)
+                    .and_then(|r| check_asset_id(&community, &r))
+                    .map_or_else(code, |()| "accepted".to_owned())
+            }
+            _ => "unknown target".to_owned(),
+        };
+        cases.push(CaseReport::compare(
+            name,
+            "error",
+            expect_str(&reject["error"]),
+            actual,
+        ));
+    }
+    SuiteReport {
+        name: "assets",
+        cases,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1150,6 +1388,10 @@ mod tests {
             (
                 ATTACHMENT_JSON,
                 include_str!("../../../../protocol/vectors/attachment.json"),
+            ),
+            (
+                ASSETS_JSON,
+                include_str!("../../../../protocol/vectors/assets.json"),
             ),
         ] {
             let want: Value = serde_json::from_str(file).expect("the file parses");

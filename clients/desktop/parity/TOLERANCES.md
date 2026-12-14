@@ -54,6 +54,12 @@ applied: 0.6273 and 0.4737 %). The limits moved unchanged to `native/members-pro
 The GPUI-only golden `native/voice-camera-tile` (made on Linux, four camera pictures) gets its own colour limit,
 0.72 %: 2x its honest macOS score, 0.3604 % (run 46504892931, desktop polish 1, once the stage's tiles grew). Native
 goldens look up their own limits as `native/<golden>`.
+The GPUI-only golden `native/soundboard-open` (made on Linux, the soundboard's picker open over a community call,
+alpha.38) gets its own colour limit, 0.64 %: 2x its honest macOS score, 0.3176 % (run 49204635376). The same run failed
+twenty other voice screens at 0.30 to 0.35 %; those were not honest scores. The soundboard added a third button to the
+voice panel's action row (camera and share narrowed), and their Linux goldens still showed two. Linux passed them anyway
+(the moved glyphs are 0.11 % of the frame, under its 0.3 %), and macOS's own raster difference took them over. Their
+goldens were made again with three buttons; none got a per-screen limit.
 
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the

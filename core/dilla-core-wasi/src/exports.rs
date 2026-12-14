@@ -742,9 +742,15 @@ fn private_message_aad(req: &[u8], _t: &mut Table) -> Result<Vec<u8>, AbiError> 
     d.finish()?;
 
     let header = crate::private_message::parse(bytes)?;
-    if header.authenticated_data.len() != 32 {
+    // Wire 8 (protocol/02 § Upload class): a sound play or stop carries "dilla play v1" and an
+    // asset message "dilla asset v1" in place of the commitment. The DS holds each upload class to
+    // its own value; anything else is refused here.
+    if header.authenticated_data.len() != 32
+        && header.authenticated_data != dilla_core::assets::AAD_PLAY_MLS
+        && header.authenticated_data != dilla_core::assets::AAD_ASSET_MLS
+    {
         return Err(AbiError::shape(format!(
-            "authenticated_data is {} bytes, want exactly 32",
+            "authenticated_data is {} bytes, want exactly 32 or a wire-8 fixed string",
             header.authenticated_data.len()
         )));
     }
@@ -2503,8 +2509,43 @@ mod tests {
         }
     }
 
-    /// §3.4: exactly 32 bytes of `authenticated_data` is the franking commitment; anything else
-    /// is E_ABI_SHAPE, which dillad maps to 422 E_COMMITMENT_INVALID.
+    /// Wire 8: a play or stop's `"dilla play v1"` and an asset message's `"dilla asset v1"` are reported
+    /// as they are, for the DS to hold each upload class to its own; a near miss is refused.
+    #[test]
+    fn private_message_aad_reports_the_wire_8_fixed_strings() {
+        for aad in [&b"dilla play v1"[..], b"dilla asset v1"] {
+            let message = crate::private_message::tests_support::message(aad, 7, 1);
+            let out = dispatch(
+                "private_message_aad",
+                &req(|e| {
+                    e.array(2).uint(dilla_core::ABI_VERSION).bytes(&message);
+                }),
+            );
+            let got = decode_strict(&out, |d: &mut Decoder<'_>| {
+                d.array(4)?;
+                assert_eq!(d.uint()?, 0);
+                let aad = d.bytes()?.to_vec();
+                d.uint()?;
+                d.uint()?;
+                Ok(aad)
+            })
+            .unwrap();
+            assert_eq!(got, aad);
+        }
+        for aad in [&b"dilla play v2"[..], b"dilla asset v", b""] {
+            let message = crate::private_message::tests_support::message(aad, 7, 1);
+            let out = dispatch(
+                "private_message_aad",
+                &req(|e| {
+                    e.array(2).uint(dilla_core::ABI_VERSION).bytes(&message);
+                }),
+            );
+            assert_eq!(failure(&out).0, crate::abi::E_ABI_SHAPE);
+        }
+    }
+
+    /// §3.4: exactly 32 bytes of `authenticated_data` is the franking commitment; any other length
+    /// (but the wire-8 fixed strings above) is E_ABI_SHAPE, which dillad maps to 422 E_COMMITMENT_INVALID.
     #[test]
     fn private_message_aad_reports_thirty_two_bytes_and_refuses_anything_else() {
         for len in [31usize, 32, 33] {

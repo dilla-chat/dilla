@@ -59,7 +59,7 @@ pub const AFK_DEFAULT_TIMEOUT: u64 = 300;
 /// OVERWRITES_MAX of routes.ts.
 pub const OVERWRITES_MAX: usize = 10_000;
 
-/// The 26 permission bits of internal/api/perm.go (admin/perm.ts `PERM`).
+/// The 29 permission bits of internal/api/perm.go (admin/perm.ts `PERM`).
 pub mod perm {
     pub const VIEW_CHANNEL: u32 = 1 << 0;
     pub const SEND_MESSAGES: u32 = 1 << 1;
@@ -89,8 +89,12 @@ pub mod perm {
     pub const CONTROL_MUSIC: u32 = 1 << 25;
     /// perm.go `PermShareHistory` (Part C wave 4): a member's devices may answer a newcomer's history request.
     pub const SHARE_HISTORY: u32 = 1 << 26;
-    /// perm.go `PermAll`: the 27 bits.
-    pub const ALL: u32 = 0x7ff_ffff;
+    /// perm.go `PermManageSounds` (soundboard): add and remove the community's sounds. A community bit.
+    pub const MANAGE_SOUNDS: u32 = 1 << 27;
+    /// perm.go `PermUseSoundboard` (soundboard): play sounds in a channel's calls; channel-overridable.
+    pub const USE_SOUNDBOARD: u32 = 1 << 28;
+    /// perm.go `PermAll`: the 29 bits.
+    pub const ALL: u32 = 0x1fff_ffff;
 
     /// The bits a channel overwrite can neither grant nor remove (perm.go communityBits).
     pub const COMMUNITY_BITS: u32 = KICK_MEMBERS
@@ -100,7 +104,8 @@ pub mod perm {
         | VIEW_AUDIT_LOG
         | ADMINISTRATOR
         | MANAGE_NICKNAMES
-        | MODERATE_MEMBERS;
+        | MODERATE_MEMBERS
+        | MANAGE_SOUNDS;
 }
 
 // ---- rules ----
@@ -584,14 +589,23 @@ pub const PERM_GROUPS: [(&str, &[(&str, u32)]); 5] = [
             ("screen", perm::SCREEN_SHARE),
             ("mute", perm::MUTE_MEMBERS),
             ("move", perm::MOVE_MEMBERS),
+            // Soundboard: channel-scoped, so an overwrite grants or denies it here.
+            ("useSoundboard", perm::USE_SOUNDBOARD),
+            // A community bit: listed for the role grid, hidden from a channel's (`channel_grid_bits`).
+            ("manageSounds", perm::MANAGE_SOUNDS),
         ],
     ),
     ("music", &[("music", perm::CONTROL_MUSIC)]),
 ];
 
-/// routes.ts `putOverwrite`'s validator: a role or a member, 26-bit masks, and no bit on both sides.
+/// routes.ts `putOverwrite`'s validator: a role or a member, masks within the permission bits, no community bit (the
+/// instance refuses one, roles.go), and no bit on both sides.
 pub fn overwrite_valid(kind: u8, allow: u32, deny: u32) -> bool {
-    kind <= 1 && allow & !perm::ALL == 0 && deny & !perm::ALL == 0 && allow & deny == 0
+    kind <= 1
+        && allow & !perm::ALL == 0
+        && deny & !perm::ALL == 0
+        && (allow | deny) & perm::COMMUNITY_BITS == 0
+        && allow & deny == 0
 }
 
 // ---- permission resolution and a channel's own permissions (admin/perm.ts, ChannelPermissions.tsx) ----
@@ -2812,19 +2826,41 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_groups_cover_the_27_bits_once() {
+    fn the_grid_groups_cover_the_29_bits_once() {
         let bits: Vec<u32> = PERM_GROUPS
             .iter()
             .flat_map(|(_, k)| k.iter().map(|(_, b)| *b))
             .collect();
-        assert_eq!(bits.len(), 27);
+        assert_eq!(bits.len(), 29);
         // Share history (bit 26, Part C wave 4) is channel-scoped: a channel's grid offers it.
         assert_eq!(bits.iter().fold(0, |a, b| a | b), perm::ALL);
         assert!(channel_grid_bits(perm::SHARE_HISTORY));
         let mut sorted = bits.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 27);
+        assert_eq!(sorted.len(), 29);
+    }
+
+    /// Soundboard: the two new bits make 29, 536870911.
+    #[test]
+    fn perm_all_is_29_bits() {
+        assert_eq!(perm::ALL, 536_870_911);
+        assert_eq!(perm::ALL.count_ones(), 29);
+        assert_eq!(perm::MANAGE_SOUNDS, 1 << 27);
+        assert_eq!(perm::USE_SOUNDBOARD, 1 << 28);
+        assert!(channel_grid_bits(perm::USE_SOUNDBOARD));
+        assert!(!channel_grid_bits(perm::MANAGE_SOUNDS));
+    }
+
+    /// Soundboard: an overwrite may grant or deny `use_soundboard` (bit 28), never `manage_sounds` (bit 27, a
+    /// community bit), nor any bit past 28.
+    #[test]
+    fn overwrite_valid_allows_28_refuses_27() {
+        assert!(overwrite_valid(0, perm::USE_SOUNDBOARD, 0));
+        assert!(overwrite_valid(1, 0, perm::USE_SOUNDBOARD));
+        assert!(!overwrite_valid(0, perm::MANAGE_SOUNDS, 0));
+        assert!(!overwrite_valid(1, 0, perm::MANAGE_SOUNDS));
+        assert!(!overwrite_valid(0, 1 << 29, 0));
     }
 
     /// Part C wave 4: the history depths and their wire form, "all" being the largest 32-bit day count (the CBOR

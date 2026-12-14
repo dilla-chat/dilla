@@ -110,6 +110,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'PUT', pattern: '/v1/communities/{id}/afk/away' },
   { method: 'GET', pattern: '/v1/communities/{id}/afk/settings' },
   { method: 'PUT', pattern: '/v1/communities/{id}/afk/settings' },
+  { method: 'GET', pattern: '/v1/communities/{id}/assets' }, // the soundboard's asset references (wire 8); the bodies stay on HTTP
+  { method: 'GET', pattern: '/v1/communities/{id}/assets-group' }, // the community's assets group id (wire 8)
   { method: 'GET', pattern: '/v1/communities/{id}/bans' },
   { method: 'DELETE', pattern: '/v1/communities/{id}/bans/{user_id}' },
   { method: 'PUT', pattern: '/v1/communities/{id}/bans/{user_id}' },
@@ -223,6 +225,10 @@ export const HTTP_ONLY_ROUTES: readonly SocketRoute[] = [
   { method: 'DELETE', pattern: '/v1/channels/{id}/blobs/{blob_id}' },
   { method: 'POST', pattern: '/v1/channels/{id}/blobs/{blob_id}/confirm' },
   { method: 'PUT', pattern: '/v1/channels/{id}/history-blobs/{blob_id}' }, // a history bundle part's raw bytes (Part C wave 4 Task 21)
+  { method: 'GET', pattern: '/v1/communities/{id}/assets/{blob_id}' }, // a sealed sound's bytes (wire 8), like the channel blobs
+  { method: 'PUT', pattern: '/v1/communities/{id}/assets/{blob_id}' },
+  { method: 'DELETE', pattern: '/v1/communities/{id}/assets/{blob_id}' },
+  { method: 'POST', pattern: '/v1/communities/{id}/assets/{blob_id}/confirm' },
   { method: 'GET', pattern: '/v1/communities/{id}/gifs/media/{gif_id}' },
   { method: 'POST', pattern: '/v1/devices/{device_id}/sessions' },
   { method: 'DELETE', pattern: '/v1/devices/{device_id}/sessions' },

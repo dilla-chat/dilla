@@ -4,6 +4,8 @@
 //! reference is `docs/design/signal/voice-panel/png/states.png`). The spoken changes are the shell's call announcements
 //! (R9). Nothing here logs.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -564,7 +566,7 @@ fn effects_run() -> Duration {
 
 /// The panel's region (voice panel spec, Layout): `music` (the Bot's now-playing section, drawn whole by its owner, R6)
 /// on top, then the status section: a 1px hairline, the status row (the link bars, the status block, noise suppression
-/// and leave) and the action row (camera and share, R1). As wide as the sidebar, `--surface`, no radius, no inset and no
+/// and leave) and the action row (camera, share and, in a community call, the soundboard: R1, soundboard spec). As wide as the sidebar, `--surface`, no radius, no inset and no
 /// band under it. `live == false` draws the same panel with inert controls (no handlers, no Tab stops): the retained
 /// state of a panel that is leaving (R7). `frame` places each row and sizes the music section (an empty strip while it
 /// shrinks with no music, R7); `connected` is the time since the call first connected ([`ConnectedOnce::since`]), from
@@ -599,6 +601,7 @@ pub(super) fn draw(
         .child(link_bars(&status, reduced, pop))
         .child(status_block(state, &status, swap, live, w, window, cx))
         .child(controls(state, live));
+    let sound = crate::screens::soundboard::picker::button_info(w, state, cx);
     let actions = div()
         .id("voice-dock-actions")
         .debug_selector(|| "voice-dock-actions".to_owned())
@@ -609,22 +612,47 @@ pub(super) fn draw(
             let (on, opening) =
                 super::session::camera_button(&state.voice.share, state.voice.camera_start);
             action(
-                "voice-dock-camera",
-                IconName::Video,
-                t("voice.cameraOn"),
-                (on, opening),
-                ShareKind::Camera,
-                live,
+                Action {
+                    id: "voice-dock-camera",
+                    icon: IconName::Video,
+                    label: t("voice.cameraOn"),
+                    on,
+                    opening,
+                    live,
+                    ..Action::default()
+                },
+                |window, cx| super::toggle_share(ShareKind::Camera, window, cx),
             )
         })
         .child(action(
-            "voice-dock-share",
-            IconName::MonitorUp,
-            t("voice.shareOn"),
-            (state.voice.share.screen, false),
-            ShareKind::Screen,
-            live,
-        ));
+            Action {
+                id: "voice-dock-share",
+                icon: IconName::MonitorUp,
+                label: t("voice.shareOn"),
+                on: state.voice.share.screen,
+                live,
+                ..Action::default()
+            },
+            |window, cx| super::toggle_share(ShareKind::Screen, window, cx),
+        ))
+        // The soundboard (soundboard spec, The button): pressed while its picker is open, disabled while deafened, and
+        // only in a community call.
+        .children(sound.map(|b| {
+            action(
+                Action {
+                    id: "voice-dock-soundboard",
+                    icon: IconName::LayoutGrid,
+                    label: t("soundboard.name"),
+                    on: b.open,
+                    live,
+                    disabled: b.disabled,
+                    focus: Some(b.focus),
+                    bounds: Some(b.bounds),
+                    ..Action::default()
+                },
+                move |window, cx| crate::screens::soundboard::picker::toggle(w, window, cx),
+            )
+        }));
     // Motion, Connected 3: a 1px `--ok` line draws across the status section's top hairline (the reference's `.edge` at
     // `top: -1px` inside the status section, music or not), then fades.
     let edge = connected
@@ -966,27 +994,63 @@ fn toggle_noise(w: WindowId, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// One button of the action row (R1, R5): half the row, `--surface-hi` with the `--fg-strong` glyph when off, `--accent-soft`
-/// with the `--accent` glyph when `on`, `hoverAction` and `--fg` under the pointer; a toggle that reports pressed. While
-/// `opening` (its share still on its way up, "camera on takes forever", 2026-12-12) it is drawn on with its glyph dimmed,
-/// so the press shows at once. A press calls `toggle_share` as the DM call toolbar does; it refuses a start outside a
-/// live call itself.
-fn action(
+/// What one button of the action row draws.
+struct Action {
     id: &'static str,
     icon: IconName,
     label: &'static str,
-    (on, opening): (bool, bool),
-    kind: ShareKind,
+    on: bool,
+    opening: bool,
     live: bool,
-) -> impl IntoElement {
+    disabled: bool,
+    /// The button's own focus handle, for a control that hands focus back to it (the soundboard's picker).
+    focus: Option<gpui::FocusHandle>,
+    /// Where its bounds go as it is drawn (a press on it is not a press outside its popover).
+    bounds: Option<Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>>,
+}
+
+impl Default for Action {
+    fn default() -> Self {
+        Self {
+            id: "",
+            icon: IconName::Video,
+            label: "",
+            on: false,
+            opening: false,
+            live: false,
+            disabled: false,
+            focus: None,
+            bounds: None,
+        }
+    }
+}
+
+/// One button of the action row (R1, R5): an equal share of the row, `--surface-hi` with the `--fg-strong` glyph when off,
+/// `--accent-soft` with the `--accent` glyph when `on`, `hoverAction` and `--fg` under the pointer; a toggle that reports
+/// pressed. While `opening` (its share still on its way up, "camera on takes forever", 2026-12-12) it is drawn on with its
+/// glyph dimmed, so the press shows at once. A press calls `on_press` (camera and share call `toggle_share` as the DM call
+/// toolbar does, which refuses a start outside a live call itself); a disabled button is dimmed and takes no press.
+fn action(a: Action, on_press: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let Action {
+        id,
+        icon,
+        label,
+        on,
+        opening,
+        live,
+        disabled,
+        focus,
+        bounds,
+    } = a;
     let (bg, fg) = if on {
         (color::ACCENT_SOFT, color::ACCENT)
     } else {
         (color::SURFACE_HI, color::FG_STRONG)
     };
-    let button = div()
+    let mut button = div()
         .id(id)
         .debug_selector(move || id.to_owned())
+        .relative()
         .flex()
         .flex_1()
         .min_w_0()
@@ -1006,32 +1070,59 @@ fn action(
                 .size(px(m::ACTION_GLYPH))
                 .flex_none()
                 .text_color(fg);
-            let glyph = if opening {
+            let glyph = if opening || disabled {
                 glyph.opacity(dilla_desktop_ui::metrics::OPACITY_DISABLED)
             } else {
                 glyph
             };
-            if live && !on {
+            if live && !on && !disabled {
                 glyph.group_hover(id, |s| s.text_color(color::FG))
             } else {
                 glyph
             }
         });
+    if let Some(bounds) = bounds {
+        button = button.child(
+            gpui::canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        );
+    }
     if !live {
         return button;
+    }
+    if disabled {
+        return button.node_props(|n| n.set_disabled());
     }
     let button = if on {
         button
     } else {
         button.hover(|s| s.bg(color::HOVER_ACTION))
     };
+    let button = match &focus {
+        Some(f) => button.track_focus(f),
+        None => button.tab_index(0),
+    };
+    let on_press = Rc::new(on_press);
+    let key_press = on_press.clone();
+    let has_focus = focus.is_some();
     button
         .cursor_pointer()
-        .tab_index(0)
         .focus_visible(|s| s.shadow(focus_ring()))
         .tooltip(tooltip(label, &[]))
         .tooltip_show_delay(SHOW_DELAY)
-        .on_click(move |_, window, cx| super::toggle_share(kind, window, cx))
+        .on_click(move |_, window, cx| on_press(window, cx))
+        // A button with its own focus handle takes Enter and Space itself, on the key down (so the key up does not press
+        // it again, and a held key's repeat does not either).
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if has_focus && matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                cx.stop_propagation();
+                if !e.is_held {
+                    key_press(window, cx);
+                }
+            }
+        })
 }
 
 #[cfg(test)]

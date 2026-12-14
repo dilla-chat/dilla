@@ -70,6 +70,11 @@ chrome_max_pct = 1.17
 # after the dock left the stage and the tiles grew); the limit is twice that. Native goldens are keyed `native/<golden>`.
 [macos_screens."native/voice-camera-tile"]
 colour_max_pct = 0.72
+# GPUI-only golden (made on Linux) of the soundboard's picker open over a community call (alpha.38): a grid of sound tiles
+# and their glyphs, which Metal rasterises otherwise than the Linux renderer. Honest colour score 0.3176 % on macos-15
+# (run 49204635376, against the golden made with the picker); the limit is twice that.
+[macos_screens."native/soundboard-open"]
+colour_max_pct = 0.64
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled

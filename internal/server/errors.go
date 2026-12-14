@@ -67,7 +67,7 @@ const (
 	CodeVersion     Code = "E_VERSION"
 	CodeInternal    Code = "E_INTERNAL"
 	// CodeUpgradeRequired is 426: the client speaks only wire versions older than every one the
-	// instance supports (wire 7 since Part C wave 4, no older clients). The client stops and asks its user to update.
+	// instance supports (wire 8 since the soundboard, no older clients). The client stops and asks its user to update.
 	CodeUpgradeRequired Code = "E_UPGRADE_REQUIRED"
 	// CodeBusy is 429: the instance or the managed Bot is at capacity for this kind of work; retry later.
 	CodeBusy Code = "E_BUSY"
@@ -91,6 +91,10 @@ const (
 	// while it is unavailable (the releases channel): the instance runs no Bot, its releases feed is off, or the
 	// community's Bot is not installed and ready. GET …/releases names which.
 	CodeReleasesUnavailable Code = "E_RELEASES_UNAVAILABLE"
+	// CodeAssetLimit is 409 (wire 8, protocol/09 § Server assets): a community asset reference PUT at
+	// its kind's count cap, 48 live sound references in the community, counted under the community
+	// lock. The client says the server already has 48 sounds.
+	CodeAssetLimit Code = "E_ASSET_LIMIT"
 	// CodeBackupConflict is 409 with one extra element, the stored version (Part C): a
 	// compare-and-swap PUT of backup kinds 3 to 7 whose If-Match or If-None-Match does not hold. The
 	// client fetches that version, merges, reseals and sends it again.
@@ -174,7 +178,7 @@ func (e *Error) Status() int {
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
 	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable, CodeReleasesUnavailable,
-		CodeBackupConflict, CodeConflict:
+		CodeBackupConflict, CodeConflict, CodeAssetLimit:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:
 		return http.StatusGone

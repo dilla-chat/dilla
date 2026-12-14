@@ -385,6 +385,7 @@ func TestAnIdentifiedDeviceIsReadyAndOnlineThroughTheCompositionRoot(t *testing.
 	}
 	// Invariant 7's back-off window reaches hello from the delivery service's policy (deviation
 	// B23): 300 ms + random(0..300 ms) on a default configuration.
+	// hello stays at nine elements on wire 8: the shipped alpha.37 decoder is strict (soundboard C1).
 	if len(hello) != 9 {
 		t.Fatalf("hello has %d elements, want 9", len(hello))
 	}

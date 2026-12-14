@@ -29,6 +29,7 @@
 //! Not ported here: attachments (`beforeSend`), DMs, calls and Bot groups (the screens plan's areas).
 
 pub mod api;
+pub mod assets;
 pub mod lanes;
 pub mod removals;
 pub mod requests;
@@ -145,7 +146,7 @@ impl SyncError {
         }
     }
 
-    fn api(&self) -> Option<&ApiError> {
+    pub(crate) fn api(&self) -> Option<&ApiError> {
         match self {
             Self::Api(e) => Some(e),
             _ => None,
@@ -297,6 +298,12 @@ pub trait SyncHooks: Send + Sync {
     /// failed): its kind, the message it folds onto and the refusal's code. The messages area repairs a delete refused
     /// because its own copy of the member's timeout was stale ([`crate::features::messages`]).
     fn fold_refused(&self, _group: Gid, _msg: Gid, _kind: u8, _target: Option<Gid>, _code: &str) {}
+    /// Wire 8: an assets group's apply changed its community's catalog (entries accepted, a remove hint, parked records
+    /// waiting for an uploader's device-list history). The soundboard area reads the catalog again.
+    fn assets_applied(&self, _assets: timeline::AssetsApply) {}
+    /// Wire 8: a call group's apply accepted a play or a stop, from a live frame or a catch-up page (`source`). The
+    /// soundboard area's gate decides whether it plays (spec § 6 rules 1 to 5).
+    fn sound_play(&self, _group: Gid, _play: timeline::PlayRow, _source: Source) {}
 }
 
 /// The gateway's lifecycle as the model sees it.
@@ -359,6 +366,8 @@ struct St {
     /// The trust pass armed for the earliest failed leaf's retry ([`Engine::arm_trust_retry`]), and when it runs.
     trust_retry: Option<(Instant, AbortHandle)>,
     join_all: JoinAllState,
+    /// Wire 8: the assets groups this engine knows (from `GET …/assets-group`), each with its community.
+    assets_groups: HashMap<Gid, Gid>,
 }
 
 /// The sync engine of one client.
@@ -383,6 +392,9 @@ pub struct Engine {
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
+    /// Feature `testing` ([`Engine::hold_trust_passes`]): while `true`, a trust pass waits before it reads anything.
+    #[cfg(feature = "testing")]
+    trust_hold: tokio::sync::watch::Sender<bool>,
 }
 
 fn key(g: &Gid) -> String {
@@ -426,6 +438,8 @@ impl Engine {
             fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
             gateway: Mutex::new(None),
+            #[cfg(feature = "testing")]
+            trust_hold: tokio::sync::watch::channel(false).0,
         })
     }
 
@@ -1221,6 +1235,10 @@ impl Engine {
                     }
                     let lost = self.membership_lost(g, &e).await;
                     let pruned = e.api().is_some_and(|a| a.is(410, "E_PRUNED"));
+                    if pruned {
+                        // Wire 8: a pruned assets group's catalog is judged incomplete until the list is read again.
+                        self.assets_pruned(g).await;
+                    }
                     if (lost || pruned) && !self.st().resync_tried.contains(&g) {
                         self.clone().resync(g).await;
                     } else if lost {
@@ -1268,6 +1286,13 @@ impl Engine {
                 self.recover_removals(g).await?;
             }
             self.hooks.group_changed(g);
+            // Wire 8: an assets group's catalog changes, and a call group's plays and stops.
+            if let Some(assets) = r.assets.clone() {
+                self.hooks.assets_applied(assets);
+            }
+            for play in r.plays.iter().flatten() {
+                self.hooks.sound_play(g, *play, source);
+            }
             if r.own_adopted {
                 let rows = self.outbox(g).await;
                 let held: HashSet<Gid> = rows.iter().map(|x| x.msg_id).collect();
@@ -1559,6 +1584,10 @@ impl Engine {
                 let raw = with_core(&self.core, move |c| c.commit_confirm(&g)).await?;
                 let result = ApplyResult::decode(&raw)?;
                 self.clone().apply_hook(g, result, Source::Commit).await?;
+                // Wire 8: the committer of an Add into an assets group owes the devices it added one snapshot.
+                if row.kind == 4 {
+                    self.after_assets_commit(g).await;
+                }
                 Ok(())
             }
             .await;
@@ -1884,12 +1913,17 @@ impl Engine {
     /// channel.ts `applyWelcomeRows` and `judgeWelcomes`.
     async fn apply_welcome_rows(self: &Arc<Self>, raw: Vec<u8>) {
         let expected = encode_expected(&self.expected());
-        let Ok(Ok(outcomes)) = with_core(&self.core, move |c| c.welcomes_apply(&raw, &expected))
+        let page = raw.clone();
+        let Ok(Ok(outcomes)) = with_core(&self.core, move |c| c.welcomes_apply(&page, &expected))
             .await
             .map(|raw| Rows::of(&raw).map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
         else {
             return;
         };
+        // Wire 8: the page's Welcomes for the assets groups this engine expects are judged as kind 4; a Welcome either
+        // call kept as unexpected (outcome 3) takes the other call's outcome.
+        let assets = self.apply_assets_welcomes(raw).await;
+        let outcomes = merge_outcomes(outcomes, assets);
         for o in outcomes {
             let Ok(a) = arr(&o, 4) else { continue };
             let (Ok(id), Ok(g), Ok(outcome)) = (uint(&a[0]), bin16(&a[1]), uint(&a[2])) else {
@@ -2362,6 +2396,28 @@ impl Engine {
     pub fn trust_retries(&self) -> u64 {
         self.trust_retries
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Feature `testing`: every trust pass from now on waits before it reads the pending leaves, until
+    /// [`Engine::release_trust_passes`], so a test can have a send meet a leaf whose list this device has not read yet
+    /// however fast another group's change would have read it (a pass waiting holds the single flight; the requests
+    /// made meanwhile run as one pass after the release).
+    #[cfg(feature = "testing")]
+    pub fn hold_trust_passes(&self) {
+        self.trust_hold.send_replace(true);
+    }
+
+    /// Feature `testing`: lets the trust passes [`Engine::hold_trust_passes`] held (and later ones) go.
+    #[cfg(feature = "testing")]
+    pub fn release_trust_passes(&self) {
+        self.trust_hold.send_replace(false);
+    }
+
+    /// Feature `testing`: waits while the trust passes are held ([`Engine::hold_trust_passes`]).
+    #[cfg(feature = "testing")]
+    pub(crate) async fn trust_pass_held(&self) {
+        let mut rx = self.trust_hold.subscribe();
+        let _ = rx.wait_for(|held| !*held).await;
     }
 
     /// How many own rows the instance refused for good, each told to [`SyncHooks::fold_refused`] (feature `testing`).
@@ -3069,6 +3125,21 @@ impl JoinPort for Arc<Engine> {
         info: Vec<u8>,
         tree: Vec<u8>,
     ) -> Result<Vec<u8>, CoreError> {
+        // Wire 8: an assets group's external join stages a kind-4 commit (its target is its community).
+        if eg.community_id == Some(eg.channel_id)
+            && self.assets_community_of(eg.group_id).await.is_some()
+        {
+            return with_core(&self.core, move |c| {
+                c.group_join_assets_external(
+                    &eg.group_id,
+                    &eg.channel_id,
+                    eg.policy_version,
+                    &info,
+                    &tree,
+                )
+            })
+            .await;
+        }
         with_core(&self.core, move |c| {
             c.group_join_external(
                 &eg.group_id,
@@ -3133,6 +3204,33 @@ impl JoinPort for Arc<Engine> {
     async fn resync_withdrawn(&self, g: Gid) {
         self.report_membership(g, Membership::Member);
     }
+}
+
+/// The outcome rows of one Welcomes page from the text call and the assets call, by Welcome: a row either call kept as
+/// unexpected (outcome 3) gives way to the other call's row for the same Welcome. The two calls expect disjoint groups,
+/// so at most one of them judges a Welcome otherwise.
+fn merge_outcomes(text: Vec<Value>, assets: Vec<Value>) -> Vec<Value> {
+    let judged = |o: &Value| -> Option<(u64, u64)> {
+        let a = arr(o, 4).ok()?;
+        Some((uint(&a[0]).ok()?, uint(&a[2]).ok()?))
+    };
+    let mut out = text;
+    for o in assets {
+        let Some((id, outcome)) = judged(&o) else {
+            continue;
+        };
+        if outcome == 3 {
+            continue;
+        }
+        match out
+            .iter()
+            .position(|t| judged(t).is_some_and(|(i, _)| i == id))
+        {
+            Some(at) => out[at] = o,
+            None => out.push(o),
+        }
+    }
+    out
 }
 
 /// channel.ts `externalJoin` over `port`: GroupInfo and tree, `group_join_external`, `POST resync`, `group_joined`,

@@ -175,7 +175,8 @@ pub(super) const ARCHIVE_V1: &str = "archive_v1";
 ///   then. The `app_groups_known_*_v2` triggers (dropped and created again at every open, so a
 ///   later body takes effect on existing stores; v2 replaced v1 to add the notification modes)
 ///   fill it when a group row appears or returns from left (its channel's and community's stored
-///   live mutes and notification modes), and seed the group's and its
+///   live mutes and notification modes, and from wire 8 the community's soundboard favourites),
+///   and seed the group's and its
 ///   threads' read markers from the stored ones.
 /// - `app_blocked_effective` (view, created again at every open): the local block table and
 ///   every live synced block; every block gate reads it.
@@ -688,10 +689,13 @@ CREATE TRIGGER app_groups_known_ins_v2 AFTER INSERT ON app_groups
         AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
                      CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
           OR (NEW.community_id IS NOT NULL
-              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+              AND (key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
                           CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
                           CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
-                            AS BLOB))))
+                            AS BLOB))
+                OR (length(key) = 80 AND substr(key, 1, 48)
+                  = CAST('soundboard.fav.' || lower(hex(NEW.community_id)) || '.' AS BLOB)
+                  AND CAST(substr(key, 49) AS TEXT) NOT GLOB '*[^0-9a-f]*'))))
       ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
@@ -717,10 +721,13 @@ CREATE TRIGGER app_groups_known_upd_v2 AFTER UPDATE OF state ON app_groups
         AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
                      CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
           OR (NEW.community_id IS NOT NULL
-              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+              AND (key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
                           CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
                           CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
-                            AS BLOB))))
+                            AS BLOB))
+                OR (length(key) = 80 AND substr(key, 1, 48)
+                  = CAST('soundboard.fav.' || lower(hex(NEW.community_id)) || '.' AS BLOB)
+                  AND CAST(substr(key, 49) AS TEXT) NOT GLOB '*[^0-9a-f]*'))))
       ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
@@ -934,6 +941,12 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(LEAF_SEEN_SCHEMA)?;
     // Fix round 2: the add events beside the first sightings (`LEAF_ADDED_SCHEMA`), additive the same way.
     c.execute_batch(LEAF_ADDED_SCHEMA)?;
+    // Wire 8: the server assets catalog (`assets.rs`). Additive, with no schema bump: an older
+    // client ignores the tables.
+    c.execute_batch(super::assets::ASSETS_SCHEMA)?;
+    // Wire 8: each community's snapshot, request and re-announce timers (`assets/snapshot.rs`),
+    // additive the same way.
+    c.execute_batch(super::assets::snapshot::SNAPSHOT_SCHEMA)?;
     // The outbox's insertion order (`app_outbox.queue_seq`): additive, no schema bump, no index (a group's outbox
     // is a few rows, found by `app_outbox_by_group`). Older rows keep 0 and sort first.
     if !has_column(c, "app_outbox", "queue_seq")? {

@@ -4,7 +4,7 @@
 
 use crate::gateway::frames::{Frame, Op, Value};
 
-use super::value::{DecodeError, arr, uint};
+use super::value::{DecodeError, arr, at_least, bin16, opt, uint};
 
 /// engine.ts `SYNC`.
 pub const HANDSHAKE_PAGE: usize = 512;
@@ -98,8 +98,9 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
         Value::Uint(0),
     ];
     if let Some(class) = p.get(6) {
-        if !matches!(class, Value::Null | Value::Uint(0..=2)) {
-            return Err(DecodeError("class is 0, 1, 2 or null"));
+        // 3 to 5 (wire 8): sound plays and stops in a call group, asset messages; the core decides them.
+        if !matches!(class, Value::Null | Value::Uint(0..=5)) {
+            return Err(DecodeError("class is 0 to 5 or null"));
         }
         row.push(class.clone());
     }
@@ -144,7 +145,9 @@ fn arr_of(p: &[Value], n: usize) -> Result<&[Value], DecodeError> {
 }
 
 /// core-port.ts `ApplyResult`: `[state, epoch, next_seq, new_seqs, proposals_pending, flags]` (flags: 1 the epoch changed,
-/// 2 an own upload was adopted).
+/// 2 an own upload was adopted). Wire 8 appends, for an assets group, a seventh element (its catalog changes,
+/// [`AssetsApply`]) and, for a person's call group, a null seventh and an eighth (the accepted plays, [`PlayRow`]). Both
+/// are optional: every other group's result keeps its six elements.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyResult {
     pub state: u8,
@@ -154,18 +157,118 @@ pub struct ApplyResult {
     pub proposals_pending: u64,
     pub epoch_changed: bool,
     pub own_adopted: bool,
+    /// Element 6: an assets group's changes.
+    pub assets: Option<AssetsApply>,
+    /// Element 7: a call group's accepted plays and stops.
+    pub plays: Option<Vec<PlayRow>>,
+}
+
+/// An assets group's apply element (the core's `ApplyAssets`): `[community, added, hint_remove, requests,
+/// snapshot_seen_epoch|null, needs_history]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetsApply {
+    pub community: [u8; 16],
+    /// The `asset_id`s accepted into the catalog.
+    pub added: Vec<[u8; 16]>,
+    /// A remove hint was read: the reference list is read again.
+    pub hint_remove: bool,
+    /// The devices whose snapshot requests were read (the core schedules the answer).
+    pub requests: Vec<[u8; 16]>,
+    pub snapshot_seen_epoch: Option<u64>,
+    /// The uploaders whose device-list history the core needs to judge parked records.
+    pub needs_history: Vec<[u8; 16]>,
+}
+
+/// One accepted play or stop of a call group: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts,
+/// community_id]`. Whether it is played is the app's to decide (`features::soundboard::gate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayRow {
+    pub sender_user: [u8; 16],
+    pub sender_device: [u8; 16],
+    /// 0 play, 1 stop.
+    pub op: u8,
+    pub play_id: [u8; 16],
+    pub asset: Option<[u8; 16]>,
+    /// The instance's receive time, Unix seconds.
+    pub recv_ts: u64,
+    pub community: [u8; 16],
+}
+
+fn ids(v: &Value) -> Result<Vec<[u8; 16]>, DecodeError> {
+    v.as_array()
+        .ok_or(DecodeError("a list of ids"))?
+        .iter()
+        .map(bin16)
+        .collect()
+}
+
+impl AssetsApply {
+    fn read(v: &Value) -> Result<Self, DecodeError> {
+        let a = arr(v, 6)?;
+        let hint = uint(&a[2])?;
+        if hint > 1 {
+            return Err(DecodeError("hint_remove is 0 or 1"));
+        }
+        Ok(Self {
+            community: bin16(&a[0])?,
+            added: ids(&a[1])?,
+            hint_remove: hint == 1,
+            requests: ids(&a[3])?,
+            snapshot_seen_epoch: opt(&a[4], uint)?,
+            needs_history: ids(&a[5])?,
+        })
+    }
+}
+
+impl PlayRow {
+    fn read(v: &Value) -> Result<Self, DecodeError> {
+        let a = arr(v, 7)?;
+        let op = uint(&a[2])?;
+        let asset = opt(&a[4], bin16)?;
+        if op > 1 || (op == 0) != asset.is_some() {
+            return Err(DecodeError("a play names its sound, a stop none"));
+        }
+        Ok(Self {
+            sender_user: bin16(&a[0])?,
+            sender_device: bin16(&a[1])?,
+            op: op as u8,
+            play_id: bin16(&a[3])?,
+            asset,
+            recv_ts: uint(&a[5])?,
+            community: bin16(&a[6])?,
+        })
+    }
 }
 
 impl ApplyResult {
     pub fn decode(raw: &[u8]) -> Result<Self, DecodeError> {
         let v = super::value::decode(raw)?;
-        let a = arr(&v, 6)?;
+        let a = at_least(&v, 6)?;
+        if a.len() > 8 {
+            return Err(DecodeError("an apply result has 6 to 8 elements"));
+        }
         let state = uint(&a[0])?;
         if state > 4 {
             return Err(DecodeError("group state"));
         }
         let flags = uint(&a[5])?;
+        let assets = match a.get(6) {
+            None => None,
+            Some(v) => opt(v, AssetsApply::read)?,
+        };
+        let plays = match a.get(7) {
+            None => None,
+            Some(v) => Some(
+                v.as_array()
+                    .ok_or(DecodeError("plays"))?
+                    .iter()
+                    .map(PlayRow::read)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
         Ok(Self {
+            assets,
+            plays,
             state: state as u8,
             epoch: uint(&a[1])?,
             next_seq: uint(&a[2])?,
@@ -264,7 +367,10 @@ mod tests {
         );
         seven[6] = Value::Uint(2);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
-        seven[6] = Value::Uint(3);
+        // Wire 8: 3 to 5 reach the core, which decides them; 6 names no class.
+        seven[6] = Value::Uint(5);
+        assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
+        seven[6] = Value::Uint(6);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven)).is_err());
         let mut short = base;
         short[4] = Value::Bytes(vec![4; 31]);
@@ -306,5 +412,90 @@ mod tests {
             (2, 4, 11, vec![9, 10])
         );
         assert!(r.epoch_changed && r.own_adopted);
+    }
+
+    /// Pre-flight F21 and Task 8: a six-element result still decodes with neither element; an assets group's seventh
+    /// and a call group's null seventh with its eighth are read; fewer than six elements, or a malformed seventh or
+    /// eighth, do not.
+    #[test]
+    fn apply_result_reads_assets_and_plays() {
+        let six = || {
+            vec![
+                Value::Uint(2),
+                Value::Uint(4),
+                Value::Uint(11),
+                Value::Array(vec![Value::Uint(9)]),
+                Value::Uint(0),
+                Value::Uint(1),
+            ]
+        };
+        let r = ApplyResult::decode(&Value::Array(six()).encode()).unwrap();
+        assert_eq!((r.assets.clone(), r.plays.clone()), (None, None));
+
+        let mut seven = six();
+        seven.push(Value::Array(vec![
+            Value::Bytes(vec![0x11; 16]),
+            Value::Array(vec![Value::Bytes(vec![0x22; 16])]),
+            Value::Uint(1),
+            Value::Array(vec![Value::Bytes(vec![0x33; 16])]),
+            Value::Uint(7),
+            Value::Array(vec![Value::Bytes(vec![0x44; 16])]),
+        ]));
+        let r = ApplyResult::decode(&Value::Array(seven).encode()).unwrap();
+        assert_eq!(
+            (r.state, r.epoch, r.next_seq, r.new_seqs.clone()),
+            (2, 4, 11, vec![9])
+        );
+        assert!(r.epoch_changed && !r.own_adopted);
+        assert_eq!(
+            r.assets,
+            Some(AssetsApply {
+                community: [0x11; 16],
+                added: vec![[0x22; 16]],
+                hint_remove: true,
+                requests: vec![[0x33; 16]],
+                snapshot_seen_epoch: Some(7),
+                needs_history: vec![[0x44; 16]],
+            })
+        );
+        assert_eq!(r.plays, None);
+
+        let play = |op: u64, asset: Value| {
+            Value::Array(vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Uint(op),
+                Value::Bytes(vec![3; 16]),
+                asset,
+                Value::Uint(1_700_000_000),
+                Value::Bytes(vec![5; 16]),
+            ])
+        };
+        let mut eight = six();
+        eight.push(Value::Null);
+        eight.push(Value::Array(vec![
+            play(0, Value::Bytes(vec![4; 16])),
+            play(1, Value::Null),
+        ]));
+        let r = ApplyResult::decode(&Value::Array(eight).encode()).unwrap();
+        assert_eq!(r.assets, None);
+        let plays = r.plays.unwrap();
+        assert_eq!(plays.len(), 2);
+        assert_eq!(plays[0].asset, Some([4; 16]));
+        assert_eq!((plays[1].op, plays[1].asset), (1, None));
+        assert_eq!(plays[0].recv_ts, 1_700_000_000);
+        assert_eq!(plays[0].community, [5; 16]);
+
+        // A play without its sound is refused, and so is a short seventh element.
+        let mut bad = six();
+        bad.push(Value::Null);
+        bad.push(Value::Array(vec![play(0, Value::Null)]));
+        assert!(ApplyResult::decode(&Value::Array(bad).encode()).is_err());
+        let mut short_assets = six();
+        short_assets.push(Value::Array(vec![Value::Bytes(vec![0x11; 16])]));
+        assert!(ApplyResult::decode(&Value::Array(short_assets).encode()).is_err());
+        let mut five = six();
+        five.pop();
+        assert!(ApplyResult::decode(&Value::Array(five).encode()).is_err());
     }
 }

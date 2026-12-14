@@ -1,3 +1,66 @@
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	asset_id
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	dsk_pub
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	record_cbor
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	sig
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	signing_bytes
+assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	verify
+assets	a full snapshot part of 48 records	cbor
+assets	a full snapshot part of 48 records	length
+assets	a name of 24 four-byte emoji (96 bytes)	asset_id
+assets	a name of 24 four-byte emoji (96 bytes)	dsk_pub
+assets	a name of 24 four-byte emoji (96 bytes)	record_cbor
+assets	a name of 24 four-byte emoji (96 bytes)	sig
+assets	a name of 24 four-byte emoji (96 bytes)	signing_bytes
+assets	a name of 24 four-byte emoji (96 bytes)	verify
+assets	a sound named Tada, the sound blob below	asset_id
+assets	a sound named Tada, the sound blob below	dsk_pub
+assets	a sound named Tada, the sound blob below	record_cbor
+assets	a sound named Tada, the sound blob below	sig
+assets	a sound named Tada, the sound blob below	signing_bytes
+assets	a sound named Tada, the sound blob below	verify
+assets	add	cbor
+assets	add	length
+assets	assets reject: a name holding a control character	error
+assets	assets reject: a name of 24 scalar values after NFC but 97 raw bytes	error
+assets	assets reject: a name of 25 scalar values	error
+assets	assets reject: a play of v 2	error
+assets	assets reject: a play with a null asset_id	error
+assets	assets reject: a record of asset kind 1	error
+assets	assets reject: a record of eleven elements	error
+assets	assets reject: a snapshot of 65 parts	error
+assets	assets reject: a snapshot part 1 of 1	error
+assets	assets reject: a snapshot part of 49 records	error
+assets	assets reject: a snapshot request of two elements	error
+assets	assets reject: a stop with an asset_id	error
+assets	assets reject: an asset_id not derived from its community and blob_id	error
+assets	assets reject: an empty name	error
+assets	assets reject: an envelope of four elements	error
+assets	assets reject: an icon of 33 bytes	error
+assets	assets reject: asset_id of 15 bytes	error
+assets	assets reject: blob_id of 31 bytes	error
+assets	assets reject: duration_ms 0	error
+assets	assets reject: duration_ms 10001	error
+assets	assets reject: envelope v 2	error
+assets	assets reject: format 1	error
+assets	assets reject: not deterministic CBOR: v in two bytes	error
+assets	assets reject: sig of 63 bytes	error
+assets	assets reject: unknown op 4	error
+assets	binding kind 4	cbor
+assets	binding kind 4	decode
+assets	mls authenticated_data	asset
+assets	mls authenticated_data	play
+assets	play	cbor
+assets	play	class
+assets	remove	cbor
+assets	remove	length
+assets	snapshot request	cbor
+assets	snapshot request	length
+assets	sound blob	aad
+assets	sound blob	blob_id
+assets	sound blob	open
+assets	sound blob	stored
+assets	stop	cbor
+assets	stop	class
 attachment	a 1000-byte file with a thumbnail	blob_id
 attachment	a 1000-byte file with a thumbnail	open
 attachment	a 1000-byte file with a thumbnail	stored

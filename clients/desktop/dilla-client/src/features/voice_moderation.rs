@@ -111,6 +111,15 @@ impl VoiceModeration {
                 .await
                 .map_err(refused)?;
             let list = decode_list(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+            // The soundboard: a user this list newly mutes or deafens stops playing at once.
+            let old = this
+                .inner
+                .snapshot()
+                .voice
+                .moderation
+                .get(&community)
+                .cloned();
+            crate::features::soundboard::on_moderation(&this.inner, community, old.as_ref(), &list);
             this.inner.publish(move |s| {
                 if list.is_empty() {
                     s.voice.moderation.remove(&community);

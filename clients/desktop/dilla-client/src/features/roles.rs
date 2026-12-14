@@ -52,9 +52,14 @@ pub mod perm {
     pub const CONTROL_MUSIC: u32 = 1 << 25;
     /// perm.go `PermShareHistory` (Part C wave 4): a member's devices may answer a newcomer's history request.
     pub const SHARE_HISTORY: u32 = 1 << 26;
+    /// perm.go `PermManageSounds` (soundboard): add and remove the community's sounds. A community bit.
+    pub const MANAGE_SOUNDS: u32 = 1 << 27;
+    /// perm.go `PermUseSoundboard` (soundboard): play sounds in a channel's calls. A channel overwrite may grant or
+    /// remove it.
+    pub const USE_SOUNDBOARD: u32 = 1 << 28;
 
-    /// perm.go `PermAll`: the 27 bits.
-    pub const PERM_ALL: u32 = 0x7ff_ffff;
+    /// perm.go `PermAll`: the 29 bits.
+    pub const PERM_ALL: u32 = 0x1fff_ffff;
 
     /// The bits a channel overwrite can neither grant nor remove (perm.go communityBits).
     pub const COMMUNITY_BITS: u32 = KICK_MEMBERS
@@ -64,7 +69,8 @@ pub mod perm {
         | VIEW_AUDIT_LOG
         | ADMINISTRATOR
         | MANAGE_NICKNAMES
-        | MODERATE_MEMBERS;
+        | MODERATE_MEMBERS
+        | MANAGE_SOUNDS;
 
     /// perm.ts `PermKey`: the copy key of each bit (`perm.<key>` in the strings).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,11 +103,15 @@ pub mod perm {
         Music,
         /// Part C wave 4 (`share_history`, bit 26).
         ShareHistory,
+        /// Soundboard (`manage_sounds`, bit 27).
+        ManageSounds,
+        /// Soundboard (`use_soundboard`, bit 28).
+        UseSoundboard,
     }
 
     impl PermKey {
         /// Every key, in bit order.
-        pub const ALL: [PermKey; 27] = [
+        pub const ALL: [PermKey; 29] = [
             Self::View,
             Self::Send,
             Self::ManageMessages,
@@ -129,6 +139,8 @@ pub mod perm {
             Self::Moderate,
             Self::Music,
             Self::ShareHistory,
+            Self::ManageSounds,
+            Self::UseSoundboard,
         ];
 
         /// perm.ts `PERM_BY_KEY`.
@@ -161,6 +173,8 @@ pub mod perm {
                 Self::Moderate => MODERATE_MEMBERS,
                 Self::Music => CONTROL_MUSIC,
                 Self::ShareHistory => SHARE_HISTORY,
+                Self::ManageSounds => MANAGE_SOUNDS,
+                Self::UseSoundboard => USE_SOUNDBOARD,
             }
         }
 
@@ -194,6 +208,8 @@ pub mod perm {
                 Self::Moderate => "moderate",
                 Self::Music => "music",
                 Self::ShareHistory => "shareHistory",
+                Self::ManageSounds => "manageSounds",
+                Self::UseSoundboard => "useSoundboard",
             }
         }
     }
@@ -232,7 +248,16 @@ pub mod perm {
         ),
         (
             "voice",
-            &[K::Connect, K::Speak, K::Video, K::Screen, K::Mute, K::Move],
+            &[
+                K::Connect,
+                K::Speak,
+                K::Video,
+                K::Screen,
+                K::Mute,
+                K::Move,
+                K::UseSoundboard,
+                K::ManageSounds,
+            ],
         ),
         ("music", &[K::Music]),
     ];
@@ -272,7 +297,16 @@ pub mod perm {
         ),
         (
             "voice",
-            &[K::Connect, K::Speak, K::Screen, K::Video, K::Mute, K::Move],
+            &[
+                K::Connect,
+                K::Speak,
+                K::Screen,
+                K::Video,
+                K::Mute,
+                K::Move,
+                K::UseSoundboard,
+                K::ManageSounds,
+            ],
         ),
         ("music", &[K::Music]),
     ];
@@ -1667,6 +1701,24 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::perm;
+
+    /// Soundboard: `manage_sounds` is a community bit (a channel overwrite neither grants nor removes it, as Go's
+    /// communityBits), `use_soundboard` is not.
+    #[test]
+    fn community_bits_include_manage_sounds() {
+        assert_eq!(perm::MANAGE_SOUNDS, 1 << 27);
+        assert_eq!(perm::USE_SOUNDBOARD, 1 << 28);
+        assert_ne!(perm::COMMUNITY_BITS & perm::MANAGE_SOUNDS, 0);
+        assert_eq!(perm::COMMUNITY_BITS & perm::USE_SOUNDBOARD, 0);
+        assert_eq!(perm::PERM_ALL, 536_870_911);
+        assert_eq!(perm::PermKey::ALL.len(), 29);
+        let voice = perm::ROLE_PERM_GROUPS
+            .iter()
+            .find(|g| g.0 == "voice")
+            .expect("a voice group");
+        assert!(voice.1.contains(&perm::PermKey::ManageSounds));
+        assert!(voice.1.contains(&perm::PermKey::UseSoundboard));
+    }
 
     use crate::gateway::frames::{self, Frame, Op, Value};
     use crate::http::routes as r;

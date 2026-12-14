@@ -391,6 +391,8 @@ impl SyncHooks for Hooks {
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
                 crate::features::profile::refresh_presence_choice(&inner);
+                // The soundboard: every community's assets group and reference list are reconciled again.
+                crate::features::soundboard::on_ready(&inner);
                 // Part C wave 4: the history requests raised while this device was away.
                 crate::features::history::share::on_ready(&inner);
                 // And the shared histories whose import may pass now.
@@ -401,6 +403,10 @@ impl SyncHooks for Hooks {
     }
     fn community_changed(&self, community: [u8; 16]) {
         let _ = self.tx.send(Update::StructureOf(CommunityId(community)));
+        // The soundboard: the references (and so the catalog) may have changed; the community is reconciled again.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_community_changed(&inner, Some(CommunityId(community)));
+        }
         // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
         // (R9: never from op 50's bits).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -472,6 +478,8 @@ impl SyncHooks for Hooks {
     /// group joined at once rather than on the list's next poll.
     fn unexpected_welcome(&self, _group: [u8; 16]) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            // It may be a community's assets group (an add raced the route read): reconciled again.
+            crate::features::soundboard::on_community_changed(&inner, None);
             let reading = inner.clone();
             drop(inner.spawn(async move { crate::features::dms::reload(&reading).await }));
         }
@@ -509,6 +517,21 @@ impl SyncHooks for Hooks {
     ) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::messages::on_delete_refused(&inner, group, msg, kind, target, code);
+        }
+    }
+    fn assets_applied(&self, assets: crate::sync::timeline::AssetsApply) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_assets_applied(&inner, assets);
+        }
+    }
+    fn sound_play(
+        &self,
+        group: [u8; 16],
+        play: crate::sync::timeline::PlayRow,
+        source: crate::sync::Source,
+    ) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::soundboard::on_play(&inner, group, play, source);
         }
     }
 }
@@ -552,6 +575,8 @@ pub(crate) struct Inner {
     sharer: Arc<crate::features::history::share::Sharer>,
     /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
     receiver: Arc<crate::features::history::receive::Receiver>,
+    /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
+    soundboard: Arc<crate::features::soundboard::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -651,6 +676,15 @@ impl Client {
         taps: Taps,
     ) -> Result<Client, ClientError> {
         let core: CoreHandle = Arc::new(Mutex::new(open_store(&cfg, kc.as_ref())?));
+        // The soundboard's clips sit in the same encrypted store, on a connection of their own; a store that will not
+        // open one keeps them in memory for the session.
+        let clip_store = crate::store::open_side_connection(&cfg, kc.as_ref())
+            .ok()
+            .and_then(|conn| crate::features::soundboard::clips::ClipStore::open(conn).ok())
+            .unwrap_or_else(|| {
+                log::warn!("soundboard: the clip store did not open; clips are kept in memory");
+                crate::features::soundboard::clips::ClipStore::memory()
+            });
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
         // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
@@ -787,6 +821,7 @@ impl Client {
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
             receiver: Arc::default(),
+            soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -829,6 +864,8 @@ impl Client {
             settling: None,
             pages: HashMap::new(),
             not_member: HashSet::new(),
+            first_list_resyncs: HashMap::new(),
+            late_rejoined: HashSet::new(),
             privacy_due: None,
             resyncing: HashSet::new(),
             listed: None,
@@ -876,6 +913,11 @@ impl Client {
                 }
             }
         });
+        // The soundboard's tick (reconcile, due actions, prefetch).
+        {
+            let _enter = runtime.enter();
+            crate::features::soundboard::start(&inner);
+        }
         if !owed {
             let _enter = runtime.enter();
             link.connect();
@@ -950,6 +992,14 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn trust_retries(&self) -> u64 {
         self.inner.engine.trust_retries()
+    }
+
+    /// Feature `testing`: this client's trust passes wait before they read any device list until the answered guard is
+    /// dropped ([`crate::sync::Engine::hold_trust_passes`]); a test that panics releases them too.
+    #[cfg(feature = "testing")]
+    pub fn hold_trust_passes(&self) -> TrustHold {
+        self.inner.engine.hold_trust_passes();
+        TrustHold(Arc::clone(&self.inner.engine))
     }
 
     /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).
@@ -1409,6 +1459,10 @@ impl Inner {
         &self.receiver
     }
 
+    pub(crate) fn soundboard(&self) -> &Arc<crate::features::soundboard::Runtime> {
+        &self.soundboard
+    }
+
     pub(crate) fn prefs(&self) -> &Prefs {
         &self.prefs
     }
@@ -1499,6 +1553,17 @@ impl Inner {
             .await?;
         let _ = self.updates.send(Update::Group(g));
         Ok(g)
+    }
+}
+
+/// Feature `testing`: [`Client::hold_trust_passes`]'s guard; dropping it lets the held trust passes go.
+#[cfg(feature = "testing")]
+pub struct TrustHold(Arc<crate::sync::Engine>);
+
+#[cfg(feature = "testing")]
+impl Drop for TrustHold {
+    fn drop(&mut self) {
+        self.0.release_trust_passes();
     }
 }
 
@@ -2174,6 +2239,16 @@ struct Publisher {
     /// after a load left it out (a kick, a lifted ban or a leave, then a join) is the engine's [`Engine::rejoined`],
     /// and one a load leaves out that this account did not leave is a removal notice.
     listed: Option<HashMap<CommunityId, String>>,
+    /// The ready's resyncs still out (reported resyncing, no answer yet) when the first structure load landed, for the
+    /// servers it listed but could not tell were joined again (no earlier list to compare with, and none of their groups
+    /// reported not-member yet), with each group's server. Such a resync was refused before the readmission, and its
+    /// not-member report can land after the list that already shows the server: that report is the server joined again
+    /// ([`Self::not_member_after_list`]). Each group answers once; a member report and the next ready end the window, so
+    /// an ordinary not-member later in the session is never a rejoin.
+    first_list_resyncs: HashMap<GroupId, CommunityId>,
+    /// The servers a late not-member report counted as joined again in that window: a second group's report only
+    /// resyncs (the removal feeds are read once).
+    late_rejoined: HashSet<CommunityId>,
     /// Shared with [`Inner::self_removed`].
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
@@ -2325,19 +2400,8 @@ impl Publisher {
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
-                        let g = GroupId(g);
-                        self.resyncing.remove(&g);
-                        self.not_member.remove(&g);
-                        match status {
-                            Membership::Resyncing => {
-                                self.resyncing.insert(g);
-                            }
-                            Membership::NotMember => {
-                                self.not_member.insert(g);
-                            }
-                            Membership::Member => {}
-                        }
-                        groups.insert(g.0);
+                        self.on_membership(GroupId(g), status).await;
+                        groups.insert(g);
                     }
                     Update::Connection(event) => structure |= self.on_connection(event),
                     Update::FactorRequired => self.factor_required(),
@@ -2579,6 +2643,9 @@ impl Publisher {
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
+                // The first list's window for late refusals ends: this ready's resyncs answer for themselves.
+                self.first_list_resyncs.clear();
+                self.late_rejoined.clear();
                 // A change made while the connection was down, and a community first seen now, owe their lock.
                 self.note_structure(None);
                 true
@@ -2795,6 +2862,77 @@ impl Publisher {
         });
     }
 
+    /// Servers joined again (a list shows them after one that left them out, or a first list shows one holding a group
+    /// this client was told it is no longer a member of): their history waits for the removal feeds, and what was refused
+    /// while the account was out resyncs. `channels` is the list that shows them.
+    async fn joined_again(&mut self, rejoined: &[CommunityId], channels: &[Channel]) {
+        if rejoined.is_empty() {
+            return;
+        }
+        // Jonas (2026-11-13), stricter than the web: a server joined again keeps its history hidden until each
+        // text group's removal feed is read (a moderator may have removed a message while the account was
+        // out). The rejoin's activation reads it at once (`Engine::activate`); a group that stays active is
+        // read by the retry, whose 404 resyncs a lost leaf first.
+        let rows = self.engine.groups().await;
+        let groups = channels
+            .iter()
+            .filter(|c| rejoined.contains(&c.community_id))
+            .filter_map(|c| c.text_group_id.map(|g| g.0))
+            .chain(
+                rows.iter()
+                    .filter(|r| {
+                        r.kind == 0
+                            && r.community_id
+                                .is_some_and(|c| rejoined.contains(&CommunityId(c)))
+                    })
+                    .map(|r| r.group_id),
+            );
+        self.removals.unread.extend(groups);
+        self.retry_removals();
+        // controller.ts `joinPath`: a server joined again resyncs what was refused while the account was out. This
+        // client learns of the join from the list (it may have been made elsewhere), so a server the previous load
+        // left out is one joined again.
+        for c in rejoined {
+            self.engine.rejoined(c.0);
+        }
+    }
+
+    /// The engine's membership report for `g`.
+    async fn on_membership(&mut self, g: GroupId, status: Membership) {
+        self.resyncing.remove(&g);
+        self.not_member.remove(&g);
+        match status {
+            Membership::Resyncing => {
+                self.resyncing.insert(g);
+            }
+            Membership::NotMember => {
+                self.not_member.insert(g);
+                self.not_member_after_list(g).await;
+            }
+            Membership::Member => {
+                self.first_list_resyncs.remove(&g);
+            }
+        }
+    }
+
+    /// A not-member report for one of [`Self::first_list_resyncs`]: the ready's resync was refused before the
+    /// readmission, and its report came after the first list, which shows the server. The server is one joined again; a
+    /// second such group of it only resyncs. Each group answers once, so a refusal of that retry is final.
+    async fn not_member_after_list(&mut self, g: GroupId) {
+        let Some(c) = self.first_list_resyncs.remove(&g) else {
+            return;
+        };
+        if !self.listed.as_ref().is_some_and(|l| l.contains_key(&c)) {
+            return;
+        }
+        if self.late_rejoined.insert(c) {
+            let channels = self.state.channels.clone();
+            self.joined_again(&[c], &channels).await;
+        } else {
+            self.engine.rejoined(c.0);
+        }
+    }
+
     /// Retries the unread removal feeds after the backoff (5 s doubling to 5 min, as a key-package publish); a feed
     /// read on the way (an apply, an open) clears its group without waiting.
     fn retry_removals(&mut self) {
@@ -2953,35 +3091,22 @@ impl Publisher {
                     .collect()
             }
         };
-        if !rejoined.is_empty() {
-            // Jonas (2026-11-13), stricter than the web: a server joined again keeps its history hidden until each
-            // text group's removal feed is read (a moderator may have removed a message while the account was
-            // out). The rejoin's activation reads it at once (`Engine::activate`); a group that stays active is
-            // read by the retry, whose 404 resyncs a lost leaf first.
+        if before.is_none() {
             let rows = self.engine.groups().await;
-            let groups = loaded
-                .channels
+            self.first_list_resyncs = rows
                 .iter()
-                .filter(|c| rejoined.contains(&c.community_id))
-                .filter_map(|c| c.text_group_id.map(|g| g.0))
-                .chain(
-                    rows.iter()
-                        .filter(|r| {
-                            r.kind == 0
-                                && r.community_id
-                                    .is_some_and(|c| rejoined.contains(&CommunityId(c)))
-                        })
-                        .map(|r| r.group_id),
-                );
-            self.removals.unread.extend(groups);
-            self.retry_removals();
+                .filter(|r| r.kind == 0 && self.resyncing.contains(&GroupId(r.group_id)))
+                .filter_map(|r| {
+                    let c = CommunityId(r.community_id?);
+                    (now.contains(&c) && !rejoined.contains(&c)).then_some((GroupId(r.group_id), c))
+                })
+                .collect();
+        } else {
+            // A server a later list leaves out, or shows joined again by itself, is out of the window.
+            self.first_list_resyncs
+                .retain(|_, c| now.contains(c) && !rejoined.contains(c));
         }
-        // controller.ts `joinPath`: a server joined again resyncs what was refused while the account was out. This
-        // client learns of the join from the list (it may have been made elsewhere), so a server the previous load
-        // left out is one joined again.
-        for c in rejoined {
-            self.engine.rejoined(c.0);
-        }
+        self.joined_again(&rejoined, &loaded.channels).await;
         // The releases channel is known from the first frame: the composer's gate and the notify default need it before
         // any op 54. A community not read yet (a first sign-in, a restart, a join) is read now; a failed read is tried again
         // with the next structure read.

@@ -66,6 +66,23 @@ on devices except during signup or recovery.
 
 Stated plainly in the product's documentation and onboarding:
 
+- **Server assets (wire 8).** A community's sounds are end-to-end encrypted (`04` § Asset
+  envelope): the instance never learns a sound's audio, name or icon, nor which sound was played.
+  The last holds because blob downloads are decoupled from plays: the background prefetcher fetches
+  every catalog entry's blob whatever is played, and a play of an uncached sound is skipped
+  without starting, reordering or retrying a fetch (`04` § Play payload, rule 5).
+  What it does learn: who uploaded an asset blob of what size and when, who fetched it, the
+  community's count of sound references, who deleted one, and that a device in a call sent a padded
+  256-byte message of class 3 (a play) or 4 (a stop) at a given time. Class 5 messages tell it that a
+  member device wrote into the community's assets group, and their size bucket. It enforces the
+  permission, server mute, deafen, timeout, cooldown and caps from those facts alone.
+- **Asset records judged at add time.** A receiver accepts an asset record if the uploader's device
+  key was valid at the reference's `created_ts` (`03` § Device list), and `created_ts` is the
+  instance's own time. An instance can therefore backdate a reference to before a device's
+  revocation. It still needs a record signed by that device's key, so only a stolen and later
+  revoked device key, working with the instance, gains anything from it: such a pair can make a
+  sound appear that the device's owner never added. A "Manage sounds" holder can remove it.
+
 - The instance may add any **legitimate** user's devices to groups it controls (adversary 1). This
   is visible: members see "X joined" and the leaf in the tree, and a pinned-UMK mismatch is a loud
   alert. It is not silent, but it is possible.
