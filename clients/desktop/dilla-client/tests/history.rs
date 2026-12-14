@@ -221,6 +221,27 @@ async fn offers_once(client: &Client, channel: ChannelId, n: usize) -> Vec<Offer
     }
 }
 
+/// The type 7s naming `joiner` that the client's core holds in `channel`, once there are `n`. Another member who joined
+/// in the same second as the group was registered raises a request of their own, so the unfiltered count can be 2.
+async fn offers_for(client: &Client, channel: ChannelId, joiner: [u8; 16], n: usize) -> Vec<Offer> {
+    let mut rx = client.state();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        rx.borrow_and_update();
+        let mut held = offers(client, channel).await;
+        held.retain(|o| o.joiner_device == joiner);
+        if held.len() >= n {
+            return held;
+        }
+        if tokio::time::timeout_at(deadline, rx.changed())
+            .await
+            .is_err()
+        {
+            panic!("the newcomer never held {n} type 7s naming it: {held:?}");
+        }
+    }
+}
+
 /// The `dilla-testkit` binary (`DILLA_TESTKIT`, else `target/{release,debug}/dilla-testkit`).
 fn testkit_binary() -> PathBuf {
     if let Some(bin) = std::env::var_os("DILLA_TESTKIT") {
@@ -1125,7 +1146,7 @@ async fn a_member_without_share_history_never_claims() {
         })
         .await;
     }
-    let held = offers_once(&b, general, 1).await;
+    let held = offers_for(&b, general, pb.device_id, 1).await;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].sender_device, pa.device_id);
     assert!(shares(&m).is_empty(), "{:?}", shares(&m));
@@ -1164,7 +1185,7 @@ async fn a_policy_of_off_shares_nothing() {
         post(&a, ch, "after").await;
         wait_for(&b, WAIT, "the post after", |s| shows(s, ch, "after")).await;
     }
-    assert_eq!(offers_once(&b, later, 1).await.len(), 1);
+    assert_eq!(offers_for(&b, later, pb.device_id, 1).await.len(), 1);
     assert_eq!(offers(&b, general).await.len(), 0);
     assert_eq!(
         shares(&a),

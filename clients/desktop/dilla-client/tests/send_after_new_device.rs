@@ -67,9 +67,10 @@ async fn until(within: Duration, what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-/// Whether `client`'s core holds a leaf of `user` in `channel`'s group whose signed device list it has not read yet (the
-/// leaf a send to the group is refused for until a trust pass reads it).
-fn unread_leaf(client: &Client, channel: ChannelId, user: [u8; 16]) -> bool {
+/// How many leaves of `user` `client`'s core holds in `channel`'s group. Every current leaf is listed, judged or not, so
+/// a second leaf means the other device's external commit was merged (the leaf a send to the group is refused for until
+/// a trust pass reads the device list that names it).
+fn leaves_of(client: &Client, channel: ChannelId, user: [u8; 16]) -> usize {
     let core = client.core_handle();
     let core = core.lock().unwrap();
     let groups = dilla_client::sync::GroupRow::decode_all(&core.groups().unwrap()).unwrap();
@@ -78,12 +79,13 @@ fn unread_leaf(client: &Client, channel: ChannelId, user: [u8; 16]) -> bool {
         .find(|g| g.target_id == channel.0 && g.state == 2)
         .map(|g| g.group_id)
     else {
-        return false;
+        return 0;
     };
     dilla_client::sync::trust::decode_pending_leaves(&core.pending_leaves().unwrap())
         .unwrap()
         .iter()
-        .any(|l| l.group_id == group && l.user_id == user)
+        .filter(|l| l.group_id == group && l.user_id == user)
+        .count()
 }
 
 fn shows(s: &AppState, channel: ChannelId, author: [u8; 16], body: &str) -> bool {
@@ -268,6 +270,18 @@ async fn after_a_new_device(
         .await;
         descriptors = tray.take_all().expect("the file is ready");
     }
+    // Alice holds one leaf of bob's, his first device; the wait below means something only while it is not yet two.
+    until(
+        Duration::from_secs(20),
+        "alice holds bob's first device's leaf",
+        || leaves_of(&a, channel, pb.user_id) >= 1,
+    )
+    .await;
+    assert_eq!(
+        leaves_of(&a, channel, pb.user_id),
+        1,
+        "alice holds only bob's first leaf before the second device enrols"
+    );
     let hold = a.hold_trust_passes();
     let (b2, kc) = second_device(&host, &mut pb, tag).await;
     general(&b2, c).await;
@@ -277,8 +291,8 @@ async fn after_a_new_device(
         .expect("bob's second device joins");
     until(
         Duration::from_secs(20),
-        "alice holds the new device's leaf unread",
-        || unread_leaf(&a, channel, pb.user_id),
+        "alice merged the new device's leaf",
+        || leaves_of(&a, channel, pb.user_id) >= 2,
     )
     .await;
     (host, pa, a, b, b2, kc, channel, before, descriptors, hold)
