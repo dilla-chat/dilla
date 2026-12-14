@@ -75,6 +75,11 @@ colour_max_pct = 0.72
 # (run 49204635376, against the golden made with the picker); the limit is twice that.
 [macos_screens."native/soundboard-open"]
 colour_max_pct = 0.64
+# GPUI-only golden (made on Linux) of the soundboard with a long sound name hovered and at rest (alpha.39, two tiles to a
+# row): the tile glyphs and the ellipsis, which Metal rasterises otherwise than the Linux renderer. Honest colour score
+# 0.3042 % on macos-15 (run 49345319598, PR #265); the limit is twice that.
+[macos_screens."native/soundboard-long-name"]
+colour_max_pct = 0.61
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled
