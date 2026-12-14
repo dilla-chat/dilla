@@ -80,6 +80,18 @@ pub fn packaged() -> bool {
     *PACKAGED.get_or_init(imp::packaged)
 }
 
+/// `ERROR_SUCCESS` (Win32).
+const ERROR_SUCCESS: u32 = 0;
+/// `ERROR_INSUFFICIENT_BUFFER` (Win32).
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+/// What `GetCurrentPackageFullName`'s `status` (asked with a zero-length buffer) says: packaged only on
+/// `ERROR_INSUFFICIENT_BUFFER` (or `ERROR_SUCCESS`). `APPMODEL_ERROR_NO_PACKAGE` and any unexpected error count as
+/// not packaged, so an installer copy never moves to the package's data root and looks like a new device.
+pub fn packaged_from_status(status: u32) -> bool {
+    matches!(status, ERROR_SUCCESS | ERROR_INSUFFICIENT_BUFFER)
+}
+
 /// The package's own data folder: `<local app data>\Packages\<family>\LocalState`.
 pub fn packaged_data_dir(local_app_data: &Path, family: &str) -> PathBuf {
     local_app_data
@@ -194,8 +206,14 @@ impl SelfCheck {
 mod imp {
     use ::windows::ApplicationModel::Activation::ActivationKind;
     use ::windows::ApplicationModel::AppInstance;
-    use windows_sys::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
     use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+
+    // The pure rule's codes are Win32's.
+    const _: () = assert!(
+        super::ERROR_SUCCESS == ERROR_SUCCESS
+            && super::ERROR_INSUFFICIENT_BUFFER == ERROR_INSUFFICIENT_BUFFER
+    );
 
     #[allow(unsafe_code)] // One size query; its SAFETY note is at the call.
     pub fn packaged() -> bool {
@@ -203,7 +221,7 @@ mod imp {
         // SAFETY: a length query: a valid out pointer for the length and no buffer (null, length 0). A packaged process
         // answers ERROR_INSUFFICIENT_BUFFER, an unpackaged one APPMODEL_ERROR_NO_PACKAGE.
         let status = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
-        status != APPMODEL_ERROR_NO_PACKAGE
+        super::packaged_from_status(status)
     }
 
     pub fn startup_activated() -> bool {
@@ -474,6 +492,17 @@ mod tests {
             packaged_check().line(),
             "packaged=true aumid=true root=true startup=true consent=true"
         );
+    }
+
+    /// Only the answers a packaged process gives count as packaged; an unexpected error never moves the data root.
+    #[test]
+    fn only_a_package_answer_is_packaged() {
+        assert!(!packaged_from_status(15700), "APPMODEL_ERROR_NO_PACKAGE");
+        assert!(packaged_from_status(122), "ERROR_INSUFFICIENT_BUFFER");
+        assert!(packaged_from_status(0), "ERROR_SUCCESS");
+        for other in [5, 87, 1168, 15701, u32::MAX] {
+            assert!(!packaged_from_status(other), "{other}");
+        }
     }
 
     #[test]

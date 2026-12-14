@@ -70,14 +70,32 @@ pub enum StartupAction {
     Disable,
 }
 
+/// Why the startup task was not changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupError {
+    /// Windows Settings (the person) or a policy holds it; shown as `desktop.autostart.windowsSettings`.
+    NotChangeable,
+    /// The task did not answer (an HRESULT, never an id or a path).
+    Failed(String),
+}
+
+impl std::fmt::Display for StartupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotChangeable => f.write_str(t("desktop.autostart.windowsSettings")),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// The call that takes the task from `state` to `want`: none when it already is so; when it is not Dilla's to change,
-/// the copy that points to Windows Settings (`desktop.autostart.windowsSettings`).
-pub fn startup_request(state: StartupState, want: bool) -> Result<StartupAction, String> {
+/// [`StartupError::NotChangeable`].
+pub fn startup_request(state: StartupState, want: bool) -> Result<StartupAction, StartupError> {
     let (on, changeable) = startup_toggle(state);
     if on == want {
         Ok(StartupAction::Nothing)
     } else if !changeable {
-        Err(t("desktop.autostart.windowsSettings").to_owned())
+        Err(StartupError::NotChangeable)
     } else if want {
         Ok(StartupAction::RequestEnable)
     } else {
@@ -278,9 +296,7 @@ pub fn enabled() -> bool {
 /// Turns the login start on or off. For the package this blocks on WinRT: call it on the background executor.
 pub fn set_enabled(on: bool) -> Result<(), String> {
     if uses_startup_task() {
-        let result = startup_task::set(on);
-        StartupCache::set(startup_task::state());
-        return result;
+        return set_startup_task(on).map_err(|e| e.to_string());
     }
     let exe = executable().ok_or("the executable is unknown")?;
     let exe = exe.to_str().ok_or("the executable's path is not UTF-8")?;
@@ -305,6 +321,13 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
     }
 }
 
+/// The package's login start on or off (blocking WinRT), then the tray's copy of the state read again.
+fn set_startup_task(on: bool) -> Result<(), StartupError> {
+    let result = startup_task::set(on);
+    StartupCache::set(startup_task::state());
+    result
+}
+
 /// beta.5 `setAutostart`: only an installed build changes it.
 fn toggle(cx: &mut App) {
     if cfg!(debug_assertions) {
@@ -316,19 +339,19 @@ fn toggle(cx: &mut App) {
         // WinRT's blocking calls stay off the UI thread; the tray is drawn again with the state they leave.
         let task = cx
             .background_executor()
-            .spawn(async move { set_enabled(want) });
+            .spawn(async move { set_startup_task(want) });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
-                if let Err(message) = result {
-                    // The message is the Windows Settings copy or an HRESULT: never an id or a path.
-                    log::warn!("dilla-desktop: the startup task was not changed: {message}");
+                if let Err(e) = result {
+                    // The Windows Settings copy or an HRESULT: never an id or a path.
+                    log::warn!("dilla-desktop: the startup task was not changed: {e}");
                     // Off by the person or by policy: tell them where it is changed.
-                    if message == t("desktop.autostart.windowsSettings") {
+                    if e == StartupError::NotChangeable {
                         cx.show_system_notification(SystemNotification {
                             tag: SharedString::new_static("dilla-autostart"),
                             title: SharedString::new_static(START_AT_LOGIN),
-                            body: SharedString::from(message),
+                            body: SharedString::from(e.to_string()),
                             actions: Vec::new(),
                         });
                     }
@@ -459,7 +482,7 @@ mod startup_task {
     use ::windows::ApplicationModel::{StartupTask, StartupTaskState};
     use ::windows::core::HSTRING;
 
-    use super::{STARTUP_TASK_ID, StartupAction, StartupState, startup_request};
+    use super::{STARTUP_TASK_ID, StartupAction, StartupError, StartupState, startup_request};
 
     fn task() -> ::windows::core::Result<StartupTask> {
         StartupTask::GetAsync(&HSTRING::from(STARTUP_TASK_ID))?.join()
@@ -476,8 +499,11 @@ mod startup_task {
         }
     }
 
-    fn failed(e: ::windows::core::Error) -> String {
-        format!("the startup task did not answer ({:#010x})", e.code().0)
+    fn failed(e: ::windows::core::Error) -> StartupError {
+        StartupError::Failed(format!(
+            "the startup task did not answer ({:#010x})",
+            e.code().0
+        ))
     }
 
     /// The task's state; `None` when the task is not found (no package, or a manifest without it).
@@ -486,14 +512,13 @@ mod startup_task {
     }
 
     /// Turns the task on (`RequestEnableAsync`) or off (`Disable`). A state Dilla may not change, or a request Windows
-    /// leaves off, answers with the Windows Settings copy.
-    pub fn set(on: bool) -> Result<(), String> {
+    /// leaves off, answers [`StartupError::NotChangeable`].
+    pub fn set(on: bool) -> Result<(), StartupError> {
         let task = task().map_err(failed)?;
-        let state = task
-            .State()
-            .ok()
-            .and_then(state_of)
-            .ok_or("the startup task's state is unknown")?;
+        let state =
+            task.State().ok().and_then(state_of).ok_or_else(|| {
+                StartupError::Failed("the startup task's state is unknown".into())
+            })?;
         match startup_request(state, on)? {
             StartupAction::Nothing => Ok(()),
             StartupAction::Disable => task.Disable().map_err(failed),
@@ -504,7 +529,7 @@ mod startup_task {
                     .map_err(failed)?;
                 match state_of(now) {
                     Some(s) if super::startup_toggle(s).0 => Ok(()),
-                    _ => Err(super::t("desktop.autostart.windowsSettings").to_owned()),
+                    _ => Err(StartupError::NotChangeable),
                 }
             }
         }
@@ -513,14 +538,16 @@ mod startup_task {
 
 #[cfg(not(target_os = "windows"))]
 mod startup_task {
-    use super::StartupState;
+    use super::{StartupError, StartupState};
 
     pub fn state() -> Option<StartupState> {
         None
     }
 
-    pub fn set(_on: bool) -> Result<(), String> {
-        Err("no startup task on this platform".into())
+    pub fn set(_on: bool) -> Result<(), StartupError> {
+        Err(StartupError::Failed(
+            "no startup task on this platform".into(),
+        ))
     }
 }
 
@@ -603,13 +630,18 @@ mod tests {
         ] {
             assert_eq!(
                 startup_request(state, want),
-                Err(crate::strings::t("desktop.autostart.windowsSettings").to_owned()),
+                Err(StartupError::NotChangeable),
                 "{state:?}"
             );
         }
+        // The copy the notification shows, and a failure's reason as it stands.
         assert_eq!(
-            crate::strings::t("desktop.autostart.windowsSettings"),
+            StartupError::NotChangeable.to_string(),
             "Turn this on in Windows Settings › Apps › Startup."
+        );
+        assert_eq!(
+            StartupError::Failed("the startup task did not answer (0x80070002)".into()).to_string(),
+            "the startup task did not answer (0x80070002)"
         );
     }
 
