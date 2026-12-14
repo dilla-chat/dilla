@@ -447,7 +447,8 @@ play).
   sound replaces your first. After a play you wait a moment before the next ("Wait a moment before playing another
   sound.").
 - **Favourites.** Press the star on a tile, or `f` on it, to favourite a sound. Your favourites sit on top in their own
-  row and stay in their place among the server's sounds. They are yours alone and follow you to your other devices.
+  section and stay in their place among the server's sounds. Both show the sounds two to a row; a name too long for its
+  tile ends in "…". They are yours alone and follow you to your other devices.
 - **Your volume.** The slider at the bottom sets how loud the soundboard is for you, and only for you.
 - **Preview.** A hovered tile has a preview control that plays the sound to you alone.
 - **Adding a sound.** Press **Add sound** and choose an MP3, OGG, WAV or FLAC file, or drop one on the dialog (a file

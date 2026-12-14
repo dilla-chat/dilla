@@ -1,7 +1,7 @@
 //! The soundboard facet of a fixture: `AppState::soundboard`, for `voice/soundboard` and `voice/soundboard-long` only (the
 //! spec's world has no word for sounds). The catalog is what a client holds after the server's sounds were added and read:
 //! twelve entries, complete, three of them favourites, added by another member, and the slider at 80 %. In
-//! `voice/soundboard-long` the favourite "tada" has a name of the most characters a name may hold ([`LONG_NAME`]). Every
+//! `voice/soundboard-long` the favourite "airhorn" has a name of the most characters a name may hold ([`LONG_NAME`]). Every
 //! other fixture has no sounds.
 
 use dilla_client::features::soundboard::AssetId;
@@ -26,8 +26,9 @@ const SOUNDS: [(&str, &str, bool); 12] = [
     ("whoosh", "wind", false),
 ];
 
-/// `voice/soundboard-long`'s name for "tada": 24 characters, the most a name holds (spec § Limits, `name`), wider than a tile.
-const LONG_NAME: &str = "Ska du lyda på mig nu då";
+/// `voice/soundboard-long`'s name for "airhorn": 24 characters, the most a name holds (spec § Limits, `name`), wider
+/// than a tile. It sorts first, so both its tiles (favourites, server's section) show above the list's fold.
+const LONG_NAME: &str = "Alla ska lyda på mig nu!";
 
 /// The sounds' uploader is mira, resolved only here: the other worlds need not hold her (dms conversation-b does not).
 pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
@@ -45,7 +46,7 @@ pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
         .enumerate()
         .map(|(i, (name, icon, favourite))| SoundEntry {
             asset: AssetId([i as u8 + 1; 16]),
-            name: if long && *name == "tada" {
+            name: if long && *name == "airhorn" {
                 LONG_NAME
             } else {
                 name

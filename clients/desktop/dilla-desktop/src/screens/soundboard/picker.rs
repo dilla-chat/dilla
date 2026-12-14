@@ -7,7 +7,7 @@
 //!   opens), favourites (hidden when there are none), the server's sounds by name, the press notice and the footer (the
 //!   soundboard slider, then "Add sound" for holders of Manage sounds, disabled with the cap line at 48 sounds). With no
 //!   sounds it is the empty card, whose first line is the "arriving" line while the catalog is incomplete.
-//! - **The grid** is one Tab stop: the arrows move (three to a row), Enter or Space plays (a held key's repeat does not),
+//! - **The grid** is one Tab stop: the arrows move (two to a row), Enter or Space plays (a held key's repeat does not),
 //!   `f` stars, the menu key or Shift+F10 opens the tile menu. A press plays, a second press on the playing tile stops,
 //!   pressing another replaces it; the picker stays open.
 //! - **The tile menu** (right-click, the menu key, Shift+F10): "Favourite"/"Unfavourite", "Preview", then a divider and
@@ -175,8 +175,8 @@ impl PickerView {
 }
 
 /// The grid's next tile for `key` from `i`, over a favourites section of `favs` tiles then a server section of `all`,
-/// three to a row: Left and Right step through both, Up and Down keep the column across rows and sections, Home and End
-/// jump. No wrapping. `None`: the key is not the grid's.
+/// two to a row ([`m::COLUMNS`]): Left and Right step through both, Up and Down keep the column across rows and
+/// sections, Home and End jump. No wrapping. `None`: the key is not the grid's.
 pub fn grid_next(key: &str, i: usize, favs: usize, all: usize) -> Option<usize> {
     let n = favs + all;
     if n == 0 {
@@ -1291,14 +1291,15 @@ mod tests {
 
     #[test]
     fn the_grid_keeps_the_column_across_rows_and_sections() {
-        // Two favourites, then seven sounds (rows of three, three, one).
+        // Two favourites (one row), then seven sounds (rows of two, two, two, one).
         assert_eq!(grid_next("down", 0, 2, 7), Some(2));
         assert_eq!(grid_next("down", 1, 2, 7), Some(3));
-        assert_eq!(grid_next("down", 3, 2, 7), Some(6));
+        assert_eq!(grid_next("down", 3, 2, 7), Some(5));
         assert_eq!(grid_next("down", 7, 2, 7), Some(8), "to the short last row");
         assert_eq!(grid_next("down", 8, 2, 7), Some(8));
+        assert_eq!(grid_next("up", 4, 2, 7), Some(2));
         assert_eq!(grid_next("up", 2, 2, 7), Some(0));
-        assert_eq!(grid_next("up", 4, 2, 7), Some(1), "up into the favourites");
+        assert_eq!(grid_next("up", 3, 2, 7), Some(1), "up into the favourites");
         assert_eq!(grid_next("right", 8, 2, 7), Some(8));
         assert_eq!(grid_next("left", 0, 2, 7), Some(0));
         assert_eq!(grid_next("end", 0, 2, 7), Some(8));

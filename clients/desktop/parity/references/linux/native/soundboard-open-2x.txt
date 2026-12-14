@@ -16,8 +16,8 @@ AD
 Ada
 AFK
 Search sounds
-opus 48k
 FAVOURITES
+opus 48k
 airhorn
 crickets
 tada
@@ -29,13 +29,9 @@ ba dum tss
 boing
 crickets
 drum roll
+Ada (you)
 level up
 nope
-scratch
-Ada (you)
-tada
-trombone
-whoosh
 80%
 Add sound
 Voice connected

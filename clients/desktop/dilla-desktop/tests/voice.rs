@@ -5351,8 +5351,8 @@ fn native_soundboard_empty() {
     .unwrap_or_else(|e| panic!("native/soundboard-empty differs from its golden shot: {e}"));
 }
 
-/// A name of the most characters a name holds ("Ska du lyda på mig nu då", `voice/soundboard-long`: "tada" renamed), in the
-/// favourites with the pointer over it (tile 2: its star toggle and preview control show) and at rest in the server's
+/// A name of the most characters a name holds ("Alla ska lyda på mig nu!", `voice/soundboard-long`: "airhorn" renamed), in
+/// the favourites with the pointer over it (tile 0: its star toggle and preview control show) and at rest in the server's
 /// section with its star: both end in an ellipsis before the glyphs at their right (alpha.38 drew the hover controls on
 /// top of the name's last letters).
 #[test]
@@ -5365,8 +5365,8 @@ fn native_soundboard_long_name() {
         &parity_fixture("soundboard-long"),
         "soundboard-long-name",
         |driver| {
-            let reply = driver.request("sound-sim hover-2");
-            assert_eq!(reply, "ok", "sound-sim hover-2: {reply}");
+            let reply = driver.request("sound-sim hover-0");
+            assert_eq!(reply, "ok", "sound-sim hover-0: {reply}");
             driver.wait_idle();
         },
     )

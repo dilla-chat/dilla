@@ -49,8 +49,10 @@ pub mod m {
     pub const SECTION_GAP: f32 = 6.0;
     pub const LABEL_LH: f32 = 14.0;
     pub const LABEL_TRACKING: f32 = 0.12;
-    /// The tiles: three a row, 6px apart, 34px tall, 8px sides, a 14px icon 6px before the name, a 10px star.
-    pub const COLUMNS: usize = 3;
+    /// The tiles: two a row, 6px apart, 34px tall, 8px sides, a 14px icon 6px before the name, a 10px star.
+    /// 2 columns: Jonas 2026-12-14, over soundboard.html's three (`repeat(3, minmax(0, 1fr))`): each tile is half the
+    /// picker's content width less half the gap, so names show whole more often. Height and icon stay the design's.
+    pub const COLUMNS: usize = 2;
     pub const TILE_GAP: f32 = 6.0;
     pub const TILE_H: f32 = 34.0;
     pub const TILE_PAD_X: f32 = 8.0;
