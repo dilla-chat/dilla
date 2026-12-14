@@ -34,8 +34,9 @@ Abbreviations: `D/` = `clients/desktop/`, `dd` = `D/dilla-desktop/src`, `W/` = `
   - These live only in `W/store-identity.json`. Every other copy reads that file or is pinned to it by a test.
 - **`listed` is `false` in this plan.** Nothing in this plan flips it. Jonas flips it after the first certification
   (spec, "The one gate"). Every task must behave correctly in both states, and each state is tested.
-- **Store version:** `MAJOR.MINOR.(PATCH*1000 + S).0`, where S is alpha N, beta 300+N, rc 600+N, or final 999. N is
-  at most 299 and PATCH at most 64. Anything else is refused. `0.2.0-alpha.39` → `0.2.39.0`.
+- **Store version:** `A.B.C.0` with A = MAJOR*100 + MINOR, B = PATCH and C = S, where S is alpha N, beta 300+N, rc 600+N,
+  or final 999. N is at most 299. Refused: A = 0 (the first part cannot be 0), A or PATCH above 65535, MINOR above 99,
+  an unknown pre-release tag. Rule: Microsoft's MSIX package requirements: each part is an integer from 0 to 65535, except that the first part cannot be 0, and the fourth part must be 0. `0.2.0-alpha.39` → `2.0.39.0`.
 - **The MSIX** is named `dilla-<v>-win-x64.msix`. It is a workflow artifact (`desktop-gpui-win-msix`) and the Store
   upload. It is never a release asset, never in `SHA256SUMS`, never in the feed. `SHA256SUMS` keeps exactly 8 lines,
   and its one Windows line stays `dilla-<v>-win-x64-setup.exe`.
@@ -90,7 +91,7 @@ Abbreviations: `D/` = `clients/desktop/`, `dd` = `D/dilla-desktop/src`, `W/` = `
    certification. In each case the job succeeds with a visible notice or warning, names no token or id, and the
    release stays published. Pinned in Tasks 5 and 6: `missing_var_skips_with_notice`, `refused_federation_without_secret_skips`,
    `unlinked_app_skips_with_notice`, `pending_certification_skips_with_warning`.
-5. **A version past the mapping's range** (`alpha.300`, PATCH 65, an unknown pre-release tag). It is refused with a
+5. **A version past the mapping's range** (`alpha.300`, a first part of 0, PATCH 65536, an unknown pre-release tag). It is refused with a
    message and never wrapped into a lower Store version. Pinned in Task 1: `store_version_refuses_out_of_range`.
 
 ---
@@ -128,16 +129,18 @@ Abbreviations: `D/` = `clients/desktop/`, `dd` = `D/dilla-desktop/src`, `W/` = `
 
 - [ ] **Step 1: Write the failing tests** in `scripts/store-identity.test.mjs`:
   - `store_version_maps_every_stage`:
-    - `0.2.0-alpha.39` → `0.2.39.0`;
-    - `0.2.0-beta.1` → `0.2.301.0`;
-    - `0.2.0-rc.2` → `0.2.602.0`;
-    - `0.2.0` → `0.2.999.0`;
-    - `0.2.1-alpha.1` → `0.2.1001.0`;
-    - `0.3.0-alpha.1` → `0.3.1.0`.
+    - `0.2.0-alpha.39` → `2.0.39.0`;
+    - `0.2.0-beta.1` → `2.0.301.0`;
+    - `0.2.0-rc.2` → `2.0.602.0`;
+    - `0.2.0` → `2.0.999.0`;
+    - `0.3.0` → `3.0.999.0`;
+    - `1.0.0` → `100.0.999.0`;
+    - `0.2.1-alpha.1` → `2.1.1.0`;
+    - `0.3.0-alpha.1` → `3.0.1.0`.
   - `store_version_is_monotonic`: the list `0.2.0-alpha.38, 0.2.0-alpha.299, 0.2.0-beta.1, 0.2.0-rc.1, 0.2.0,
     0.2.1-alpha.1, 0.2.1, 0.3.0-alpha.1, 0.3.0, 1.0.0` maps to strictly increasing tuples.
-  - `store_version_refuses_out_of_range`: throws for `0.2.0-alpha.300`, `0.2.65`, `0.2.0-dev.1`, `0.2`,
-    `65536.0.0` and `0.2.0-alpha.01`.
+  - `store_version_refuses_out_of_range`: throws for `0.2.0-alpha.300`, `0.0.5`, `0.2.65536`, `0.2.0-dev.1`, `0.2`,
+    `656.0.0` and `0.2.0-alpha.01`.
   - `the_committed_identity_is_valid_and_exact`: `readIdentity()` deep-equals the object above.
   - `validate_rejects`: a lowercase publisher GUID, an 11-character product id, a family that is not `name_…`, an
     extra key, and `listed: "false"`.

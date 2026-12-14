@@ -21,23 +21,26 @@ const tuple = (v) => storeVersion(v).split('.').map(Number);
 const compare = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
 
 test('store_version_maps_every_stage', () => {
-  assert.equal(storeVersion('0.2.0-alpha.39'), '0.2.39.0');
-  assert.equal(storeVersion('0.2.0-beta.1'), '0.2.301.0');
-  assert.equal(storeVersion('0.2.0-rc.2'), '0.2.602.0');
-  assert.equal(storeVersion('0.2.0'), '0.2.999.0');
-  assert.equal(storeVersion('0.2.1-alpha.1'), '0.2.1001.0');
-  assert.equal(storeVersion('0.3.0-alpha.1'), '0.3.1.0');
-  assert.equal(storeVersion('0.2.0-alpha.299'), '0.2.299.0');
-  assert.equal(storeVersion('0.2.64'), '0.2.64999.0');
+  assert.equal(storeVersion('0.2.0-alpha.39'), '2.0.39.0');
+  assert.equal(storeVersion('0.2.0-beta.1'), '2.0.301.0');
+  assert.equal(storeVersion('0.2.0-rc.2'), '2.0.602.0');
+  assert.equal(storeVersion('0.2.0'), '2.0.999.0');
+  assert.equal(storeVersion('0.3.0'), '3.0.999.0');
+  assert.equal(storeVersion('1.0.0'), '100.0.999.0');
+  assert.equal(storeVersion('0.2.1-alpha.1'), '2.1.1.0');
+  assert.equal(storeVersion('0.3.0-alpha.1'), '3.0.1.0');
+  assert.equal(storeVersion('0.2.0-alpha.299'), '2.0.299.0');
+  assert.equal(storeVersion('0.2.65535'), '2.65535.999.0');
 });
 
 test('store_version_is_monotonic', () => {
-  const list = ['0.2.0-alpha.38', '0.2.0-alpha.299', '0.2.0-beta.1', '0.2.0-rc.1', '0.2.0', '0.2.1-alpha.1', '0.2.1', '0.3.0-alpha.1', '0.3.0', '1.0.0'];
+  const list = ['0.2.0-alpha.38', '0.2.0-alpha.299', '0.2.0-beta.1', '0.2.0-rc.1', '0.2.0', '0.2.1-alpha.1', '0.2.1', '0.2.10', '0.3.0-alpha.1', '0.3.0', '0.99.0', '1.0.0-alpha.1', '1.0.0', '1.2.3'];
   for (let i = 1; i < list.length; i++) assert.ok(compare(tuple(list[i - 1]), tuple(list[i])) < 0, `${list[i - 1]} < ${list[i]}`);
+  for (const v of list) assert.ok(tuple(v)[0] > 0 && tuple(v)[3] === 0, `${v}: first part above 0, fourth part 0`);
 });
 
 test('store_version_refuses_out_of_range', () => {
-  for (const v of ['0.2.0-alpha.300', '0.2.65', '0.2.0-dev.1', '0.2', '65536.0.0', '0.2.0-alpha.01', '0.2.0-beta.300', '0.65536.0']) {
+  for (const v of ['0.2.0-alpha.300', '0.0.5', '0.2.65536', '0.2.0-dev.1', '0.2', '656.0.0', '0.2.0-alpha.01', '0.2.0-beta.300', '0.100.0']) {
     assert.throws(() => storeVersion(v), undefined, v);
   }
 });
@@ -65,15 +68,17 @@ test('the manifest template uses exactly the five tokens the package script fill
   assert.deepEqual(tokens, ['@APP_ID@', '@NAME@', '@PUBLISHER@', '@PUBLISHER_DISPLAY_NAME@', '@VERSION@']);
   const script = readFileSync(fileURLToPath(new URL('./desktop-gpui-package-msix.ps1', import.meta.url)), 'utf8');
   for (const t of tokens) assert.ok(script.includes(`'${t}'`), `${t} is filled by the package script`);
+  assert.ok(!/-alpha\\\./.test(script), 'the mapping is the one authority on which versions are accepted');
+  assert.ok(!/FullName\)/.test(script.split('\n').filter((l) => l.includes('Write-Host')).join('\n')), 'no full path in the log');
   assert.match(template, /<uap3:AppExecutionAlias>\s*<desktop:ExecutionAlias Alias="dilla\.exe" \/>/);
 });
 
 test('the CLI prints versions and fields and writes the github outputs', () => {
   const script = fileURLToPath(new URL('./store-identity.mjs', import.meta.url));
   const run = (args, env = {}) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
-  assert.equal(run(['version', '0.2.0-alpha.39']).stdout, '0.2.39.0\n');
+  assert.equal(run(['version', '0.2.0-alpha.39']).stdout, '2.0.39.0\n');
   assert.equal(run(['field', 'appId']).stdout, 'Dilla\n');
-  assert.notEqual(run(['version', '0.2.65']).status, 0);
+  assert.notEqual(run(['version', '0.0.5']).status, 0);
   const dir = mkdtempSync(join(tmpdir(), 'dilla-store-'));
   try {
     const out = join(dir, 'out');

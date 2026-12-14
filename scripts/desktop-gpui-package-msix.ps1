@@ -7,7 +7,7 @@
 # the licence bundle and the manifest filled from store-identity.json and the Store version of the release
 # (scripts/store-identity.mjs), build resources.pri with makepri and pack with makeappx.
 #
-# Usage: desktop-gpui-package-msix.ps1 -Version <x.y.z-alpha.N> -Binary <dilla-desktop.exe> -OutDir <dir>
+# Usage: desktop-gpui-package-msix.ps1 -Version <x.y.z[-alpha|beta|rc.N]> -Binary <dilla-desktop.exe> -OutDir <dir>
 # Environment:
 #   DILLA_WEBRTC_LICENSE   libwebrtc's LICENSE.md (default: $env:LK_CUSTOM_WEBRTC\LICENSE.md, from fetch-libwebrtc.sh)
 #   DILLA_DUMPBIN          dumpbin.exe (default: found through vswhere)
@@ -30,9 +30,18 @@ function Invoke-Native([string]$What, [scriptblock]$Command) {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $windows = Join-Path $root 'clients/desktop/packaging/windows'
 
-# Only X.Y.Z-alpha.N releases (the same rule as desktop-gpui-package-win.ps1).
-if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$') { Fail "unsupported release version: $Version" }
-if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { Fail "$Binary does not exist" }
+# The release version is accepted only if store-identity.mjs can map it to a Store version (alpha, beta, rc or final): the
+# mapping function is the one authority, so nothing here re-states its rules. It also validates store-identity.json.
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) { Fail 'node not found; scripts/store-identity.mjs needs it' }
+function Get-Identity([string[]]$NodeArgs) {
+  $out = & $node.Source (Join-Path $root 'scripts/store-identity.mjs') @NodeArgs
+  if ($LASTEXITCODE -ne 0) { Fail "store-identity.mjs $($NodeArgs[0]) failed (exit $LASTEXITCODE)" }
+  "$out".Trim()
+}
+$storeVersion = Get-Identity @('version', $Version)
+
+if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { Fail "the release binary does not exist" }
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 
 $webrtcLicense = $env:DILLA_WEBRTC_LICENSE
@@ -56,22 +65,13 @@ $makepri = Join-Path $sdk.FullName 'x64/makepri.exe'
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
-if (@(Get-ChildItem -Force -LiteralPath $OutDir).Count -ne 0) { Fail "$OutDir is not empty" }
+if (@(Get-ChildItem -Force -LiteralPath $OutDir).Count -ne 0) { Fail "the out-dir is not empty" }
 $msixName = "dilla-$Version-win-x64.msix"
 
 # 1: the release-binary checks, shared with the installer package.
 . (Join-Path $PSScriptRoot 'desktop-gpui-win-checks.ps1')
 Assert-DillaReleaseBinary -Root $root -Binary $Binary -Version $Version
 
-# 2: identity values and the Store version, through node (store-identity.mjs validates the file and refuses versions it cannot map).
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) { Fail 'node not found; scripts/store-identity.mjs needs it' }
-function Get-Identity([string[]]$NodeArgs) {
-  $out = & $node.Source (Join-Path $root 'scripts/store-identity.mjs') @NodeArgs
-  if ($LASTEXITCODE -ne 0) { Fail "store-identity.mjs $($NodeArgs[0]) failed (exit $LASTEXITCODE)" }
-  "$out".Trim()
-}
-$storeVersion = Get-Identity @('version', $Version)
 $tokens = [ordered]@{
   '@NAME@'                   = Get-Identity @('field', 'name')
   '@PUBLISHER@'              = Get-Identity @('field', 'publisher')
@@ -108,5 +108,5 @@ try {
 
 # 6: exactly one .msix, and nothing else.
 $found = @(Get-ChildItem -Force -LiteralPath $OutDir)
-if ($found.Count -ne 1 -or $found[0].Name -ne $msixName) { Fail "expected exactly $msixName in ${OutDir}, found: $($found.Name -join ', ')" }
-Write-Host "desktop-gpui-package-msix: $($found[0].FullName) ($($found[0].Length) bytes, Store version $storeVersion)"
+if ($found.Count -ne 1 -or $found[0].Name -ne $msixName) { Fail "expected exactly $msixName in the out-dir, found: $($found.Name -join ', ')" }
+Write-Host "desktop-gpui-package-msix: $($found[0].Name) ($($found[0].Length) bytes, Store version $storeVersion)"

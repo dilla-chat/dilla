@@ -54,9 +54,8 @@ So alpha.39 can ship now without stranding anyone. The switch happens in the fir
 submission. It is never a release asset, never in `SHA256SUMS` and never in the signed feed. Mac and Linux are
 unchanged. A new job, `store-submit`, runs after `publish`, so a failed submission never holds back a release.
 
-**Store version (ruling + planner's mapping).** The Store wants four parts, each at most 65535, and a last part of
-0. Every submission must be higher than the one before. The mapping is
-`MAJOR.MINOR.(PATCH*1000 + S).0`, where S is:
+**Store version (ruling + controller's mapping, revised).** Microsoft's MSIX package requirements: each part is an integer from 0 to 65535, except that the first part cannot be 0, and the fourth part must be 0. Every submission must be higher than the one
+before. The mapping is `A.B.C.0` with A = MAJOR*100 + MINOR, B = PATCH and C = S, where S is:
 
 | pre-release | S | range |
 |---|---|---|
@@ -65,9 +64,10 @@ unchanged. A new job, `store-submit`, runs after `publish`, so a failed submissi
 | `rc.N` | 600 + N | N ≤ 299 |
 | final | 999 | |
 
-Examples: `0.2.0-alpha.39` → `0.2.39.0`, `0.2.0-beta.1` → `0.2.301.0`, `0.2.0` → `0.2.999.0`, `0.2.1-alpha.1` →
-`0.2.1001.0`, `0.3.0` → `0.3.999.0`. The order holds through every future version. A PATCH above 64 or an N above 299
-is refused, never wrapped.
+Examples: `0.2.0-alpha.39` → `2.0.39.0`, `0.2.0-beta.1` → `2.0.301.0`, `0.2.0` → `2.0.999.0`, `0.3.0` →
+`3.0.999.0`, `1.0.0` → `100.0.999.0`, `0.2.1-alpha.1` → `2.1.1.0`. The order holds through every future version. It is
+refused, never wrapped, when A is 0 (`0.0.x`), A or PATCH is above 65535, MINOR is above 99 (it would collide with the
+next MAJOR), N is above 299, or the pre-release tag is unknown.
 
 **Bridge for installer copies (ruling: one mechanism, chosen from the code).** An alpha.38 (or older) client reads the
 feed, and `feed::select` looks for exactly `dilla-<feed version>-win-x64-setup.exe`. With no such asset it reports

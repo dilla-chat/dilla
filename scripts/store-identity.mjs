@@ -42,8 +42,11 @@ const NUM = '(0|[1-9]\\d*)';
 const SEMVER = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-(alpha|beta|rc)\\.${NUM})?$`);
 
 /**
- * The Store's four-part version, MAJOR.MINOR.(PATCH*1000 + S).0: S is N for alpha.N, 300+N for beta.N, 600+N for rc.N
- * and 999 for the final release (N up to 299, PATCH up to 64). Strictly increasing in semver order. Refuses, never wraps.
+ * The Store's four-part version, A.B.C.0, with A = MAJOR*100 + MINOR, B = PATCH and C = S: N for alpha.N, 300+N for
+ * beta.N, 600+N for rc.N and 999 for the final release (N up to 299). Microsoft's MSIX package requirements: each part
+ * is 0..65535, the first part cannot be 0, the fourth must be 0. Strictly increasing in semver order. Refuses, never
+ * wraps: a first part of 0, A or PATCH above 65535, MINOR above 99 (it would collide with the next MAJOR), N above 299,
+ * an unknown pre-release tag.
  */
 export function storeVersion(v) {
   const m = SEMVER.exec(v);
@@ -55,10 +58,11 @@ export function storeVersion(v) {
     if (n > 299) throw new Error('the pre-release number is above 299');
     stage = STAGE_BASE[m[4]] + n;
   }
-  if (patch > 64) throw new Error('the patch version is above 64');
-  const third = patch * 1000 + stage;
-  if (major > 65535 || minor > 65535 || third > 65535) throw new Error('a version part is above 65535');
-  return `${major}.${minor}.${third}.0`;
+  if (minor > 99) throw new Error('the minor version is above 99');
+  const first = major * 100 + minor;
+  if (first === 0) throw new Error('the Store version cannot start with 0');
+  if (first > 65535 || patch > 65535) throw new Error('a version part is above 65535');
+  return `${first}.${patch}.${stage}.0`;
 }
 
 /** The ms-windows-store: link that opens the Store app on the product. */
