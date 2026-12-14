@@ -41,8 +41,9 @@
 //!                                                                `connecting` or `online`: the `offline` step's GPUI side)
 //! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
-//! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `add` a file in the add
-//!                                                                dialog, `trim` its selection: `screens::soundboard::simulate`)
+//! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
+//!                                                                n under the pointer, `add` a file in the add dialog, `trim`
+//!                                                                its selection: `screens::soundboard::simulate`)
 //! quit-dialog <state>    -> ok <dialog> | err <why>            (asks to quit with one guard in `active-call`,
 //!                                                                `unsent-draft` or `not-responding`: the quit dialog
 //!                                                                over the screen, `native::quit::show_state`)

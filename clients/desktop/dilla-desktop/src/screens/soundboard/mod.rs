@@ -128,6 +128,9 @@ pub struct SoundboardUi {
     pub open: bool,
     /// The grid's selected tile (its roving stop), an index into the tiles shown.
     pub selected: usize,
+    /// The tile under the pointer, an index into the tiles shown: its star toggle and preview control take their place
+    /// in the tile's row, so its name ends in an ellipsis before them.
+    pub hovered: Option<usize>,
     /// The search field's text.
     pub query: String,
     pub(crate) button_focus: Option<FocusHandle>,
@@ -494,6 +497,13 @@ pub fn simulate(
             let wav = dilla_client::features::soundboard::clip::canonical_wav(&samples);
             add::load_bytes(w, "vuvuzela.wav", wav, cx);
         }
+        hover if hover.starts_with("hover-") => {
+            let index: usize = hover["hover-".len()..]
+                .parse()
+                .map_err(|_| format!("`{hover}` names no tile index"))?;
+            picker::open(w, window, cx);
+            ui_mut(w, cx).hovered = Some(index);
+        }
         "trim" => {
             let d = ui_mut(w, cx)
                 .add
@@ -504,7 +514,7 @@ pub fn simulate(
                 end_ms: 6_000,
             };
         }
-        other => return Err(format!("`{other}` is not `open`, `add` or `trim`")),
+        other => return Err(format!("`{other}` is no soundboard step")),
     }
     cx.refresh_windows();
     Ok(())
