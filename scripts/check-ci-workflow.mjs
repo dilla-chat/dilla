@@ -2615,6 +2615,8 @@ export const DESKTOP_RELEASE_JOBS = Object.freeze([
   'desktop-sign.yml:feed',
   'releases-feed.yml:sign',
   'releases-feed.yml:pages',
+  // The Store auth proof (Task 5): it needs the environment's MS_STORE_* vars; checkStoreAuthCheckWorkflow pins it.
+  'store-auth-check.yml:check',
 ]);
 const SECRETS_BY_EXPRESSION = [
   { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
@@ -2879,6 +2881,125 @@ export function checkRerunStarvedWorkflow(root) {
 }
 
 /**
+ * Microsoft Store auth (Windows Store plan, Task 5). store-auth-check.yml is the read-only proof of the Store
+ * submission auth: a hand-run dispatch, in desktop-release (so it gets the MS_STORE_* vars), with exactly contents: read
+ * and id-token: write (the OIDC token Entra exchanges), a credential-free sparse checkout of the script and the Store
+ * identity, and one step, "Check Store auth", that alone holds the vars and the fallback secret and runs only
+ * `node scripts/msstore-auth.mjs check`.
+ */
+export const STORE_AUTH_CHECK_FILE = 'store-auth-check.yml';
+export const STORE_AUTH_CHECK_STEP = 'Check Store auth';
+export const STORE_AUTH_CHECK_RUN = 'node scripts/msstore-auth.mjs check';
+/** The Store vars (desktop-release environment vars, never secrets) and the one fallback secret. */
+export const MS_STORE_VARS = ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID', 'MS_STORE_SELLER_ID'];
+export const MS_STORE_SECRET = 'MS_STORE_CLIENT_SECRET';
+export const STORE_AUTH_CHECK_ENV = {
+  MS_STORE_TENANT_ID: '${{ vars.MS_STORE_TENANT_ID }}',
+  MS_STORE_CLIENT_ID: '${{ vars.MS_STORE_CLIENT_ID }}',
+  MS_STORE_PRODUCT_ID: '${{ vars.MS_STORE_PRODUCT_ID }}',
+  MS_STORE_CLIENT_SECRET: '${{ secrets.MS_STORE_CLIENT_SECRET }}',
+};
+/** The Entra token-exchange audience the federated credential names; scripts/msstore-auth.mjs must request exactly it. */
+export const STORE_OIDC_AUDIENCE = 'api://AzureADTokenExchange';
+const STORE_AUTH_SCRIPT = 'scripts/msstore-auth.mjs';
+const STORE_AUTH_CHECKOUT = {
+  'persist-credentials': false,
+  'sparse-checkout': 'scripts/msstore-auth.mjs\nclients/desktop/packaging/windows/store-identity.json\n',
+  'sparse-checkout-cone-mode': false,
+};
+
+export function checkStoreAuthCheckWorkflow(root) {
+  const file = STORE_AUTH_CHECK_FILE;
+  const problems = [];
+  const fail = (message) => problems.push(`${file}: ${message}`);
+  let text, doc;
+  try {
+    text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
+    doc = yaml.load(text);
+  } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
+  text.split('\n').forEach((line, i) => checkActionReference(line, file, i + 1, problems));
+  if (!(doc?.on === 'workflow_dispatch' || drSame(doc?.on, { workflow_dispatch: null }))) fail('must trigger only on workflow_dispatch, with no inputs');
+  if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (the job names its own)');
+  for (const key of ['env', 'defaults', 'concurrency']) if (doc && Object.hasOwn(doc, key)) fail(`no workflow-level ${key}`);
+  const jobs = doc?.jobs ?? {};
+  if (!drSame(Object.keys(jobs), ['check'])) fail('must have exactly one job, check');
+  const job = jobs.check ?? {};
+  if (job['runs-on'] !== 'ubuntu-latest') fail('job "check" runs on ubuntu-latest');
+  if (job.environment !== PAGES_ENVIRONMENT) fail(`job "check" runs in environment: ${PAGES_ENVIRONMENT} (its MS_STORE_* vars; the environment admits only main)`);
+  if (!drSame(job.permissions, { contents: 'read', 'id-token': 'write' })) fail('job "check" permissions must be exactly {"contents":"read","id-token":"write"}');
+  for (const key of ['env', 'if', 'needs', 'strategy', 'container', 'services', 'outputs', 'defaults', 'continue-on-error']) if (Object.hasOwn(job, key)) fail(`job "check" has no ${key}`);
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== 3) fail('job "check" has exactly three steps: checkout, setup-node, Check Store auth');
+  const [checkout, node, run] = steps;
+  if (!isCheckout(checkout) || !drSame(checkout.with, STORE_AUTH_CHECKOUT) || Object.keys(checkout).some((k) => !['uses', 'with'].includes(k))) {
+    fail(`the first step checks out only ${STORE_AUTH_CHECKOUT['sparse-checkout'].trim().split('\n').join(' and ')} (sparse, no cone), with persist-credentials: false`);
+  }
+  if (!String(node?.uses ?? '').startsWith('actions/setup-node@') || !drSame(node?.with, { 'node-version': 24 }) || Object.keys(node ?? {}).some((k) => !['uses', 'with'].includes(k))) fail('the second step is actions/setup-node with node-version: 24');
+  if (run?.name !== STORE_AUTH_CHECK_STEP || run?.run !== STORE_AUTH_CHECK_RUN || !drSame(run?.env, STORE_AUTH_CHECK_ENV) || Object.keys(run ?? {}).some((k) => !['name', 'run', 'env'].includes(k))) {
+    fail(`the third step, "${STORE_AUTH_CHECK_STEP}", runs exactly \`${STORE_AUTH_CHECK_RUN}\` with env exactly ${Object.keys(STORE_AUTH_CHECK_ENV).join(', ')} (vars, and the secret from secrets)`);
+  }
+  return problems;
+}
+
+/**
+ * Who can mint a Store credential, across every workflow (Task 5, ruling F1). `id-token: write` (a job-level grant, or
+ * write-all) only in the attestation jobs that already hold it and in the two Store jobs (store-auth-check.yml's check
+ * and Task 6's desktop-sign.yml store-submit); never at workflow level. MS_STORE_CLIENT_SECRET only in the step of
+ * STORE_SECRET_STEPS, never at job or workflow level. Every MS_STORE_* env key is its own name from vars (the secret
+ * from secrets), and only the known names exist. The script requests exactly the audience the federated credential
+ * names.
+ */
+export const ID_TOKEN_JOBS = Object.freeze([
+  'desktop-release.yml:build-linux',
+  'desktop-sign.yml:build-mac',
+  'desktop-sign.yml:build-win',
+  'desktop-sign.yml:store-submit',
+  'store-auth-check.yml:check',
+]);
+/** `file:job` -> the one step (by name) whose env may name MS_STORE_CLIENT_SECRET. Task 6 adds store-submit's step. */
+export const STORE_SECRET_STEPS = Object.freeze({ 'store-auth-check.yml:check': STORE_AUTH_CHECK_STEP });
+
+const grantsIdToken = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions['id-token'] === 'write');
+
+export function checkStoreCredentialsReach(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  const known = new Set([...MS_STORE_VARS, MS_STORE_SECRET]);
+  for (const file of files) {
+    let text, doc;
+    try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
+    const code = text.split('\n').map((line) => line.replace(/^\s*#.*$/, '')).join('\n');
+    for (const [, kind, name] of code.matchAll(/\b(vars|secrets)\s*\.\s*(MS_STORE_\w*)/g)) {
+      if (!known.has(name)) problems.push(`${file}: ${kind}.${name} is not a known Store name (${[...known].join(', ')})`);
+      else if ((name === MS_STORE_SECRET) !== (kind === 'secrets')) problems.push(`${file}: ${name} is read from ${kind}; the Store ids are vars and only ${MS_STORE_SECRET} is a secret`);
+    }
+    if (grantsIdToken(doc?.permissions)) problems.push(`${file}: the workflow grants id-token: write; only the jobs of ID_TOKEN_JOBS may, each in its own permissions`);
+    if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify({ ...doc, jobs: undefined }))) problems.push(`${file}: names ${MS_STORE_SECRET} at workflow level`);
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const at = `${file}:${name}`;
+      if (grantsIdToken(job?.permissions) && !ID_TOKEN_JOBS.includes(at)) problems.push(`${file}: job "${name}" grants id-token: write; only ${ID_TOKEN_JOBS.join(', ')} may`);
+      if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify({ ...job, steps: undefined }))) problems.push(`${file}: job "${name}" names ${MS_STORE_SECRET} outside a step`);
+      for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+        for (const [key, value] of Object.entries(step?.env ?? {})) {
+          if (!key.startsWith('MS_STORE_')) continue;
+          const want = `\${{ ${key === MS_STORE_SECRET ? 'secrets' : 'vars'}.${key} }}`;
+          if (!known.has(key) || value !== want) problems.push(`${file}: job "${name}" sets ${key} to something other than ${known.has(key) ? want : 'a known Store name'}`);
+        }
+        if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify(step ?? {})) && STORE_SECRET_STEPS[at] !== step?.name) {
+          problems.push(`${file}: job "${name}" step "${step?.name ?? step?.run ?? step?.uses}" names ${MS_STORE_SECRET}; only ${Object.entries(STORE_SECRET_STEPS).map(([j, s]) => `${j} "${s}"`).join(', ')} may`);
+        }
+      }
+    }
+  }
+  let script = '';
+  try { script = readFileSync(join(root, STORE_AUTH_SCRIPT), 'utf8'); } catch { problems.push(`${STORE_AUTH_SCRIPT}: missing`); }
+  if (script && !script.includes(`export const AUDIENCE = '${STORE_OIDC_AUDIENCE}';`)) problems.push(`${STORE_AUTH_SCRIPT}: must request the OIDC audience ${STORE_OIDC_AUDIENCE} (export const AUDIENCE)`);
+  return problems;
+}
+
+/**
  * `npm run ci:local` derives its jobs from server.yml (scripts/ci-local-plan.mjs): a job, step, action, service, `if:`
  * or expression it cannot map or explicitly skip fails here, so the local mirror cannot fall behind the workflow.
  */
@@ -2960,7 +3081,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

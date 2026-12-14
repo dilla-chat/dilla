@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -523,7 +523,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -1750,6 +1750,7 @@ const RELEASE_FILES = [
   ...readdirSync(join(REPO_ROOT, '.github', 'workflows')).map(name => `.github/workflows/${name}`),
   'scripts/ci-apt-install.sh',
   'scripts/ci-hdiutil.sh',
+  'scripts/msstore-auth.mjs',
   '.github/github-known-hosts',
 ];
 /** A temporary root holding the real files with `changes` (path -> text => text) applied. */
@@ -3190,7 +3191,7 @@ test('the pinned github.com host keys have GitHub\'s published SHA256 fingerprin
 // Security re-review of the deploy key: any job in desktop-release receives every secret of that environment.
 test('only the listed jobs enter desktop-release, by a literal name, and no workflow reads secrets by expression', () => {
   assert.deepEqual(checkSecretsReach(REPO_ROOT), []);
-  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages']);
+  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages', 'store-auth-check.yml:check']);
   const reach = (edits) => checkSecretsReach(workflowsRoot(edits));
   const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
   // Another job entering desktop-release, as a string, as { name }, or in another case.
@@ -3215,4 +3216,68 @@ test('only the listed jobs enter desktop-release, by a literal name, and no work
   assert.deepEqual(reach({ 'server.yml': addJob('  local:\n    uses: ./.github/workflows/x.yml\n') }).filter((p) => p.includes('reusable workflow')), []);
   // The CLI runs it.
   assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkSecretsReach\(root\)/);
+});
+
+// Windows Store plan, Task 5: the read-only Store auth proof and who can mint a Store credential (ruling F1).
+test('store-auth-check.yml: a dispatch in desktop-release with contents: read and id-token: write, one pinned step', () => {
+  assert.deepEqual(checkStoreAuthCheckWorkflow(REPO_ROOT), []);
+  const auth = (edit) => checkStoreAuthCheckWorkflow(workflowsRoot({ 'store-auth-check.yml': edit }));
+  const sub = (from, to) => (t) => t.replace(from, to);
+  assertReported(auth(sub('on: workflow_dispatch\n', 'on:\n  workflow_dispatch:\n  push:\n')), 'must trigger only on workflow_dispatch');
+  assertReported(auth(sub('on: workflow_dispatch\n', 'on:\n  workflow_dispatch:\n    inputs:\n      x:\n        type: string\n')), 'must trigger only on workflow_dispatch');
+  assertReported(auth(sub('permissions: {}\n', 'permissions: write-all\n')), 'the workflow permissions must be exactly {}');
+  assertReported(auth(sub('      contents: read\n      id-token: write\n', '      contents: write\n      id-token: write\n')), 'job "check" permissions must be exactly');
+  assertReported(auth(sub('      id-token: write\n', '      id-token: write\n      actions: read\n')), 'job "check" permissions must be exactly');
+  assertReported(auth(sub('    environment: desktop-release\n', '')), 'job "check" runs in environment: desktop-release');
+  assertReported(auth(sub('    runs-on: ubuntu-latest\n', '    runs-on: windows-latest\n')), 'job "check" runs on ubuntu-latest');
+  assertReported(auth(sub('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    env:\n      X: y\n')), 'job "check" has no env');
+  assertReported(auth(sub('          persist-credentials: false\n', '          persist-credentials: true\n')), 'the first step checks out only');
+  assertReported(auth(sub('            scripts/msstore-auth.mjs\n', '            scripts/\n')), 'the first step checks out only');
+  assertReported(auth(sub('          node-version: 24\n', '          node-version: 22\n')), 'the second step is actions/setup-node');
+  assertReported(auth(sub('        run: node scripts/msstore-auth.mjs check\n', '        run: node scripts/msstore-auth.mjs check; env\n')), 'the third step, "Check Store auth"');
+  assertReported(auth(sub('      - name: Check Store auth\n', '      - name: Check the Store\n')), 'the third step, "Check Store auth"');
+  assertReported(auth(sub('          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n', '')), 'the third step, "Check Store auth"');
+  assertReported(auth(sub('          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n', '          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n          GH_TOKEN: ${{ github.token }}\n')), 'the third step, "Check Store auth"');
+  assertReported(auth(sub('      - name: Check Store auth\n', '      - run: env\n      - name: Check Store auth\n')), 'exactly three steps');
+  assertReported(auth(sub('jobs:\n', 'jobs:\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n')), 'must have exactly one job, check');
+  assertReported(auth(sub('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1', 'actions/setup-node@v7')), 'must use a 40-hex commit SHA');
+  // It is one of the jobs that may enter desktop-release, and the CLI runs both checks.
+  assert.ok(DESKTOP_RELEASE_JOBS.includes('store-auth-check.yml:check'));
+  assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkStoreAuthCheckWorkflow\(root\), \.\.\.checkStoreCredentialsReach\(root\)/);
+});
+
+test('Store credentials: id-token only in the listed jobs, the secret only in one step, the names and the audience pinned', () => {
+  assert.deepEqual(checkStoreCredentialsReach(REPO_ROOT), []);
+  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
+  assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth' });
+  assert.deepEqual(MS_STORE_VARS, ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID', 'MS_STORE_SELLER_ID']);
+  assert.equal(MS_STORE_SECRET, 'MS_STORE_CLIENT_SECRET');
+  assert.equal(STORE_OIDC_AUDIENCE, 'api://AzureADTokenExchange');
+  const reach = (edits) => checkStoreCredentialsReach(workflowsRoot(edits));
+  const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
+  // The attestation jobs keep their id-token (F1): the real tree passes, and removing them from the list is caught.
+  assert.deepEqual(reach({}).filter((p) => p.includes('id-token')), []);
+  // id-token: write anywhere else: another job, write-all, or the workflow level.
+  assertReported(reach({ 'server.yml': addJob('  mint:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: write\n    steps:\n      - run: echo hi\n') }), 'server.yml: job "mint" grants id-token: write');
+  assertReported(reach({ 'server.yml': addJob('  mint:\n    runs-on: ubuntu-24.04\n    permissions: write-all\n    steps:\n      - run: echo hi\n') }), 'server.yml: job "mint" grants id-token: write');
+  assertReported(reach({ 'desktop-sign.yml': inJob('publish', '      contents: write\n', '      contents: write\n      id-token: write\n') }), 'desktop-sign.yml: job "publish" grants id-token: write');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('permissions: {}\n', 'permissions:\n  id-token: write\n') }), 'store-auth-check.yml: the workflow grants id-token: write');
+  // The secret in another step, another job, at job or workflow level.
+  const secretEnv = '          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n';
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('          node-version: 24\n', `          node-version: 24\n        env:\n${secretEnv}`) }), 'step "actions/setup-node');
+  assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check Store auth\n        run: echo "$S"\n        env:\n${secretEnv}`) }), 'server.yml: job "leak" step "Check Store auth" names MS_STORE_CLIENT_SECRET');
+  assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n    env:\n      S: \${{ secrets.MS_STORE_CLIENT_SECRET }}\n    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" names MS_STORE_CLIENT_SECRET outside a step');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('permissions: {}\n', 'permissions: {}\nenv:\n  S: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n') }), 'store-auth-check.yml: names MS_STORE_CLIENT_SECRET at workflow level');
+  // The names: a var read as a secret, the secret read as a var, an unknown name, a renamed env key.
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_TENANT_ID }}', '${{ secrets.MS_STORE_TENANT_ID }}') }), 'MS_STORE_TENANT_ID is read from secrets');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ secrets.MS_STORE_CLIENT_SECRET }}', '${{ vars.MS_STORE_CLIENT_SECRET }}') }), 'MS_STORE_CLIENT_SECRET is read from vars');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_PRODUCT_ID }}', '${{ vars.MS_STORE_APP_ID }}') }), 'vars.MS_STORE_APP_ID is not a known Store name');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_PRODUCT_ID }}', '${{ vars.MS_STORE_CLIENT_ID }}') }), 'sets MS_STORE_PRODUCT_ID to something other than ${{ vars.MS_STORE_PRODUCT_ID }}');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_TENANT_ID }}', "'0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9'") }), 'sets MS_STORE_TENANT_ID to something other than');
+  // The audience the script requests.
+  const root = workflowsRoot({});
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  assertReported(checkStoreCredentialsReach(root), 'scripts/msstore-auth.mjs: missing');
+  writeFileSync(join(root, 'scripts', 'msstore-auth.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'msstore-auth.mjs'), 'utf8').replace("'api://AzureADTokenExchange'", "'api://other'"));
+  assertReported(checkStoreCredentialsReach(root), 'must request the OIDC audience api://AzureADTokenExchange');
 });

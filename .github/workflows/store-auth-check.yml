@@ -1,0 +1,35 @@
+name: store auth check
+# The read-only proof of the Microsoft Store submission auth (Windows Store plan, Task 5): one Partner Center token,
+# federated first (GitHub OIDC -> Entra), the client secret only if federation is refused, and one GET of the app.
+# It prints only `token: federated|secret` and `app: readable|unlinked` (or one ::notice skip line) and changes
+# nothing in Partner Center. Run by hand on main once the Entra app is linked in Partner Center; the desktop-release
+# environment admits only main. Pinned by checkStoreAuthCheckWorkflow in scripts/check-ci-workflow.mjs.
+on: workflow_dispatch
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: desktop-release
+    # id-token: write lets the job ask GitHub for the OIDC token Entra exchanges; contents: read checks the script out.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/msstore-auth.mjs
+            clients/desktop/packaging/windows/store-identity.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Check Store auth
+        run: node scripts/msstore-auth.mjs check
+        env:
+          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}
+          MS_STORE_CLIENT_ID: ${{ vars.MS_STORE_CLIENT_ID }}
+          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
