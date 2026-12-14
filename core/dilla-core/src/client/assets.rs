@@ -35,6 +35,11 @@ pub(super) mod snapshot;
 
 /// The client's refusal of a name the catalog already holds (spec § 3 rule 5).
 pub(crate) const E_ASSET_NAME_TAKEN: &str = "E_ASSET_NAME_TAKEN";
+/// The client's refusal of its own add whose record every receiver would refuse under the strict
+/// add-time key rule (`key_verdict`, `added_at <= created_ts`, no skew window): most often this
+/// device's clock ran ahead when it enrolled. The add is not sent, or not kept, and the caller
+/// deletes the reference (final review I2).
+pub(crate) const E_ASSET_CLOCK: &str = "E_ASSET_CLOCK";
 /// The `app_meta` key of the dropped-record debug counter (8 bytes, big-endian).
 pub(crate) const ASSET_DROPPED: &str = "asset_dropped";
 /// At most this many records wait per community; a flood beyond it is dropped.
@@ -257,6 +262,28 @@ fn key_verdict<'a>(
         (true, true) => KeyVerdict::Valid,
         (true, false) => KeyVerdict::Invalid,
     }
+}
+
+/// Final review I2: the strict key check every receiver runs (`key_verdict`), run by the uploader on
+/// its own signed record against its own accepted device list, so a sound can never be visible to its
+/// uploader alone. True when receivers would refuse it. A list this device cannot read decides
+/// nothing here (false): receivers then judge it as they would any other record.
+fn own_record_refused(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+    record: &AssetRecord,
+    created_ts: u64,
+) -> Result<bool, StorageError> {
+    let Some(raw) = schema::meta_get(c, schema::IDENTITY)? else {
+        return Ok(false);
+    };
+    let Ok(identity) = super::identity::IdentityRecord::decode(&raw) else {
+        return Ok(false);
+    };
+    let Ok(list) = DeviceList::decode(&identity.device_list) else {
+        return Ok(false);
+    };
+    Ok(key_verdict([&list], community, record, created_ts) == KeyVerdict::Invalid)
 }
 
 fn reference(
@@ -1190,7 +1217,10 @@ impl ClientCore {
     /// Signs the prepared record and encrypts its add (op 0) into the community's assets group:
     /// `[group_id, upload_body]`, the body `[epoch, private_message, 5]` of `POST …/message`. The
     /// send gate is text groups' (`trust::send_block`, unchanged): a member leaf with a failed or
-    /// changed-key verdict refuses with its code; a pending one does not.
+    /// changed-key verdict refuses with its code; a pending one does not. When the reference list
+    /// already holds the reference, the record must pass the receivers' strict key check at its
+    /// `created_ts` (`E_ASSET_CLOCK` otherwise, and nothing is sent; the caller deletes the
+    /// reference).
     pub fn asset_send_add(&mut self, asset_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         let own = self.own()?;
         let (community, bytes, sent): ([u8; 16], Vec<u8>, i64) = self
@@ -1220,6 +1250,18 @@ impl ClientCore {
             &crate::assets::signing_bytes(&community, &record),
         )
         .map_err(|_| ClientError::new(super::error::E_CORE_MLS, "signing failed"))?;
+        let refused = self.read(|c| {
+            Ok(match reference(c, &community, &record.blob_id)? {
+                Some(r) => own_record_refused(c, &community, &record, r.created_ts)?,
+                None => false,
+            })
+        })?;
+        if refused {
+            return Err(ClientError::new(
+                E_ASSET_CLOCK,
+                "receivers would refuse the record's key at its reference time",
+            ));
+        }
         let signed = record.encode();
         let id = *asset_id;
         self.assets_upload(&community, &AssetOp::Add(record), move |c| {
@@ -1232,7 +1274,12 @@ impl ClientCore {
     }
 
     /// The add's `POST …/message` answered `response` (`[seq, franking_tag, recv_ts]`): the own
-    /// record enters the catalog and its outbox entry is marked sent.
+    /// record enters the catalog and its outbox entry is marked sent. The record must first pass the
+    /// receivers' strict key check at the reference's `created_ts` (at `recv_ts` when the list does
+    /// not hold the reference yet): otherwise every other member would refuse it, so it does not
+    /// enter the catalog either, its outbox entry stays unsent, and the answer is `E_ASSET_CLOCK`
+    /// (final review I2). The caller deletes the reference; failing that, the outbox's next retry
+    /// refuses again and asks for the delete (`assets_due` action 4).
     pub fn asset_send_confirm(
         &mut self,
         asset_id: &[u8; 16],
@@ -1270,6 +1317,12 @@ impl ClientCore {
                 if !held {
                     let created_ts = reference(c, &community, &record.blob_id)?
                         .map_or(response.recv_ts, |r| r.created_ts);
+                    if own_record_refused(c, &community, &record, created_ts)? {
+                        return Ok(Err(ClientError::new(
+                            E_ASSET_CLOCK,
+                            "receivers would refuse the record's key at its reference time",
+                        )));
+                    }
                     insert_entry(c, &community, &record, &own.user_id, created_ts)?;
                 }
                 c.execute(

@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 
-use dilla_client::features::soundboard::{AssetId, NOTICE_FOR, name_key};
+use dilla_client::features::soundboard::{AssetId, NOTICE_FOR, RemoveError, name_key};
 use dilla_client::state::soundboard::{PlayNotice, SoundEntry};
 use dilla_client::state::{AppState, CommunityId};
 use dilla_desktop_ui::IconName;
@@ -1139,10 +1139,10 @@ fn confirm_remove(w: WindowId, cx: &mut App) {
                         cx,
                     );
                 }
-                Err(_) => {
+                Err(e) => {
                     if let Some(r) = ui_mut(w, cx).remove.as_mut() {
                         r.busy = false;
-                        r.error = Some(t("privateResult.failed").to_owned());
+                        r.error = Some(remove_error_text(e));
                     }
                 }
             }
@@ -1150,6 +1150,14 @@ fn confirm_remove(w: WindowId, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The words of a failed removal: a refused one (403) has its own line (Task 10 M1), anything else the generic one.
+pub fn remove_error_text(e: RemoveError) -> String {
+    match e {
+        RemoveError::Forbidden => t("soundboard.remove.forbidden").to_owned(),
+        RemoveError::Other => t("privateResult.failed").to_owned(),
+    }
 }
 
 fn remove_dialog(w: WindowId, server: &str, cx: &App) -> Option<AnyElement> {

@@ -902,13 +902,42 @@ fn limit_error_keeps_the_dialog_with_its_message(cx: &mut TestAppContext) {
     assert!(
         r.ops()
             .iter()
-            .any(|o| matches!(o, Op::Add { name, duration_ms, icon } if name == "tone" && *duration_ms == 10_000 && icon == "volume-2"))
+            .any(|o| matches!(o, Op::Add { name, duration_ms, icon } if name == "tone" && *duration_ms == 10_000 && icon == "megaphone"))
     );
     assert!(r.has("add-sound-dialog"), "the dialog stays");
     assert!(r.has("add-sound-error"));
     assert!(r.named("This server already has 48 sounds."));
     assert_eq!(r.selection(), (0, 10_000), "what was entered stays");
     assert!(!r.ui(|u| u.add.as_ref().unwrap().adding));
+}
+
+/// Final review I2: an add refused because this device's clock ran ahead keeps the dialog with the clock line.
+#[gpui::test]
+fn clock_error_keeps_the_dialog_with_the_clock_line(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), true));
+    r.sounds.add.set(Err(AddError::Clock));
+    r.open_add();
+    r.load("tone.ogg", tone_ogg());
+    r.click("add-sound-submit");
+    assert!(r.has("add-sound-dialog"), "the dialog stays");
+    assert!(r.has("add-sound-error"));
+    assert!(r.named(
+        "This device’s clock was ahead when it signed in, so the sound wasn’t added. Check the clock, then try again later."
+    ));
+}
+
+/// Task 12 M1 (add-sound.png): the header's close button closes the dialog, as Cancel does, and nothing is added. A
+/// new sound starts with the megaphone.
+#[gpui::test]
+fn the_header_close_button_closes_the_add_dialog(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), true));
+    r.open_add();
+    assert!(r.has("add-sound-close"));
+    r.load("tone.ogg", tone_ogg());
+    assert_eq!(r.ui(|u| u.add.as_ref().unwrap().icon), "megaphone");
+    r.click("add-sound-close");
+    assert!(!r.has("add-sound-dialog"));
+    assert!(!r.ops().iter().any(|o| matches!(o, Op::Add { .. })));
 }
 
 /// Added: the dialog closes, the picker is open again with the new sound flashed once, and a toast says so.
@@ -986,7 +1015,7 @@ fn icon_popover_arrows_enter_esc(cx: &mut TestAppContext) {
     let mut r = rig(cx, state(sounds(), true));
     r.open_add();
     r.load("tone.ogg", tone_ogg());
-    assert_eq!(r.ui(|u| u.add.as_ref().unwrap().icon), "volume-2");
+    assert_eq!(r.ui(|u| u.add.as_ref().unwrap().icon), "megaphone");
     r.click("add-sound-icon");
     assert!(r.has("add-sound-icon-popover"));
     assert!(r.has("add-sound-icon-check"), "24 icons");
@@ -1137,7 +1166,8 @@ fn confirming_remove_stops_a_playing_sound_and_toasts(cx: &mut TestAppContext) {
     assert_eq!(r.toast().as_deref(), Some("Removed applause"));
 }
 
-/// A failed removal keeps the dialog, with the error line under the body.
+/// A failed removal keeps the dialog, with the error line under the body: a refused one (403) says so in its own line
+/// (Task 10 M1), any other failure the generic one.
 #[gpui::test]
 fn a_failed_remove_keeps_the_dialog_with_its_error(cx: &mut TestAppContext) {
     let mut r = rig(cx, state(sounds(), true));
@@ -1148,8 +1178,17 @@ fn a_failed_remove_keeps_the_dialog_with_its_error(cx: &mut TestAppContext) {
     r.click("soundboard-remove-confirm");
     assert_eq!(r.ops(), vec![Op::Remove(asset(3))]);
     assert!(r.has("soundboard-remove-confirm"), "the dialog stays");
-    assert!(r.named("That didn’t work. Try again."));
+    assert!(r.named("You can no longer remove this sound."));
+    assert!(!r.named("That didn’t work. Try again."));
     assert!(r.toast().is_none());
+
+    let mut r = rig(cx, state(sounds(), true));
+    r.sounds.remove.set(Err(RemoveError::Other));
+    r.open();
+    r.right_click("soundboard-tile-3");
+    r.click("menu-item-soundboard-menu-remove");
+    r.click("soundboard-remove-confirm");
+    assert!(r.named("That didn’t work. Try again."));
 }
 
 /// Review M2: a removal that fails leaves this device's own playing copy playing.

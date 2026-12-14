@@ -883,6 +883,87 @@ fn send_gate_blocks_on_failed_or_changed_leaf_not_on_pending() {
     assert_eq!(code(alice.core.asset_send_add(&asset_id)), "E_UMK_CHANGED");
 }
 
+/// Alice's own confirmed reference, created at `created_ts` (her device was added at NOW).
+fn own_ref(alice: &Core, blob_id: [u8; 32], created_ts: u64) -> Ref {
+    Ref {
+        blob_id,
+        user: alice.user,
+        device: alice.device,
+        created_ts,
+        confirmed: true,
+    }
+}
+
+/// Final review I2: the uploader runs the receivers' strict key check on its own record. A
+/// reference created before this device's `added_at` (a clock that ran ahead at enrolment) makes
+/// `asset_send_add` refuse with `E_ASSET_CLOCK` and send nothing; at `added_at` exactly it passes
+/// (no skew window either way).
+#[test]
+fn own_add_refused_when_receivers_would_refuse_its_key() {
+    let (_, mut relay, mut alice, _bob) = alice_and_raw_bob();
+    let (asset_id, blob_id, _) = prepare(&mut alice, "Tada").expect("prepare");
+    let own = own_ref(&alice, blob_id, NOW - 1);
+    ingest_refs(&mut alice, &[own]);
+    let before = relay.messages.len();
+    assert_eq!(code(alice.core.asset_send_add(&asset_id)), "E_ASSET_CLOCK");
+    assert_eq!(relay.messages.len(), before, "nothing was sent");
+    assert!(ids(&alice).is_empty());
+    // The unsent add is still there for the caller to discard once the reference is deleted.
+    assert!(alice.core.asset_discard(&asset_id).unwrap());
+
+    let (asset_id, blob_id, _) = prepare(&mut alice, "Horn").expect("prepare");
+    let own = own_ref(&alice, blob_id, NOW);
+    ingest_refs(&mut alice, &[own]);
+    let upload = alice
+        .core
+        .asset_send_add(&asset_id)
+        .expect("added_at == created_ts passes");
+    let body = decode_strict(&upload, |d| {
+        d.array(2)?;
+        d.bytes_exact::<16>()?;
+        Ok(d.bytes()?.to_vec())
+    })
+    .expect("upload shape");
+    let answer = relay.post_message(alice.device, &body).expect("posted");
+    alice
+        .core
+        .asset_send_confirm(&asset_id, &answer)
+        .expect("confirm");
+    assert_eq!(ids(&alice), vec![asset_id]);
+}
+
+/// Final review I2, at confirm: the reference list arrived only after the add was sealed, and
+/// receivers will refuse the record. The confirm refuses with `E_ASSET_CLOCK`, the record stays out
+/// of the uploader's catalog, and the outbox entry stays unsent (for the caller's discard, or the
+/// outbox's delete of the reference).
+#[test]
+fn own_confirm_refused_when_receivers_would_refuse_its_key() {
+    let (_, mut relay, mut alice, _bob) = alice_and_raw_bob();
+    let (asset_id, blob_id, _) = prepare(&mut alice, "Tada").expect("prepare");
+    let upload = alice
+        .core
+        .asset_send_add(&asset_id)
+        .expect("no reference held yet");
+    let body = decode_strict(&upload, |d| {
+        d.array(2)?;
+        d.bytes_exact::<16>()?;
+        Ok(d.bytes()?.to_vec())
+    })
+    .expect("upload shape");
+    let answer = relay.post_message(alice.device, &body).expect("posted");
+    let own = own_ref(&alice, blob_id, NOW - 5);
+    ingest_refs(&mut alice, &[own]);
+    assert_eq!(
+        code(alice.core.asset_send_confirm(&asset_id, &answer)),
+        "E_ASSET_CLOCK"
+    );
+    assert!(
+        ids(&alice).is_empty(),
+        "never visible to the uploader alone"
+    );
+    assert!(alice.core.asset_discard(&asset_id).unwrap(), "still unsent");
+}
+
 /// A sender whose credential says Bot, or whose account the instance attests as a Bot, never adds
 /// an asset.
 #[test]

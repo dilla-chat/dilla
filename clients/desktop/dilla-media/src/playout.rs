@@ -42,9 +42,12 @@ use crate::{MediaEvent, Side};
 /// The most a source may queue: 200 ms. A source that delivers faster than the device plays (a
 /// burst after a stall) loses its oldest samples instead of adding delay.
 const MAX_QUEUED: usize = RATE as usize / 5;
-/// How many remote sources can play at once; one more is dropped with a warning. The soundboard skips a sound when
-/// [`PlayoutSink::sources`] reaches it.
+/// How many remote sources can play at once; one more is dropped with a warning.
 pub const SLOTS: usize = 16;
+/// How many of the [`SLOTS`] only voices may take (final review M3): a sound takes a slot only while fewer than
+/// `SLOTS - VOICE_RESERVE` sources play ([`PlayoutSink::has_free_sound_slot`]), so a voice that arrives after sounds
+/// filled their share still plays.
+pub const VOICE_RESERVE: usize = 4;
 /// The mixing step: the callback works in chunks of this size on the stack.
 const CHUNK: usize = 1024;
 /// How often the worker moves the render reference into the APM and reads the stream's latency.
@@ -221,6 +224,17 @@ impl PlayoutSink {
             !keys.slots.values().any(|u| *u == i)
                 && !self.pool.slots[i].clear.load(Ordering::Acquire)
         })
+    }
+
+    /// Whether a new sound may take a slot now: a slot is free ([`has_free_slot`](Self::has_free_slot)) and fewer than
+    /// `SLOTS - VOICE_RESERVE` sources hold one, so the last [`VOICE_RESERVE`] stay for voices.
+    pub fn has_free_sound_slot(&self) -> bool {
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        keys.slots.len() < SLOTS - VOICE_RESERVE
+            && (0..SLOTS).any(|i| {
+                !keys.slots.values().any(|u| *u == i)
+                    && !self.pool.slots[i].clear.load(Ordering::Acquire)
+            })
     }
 
     /// Forgets a source (its track ended): its slot is emptied by the device callback and then
@@ -755,6 +769,24 @@ mod tests {
         assert!(!sink.has_free_slot(), "the callback has not emptied it yet");
         sink.mix(&mut [0; 4]);
         assert!(sink.has_free_slot());
+    }
+
+    /// Final review M3: sounds stop taking slots at `SLOTS - VOICE_RESERVE` sources, and a voice still gets one of the
+    /// reserved slots.
+    #[test]
+    fn sounds_leave_the_reserve_to_voices() {
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS - VOICE_RESERVE - 1 {
+            sink.push(&format!("s{i}"), &[0; 4]);
+        }
+        assert!(sink.has_free_sound_slot());
+        sink.push("sound:last", &[0; 4]);
+        assert!(!sink.has_free_sound_slot(), "the sound share is full");
+        assert!(sink.has_free_slot(), "the reserve is still free");
+        for i in 0..VOICE_RESERVE {
+            sink.push(&format!("voice{i}"), &[0; 4]);
+        }
+        assert_eq!(sink.sources(), SLOTS, "voices take the reserve");
     }
 
     /// Fix round 1 (I1): a source refused for want of a slot is said, but never named: a sound's key carries a user

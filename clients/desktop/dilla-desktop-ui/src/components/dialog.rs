@@ -178,6 +178,7 @@ pub struct Dialog {
     title: SharedString,
     kind: DialogKind,
     lead: Option<AnyElement>,
+    trail: Option<AnyElement>,
     description: Option<AnyElement>,
     body: Option<AnyElement>,
     footer: Vec<AnyElement>,
@@ -211,6 +212,7 @@ impl Dialog {
             title: title.into(),
             kind: DialogKind::Form,
             lead: None,
+            trail: None,
             description: None,
             body: None,
             footer: Vec::new(),
@@ -260,6 +262,12 @@ impl Dialog {
     /// Drawn left of the title (a confirmation's avatar).
     pub fn lead(mut self, lead: impl IntoElement) -> Self {
         self.lead = Some(lead.into_any_element());
+        self
+    }
+
+    /// Drawn right of the title, at the head's end (a form dialog's header close button).
+    pub fn trail(mut self, trail: impl IntoElement) -> Self {
+        self.trail = Some(trail.into_any_element());
         self
     }
 
@@ -427,6 +435,9 @@ impl RenderOnce for Dialog {
                 )
                 .children(self.description),
         );
+        if let Some(trail) = self.trail {
+            head = head.child(div().flex_none().self_start().child(trail));
+        }
 
         let mut footer = div().flex().items_center().justify_end().gap(px(8.0));
         footer = if confirm {

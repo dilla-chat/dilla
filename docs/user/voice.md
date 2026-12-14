@@ -460,15 +460,16 @@ play).
 
 - **Who may do what.** Two permissions in the server's roles, both on for everyone at first. **Use soundboard** lets a
   person play sounds; it is set per channel, like Speak. **Manage sounds** lets a person add sounds and remove any
-  sound. A sound's uploader can always remove their own.
+  sound. A sound's uploader can also remove their own, unless they are under a timeout.
 - **Removing a sound.** Right-click a tile, or press Shift+F10 on it, for its menu: Favourite, Preview and **Remove
   sound**, which asks you to confirm ("It is removed for everyone in {server}. This can’t be undone.").
 - **The limit.** A server holds 48 sounds. At 48 the picker says so, and **Add sound** is off until someone removes one.
-- **Sounds are on their way.** The sounds are end-to-end encrypted and travel between members, not through the server.
-  When you join a server or open dilla after a while, the picker may say "Sounds are on their way. They arrive when
+- **Sounds are on their way.** The sounds are end-to-end encrypted: the server stores them but cannot play them, and
+  the keys travel between members. When you join a server or open dilla after a while, the picker may say "Sounds are on their way. They arrive when
   another member is online." and fill up when another member's dilla answers.
-- **Muted or timed out.** A server mute stops your sounds, and one that is already playing stops at once. A member
-  under a timeout cannot add or remove sounds.
+- **Muted, deafened or timed out.** A moderator's server mute or server deafen stops your sounds: one that is already
+  playing stops at once, and you cannot play another until it is lifted. A member under a timeout cannot play, add or
+  remove sounds, their own included.
 
 ## Sounds
 

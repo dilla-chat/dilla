@@ -30,6 +30,16 @@ fn sound(name: &str) -> NewSound {
 
 /// `host` with alice (the owner) and bob in one community with a voice channel, `room`.
 async fn people(tag: &'static str, sfu: bool) -> (Host, Person, Person, CommunityId) {
+    people_with(tag, sfu, true).await
+}
+
+/// [`people`]; `advance` false leaves the host's clock before the sign-ups, as a device whose clock ran ahead when it
+/// enrolled sees it: its device-list entry is dated after every reference it makes.
+async fn people_with(
+    tag: &'static str,
+    sfu: bool,
+    advance: bool,
+) -> (Host, Person, Person, CommunityId) {
     let host = tokio::task::spawn_blocking(move || {
         if sfu {
             start_sfu_host(tag)
@@ -44,7 +54,9 @@ async fn people(tag: &'static str, sfu: bool) -> (Host, Person, Person, Communit
     let bob = sign_up(&host, &invite, "bob", "bob", tag).await;
     tokio::task::spawn_blocking(move || {
         let c = community_with(&host, &alice, "sounds", &[&bob], &[(1, "room", None)]);
-        past_sign_ups(&host);
+        if advance {
+            past_sign_ups(&host);
+        }
         clear_session(&alice);
         clear_session(&bob);
         (host, alice, bob, CommunityId(c))
@@ -146,6 +158,41 @@ async fn add_then_other_online_device_has_entry_and_clip() {
         b.soundboard().add(c, sound(" HORN ")).await,
         Err(AddError::NameTaken)
     );
+}
+
+/// Final review I2 and M4: bob's device entry is dated after the reference his add makes (his clock ran ahead when he
+/// signed in), so every other member would refuse the record. The add is refused as [`AddError::Clock`] before
+/// anything is sent, the reference is deleted (no live reference on either device, no entry anywhere) and the unsent
+/// add with it: once the clocks agree, the same name adds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn clock_ahead_add_is_refused_and_leaves_nothing() {
+    let (host, alice, bob, c) = people_with("sb-clock", false, false).await;
+    let a = start(&alice).await;
+    catalog_read(&a, c).await;
+    let b = start(&bob).await;
+    catalog_read(&b, c).await;
+    assert_eq!(
+        b.soundboard().add(c, sound("horn")).await,
+        Err(AddError::Clock)
+    );
+    for (who, client) in [("alice", &a), ("bob", &b)] {
+        wait_for(client, WAIT, &format!("{who} holds no reference"), |s| {
+            s.soundboard
+                .catalogs
+                .get(&c)
+                .is_some_and(|k| k.entries.is_empty() && k.live_refs == 0)
+        })
+        .await;
+    }
+    // The clocks agree again (the host is borrowed, not moved: dropping it stops dillad).
+    tokio::task::block_in_place(|| past_sign_ups(&host));
+    let asset = b
+        .soundboard()
+        .add(c, sound("horn"))
+        .await
+        .expect("the name is free again and the add lands");
+    cached(&a, c, asset).await;
 }
 
 /// Carried item (a): a member who joins the community after a sound was added, and a newly enrolled device, get no

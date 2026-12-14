@@ -25,6 +25,7 @@ use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
+use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::icon::Icon;
 use dilla_desktop_ui::metrics::{focus_ring, shadow_menu};
@@ -71,10 +72,11 @@ pub const ICONS: [&str; 24] = [
     "check",
 ];
 
-/// A new sound's icon, and what a tile shows for an icon it does not know.
-pub const DEFAULT_ICON: &str = "volume-2";
+/// A new sound's icon: the megaphone, the picker's first (docs/design/signal/voice-panel/png/add-sound.png).
+pub const DEFAULT_ICON: &str = "megaphone";
 
-/// The icon named `name`, or the speaker for a name that is not one of the app's icons.
+/// The icon named `name`, or the speaker for a name that is not one of the app's icons (what a tile shows for an icon
+/// it does not know).
 pub fn icon_of(name: &str) -> IconName {
     IconName::ALL
         .iter()
@@ -526,6 +528,7 @@ pub fn add_error_text(e: AddError, name: &str) -> String {
         AddError::TooLarge => t("soundboard.add.tooLarge").to_owned(),
         AddError::Forbidden => t("soundboard.add.forbidden").to_owned(),
         AddError::NameTaken => tf("soundboard.add.taken", &[("name", name)]),
+        AddError::Clock => t("soundboard.add.clock").to_owned(),
         AddError::Blocked(_) | AddError::Other => t("privateResult.failed").to_owned(),
     }
 }
@@ -734,6 +737,15 @@ pub fn draw(
         .can_close(!adding)
         .initial_focus(initial)
         .description(lead)
+        // The header close button (add-sound.png): closes as Cancel and Escape do, and not while adding.
+        .trail(
+            div().debug_selector(|| "add-sound-close".to_owned()).child(
+                IconButton::new("add-sound-close-button", IconName::X, t("dialog.close"))
+                    .size(IconButtonSize::S28)
+                    .disabled(adding)
+                    .on_click(move |_, _, cx| close(w, cx)),
+            ),
+        )
         .body(body)
         .footer(
             div()

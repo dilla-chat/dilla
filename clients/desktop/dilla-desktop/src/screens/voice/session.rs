@@ -539,10 +539,11 @@ impl SoundFeeder {
                 if samples.is_empty() {
                     return;
                 }
-                // Sounds take free slots and never evict a voice: with none free the play is skipped. A replace waits
-                // for the slot its predecessor gives back (the speaker empties it within a callback), and then starts
-                // from its first sample.
-                if !replacing && !self.sink.has_free_slot() {
+                // Sounds take free slots and never evict a voice, and leave the last `VOICE_RESERVE` slots to voices
+                // (final review M3): with none for them the play is skipped. A replace waits for the slot its
+                // predecessor gives back (the speaker empties it within a callback), and then starts from its first
+                // sample.
+                if !replacing && !self.sink.has_free_sound_slot() {
                     log::info!("soundboard: a sound was skipped: no free playout slot");
                     return;
                 }
@@ -587,7 +588,7 @@ impl SoundFeeder {
         self.sounds.retain(|source, feed| {
             let started = match feed.started {
                 Some(started) => started,
-                None if sink.has_free_slot() => {
+                None if sink.has_free_sound_slot() => {
                     sink.group(source, SOUND_GROUP);
                     *feed.started.insert(now)
                 }
@@ -4771,17 +4772,37 @@ mod soundboard_feed {
 
     /// Fix round 1 (I1): a replace in a full sink. The user's own slot is being emptied by the speaker, so no slot is
     /// free at the press: the new sound waits for the slot rather than losing its first frames, and starts from its
-    /// first sample once the speaker has emptied it.
+    /// first sample once the speaker has emptied it. (Since final review M3 the sink is full of voices and of slots
+    /// still being emptied, as the sound share stops at `SLOTS - VOICE_RESERVE` sources.)
     #[test]
     fn a_replace_in_a_full_sink_starts_the_new_sound_from_its_first_sample() {
+        use dilla_media::playout::{SLOTS, VOICE_RESERVE};
         let (sink, _) = PlayoutSink::recording();
-        for i in 0..dilla_media::playout::SLOTS - 1 {
+        let share = SLOTS - VOICE_RESERVE;
+        // Voices and five sounds fill the sound share; four of the sounds stop (their slots still being emptied) and
+        // four more voices take the free slots.
+        for i in 0..share - 5 {
             sink.push(&format!("voice{i}"), &[0; 10]);
         }
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.apply(play("sound:a", 48_000), t0);
-        assert_eq!(sink.sources(), dilla_media::playout::SLOTS);
+        for s in ["a", "b", "c", "d", "e"] {
+            feeder.apply(play(&format!("sound:{s}"), 48_000), t0);
+        }
+        assert_eq!(sink.sources(), share);
+        for s in ["b", "c", "d", "e"] {
+            feeder.apply(
+                SoundCommand::Stop {
+                    source: format!("sound:{s}"),
+                },
+                t0,
+            );
+        }
+        for i in 0..VOICE_RESERVE {
+            sink.push(&format!("late{i}"), &[0; 10]);
+        }
+        assert_eq!(sink.sources(), share);
+        assert!(!sink.has_free_slot(), "every slot is held or being emptied");
         let ramp: Arc<[i16]> = (0..48_000).map(|i| (i % 30_000) as i16).collect();
         feeder.apply(
             SoundCommand::Play {
@@ -4907,6 +4928,32 @@ mod soundboard_feed {
         assert_eq!(sink.sources(), 0);
     }
 
+    /// Final review M3: sounds fill only their share; a voice that arrives after them still plays, and a further sound
+    /// is skipped rather than take a voice's slot.
+    #[test]
+    fn a_voice_after_sounds_filled_their_share_still_plays() {
+        use dilla_media::playout::{SLOTS, VOICE_RESERVE};
+        let (sink, recorder) = PlayoutSink::recording();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let now = Instant::now();
+        for i in 0..SLOTS {
+            feeder.apply(play(&format!("sound:{i}"), 48_000), now);
+        }
+        assert_eq!(
+            sink.sources(),
+            SLOTS - VOICE_RESERVE,
+            "sounds stop at their share"
+        );
+        for i in 0..VOICE_RESERVE {
+            sink.push(&format!("voice{i}"), &[700; 10]);
+        }
+        assert_eq!(sink.sources(), SLOTS, "every late voice got a slot");
+        // A sound pressed now is skipped: it never reaches the sink.
+        let before = recorder.calls().len();
+        feeder.apply(play("sound:late", 48_000), now);
+        assert_eq!(recorder.calls().len(), before);
+    }
+
     #[test]
     fn no_free_slot_skips() {
         let (sink, recorder) = PlayoutSink::recording();
@@ -4920,8 +4967,15 @@ mod soundboard_feed {
         assert!(feeder.is_idle());
         // A voice is never evicted for it.
         assert_eq!(sink.sources(), dilla_media::playout::SLOTS);
-        // With a slot free again (the speaker emptied it), the next play plays.
+        // One slot free is not enough: the last `VOICE_RESERVE` stay for voices (final review M3).
         sink.remove("voice0");
+        sink.mix(&mut [0; 16]);
+        feeder.apply(play("sound:a", 4_800), Instant::now());
+        assert!(feeder.is_idle());
+        // Below the sound share again (the speaker emptied the slots), the next play plays.
+        for i in 1..=dilla_media::playout::VOICE_RESERVE {
+            sink.remove(&format!("voice{i}"));
+        }
         sink.mix(&mut [0; 16]);
         feeder.apply(play("sound:a", 4_800), Instant::now());
         assert!(!feeder.is_idle());

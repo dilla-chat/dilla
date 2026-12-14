@@ -1267,6 +1267,45 @@ fn unsent_add_retried_then_reference_deleted_after_24h() {
     );
 }
 
+/// Final review I2: an unsent add whose retry receivers would refuse (its reference predates this
+/// device's `added_at`) is never sent: the outbox drops it and asks for the reference's delete
+/// (action 4) at once, not after 24 h.
+#[test]
+fn unsent_add_refused_by_the_key_check_deletes_its_reference() {
+    let (_, _relay, mut alice, _bob, _) = trusted();
+    let prepared = alice
+        .core
+        .asset_prepare_sound(&COMMUNITY, &[0x5a; 4_000], "Tada", "bell", 900, NOW * 1_000)
+        .expect("asset_prepare_sound");
+    let blob_id = decode_strict(&prepared, |d| {
+        d.array(3)?;
+        d.bytes_exact::<16>()?;
+        let blob = d.bytes_exact::<32>()?;
+        d.bytes()?;
+        Ok(blob)
+    })
+    .expect("prepare shape");
+    let own = Ref {
+        blob_id,
+        user: alice.user,
+        device: alice.device,
+        created_ts: NOW - 1,
+    };
+    ingest_refs(&mut alice, &[own]);
+    let out = due(&mut alice, NOW * 1_000 + 61_000);
+    let outbox: Vec<&Due> = out.iter().filter(|d| d.action >= 3).collect();
+    assert_eq!(outbox.len(), 1, "{out:?}");
+    assert_eq!(outbox[0].action, 4);
+    assert!(outbox[0].uploads.is_none());
+    assert_eq!(outbox[0].data.as_deref(), Some(blob_id.as_slice()));
+    assert!(
+        due(&mut alice, NOW * 1_000 + 122_000)
+            .iter()
+            .all(|d| d.action < 3),
+        "the outbox entry is gone"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Task 2 review m1: a joiner reaches a complete catalog of records from departed devices.
 

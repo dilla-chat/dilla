@@ -106,13 +106,14 @@ preview when the waveform has focus; Enter in the name field adds when it can.
 
 ## Not designed yet
 
-Items 1 to 4 and 6 were decided in the 2026-12-13 spec, `2026-12-13-server-assets-and-soundboard-design.md`: the
-encrypted shared asset and local playback, the limits (10 seconds, 24-character names, 48 sounds, MP3, OGG, WAV or
-FLAC), the two permissions (Manage sounds and Use soundboard), the cooldown and the server mute, and sounds from other
-servers being out of scope.
+The other open questions this list once held were decided in the 2026-12-13 spec,
+`2026-12-13-server-assets-and-soundboard-design.md`, and are no longer listed here: the encrypted shared asset and
+local playback, the limits (10 seconds, 24-character names, 48 sounds, MP3, OGG, WAV or FLAC), the two permissions
+(Manage sounds and Use soundboard), the cooldown and the server mute, and sounds from other servers being out of scope.
+One question is left:
 
-5. **Renaming and removing a sound.** Removing is designed (Jonas, 2026-12-13): a menu on the tile, opened by
-   right-click or Shift+F10, with Favourite or Unfavourite, Preview and "Remove sound" (to the sound's uploader and to
-   holders of Manage sounds). "Remove sound" asks "Remove {name}?" with "It is removed for everyone in {server}. This
-   can’t be undone." and the buttons Cancel and "Remove sound". Renaming a sound and changing its icon are not designed
-   yet.
+- **Renaming and removing a sound.** Removing is designed (Jonas, 2026-12-13): a menu on the tile, opened by
+  right-click or Shift+F10, with Favourite or Unfavourite, Preview and "Remove sound" (to the sound's uploader and to
+  holders of Manage sounds). "Remove sound" asks "Remove {name}?" with "It is removed for everyone in {server}. This
+  can’t be undone." and the buttons Cancel and "Remove sound". Renaming a sound and changing its icon are not designed
+  yet.

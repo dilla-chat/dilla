@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2494] = [
+pub static STRINGS: [(&str, &str); 2496] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2198,6 +2198,7 @@ pub static STRINGS: [(&str, &str); 2494] = [
     ("soundboard.add.cancel", "Cancel"),
     ("soundboard.add.cap", "48 of 48 sounds. Remove one to add another."),
     ("soundboard.add.choose", "Choose file"),
+    ("soundboard.add.clock", "This device’s clock was ahead when it signed in, so the sound wasn’t added. Check the clock, then try again later."),
     ("soundboard.add.drop", "Drop an audio file here"),
     ("soundboard.add.end", "end"),
     ("soundboard.add.forbidden", "You can no longer add sounds here."),
@@ -2233,6 +2234,7 @@ pub static STRINGS: [(&str, &str); 2494] = [
     ("soundboard.remove.body", "It is removed for everyone in {server}. This can’t be undone."),
     ("soundboard.remove.cancel", "Cancel"),
     ("soundboard.remove.confirm", "Remove sound"),
+    ("soundboard.remove.forbidden", "You can no longer remove this sound."),
     ("soundboard.remove.removed", "Removed {name}"),
     ("soundboard.remove.title", "Remove {name}?"),
     ("soundboard.search", "Search sounds"),

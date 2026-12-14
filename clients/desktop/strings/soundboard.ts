@@ -45,6 +45,8 @@ export const soundboard = {
   'soundboard.add.limit': 'This server already has 48 sounds.',
   'soundboard.add.tooLarge': 'This sound is too large to add.',
   'soundboard.add.forbidden': 'You can no longer add sounds here.',
+  // Final review I2: this device's clock ran ahead when it signed in, so every other member would refuse the sound.
+  'soundboard.add.clock': 'This device’s clock was ahead when it signed in, so the sound wasn’t added. Check the clock, then try again later.',
   'soundboard.add.cancel': 'Cancel',
   'soundboard.add.cap': '48 of 48 sounds. Remove one to add another.',
   // The tile menu (Jonas, 2026-12-13).
@@ -58,4 +60,6 @@ export const soundboard = {
   'soundboard.remove.cancel': 'Cancel',
   'soundboard.remove.confirm': 'Remove sound',
   'soundboard.remove.removed': 'Removed {name}',
+  // Task 10 M1: a removal the server refused (403), in the tone of soundboard.add.forbidden.
+  'soundboard.remove.forbidden': 'You can no longer remove this sound.',
 };

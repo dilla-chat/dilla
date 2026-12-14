@@ -67,6 +67,8 @@ fn add_error_maps_each_code() {
     assert_eq!(add_error_of_api(&api(500, "E_INTERNAL")), AddError::Other);
     assert_eq!(add_error_of_core("E_ASSET_NAME_TAKEN"), AddError::NameTaken);
     assert_eq!(add_error_of_core("E_CORE_LIMIT"), AddError::TooLarge);
+    // Final review I2: the own record would be refused by every receiver.
+    assert_eq!(add_error_of_core("E_ASSET_CLOCK"), AddError::Clock);
     assert_eq!(add_error_of_core("E_ASSET_META"), AddError::Other);
     for code in BLOCK_CODES {
         assert_eq!(add_error_of_core(code), AddError::Blocked(code));

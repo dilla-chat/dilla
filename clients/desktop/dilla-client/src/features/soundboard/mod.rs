@@ -74,8 +74,11 @@ pub enum AddError {
     /// `E_ASSET_NAME_TAKEN`: the catalog already holds the name (after NFC, trimming and case folding).
     NameTaken,
     /// The assets group's send gate refused (a member leaf with a failed or changed-key verdict), with its code. The
-    /// reference is confirmed: the add is sent once the gate opens (the core's outbox, retried for 24 h).
+    /// reference and the unsent add are deleted (final review M4), so nothing appears later.
     Blocked(&'static str),
+    /// `E_ASSET_CLOCK`: every other member would refuse this device's record under the strict key-time rule, most
+    /// often because this device's clock ran ahead when it signed in. Nothing was added: the reference is deleted.
+    Clock,
     Other,
 }
 
@@ -196,6 +199,7 @@ pub fn add_error_of_api(e: &ApiError) -> AddError {
 pub fn add_error_of_core(code: &str) -> AddError {
     match code {
         "E_ASSET_NAME_TAKEN" => AddError::NameTaken,
+        "E_ASSET_CLOCK" => AddError::Clock,
         "E_CORE_LIMIT" => AddError::TooLarge,
         c => match block_code(c) {
             Some(c) => AddError::Blocked(c),
@@ -967,9 +971,10 @@ async fn add_flow(
         settle(inner.clone(), None, Some(deleted)).await;
         return Err(add_error_of_api(&e));
     }
-    // The uploader holds the clip already: it never downloads its own sound.
-    let _ = inner.soundboard().clips.put(community, asset, pcm);
-    // The add: a pending commit or proposal holds it a moment; the core's outbox retries it after a minute anyway.
+    // The confirmed reference, read back: the core checks its own record against the reference's `created_ts` exactly
+    // as every receiver will (final review I2).
+    refresh_list(&inner, community).await;
+    // The add: a pending commit or proposal holds it a moment.
     let mut tries = 0;
     let upload = loop {
         match core_call(&inner, move |core| core.asset_send_add(&asset.0)).await {
@@ -980,11 +985,16 @@ async fn add_flow(
             }
             Err(code) => {
                 log::info!("soundboard: add: the add was not sealed: {code}");
-                reconcile_catalog(&inner, community).await;
+                // Final review M4: the shown failure is true. The reference goes and, once it is gone, the unsent add
+                // with it, so the outbox never sends it later; a DELETE that fails leaves the add for the outbox's
+                // own delete of the reference (`assets_due` action 4).
+                withdraw_unsent(&inner, community, asset, &blob).await;
                 return Err(add_error_of_core(&code));
             }
         }
     };
+    // The uploader holds the clip already: it never downloads its own sound.
+    let _ = inner.soundboard().clips.put(community, asset, pcm);
     let upload = Value::decode(&upload)
         .ok()
         .and_then(|v| upload_of(&v).ok())
@@ -998,6 +1008,12 @@ async fn add_flow(
                 core_call(&inner, move |core| core.asset_send_confirm(&asset.0, &resp)).await
             {
                 log::info!("soundboard: add: the add's confirm failed: {code}");
+                // Final review I2: every other member refuses this record, so the uploader does not keep it either.
+                if code == "E_ASSET_CLOCK" {
+                    let _ = inner.soundboard().clips.delete(asset);
+                    withdraw_unsent(&inner, community, asset, &blob).await;
+                    return Err(AddError::Clock);
+                }
             }
         }
         Some(Err(e)) => {
@@ -1013,6 +1029,23 @@ async fn add_flow(
     }
     reconcile_catalog(&inner, community).await;
     Ok(asset)
+}
+
+/// An add that is not going out after its reference was confirmed: the reference is deleted and, once that answered
+/// `Ok`, the unsent add too (its name free again). A DELETE that fails leaves the add, so the outbox deletes the
+/// reference later (`assets_due` action 4).
+async fn withdraw_unsent(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    asset: AssetId,
+    blob: &[u8; 32],
+) {
+    let c = community.0;
+    let deleted = inner.api().delete_asset(&c, blob).await.is_ok();
+    if failed_add_frees_name(None, Some(deleted)) {
+        let _ = core_call(inner, move |core| core.asset_discard(&asset.0)).await;
+    }
+    reconcile_catalog(inner, community).await;
 }
 
 /// The remove's three steps (spec § 3, Removing a sound).

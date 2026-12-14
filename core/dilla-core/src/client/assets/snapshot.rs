@@ -728,8 +728,9 @@ impl ClientCore {
     ///   the held records with their original signatures that the new group has not carried.
     /// - `3` retry an unsent add: an own add prepared over a minute ago whose reference the list
     ///   shows confirmed; `data` is its `asset_id`, to confirm with `asset_send_confirm`.
-    /// - `4` delete a reference: an own add unsent 24 h after it was prepared; `data` is its
-    ///   `blob_id`, and its outbox entry is dropped.
+    /// - `4` delete a reference: an own add unsent 24 h after it was prepared, or one whose retry
+    ///   `asset_send_add` refuses with `E_ASSET_CLOCK`; `data` is its `blob_id`, and its outbox
+    ///   entry is dropped.
     pub fn assets_due(
         &mut self,
         community: &[u8; 16],
@@ -909,6 +910,25 @@ impl ClientCore {
                     uploads: Some(vec![upload]),
                     data: Some(asset_id.to_vec()),
                 }),
+                // Receivers would refuse the record (final review I2): never send it; the
+                // reference goes, so no member keeps waiting for an entry.
+                Err(e) if e.code == super::E_ASSET_CLOCK => {
+                    self.write(|_, u| {
+                        u.with_conn(|c| {
+                            c.execute(
+                                "DELETE FROM app_asset_outbox WHERE asset_id=?1",
+                                [asset_id.as_slice()],
+                            )?;
+                            Ok(())
+                        })
+                        .map_err(Into::into)
+                    })?;
+                    due.push(Due {
+                        action: DUE_DELETE_REFERENCE,
+                        uploads: None,
+                        data: Some(record.blob_id.to_vec()),
+                    });
+                }
                 Err(e) => fatal(e)?,
             }
         }
