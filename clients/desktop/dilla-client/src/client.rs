@@ -864,7 +864,8 @@ impl Client {
             settling: None,
             pages: HashMap::new(),
             not_member: HashSet::new(),
-            first_listed: HashSet::new(),
+            first_list_resyncs: HashMap::new(),
+            late_rejoined: HashSet::new(),
             privacy_due: None,
             resyncing: HashSet::new(),
             listed: None,
@@ -2238,11 +2239,16 @@ struct Publisher {
     /// after a load left it out (a kick, a lifted ban or a leave, then a join) is the engine's [`Engine::rejoined`],
     /// and one a load leaves out that this account did not leave is a removal notice.
     listed: Option<HashMap<CommunityId, String>>,
-    /// The servers the first structure load listed that it could not tell were joined again (no earlier list to
-    /// compare with, and none of their groups reported not-member yet). The ready's refused resync races that load: its
-    /// not-member report can land after the list that already shows the readmission. The first such report for a server
-    /// still listed is the server joined again, once ([`Self::not_member_after_list`]).
-    first_listed: HashSet<CommunityId>,
+    /// The ready's resyncs still out (reported resyncing, no answer yet) when the first structure load landed, for the
+    /// servers it listed but could not tell were joined again (no earlier list to compare with, and none of their groups
+    /// reported not-member yet), with each group's server. Such a resync was refused before the readmission, and its
+    /// not-member report can land after the list that already shows the server: that report is the server joined again
+    /// ([`Self::not_member_after_list`]). Each group answers once; a member report and the next ready end the window, so
+    /// an ordinary not-member later in the session is never a rejoin.
+    first_list_resyncs: HashMap<GroupId, CommunityId>,
+    /// The servers a late not-member report counted as joined again in that window: a second group's report only
+    /// resyncs (the removal feeds are read once).
+    late_rejoined: HashSet<CommunityId>,
     /// Shared with [`Inner::self_removed`].
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
@@ -2394,20 +2400,8 @@ impl Publisher {
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
-                        let g = GroupId(g);
-                        self.resyncing.remove(&g);
-                        self.not_member.remove(&g);
-                        match status {
-                            Membership::Resyncing => {
-                                self.resyncing.insert(g);
-                            }
-                            Membership::NotMember => {
-                                self.not_member.insert(g);
-                                self.not_member_after_list(g).await;
-                            }
-                            Membership::Member => {}
-                        }
-                        groups.insert(g.0);
+                        self.on_membership(GroupId(g), status).await;
+                        groups.insert(g);
                     }
                     Update::Connection(event) => structure |= self.on_connection(event),
                     Update::FactorRequired => self.factor_required(),
@@ -2649,6 +2643,9 @@ impl Publisher {
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
+                // The first list's window for late refusals ends: this ready's resyncs answer for themselves.
+                self.first_list_resyncs.clear();
+                self.late_rejoined.clear();
                 // A change made while the connection was down, and a community first seen now, owe their lock.
                 self.note_structure(None);
                 true
@@ -2865,8 +2862,6 @@ impl Publisher {
         });
     }
 
-    /// Retries the unread removal feeds after the backoff (5 s doubling to 5 min, as a key-package publish); a feed
-    /// read on the way (an apply, an open) clears its group without waiting.
     /// Servers joined again (a list shows them after one that left them out, or a first list shows one holding a group
     /// this client was told it is no longer a member of): their history waits for the removal feeds, and what was refused
     /// while the account was out resyncs. `channels` is the list that shows them.
@@ -2902,29 +2897,44 @@ impl Publisher {
         }
     }
 
-    /// A not-member report for a channel group of a server the first list showed without knowing it was joined again: the
-    /// ready's resync was refused before the readmission, and its report came after the list that shows the server. The
-    /// server is one joined again (once: a refusal of that retry is final, as a later kick drops the server from the list).
-    async fn not_member_after_list(&mut self, g: GroupId) {
-        if self.first_listed.is_empty() {
-            return;
+    /// The engine's membership report for `g`.
+    async fn on_membership(&mut self, g: GroupId, status: Membership) {
+        self.resyncing.remove(&g);
+        self.not_member.remove(&g);
+        match status {
+            Membership::Resyncing => {
+                self.resyncing.insert(g);
+            }
+            Membership::NotMember => {
+                self.not_member.insert(g);
+                self.not_member_after_list(g).await;
+            }
+            Membership::Member => {
+                self.first_list_resyncs.remove(&g);
+            }
         }
-        let rows = self.engine.groups().await;
-        let Some(c) = rows
-            .iter()
-            .find(|r| r.kind == 0 && r.group_id == g.0)
-            .and_then(|r| r.community_id)
-            .map(CommunityId)
-        else {
-            return;
-        };
-        if !self.first_listed.remove(&c) {
-            return;
-        }
-        let channels = self.state.channels.clone();
-        self.joined_again(&[c], &channels).await;
     }
 
+    /// A not-member report for one of [`Self::first_list_resyncs`]: the ready's resync was refused before the
+    /// readmission, and its report came after the first list, which shows the server. The server is one joined again; a
+    /// second such group of it only resyncs. Each group answers once, so a refusal of that retry is final.
+    async fn not_member_after_list(&mut self, g: GroupId) {
+        let Some(c) = self.first_list_resyncs.remove(&g) else {
+            return;
+        };
+        if !self.listed.as_ref().is_some_and(|l| l.contains_key(&c)) {
+            return;
+        }
+        if self.late_rejoined.insert(c) {
+            let channels = self.state.channels.clone();
+            self.joined_again(&[c], &channels).await;
+        } else {
+            self.engine.rejoined(c.0);
+        }
+    }
+
+    /// Retries the unread removal feeds after the backoff (5 s doubling to 5 min, as a key-package publish); a feed
+    /// read on the way (an apply, an open) clears its group without waiting.
     fn retry_removals(&mut self) {
         let Some((wait, started, groups)) = self.removals.next_retry() else {
             return;
@@ -3082,13 +3092,19 @@ impl Publisher {
             }
         };
         if before.is_none() {
-            self.first_listed = now
+            let rows = self.engine.groups().await;
+            self.first_list_resyncs = rows
                 .iter()
-                .filter(|c| !rejoined.contains(c))
-                .copied()
+                .filter(|r| r.kind == 0 && self.resyncing.contains(&GroupId(r.group_id)))
+                .filter_map(|r| {
+                    let c = CommunityId(r.community_id?);
+                    (now.contains(&c) && !rejoined.contains(&c)).then_some((GroupId(r.group_id), c))
+                })
                 .collect();
         } else {
-            self.first_listed.retain(|c| now.contains(c));
+            // A server a later list leaves out, or shows joined again by itself, is out of the window.
+            self.first_list_resyncs
+                .retain(|_, c| now.contains(c) && !rejoined.contains(c));
         }
         self.joined_again(&rejoined, &loaded.channels).await;
         // The releases channel is known from the first frame: the composer's gate and the notify default need it before
