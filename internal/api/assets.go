@@ -627,7 +627,7 @@ func (a *Assets) list(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, []any{
 			ref.BlobID[:], ref.UploaderUser, ref.UploaderDevice,
-			uint64(max(ref.CreatedAt, 0)), uint64(max(ref.Size, 0)), confirmed, //nolint:gosec // G115: clamped to zero
+			uint64(max(ref.CreatedAt, 0)), uint64(max(ref.Size, 0)), confirmed,
 		})
 	}
 	if err := server.EncodeBody(w, http.StatusOK, out); err != nil {

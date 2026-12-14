@@ -386,7 +386,7 @@ pub fn build_state(
     factors::apply(&fixture.name, fixture.clock + shift, &mut state);
     gifs::apply(&fixture.name, &mut state);
     invites::apply(&fixture.name, fixture.clock + shift, &mut state);
-    soundboard::apply(&fixture.name, ids.user("mira"), &mut state);
+    soundboard::apply(&fixture.name, ids, &mut state);
     sync::apply(&fixture.name, fixture.clock + shift, &mut state);
     threads::apply(world, viewer, &mut state);
     state

@@ -119,13 +119,15 @@ func (h *dsHarness) markBot(device id.ID) { h.gw.SetBotDevices([]id.ID{device}) 
 func (h *dsHarness) policy() ds.Policy { return ds.DefaultPolicy() }
 
 // helloBackoff puts one member device online and returns the two back-off elements of the hello
-// it was greeted with: backoff_ms and backoff_jitter_ms, elements 7 and 8 (deviation B23).
+// it was greeted with: backoff_ms and backoff_jitter_ms, elements 7 and 8 (deviation B23), the
+// last two of hello's nine (gateway.HelloPayload keeps nine so alpha.37's strict decoder still
+// reaches the update prompt; wire 8's upload_classes live in GET /v1/instance).
 func (h *dsHarness) helloBackoff(t *testing.T) (backoff, jitter uint64) {
 	t.Helper()
 	g := h.groupWithMembers(t, 1)
 	h.online(g.members[0])
-	if len(h.hello.payload) != 10 {
-		t.Fatalf("hello has %d elements, want 10", len(h.hello.payload))
+	if len(h.hello.payload) != 9 {
+		t.Fatalf("hello has %d elements, want 9", len(h.hello.payload))
 	}
 	if err := cborx.Unmarshal(h.hello.payload[7], &backoff); err != nil {
 		t.Fatalf("hello backoff_ms: %v", err)

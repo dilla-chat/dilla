@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::features::moderation::TimeoutLength;
-use dilla_client::features::soundboard::clip::canonical_wav;
+use dilla_client::features::soundboard::clip::{MAX_SAMPLES, SAMPLE_RATE, canonical_wav};
 use dilla_client::features::soundboard::{AddError, AssetId, NewSound, PlayRefused, SoundEvent};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
@@ -25,6 +25,19 @@ fn sound(name: &str) -> NewSound {
         name: name.to_owned(),
         icon: "🔔".to_owned(),
         duration_ms: 100,
+    }
+}
+
+/// A sound as long as a clip may be (10 s), for a test that stops a play: a play is only stoppable while it plays. Each
+/// client's soundboard tick (`TICK`, 1 s) ages a play out after its length — the sender forgets its own play, so `stop()`
+/// sends nothing, and the receiver forgets it, so a late stop matches nothing. With [`sound`]'s 100 ms, any tick between
+/// the play and the stop ate the stop.
+fn long_sound(name: &str) -> NewSound {
+    NewSound {
+        clip: canonical_wav(&vec![1000i16; MAX_SAMPLES]),
+        name: name.to_owned(),
+        icon: "🔔".to_owned(),
+        duration_ms: (MAX_SAMPLES as u64 * 1000 / u64::from(SAMPLE_RATE)) as u32,
     }
 }
 
@@ -385,7 +398,7 @@ async fn play_reaches_other_client_as_event_and_cooldown_429_maps() {
     catalog_read(&b, c).await;
     let asset = a
         .soundboard()
-        .add(c, sound("pop"))
+        .add(c, long_sound("pop"))
         .await
         .expect("the add lands");
     cached(&b, c, asset).await;
@@ -400,6 +413,7 @@ async fn play_reaches_other_client_as_event_and_cooldown_429_maps() {
     .await;
     let mut events = b.sound_events();
     let mut own = a.sound_events();
+    let pressed = std::time::Instant::now();
     let play_id = a.soundboard().play(asset).await.expect("the play lands");
     assert_eq!(
         tokio::time::timeout(WAIT, own.recv())
@@ -428,6 +442,12 @@ async fn play_reaches_other_client_as_event_and_cooldown_429_maps() {
         Err(PlayRefused::Cooldown { retry_after_ms }) => assert!(retry_after_ms <= 3_000),
         other => panic!("a press inside the cooldown: {other:?}"),
     }
+    // The stop is only owed while the sound still plays: one tick short of its 10 s, either side may age it out.
+    assert!(
+        pressed.elapsed() < Duration::from_secs(9),
+        "the stop comes {:?} after the press, past the sound's length: nothing is left to stop",
+        pressed.elapsed()
+    );
     a.soundboard().stop().await.expect("the stop lands");
     assert_eq!(
         tokio::time::timeout(WAIT, events.recv())

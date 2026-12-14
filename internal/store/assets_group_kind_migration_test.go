@@ -113,31 +113,35 @@ func TestAssetsGroupKindMigration(t *testing.T) {
 					`SELECT group_id, leaf_index, user_id, device_id, signature_key, added_epoch, removed_epoch FROM mls_members ORDER BY group_id, leaf_index`,
 					`SELECT group_id, device_id, queued FROM pending_joins ORDER BY group_id, device_id`,
 				} {
-					rows, err := l.db.QueryContext(ctx, sel)
-					if err != nil {
-						t.Fatalf("%s: %v", sel, err)
-					}
-					cols, err := rows.Columns()
-					if err != nil {
-						t.Fatal(err)
-					}
-					n := 0
-					for rows.Next() {
-						vals := make([]any, len(cols))
-						ptrs := make([]any, len(cols))
-						for i := range vals {
-							ptrs[i] = &vals[i]
+					// One closure per query, so its rows close before the next query takes a connection.
+					n := func() int {
+						rows, err := l.db.QueryContext(ctx, sel)
+						if err != nil {
+							t.Fatalf("%s: %v", sel, err)
 						}
-						if err := rows.Scan(ptrs...); err != nil {
+						defer rows.Close()
+						cols, err := rows.Columns()
+						if err != nil {
 							t.Fatal(err)
 						}
-						fmt.Fprintf(&out, "%v\n", vals)
-						n++
-					}
-					if err := rows.Err(); err != nil {
-						t.Fatal(err)
-					}
-					rows.Close()
+						n := 0
+						for rows.Next() {
+							vals := make([]any, len(cols))
+							ptrs := make([]any, len(cols))
+							for i := range vals {
+								ptrs[i] = &vals[i]
+							}
+							if err := rows.Scan(ptrs...); err != nil {
+								t.Fatal(err)
+							}
+							fmt.Fprintf(&out, "%v\n", vals)
+							n++
+						}
+						if err := rows.Err(); err != nil {
+							t.Fatal(err)
+						}
+						return n
+					}()
 					if n == 0 {
 						t.Fatalf("%s: no row", sel)
 					}
@@ -157,14 +161,19 @@ func TestAssetsGroupKindMigration(t *testing.T) {
 				if err := l.db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&on); err != nil || on != 1 {
 					t.Fatalf("PRAGMA foreign_keys after 00066 = %d (%v), want 1", on, err)
 				}
-				rows, err := l.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if rows.Next() {
-					t.Fatal("foreign_key_check finds a violation after 00066")
-				}
-				rows.Close()
+				func() {
+					rows, err := l.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer rows.Close()
+					if rows.Next() {
+						t.Fatal("foreign_key_check finds a violation after 00066")
+					}
+					if err := rows.Err(); err != nil {
+						t.Fatalf("foreign_key_check after 00066: %v", err)
+					}
+				}()
 				// The cascade still works: the rebuilt table is the one the children reference.
 				var idx int
 				if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'mls_groups_by_target'`).Scan(&idx); err != nil || idx != 1 {

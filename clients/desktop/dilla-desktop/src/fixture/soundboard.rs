@@ -4,8 +4,9 @@
 
 use dilla_client::features::soundboard::AssetId;
 use dilla_client::state::AppState;
-use dilla_client::state::UserId;
 use dilla_client::state::soundboard::{Catalog, SoundEntry};
+
+use super::Ids;
 
 /// The favourites, then the rest: name, icon (the add dialog's icon set) and whether it is a favourite.
 const SOUNDS: [(&str, &str, bool); 12] = [
@@ -23,10 +24,12 @@ const SOUNDS: [(&str, &str, bool); 12] = [
     ("whoosh", "wind", false),
 ];
 
-pub(super) fn apply(name: &str, uploader: UserId, state: &mut AppState) {
+/// The sounds' uploader is mira, resolved only here: the other worlds need not hold her (dms conversation-b does not).
+pub(super) fn apply(name: &str, ids: Ids<'_>, state: &mut AppState) {
     if name != "voice/soundboard" {
         return;
     }
+    let uploader = ids.user("mira");
     let Some(community) = state.communities.first().map(|c| c.id) else {
         return;
     };

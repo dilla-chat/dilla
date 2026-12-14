@@ -19,7 +19,7 @@ func communityBlobRef(row pgdb.CommunityBlobRefs) (store.CommunityBlobRef, error
 	}
 	ref := store.CommunityBlobRef{
 		CommunityID: row.CommunityID, UploaderUser: row.UploaderUser, UploaderDevice: row.UploaderDevice,
-		Kind: uint8(row.Kind), Size: row.Size, CreatedAt: row.CreatedAt, ConfirmedAt: ptrInt64(row.ConfirmedAt), //nolint:gosec // G115: kind is CHECKed to 0..255
+		Kind: uint8(row.Kind), Size: row.Size, CreatedAt: row.CreatedAt, ConfirmedAt: ptrInt64(row.ConfirmedAt),
 	}
 	copy(ref.BlobID[:], row.BlobID)
 	return ref, nil

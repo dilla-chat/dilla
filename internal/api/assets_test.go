@@ -239,7 +239,7 @@ func TestAssetPutCapOnContentLength(t *testing.T) {
 	a := newAssetEnv(t)
 	body, sum := randomSound(t, soundCap+1)
 	counter := &readCounter{r: bytes.NewReader(body)}
-	req := httptest.NewRequest(http.MethodPut, assetURL(a.cid, sum)+"?kind=0", counter)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, assetURL(a.cid, sum)+"?kind=0", counter)
 	req.ContentLength = soundCap + 1
 	req.Header.Set("Content-Type", "application/octet-stream")
 	rec := a.serveDirect(a.tok, req)
@@ -260,7 +260,7 @@ func TestAssetPutCapOnBytesRead(t *testing.T) {
 	a := newAssetEnv(t)
 	body, sum := randomSound(t, soundCap+1)
 	for _, announced := range []int64{100, -1} {
-		req := httptest.NewRequest(http.MethodPut, assetURL(a.cid, sum)+"?kind=0", bytes.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, assetURL(a.cid, sum)+"?kind=0", bytes.NewReader(body))
 		req.ContentLength = announced
 		req.Header.Set("Content-Type", "application/octet-stream")
 		rec := a.serveDirect(a.tok, req)
