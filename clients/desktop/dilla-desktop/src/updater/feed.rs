@@ -623,6 +623,31 @@ mod tests {
         );
     }
 
+    /// Windows Store plan Task 6: a listed release's feed ends with the optional `windowsStore` after `assets`. This
+    /// client (and alpha.38 and older, which share this reader) still verifies it and still selects the win setup, so
+    /// installer copies reach the bridge.
+    #[test]
+    fn feed_with_windows_store_still_verifies_and_selects() {
+        let version = "0.2.0-alpha.40";
+        let feed = format!(
+            r#"{{"format":2,"channel":"alpha","version":"{version}","tag":"desktop-v{version}","publishedAt":"{PUBLISHED}","expiresAt":"{EXPIRES}","assets":[{{"name":"dilla-{version}-linux-x64.AppImage","size":5,"sha512":"{}"}},{{"name":"dilla-{version}-win-x64-setup.exe","size":6,"sha512":"{}"}}],"windowsStore":"https://apps.microsoft.com/detail/9MVL8G660SP7"}}"#,
+            sha(b"hello"),
+            sha(b"bridge"),
+        )
+        .into_bytes()
+        .into_iter()
+        .chain(*b"\n")
+        .collect::<Vec<u8>>();
+        let release = verify(&feed, &sign(&feed, &key(1)), &trust(), now()).unwrap();
+        let update = select(&release, &current(), "win-x64-setup.exe").unwrap();
+        assert_eq!(update.asset.name, "dilla-0.2.0-alpha.40-win-x64-setup.exe");
+        assert_eq!(update.asset.size, 6);
+        assert_eq!(
+            update.url(),
+            "https://github.com/dilla-chat/dilla/releases/download/desktop-v0.2.0-alpha.40/dilla-0.2.0-alpha.40-win-x64-setup.exe"
+        );
+    }
+
     fn good() -> Vec<u8> {
         doc(
             "alpha",

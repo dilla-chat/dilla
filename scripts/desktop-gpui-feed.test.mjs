@@ -66,6 +66,9 @@ test('build writes the canonical format-1 document and a signature that verifies
   const { json, sig } = await build(dir, FIXTURE_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW });
   const doc = JSON.parse(json);
   assert.deepEqual(Object.keys(doc), ['format', 'channel', 'version', 'publishedAt', 'expiresAt', 'assets']);
+  // Windows Store plan Task 6: the optional windowsStore key only ever follows assets, in the format-2 feed
+  // (listed_release_keeps_the_setup_asset pins ['format', 'channel', 'version', 'tag', 'publishedAt', 'expiresAt', 'assets', 'windowsStore']).
+  assert.equal(Object.keys(doc).at(-1), 'assets');
   assert.equal(doc.format, 1);
   assert.equal(doc.channel, 'alpha');
   assert.equal(doc.publishedAt, '2026-11-16T00:00:00.000Z');
@@ -442,4 +445,85 @@ test('the Go format-2 cross-test fixture is this script\'s output under the thro
   assert.deepEqual(await readFile(jsonPath), json);
   assert.deepEqual(await readFile(jsonPath + '.sig'), sig);
   assert.equal(JSON.parse(json).tag, tag);
+});
+
+// The Windows Store plan (Task 6): the optional `windowsStore` field, the Store page, after `assets`, only in the
+// format-2 feed and only once the app is listed (the sign job passes --windows-store only then). The server (Task 7)
+// accepts only https://apps.microsoft.com/detail/ plus 12 characters of [0-9A-Z]; build and verify hold the same shape.
+const STORE_PAGE = 'https://apps.microsoft.com/detail/9MVL8G660SP7';
+const FOREIGN_STORE_PAGES = [
+  'http://apps.microsoft.com/detail/9MVL8G660SP7',
+  'https://apps.microsoft.com.evil.example/detail/9MVL8G660SP7',
+  'https://evil.example/detail/9MVL8G660SP7',
+  'https://apps.microsoft.com/detail/9MVL8G660SP',
+  'https://apps.microsoft.com/detail/9MVL8G660SP7A',
+  'https://apps.microsoft.com/detail/9mvl8g660sp7',
+  'https://apps.microsoft.com/detail/9MVL8G660SP7?x=1',
+  'https://apps.microsoft.com/detail/9MVL8G660SP7/',
+  'https://apps.microsoft.com/detail/9MVL8G660SP7\n',
+  'ms-windows-store://pdp/?productid=9MVL8G660SP7',
+  '',
+];
+
+test('listed_release_keeps_the_setup_asset', async () => {
+  const { privateKey, trust } = testKey();
+  const tag = `desktop-v${NEW_VERSION}`;
+  const { json, sig } = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag, windowsStore: STORE_PAGE });
+  const doc = JSON.parse(json);
+  // windowsStore comes after assets, so every earlier byte is the unlisted document's.
+  assert.deepEqual(Object.keys(doc), ['format', 'channel', 'version', 'tag', 'publishedAt', 'expiresAt', 'assets', 'windowsStore']);
+  assert.equal(doc.windowsStore, STORE_PAGE);
+  // The bridge for installer copies: the win setup asset stays in the listed feed.
+  assert.ok(doc.assets.some((a) => a.name === `dilla-${NEW_VERSION}-win-x64-setup.exe`));
+  assert.deepEqual(doc.assets.map((a) => a.name), assetNames(NEW_VERSION));
+  assert.equal(verify(json, sig, trust, { now: FIXTURE_NOW, format: 2 }).windowsStore, STORE_PAGE);
+  // Unlisted (the field absent): the document is exactly today's.
+  const plain = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag });
+  assert.ok(!('windowsStore' in JSON.parse(plain.json)));
+  assert.equal(json.toString(), plain.json.toString().replace(/}\n$/, `,"windowsStore":"${STORE_PAGE}"}\n`));
+  // Never in the format-1 feed, and never a foreign link.
+  await assert.rejects(build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, windowsStore: STORE_PAGE }), /format-1 feed carries no windowsStore/);
+  for (const bad of [...FOREIGN_STORE_PAGES, 7, null]) {
+    await assert.rejects(build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag, windowsStore: bad }), /windowsStore is not a Microsoft Store page/, String(bad));
+  }
+});
+
+test('verify_refuses_a_foreign_store_url', async () => {
+  const { privateKey, trust } = testKey();
+  const { json } = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW, format: 2, tag: `desktop-v${NEW_VERSION}` });
+  const doc = JSON.parse(json);
+  for (const bad of [...FOREIGN_STORE_PAGES, 7, null, ['x']]) {
+    const signed = resign({ ...doc, windowsStore: bad }, privateKey);
+    assert.throws(() => verify(signed.json, signed.sig, trust, { now: FIXTURE_NOW, format: 2 }), (error) => /windowsStore is not a Microsoft Store page/.test(error.message) && !error.message.includes('evil'), String(bad));
+  }
+  // The field is accepted only after assets, and only in format 2.
+  const { assets, ...head } = doc;
+  const early = resign({ ...head, windowsStore: STORE_PAGE, assets }, privateKey);
+  assert.throws(() => verify(early.json, early.sig, trust, { now: FIXTURE_NOW, format: 2 }), /format-2 fields/);
+  const one = await build(await assetsDir(NEW_VERSION), NEW_VERSION, 'alpha', { privateKey, trust, now: FIXTURE_NOW });
+  const oneStore = resign({ ...JSON.parse(one.json), windowsStore: STORE_PAGE }, privateKey);
+  assert.throws(() => verify(oneStore.json, oneStore.sig, trust, { now: FIXTURE_NOW }), /format-1 fields/);
+});
+
+test('the CLI takes --windows-store with --tag only, and buildCommand writes it into the format-2 feed alone', async () => {
+  const { privateKey, trust } = testKey();
+  const env = { DESKTOP_METADATA_KEY_A: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64') };
+  const out = await tempDir();
+  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, out, { env, trust, now: FIXTURE_NOW, tag: `desktop-gpui-v${NEW_VERSION}`, windowsStore: STORE_PAGE });
+  assert.equal(JSON.parse(await readFile(join(out, 'desktop-alpha.json'), 'utf8')).windowsStore, STORE_PAGE);
+  assert.ok(!('windowsStore' in JSON.parse(await readFile(join(out, 'desktop-gpui-alpha.json'), 'utf8'))), 'the format-1 feed never carries it');
+  const none = await tempDir();
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: FIXTURE_NOW, windowsStore: STORE_PAGE }), /only a tagged build/);
+  await assert.rejects(buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, none, { env, trust, now: FIXTURE_NOW, tag: `desktop-gpui-v${NEW_VERSION}`, windowsStore: 'https://evil.example/detail/9MVL8G660SP7' }), /windowsStore/);
+  assert.deepEqual(await readdir(none), []);
+  // The real CLI parses the flag after --tag and after --frozen (and stops at the unpinned throwaway key, before writing).
+  for (const extra of [['--windows-store', STORE_PAGE], ['--frozen', out, '--windows-store', STORE_PAGE]]) {
+    const tag = extra[0] === '--frozen' ? `desktop-v${NEW_VERSION}` : `desktop-gpui-v${NEW_VERSION}`;
+    const cli = spawnSync(process.execPath, [SCRIPT, 'build', await assetsDir(NEW_VERSION), NEW_VERSION, await tempDir(), '--tag', tag, ...extra], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, /not a pinned metadata key/);
+  }
+  for (const bad of [['--windows-store', STORE_PAGE], ['--tag', 'x', '--windows-store'], ['--tag', 'x', '--windows-store', STORE_PAGE, '--windows-store', STORE_PAGE], ['--tag', 'x', '--windows-stor', STORE_PAGE]]) {
+    assert.equal(spawnSync(process.execPath, [SCRIPT, 'build', 'a', 'b', 'c', ...bad], { encoding: 'utf8' }).status, 2, bad.join(' '));
+  }
 });

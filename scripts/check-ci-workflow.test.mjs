@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -2623,7 +2623,7 @@ test('the GPUI sign workflow attests both keyed builds twice, the second only af
   assertReported(gpuiSignProblems((t) => t.replace("(retry)\n        if: steps.attest-win.outcome == 'failure'", "(retry)\n        if: steps.attest-win.outcome == 'cancelled'")), 'build-win: the attestation retry runs only if');
   assertReported(gpuiSignProblems((t) => t.replace("        if: steps.attest-mac.outcome == 'failure'\n        run: sleep 120", '        run: sleep 120')), 'build-mac: the step after the first attestation waits');
   // D: the Windows attestation is gone; a macOS subject is dropped; the first step loses its escape hatch.
-  assertReported(gpuiSignProblems((t) => t.replace(step('Build-provenance attestation over the installer'), '')), 'build-win attests exactly');
+  assertReported(gpuiSignProblems((t) => t.replace(step('Build-provenance attestation over the setup and the MSIX'), '')), 'build-win attests exactly');
   assertReported(gpuiSignProblems((t) => t.replace(/ {12}\$\{\{ runner\.temp \}\}\/mac-dist\/dilla-\$\{\{ needs\.gate\.outputs\.version \}\}-mac-arm64\.zip\n/, '')), 'build-mac attests exactly');
   assertReported(gpuiSignProblems((t) => t.replace('        id: attest-mac\n        continue-on-error: true\n', '        id: attest-mac\n')), 'build-mac: the first attestation step has id: attest-mac and continue-on-error: true');
   // The escape hatch is the first attestation's alone: any other continue-on-error is still forbidden.
@@ -2634,7 +2634,7 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   assert.ok(REAL_GPUI_SIGN.includes(FEED_IF), FEED_IF);
   // The release split: the releases feed is signed in its own workflow; a releases job here does not belong.
   assert.doesNotMatch(REAL_GPUI_SIGN, /releases-feed\.mjs|releases_only|^ {2}releases-/m);
-  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, sign, publish, feed');
+  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, sign, publish, store-submit, feed');
   // The push is checked against the API's newest vetted desktop release, so a dropped feed fails loudly.
   assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n')), 'must have exactly env');
   // Task 9: no Pages artifact, no github-pages environment, no pages or id-token permission.
@@ -2721,6 +2721,90 @@ test('every pinned step of the GPUI sign workflow is enforced', () => {
       assert.ok(problems.some((p) => p.includes(`job "${job}"`) || p.includes(job)), `${job}: ${pin}\n${problems.join('\n')}`);
     }
   }
+});
+
+// The Windows Store plan (Task 6): build-win packages the MSIX (a workflow artifact, never a release asset) and keeps a
+// win-x64 setup chosen by the bridge mode; sign adds windowsStore only when listed; store-submit submits after publish.
+test('build-win gates on the Store identity, keeps the MSIX as an artifact and picks the setup by the bridge mode', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const buildWin = yaml.load(REAL_GPUI_SIGN).jobs['build-win'];
+  const names = buildWin.steps.map((s) => s.name ?? s.uses ?? s.run);
+  const at = (name) => names.indexOf(name);
+  assert.ok(at('The binary says the release\'s version and commit') < at('Store gate'));
+  assert.ok(at('Store gate') < at('Package the MSIX') && at('Package the MSIX') < at('Upload the MSIX') && at('Upload the MSIX') < at('Build the Windows setup (installer, or the bridge)'));
+  // The order: Store gate, then the MSIX, then its upload, then the setup.
+  const block = (name) => { const start = REAL_GPUI_SIGN.indexOf(`      - name: ${name}\n`); const end = REAL_GPUI_SIGN.indexOf('      - ', start + 10); return REAL_GPUI_SIGN.slice(start, end); };
+  const gate = block('Store gate');
+  const pkg = block('Package the MSIX');
+  assertReported(gpuiSignProblems((t) => t.replace(gate + pkg, pkg + gate)), 'job "build-win" runs the Store gate, then "Package the MSIX", then "Upload the MSIX", then the setup');
+  assertReported(gpuiSignProblems((t) => t.replace(gate, '')), 'job "build-win"');
+  assertReported(gpuiSignProblems(inJob('build-win', 'run: node scripts/store-identity.mjs github-output', 'run: echo "listed=true" >> "$GITHUB_OUTPUT"')), 'job "build-win"');
+  // The artifact: its name, 30 days, the MSIX's own folder.
+  assertReported(gpuiSignProblems(inJob('build-win', '          name: desktop-gpui-win-msix\n', '          name: desktop-gpui-win-store\n')), 'job "build-win"');
+  assertReported(gpuiSignProblems(inJob('build-win', '          retention-days: 30\n', '          retention-days: 3\n')), 'job "build-win" step "Upload the MSIX" must upload');
+  assertReported(gpuiSignProblems(inJob('build-win', '-OutDir "$env:RUNNER_TEMP/msix"', '-OutDir "$env:RUNNER_TEMP/win-dist"')), 'job "build-win"');
+  // The setup step branches on the mode: the installer script for installer and build-bridge, carry for carry.
+  assertReported(gpuiSignProblems(inJob('build-win', 'mode="$(node scripts/desktop-gpui-win-bridge.mjs mode --pin clients/desktop/packaging/windows/bridge.json)"', 'mode=installer')), 'job "build-win"');
+  assertReported(gpuiSignProblems(inJob('build-win', '            installer|build-bridge) pwsh', '            installer) pwsh')), 'job "build-win"');
+  assertReported(gpuiSignProblems(inJob('build-win', '            carry) node scripts/desktop-gpui-win-bridge.mjs carry', '            carry) echo node scripts/desktop-gpui-win-bridge.mjs carry')), 'job "build-win"');
+  assertReported(gpuiSignProblems(inJob('build-win', '          GH_TOKEN: ${{ github.token }}\n', '')), 'job "build-win" step');
+  // The outputs listed and web_page (and the MSIX digest) are the Store gate's, exactly.
+  assertReported(gpuiSignProblems(inJob('build-win', '      listed: ${{ steps.store.outputs.listed }}\n', '      listed: true\n')), 'job "build-win" outputs must be exactly');
+  assertReported(gpuiSignProblems(inJob('build-win', '      web_page: ${{ steps.store.outputs.web_page }}\n', '')), 'job "build-win" outputs must be exactly');
+  // Attested with the setup, in one subject list, twice.
+  assertReported(gpuiSignProblems((t) => t.split('            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix\n').join('')), 'build-win attests exactly the 2 assets');
+});
+
+test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {
+  const only = 'the MSIX (.msix, desktop-gpui-win-msix) appears only in build-win and store-submit';
+  assertReported(gpuiSignProblems(inJob('publish', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win" "dilla-$VERSION-win-x64.msix"')), only);
+  assertReported(gpuiSignProblems(inJob('publish', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win"; }', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win" ../msix/*.msix; }')), only);
+  assertReported(gpuiSignProblems(inJob('sign', '          name: desktop-gpui-win-x64\n', '          name: desktop-gpui-win-msix\n')), only);
+  // SHA256SUMS keeps its 8 lines, one of them the Windows setup.
+  assertReported(gpuiSignProblems(inJob('publish', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 8', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 9')), 'job "publish"');
+});
+
+test('sign adds the Store page to the feed only when the gated commit is listed', () => {
+  const env = "          WINDOWS_STORE: ${{ needs.build-win.outputs.listed == 'true' && needs.build-win.outputs.web_page || '' }}\n";
+  assert.ok(REAL_GPUI_SIGN.includes(env));
+  assertReported(gpuiSignProblems(inJob('sign', env, '          WINDOWS_STORE: ${{ needs.build-win.outputs.web_page }}\n')), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('sign', ' ${WINDOWS_STORE:+--windows-store "$WINDOWS_STORE"}', '')), 'job "sign"');
+  assertReported(gpuiSignProblems(inJob('sign', ' ${WINDOWS_STORE:+--windows-store "$WINDOWS_STORE"}', ' --windows-store "$WINDOWS_STORE"')), 'job "sign"');
+});
+
+test('store-submit runs after publish in desktop-release, needs id-token, and alone holds the Store names', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const job = yaml.load(REAL_GPUI_SIGN).jobs['store-submit'];
+  assert.deepEqual(job.needs, ['gate', 'build-win', 'publish']);
+  assert.equal(job.environment, 'desktop-release');
+  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
+  assert.equal(job.if, GPUI_SIGN_STORE_SUBMIT_IF);
+  assert.ok(DESKTOP_RELEASE_JOBS.includes('desktop-sign.yml:store-submit'));
+  // needs, the desktop-v-only if (never the dry-run tag), the environment, the permissions.
+  assertReported(gpuiSignProblems(inJob('store-submit', '    needs: [gate, build-win, publish]\n', '    needs: [gate, build-win]\n')), 'job "store-submit" must need exactly');
+  assertReported(gpuiSignProblems(inJob('store-submit', "    if: startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'\n", "    if: needs.gate.outputs.dry_run == 'false'\n")), 'job "store-submit" must carry exactly if:');
+  assertReported(gpuiSignProblems(inJob('store-submit', "    if: startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'\n", '')), 'job "store-submit" must carry exactly if:');
+  assertReported(gpuiSignProblems(inJob('store-submit', '    environment: desktop-release\n', '')), 'job "store-submit" must run in environment: desktop-release');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      id-token: write\n', '')), 'job "store-submit" permissions must be exactly');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      actions: read\n', '')), 'job "store-submit" permissions must be exactly');
+  // feed never waits for the submission.
+  assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, publish]\n', '    needs: [gate, publish, store-submit]\n')), 'job "feed" must need exactly');
+  // The Store names only in "Submit to the Microsoft Store": a var or the secret anywhere else, or the step renamed.
+  const onlyNames = 'MS_STORE_* appears only in store-submit\'s step "Submit to the Microsoft Store"';
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Fetch the MSIX\n', '      - name: Fetch the MSIX\n        env:\n          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}\n')), onlyNames);
+  assertReported(gpuiSignProblems(inJob('build-win', '          GH_TOKEN: ${{ github.token }}\n', '          GH_TOKEN: ${{ github.token }}\n          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}\n')), onlyNames);
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Fetch the MSIX\n', '      - name: Fetch the MSIX\n        env:\n          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}\n')), 'names a secret it may not');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Submit to the Microsoft Store\n', '      - name: Submit to the Store\n')), 'job "store-submit" lost its signing step "Submit to the Microsoft Store"');
+  assertReported(gpuiSignProblems(inJob('store-submit', '          MS_STORE_SELLER_ID: ${{ vars.MS_STORE_SELLER_ID }}\n', '')), 'job "store-submit" step `node scripts/msstore-submit.mjs');
+  // "Store listed?" skips the rest with a notice when listed is false; every later step carries its if.
+  assertReported(gpuiSignProblems(inJob('store-submit', 'echo "::notice title=Microsoft Store::Store submission skipped: not listed yet"', 'true')), 'job "store-submit"');
+  assertReported(gpuiSignProblems(inJob('store-submit', "      - name: Submit to the Microsoft Store\n        if: steps.listed.outputs.submit == 'true'\n", '      - name: Submit to the Microsoft Store\n')), 'job "store-submit": every step after "Store listed?" must carry exactly if: steps.listed.outputs.submit');
+  // main's code only, a credential-free sparse checkout; the downloaded MSIX checked against build-win's digest.
+  assertReported(gpuiSignProblems(inJob('store-submit', '          persist-credentials: false\n          sparse-checkout: |\n', '          ref: ${{ needs.gate.outputs.sha }}\n          persist-credentials: false\n          sparse-checkout: |\n')), 'job "store-submit" checks out ref');
+  assertReported(gpuiSignProblems(inJob('store-submit', '            scripts/msstore-submit.mjs\n', '            scripts/\n')), 'job "store-submit" must check out exactly');
+  assertReported(gpuiSignProblems(inJob('store-submit', '| sha256sum --check --strict', '| cat')), 'job "store-submit"');
+  assertReported(gpuiSignProblems(inJob('store-submit', '          name: desktop-gpui-win-msix\n          path: ${{ runner.temp }}/msix\n          digest-mismatch: error\n', '          name: desktop-gpui-win-msix\n          path: ${{ runner.temp }}/msix\n')), 'without digest-mismatch: error');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "store-submit" must start with the step');
 });
 
 test('the GPUI sign workflow publishes last, never on the dry-run tag, and deploys the feed after it', () => {
@@ -3191,7 +3275,7 @@ test('the pinned github.com host keys have GitHub\'s published SHA256 fingerprin
 // Security re-review of the deploy key: any job in desktop-release receives every secret of that environment.
 test('only the listed jobs enter desktop-release, by a literal name, and no workflow reads secrets by expression', () => {
   assert.deepEqual(checkSecretsReach(REPO_ROOT), []);
-  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages', 'store-auth-check.yml:check']);
+  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages', 'store-auth-check.yml:check', 'desktop-sign.yml:store-submit']);
   const reach = (edits) => checkSecretsReach(workflowsRoot(edits));
   const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
   // Another job entering desktop-release, as a string, as { name }, or in another case.
@@ -3249,7 +3333,9 @@ test('store-auth-check.yml: a dispatch in desktop-release with contents: read an
 test('Store credentials: id-token only in the listed jobs, the secret only in one step, the names and the audience pinned', () => {
   assert.deepEqual(checkStoreCredentialsReach(REPO_ROOT), []);
   assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
-  assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth' });
+  assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth', 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store' });
+  // Task 5 carry: the two Store jobs REQUIRE id-token: write (ID_TOKEN_REQUIRED_JOBS), not merely may hold it.
+  assert.deepEqual(ID_TOKEN_REQUIRED_JOBS, ['desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
   assert.deepEqual(MS_STORE_VARS, ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID', 'MS_STORE_SELLER_ID']);
   assert.equal(MS_STORE_SECRET, 'MS_STORE_CLIENT_SECRET');
   assert.equal(STORE_OIDC_AUDIENCE, 'api://AzureADTokenExchange');
@@ -3274,6 +3360,11 @@ test('Store credentials: id-token only in the listed jobs, the secret only in on
   assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_PRODUCT_ID }}', '${{ vars.MS_STORE_APP_ID }}') }), 'vars.MS_STORE_APP_ID is not a known Store name');
   assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_PRODUCT_ID }}', '${{ vars.MS_STORE_CLIENT_ID }}') }), 'sets MS_STORE_PRODUCT_ID to something other than ${{ vars.MS_STORE_PRODUCT_ID }}');
   assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('${{ vars.MS_STORE_TENANT_ID }}', "'0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9'") }), 'sets MS_STORE_TENANT_ID to something other than');
+  // Each Store job must hold id-token: write (its OIDC token is what Entra exchanges first).
+  assertReported(reach({ 'desktop-sign.yml': inJob('store-submit', '      id-token: write\n', '') }), 'desktop-sign.yml: job "store-submit" must grant id-token: write');
+  assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('      id-token: write\n', '') }), 'store-auth-check.yml: job "check" must grant id-token: write');
+  // store-submit's secret is named only in "Submit to the Microsoft Store".
+  assertReported(reach({ 'desktop-sign.yml': inJob('store-submit', '      - name: Fetch the MSIX\n', `      - name: Fetch the MSIX\n        env:\n${secretEnv}`) }), 'desktop-sign.yml: job "store-submit" step "Fetch the MSIX" names MS_STORE_CLIENT_SECRET');
   // The audience the script requests.
   const root = workflowsRoot({});
   mkdirSync(join(root, 'scripts'), { recursive: true });

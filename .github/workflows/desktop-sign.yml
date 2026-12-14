@@ -27,6 +27,8 @@
 #   build-mac  "Package, sign and notarize ..."  CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
 #   sign            "Sign the feed ..."              DESKTOP_METADATA_KEY_A
 #   feed            "Push gh-pages with the deploy key ..."  GH_PAGES_DEPLOY_KEY (the write deploy key, gh-pages' only updater)
+#   store-submit    "Submit to the Microsoft Store"  MS_STORE_CLIENT_SECRET (the fallback when Entra refuses the federated
+#                   exchange; the MS_STORE_* ids are environment vars, named only in that step too)
 # DESKTOP_METADATA_KEY_A and GH_PAGES_DEPLOY_KEY live in the environment; the Apple and certificate secrets are repository secrets today (as
 # beta.5 left them) and work the same if they move into the environment. Pinned by scripts/check-ci-workflow.mjs
 # (checkDesktopGpuiSignWorkflow).
@@ -37,11 +39,17 @@
 #              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on.
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
-#   build-win  windows-latest, keyless: the static-CRT release binary and the Inno Setup installer (unsigned, D10)
-#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs), and for a
+#   build-win  windows-latest, keyless: the static-CRT release binary, the Store gate (listed and the Store page from the
+#              gated commit's store-identity.json), the MSIX (a workflow artifact for the Store, never a release asset)
+#              and the win-x64 setup: the Inno Setup installer (unsigned, D10), or once listed the bridge
+#              (scripts/desktop-gpui-win-bridge.mjs)
+#   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs; with windowsStore,
+#              the Store page, once build-win's Store gate says listed), and for a
 #              desktop-v tag the frozen gpui-alpha/ feed, read from gh-pages in its own step, re-signed
 #   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed, then takes the release out of draft
+#   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
+#              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
 #   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ and gpui-alpha/
 #              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
@@ -248,8 +256,13 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    # listed and web_page come from the gated commit's store-identity.json (the Store gate), so main's copy of this
+    # workflow never decides them: sign adds the Store page to the feed and store-submit submits only when listed.
     outputs:
       setup_sha256: ${{ steps.digests.outputs.setup_sha256 }}
+      msix_sha256: ${{ steps.msix-digest.outputs.msix_sha256 }}
+      listed: ${{ steps.store.outputs.listed }}
+      web_page: ${{ steps.store.outputs.web_page }}
     env:
       VERSION: ${{ needs.gate.outputs.version }}
       SHA: ${{ needs.gate.outputs.sha }}
@@ -289,9 +302,50 @@ jobs:
           got="$(target/release/dilla-desktop.exe --version | tr -d '\r')"
           echo "$got"
           test "$got" = "Dilla $VERSION (${SHA:0:12})"
-      - name: Build the installer
+      # The Windows Store plan (Task 6): listed, product_id and web_page from the gated commit's store-identity.json.
+      - name: Store gate
+        id: store
+        shell: bash
+        run: node scripts/store-identity.mjs github-output
+      # The MSIX (unsigned: the Store signs it) from the same verified binary. A workflow artifact and the Store upload,
+      # never a release asset, never in SHA256SUMS or the feed. The D9 dry run (0.0.0-alpha.0) has no Store version (its
+      # first part would be 0, which the Store refuses), so it packages none; gpui-win-package smoke-tests the MSIX on
+      # every desktop-gpui run.
+      - name: Package the MSIX
+        if: needs.gate.outputs.dry_run == 'false'
         shell: pwsh
-        run: '& scripts/desktop-gpui-package-win.ps1 -Version $env:VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP/win-dist"'
+        run: '& scripts/desktop-gpui-package-msix.ps1 -Version $env:VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP/msix"'
+      - name: MSIX digest
+        id: msix-digest
+        if: needs.gate.outputs.dry_run == 'false'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/msix"
+          test "$(ls | wc -l)" -eq 1
+          echo "msix_sha256=$(sha256sum "dilla-$VERSION-win-x64.msix" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload the MSIX
+        if: needs.gate.outputs.dry_run == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-gpui-win-msix
+          path: ${{ runner.temp }}/msix
+          if-no-files-found: error
+          retention-days: 30
+      # The win-x64 setup every release keeps (spec "Bridge for installer copies"): scripts/desktop-gpui-win-bridge.mjs
+      # picks today's installer (listed: false), the bridge built from source (the switch release) or the pinned bridge
+      # carried from its release (bridge.json), checked against its SHA-256. GH_TOKEN reads only that public release.
+      - name: Build the Windows setup (installer, or the bridge)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mode="$(node scripts/desktop-gpui-win-bridge.mjs mode --pin clients/desktop/packaging/windows/bridge.json)"
+          echo "Windows setup: $mode"
+          case "$mode" in
+            installer|build-bridge) pwsh -NoProfile -Command '& scripts/desktop-gpui-package-win.ps1 -Version $env:VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP/win-dist"' ;;
+            carry) node scripts/desktop-gpui-win-bridge.mjs carry --pin clients/desktop/packaging/windows/bridge.json --version "$VERSION" --out "$RUNNER_TEMP/win-dist" ;;
+            *) echo "unknown Windows setup mode"; exit 1 ;;
+          esac
       - name: Digests
         id: digests
         shell: bash
@@ -299,21 +353,27 @@ jobs:
           cd "$RUNNER_TEMP/win-dist"
           test "$(ls | wc -l)" -eq 1
           echo "setup_sha256=$(sha256sum "dilla-$VERSION-win-x64-setup.exe" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Build-provenance attestation over the installer
+      # The setup and the MSIX in one subject list (ruling F3). The dry run has no MSIX, so it attests nothing here.
+      - name: Build-provenance attestation over the setup and the MSIX
+        if: needs.gate.outputs.dry_run == 'false'
         id: attest-win
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
+          subject-path: |
+            ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
+            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix
       - name: Wait before retrying the attestation
         if: steps.attest-win.outcome == 'failure'
         shell: bash
         run: sleep 120
-      - name: Build-provenance attestation over the installer (retry)
+      - name: Build-provenance attestation over the setup and the MSIX (retry)
         if: steps.attest-win.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
+          subject-path: |
+            ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
+            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-gpui-win-x64
@@ -393,10 +453,13 @@ jobs:
               ;;
           esac
       # A desktop-gpui-v tag signs a new format-1 feed and has no frozen folder; a desktop-v tag re-signs the frozen one.
+      # WINDOWS_STORE is the Store page from the gated commit's store-identity.json, set only when it is listed: the
+      # format-2 feed then carries windowsStore (the feed script refuses any other shape); unlisted, it is empty and absent.
       - name: Sign the feed (the only step with DESKTOP_METADATA_KEY_A)
         env:
           DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
-        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen"
+          WINDOWS_STORE: ${{ needs.build-win.outputs.listed == 'true' && needs.build-win.outputs.web_page || '' }}
+        run: node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen" ${WINDOWS_STORE:+--windows-store "$WINDOWS_STORE"}
       # The format-2 feed always; the format-1 feed over these files for an old-format desktop-gpui-v tag, or the frozen
       # one with only its dates changed for a desktop-v tag.
       - name: The signed feeds verify and list these files
@@ -511,6 +574,78 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
+
+  # The Windows Store plan (Task 6): the MSIX to Partner Center after publish, so a failed submission never holds back
+  # a release; feed does not wait for it. Only for a desktop-v tag (never the dry run's desktop-gpui-v0.0.0-alpha.0),
+  # and a submission only once the gated commit's store-identity.json is listed. desktop-release because the Entra
+  # federated credential matches exactly that environment (and it holds the MS_STORE_* vars); id-token: write for the
+  # GitHub OIDC token Entra exchanges. main's code only (scripts/msstore-submit.mjs): the token never meets the tag's files.
+  store-submit:
+    needs: [gate, build-win, publish]
+    if: startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: desktop-release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      STORE_LISTED: ${{ needs.build-win.outputs.listed }}
+    steps:
+      - name: First attempt only
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Store listed?
+        id: listed
+        run: |
+          if [ "$STORE_LISTED" = true ]; then
+            echo "submit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Microsoft Store::Store submission skipped: not listed yet"
+            echo "Microsoft Store: submission skipped: not listed yet (store-identity.json listed is false)" >> "$GITHUB_STEP_SUMMARY"
+            echo "submit=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.listed.outputs.submit == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .nvmrc
+            scripts/msstore-submit.mjs
+            scripts/msstore-auth.mjs
+            scripts/store-identity.mjs
+            clients/desktop/packaging/windows/store-identity.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.listed.outputs.submit == 'true'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Fetch the MSIX
+        if: steps.listed.outputs.submit == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-gpui-win-msix
+          path: ${{ runner.temp }}/msix
+          digest-mismatch: error
+      - name: The MSIX is the built one
+        if: steps.listed.outputs.submit == 'true'
+        working-directory: ${{ runner.temp }}/msix
+        env:
+          MSIX_SHA256: ${{ needs.build-win.outputs.msix_sha256 }}
+        run: |
+          test "$(ls | wc -l)" -eq 1
+          printf '%s  %s\n' "$MSIX_SHA256" "dilla-$VERSION-win-x64.msix" | sha256sum --check --strict
+      - name: Submit to the Microsoft Store
+        if: steps.listed.outputs.submit == 'true'
+        env:
+          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}
+          MS_STORE_CLIENT_ID: ${{ vars.MS_STORE_CLIENT_ID }}
+          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+          MS_STORE_SELLER_ID: ${{ vars.MS_STORE_SELLER_ID }}
+          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+        run: node scripts/msstore-submit.mjs --msix "$RUNNER_TEMP/msix/dilla-$VERSION-win-x64.msix"
 
   feed:
     needs: [gate, publish]
