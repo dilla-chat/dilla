@@ -91,9 +91,10 @@ func decodeAdvertised(t *testing.T, v any) any {
 	return out
 }
 
-// TestInstanceAndHelloAdvertiseUploadClasses: GET /v1/instance's twelfth element and hello's tenth are
-// the class table.
-func TestInstanceAndHelloAdvertiseUploadClasses(t *testing.T) {
+// TestInstanceAdvertisesUploadClassesAndHelloStaysAtNine: GET /v1/instance's twelfth element is the
+// class table, and hello does not carry it. hello stays at nine elements because the shipped wire-7
+// desktop (alpha.37) decodes it strictly and must still reach its version check (soundboard C1).
+func TestInstanceAdvertisesUploadClassesAndHelloStaysAtNine(t *testing.T) {
 	_, deps := newTestAPI(t)
 	deps.ExternalSenderPub = make([]byte, 32)
 	m := server.NewMux()
@@ -111,7 +112,7 @@ func TestInstanceAndHelloAdvertiseUploadClasses(t *testing.T) {
 	if len(doc) != 12 || !reflect.DeepEqual(doc[11], want) {
 		t.Fatalf("the instance document (%d elements) ends with %v, want upload_classes %v", len(doc), doc[len(doc)-1], want)
 	}
-	hello, err := gateway.HelloPayload([]uint64{8}, []uint64{1}, []uint64{1}, 30000, 131584, id.ID{1}, 1, 300, 300, ds.AdvertisedUploadClasses())
+	hello, err := gateway.HelloPayload([]uint64{8}, []uint64{1}, []uint64{1}, 30000, 131584, id.ID{1}, 1, 300, 300)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestInstanceAndHelloAdvertiseUploadClasses(t *testing.T) {
 	if err := cborx.Unmarshal(hello, &elems); err != nil {
 		t.Fatal(err)
 	}
-	if len(elems) != 10 || !reflect.DeepEqual(elems[9], want) {
-		t.Fatalf("hello (%d elements) ends with %v, want upload_classes %v", len(elems), elems[len(elems)-1], want)
+	if len(elems) != 9 {
+		t.Fatalf("hello has %d elements, want 9 (upload_classes live only in GET /v1/instance)", len(elems))
 	}
 }

@@ -421,7 +421,8 @@ disagrees with its `op` (3 with play, 4 with stop).
 | 5 | asset message | `assets` only |
 
 Any other class in a group of a given kind, and a class 3 or 4 in a DM or group-DM call, is `403 E_FORBIDDEN`.
-`GET /v1/instance` and `hello` advertise the new list.
+`GET /v1/instance` advertises the new list. `hello` does not: it keeps its nine elements, because the shipped wire-7
+desktop decodes it strictly and must still reach its version check and update prompt.
 
 **DS checks for class 3**, in `PostPolicy.check` (`internal/api/postpolicy.go`), after the current-leaf check and
 under the group lock, reading no content:

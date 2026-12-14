@@ -69,7 +69,7 @@ type HelloInfo = Pick<ReadyInfo, 'heartbeatMs' | 'maxFrameBytes' | 'backoffMs' |
 };
 
 function readHello(payload: CborValue[]): HelloInfo {
-  // Wire 8's tenth element, upload_classes, is information only: its shape is checked, it is not kept.
+  // dillad's hello has nine elements; a tenth array element is tolerated: its shape is checked, it is not kept.
   if (payload.length === 10) arr(payload[9]);
   const p = arr(payload.length === 10 ? payload.slice(0, 9) : payload, 9);
   const versions = [arr(p[0]).map(u64), arr(p[1]).map(u64), arr(p[2]).map(u64)];

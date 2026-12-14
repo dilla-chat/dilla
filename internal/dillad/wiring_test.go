@@ -385,8 +385,9 @@ func TestAnIdentifiedDeviceIsReadyAndOnlineThroughTheCompositionRoot(t *testing.
 	}
 	// Invariant 7's back-off window reaches hello from the delivery service's policy (deviation
 	// B23): 300 ms + random(0..300 ms) on a default configuration.
-	if len(hello) != 10 {
-		t.Fatalf("hello has %d elements, want 10 (wire 8: upload_classes last)", len(hello))
+	// hello stays at nine elements on wire 8: the shipped alpha.37 decoder is strict (soundboard C1).
+	if len(hello) != 9 {
+		t.Fatalf("hello has %d elements, want 9", len(hello))
 	}
 	if backoff, jitter := hello[7], hello[8]; backoff != uint64(300) || jitter != uint64(300) {
 		t.Errorf("hello advertises backoff %v + jitter %v ms, want the policy's 300 + 300", backoff, jitter)

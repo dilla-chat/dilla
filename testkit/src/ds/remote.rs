@@ -618,8 +618,8 @@ fn decode_frame(bytes: &[u8]) -> Result<(u64, Inbound), DsError> {
         };
         let inbound = match op {
             0 => {
-                // Wire 8's tenth element, upload_classes, is information only and skipped; a
-                // nine-element hello still decodes.
+                // dillad's hello has nine elements; a tenth (a later hello that grows) is
+                // tolerated and skipped.
                 if len != 10 {
                     expect(9)?;
                 }

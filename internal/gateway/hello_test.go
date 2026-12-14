@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"testing"
@@ -28,9 +27,9 @@ func TestHelloAdvertisesTheBackoffWindow(t *testing.T) {
 	if in.Op != OpHello {
 		t.Fatalf("first frame op %d, want hello", in.Op)
 	}
-	// Wire 8: the tenth element is upload_classes, an empty list when Options carries none.
-	if len(in.Payload) != 10 || !bytes.Equal(in.Payload[9], []byte{0x80}) {
-		t.Fatalf("hello has %d elements, want 10 ending in an empty upload_classes", len(in.Payload))
+	// Wire 8 keeps hello at nine elements: the shipped alpha.37 decoder is strict (soundboard C1).
+	if len(in.Payload) != 9 {
+		t.Fatalf("hello has %d elements, want 9", len(in.Payload))
 	}
 	for i, want := range map[int]uint64{7: 450, 8: 150} {
 		got, err := rawUint(in.Payload[i])

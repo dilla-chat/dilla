@@ -19,7 +19,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 	if _, err := DecodeServerFrame(validHello, MaxGatewayFrameBytes); err != nil {
 		t.Fatalf("valid hello rejected: %v", err)
 	}
-	// Wire 8: dillad's hello carries upload_classes as a tenth element, information only.
+	// dillad's hello has nine elements; a tenth array element is tolerated, anything else refused.
 	classes := []any{[]any{uint64(0), []any{uint64(0), uint64(1), uint64(2)}}, []any{uint64(1), []any{uint64(3), uint64(4)}}}
 	for _, c := range []struct {
 		name  string

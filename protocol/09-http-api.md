@@ -2356,9 +2356,9 @@ The discovery document is a twelve-element array, in this order:
 
 `wire_versions` is the list the gateway's `hello` offers, from the same value: `[8]` in this
 version (`02` § Gateway frames, op 0; `10` § Session capability and compatibility). `e2ee_versions` and `media_versions` are `[1]`.
-`upload_classes` (wire 8) is the classes each group kind takes, the table of `02` § Upload class and
-the same value as `hello`'s: `[[0,[0,1,2]],[1,[3,4]],[2,[0,1,2]],[4,[5]]]`. A client reads it as
-information only.
+`upload_classes` (wire 8) is the classes each group kind takes, the table of `02` § Upload class:
+`[[0,[0,1,2]],[1,[3,4]],[2,[0,1,2]],[4,[5]]]`. This document is the only place it is advertised
+(`hello` stays at nine elements). A client reads it as information only.
 
 `external_sender_key_id` and `external_sender_pub` are the key id and the Ed25519 public key of the
 instance's current external-sender signing key (`03-identity.md` § Instance keys): the entry of

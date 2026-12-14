@@ -36,7 +36,8 @@ function frame(name: string, op: number, n: number, group: Uint8Array | null, pa
 
 export function frameVectors() {
   const cases: Case[] = [
-    // The last two elements are invariant 7's back-off window, backoff_ms and backoff_jitter_ms.
+    // The last two elements are invariant 7's back-off window, backoff_ms and backoff_jitter_ms. hello stays at
+    // nine elements on wire 8 (the shipped alpha.37 decoder is strict); upload_classes live in GET /v1/instance.
     // Wire 8 (the soundboard): the instance offers wire version 8 alone (the only wire), the client identifies with it,
     // and ready echoes it (web3.8 S1 fix round 1 ruling).
     frame('hello', 0, 0, null, [[8], [1], [1], 30000, 131584, new Uint8Array(16).fill(0x01), 1, 300, 300]),

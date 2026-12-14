@@ -17,15 +17,14 @@ func payload(items ...any) (cbor.RawMessage, error) {
 	return cbor.RawMessage(b), nil
 }
 
-// HelloPayload is the first frame the instance sends on every connection. Its 8th and 9th elements
-// are invariant 7's back-off window in milliseconds (deviation B23); the 10th, upload_classes (wire 8,
-// plan ruling R3), is the class table `[[group_kind, [class]]]`, information only for a client.
-func HelloPayload(wire, e2ee, media []uint64, heartbeatMS, maxFrameBytes uint64, instanceID id.ID, generation, backoffMS, backoffJitterMS uint64, uploadClasses []any) (cbor.RawMessage, error) {
-	if uploadClasses == nil {
-		uploadClasses = []any{}
-	}
+// HelloPayload is the first frame the instance sends on every connection. Its last two elements are
+// invariant 7's back-off window in milliseconds (deviation B23). hello stays at exactly nine
+// elements: the shipped wire-7 desktop (alpha.37) decodes it strictly, and a tenth element would
+// keep it from ever reaching the version check and its "Update dilla" prompt. Wire 8's
+// upload_classes are advertised only in GET /v1/instance.
+func HelloPayload(wire, e2ee, media []uint64, heartbeatMS, maxFrameBytes uint64, instanceID id.ID, generation, backoffMS, backoffJitterMS uint64) (cbor.RawMessage, error) {
 	return payload(wire, e2ee, media, heartbeatMS, maxFrameBytes, instanceID, generation,
-		backoffMS, backoffJitterMS, uploadClasses)
+		backoffMS, backoffJitterMS)
 }
 
 // GroupDigest is one entry of ready's per-group catch-up list.

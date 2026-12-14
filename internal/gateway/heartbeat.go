@@ -132,8 +132,7 @@ func (g *Gateway) sweepSessions(ctx context.Context) {
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			if err != nil && g.opts.Log != nil {
-				g.opts.Log.Warn("reading a connection's session failed; leaving it open",
-					"device", c.deviceID.String()[:8], "err", err)
+				g.opts.Log.Warn("reading a connection's session failed; leaving it open", "err", err)
 			}
 			continue
 		}

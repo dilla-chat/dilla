@@ -419,8 +419,6 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		// Invariant 7's back-off window, advertised in hello (deviation B23).
 		Backoff:       policy.Backoff,
 		BackoffJitter: policy.BackoffJitter,
-		// hello's upload_classes (wire 8, R3): the delivery service's one class table, as GET /v1/instance has it.
-		UploadClasses: ds.AdvertisedUploadClasses(),
 		// The inbound frame bucket: gateway.frame_burst frames a second, gateway.frame_burst_max
 		// at once.
 		FramesPerSecond: float64(o.Config.Gateway.FrameBurst),

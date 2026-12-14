@@ -190,8 +190,8 @@ fn uints(v: &Value) -> Result<Vec<u64>, FrameError> {
 impl HelloInfo {
     /// gateway.ts `readHello`.
     pub fn from_payload(p: &[Value]) -> Result<Self, FrameError> {
-        // Wire 8's tenth element, `upload_classes` (protocol/02 § hello), is information only: its
-        // shape is checked and it is not kept. A nine-element hello still decodes.
+        // dillad's hello has nine elements (protocol/02 § hello). A tenth array element is tolerated, for a
+        // later hello that grows: its shape is checked and it is not kept.
         let p = match p {
             [head @ .., classes] if p.len() == 10 => {
                 classes.as_array().ok_or(FrameError::Shape)?;
@@ -1120,10 +1120,10 @@ impl Conn {
 mod tests {
     use super::*;
 
-    /// Wire 8 (soundboard Task 7): dillad's hello carries `upload_classes` as a tenth element, information only. It is
-    /// accepted when it is an array, refused when it is not, and a nine-element hello still decodes.
+    /// dillad's hello has nine elements; a tenth array element is tolerated (a later hello may grow). It is accepted
+    /// when it is an array, refused when it is not, and the nine-element hello decodes.
     #[test]
-    fn hello_takes_the_upload_classes_element() {
+    fn hello_tolerates_a_tenth_array_element() {
         let mut hello = vec![
             Value::Array(vec![Value::Uint(8)]),
             Value::Array(vec![Value::Uint(1)]),
@@ -1150,6 +1150,77 @@ mod tests {
         hello[9] = Value::Array(vec![]);
         hello.push(Value::Array(vec![]));
         assert!(HelloInfo::from_payload(&hello).is_err());
+    }
+
+    /// alpha.37's `HelloInfo::from_payload` (desktop-v0.2.0-alpha.37, cc849532e), kept exactly as strict: nine elements
+    /// or a shape error, which that client tears down as a network failure and retries forever.
+    fn alpha37_hello_wires(p: &[Value]) -> Result<Vec<u64>, FrameError> {
+        let [
+            wire,
+            e2ee,
+            media,
+            heartbeat,
+            max_frame,
+            instance,
+            generation,
+            backoff,
+            jitter,
+        ] = p
+        else {
+            return Err(FrameError::Shape);
+        };
+        uints(e2ee)?;
+        uints(media)?;
+        u53(heartbeat)?;
+        u53(max_frame)?;
+        bin::<16>(instance)?;
+        u64_of(generation)?;
+        u53(backoff)?;
+        u53(jitter)?;
+        uints(wire)
+    }
+
+    /// Soundboard final review C1: the wire-8 hello, as dillad encodes it (frames.json's hello, pinned to Go's
+    /// `HelloPayload` by `TestAWireSevenDesktopDecodesTheWire8HelloAndIsAskedToUpdate`), decodes in alpha.37's strict
+    /// nine-element decoder, and alpha.37's version check (wire preference `[7]`) then asks for the update
+    /// (`Refusal::UpgradeRequired`, the "Update dilla" banner) rather than reconnecting forever.
+    #[test]
+    fn an_alpha37_desktop_decodes_the_wire8_hello_and_reaches_the_update_prompt() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../protocol/vectors/frames.json");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let case = v["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "hello")
+            .expect("frames.json hello");
+        let hex = case["frame"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let frame = frames::decode(&bytes).expect("the hello frame decodes");
+        assert_eq!(frame.op, Op::HELLO);
+        let wires = alpha37_hello_wires(&frame.payload)
+            .expect("alpha.37's strict decoder takes the wire-8 hello");
+        assert_eq!(
+            wires, WIRE_PREFERENCE,
+            "the vector is the wire this client speaks"
+        );
+        let alpha37_preference: &[u64] = &[7];
+        assert_eq!(highest_common(&wires, alpha37_preference), None);
+        assert!(
+            newer_than_all(&wires, alpha37_preference),
+            "alpha.37 sees a newer wire and raises Refusal::UpgradeRequired"
+        );
+        // Today's client decodes the same hello and shares the wire.
+        assert_eq!(
+            HelloInfo::from_payload(&frame.payload)
+                .unwrap()
+                .wire_versions,
+            vec![8]
+        );
     }
 
     /// Task 8 minor (screens plan Task 2): a hello's `heartbeat_ms` of 0 beats at the floor, never in a tight loop,

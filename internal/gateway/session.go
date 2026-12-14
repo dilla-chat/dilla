@@ -453,8 +453,7 @@ func (g *Gateway) serveConn(ctx context.Context, s sink, token string, peer *bot
 	wire, e2ee, media := g.advertised()
 	hello, err := HelloPayload(wire, e2ee, media,
 		g.opts.HeartbeatMS, g.opts.MaxFrameBytes, g.opts.InstanceID, g.Generation(),
-		uint64(g.opts.Backoff/time.Millisecond), uint64(g.opts.BackoffJitter/time.Millisecond), //nolint:gosec // G115: a non-negative duration in milliseconds
-		g.opts.UploadClasses)
+		uint64(g.opts.Backoff/time.Millisecond), uint64(g.opts.BackoffJitter/time.Millisecond)) //nolint:gosec // G115: a non-negative duration in milliseconds
 	if err != nil {
 		s.close(CloseUnknown, "hello")
 		return
@@ -951,8 +950,8 @@ func (g *Gateway) readLoop(ctx context.Context, c *conn, s sink) {
 		typ, b, err := s.read(ctx)
 		if err != nil {
 			if g.opts.Log != nil {
-				g.opts.Log.Warn("gateway: read loop ended", "device", c.deviceID.String(),
-					"err", err.Error())
+				// No device id, not even a prefix: dillad logs no ids (privacy rule).
+				g.opts.Log.Warn("gateway: read loop ended", "err", err.Error())
 			}
 			return
 		}

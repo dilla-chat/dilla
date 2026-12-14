@@ -331,8 +331,8 @@ func DecodeServerFrame(raw []byte, maxBytes uint64) (Frame, error) {
 		return Frame{}, ErrProtocol
 	}
 	count, grouped, replayable, ok := serverSpec(out.Op)
-	// hello's tenth element, upload_classes (wire 8), is information only: a hello without it, from a
-	// test double, still decodes.
+	// dillad's hello has nine elements (it stays at nine on wire 8: the shipped alpha.37 decoder is
+	// strict). A tenth array element, from a later hello that grows, is tolerated and not kept.
 	if out.Op == OpHello && len(payload) == count+1 {
 		if cborx.ExpectMajor(payload[count], cborx.MajorArray) != nil {
 			return Frame{}, ErrProtocol

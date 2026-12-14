@@ -539,7 +539,7 @@ fn arity_precheck(bytes: &[u8]) -> Result<(), FrameError> {
     };
     let fits = match (op, spec(op)) {
         (Op::MESSAGE_CT, _) => len == 6 || len == 7,
-        // Wire 8's hello carries upload_classes as a tenth element (HelloInfo::from_payload).
+        // dillad's hello has nine elements; a tenth is tolerated (HelloInfo::from_payload).
         (Op::HELLO, _) => len == 9 || len == 10,
         (_, Some(elements)) => len == elements,
         (_, None) => true,
