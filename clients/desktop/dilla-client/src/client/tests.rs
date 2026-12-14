@@ -621,6 +621,7 @@ fn offline_publisher() -> (
         settling: None,
         pages: HashMap::new(),
         not_member: HashSet::new(),
+        first_listed: HashSet::new(),
         privacy_due: None,
         resyncing: HashSet::new(),
         listed: None,
