@@ -17,7 +17,8 @@
 //      at or above this release's Store version (store-identity.mjs storeVersion, the MSIX's own Identity Version)
 //   5. PUT  <fileUploadUrl>                                     a zip with that one file, x-ms-blob-type: BlockBlob
 //   6. POST .../submissions/<id>/commit                          then GET .../status every 30 s until it leaves
-//      CommitStarted (at most 30 minutes); CommitFailed, or any *Failed or Canceled status, is a red job
+//      committing (CommitStarted, PendingCommit or None; at most 30 minutes); CommitFailed, any other *Failed status or
+//      Canceled, an unknown status or the bound is a red job (store-submit is continue-on-error, so the run stays green)
 //
 // It skips (exit 0 with ::notice, or ::warning for a submission in progress, and a step-summary line) when STORE_LISTED
 // is not "true" (store-identity.json's listed, from build-win), a var is missing, federation is refused with no secret,
@@ -40,6 +41,20 @@ const TITLE = 'Microsoft Store';
 export const POLL_INTERVAL_MS = 30_000;
 export const POLL_LIMIT = 60;
 const UPLOAD_TIMEOUT_MS = 20 * 60_000;
+/** msstore-auth.mjs's per-request timeout. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * The script's worst case, which desktop-sign.yml's store-submit timeout-minutes must exceed with margin (pinned by
+ * msstore-submit.test.mjs): at most 10 requests before the commit, the upload, and every poll's sleep plus its request.
+ */
+export const WORST_CASE_MS = 10 * REQUEST_TIMEOUT_MS + UPLOAD_TIMEOUT_MS + REQUEST_TIMEOUT_MS + POLL_LIMIT * (POLL_INTERVAL_MS + REQUEST_TIMEOUT_MS);
+/**
+ * Partner Center's submission statuses (Microsoft's documented list) after the commit: still committing (poll on),
+ * failed, or past the commit (submitted). Anything else is refused as unknown.
+ */
+const POLL_ON = ['CommitStarted', 'PendingCommit', 'None'];
+const FAILED = ['CommitFailed', 'Canceled', 'PreProcessingFailed', 'CertificationFailed', 'PublishFailed', 'ReleaseFailed'];
+const SUBMITTED = ['PreProcessing', 'Certification', 'PendingPublication', 'Publishing', 'Published', 'Release'];
 const MAX_MSIX_BYTES = 1024 * 1024 * 1024;
 /** Partner Center ids (numeric strings in practice); anything else never enters a path. */
 const ID = /^[0-9A-Za-z-]{1,64}$/;
@@ -199,20 +214,23 @@ export async function submit({ env, msix, fetch, sleep = sleepFor, out = default
   const committed = statusOf(commit, 'commit');
   if (committed !== 'CommitStarted') throw new Error(`Store API: commit the submission answered status ${committed}`);
 
+  let last = committed;
   for (let poll = 0; poll < pollLimit; poll++) {
     await sleep(pollIntervalMs);
     const answer = await call(token, fetch, 'read the submission status', 'GET', `${app}/submissions/${id}/status`, { ok: [200] });
     const status = statusOf(answer, 'submission');
-    if (status === 'CommitStarted') continue;
-    if (status === 'CommitFailed' || status === 'Canceled' || /Failed$/.test(status)) {
+    last = status;
+    if (POLL_ON.includes(status)) continue;
+    if (FAILED.includes(status)) {
       const codes = errorCodes(answer);
       throw new Error(`the submission's commit failed (status ${status}${codes.length ? `; errors: ${codes.join(', ')}` : ''})`);
     }
+    if (!SUBMITTED.includes(status)) throw new Error(`Store API: the submission answered an unknown status ${status}`);
     out(`::notice title=${TITLE}::submitted the MSIX at Store version ${packageVersion}; status ${status}`);
     summary(`Microsoft Store: submitted the MSIX at Store version ${packageVersion} (status ${status})`);
     return { status: 'submitted', reason: status };
   }
-  throw new Error(`the submission did not leave CommitStarted within ${Math.round((pollLimit * pollIntervalMs) / 60_000)} minutes`);
+  throw new Error(`the submission did not finish committing within ${Math.round((pollLimit * pollIntervalMs) / 60_000)} minutes (last status ${last})`);
 }
 
 /** The CLI: `--msix <path>`. Returns the exit code (0 submitted or skipped, 1 failed, 2 bad usage); never throws. */

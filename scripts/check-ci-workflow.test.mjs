@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -2751,8 +2751,68 @@ test('build-win gates on the Store identity, keeps the MSIX as an artifact and p
   // The outputs listed and web_page (and the MSIX digest) are the Store gate's, exactly.
   assertReported(gpuiSignProblems(inJob('build-win', '      listed: ${{ steps.store.outputs.listed }}\n', '      listed: true\n')), 'job "build-win" outputs must be exactly');
   assertReported(gpuiSignProblems(inJob('build-win', '      web_page: ${{ steps.store.outputs.web_page }}\n', '')), 'job "build-win" outputs must be exactly');
-  // Attested with the setup, in one subject list, twice.
-  assertReported(gpuiSignProblems((t) => t.split('            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix\n').join('')), 'build-win attests exactly the 2 assets');
+  // Attested twice, both steps over the subjects step's list.
+  assertReported(gpuiSignProblems((t) => t.replace('          subject-path: ${{ steps.subjects.outputs.paths }}\n', '          subject-path: ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe\n')), 'build-win attests exactly the 1 asset (${{ steps.subjects.outputs.paths }})');
+});
+
+// Fix round 1, ruling I1: build-win attests on every run: the setup alone on the D9 dry run, the setup and the MSIX on a
+// real run, one subject per line (F3).
+test('build-win attests on every run: the setup on the dry run, the setup and the MSIX on a real run', () => {
+  assert.equal(GPUI_WIN_ATTEST_SUBJECTS, '${{ steps.subjects.outputs.paths }}');
+  const steps = yaml.load(REAL_GPUI_SIGN).jobs['build-win'].steps;
+  const attest = steps.filter((s) => String(s.uses ?? '').startsWith('actions/attest-build-provenance@'));
+  assert.equal(attest.length, 2);
+  assert.ok(!Object.hasOwn(attest[0], 'if'), 'the first attestation has no dry_run-only if');
+  for (const step of attest) assert.equal(step.with['subject-path'], GPUI_WIN_ATTEST_SUBJECTS);
+  // The subjects script itself, both states (cygpath stubbed: the Windows runner's turns D:\a\_temp into D:/a/_temp).
+  const subjects = steps.find((s) => s.id === 'subjects');
+  assert.equal(subjects.run, GPUI_WIN_SUBJECTS_RUN);
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-subjects-'));
+  writeFileSync(join(dir, 'cygpath'), '#!/bin/sh\n[ "$1" = -m ] && echo "D:/a/_temp"\n', { mode: 0o755 });
+  const outputs = (dryRun) => {
+    const out = join(dir, `out-${dryRun}`);
+    writeFileSync(out, '');
+    const run = spawnSync('/bin/bash', ['-e', '-c', subjects.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: 'D:\\a\\_temp', VERSION: '0.2.0-alpha.39', DRY_RUN: dryRun, GITHUB_OUTPUT: out } });
+    return { status: run.status, text: readFileSync(out, 'utf8') };
+  };
+  assert.deepEqual(outputs('true'), { status: 0, text: 'paths<<DILLA_SUBJECTS\nD:/a/_temp/win-dist/dilla-0.2.0-alpha.39-win-x64-setup.exe\nDILLA_SUBJECTS\n' });
+  assert.deepEqual(outputs('false'), { status: 0, text: 'paths<<DILLA_SUBJECTS\nD:/a/_temp/win-dist/dilla-0.2.0-alpha.39-win-x64-setup.exe\nD:/a/_temp/msix/dilla-0.2.0-alpha.39-win-x64.msix\nDILLA_SUBJECTS\n' });
+  assert.equal(outputs('').status, 1);
+  // A dry_run-only if on the attestation, the subjects step moved after it or edited, its env changed: each reported.
+  assertReported(gpuiSignProblems(inJob('build-win', '      - name: Build-provenance attestation over the setup and the MSIX\n        id: attest-win\n', "      - name: Build-provenance attestation over the setup and the MSIX\n        if: needs.gate.outputs.dry_run == 'false'\n        id: attest-win\n")), 'the attestation runs on every run');
+  assertReported(gpuiSignProblems(inJob('build-win', '              false) echo "$tmp/msix/dilla-$VERSION-win-x64.msix" ;;\n', '              false) ;;\n')), 'job "build-win" step `tmp=');
+  assertReported(gpuiSignProblems(inJob('build-win', '              true) ;;\n', '              true) echo "$tmp/msix/dilla-$VERSION-win-x64.msix" ;;\n')), 'job "build-win" step `tmp=');
+  assertReported(gpuiSignProblems(inJob('build-win', '          DRY_RUN: ${{ needs.gate.outputs.dry_run }}\n', "          DRY_RUN: 'false'\n")), 'job "build-win" step `tmp=');
+  assertReported(gpuiSignProblems(inJob('build-win', '        id: subjects\n', '        id: paths\n')), 'computes the attestation subjects');
+});
+
+// Fix round 1, ruling I2: a failed store-submit never turns the run red, so releases-feed still signs.
+test('a failed store-submit leaves the desktop sign run green, so releases-feed still signs', () => {
+  const doc = yaml.load(REAL_GPUI_SIGN);
+  assert.equal(doc.jobs['store-submit']['continue-on-error'], true);
+  assert.equal(doc.jobs['store-submit']['timeout-minutes'], STORE_SUBMIT_TIMEOUT_MINUTES);
+  // No job waits on store-submit, so its failure skips nothing.
+  for (const [name, job] of Object.entries(doc.jobs)) assert.ok(![job.needs ?? []].flat().includes('store-submit'), name);
+  // GitHub's rule: a run concludes failure only when a job without continue-on-error failed.
+  const conclusion = (failed) => (failed.some((name) => doc.jobs[name]['continue-on-error'] !== true) ? 'failure' : 'success');
+  const releasesIf = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/releases-feed.yml'), 'utf8')).jobs.sign.if;
+  const rerunIf = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/ci-rerun-starved.yml'), 'utf8')).jobs;
+  const ctx = (failed) => ({ github: { event_name: 'workflow_run', ref: 'refs/heads/main', event: { workflow_run: { conclusion: conclusion(failed), run_attempt: '1' } } } });
+  assert.equal(evalExpression(releasesIf, ctx(['store-submit'])), true, 'releases-feed signs after a run where only store-submit failed');
+  assert.equal(evalExpression(releasesIf, ctx(['publish'])), false, 'and not after a failed publish');
+  // (The small evaluator reads no number literals: the attempt is compared as a string.)
+  for (const job of Object.values(rerunIf)) {
+    if (typeof job.if !== 'string') continue;
+    const expr = job.if.replace('run_attempt == 1', "run_attempt == '1'");
+    assert.equal(evalExpression(expr, ctx(['store-submit'])), false, 'ci-rerun-starved ignores a Store failure');
+    assert.equal(evalExpression(expr, ctx(['publish'])), true, 'and still reacts to a failed publish');
+  }
+  // Removing it, or putting it on any other job or step, is reported.
+  assertReported(gpuiSignProblems(inJob('store-submit', '    continue-on-error: true\n', '')), 'job "store-submit" must carry continue-on-error: true');
+  assertReported(gpuiSignProblems(inJob('publish', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n')), 'forbidden "continue-on-error"');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Submit to the Microsoft Store\n', '      - name: Submit to the Microsoft Store\n        continue-on-error: true\n')), 'forbidden "continue-on-error"');
+  // The timeout stays above the script's worst case (msstore-submit.test.mjs checks the margin).
+  assertReported(gpuiSignProblems(inJob('store-submit', '    timeout-minutes: 100\n', '    timeout-minutes: 45\n')), 'job "store-submit" must have timeout-minutes: 100');
 });
 
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {

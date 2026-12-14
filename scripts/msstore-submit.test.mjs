@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 
 import { STORE_API } from './msstore-auth.mjs';
-import { POLL_INTERVAL_MS, POLL_LIMIT, run, submit, zipOne } from './msstore-submit.mjs';
+import { readFileSync } from 'node:fs';
+import { POLL_INTERVAL_MS, POLL_LIMIT, WORST_CASE_MS, run, submit, zipOne } from './msstore-submit.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./msstore-submit.mjs', import.meta.url));
 const TENANT = '0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9';
@@ -278,7 +279,7 @@ test('commit_failed_exits_1_with_status_details_but_no_ids', async () => {
   const timedOut = await runSubmit({ fetch: stuck.fetch, sleep, pollLimit: 4 });
   assert.equal(timedOut.result, 1);
   assert.equal(slept.length, 4);
-  assert.ok(timedOut.visible.some((l) => /^::error title=Microsoft Store::.*did not leave CommitStarted/.test(l)));
+  assert.ok(timedOut.visible.some((l) => /^::error title=Microsoft Store::.*did not finish committing within 2 minutes \(last status CommitStarted\)/.test(l)), timedOut.visible.join(' | '));
   assert.ok(POLL_LIMIT * POLL_INTERVAL_MS <= 40 * 60_000, 'the default polling fits the job timeout');
   // A refused commit, an upload the blob refuses, a refused update: each a red job naming the check.
   for (const [over, blob, needle] of [
@@ -376,4 +377,43 @@ test('the CLI exits 0 on a skip, 1 on a failure, 2 on bad usage, and names no va
   for (const args of [[], ['--msix'], ['--msi', 'x'], ['--msix', 'a', '--msix', 'b']]) {
     assert.equal(spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8' }).status, 2, args.join(' '));
   }
+});
+
+test('after the commit, PendingCommit and None keep polling; only past-commit statuses count as submitted', async () => {
+  // PendingCommit and None (Microsoft's documented statuses for a not-yet-committed submission) poll on to the bound.
+  for (const status of ['PendingCommit', 'None']) {
+    const mock = mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status }) }));
+    const { slept, sleep } = noSleep();
+    const out = await runSubmit({ fetch: mock.fetch, sleep, pollLimit: 3 });
+    assert.equal(out.result, 1, status);
+    assert.equal(slept.length, 3, status);
+    assert.ok(out.visible.some((l) => new RegExp(`did not finish committing .*last status ${status}`).test(l)), out.visible.join(' | '));
+    assert.ok(!out.visible.some((l) => /submitted the MSIX/.test(l)));
+  }
+  // They are not terminal: a later past-commit status still submits.
+  let polls = 0;
+  const later = mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status: ['None', 'PendingCommit', 'CommitStarted', 'Certification'][polls++] }) }));
+  const ok = await runSubmit({ fetch: later.fetch });
+  assert.equal(ok.result, 0, ok.visible.join(' | '));
+  assert.equal(polls, 4);
+  // Every past-commit status submits; every failed status and an unknown one fail.
+  for (const status of ['PreProcessing', 'Certification', 'PendingPublication', 'Publishing', 'Published', 'Release']) {
+    const got = await capture((sink) => submit({ env: envFor(), msix: msixFile(), fetch: mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status }) })).fetch, sleep: noSleep().sleep, identity: IDENTITY, out: sink }));
+    assert.deepEqual(got.result, { status: 'submitted', reason: status }, status);
+  }
+  for (const [status, needle] of [['CommitFailed', /commit failed/], ['PreProcessingFailed', /commit failed/], ['CertificationFailed', /commit failed/], ['Canceled', /commit failed/], ['SomethingNew', /unknown status SomethingNew/]]) {
+    const out = await runSubmit({ fetch: mockStore(happyApi({ [`GET ${APP}/submissions/${SUBMISSION}/status`]: () => Response.json({ status }) })).fetch });
+    assert.equal(out.result, 1, status);
+    assert.ok(out.visible.some((l) => l.startsWith('::error title=Microsoft Store::') && needle.test(l)), `${status}: ${out.visible.join(' | ')}`);
+  }
+});
+
+test('store-submit\'s job timeout exceeds the script\'s worst case with margin', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/desktop-sign.yml', import.meta.url), 'utf8');
+  const job = workflow.slice(workflow.indexOf('\n  store-submit:\n'), workflow.indexOf('\n  feed:\n'));
+  const minutes = Number(/\n {4}timeout-minutes: (\d+)\n/.exec(job)?.[1]);
+  assert.ok(Number.isInteger(minutes), 'store-submit has a timeout-minutes');
+  // Upload (20 min) plus every poll's sleep and request (60 x 1 min) plus the requests around them.
+  assert.equal(WORST_CASE_MS, 85.5 * 60_000);
+  assert.ok(minutes * 60_000 >= WORST_CASE_MS + 10 * 60_000, `timeout-minutes ${minutes} leaves under 10 minutes of margin over ${WORST_CASE_MS / 60_000}`);
 });

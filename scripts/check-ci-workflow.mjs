@@ -2298,6 +2298,27 @@ export const STORE_SUBMIT_ENV = {
   MS_STORE_CLIENT_SECRET: '${{ secrets.MS_STORE_CLIENT_SECRET }}',
 };
 const STORE_SUBMIT_LISTED_IF = "steps.listed.outputs.submit == 'true'";
+/** store-submit's timeout: msstore-submit.mjs WORST_CASE_MS is 85.5 minutes (msstore-submit.test.mjs checks the margin). */
+export const STORE_SUBMIT_TIMEOUT_MINUTES = 100;
+/**
+ * build-win's attestation subjects (fix round 1, controller ruling I1): every run attests, the setup alone on the D9 dry
+ * run (it has no MSIX) and the setup plus the MSIX on a real run, one per line (F3).
+ */
+export const GPUI_WIN_ATTEST_SUBJECTS = '${{ steps.subjects.outputs.paths }}';
+export const GPUI_WIN_SUBJECTS_RUN = [
+  'tmp="$(cygpath -m "$RUNNER_TEMP")"',
+  '{',
+  '  echo "paths<<DILLA_SUBJECTS"',
+  '  echo "$tmp/win-dist/dilla-$VERSION-win-x64-setup.exe"',
+  '  case "$DRY_RUN" in',
+  '    false) echo "$tmp/msix/dilla-$VERSION-win-x64.msix" ;;',
+  '    true) ;;',
+  '    *) echo "dry_run is neither true nor false" >&2; exit 1 ;;',
+  '  esac',
+  '  echo "DILLA_SUBJECTS"',
+  '} >> "$GITHUB_OUTPUT"',
+  '',
+].join('\n');
 export const STORE_SUBMIT_CHECKOUT = {
   'persist-credentials': false,
   'sparse-checkout': '.nvmrc\nscripts/msstore-submit.mjs\nscripts/msstore-auth.mjs\nscripts/store-identity.mjs\nclients/desktop/packaging/windows/store-identity.json\n',
@@ -2311,7 +2332,7 @@ export const GPUI_FROZEN_FETCH = 'case "$TAG" in\n  desktop-gpui-v*) ;;\n  *)\n 
  * gh-pages clone and push hold only the token's credential helper, and its source-of-truth check only the token.
  */
 export const GPUI_SIGN_STEP_ENV = {
-  'build-win': { [GPUI_WIN_SETUP_RUN]: { GH_TOKEN: '${{ github.token }}' } },
+  'build-win': { [GPUI_WIN_SETUP_RUN]: { GH_TOKEN: '${{ github.token }}' }, [GPUI_WIN_SUBJECTS_RUN]: { DRY_RUN: '${{ needs.gate.outputs.dry_run }}' } },
   sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}', WINDOWS_STORE: GPUI_SIGN_WINDOWS_STORE }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
   'store-submit': { [STORE_SUBMIT_RUN]: STORE_SUBMIT_ENV },
   feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
@@ -2450,7 +2471,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
-      if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
+      if (what === 'continue-on-error' && (isFirstAttestation(allLines, i) || isStoreSubmitEscape(allLines, i))) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
@@ -2564,7 +2585,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   const signVersion = '\${{ needs.gate.outputs.version }}';
   const signAttested = {
     'build-mac': ['mac-arm64.dmg', 'mac-arm64.zip'].map((ext) => `\${{ runner.temp }}/mac-dist/dilla-${signVersion}-${ext}`),
-    'build-win': [`\${{ runner.temp }}/win-dist/dilla-${signVersion}-win-x64-setup.exe`, `\${{ runner.temp }}/msix/dilla-${signVersion}-win-x64.msix`],
+    'build-win': [GPUI_WIN_ATTEST_SUBJECTS],
   };
   for (const [name, id] of [['build-mac', 'attest-mac'], ['build-win', 'attest-win']]) {
     for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
@@ -2594,6 +2615,17 @@ export function checkDesktopGpuiSignWorkflow(root) {
   return problems;
 }
 
+/**
+ * store-submit's job-level `continue-on-error: true` (Windows Store plan Task 6, fix round 1, controller ruling I2): the
+ * one job allowed to fail without failing the run, so releases-feed.yml (which signs only after a successful desktop sign
+ * run) and ci-rerun-starved.yml never see a Store failure. Only that exact line, directly in the store-submit job.
+ */
+function isStoreSubmitEscape(lines, i) {
+  if (lines[i] !== '    continue-on-error: true') return false;
+  for (let j = i - 1; j >= 0; j--) if (/^ {2}[a-z][a-z-]*:\s*$/.test(lines[j])) return lines[j] === '  store-submit:';
+  return false;
+}
+
 /** The Windows Store plan (Task 6) rules of desktop-sign.yml: build-win's Store gate, MSIX and setup, and store-submit. Each problem goes to `report`. */
 function gpuiSignStoreProblems(jobs, stepText, report) {
   // build-win: its outputs, then Store gate -> Package the MSIX -> Upload the MSIX -> the setup, after the version check.
@@ -2609,6 +2641,13 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
   if (win && !(version >= 0 && gate > version && pkg > gate && upload > pkg && setup > upload)) report('job "build-win" runs the Store gate, then "Package the MSIX", then "Upload the MSIX", then the setup (by the bridge mode), after the version check');
   const up = winSteps[upload];
   if (win && (!String(up?.uses ?? '').startsWith('actions/upload-artifact@') || !drSame(up?.with, GPUI_SIGN_MSIX_UPLOAD))) report(`job "build-win" step "Upload the MSIX" must upload exactly ${JSON.stringify(GPUI_SIGN_MSIX_UPLOAD)}`);
+  // Every run attests (I1): the subjects step, after the setup's digests, then the first attestation with no if: of its
+  // own; the subjects are the setup alone on the dry run and the setup plus the MSIX otherwise (GPUI_WIN_SUBJECTS_RUN).
+  const subjects = winAt((s) => s?.id === 'subjects' && s?.run === GPUI_WIN_SUBJECTS_RUN);
+  const digests = winAt((s) => s?.id === 'digests');
+  const attest = winAt((s) => s?.id === 'attest-win');
+  if (win && !(digests >= 0 && subjects > digests && attest > subjects)) report('job "build-win" computes the attestation subjects ("Attestation subjects", id: subjects) after the digests and before the attestation');
+  if (attest >= 0 && Object.hasOwn(winSteps[attest], 'if')) report('job "build-win": the attestation runs on every run, the dry run too (no if:); the subjects step picks the setup alone or the setup and the MSIX');
   // Only the D9 dry run (no Store version for 0.0.0) skips the MSIX steps; nothing else may.
   for (const index of [pkg, upload, winAt((s) => s?.id === 'msix-digest')]) {
     if (index >= 0 && winSteps[index]?.if !== GPUI_SIGN_DRY_RUN_FALSE) report(`job "build-win" step "${winSteps[index]?.name}" must carry exactly if: ${GPUI_SIGN_DRY_RUN_FALSE} (the dry run has no Store version)`);
@@ -2632,7 +2671,8 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
   if (store) {
     const steps = Array.isArray(store.steps) ? store.steps : [];
     if (store['runs-on'] !== 'ubuntu-latest') report('job "store-submit" runs on ubuntu-latest');
-    if (!Number.isInteger(store['timeout-minutes']) || store['timeout-minutes'] > 60) report('job "store-submit" needs a timeout-minutes of at most 60 (the submission polls for at most 30)');
+    if (store['timeout-minutes'] !== STORE_SUBMIT_TIMEOUT_MINUTES) report(`job "store-submit" must have timeout-minutes: ${STORE_SUBMIT_TIMEOUT_MINUTES} (above msstore-submit.mjs's worst case, the upload plus 60 polls, with margin)`);
+    if (store['continue-on-error'] !== true) report('job "store-submit" must carry continue-on-error: true (a failed submission never turns the run red, so releases-feed still signs)');
     if (!drSame(store.env, STORE_SUBMIT_ENV_JOB)) report(`job "store-submit" env must be exactly ${JSON.stringify(STORE_SUBMIT_ENV_JOB)}`);
     const listed = steps[1];
     if (listed?.name !== 'Store listed?' || listed?.id !== 'listed' || Object.hasOwn(listed ?? {}, 'if')) report('job "store-submit": its second step is "Store listed?" (id: listed), which always runs');

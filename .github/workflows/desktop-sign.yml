@@ -353,16 +353,31 @@ jobs:
           cd "$RUNNER_TEMP/win-dist"
           test "$(ls | wc -l)" -eq 1
           echo "setup_sha256=$(sha256sum "dilla-$VERSION-win-x64-setup.exe" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # The setup and the MSIX in one subject list (ruling F3). The dry run has no MSIX, so it attests nothing here.
+      # The subjects, one per line (ruling F3): the setup always, and on a real run the MSIX too (the D9 dry run has no
+      # MSIX). Forward slashes from cygpath -m, as the attestation's glob expects on Windows.
+      - name: Attestation subjects
+        id: subjects
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.gate.outputs.dry_run }}
+        run: |
+          tmp="$(cygpath -m "$RUNNER_TEMP")"
+          {
+            echo "paths<<DILLA_SUBJECTS"
+            echo "$tmp/win-dist/dilla-$VERSION-win-x64-setup.exe"
+            case "$DRY_RUN" in
+              false) echo "$tmp/msix/dilla-$VERSION-win-x64.msix" ;;
+              true) ;;
+              *) echo "dry_run is neither true nor false" >&2; exit 1 ;;
+            esac
+            echo "DILLA_SUBJECTS"
+          } >> "$GITHUB_OUTPUT"
       - name: Build-provenance attestation over the setup and the MSIX
-        if: needs.gate.outputs.dry_run == 'false'
         id: attest-win
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
-            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix
+          subject-path: ${{ steps.subjects.outputs.paths }}
       - name: Wait before retrying the attestation
         if: steps.attest-win.outcome == 'failure'
         shell: bash
@@ -371,9 +386,7 @@ jobs:
         if: steps.attest-win.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            ${{ runner.temp }}/win-dist/dilla-${{ needs.gate.outputs.version }}-win-x64-setup.exe
-            ${{ runner.temp }}/msix/dilla-${{ needs.gate.outputs.version }}-win-x64.msix
+          subject-path: ${{ steps.subjects.outputs.paths }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-gpui-win-x64
@@ -580,11 +593,16 @@ jobs:
   # and a submission only once the gated commit's store-identity.json is listed. desktop-release because the Entra
   # federated credential matches exactly that environment (and it holds the MS_STORE_* vars); id-token: write for the
   # GitHub OIDC token Entra exchanges. main's code only (scripts/msstore-submit.mjs): the token never meets the tag's files.
+  # The job may fail without failing the run: a failed submission shows as a red job with one ::error annotation naming
+  # the check, but the run still concludes success, so releases-feed.yml (which signs only after a successful run) and ci-rerun-starved.yml
+  # (which reacts to a failed one) behave as if the Store were not there. The timeout exceeds msstore-submit.mjs's worst
+  # case (WORST_CASE_MS: the upload plus 60 polls) with margin.
   store-submit:
     needs: [gate, build-win, publish]
     if: startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 100
+    continue-on-error: true
     environment: desktop-release
     permissions:
       contents: read
