@@ -5330,6 +5330,27 @@ fn native_soundboard_open() {
     .unwrap_or_else(|e| panic!("native/soundboard-open differs from its golden shot: {e}"));
 }
 
+/// The picker's empty card over Ada's call in Midgard (`voice/stage`: no sounds, Ada the owner, so "Add sound" shows),
+/// beside the design's soundboard.html empty state: the body wraps inside the card, two centred lines with their spaces
+/// (alpha.38 set the wrapped lines side by side, one line wider than the card reading "herecan").
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_soundboard_empty() {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("stage"),
+        "soundboard-empty",
+        |driver| {
+            let reply = driver.request("sound-sim open");
+            assert_eq!(reply, "ok", "sound-sim open: {reply}");
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/soundboard-empty differs from its golden shot: {e}"));
+}
+
 /// Soundboard plan Task 12: the add dialog's second step (a twelve-second file chosen, its selection trimmed to 2.4 s to
 /// 6.0 s, the icon and name beside it), beside the design's `voice-panel/png/add-sound.png` "2 - Trim, icon and name".
 #[test]

@@ -773,9 +773,12 @@ fn empty_card(w: WindowId, view: &PickerView) -> AnyElement {
         )
         .child(first)
         .child(
+            // `paragraph` returns one element per wrapped line: stack them (a row would set them side by side, one
+            // overlong line without the spaces the wrap took) and centre each, as the design's `text-align: center`.
             div()
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
                 .children(dilla_desktop_ui::text::paragraph(
                     t("soundboard.emptyBody"),
                     text::UI,
