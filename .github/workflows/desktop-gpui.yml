@@ -915,6 +915,16 @@ jobs:
           if (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dilla.lnk')) { throw 'the Start-menu shortcut is left' }
           if (Test-Path 'HKCU:\Software\Classes\dilla') { throw 'the dilla: protocol registration is left' }
           if (-not (Test-Path (Join-Path $env:APPDATA 'Dilla\takeover-sentinel.txt'))) { throw 'the uninstall deleted user data' }
+      # The Store package (Windows Store plan, Task 4), from the same release binary, after the Inno smoke: unsigned, as the
+      # Store takes it. The smoke signs a copy with a throwaway certificate (made in the step, trusted on this runner only,
+      # removed at the end; never committed or uploaded), installs it, runs --version and --self-check through the dilla.exe
+      # alias, checks the protocol, startup task and Start entry, launches it, and removes it.
+      - name: Package the MSIX
+        shell: pwsh
+        run: '& scripts/desktop-gpui-package-msix.ps1 -Version $env:DILLA_VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP\msix"'
+      - name: MSIX smoke
+        shell: powershell  # Windows PowerShell 5.1: the Appx, PKI and StartLayout modules load natively
+        run: '& scripts/desktop-gpui-msix-smoke.ps1 -Msix "$env:RUNNER_TEMP\msix\dilla-$env:DILLA_VERSION-win-x64.msix" -Version $env:DILLA_VERSION'
       - name: sccache statistics
         if: always()
         run: sccache --show-stats

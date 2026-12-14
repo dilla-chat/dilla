@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -2895,6 +2895,63 @@ test('the gpui-win-package job pins beta.5\'s installer, the uninstall GUID, the
     assert.ok(problems.some((p) => p.includes('gpui-win-package') && p.includes(expect)), `${what}: ${problems.join('|')}`);
   }
   assert.ok(gpuiProblems((text) => text.replace('  gpui-win-package:\n', '  gpui-win-package-x:\n')).some((p) => p.includes('job is missing')));
+});
+
+// Windows Store plan, Task 4: after the Inno smoke, the job packages the MSIX and smokes it (self-signed with a throwaway
+// certificate, installed, run through its alias, launched, removed). Mutations stay inside gpui-win-package.
+const inWinPackage = (from, to) => (text) => {
+  const at = text.indexOf('  gpui-win-package:\n');
+  assert.ok(at >= 0 && text.indexOf(from, at) >= 0, from);
+  return text.slice(0, at) + text.slice(at).replace(from, to);
+};
+const MSIX_STEP_TEXT = (name, comment) => `      - name: ${name}\n        shell: ${GPUI_WIN_MSIX_STEPS[name].shell}${comment}\n        run: '${GPUI_WIN_MSIX_STEPS[name].run}'\n`;  // quoted: a plain scalar cannot start with &
+const MSIX_PACKAGE_STEP = MSIX_STEP_TEXT('Package the MSIX', '');
+const MSIX_SMOKE_STEP = MSIX_STEP_TEXT('MSIX smoke', '  # Windows PowerShell 5.1: the Appx, PKI and StartLayout modules load natively');
+
+test('gpui_win_package_builds_and_smokes_the_msix', () => {
+  const text = readFileSync(join(REPO_ROOT, GPUI), 'utf8');
+  assert.ok(text.includes(MSIX_PACKAGE_STEP + MSIX_SMOKE_STEP), 'the two steps, adjacent, as pinned');
+  assert.deepEqual(Object.keys(GPUI_WIN_MSIX_STEPS), ['Package the MSIX', 'MSIX smoke']);
+  assert.equal(GPUI_WIN_MSIX_STEPS['Package the MSIX'].shell, 'pwsh');
+  assert.equal(GPUI_WIN_MSIX_STEPS['MSIX smoke'].shell, 'powershell');
+  assert.equal(GPUI_WIN_MSIX_STEPS['Package the MSIX'].run, '& scripts/desktop-gpui-package-msix.ps1 -Version $env:DILLA_VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP\\msix"');
+  assert.equal(GPUI_WIN_MSIX_STEPS['MSIX smoke'].run, '& scripts/desktop-gpui-msix-smoke.ps1 -Msix "$env:RUNNER_TEMP\\msix\\dilla-$env:DILLA_VERSION-win-x64.msix" -Version $env:DILLA_VERSION');
+  const reported = (change, expect, what) => {
+    const problems = gpuiProblems(change);
+    assert.ok(problems.some((p) => p.includes('gpui-win-package') && p.includes(expect)), `${what}: ${problems.join('|')}`);
+  };
+  // A step gone, renamed or running something else.
+  reported(inWinPackage(MSIX_PACKAGE_STEP, ''), 'has no step "Package the MSIX"', 'package step removed');
+  reported(inWinPackage(MSIX_SMOKE_STEP, ''), 'has no step "MSIX smoke"', 'smoke step removed');
+  reported(inWinPackage('- name: MSIX smoke\n', '- name: MSIX check\n'), 'has no step "MSIX smoke"', 'smoke step renamed');
+  reported(inWinPackage('desktop-gpui-package-msix.ps1 -Version', 'desktop-gpui-package-win.ps1 -Version'), 'step "Package the MSIX" must run', 'other script');
+  reported(inWinPackage('desktop-gpui-msix-smoke.ps1 -Msix', 'desktop-gpui-msix-smoke.ps1 -Skip -Msix'), 'step "MSIX smoke" must run', 'smoke changed');
+  reported(inWinPackage('        shell: powershell  # Windows PowerShell 5.1', '        shell: pwsh  # Windows PowerShell 5.1'), 'step "MSIX smoke" must run', 'smoke under pwsh');
+  reported(inWinPackage(MSIX_SMOKE_STEP, `${MSIX_SMOKE_STEP}        continue-on-error: true\n`), 'step "MSIX smoke" must fail the job', 'continue-on-error');
+  reported(inWinPackage(MSIX_SMOKE_STEP, MSIX_SMOKE_STEP.replace('        shell:', '        if: false\n        shell:')), 'step "MSIX smoke" must fail the job', 'skipped by if');
+  // The order: the Inno smoke (its uninstall) first, then the package, then the smoke.
+  reported(inWinPackage(MSIX_PACKAGE_STEP + MSIX_SMOKE_STEP, MSIX_SMOKE_STEP + MSIX_PACKAGE_STEP), 'after the Inno smoke, package then smoke', 'smoke before package');
+  const early = (t) => inWinPackage('      - name: Silent uninstall leaves no program files\n', `${MSIX_PACKAGE_STEP}${MSIX_SMOKE_STEP}      - name: Silent uninstall leaves no program files\n`)(inWinPackage(MSIX_PACKAGE_STEP + MSIX_SMOKE_STEP, '')(t));
+  reported(early, 'after the Inno smoke, package then smoke', 'before the Inno uninstall');
+  // The Inno smoke stays (the bridge still uses the installer).
+  reported(inWinPackage("'/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', \"/LOG=", "'/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', \"/LOGX="), 'in that order', 'Inno order');
+});
+
+test('msix_smoke_names_no_secret', () => {
+  for (const step of [MSIX_PACKAGE_STEP, MSIX_SMOKE_STEP]) {
+    const name = step.match(/- name: (.+)\n/)[1];
+    const withEnv = (env) => inWinPackage(step, step.replace('        shell:', `        env:\n          ${env}\n        shell:`));
+    for (const env of ['X: ${{ secrets.X }}', 'MS_STORE_CLIENT_ID: ${{ vars.MS_STORE_CLIENT_ID }}', 'GH_TOKEN: ${{ github.token }}']) {
+      const problems = gpuiProblems(withEnv(env));
+      assert.ok(problems.some((p) => p.includes('gpui-win-package') && p.includes(`step "${name}" names no secret`)), `${name} ${env}: ${problems.join('|')}`);
+    }
+    // In the command itself, too.
+    const problems = gpuiProblems(inWinPackage(step, step.replace(/'\n$/, " -Token ${{ secrets.T }}'\n")));
+    assert.ok(problems.some((p) => p.includes(`step "${name}" names no secret`)), `${name} run: ${problems.join('|')}`);
+  }
+  // Keyless: no id-token (or any permission) on the job.
+  const problems = gpuiProblems(inWinPackage('    runs-on: windows-latest\n', '    runs-on: windows-latest\n    permissions:\n      id-token: write\n'));
+  assert.ok(problems.some((p) => p.includes('gpui-win-package') && p.includes('is keyless')), problems.join('|'));
 });
 
 // CI speed plan, Task 3: sccache on every Rust CI job, no target/ cache, and no sccache in a release build.

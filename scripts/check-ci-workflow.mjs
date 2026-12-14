@@ -1922,6 +1922,44 @@ function gpuiWinPackageProblems(text, file) {
   for (const step of steps) {
     if (isCheckout(step) && step.with?.['persist-credentials'] !== false) problems.push(...fail('checks out with persist-credentials: false'));
   }
+  problems.push(...gpuiWinMsixProblems(steps, fail));
+  return problems;
+}
+
+/**
+ * The MSIX steps of gpui-win-package (Windows Store plan, Task 4), after the Inno smoke (which stays while the installer
+ * exists): package the MSIX from the job's release binary and version, then smoke it with scripts/desktop-gpui-msix-smoke.ps1
+ * (a throwaway self-signed certificate trusted on the runner only, Add-AppxPackage, --version and --self-check through the
+ * dilla.exe alias, the protocol, startup task and Start entry, a launch, Remove-AppxPackage). The smoke runs in Windows
+ * PowerShell 5.1, where the Appx, PKI and StartLayout modules load natively. Neither step names a secret, a var or a token:
+ * the job stays keyless (no id-token, no MS_STORE_* vars; those belong to the release's Store submission).
+ */
+export const GPUI_WIN_MSIX_STEPS = {
+  'Package the MSIX': {
+    shell: 'pwsh',
+    run: '& scripts/desktop-gpui-package-msix.ps1 -Version $env:DILLA_VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP\\msix"',
+  },
+  'MSIX smoke': {
+    shell: 'powershell',
+    run: '& scripts/desktop-gpui-msix-smoke.ps1 -Msix "$env:RUNNER_TEMP\\msix\\dilla-$env:DILLA_VERSION-win-x64.msix" -Version $env:DILLA_VERSION',
+  },
+};
+function gpuiWinMsixProblems(steps, fail) {
+  const problems = [];
+  const index = {};
+  for (const [name, want] of Object.entries(GPUI_WIN_MSIX_STEPS)) {
+    index[name] = steps.findIndex((s) => s?.name === name);
+    const step = steps[index[name]];
+    if (!step) { problems.push(...fail(`has no step "${name}"`)); continue; }
+    if (step.shell !== want.shell || typeof step.run !== 'string' || step.run.trim() !== want.run) problems.push(...fail(`step "${name}" must run, in shell: ${want.shell}: ${want.run}`));
+    if (Object.hasOwn(step, 'if') || Object.hasOwn(step, 'continue-on-error')) problems.push(...fail(`step "${name}" must fail the job: no if or continue-on-error`));
+    if (/\$\{\{[^}]*\b(secrets|vars|github\.token)\b|MS_STORE_/.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
+  }
+  // After the Inno smoke's last step (the silent uninstall), then the package, then the smoke.
+  const inno = steps.findIndex((s) => typeof s?.run === 'string' && s.run.includes('unins000.exe'));
+  const pkg = index['Package the MSIX'];
+  const smoke = index['MSIX smoke'];
+  if (pkg >= 0 && smoke >= 0 && !(inno >= 0 && inno < pkg && pkg < smoke)) problems.push(...fail('runs the MSIX steps after the Inno smoke, package then smoke'));
   return problems;
 }
 

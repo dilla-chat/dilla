@@ -108,5 +108,5 @@ try {
 
 # 6: exactly one .msix, and nothing else.
 $found = @(Get-ChildItem -Force -LiteralPath $OutDir)
-if ($found.Count -ne 1 -or $found[0].Name -ne $msixName) { Fail "expected exactly $msixName in the out-dir, found: $($found.Name -join ', ')" }
+if ($found.Count -ne 1 -or $found[0].Name -ne $msixName) { Fail "expected exactly $msixName in the out-dir, found: $(($found | ForEach-Object { $_.Name }) -join ', ')" }
 Write-Host "desktop-gpui-package-msix: $($found[0].Name) ($($found[0].Length) bytes, Store version $storeVersion)"

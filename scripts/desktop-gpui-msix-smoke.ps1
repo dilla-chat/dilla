@@ -1,0 +1,271 @@
+# The MSIX smoke test (Windows Store plan, Task 4), run by desktop-gpui.yml's gpui-win-package job on a clean
+# windows-latest runner, after desktop-gpui-package-msix.ps1. The package is unsigned (the Store signs it), so the smoke
+# signs a copy with a throwaway certificate made here, whose subject is the identity's publisher:
+#
+#    1 the certificate, in CurrentUser\My            6 --version through the dilla.exe alias names the release
+#    2 its PFX, under a random password (never shown)  7 --self-check through the alias: all five true
+#    3 its public part trusted in LocalMachine\TrustedPeople
+#    4 a copy of the MSIX signed with it              8 the installed manifest's protocol and startup task, the Start
+#    5 Add-AppxPackage; the Store version installed     entry, and no loose dilla: key in HKCU classes
+#                                                     9 a launch through shell:AppsFolder lives 10 s, then is stopped
+#   10 always (finally): the package removed, both certificates removed, the work folder deleted.
+#
+# It stops at the first failed check and exits non-zero. Messages name the check, never a value (no family, AUMID, id or
+# path; the identity is read from store-identity.json). The certificate is never committed or uploaded.
+#
+# Usage (Windows PowerShell 5.1, an elevated runner):
+#   desktop-gpui-msix-smoke.ps1 -Msix <dilla-<v>-win-x64.msix> -Version <release version> [-OnThisMachine]
+# Outside GitHub Actions it refuses unless -OnThisMachine is given: it trusts a certificate machine-wide while it runs.
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)][string]$Msix,
+  [Parameter(Mandatory = $true)][string]$Version,
+  [switch]$OnThisMachine
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$script:check = 'start'
+function Step([string]$Name) { $script:check = $Name; Write-Host "msix-smoke: $Name" }
+function Fail([string]$Message) { throw "msix-smoke: $($script:check): $Message" }
+
+# A native tool's output, never shown on success. On failure only its lines with paths replaced (F11) and the exit code.
+# EAP Continue inside: Windows PowerShell turns a native program's redirected stderr into errors, which Stop would throw.
+function Invoke-Tool([string]$What, [string]$Exe, [string[]]$Arguments, [string[]]$Hide = @()) {
+  $ErrorActionPreference = 'Continue'
+  $out = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  if ($code -ne 0) {
+    foreach ($line in $out) {
+      foreach ($h in $Hide) { if ($h) { $line = $line.Replace($h, '***') } }
+      Write-Host ($line -replace '[A-Za-z]:\\[^\s"'']*', '<path>')
+    }
+    Fail "$What failed (exit $code)"
+  }
+  ($out -join "`n").Trim()
+}
+
+# An exception's HRESULTs: its own and those its message quotes, never the message (it can name a path).
+function Get-Codes([System.Exception]$Exception) {
+  $codes = @('0x{0:X8}' -f $Exception.HResult) + @([regex]::Matches("$($Exception.Message)", '0x[0-9A-Fa-f]{8}') | ForEach-Object { $_.Value.ToUpperInvariant().Replace('0X', '0x') })
+  (@($codes | Select-Object -Unique)) -join ', '
+}
+
+if ($PSVersionTable.PSEdition -ne 'Desktop') { Fail 'run it in Windows PowerShell 5.1, where the Appx, PKI and StartLayout modules load natively' }
+if ($env:GITHUB_ACTIONS -ne 'true' -and -not $OnThisMachine) { Fail 'outside CI it needs -OnThisMachine: it trusts a certificate machine-wide while it runs' }
+if (-not (Test-Path -LiteralPath $Msix -PathType Leaf)) { Fail 'the MSIX is not there' }
+$Msix = (Resolve-Path -LiteralPath $Msix).Path
+
+# The identity, from its one authority (scripts/store-identity.mjs validates store-identity.json).
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) { Fail 'node not found; scripts/store-identity.mjs needs it' }
+function Identity([string[]]$NodeArgs) {
+  Invoke-Tool "store-identity.mjs $($NodeArgs[0])" $node.Source (@((Join-Path $root 'scripts/store-identity.mjs')) + $NodeArgs)
+}
+$name = Identity @('field', 'name')
+$publisher = Identity @('field', 'publisher')
+$family = Identity @('field', 'familyName')
+$appId = Identity @('field', 'appId')
+$storeVersion = Identity @('version', $Version)
+$aumid = "$family!$appId"
+# The manifest template's own names (clients/desktop/packaging/windows/AppxManifest.xml.in).
+$protocolName = 'dilla'
+$startupTaskId = 'DillaStartup'
+
+# signtool from the newest Windows 10/11 SDK that has it (desktop-gpui-package-msix.ps1 finds its tools the same way).
+$kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+$signtool = $null
+if (Test-Path -LiteralPath $kits) {
+  $signtool = Get-ChildItem -LiteralPath $kits -Directory -Filter '10.*' |
+    Sort-Object { try { [version]$_.Name } catch { [version]'0.0' } } -Descending |
+    ForEach-Object { Join-Path $_.FullName 'x64\signtool.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Select-Object -First 1
+}
+if (-not $signtool) { Fail 'no Windows SDK signtool found under Windows Kits\10\bin' }
+
+# A fresh machine: not installed yet, and no work folder left from an earlier run.
+if (@(Get-AppxPackage -Name $name).Count -ne 0) { Fail 'the package is already installed' }
+$base = $env:RUNNER_TEMP
+if (-not $base) { $base = [System.IO.Path]::GetTempPath() }
+$work = Join-Path $base 'msix-smoke'
+if (Test-Path -LiteralPath $work) { Fail 'the work folder is left from an earlier run' }
+
+$thumb = $null
+$added = $false
+$location = $null
+$password = $null
+$failed = $false
+
+function Get-PackageProcess {
+  if (-not $location) { return }
+  $prefix = $location.TrimEnd('\') + '\'
+  Get-Process -Name 'dilla-desktop' -ErrorAction SilentlyContinue | Where-Object {
+    $path = $null
+    try { $path = $_.Path } catch { }
+    $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+  }
+}
+
+# The packaged binary through its execution alias: Start-Process -Wait would not bound it, so a 60 s wait; stdout through
+# a file (a GUI-subsystem program writes to an inherited handle as a console one does).
+function Invoke-Alias([string]$Argument) {
+  $out = Join-Path $work "alias$Argument.out"
+  $err = Join-Path $work "alias$Argument.err"
+  $p = Start-Process -FilePath $script:alias -ArgumentList $Argument -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+  $null = $p.Handle  # keeps the handle, so ExitCode is readable after the exit
+  if (-not $p.WaitForExit(60000)) {
+    try { $p.Kill() } catch { }
+    Fail "dilla.exe $Argument did not exit within 60 s"
+  }
+  $p.WaitForExit()
+  [pscustomobject]@{ Code = $p.ExitCode; Out = "$(Get-Content -Raw -LiteralPath $out)".Trim() }
+}
+
+function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ($true) {
+    $value = & $Condition
+    if ($value) { return $value }
+    if ((Get-Date) -ge $deadline) { return $null }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+try {
+  Step '1/10 the throwaway certificate'
+  $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature -FriendlyName 'dilla msix smoke' `
+    -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+  $thumb = $cert.Thumbprint
+  if ($cert.Subject -ne $publisher) { Fail "the certificate's subject is not the identity's publisher" }
+
+  Step '2/10 the PFX'
+  New-Item -ItemType Directory -Path $work | Out-Null
+  $bytes = New-Object byte[] 32
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  $password = [Convert]::ToBase64String($bytes)
+  $pfx = Join-Path $work 'smoke.pfx'
+  Export-PfxCertificate -Cert "Cert:\CurrentUser\My\$thumb" -FilePath $pfx -Password (ConvertTo-SecureString -String $password -AsPlainText -Force) | Out-Null
+  if (-not (Test-Path -LiteralPath $pfx -PathType Leaf)) { Fail 'the PFX was not written' }
+
+  Step '3/10 trusted in LocalMachine\TrustedPeople'
+  $cer = Join-Path $work 'smoke.cer'
+  Export-Certificate -Cert "Cert:\CurrentUser\My\$thumb" -FilePath $cer -Type CERT | Out-Null
+  Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+  if (-not (Test-Path -LiteralPath "Cert:\LocalMachine\TrustedPeople\$thumb")) { Fail 'the certificate is not in TrustedPeople' }
+
+  Step '4/10 a signed copy'
+  $copy = Join-Path $work 'smoke.msix'
+  Copy-Item -LiteralPath $Msix -Destination $copy
+  $null = Invoke-Tool 'signtool sign' $signtool @('sign', '/fd', 'SHA256', '/f', $pfx, '/p', $password, $copy) -Hide @($password)
+
+  Step '5/10 Add-AppxPackage'
+  $added = $true
+  # The HRESULTs only (0x800B0109: untrusted chain, 0x80073CF3: dependency or conflict, ...): the message names paths.
+  try { Add-AppxPackage -Path $copy } catch { Fail "Add-AppxPackage failed ($(Get-Codes $_.Exception))" }
+  $pkg = @(Get-AppxPackage -Name $name)
+  if ($pkg.Count -ne 1) { Fail "Get-AppxPackage finds $($pkg.Count) packages of the identity's name, not 1" }
+  $pkg = $pkg[0]
+  if ("$($pkg.Version)" -ne $storeVersion) { Fail 'the installed version is not the Store version of -Version' }
+  if ($pkg.PackageFamilyName -ne $family) { Fail "the installed package family is not the identity's" }
+  $location = $pkg.InstallLocation
+  if (-not $location -or -not (Test-Path -LiteralPath (Join-Path $location 'dilla-desktop.exe'))) { Fail 'the install location has no dilla-desktop.exe' }
+
+  Step '6/10 --version through the dilla.exe alias'
+  $aliasDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+  # Listed, not Test-Path: an alias is an app-execution-link reparse point, which Test-Path need not follow. It can appear a
+  # moment after the install.
+  $found = Wait-Until 30 { @(Get-ChildItem -LiteralPath $aliasDir -Filter 'dilla.exe' -Force -ErrorAction SilentlyContinue).Count -eq 1 }
+  if (-not $found) { Fail 'the dilla.exe execution alias is not in WindowsApps' }
+  $script:alias = Join-Path $aliasDir 'dilla.exe'
+  $v = Invoke-Alias '--version'
+  if ($v.Code -ne 0) { Fail "dilla.exe --version exited with $($v.Code)" }
+  if (-not $v.Out.StartsWith("Dilla $Version (", [System.StringComparison]::Ordinal)) {
+    if ($v.Out -match '^Dilla [0-9A-Za-z.+-]+ \(') { Fail 'dilla.exe --version names another release' }
+    Fail 'dilla.exe --version printed no version line'
+  }
+
+  Step '7/10 --self-check through the alias'
+  $s = Invoke-Alias '--self-check'
+  if ($s.Code -ne 0) { Fail "dilla.exe --self-check exited with $($s.Code)" }
+  $want = 'packaged=true aumid=true root=true startup=true consent=true'
+  if ($s.Out -ne $want) {
+    # The line is names and booleans only (SelfCheck::line), so naming the false fields names no value.
+    if ($s.Out -match '^packaged=(true|false) aumid=(true|false) root=(true|false) startup=(true|false) consent=(true|false)$') {
+      $falseFields = @($s.Out.Split(' ') | Where-Object { $_.EndsWith('=false') } | ForEach-Object { $_.Split('=')[0] })
+      Fail "false: $($falseFields -join ', ')"
+    }
+    Fail 'dilla.exe --self-check printed an unexpected line'
+  }
+
+  Step '8/10 the protocol, the startup task and the Start entry'
+  $manifest = Get-AppxPackageManifest -Package $pkg.PackageFullName
+  if (-not $manifest) { Fail 'Get-AppxPackageManifest returned nothing' }
+  # local-name(): the extensions sit in the uap, desktop and uap3 namespaces.
+  $app = $manifest.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Applications']/*[local-name()='Application'][@Id='$appId']")
+  if (-not $app) { Fail "the installed manifest has no application with the identity's app id" }
+  $protocol = $app.SelectNodes("*[local-name()='Extensions']/*[local-name()='Extension'][@Category='windows.protocol']/*[local-name()='Protocol'][@Name='$protocolName']")
+  if ($protocol.Count -ne 1) { Fail 'the installed manifest has no windows.protocol named dilla' }
+  $task = $app.SelectNodes("*[local-name()='Extensions']/*[local-name()='Extension'][@Category='windows.startupTask']/*[local-name()='StartupTask'][@TaskId='$startupTaskId']")
+  if ($task.Count -ne 1) { Fail 'the installed manifest has no windows.startupTask DillaStartup' }
+  $start = Wait-Until 30 { @(Get-StartApps | Where-Object { $_.AppID -eq $aumid }).Count -ge 1 }
+  if (-not $start) { Fail "Get-StartApps has no entry with the package's AppID" }
+  # Only the package registers dilla:, so no loose key (the Inno smoke's uninstall removed the installer's).
+  if (Test-Path -LiteralPath 'HKCU:\Software\Classes\dilla') { Fail 'a loose dilla: key exists in the user classes: dilla: is registered outside the package' }
+
+  Step '9/10 a launch through shell:AppsFolder'
+  if (@(Get-PackageProcess).Count -ne 0) { Fail 'a packaged dilla-desktop is running before the launch' }
+  Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$aumid"
+  $proc = Wait-Until 30 { Get-PackageProcess | Select-Object -First 1 }
+  if (-not $proc) { Fail 'no dilla-desktop from the install location started within 30 s' }
+  Start-Sleep -Seconds 10
+  $proc.Refresh()
+  if ($proc.HasExited) { Fail 'dilla-desktop exited within 10 s of its start' }
+  Stop-Process -Id $proc.Id -Force
+  if (-not $proc.WaitForExit(30000)) { Fail 'dilla-desktop did not stop within 30 s' }
+  # The running app registered no loose dilla: key either.
+  if (Test-Path -LiteralPath 'HKCU:\Software\Classes\dilla') { Fail 'a loose dilla: key exists in the user classes after the launch: the app registered dilla: itself' }
+
+  Write-Host 'msix-smoke: all checks passed'
+} catch {
+  $failed = $true
+  if ("$($_.Exception.Message)".StartsWith('msix-smoke: ')) { throw }
+  # A cmdlet's own error (New-SelfSignedCertificate, Import-Certificate, ...): its message can name a path, so only its type
+  # and codes, under the check it broke.
+  throw "msix-smoke: $($script:check): $($_.Exception.GetType().Name) ($(Get-Codes $_.Exception))"
+} finally {
+  $script:check = '10/10 cleanup'
+  Write-Host "msix-smoke: $($script:check)"
+  $left = @()
+  foreach ($p in @(Get-PackageProcess)) { try { Stop-Process -Id $p.Id -Force; $null = $p.WaitForExit(30000) } catch { } }
+  if ($added) {
+    foreach ($p in @(Get-AppxPackage -Name $name)) {
+      try { Remove-AppxPackage -Package $p.PackageFullName } catch { $left += 'Remove-AppxPackage failed' }
+    }
+    if (@(Get-AppxPackage -Name $name).Count -ne 0) { $left += 'the package is still installed' }
+  }
+  if ($thumb) {
+    foreach ($store in 'Cert:\LocalMachine\TrustedPeople', 'Cert:\CurrentUser\My') {
+      $item = Join-Path $store $thumb
+      if (Test-Path -LiteralPath $item) {
+        try {
+          if ($store -like '*\My') { Remove-Item -LiteralPath $item -DeleteKey } else { Remove-Item -LiteralPath $item }
+        } catch { }
+        if (Test-Path -LiteralPath $item) { $left += "the certificate is left in $(Split-Path $store -Leaf)" }
+      }
+    }
+  }
+  $password = $null
+  if (Test-Path -LiteralPath $work) {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $work) { $left += 'the work folder is left' }
+  }
+  if ($left.Count -ne 0) {
+    $message = "msix-smoke: 10/10 cleanup: $($left -join '; ')"
+    # After a failed check the first failure stays the error; the cleanup's own failure is a warning beside it.
+    if ($failed) { Write-Host "::warning::$message" } else { throw $message }
+  }
+}
