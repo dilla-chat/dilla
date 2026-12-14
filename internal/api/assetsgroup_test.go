@@ -60,10 +60,13 @@ func newAssetsGroupHarness(t *testing.T) *assetsGroupHarness {
 		t.Fatalf("PutMember: %v", err)
 	}
 	logs := &lockedBuffer{}
-	// Behind the device-session middleware, as the composition root mounts every authenticated route.
+	// Behind the device-session middleware, as the composition root mounts every authenticated route. The route
+	// is a socket route: the test serves the socket mux directly, past a guard that lets every call through (as
+	// apitest's env does), so the handler's own answers are what the tests read.
 	inner := server.NewMux()
+	inner.SetSocketGuard(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(w, r) })
 	api.NewAssetsGroup(h.deps.Repo, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))).Register(inner)
-	h.mux.Handle("GET /v1/communities/{id}/assets-group", h.deps.Sessions.Middleware(inner, auth.ScopeEnrolled))
+	h.mux.Handle("GET /v1/communities/{id}/assets-group", h.deps.Sessions.Middleware(inner.SocketMux(), auth.ScopeEnrolled))
 	return &assetsGroupHarness{groupsAPI: h, token: token, logs: logs}
 }
 

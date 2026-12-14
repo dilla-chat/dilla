@@ -78,7 +78,9 @@ func (a *Assets) Register(mux *server.Mux) {
 	mux.HandleFunc("GET /v1/communities/{id}/assets/{blob_id}", a.get)
 	mux.HandleFunc("DELETE /v1/communities/{id}/assets/{blob_id}", a.delete)
 	mux.HandleFunc("POST /v1/communities/{id}/assets/{blob_id}/confirm", a.confirm)
-	mux.HandleFunc("GET /v1/communities/{id}/assets", a.list)
+	// The reference list is a socket route, as every list the app reads with its socket up; the bodies, their confirm
+	// and their delete stay on HTTP above, as the channel blob routes do.
+	mux.Socket("GET /v1/communities/{id}/assets", http.HandlerFunc(a.list))
 }
 
 // fail answers err, logging an unexpected one by the route and a code only: never an id or the error

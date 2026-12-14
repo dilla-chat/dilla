@@ -538,7 +538,7 @@ routes! {
     GetArchiveManifest { "get_archive_manifest", GET, "/v1/backups/3/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBackup { "get_backup", GET, "/v1/backups/{kind}/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetAsset { "get_asset", GET, "/v1/communities/{community_id}/assets/{blob_id}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
-    GetAssetsGroup { "get_assets_group", GET, "/v1/communities/{community_id}/assets-group", None, Body, true, [], None, Http, NoBody => Raw }
+    GetAssetsGroup { "get_assets_group", GET, "/v1/communities/{community_id}/assets-group", None, Body, true, [], None, Socket, NoBody => Raw }
     GetBlob { "get_blob", GET, "/v1/channels/{channel_id}/blobs/{blob_id}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBotCommandStatus { "get_bot_command_status", GET, "/v1/communities/{community_id}/bot/command-status", None, Body, true, [], None, Socket, NoBody => Raw }
     GetBotInstallation { "get_bot_installation", GET, "/v1/communities/{community_id}/bot", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -577,7 +577,7 @@ routes! {
     JoinCommunity { "join_community", POST, "/v1/communities/{community_id}/join", Cbor, None, true, [], None, Socket, Raw => () }
     KickMember { "kick_member", DELETE, "/v1/communities/{community_id}/members/{user_id}", None, None, true, [], None, Socket, NoBody => () }
     LeaveCommunity { "leave_community", POST, "/v1/communities/{community_id}/leave", Cbor, None, true, [], None, Socket, Raw => () }
-    ListAssets { "list_assets", GET, "/v1/communities/{community_id}/assets?kind=0", None, Body, true, [], None, Http, NoBody => Raw }
+    ListAssets { "list_assets", GET, "/v1/communities/{community_id}/assets?kind=0", None, Body, true, [], None, Socket, NoBody => Raw }
     ListBackupIndex { "list_backup_index", GET, "/v1/backups/index?after_kind={after_kind}&after_device={after_device}&after_seq={after_seq}", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
     ListBackups { "list_backups", GET, "/v1/backups", None, Body, true, [], None, Http, NoBody => Raw }
     ListBans { "list_bans", GET, "/v1/communities/{community_id}/bans", None, Body, true, [], None, Socket, NoBody => Raw }

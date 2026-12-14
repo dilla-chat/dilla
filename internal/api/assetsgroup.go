@@ -15,8 +15,8 @@ import (
 // community's one assets group (kind 4), or null while it has none. A client that reads null
 // creates the group with POST /v1/groups. The route answers members only; a non-member, an
 // unknown or deleted community and a managed Bot account get the same 404, since the Bot is never
-// in an assets group. It stays on HTTP, like the community asset routes (Task 1 ruling I1), and it
-// logs no community, group or user id at any level: an error names the route and the code only.
+// in an assets group. It is a socket route, like the reference list (the app reads it with its socket
+// up), and it logs no community, group or user id at any level: an error names the route and the code only.
 type AssetsGroup struct {
 	repo store.Repository
 	log  *slog.Logger
@@ -28,7 +28,7 @@ func NewAssetsGroup(repo store.Repository, log *slog.Logger) *AssetsGroup {
 }
 
 func (a *AssetsGroup) Register(mux *server.Mux) {
-	mux.HandleFunc("GET /v1/communities/{id}/assets-group", a.get)
+	mux.Socket("GET /v1/communities/{id}/assets-group", http.HandlerFunc(a.get))
 }
 
 func (a *AssetsGroup) get(w http.ResponseWriter, r *http.Request) {

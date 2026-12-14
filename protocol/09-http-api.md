@@ -53,9 +53,10 @@ Bot send and its receipts, the moderation removals), `/v1/dms`, `/v1/reports`, t
 the call routes (`POST /v1/channels/{id}/calls`, `GET /v1/channels/{id}/call`,
 `GET /v1/communities/{id}/calls`, `DELETE /v1/calls/{call_id}`, `…/share`, `…/rtt`, `…/decline`,
 `…/stats`), and the history requests (`GET /v1/history/requests`, `GET /v1/history/requests/{id}`,
-`POST …/claim`, `POST …/done`; § History). The blob routes (`/v1/channels/{id}/blobs/…`) carry binary bodies above a frame and
-stay on HTTP, and so do the community asset routes (`/v1/communities/{id}/assets…` and
-`/v1/communities/{id}/assets-group`, wire 8; § Server assets). A message send's idempotency key derives from its message id and its ciphertext, so a
+`POST …/claim`, `POST …/done`; § History), and the soundboard's reference list and assets group id (`GET
+/v1/communities/{id}/assets?kind=`, `GET /v1/communities/{id}/assets-group`, wire 8; § Server assets). The blob routes
+(`/v1/channels/{id}/blobs/…`) carry binary bodies above a frame and stay on HTTP, and so do the community asset body
+routes (`/v1/communities/{id}/assets/{blob_id}` and its `…/confirm`). A message send's idempotency key derives from its message id and its ciphertext, so a
 send written again after a reconnect to the same dillad process within four minutes of its first write
 is answered from the instance's five-minute in-memory replay record and stores one message. Past four
 minutes, or when the socket reaches another incarnation (another instance id, restore generation or
@@ -82,8 +83,8 @@ installation is still enrolling, which the gateway does not admit. The retired `
   recovery legs, device enrollment, and `POST /v1/gateway/ticket` (the one-time ticket a browser's
   socket upgrade spends). There is no socket yet to carry them.
 - *Large binary bodies.* Blob upload and download (`/v1/channels/{id}/blobs/…`), the community
-  asset routes (`/v1/communities/{id}/assets…`, and `/v1/communities/{id}/assets-group`, § Server
-  assets), GIF media bytes
+  asset body routes (`/v1/communities/{id}/assets/{blob_id}` and its `…/confirm`, § Server assets; the reference list
+  and `…/assets-group` are socket routes), GIF media bytes
   (`GET …/gifs/media/{gif_id}`), the webhook avatars the instance fetched (`GET
   /v1/communities/{community}/bot/webhook-avatars/{avatar_id}`) and the backup chunks
   (`/v1/backups/…`, bodies up to 4 MiB + 1 KiB, above the 197120-byte frame; their small index,
@@ -1232,10 +1233,11 @@ Wire 8. A community's shared end-to-end encrypted assets (the soundboard's sound
 attachments: the ciphertext under its own SHA-256, `blob_id`, published by a **community asset
 reference**, which belongs to a community instead of a channel. Keys and metadata never reach the
 instance: they travel in the community's `assets` group (`01` § The assets group, `04` § Asset
-envelope). Every route is `E` and stays on HTTP, as the channel blob routes do (§ Socket requests):
-the upload and download carry binary bodies above a frame, and the reference list and the
-assets-group route keep the asset routes together in one class. Bodies are raw octets as in
-§ Blobs.
+envelope). Every route is `E`. The body routes (`PUT`, `GET` and `DELETE …/assets/{blob_id}` and
+`POST …/confirm`) stay on HTTP, as the channel blob routes do (§ Socket requests): the upload and
+download carry binary bodies above a frame. The reference list (`GET …/assets?kind=`) and the
+assets-group route are socket routes, as every list the app reads with its socket up. Bodies are raw
+octets as in § Blobs.
 
 The **asset kind** is shared with the asset records of `04`: `0` is a sound. Kinds `1` and up are
 reserved for later kinds (server icon, custom emoji, avatar) and are `400 E_INVALID_REQUEST` until a

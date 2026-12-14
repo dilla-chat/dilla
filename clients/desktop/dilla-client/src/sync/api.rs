@@ -729,16 +729,19 @@ impl Api {
         Ok((raw, rows))
     }
 
-    // ---- wire 8: the community asset references and the assets group (HTTP rows, as the channel blob routes) ----
+    // ---- wire 8: the community asset references and the assets group ----
+    // The reference list and the assets group id are socket routes, as every list the app reads with its socket up; the
+    // asset bodies and their confirm and delete stay on HTTP, as the channel blob routes do.
 
     /// routes.ts `getAssetsGroup`: the community's assets group, `None` while it has none.
     pub async fn get_assets_group(
         &self,
         community: &[u8; 16],
     ) -> Result<Option<[u8; 16]>, ApiError> {
-        let Raw(raw) = self
-            .http_call::<r::GetAssetsGroup>(&[&hex(community)], NoBody, true)
-            .await?;
+        let raw = self
+            .socket_call::<r::GetAssetsGroup>(&[&hex(community)], None, None, true)
+            .await?
+            .body;
         let v = value::decode(&raw).map_err(ApiError::decode)?;
         let a = arr(&v, 1).map_err(ApiError::decode)?;
         value::opt(&a[0], bin16).map_err(ApiError::decode)
@@ -746,10 +749,10 @@ impl Api {
 
     /// routes.ts `listAssets`: the raw reference list of kind 0, for the core's `asset_refs_ingest`.
     pub async fn list_assets(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
-        let Raw(raw) = self
-            .http_call::<r::ListAssets>(&[&hex(community)], NoBody, true)
-            .await?;
-        Ok(raw)
+        Ok(self
+            .socket_call::<r::ListAssets>(&[&hex(community)], None, None, true)
+            .await?
+            .body)
     }
 
     /// routes.ts `putAsset`: the sealed sound under its `blob_id`, as a pending reference of kind 0.

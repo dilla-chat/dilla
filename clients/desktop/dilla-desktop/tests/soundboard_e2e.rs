@@ -27,8 +27,8 @@ use dilla_client::features::soundboard::clip::canonical_wav;
 use dilla_client::features::soundboard::{AssetId, NewSound};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    Host, Person, advance_clock, clear_session, community_with, second_device, sign_up, start,
-    start_sfu_host_logging, wait_for,
+    Host, Person, advance_clock, asset_blobs, clear_session, community_with, second_device,
+    sign_up, start, start_sfu_host_logging, wait_for,
 };
 use dilla_desktop::screens::soundboard::player::{Player, source_of};
 use dilla_desktop::screens::voice::session::{MediaSession, default_sources};
@@ -96,35 +96,11 @@ fn note_person(p: &Person) {
     note_ids([hex(&p.user_id), hex(&p.device_id)]);
 }
 
-/// Notes the community's blob ids, read from its reference list (`GET …/assets?kind=0`, each row opening with its
-/// `blob_id` as a 32-byte byte string) with `p`'s session.
-async fn note_blobs(host: &Host, p: &Person, community: CommunityId) {
-    let url = format!(
-        "{}/v1/communities/{}/assets?kind=0",
-        host.public,
-        hex(&community.0)
-    );
-    let body = reqwest::Client::new()
-        .get(url)
-        .header("Authorization", format!("Bearer {}", p.token))
-        .send()
-        .await
-        .expect("the reference list answers")
-        .bytes()
-        .await
-        .expect("the reference list's body");
-    let mut blobs = Vec::new();
-    let mut i = 0;
-    while i + 34 <= body.len() {
-        if body[i] == 0x58 && body[i + 1] == 0x20 {
-            blobs.push(hex(&body[i + 2..i + 34]));
-            i += 34;
-        } else {
-            i += 1;
-        }
-    }
+/// Notes the community's blob ids, read from its reference list (`GET …/assets?kind=0`, a socket route) as `client`.
+async fn note_blobs(client: &Client, community: CommunityId) {
+    let blobs = asset_blobs(client, community).await;
     assert!(!blobs.is_empty(), "the reference list names a blob");
-    note_ids(blobs);
+    note_ids(blobs.iter().map(|b| hex(b)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -362,7 +338,7 @@ fn a_adds_b_online_sees_it_and_hears_a_press() {
     init_log();
     let _slot = media_slot();
     let rt = runtime();
-    let (host, people, c) = rt.block_on(world("sbe-press", &["alice", "bob"]));
+    let (_host, people, c) = rt.block_on(world("sbe-press", &["alice", "bob"]));
     let (alice, bob) = (&people[0], &people[1]);
     let (a, b) = rt.block_on(async { tokio::join!(start(alice), start(bob)) });
     a.voice().start();
@@ -376,7 +352,7 @@ fn a_adds_b_online_sees_it_and_hears_a_press() {
         .expect("the add lands");
     note_ids([hex(&asset.0)]);
     rt.block_on(cached(&b, c, asset));
-    rt.block_on(note_blobs(&host, alice, c));
+    rt.block_on(note_blobs(&a, c));
     let entry = state(&b).soundboard.catalogs[&c]
         .entries
         .iter()
@@ -446,7 +422,7 @@ fn b_joins_later_and_gets_the_snapshot() {
         .block_on(a.soundboard().add(c, sound("chime", 400)))
         .expect("the add lands");
     note_ids([hex(&asset.0)]);
-    rt.block_on(note_blobs(&host, alice, c));
+    rt.block_on(note_blobs(&a, c));
 
     // Bob joins the community now, after the add, with an invite of alice's.
     {
@@ -498,7 +474,7 @@ fn b_joins_later_and_gets_the_snapshot() {
 fn a_moderator_removes_it_and_both_caches_are_gone() {
     init_log();
     let rt = runtime();
-    let (host, people, c) = rt.block_on(world("sbe-remove", &["alice", "bob"]));
+    let (_host, people, c) = rt.block_on(world("sbe-remove", &["alice", "bob"]));
     let (alice, bob) = (&people[0], &people[1]);
     let (a, b) = rt.block_on(async { tokio::join!(start(alice), start(bob)) });
     rt.block_on(async { tokio::join!(catalog_read(&a, c), catalog_read(&b, c)) });
@@ -506,7 +482,7 @@ fn a_moderator_removes_it_and_both_caches_are_gone() {
         .block_on(b.soundboard().add(c, sound("gong", 400)))
         .expect("the add lands");
     note_ids([hex(&asset.0)]);
-    rt.block_on(note_blobs(&host, bob, c));
+    rt.block_on(note_blobs(&b, c));
     rt.block_on(async { tokio::join!(cached(&a, c, asset), cached(&b, c, asset)) });
     a.soundboard().set_favourite(c, asset, true);
     rt.block_on(wait_for(&a, WAIT, "the favourite is set", |s| {
@@ -546,7 +522,7 @@ fn a_server_mute_mid_sound_stops_it_on_b() {
     init_log();
     let _slot = media_slot();
     let rt = runtime();
-    let (host, people, c) = rt.block_on(world("sbe-mute", &["alice", "bob", "carol"]));
+    let (_host, people, c) = rt.block_on(world("sbe-mute", &["alice", "bob", "carol"]));
     let (alice, bob, carol) = (&people[0], &people[1], &people[2]);
     let (a, b, k) = rt.block_on(async { tokio::join!(start(alice), start(bob), start(carol)) });
     for x in [&a, &b, &k] {
@@ -565,7 +541,7 @@ fn a_server_mute_mid_sound_stops_it_on_b() {
         .block_on(a.soundboard().add(c, sound("drone", MS)))
         .expect("the add lands");
     note_ids([hex(&asset.0)]);
-    rt.block_on(note_blobs(&host, alice, c));
+    rt.block_on(note_blobs(&a, c));
     rt.block_on(async { tokio::join!(cached(&b, c, asset), cached(&k, c, asset)) });
     rt.block_on(async {
         let voice = room(&b, c).await;
@@ -619,7 +595,7 @@ fn leaving_the_call_stops_a_playing_sound() {
     init_log();
     let _slot = media_slot();
     let rt = runtime();
-    let (host, people, c) = rt.block_on(world("sbe-leave", &["alice", "bob"]));
+    let (_host, people, c) = rt.block_on(world("sbe-leave", &["alice", "bob"]));
     let (alice, bob) = (&people[0], &people[1]);
     let (a, b) = rt.block_on(async { tokio::join!(start(alice), start(bob)) });
     a.voice().start();
@@ -631,7 +607,7 @@ fn leaving_the_call_stops_a_playing_sound() {
         .block_on(a.soundboard().add(c, sound("hum", MS)))
         .expect("the add lands");
     note_ids([hex(&asset.0)]);
-    rt.block_on(note_blobs(&host, alice, c));
+    rt.block_on(note_blobs(&a, c));
     rt.block_on(cached(&b, c, asset));
     rt.block_on(async {
         let voice = room(&a, c).await;

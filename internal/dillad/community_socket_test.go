@@ -179,13 +179,11 @@ var stayOnHTTP = []string{
 	"DELETE /v1/backups/{kind}/{chunk_seq}", // no client caller; kept with its backup-chunk family (ruling 3)
 	"GET /v1/communities/{id}/gifs/media/{gif_id}",
 	"GET /v1/communities/{community}/bot/webhook-avatars/{avatar}", // a webhook avatar's PNG bytes (Bot v2 task 13)
-	// The soundboard's community asset references and the assets group id (wire 8, Task 1 ruling I1).
-	"GET /v1/communities/{id}/assets",
+	// The soundboard's community asset bodies (wire 8); their reference list and the assets group id are socket routes.
 	"GET /v1/communities/{id}/assets/{blob_id}",
 	"PUT /v1/communities/{id}/assets/{blob_id}",
 	"DELETE /v1/communities/{id}/assets/{blob_id}",
 	"POST /v1/communities/{id}/assets/{blob_id}/confirm",
-	"GET /v1/communities/{id}/assets-group",
 }
 
 // TestHTTPOnlyListIsExactlyTheStaysOnHTTPList: every /v1 and /hooks pattern on the HTTP mux is in the fixed list above

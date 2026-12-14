@@ -2219,17 +2219,10 @@ impl HttpDs {
     }
 
     /// Wire 8: `GET /v1/communities/{id}/assets?kind=0`, the community's live references in the instance's order.
-    pub fn list_assets(&self, community: &[u8; 16]) -> Result<Vec<AssetReference>, DsError> {
+    /// A socket route (the asset bodies stay on HTTP).
+    pub fn list_assets(&mut self, community: &[u8; 16]) -> Result<Vec<AssetReference>, DsError> {
         let path = format!("/v1/communities/{}/assets?kind=0", hex::encode(community));
-        let (status, out) = call(
-            &self.agent,
-            "GET",
-            &self.url(&path),
-            Some(&self.token),
-            None,
-        )?;
-        check_status(status, &out)?;
-        decode_strict(&out, |d| {
+        self.socket_get_decoded(&path, |d| {
             let n = d.array_len()?;
             let mut rows = Vec::with_capacity(n);
             for _ in 0..n {
@@ -2245,25 +2238,15 @@ impl HttpDs {
             }
             Ok(rows)
         })
-        .map_err(protocol)
     }
 
-    /// Wire 8: `GET /v1/communities/{id}/assets-group`, the community's open assets group, if any.
-    pub fn get_assets_group(&self, community: &[u8; 16]) -> Result<Option<[u8; 16]>, DsError> {
+    /// Wire 8: `GET /v1/communities/{id}/assets-group`, the community's open assets group, if any (a socket route).
+    pub fn get_assets_group(&mut self, community: &[u8; 16]) -> Result<Option<[u8; 16]>, DsError> {
         let path = format!("/v1/communities/{}/assets-group", hex::encode(community));
-        let (status, out) = call(
-            &self.agent,
-            "GET",
-            &self.url(&path),
-            Some(&self.token),
-            None,
-        )?;
-        check_status(status, &out)?;
-        decode_strict(&out, |d| {
+        self.socket_get_decoded(&path, |d| {
             d.array(1)?;
             d.opt_bytes_exact::<16>()
         })
-        .map_err(protocol)
     }
 
     /// POST /v1/communities [name, policy bstr "{}", 0, 0].
