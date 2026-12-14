@@ -168,6 +168,28 @@ type Feed struct {
 	// tag is the verified format-2 release tag; empty in format 1.
 	tag    string
 	assets map[string]int
+	// WindowsStore is the Microsoft Store page the signed feed names for Windows, or "". Only a
+	// format-2 document's value that passes validStoreURL is kept; anything else reads as absent.
+	WindowsStore string
+}
+
+const storeURLPrefix = "https://apps.microsoft.com/detail/"
+
+// validStoreURL reports whether s is exactly storeURLPrefix plus 12 characters from [0-9A-Z].
+// The check is byte-wise, so no userinfo, port, path, query, fragment, lowercase or non-ASCII
+// lookalike passes: the redirect never follows an arbitrary feed-provided URL.
+func validStoreURL(s string) bool {
+	id, ok := strings.CutPrefix(s, storeURLPrefix)
+	if !ok || len(id) != 12 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 type document struct {
@@ -178,7 +200,10 @@ type document struct {
 	Channel     string  `json:"channel"`
 	PublishedAt string  `json:"publishedAt"`
 	ExpiresAt   string  `json:"expiresAt"`
-	Assets      []struct {
+	// WindowsStore is read raw so a value of the wrong type never fails the feed; it is used only
+	// when it is a string that passes validStoreURL.
+	WindowsStore json.RawMessage `json:"windowsStore"`
+	Assets       []struct {
 		Name string `json:"name"`
 	} `json:"assets"`
 }
@@ -242,6 +267,12 @@ func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now ti
 	f := Feed{Version: doc.Version, ExpiresAt: expires, channel: ch, tag: tag, assets: map[string]int{}}
 	for _, a := range doc.Assets {
 		f.assets[a.Name]++
+	}
+	if ch.format() == 2 {
+		var link string
+		if json.Unmarshal(doc.WindowsStore, &link) == nil && validStoreURL(link) {
+			f.WindowsStore = link
+		}
 	}
 	return f, nil
 }
@@ -338,6 +369,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	feed, err := h.current(r.Context())
 	if err == nil {
 		var location string
+		if platform == "win-x64" && feed.WindowsStore != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Location", feed.WindowsStore)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
 		if location, err = feed.AssetURL(platform); err == nil {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Location", location)
