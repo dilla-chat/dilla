@@ -48,13 +48,14 @@ pub const APP_ID: &str = "dev.dilla.desktop";
 /// packages' `StartupWMClass`. It must not end in `.desktop`: KDE strips that suffix before it looks the entry up.
 pub const LINUX_APP_ID: &str = "chat.dilla.Dilla";
 
-/// The id a window and the notifications carry: [`LINUX_APP_ID`] on Linux, [`APP_ID`] elsewhere.
+/// The id a window and the notifications carry: [`LINUX_APP_ID`] on Linux, the package's own AUMID in the Microsoft
+/// Store package (Windows Store plan Task 2: never the unpackaged id there), [`APP_ID`] elsewhere.
 pub fn window_app_id() -> &'static str {
-    if cfg!(target_os = "linux") {
-        LINUX_APP_ID
-    } else {
-        APP_ID
-    }
+    use native::packaging;
+    packaging::select_app_id(
+        cfg!(target_os = "linux"),
+        packaging::packaged().then(packaging::package_aumid),
+    )
 }
 
 /// Gives `child` the element id `id`, which the test-only automation interface looks up by name.

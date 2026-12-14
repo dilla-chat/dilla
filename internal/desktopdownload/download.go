@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -168,6 +169,31 @@ type Feed struct {
 	// tag is the verified format-2 release tag; empty in format 1.
 	tag    string
 	assets map[string]int
+	// WindowsStore is the Microsoft Store page the signed feed names for Windows, or "". Only a
+	// format-2 document's value that passes validStoreURL is kept; anything else reads as absent.
+	WindowsStore string
+	// storeRejected is the fixed reason a present windowsStore value was dropped ("type" or
+	// "shape"), never the value itself; "" when it was absent or accepted.
+	storeRejected string
+}
+
+const storeURLPrefix = "https://apps.microsoft.com/detail/"
+
+// validStoreURL reports whether s is exactly storeURLPrefix plus 12 characters from [0-9A-Z].
+// The check is byte-wise, so no userinfo, port, path, query, fragment, lowercase or non-ASCII
+// lookalike passes: the redirect never follows an arbitrary feed-provided URL.
+func validStoreURL(s string) bool {
+	id, ok := strings.CutPrefix(s, storeURLPrefix)
+	if !ok || len(id) != 12 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 type document struct {
@@ -178,7 +204,10 @@ type document struct {
 	Channel     string  `json:"channel"`
 	PublishedAt string  `json:"publishedAt"`
 	ExpiresAt   string  `json:"expiresAt"`
-	Assets      []struct {
+	// WindowsStore is read raw so a value of the wrong type never fails the feed; it is used only
+	// when it is a string that passes validStoreURL.
+	WindowsStore json.RawMessage `json:"windowsStore"`
+	Assets       []struct {
 		Name string `json:"name"`
 	} `json:"assets"`
 }
@@ -243,6 +272,17 @@ func Verify(ch Channel, feed, signature []byte, keys []ed25519.PublicKey, now ti
 	for _, a := range doc.Assets {
 		f.assets[a.Name]++
 	}
+	if ch.format() == 2 && len(doc.WindowsStore) > 0 && string(doc.WindowsStore) != "null" {
+		var link string
+		switch {
+		case json.Unmarshal(doc.WindowsStore, &link) != nil:
+			f.storeRejected = "type"
+		case !validStoreURL(link):
+			f.storeRejected = "shape"
+		default:
+			f.WindowsStore = link
+		}
+	}
 	return f, nil
 }
 
@@ -291,6 +331,9 @@ type Options struct {
 	Client  *http.Client
 	Keys    []ed25519.PublicKey
 	Now     func() time.Time
+	// Log receives one fixed-reason line when a verified feed's windowsStore value is rejected.
+	// Nil logs nothing.
+	Log *slog.Logger
 }
 
 // Handler serves GET /download/{platform}.
@@ -300,6 +343,7 @@ type Handler struct {
 	client  *http.Client
 	keys    []ed25519.PublicKey
 	now     func() time.Time
+	log     *slog.Logger
 
 	mu        sync.Mutex
 	feed      *Feed
@@ -309,7 +353,7 @@ type Handler struct {
 
 // New returns a Handler over the channel feed.
 func New(o Options) *Handler {
-	h := &Handler{channel: o.Channel.orBeta(), feedURL: o.FeedURL, client: o.Client, keys: o.Keys, now: o.Now}
+	h := &Handler{channel: o.Channel.orBeta(), feedURL: o.FeedURL, client: o.Client, keys: o.Keys, now: o.Now, log: o.Log}
 	if h.feedURL == "" {
 		h.feedURL = h.channel.FeedURL
 	}
@@ -338,6 +382,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	feed, err := h.current(r.Context())
 	if err == nil {
 		var location string
+		if platform == "win-x64" && feed.WindowsStore != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Location", feed.WindowsStore)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
 		if location, err = feed.AssetURL(platform); err == nil {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Location", location)
@@ -382,7 +432,12 @@ func (h *Handler) fetch(ctx context.Context, now time.Time) (Feed, error) {
 	if err != nil {
 		return Feed{}, err
 	}
-	return Verify(h.channel, feed, sig, h.keys, now)
+	verified, err := Verify(h.channel, feed, sig, h.keys, now)
+	if err == nil && verified.storeRejected != "" && h.log != nil {
+		// The reason only: the value is never logged.
+		h.log.WarnContext(ctx, "desktop feed windowsStore rejected", "reason", verified.storeRejected)
+	}
+	return verified, err
 }
 
 func (h *Handler) get(ctx context.Context, url string, limit int64) ([]byte, error) {

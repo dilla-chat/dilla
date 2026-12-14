@@ -8,7 +8,8 @@
 //! - macOS: `AVCaptureDevice.authorizationStatusForMediaType:` (audio, video) and `CGPreflightScreenCaptureAccess`
 //!   (screen; a check that never prompts).
 //! - Windows: the privacy settings' consent store (`HKLM`/`HKCU …\CapabilityAccessManager\ConsentStore\<cap>`, and
-//!   `HKCU …\<cap>\NonPackaged` for desktop apps). Windows does not prompt desktop apps; a "Deny" there is final.
+//!   `HKCU …\<cap>\NonPackaged` for desktop apps, `HKCU …\<cap>\<package family>` for the Store package:
+//!   [`consent_keys`]). Windows does not prompt desktop apps; a "Deny" there is final.
 //! - Linux: no per-app device permission outside a sandbox ([`OsPermission::NotGated`]).
 //!
 //! beta.5's per-instance grants ("Allow {host} to use microphone or camera?", `preferences.ts`) are not ported (D1):
@@ -155,6 +156,38 @@ mod imp {
     }
 }
 
+/// The Windows consent store (Settings › Privacy), under each hive.
+const CONSENT_STORE: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+
+/// A registry hive the consent store is read under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hive {
+    /// `HKEY_LOCAL_MACHINE`: the device-wide switch.
+    Machine,
+    /// `HKEY_CURRENT_USER`: the person's switches.
+    User,
+}
+
+/// The three consent keys of `capability` (`microphone`, `webcam`), each with a string `Value` of `Allow` or `Deny`:
+/// the device's switch, the person's switch, and this app's own: `<cap>\<family>` for a packaged copy (`family`, the
+/// Store package's family name), `<cap>\NonPackaged` (the desktop apps' switch) otherwise.
+pub fn consent_keys(capability: &str, family: Option<&str>) -> [(Hive, String); 3] {
+    let key = format!(r"{CONSENT_STORE}\{capability}");
+    let own = format!(r"{key}\{}", family.unwrap_or("NonPackaged"));
+    [
+        (Hive::Machine, key.clone()),
+        (Hive::User, key),
+        (Hive::User, own),
+    ]
+}
+
+/// The package family the consent store is read for: the Store package's when this copy is packaged, else `None`.
+pub fn consent_family() -> Option<&'static str> {
+    use super::packaging;
+    packaging::packaged().then(|| packaging::identity().family_name.as_str())
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
@@ -162,10 +195,7 @@ mod imp {
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
     };
 
-    use super::{Device, OsPermission};
-
-    const STORE: &str =
-        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+    use super::{Device, Hive, OsPermission, consent_family, consent_keys};
 
     pub fn status(device: Device) -> OsPermission {
         let capability = match device {
@@ -174,16 +204,16 @@ mod imp {
             // Windows does not gate screen capture for desktop apps.
             Device::Screen => return OsPermission::NotGated,
         };
-        let keys = [
-            (HKEY_LOCAL_MACHINE, format!(r"{STORE}\{capability}")),
-            (HKEY_CURRENT_USER, format!(r"{STORE}\{capability}")),
-            (
-                HKEY_CURRENT_USER,
-                format!(r"{STORE}\{capability}\NonPackaged"),
-            ),
-        ];
-        let values: Vec<Option<String>> =
-            keys.iter().map(|(root, key)| value(*root, key)).collect();
+        let values: Vec<Option<String>> = consent_keys(capability, consent_family())
+            .iter()
+            .map(|(hive, key)| {
+                let root = match hive {
+                    Hive::Machine => HKEY_LOCAL_MACHINE,
+                    Hive::User => HKEY_CURRENT_USER,
+                };
+                value(root, key)
+            })
+            .collect();
         if values
             .iter()
             .flatten()
@@ -240,6 +270,34 @@ mod tests {
             assert_eq!(status(device), OsPermission::NotGated);
         }
         assert!(!microphone_denied());
+    }
+
+    #[test]
+    fn consent_keys_read_the_package_key_when_packaged() {
+        let store =
+            r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+        let fam = "JonasThim.Dilla_xzwwtnqghrg0p";
+        let packaged = consent_keys("microphone", Some(fam));
+        assert_eq!(packaged[0], (Hive::Machine, format!(r"{store}\microphone")));
+        assert_eq!(packaged[1], (Hive::User, format!(r"{store}\microphone")));
+        assert_eq!(packaged[2].0, Hive::User);
+        assert!(
+            packaged[2].1.ends_with(&format!(r"\microphone\{fam}")),
+            "{}",
+            packaged[2].1
+        );
+        let unpackaged = consent_keys("microphone", None);
+        assert_eq!(unpackaged[..2], packaged[..2]);
+        assert_eq!(unpackaged[2].0, Hive::User);
+        assert!(unpackaged[2].1.ends_with(r"\microphone\NonPackaged"));
+        assert!(
+            consent_keys("webcam", Some(fam))[2]
+                .1
+                .ends_with(&format!(r"\webcam\{fam}"))
+        );
+        if !cfg!(windows) {
+            assert_eq!(consent_family(), None);
+        }
     }
 
     /// The usage strings the release plan's Info.plist takes: every gated device has one.

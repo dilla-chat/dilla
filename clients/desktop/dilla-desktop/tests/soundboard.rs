@@ -532,7 +532,7 @@ fn a_press_plays_and_a_second_press_stops(cx: &mut TestAppContext) {
     assert_eq!(r.ops().last(), Some(&Op::Play(asset(4))));
 }
 
-/// The grid is one Tab stop: Tab from the search lands on it, the arrows move (three to a row, across the sections),
+/// The grid is one Tab stop: Tab from the search lands on it, the arrows move (two to a row, across the sections),
 /// Tab leaves it.
 #[gpui::test]
 fn the_grid_is_one_tab_stop_with_arrows(cx: &mut TestAppContext) {
@@ -550,7 +550,7 @@ fn the_grid_is_one_tab_stop_with_arrows(cx: &mut TestAppContext) {
         "down into the server's sounds, same column"
     );
     r.press("down");
-    assert_eq!(r.ui(|u| u.selected), 6);
+    assert_eq!(r.ui(|u| u.selected), 5, "two to a row");
     r.press("up up");
     assert_eq!(r.ui(|u| u.selected), 1);
     r.press("tab");

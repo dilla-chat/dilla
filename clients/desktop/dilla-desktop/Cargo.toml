@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.38"
+version = "0.2.0-alpha.39"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -45,6 +45,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # The automation build's channel-view fixture (src/fixture.rs), and the updater's feed document (src/updater/feed.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
+# The OS data folders (native/packaging.rs: the data root, Roaming unpackaged and Local's package folder packaged), as
+# dilla-client's instances.rs finds them. Already in the lock.
+dirs = "6"
 # The updater (release plan Task 14b, src/updater/): the feed's Ed25519 signature, the assets' SHA-512 and the version
 # order. All already in the lock (dilla-core's ed25519-dalek 3.0 and its sha2 0.11).
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
@@ -130,9 +133,14 @@ raw-window-handle = "0.6"
 # (native/global_keys/windows.rs: the WH_KEYBOARD_LL hook) adds System_LibraryLoader and UI_Input_KeyboardAndMouse;
 # polish 2 §4 (the same file: the foreground window's layout, re-read on EVENT_SYSTEM_FOREGROUND) adds UI_Accessibility
 # for SetWinEventHook. alpha.30 Task 20 (native/idle.rs: GetLastInputInfo against GetTickCount, for presence) adds
-# System_SystemInformation.
+# System_SystemInformation. The Windows Store plan Task 2 (native/packaging.rs: GetCurrentPackageFullName, whether the
+# process runs in the MSIX) adds Storage_Packaging_Appx.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# The Windows Store plan Task 2: the packaged copy's WinRT calls, the StartupTask (native/autostart.rs: the login start)
+# and the activation kind (native/packaging.rs: a StartupTask launch starts hidden). 0.62 is the release that pairs with
+# windows-sys 0.61; already in the lock.
+windows = { version = "0.62.2", features = ["ApplicationModel", "ApplicationModel_Activation", "Foundation"] }
 
 # The video player's parity shots run in their own `main` on the main thread (GPUI's macOS platform requires it).
 [[test]]

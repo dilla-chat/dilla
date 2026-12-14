@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
 const iss = read('clients/desktop/packaging/windows/dilla.iss');
-const ps1 = read('scripts/desktop-gpui-package-win.ps1');
+// The checks live in desktop-gpui-win-checks.ps1, which the package script dot-sources.
+const ps1 = read('scripts/desktop-gpui-package-win.ps1') + read('scripts/desktop-gpui-win-checks.ps1');
 
 /** electron-builder's UUID v5 (app-builder-lib NsisTarget.js: UUID.v5(appInfo.id, ELECTRON_BUILDER_NS_UUID)). */
 function uuidV5(name, namespace) {
@@ -91,5 +92,5 @@ test('the release binary is a GUI program: main.rs asks for it and the script ch
   assert.match(yml, /if \(\$run\.ExitCode -ne 0 -or \$reported -notmatch/);
   // The command-line paths borrow the parent's console only when their stream has no handle; a normal launch never.
   assert.match(main, /AttachConsole\(ATTACH_PARENT_PROCESS\)/);
-  assert.equal((main.match(/cli_console\(Stream::/g) ?? []).length, 3, '--version and the two argument errors');
+  assert.equal((main.match(/cli_console\(Stream::/g) ?? []).length, 4, '--version, --self-check and the two argument errors');
 });

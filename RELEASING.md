@@ -101,7 +101,8 @@ git push origin :refs/tags/v0.0.0-dryrun.1
 
 The native app is released as an **alpha**: `dilla-<v>-linux-x64.{AppImage,tar.gz,deb,rpm,aur.tar.gz}`,
 `dilla-<v>-mac-arm64.{dmg,zip}`, `dilla-<v>-win-x64-setup.exe` and `SHA256SUMS` over all eight, each with a GitHub
-build-provenance attestation. The AUR recipe is a release asset only: nobody publishes it to the AUR.
+build-provenance attestation. The Windows MSIX for the Microsoft Store is a workflow artifact
+(`desktop-gpui-win-msix`), never a release asset ([Microsoft Store](#microsoft-store)). The AUR recipe is a release asset only: nobody publishes it to the AUR.
 
 A desktop release is two workflows. "desktop release" runs from the tag, uses no secret and leaves a **draft** with
 the Linux files. When it goes green, "desktop sign" starts by itself. GitHub always runs **main's** copy of it, never
@@ -136,11 +137,13 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
      nightly or release run and no `ci-nightly` issue is open (this gate never starts a run), and that the draft holds
      exactly the Linux files from `github-actions[bot]`. It checks them against `SHA256SUMS` and runs
      `gh attestation verify` on each.
-   - `build-mac` (signed, notarized and stapled) and `build-win` (unsigned for the alpha) build the gated commit.
+   - `build-mac` (signed, notarized and stapled) and `build-win` (the MSIX, and the setup unsigned for the alpha) build
+     the gated commit.
    - `sign` signs the update feed over all eight files. For a `desktop-v` tag it also re-signs the frozen
      `gpui-alpha/` feed (below).
    - `publish` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything,
      checks it against `SHA256SUMS` and the signed feed, and only then publishes the release.
+   - `store-submit` sends the MSIX to the Microsoft Store (below). It never holds back the release or the feed.
    - `feed` commits the signed feed to the Pages branch (below) and checks that the live site serves it.
 6. Check the published release:
 
@@ -163,6 +166,8 @@ A desktop release has no server change, so no server upgrade follows it.
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | "desktop sign", job `build-mac`: "Package, sign and notarize" |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | the same step |
 | `GH_PAGES_DEPLOY_KEY` | `desktop-release` environment | "desktop sign", job `feed`, and "releases feed", job `pages`: "Push gh-pages with the deploy key" |
+| `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID`, `MS_STORE_SELLER_ID` | vars, `desktop-release` environment | "desktop sign", job `store-submit`: "Submit to the Microsoft Store", and `store-auth-check.yml` |
+| `MS_STORE_CLIENT_SECRET` | secret, `desktop-release` environment (fallback only) | the same two steps |
 
 The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
 policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. Planned,
@@ -170,8 +175,60 @@ not done yet (Jonas's decision, pending): the `CSC_*` and `APPLE_API_*` secrets 
 `desktop-release` environment too, so no job outside it can read them; `build-mac` already runs there, so the move
 needs no workflow change. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
 change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
-enters an environment or publishes. Windows is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
-disabled `signtool` hook for later.
+enters an environment or publishes. The Windows setup is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
+disabled `signtool` hook for later. The Store signs the MSIX itself.
+
+### Microsoft Store
+
+Windows ships through the Microsoft Store as an MSIX (`https://apps.microsoft.com/detail/9MVL8G660SP7`). The design
+is `docs/superpowers/specs/2026-12-14-windows-store-design.md`. The privacy policy the listing points to is
+`docs/privacy.md`.
+
+**Where the MSIX comes from.** `build-win` in "desktop sign" builds `dilla-<v>-win-x64.msix` and uploads it as the
+workflow artifact `desktop-gpui-win-msix` (30 days). It is never a release asset, and it is not in `SHA256SUMS`. The
+dry-run tag builds no MSIX (its version cannot map to a Store version).
+
+**The `listed` gate and the bridge.** `clients/desktop/packaging/windows/store-identity.json` holds `"listed"`, which
+stays `false` until the first certification has passed. While it is false, the installer updates as before, the feed
+names no Store page, and `store-submit` skips with the notice "Store submission skipped: not listed yet". The switch
+release flips `"listed": true` (in its own pull request, together with dropping the "until the Store listing is live"
+sentences from the README and `docs/user/desktop.md`). Then `build-win` builds a **bridge**: a last installer that
+tells its users to move to the Store, and the feed names the Store page, so `/download/win-x64` redirects there. After
+the switch release is published, **pin the bridge**: commit `clients/desktop/packaging/windows/bridge.json` with the
+switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releases then carry that same setup
+(downloaded and checked against the pin) instead of building a new one.
+
+**`store-submit`** runs after `publish`, in the `desktop-release` environment, and is `continue-on-error`: a failed
+submission shows as an annotation, never as a red release. It authenticates with OIDC federation first (the Entra app
+`dilla-store-submission`, with the vars `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID` and
+`MS_STORE_SELLER_ID`), and falls back to the environment secret `MS_STORE_CLIENT_SECRET` when Entra refuses the
+federated exchange or the job has no OIDC token. The federated credential's subject must match this repository's token format. This repository
+uses GitHub's immutable subject, so the credential `github-dilla-desktop-release-immutable` has the subject
+`repo:dilla-chat@269003311/dilla@1383013214:environment:desktop-release`. Check the format with
+`gh api repos/dilla-chat/dilla/actions/oidc/customization/sub`.
+
+**A release's `store-submit` deletes any pending draft submission in Partner Center**, including one someone is
+editing by hand. Finish or submit a manual draft before you tag a release, or it is lost.
+
+**`store-auth-check.yml`** (Run workflow, on `main`) proves the credentials without submitting anything: it makes one
+read-only call and prints `token: federated` (or `token: secret`) and `app: readable`. It fails unless auth is
+proven, meaning a token and a readable app. Run it after any change to the Entra app, the vars or the secret. A
+secret has an expiry: write it down.
+
+**Certification takes hours to a few days.** Watch it in Partner Center › Apps and games › Dilla › Submissions, or in
+the job's status line.
+
+**If certification fails:**
+1. Read the certification report in Partner Center.
+2. Fix it in the next desktop release, or download that release run's `desktop-gpui-win-msix` artifact (kept 30
+   days) and submit it by hand in Partner Center. Re-running `store-submit` does not work: it refuses a re-run, like
+   every desktop sign job except `feed`.
+3. A failed submission never blocks the GitHub release or the feed.
+
+**A skipped submission** (the previous one is still in certification) catches up with the next release.
+
+**The first submission is by hand.** The API cannot create the first one; the checklist is in the Windows Store pull
+request.
 
 ### Dry run
 

@@ -5330,6 +5330,49 @@ fn native_soundboard_open() {
     .unwrap_or_else(|e| panic!("native/soundboard-open differs from its golden shot: {e}"));
 }
 
+/// The picker's empty card over Ada's call in Midgard (`voice/stage`: no sounds, Ada the owner, so "Add sound" shows),
+/// beside the design's soundboard.html empty state: the body wraps inside the card, two centred lines with their spaces
+/// (alpha.38 set the wrapped lines side by side, one line wider than the card reading "herecan").
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_soundboard_empty() {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("stage"),
+        "soundboard-empty",
+        |driver| {
+            let reply = driver.request("sound-sim open");
+            assert_eq!(reply, "ok", "sound-sim open: {reply}");
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/soundboard-empty differs from its golden shot: {e}"));
+}
+
+/// A name of the most characters a name holds ("Alla ska lyda på mig nu!", `voice/soundboard-long`: "airhorn" renamed), in
+/// the favourites with the pointer over it (tile 0: its star toggle and preview control show) and at rest in the server's
+/// section with its star: both end in an ellipsis before the glyphs at their right (alpha.38 drew the hover controls on
+/// top of the name's last letters).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_soundboard_long_name() {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("soundboard-long"),
+        "soundboard-long-name",
+        |driver| {
+            let reply = driver.request("sound-sim hover-0");
+            assert_eq!(reply, "ok", "sound-sim hover-0: {reply}");
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/soundboard-long-name differs from its golden shot: {e}"));
+}
+
 /// Soundboard plan Task 12: the add dialog's second step (a twelve-second file chosen, its selection trimmed to 2.4 s to
 /// 6.0 s, the icon and name beside it), beside the design's `voice-panel/png/add-sound.png` "2 - Trim, icon and name".
 #[test]

@@ -7,7 +7,7 @@
 //!   opens), favourites (hidden when there are none), the server's sounds by name, the press notice and the footer (the
 //!   soundboard slider, then "Add sound" for holders of Manage sounds, disabled with the cap line at 48 sounds). With no
 //!   sounds it is the empty card, whose first line is the "arriving" line while the catalog is incomplete.
-//! - **The grid** is one Tab stop: the arrows move (three to a row), Enter or Space plays (a held key's repeat does not),
+//! - **The grid** is one Tab stop: the arrows move (two to a row), Enter or Space plays (a held key's repeat does not),
 //!   `f` stars, the menu key or Shift+F10 opens the tile menu. A press plays, a second press on the playing tile stops,
 //!   pressing another replaces it; the picker stays open.
 //! - **The tile menu** (right-click, the menu key, Shift+F10): "Favourite"/"Unfavourite", "Preview", then a divider and
@@ -175,8 +175,8 @@ impl PickerView {
 }
 
 /// The grid's next tile for `key` from `i`, over a favourites section of `favs` tiles then a server section of `all`,
-/// three to a row: Left and Right step through both, Up and Down keep the column across rows and sections, Home and End
-/// jump. No wrapping. `None`: the key is not the grid's.
+/// two to a row ([`m::COLUMNS`]): Left and Right step through both, Up and Down keep the column across rows and
+/// sections, Home and End jump. No wrapping. `None`: the key is not the grid's.
 pub fn grid_next(key: &str, i: usize, favs: usize, all: usize) -> Option<usize> {
     let n = favs + all;
     if n == 0 {
@@ -278,6 +278,7 @@ fn ensure_focus(w: WindowId, window: &mut Window, cx: &mut App) {
             let ui = ui_mut(w, cx);
             ui.query = value;
             ui.selected = 0;
+            ui.hovered = None;
             cx.refresh_windows();
         }
     });
@@ -294,6 +295,7 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
     let ui = ui_mut(w, cx);
     ui.open = true;
     ui.selected = 0;
+    ui.hovered = None;
     ui.query.clear();
     let search = ui.search.clone();
     let grid = ui.grid_focus.clone();
@@ -468,7 +470,6 @@ fn tile(
     let name = shown_name(e);
     let playing = view.playing.filter(|(a, _)| *a == asset);
     let disabled = !view.can_play || e.bad;
-    let group = format!("soundboard-tile-group-{index}");
     let selector = format!("soundboard-tile-{index}");
     let label = if playing.is_some() {
         tf("soundboard.stop", &[("name", &name)])
@@ -487,7 +488,6 @@ fn tile(
         .id(("soundboard-tile", index))
         .debug_selector(move || selector.clone())
         .a11y(Role::Button, label)
-        .group(group.clone())
         .relative()
         .overflow_hidden()
         .flex()
@@ -549,72 +549,82 @@ fn tile(
                 .min_w_0()
                 .child(line(name.clone(), text::XS, lh, fg).ellipsis()),
         );
-    // Favourites carry the `--warn` star; on hover or focus the star toggle and the preview control show at the right.
+    // Favourites carry the `--warn` star after the name (soundboard.html). On hover or keyboard selection the star toggle
+    // and the preview control take its place in the row, so the name, which shrinks (`min_w_0`), ends in an ellipsis
+    // before them: laid over the row they drew on top of a long name's last letters (alpha.38).
     let star_on = e.favourite;
-    let controls = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .opacity(if selected { 1.0 } else { 0.0 })
-        .group_hover(group.clone(), |s| s.opacity(1.0))
-        .child(
-            div()
-                .id(("soundboard-tile-star", index))
-                .a11y(Role::Button, t("soundboard.star"))
-                .toggled(star_on)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(m::TILE_CONTROL))
-                .rounded(radius::SM)
-                .cursor_pointer()
-                .hover(|s| s.bg(color::SURFACE_HI))
-                .child(
-                    Icon::new(IconName::Star)
-                        .size(px(m::TILE_CONTROL_GLYPH))
-                        .color(if star_on { color::WARN } else { color::FG_2 }),
-                )
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    toggle_favourite(w, asset, cx);
-                }),
-        )
-        .child(
-            div()
-                .id(("soundboard-tile-preview", index))
-                .a11y(Role::Button, t("soundboard.preview"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(m::TILE_CONTROL))
-                .rounded(radius::SM)
-                .cursor_pointer()
-                .hover(|s| s.bg(color::SURFACE_HI))
-                .child(
-                    Icon::new(IconName::Volume2)
-                        .size(px(m::TILE_CONTROL_GLYPH))
-                        .color(color::FG_2),
-                )
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    super::preview_sound(w, asset, cx);
-                }),
-        );
-    if star_on {
-        // The resting star; the controls take its place under the pointer.
+    let hovered = ui_of(w, cx).and_then(|u| u.hovered) == Some(index);
+    if selected || hovered {
         el = el.child(
             div()
+                .flex()
                 .flex_none()
-                .group_hover(group, |s| s.opacity(0.0))
-                .opacity(if selected { 0.0 } else { 1.0 })
+                .items_center()
                 .child(
-                    Icon::new(IconName::Star)
-                        .size(px(m::TILE_STAR))
-                        .color(color::WARN),
+                    div()
+                        .id(("soundboard-tile-star", index))
+                        .a11y(Role::Button, t("soundboard.star"))
+                        .toggled(star_on)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(m::TILE_CONTROL))
+                        .rounded(radius::SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color::SURFACE_HI))
+                        .child(
+                            Icon::new(IconName::Star)
+                                .size(px(m::TILE_CONTROL_GLYPH))
+                                .color(if star_on { color::WARN } else { color::FG_2 }),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            toggle_favourite(w, asset, cx);
+                        }),
+                )
+                .child(
+                    div()
+                        .id(("soundboard-tile-preview", index))
+                        .a11y(Role::Button, t("soundboard.preview"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(m::TILE_CONTROL))
+                        .rounded(radius::SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color::SURFACE_HI))
+                        .child(
+                            Icon::new(IconName::Volume2)
+                                .size(px(m::TILE_CONTROL_GLYPH))
+                                .color(color::FG_2),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            super::preview_sound(w, asset, cx);
+                        }),
                 ),
         );
+    } else if star_on {
+        el = el.child(
+            div().flex_none().child(
+                Icon::new(IconName::Star)
+                    .size(px(m::TILE_STAR))
+                    .color(color::WARN),
+            ),
+        );
     }
-    el = el.child(div().absolute().right(px(m::TILE_PAD_X)).child(controls));
+    el = el.on_hover(move |on, window, cx| {
+        let ui = ui_mut(w, cx);
+        let was = ui.hovered;
+        if *on {
+            ui.hovered = Some(index);
+        } else if was == Some(index) {
+            ui.hovered = None;
+        }
+        if ui.hovered != was {
+            window.refresh();
+        }
+    });
     // The playing sound's progress line; with reduced motion the fill and border alone show it.
     if let Some((_, f)) = playing
         && !reduced
@@ -773,9 +783,12 @@ fn empty_card(w: WindowId, view: &PickerView) -> AnyElement {
         )
         .child(first)
         .child(
+            // `paragraph` returns one element per wrapped line: stack them (a row would set them side by side, one
+            // overlong line without the spaces the wrap took) and centre each, as the design's `text-align: center`.
             div()
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
                 .children(dilla_desktop_ui::text::paragraph(
                     t("soundboard.emptyBody"),
                     text::UI,
@@ -1278,14 +1291,15 @@ mod tests {
 
     #[test]
     fn the_grid_keeps_the_column_across_rows_and_sections() {
-        // Two favourites, then seven sounds (rows of three, three, one).
+        // Two favourites (one row), then seven sounds (rows of two, two, two, one).
         assert_eq!(grid_next("down", 0, 2, 7), Some(2));
         assert_eq!(grid_next("down", 1, 2, 7), Some(3));
-        assert_eq!(grid_next("down", 3, 2, 7), Some(6));
+        assert_eq!(grid_next("down", 3, 2, 7), Some(5));
         assert_eq!(grid_next("down", 7, 2, 7), Some(8), "to the short last row");
         assert_eq!(grid_next("down", 8, 2, 7), Some(8));
+        assert_eq!(grid_next("up", 4, 2, 7), Some(2));
         assert_eq!(grid_next("up", 2, 2, 7), Some(0));
-        assert_eq!(grid_next("up", 4, 2, 7), Some(1), "up into the favourites");
+        assert_eq!(grid_next("up", 3, 2, 7), Some(1), "up into the favourites");
         assert_eq!(grid_next("right", 8, 2, 7), Some(8));
         assert_eq!(grid_next("left", 0, 2, 7), Some(0));
         assert_eq!(grid_next("end", 0, 2, 7), Some(8));

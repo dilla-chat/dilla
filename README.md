@@ -61,12 +61,13 @@ camera and share screen, above Ada's user panel with mute and deafen](docs/user/
 
 ### The native desktop client (GPUI)
 
-As of desktop alpha.37 (2026-12-13, `desktop-v0.2.0-alpha.37`). The Rust/GPUI desktop client in `clients/desktop`. It replaces the Electron
+As of desktop alpha.39 (2026-12-14, `desktop-v0.2.0-alpha.39`). The Rust/GPUI desktop client in `clients/desktop`. It replaces the Electron
 app, which is discontinued at `desktop-v0.1.0-beta.5` (installed copies get no further updates). Alpha releases
 (`desktop-v0.2.0-alpha.N`; up to alpha.28, `desktop-gpui-v0.2.0-alpha.N`) carry Linux packages (AppImage, tar.gz, deb, rpm and an AUR recipe; the packages
 replace an installed beta.5, [how to install it](docs/user/desktop.md#install-the-linux-alpha)), a signed and
-notarized Mac app (Apple silicon) and a Windows installer
-([install on macOS and Windows](docs/user/desktop.md#install-on-macos-and-windows)). From the first signed alpha on
+notarized Mac app (Apple silicon) and Windows through the [Microsoft Store](https://apps.microsoft.com/detail/9MVL8G660SP7)
+(until the Store listing is live, the release notes say when, install the setup file from the release page;
+[install on macOS and Windows](docs/user/desktop.md#install-on-macos-and-windows)). From the first signed alpha on
 it checks for updates itself (an AppImage, the Mac app and the Windows install update in place; a package says a new
 version is available).
 It draws the Signal design at pixel parity with the Electron app on Linux (macOS and Windows tolerances are still being
@@ -152,7 +153,8 @@ As of 2026-10-22, in the client:
 For the native desktop preview:
 
 - The first install is by hand from the alpha release (Linux AppImage, tar.gz, deb, rpm or AUR recipe; macOS
-  DMG; Windows installer, not yet code-signed). Clicking a `dilla://invite` link opens it in the
+  DMG; Windows: the [Microsoft Store](https://apps.microsoft.com/detail/9MVL8G660SP7), and until that listing is live,
+  the setup file from the release page, not code-signed). Clicking a `dilla://invite` link opens it in the
   app: the deb, rpm and Arch packages register the `dilla:` scheme, as do the macOS and Windows packages (an AppImage
   only through an integration tool such as AppImageLauncher; the tar.gz does not).
 - Shortcuts in other apps on a Wayland desktop without the GlobalShortcuts portal: the switch is unavailable there and says why.

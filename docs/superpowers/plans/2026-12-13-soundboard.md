@@ -1301,7 +1301,7 @@ Abbreviations:
 - Behaviour is the interface spec's, section by section:
   - the picker: 380px, anchored 8px from the sidebar's left edge and above the panel; 10px padding, 12px gaps;
     search, favourites, the server's sounds, footer;
-  - the tile states table, three per row, 6px apart, 34px tall;
+  - the tile states table, three per row, 6px apart, 34px tall (two per row since Jonas, 2026-12-14);
   - the add dialog's two steps, the waveform, the icon popover (24 icons, eight a row, 30px cells);
   - "selection too long", adding, added (`sFlash`, toast);
   - the accessibility section.

@@ -49,8 +49,10 @@ pub mod m {
     pub const SECTION_GAP: f32 = 6.0;
     pub const LABEL_LH: f32 = 14.0;
     pub const LABEL_TRACKING: f32 = 0.12;
-    /// The tiles: three a row, 6px apart, 34px tall, 8px sides, a 14px icon 6px before the name, a 10px star.
-    pub const COLUMNS: usize = 3;
+    /// The tiles: two a row, 6px apart, 34px tall, 8px sides, a 14px icon 6px before the name, a 10px star.
+    /// 2 columns: Jonas 2026-12-14, over soundboard.html's three (`repeat(3, minmax(0, 1fr))`): each tile is half the
+    /// picker's content width less half the gap, so names show whole more often. Height and icon stay the design's.
+    pub const COLUMNS: usize = 2;
     pub const TILE_GAP: f32 = 6.0;
     pub const TILE_H: f32 = 34.0;
     pub const TILE_PAD_X: f32 = 8.0;
@@ -128,6 +130,9 @@ pub struct SoundboardUi {
     pub open: bool,
     /// The grid's selected tile (its roving stop), an index into the tiles shown.
     pub selected: usize,
+    /// The tile under the pointer, an index into the tiles shown: its star toggle and preview control take their place
+    /// in the tile's row, so its name ends in an ellipsis before them.
+    pub hovered: Option<usize>,
     /// The search field's text.
     pub query: String,
     pub(crate) button_focus: Option<FocusHandle>,
@@ -494,6 +499,13 @@ pub fn simulate(
             let wav = dilla_client::features::soundboard::clip::canonical_wav(&samples);
             add::load_bytes(w, "vuvuzela.wav", wav, cx);
         }
+        hover if hover.starts_with("hover-") => {
+            let index: usize = hover["hover-".len()..]
+                .parse()
+                .map_err(|_| format!("`{hover}` names no tile index"))?;
+            picker::open(w, window, cx);
+            ui_mut(w, cx).hovered = Some(index);
+        }
         "trim" => {
             let d = ui_mut(w, cx)
                 .add
@@ -504,7 +516,7 @@ pub fn simulate(
                 end_ms: 6_000,
             };
         }
-        other => return Err(format!("`{other}` is not `open`, `add` or `trim`")),
+        other => return Err(format!("`{other}` is no soundboard step")),
     }
     cx.refresh_windows();
     Ok(())

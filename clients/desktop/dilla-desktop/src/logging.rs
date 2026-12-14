@@ -123,8 +123,14 @@ impl Os {
 
 /// The log directory, from the environment `var` (`HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA`):
 /// macOS `~/Library/Logs/Dilla`, Linux `$XDG_STATE_HOME/dilla` (else `~/.local/state/dilla`), Windows
-/// `%LOCALAPPDATA%\Dilla\logs`. `None` when the variable it needs is missing or not absolute.
-pub fn log_dir(os: Os, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+/// `%LOCALAPPDATA%\Dilla\logs`, and a packaged Windows copy (`package_family`, the Store package's family name)
+/// `%LOCALAPPDATA%\Packages\<family>\LocalState\logs`, the package's own folder (Windows Store plan Task 2). `None`
+/// when the variable it needs is missing or not absolute.
+pub fn log_dir(
+    os: Os,
+    var: impl Fn(&str) -> Option<String>,
+    package_family: Option<&str>,
+) -> Option<PathBuf> {
     // Absolute by the target OS's rules, checked on the text so every branch tests the same on any host.
     let absolute = |v: &str| match os {
         Os::Windows => {
@@ -138,18 +144,27 @@ pub fn log_dir(os: Os, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> 
         Os::Linux => abs("XDG_STATE_HOME")
             .or_else(|| abs("HOME").map(|h| h.join(".local").join("state")))
             .map(|s| s.join("dilla")),
-        Os::Windows => abs("LOCALAPPDATA").map(|l| l.join("Dilla").join("logs")),
+        Os::Windows => abs("LOCALAPPDATA").map(|l| match package_family {
+            Some(family) => crate::native::packaging::packaged_data_dir(&l, family).join("logs"),
+            None => l.join("Dilla").join("logs"),
+        }),
     }
 }
 
 /// [`log_dir`] joined with [`FILE_NAME`].
-pub fn log_path(os: Os, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    log_dir(os, var).map(|d| d.join(FILE_NAME))
+pub fn log_path(
+    os: Os,
+    var: impl Fn(&str) -> Option<String>,
+    package_family: Option<&str>,
+) -> Option<PathBuf> {
+    log_dir(os, var, package_family).map(|d| d.join(FILE_NAME))
 }
 
 /// The log file of this process, for the docs and a "where are my logs" answer.
 pub fn current_log_path() -> Option<PathBuf> {
-    log_path(Os::current(), |name| std::env::var(name).ok())
+    use crate::native::packaging;
+    let family = packaging::packaged().then(|| packaging::identity().family_name.as_str());
+    log_path(Os::current(), |name| std::env::var(name).ok(), family)
 }
 
 /// A log line's time: `2026-11-17T10:05:00.123+01:00`, local time with milliseconds (cut, not rounded) and the offset.
@@ -953,16 +968,44 @@ mod tests {
     }
 
     #[test]
+    fn packaged_logs_live_in_local_state() {
+        let local = r"C:\Users\jo\AppData\Local";
+        let fam = "JonasThim.Dilla_xzwwtnqghrg0p";
+        let var = env(&[("LOCALAPPDATA", r"C:\Users\jo\AppData\Local")]);
+        assert_eq!(
+            log_dir(Os::Windows, &var, Some(fam)),
+            Some(
+                PathBuf::from(local)
+                    .join("Packages")
+                    .join(fam)
+                    .join("LocalState")
+                    .join("logs")
+            )
+        );
+        assert_eq!(
+            log_dir(Os::Windows, &var, None),
+            Some(PathBuf::from(local).join("Dilla").join("logs"))
+        );
+        // The family is Windows-only: the other systems keep their paths.
+        let home = env(&[("HOME", "/home/jo")]);
+        assert_eq!(
+            log_dir(Os::Linux, &home, Some(fam)),
+            log_dir(Os::Linux, &home, None)
+        );
+        assert_eq!(log_dir(Os::Windows, env(&[]), Some(fam)), None);
+    }
+
+    #[test]
     fn log_path_per_os() {
         let home = env(&[("HOME", "/Users/jo")]);
         assert_eq!(
-            log_path(Os::Macos, &home),
+            log_path(Os::Macos, &home, None),
             Some(PathBuf::from(
                 "/Users/jo/Library/Logs/Dilla/dilla-desktop.log"
             ))
         );
         assert_eq!(
-            log_path(Os::Linux, env(&[("HOME", "/home/jo")])),
+            log_path(Os::Linux, env(&[("HOME", "/home/jo")]), None),
             Some(PathBuf::from(
                 "/home/jo/.local/state/dilla/dilla-desktop.log"
             ))
@@ -970,7 +1013,8 @@ mod tests {
         assert_eq!(
             log_path(
                 Os::Linux,
-                env(&[("HOME", "/home/jo"), ("XDG_STATE_HOME", "/st")])
+                env(&[("HOME", "/home/jo"), ("XDG_STATE_HOME", "/st")]),
+                None
             ),
             Some(PathBuf::from("/st/dilla/dilla-desktop.log"))
         );
@@ -978,7 +1022,8 @@ mod tests {
         assert_eq!(
             log_path(
                 Os::Linux,
-                env(&[("HOME", "/home/jo"), ("XDG_STATE_HOME", "rel")])
+                env(&[("HOME", "/home/jo"), ("XDG_STATE_HOME", "rel")]),
+                None
             ),
             Some(PathBuf::from(
                 "/home/jo/.local/state/dilla/dilla-desktop.log"
@@ -986,16 +1031,16 @@ mod tests {
         );
         let local = r"C:\Users\jo\AppData\Local";
         assert_eq!(
-            log_dir(Os::Windows, env(&[("LOCALAPPDATA", local)])),
+            log_dir(Os::Windows, env(&[("LOCALAPPDATA", local)]), None),
             Some(PathBuf::from(local).join("Dilla").join("logs"))
         );
         assert_eq!(
-            log_dir(Os::Windows, env(&[("LOCALAPPDATA", "AppData")])),
+            log_dir(Os::Windows, env(&[("LOCALAPPDATA", "AppData")]), None),
             None
         );
-        assert_eq!(log_path(Os::Macos, env(&[])), None);
-        assert_eq!(log_path(Os::Linux, env(&[("HOME", "")])), None);
-        assert_eq!(log_path(Os::Windows, env(&[("HOME", "/h")])), None);
+        assert_eq!(log_path(Os::Macos, env(&[]), None), None);
+        assert_eq!(log_path(Os::Linux, env(&[("HOME", "")]), None), None);
+        assert_eq!(log_path(Os::Windows, env(&[("HOME", "/h")]), None), None);
     }
 
     #[test]

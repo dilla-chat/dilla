@@ -37,6 +37,8 @@ type gpuiFeedDocument struct {
 	PublishedAt string          `json:"publishedAt"`
 	ExpiresAt   string          `json:"expiresAt"`
 	Assets      []gpuiFeedAsset `json:"assets"`
+	// WindowsStore is the optional Store page (Windows Store plan Task 6); absent until listed.
+	WindowsStore string `json:"windowsStore,omitempty"`
 }
 
 var gpuiFeedSuffixes = []string{

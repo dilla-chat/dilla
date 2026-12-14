@@ -11,13 +11,20 @@
 //!   an AppImage is renamed over itself and started again, a macOS bundle is checked against the Developer ID team and
 //!   swapped in one step, and the Windows installer runs silently. An update that cannot be applied starts the old app
 //!   again.
-//! - **When:** at start and every [`CHECK_EVERY`] (a release build), and on "Check for updates".
+//! - **When:** at start and every [`CHECK_EVERY`] (a release build), and on "Check for updates"; only for a copy that
+//!   [`checks_feed`].
+//! - **The Microsoft Store** (Windows Store plan Task 3, `apply_win::decide`): a packaged copy ([`Installed::Store`]) is
+//!   updated by the Store, and an installer copy once the Store listing is public ([`Installed::MovedToStore`], the
+//!   bridge) no longer updates. Neither reads the feed or announces a version. Each has one update row that opens the
+//!   Store page ("Updates come from the Microsoft Store", "Get Dilla from the Microsoft Store"); a moved copy also shows
+//!   "Dilla for Windows moved to the Microsoft Store" [`MOVED_NOTICE_AFTER`] after each launch, whose click opens the
+//!   Store page (routed by `native::notifier::respond` through [`is_moved_notice`]).
 //!
 //! **UI** (beta.5 `main.ts` `refreshMenu`: the update rows of the tray and the macOS application menu, its tooltip and
 //! its dialogs): "Check for updates" / "Checking for updates…" / "Update failed — retry"; for a copy the updater does
 //! not replace, "Dilla {version} is available…" with "Update using your package manager" or the release page; once an
 //! update is ready, "Restart to update". beta.5's message boxes after a check the person asked for ("Dilla is up to
-//! date.", "Could not update Dilla") are OS notifications here. The copy is in `packages/web/src/strings/desktopUpdate.ts`.
+//! date.", "Could not update Dilla") are OS notifications here. The copy is in `clients/desktop/strings/desktopUpdate.ts`.
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub mod apply_linux;
@@ -55,6 +62,10 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RELAUNCHED: &str = "--updated";
 /// The name every staging directory starts with.
 const STAGING_PREFIX: &str = ".dilla-update-";
+/// The tag of the notice a copy moved to the Store shows at each launch.
+pub const MOVED_TAG: &str = "dilla-moved-to-store";
+/// How long after start a copy moved to the Store shows its notice.
+pub const MOVED_NOTICE_AFTER: Duration = Duration::from_secs(10);
 
 /// This platform's asset (release plan: `dilla-<v>-<os>-<arch>.<ext>`).
 pub const ASSET_SUFFIX: &str = if cfg!(target_os = "macos") {
@@ -135,8 +146,12 @@ impl Error {
 pub enum Installed {
     /// The app replaces itself; downloads are staged under `staging`.
     SelfUpdating { staging: PathBuf },
-    /// A deb or rpm (or AUR) install: the package manager updates it.
+    /// A deb or rpm (or AUR) install: the package manager updates it (the feed still announces versions).
     PackageManager,
+    /// A Microsoft Store package: the Store updates it; it never reads the feed.
+    Store,
+    /// An installer copy after the Store listing went public: it no longer updates and points to the Store.
+    MovedToStore,
     /// Any other copy: the person downloads the new version.
     Manual,
 }
@@ -144,6 +159,27 @@ pub enum Installed {
 /// How this copy is installed (the platform's rules).
 pub fn installed() -> Installed {
     platform::installed()
+}
+
+/// Where a copy installed as `installed` sweeps the staging directories an earlier run left: its own staging parent,
+/// and for a copy moved to the Store the temporary directory `temp` the bridge installer was staged in (Windows stages
+/// under it). Other copies stage nothing.
+pub fn leftover_staging(installed: &Installed, temp: &Path) -> Option<PathBuf> {
+    match installed {
+        Installed::SelfUpdating { staging } => Some(staging.clone()),
+        Installed::MovedToStore => Some(temp.to_owned()),
+        Installed::PackageManager | Installed::Store | Installed::Manual => None,
+    }
+}
+
+/// Whether a copy installed as `installed` reads the feed: never for a Store copy or a copy moved to the Store.
+pub fn checks_feed(installed: &Installed) -> bool {
+    !matches!(installed, Installed::Store | Installed::MovedToStore)
+}
+
+/// Opens the Store page of the Dilla product.
+pub fn open_store_page(cx: &mut App) {
+    cx.open_url(&crate::native::packaging::identity().store_page());
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -366,10 +402,11 @@ impl Global for Updater {}
 /// every [`CHECK_EVERY`].
 pub fn install(cx: &mut App) {
     let installed = installed();
-    if let Installed::SelfUpdating { staging } = &installed {
-        let staging = staging.clone();
-        std::thread::spawn(move || sweep(&staging));
+    if let Some(parent) = leftover_staging(&installed, &std::env::temp_dir()) {
+        std::thread::spawn(move || sweep(&parent));
     }
+    let checks = checks_feed(&installed);
+    let moved = installed == Installed::MovedToStore;
     cx.set_global(Updater {
         installed,
         phase: Phase::Idle,
@@ -382,7 +419,7 @@ pub fn install(cx: &mut App) {
     NativeShell::add_tray_section(
         TraySection::new(TraySlot::Update, |cx| {
             cx.try_global::<Updater>()
-                .map_or_else(Vec::new, |u| rows(&u.phase))
+                .map_or_else(Vec::new, |u| rows(&u.phase, &u.installed))
         }),
         cx,
     );
@@ -396,7 +433,18 @@ pub fn install(cx: &mut App) {
         async {}
     })
     .detach();
-    if !cfg!(debug_assertions) {
+    if moved {
+        // Once per launch: the notice comes back until the old copy is uninstalled.
+        let notice = cx.spawn(async move |cx| {
+            cx.background_executor().timer(MOVED_NOTICE_AFTER).await;
+            cx.update(|cx| {
+                if !NativeShell::is_quitting(cx) {
+                    cx.show_system_notification(moved_notice());
+                }
+            });
+        });
+        cx.global_mut::<Updater>()._schedule = Some(notice);
+    } else if checks && !cfg!(debug_assertions) {
         let schedule = cx.spawn(async move |cx| {
             loop {
                 cx.update(|cx| start_check(false, cx));
@@ -407,8 +455,50 @@ pub fn install(cx: &mut App) {
     }
 }
 
-/// The tray rows for `phase` (beta.5 `refreshMenu`).
-pub fn rows(phase: &Phase) -> Vec<TrayItem> {
+/// The notice a copy moved to the Store shows once per launch; its click opens the Store page.
+pub fn moved_notice() -> SystemNotification {
+    SystemNotification {
+        tag: SharedString::new_static(MOVED_TAG),
+        title: SharedString::new_static(t("desktop.update.moved.title")),
+        body: SharedString::new_static(t("desktop.update.moved.body")),
+        actions: Vec::new(),
+    }
+}
+
+/// Whether a notification response with `tag` is the moved notice's (`native::notifier::respond` opens the Store page).
+pub fn is_moved_notice(tag: &str) -> bool {
+    tag == MOVED_TAG
+}
+
+/// A Store copy's one row: while the listing is not public (`listed` false) it only says where updates come from, since
+/// the Store page does not exist yet; once listed it opens the Store page.
+fn store_row(listed: bool) -> TrayItem {
+    let label = t("desktop.update.store");
+    if listed {
+        TrayItem::action(label, open_store_page)
+    } else {
+        TrayItem::Action {
+            label: label.into(),
+            enabled: false,
+            run: Rc::new(|_| {}),
+        }
+    }
+}
+
+/// The tray rows for `phase` of a copy installed as `installed` (beta.5 `refreshMenu`). A Store copy and a copy moved to
+/// the Store have one row and no "Check for updates"; a moved copy's row opens the Store page, and a Store copy's does once
+/// the listing is public ([`store_row`]).
+pub fn rows(phase: &Phase, installed: &Installed) -> Vec<TrayItem> {
+    match installed {
+        Installed::Store => return vec![store_row(crate::native::packaging::identity().listed)],
+        Installed::MovedToStore => {
+            return vec![TrayItem::action(
+                t("desktop.update.moved.row"),
+                open_store_page,
+            )];
+        }
+        Installed::SelfUpdating { .. } | Installed::PackageManager | Installed::Manual => {}
+    }
     let busy = matches!(phase, Phase::Checking | Phase::Downloading);
     let check = match phase {
         Phase::Checking => t("desktop.update.checking"),
@@ -472,7 +562,7 @@ pub fn start_check(manual: bool, cx: &mut App) {
     let Some(u) = cx.try_global::<Updater>() else {
         return;
     };
-    if u.running || NativeShell::is_quitting(cx) {
+    if u.running || !checks_feed(&u.installed) || NativeShell::is_quitting(cx) {
         return;
     }
     let installed = u.installed.clone();
@@ -585,6 +675,8 @@ fn on_event(event: Event, cx: &mut App) {
                     },
                     cx,
                 ),
+                // Never checks (`start_check`): nothing to announce.
+                Installed::Store | Installed::MovedToStore => {}
             }
         }
         Event::Staged(path, update) => {
@@ -648,7 +740,11 @@ mod tests {
     use super::*;
 
     fn labels(phase: &Phase) -> Vec<(String, bool)> {
-        rows(phase)
+        labels_for(phase, &Installed::Manual)
+    }
+
+    fn labels_for(phase: &Phase, installed: &Installed) -> Vec<(String, bool)> {
+        rows(phase, installed)
             .into_iter()
             .map(|r| match r {
                 TrayItem::Action { label, enabled, .. } => (label.to_string(), enabled),
@@ -698,6 +794,148 @@ mod tests {
                 ("Restart to update".into(), true)
             ]
         );
+    }
+
+    fn every_installed() -> [Installed; 5] {
+        [
+            Installed::SelfUpdating {
+                staging: PathBuf::from("/tmp/staging"),
+            },
+            Installed::PackageManager,
+            Installed::Store,
+            Installed::MovedToStore,
+            Installed::Manual,
+        ]
+    }
+
+    /// Windows Store plan Task 3: the Store updates a packaged copy, and a copy moved to the Store no longer updates, so
+    /// neither reads the feed or announces a version.
+    #[test]
+    fn store_copies_never_check_the_feed() {
+        for installed in every_installed() {
+            let store = matches!(installed, Installed::Store | Installed::MovedToStore);
+            assert_eq!(checks_feed(&installed), !store, "{installed:?}");
+        }
+    }
+
+    /// A Store copy and a moved copy show exactly one update row, whatever the phase, and never "Check for updates".
+    #[test]
+    fn moved_copy_rows() {
+        let phases = [
+            Phase::Idle,
+            Phase::Checking,
+            Phase::Downloading,
+            Phase::Failed {
+                message: "desktop.update.error.network",
+            },
+            Phase::Available {
+                version: "0.2.0-alpha.2".into(),
+                tag: "desktop-gpui-v0.2.0-alpha.2".into(),
+                package_manager: false,
+            },
+            Phase::Ready {
+                version: "0.2.0-alpha.2".into(),
+            },
+        ];
+        for phase in &phases {
+            assert_eq!(
+                labels_for(phase, &Installed::MovedToStore),
+                [("Get Dilla from the Microsoft Store".into(), true)],
+                "{phase:?}"
+            );
+            assert_eq!(
+                labels_for(phase, &Installed::Store),
+                [(
+                    "Updates come from the Microsoft Store".into(),
+                    crate::native::packaging::identity().listed
+                )],
+                "{phase:?}"
+            );
+        }
+        assert_eq!(
+            t("desktop.update.moved.row"),
+            "Get Dilla from the Microsoft Store"
+        );
+        assert_eq!(
+            t("desktop.update.store"),
+            "Updates come from the Microsoft Store"
+        );
+        // The other three keep "Check for updates".
+        for installed in every_installed().into_iter().filter(checks_feed) {
+            assert_eq!(
+                labels_for(&Phase::Idle, &installed),
+                [("Check for updates".into(), true)],
+                "{installed:?}"
+            );
+        }
+    }
+
+    /// The spec's gate: a Store copy's row points to the Store page only once the listing is public. Not listed, it is
+    /// a disabled label whose run opens nothing; listed, it is enabled and opens the Store page.
+    #[gpui::test]
+    fn the_store_row_links_only_when_listed(cx: &mut gpui::TestAppContext) {
+        for listed in [false, true] {
+            let TrayItem::Action {
+                label,
+                enabled,
+                run,
+            } = store_row(listed)
+            else {
+                panic!("an action row");
+            };
+            assert_eq!(label.as_ref(), "Updates come from the Microsoft Store");
+            assert_eq!(enabled, listed);
+            cx.update(|cx| run(cx));
+            let expected = listed.then(|| crate::native::packaging::identity().store_page());
+            assert_eq!(cx.opened_url(), expected, "listed {listed}");
+        }
+    }
+
+    /// The staging left by an earlier run is swept for a self-updating copy and for a copy moved to the Store (the
+    /// bridge installer was staged under the temporary directory), and nowhere else.
+    #[test]
+    fn leftover_staging_is_swept_for_self_updating_and_moved_copies() {
+        let temp = Path::new("/tmp/t");
+        let staging = PathBuf::from("/tmp/staging");
+        assert_eq!(
+            leftover_staging(
+                &Installed::SelfUpdating {
+                    staging: staging.clone()
+                },
+                temp
+            ),
+            Some(staging)
+        );
+        assert_eq!(
+            leftover_staging(&Installed::MovedToStore, temp),
+            Some(temp.to_owned())
+        );
+        for installed in [
+            Installed::PackageManager,
+            Installed::Store,
+            Installed::Manual,
+        ] {
+            assert_eq!(leftover_staging(&installed, temp), None, "{installed:?}");
+        }
+    }
+
+    /// The moved notice: its title and body, and the tag the notification handler routes to the Store page.
+    #[test]
+    fn the_moved_notice_names_the_store() {
+        let notice = moved_notice();
+        assert_eq!(notice.tag.as_ref(), MOVED_TAG);
+        assert_eq!(
+            notice.title.as_ref(),
+            "Dilla for Windows moved to the Microsoft Store"
+        );
+        assert_eq!(
+            notice.body.as_ref(),
+            "This copy no longer updates. Get Dilla from the Microsoft Store to keep getting updates. The Store app \
+             signs in as a new device."
+        );
+        assert!(notice.actions.is_empty());
+        assert!(is_moved_notice(MOVED_TAG));
+        assert!(!is_moved_notice("dilla-update"));
     }
 
     #[test]

@@ -21,6 +21,11 @@
 // beta.5's Electron `desktop-v0.1.0-beta.5` is never one). It is published at desktop/desktop-<channel>.json. A format-1
 // reader refuses format 2 and a format-2 reader refuses format 1: the formats are kept apart like the channels.
 //
+// The Store page (Windows Store plan, Task 6): once the app is listed in the Microsoft Store, the format-2 document gets
+// the optional `windowsStore` after `assets`: `https://apps.microsoft.com/detail/<12 of [0-9A-Z]>`, the one shape the
+// server (internal/desktopdownload) accepts. It is absent while store-identity.json says `listed: false`. Old readers
+// ignore it (no deny_unknown_fields in Rust, plain json.Unmarshal in Go). The format-1 feed never carries it.
+//
 // The frozen format-1 feed (release split, final review I4): the last old-format tag, desktop-gpui-v0.2.0-alpha.28
 // (FROZEN_GPUI_VERSION), is the last release the format-1 feed names. Apps on alpha.27 or older and gpui16 dillads'
 // /download read only that feed, and it expires 90 days after signing, so every desktop-v release re-signs it: the same
@@ -28,12 +33,13 @@
 // under the pinned keys (an authentic one past its expiry counts) and name FROZEN_GPUI_VERSION; anything else refuses.
 //
 // Usage:
-//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir> [--tag <tag> [--frozen <dir>]]
+//   DESKTOP_METADATA_KEY_A=... desktop-gpui-feed.mjs build <assetsDir> <version> <outDir> [--tag <tag> [--frozen <dir>] [--windows-store <url>]]
 //       without --tag: writes <outDir>/desktop-gpui-<channel>.json and .json.sig (format 1) over the release's assets;
 //       with --tag: writes <outDir>/desktop-<channel>.json and .json.sig (format 2), plus the format-1 feed: a new one
 //       for an old-format desktop-gpui-v tag, or for a desktop-v tag the frozen one in <dir> (desktop-gpui-<channel>.json
 //       and .json.sig, as the branch's gpui-<channel>/ holds them), re-signed with fresh dates. A desktop-v tag requires
-//       --frozen; a desktop-gpui-v tag refuses it when <dir> exists.
+//       --frozen; a desktop-gpui-v tag refuses it when <dir> exists. --windows-store adds the Store page to the format-2
+//       feed (the sign job passes it only when the gated commit's store-identity.json is listed).
 //   desktop-gpui-feed.mjs verify <json> <sig> [--format 2]
 //       checks a feed under the pinned keys and channel and prints its version
 //   desktop-gpui-feed.mjs check-resign <oldJson> <oldSig> <newJson> <newSig>
@@ -78,6 +84,14 @@ const DOC_KEYS = {
   2: ['format', 'channel', 'version', 'tag', 'publishedAt', 'expiresAt', 'assets'],
 };
 const ASSET_KEYS = ['name', 'size', 'sha512'];
+/** The Store page the server accepts (internal/desktopdownload storeURLPrefix plus a product id). */
+export const WINDOWS_STORE = /^https:\/\/apps\.microsoft\.com\/detail\/[0-9A-Z]{12}$/;
+
+/** The optional Store page of a format-2 feed. Errors never echo the value. */
+export function checkWindowsStore(value) {
+  if (typeof value !== 'string' || !WINDOWS_STORE.test(value)) throw new Error('the feed windowsStore is not a Microsoft Store page (https://apps.microsoft.com/detail/ and a 12-character product id)');
+  return value;
+}
 
 /** The channel a GPUI feed may carry: a lowercase word that is never beta.5's `beta`. */
 export function checkChannel(channel) {
@@ -182,11 +196,15 @@ export const canonical = (doc) => Buffer.from(JSON.stringify(doc) + '\n');
  * Format 2 requires `tag` (checkTag); format 1 takes none.
  * Returns `{ json, sig }` as Buffers, after verifying them as a client would.
  */
-export async function build(assetsDir, version, channel, { privateKey, trust, now = new Date(), format = 1, tag }) {
+export async function build(assetsDir, version, channel, { privateKey, trust, now = new Date(), format = 1, tag, windowsStore }) {
   checkFormat(format);
   checkVersion(version, channel);
   if (format === 2) checkTag(tag, version);
   else if (tag !== undefined) throw new Error('a format-1 feed carries no tag');
+  if (windowsStore !== undefined) {
+    if (format !== 2) throw new Error('a format-1 feed carries no windowsStore');
+    checkWindowsStore(windowsStore);
+  }
   if (!trust || trust.channel !== channel) throw new Error(`channel ${channel} is not the pinned channel`);
   if (!(privateKey instanceof KeyObject) || privateKey.type !== 'private' || privateKey.asymmetricKeyType !== 'ed25519') throw new Error('the signer is not an Ed25519 private key');
   const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
@@ -201,6 +219,7 @@ export async function build(assetsDir, version, channel, { privateKey, trust, no
     publishedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + VALIDITY_MS).toISOString(),
     assets,
+    ...(windowsStore !== undefined ? { windowsStore } : {}),
   };
   const json = canonical(doc);
   const sig = Buffer.from(sign(null, json, privateKey).toString('base64') + '\n');
@@ -227,7 +246,9 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
   if (!trust.keys.some((key) => ed25519Verify(null, bytes, key, raw))) throw new Error('feed signature does not verify under the pinned keys');
 
   const doc = JSON.parse(bytes.toString('utf8'));
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || Object.keys(doc).join() !== DOC_KEYS[format].join()) throw new Error(`feed document does not have the format-${format} fields`);
+  // Format 2 may end with the optional windowsStore (Windows Store plan, Task 6), and only after assets.
+  const keys = doc && typeof doc === 'object' && !Array.isArray(doc) ? Object.keys(doc).join() : '';
+  if (keys !== DOC_KEYS[format].join() && !(format === 2 && keys === [...DOC_KEYS[2], 'windowsStore'].join())) throw new Error(`feed document does not have the format-${format} fields`);
   if (!canonical(doc).equals(bytes)) throw new Error('feed document is not canonical');
   if (doc.format !== format) throw new Error(`feed format is not ${format}`);
   if (doc.channel !== channel) throw new Error(`feed channel ${JSON.stringify(doc.channel)} is not ${channel}`);
@@ -249,6 +270,7 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
     if (!Number.isSafeInteger(asset.size) || asset.size < 1) throw new Error(`feed asset size is invalid: ${asset.name}`);
     if (typeof asset.sha512 !== 'string' || !SHA512.test(asset.sha512)) throw new Error(`feed asset sha512 is invalid: ${asset.name}`);
   });
+  if (Object.hasOwn(doc, 'windowsStore')) checkWindowsStore(doc.windowsStore);
   return doc;
 }
 
@@ -319,10 +341,11 @@ const readOptional = (dir, name) => readFile(join(dir, name)).catch((error) => {
  * the written feeds' paths, always a list (format 2 first). Every feed is built and verified before any file is
  * written, and all of them share one clock reading, so their dates match.
  */
-export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag, frozenDir, frozenVersion = FROZEN_GPUI_VERSION } = {}) {
+export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag, frozenDir, frozenVersion = FROZEN_GPUI_VERSION, windowsStore } = {}) {
   const pins = trust ?? (await loadTrust());
   const oldFormat = tag === undefined || tag.startsWith('desktop-gpui-v');
   if (frozenDir !== undefined && tag === undefined) throw new Error('only a tagged build re-signs the frozen format-1 feed');
+  if (windowsStore !== undefined && tag === undefined) throw new Error('only a tagged build (the format-2 feed) carries windowsStore');
   if (frozenDir !== undefined && oldFormat && (await lstat(frozenDir).catch(() => null))) {
     throw new Error('a desktop-gpui-v release signs a new format-1 feed; it re-signs no frozen one');
   }
@@ -339,7 +362,7 @@ export async function buildCommand(assetsDir, version, outDir, { env = process.e
       feeds.push({ format, ...resign(json, sig, { privateKey, trust: pins, now, frozenVersion }) });
       continue;
     }
-    const options = { privateKey, trust: pins, now, format, ...(format === 2 ? { tag } : {}) };
+    const options = { privateKey, trust: pins, now, format, ...(format === 2 ? { tag, ...(windowsStore !== undefined ? { windowsStore } : {}) } : {}) };
     feeds.push({ format, ...(await build(dir, version, pins.channel, options)) });
   }
   await mkdir(outDir, { recursive: true });
@@ -357,8 +380,16 @@ export async function buildCommand(assetsDir, version, outDir, { env = process.e
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command === 'build' && (args.length === 3 || (args.length === 5 && args[3] === '--tag') || (args.length === 7 && args[3] === '--tag' && args[5] === '--frozen'))) {
-      const out = await buildCommand(args[0], args[1], args[2], { ...(args.length >= 5 ? { tag: args[4] } : {}), ...(args.length === 7 ? { frozenDir: resolve(args[6]) } : {}) });
+    // build A V O [--tag T [--frozen D] [--windows-store U]]: the flags after --tag, each once, in that order.
+    const buildFlags = command === 'build' && args.length >= 3 ? args.slice(3) : null;
+    const flagNames = buildFlags && buildFlags.length % 2 === 0 ? buildFlags.filter((_, i) => i % 2 === 0).join(' ') : null;
+    if (buildFlags && ['', '--tag', '--tag --frozen', '--tag --windows-store', '--tag --frozen --windows-store'].includes(flagNames)) {
+      const flag = (name) => { const i = buildFlags.indexOf(name); return i < 0 ? undefined : buildFlags[i + 1]; };
+      const out = await buildCommand(args[0], args[1], args[2], {
+        ...(flag('--tag') !== undefined ? { tag: flag('--tag') } : {}),
+        ...(flag('--frozen') !== undefined ? { frozenDir: resolve(flag('--frozen')) } : {}),
+        ...(flag('--windows-store') !== undefined ? { windowsStore: flag('--windows-store') } : {}),
+      });
       // Feed names only, never a path.
       for (const file of out) console.log(`signed ${basename(file)} (+ .sig)`);
     } else if (command === 'check-resign' && args.length === 4) {
@@ -373,7 +404,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const doc = verify(await readFile(args[0]), await readFile(args[1]), trust, { format });
       console.log(`the format-${format} ${doc.channel} feed for ${doc.version} verifies under the pinned key (expires ${doc.expiresAt})`);
     } else {
-      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR [--tag TAG [--frozen DIR]] | verify FEED_JSON FEED_SIG [--format 2] | check-resign OLD_JSON OLD_SIG NEW_JSON NEW_SIG');
+      console.error('usage: desktop-gpui-feed.mjs build ASSETS_DIR VERSION OUT_DIR [--tag TAG [--frozen DIR] [--windows-store URL]] | verify FEED_JSON FEED_SIG [--format 2] | check-resign OLD_JSON OLD_SIG NEW_JSON NEW_SIG');
       process.exit(2);
     }
   } catch (error) {
