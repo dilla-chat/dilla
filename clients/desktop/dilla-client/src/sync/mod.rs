@@ -392,7 +392,8 @@ pub struct Engine {
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
-    /// Feature `testing` ([`Engine::hold_trust_passes`]): while `true`, a trust pass waits before it reads anything.
+    /// Feature `testing` ([`Engine::hold_trust_passes`]): while `true`, a trust pass (and a commit's Add check) waits
+    /// before it reads anything.
     #[cfg(feature = "testing")]
     trust_hold: tokio::sync::watch::Sender<bool>,
 }
@@ -1540,6 +1541,10 @@ impl Engine {
                 for candidate in Rows::of(&adds)?.iter() {
                     let a = arr(candidate, 3)?;
                     let (index, user, cached) = (uint(&a[0])?, bin16(&a[1])?, uint(&a[2])?);
+                    // The Add check reads and ingests the candidate's list, as a trust pass does: the test hold parks
+                    // it too, or a new device's Add into an assets group would cache its list under the hold.
+                    #[cfg(feature = "testing")]
+                    self.trust_pass_held().await;
                     let Ok((head, history)) =
                         trust::read_device_list_history(&self.api, &user, cached).await
                     else {
@@ -2401,7 +2406,8 @@ impl Engine {
     /// Feature `testing`: every trust pass from now on waits before it reads the pending leaves, until
     /// [`Engine::release_trust_passes`], so a test can have a send meet a leaf whose list this device has not read yet
     /// however fast another group's change would have read it (a pass waiting holds the single flight; the requests
-    /// made meanwhile run as one pass after the release).
+    /// made meanwhile run as one pass after the release). A commit's Add check, the other reader of a peer's list
+    /// (`commit_now`: the instance proposes a new device's Add into each assets group), waits too.
     #[cfg(feature = "testing")]
     pub fn hold_trust_passes(&self) {
         self.trust_hold.send_replace(true);

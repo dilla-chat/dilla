@@ -198,10 +198,11 @@ async fn a_send_right_after_a_new_device_joined_is_delivered() {
 ///
 /// Alice's trust passes are held from before the enrolment until the answered guard is dropped, and this answers once
 /// her core holds the new device's leaf in the channel's group unread: her next send there meets the leaf verdict. The
-/// hold is what makes that so. Unheld, the order is a race: the new device also joins the community's assets group by
-/// external commit as soon as it lists the community (the soundboard, spec § 3), before it opens the channel, and the
-/// pass that epoch change starts on alice's side reads bob's new list; the channel's leaf is then judged at once and the
-/// send is never refused (right, but the retry under test would not run).
+/// hold is what makes that so. Unheld, the order is a race: the instance proposes the new device's Add into the
+/// community's assets group (the soundboard, wire 8) as soon as it can be added, and alice, when she commits that Add,
+/// reads and ingests bob's new list for it; the epoch change starts a trust pass on her side as well. Either read has the
+/// channel's leaf judged at once and the send never refused (right, but the retry under test would not run). The hold
+/// parks both readers: the trust pass and the commit's Add check.
 ///
 /// Answers the clients (alice, bob, bob's second device), the channel, alice's "before" message, the file and the hold.
 async fn after_a_new_device(
