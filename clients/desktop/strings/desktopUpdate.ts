@@ -11,15 +11,15 @@ export const desktopUpdate = {
   'desktop.update.upToDate': 'Dilla is up to date.',
   'desktop.update.failedTitle': 'Could not update Dilla',
   'desktop.update.error.install': 'The update could not be installed. Check for updates to retry.',
-  // New copy (for Jonas's approval): a copy the updater does not replace, and why a check failed.
+  // New copy: a copy the updater does not replace, and why a check failed.
   'desktop.update.availableDownload': 'Dilla {version} is available. Download it from the release page.',
   'desktop.update.releasePage': 'Open the release page',
   'desktop.update.error.network': 'Dilla could not reach the update server. Try again later.',
   'desktop.update.error.invalid': 'The update did not pass its checks, so Dilla did not install it.',
-  // New copy (for Jonas's approval), Windows Store plan Task 2: the Store package's "Start Dilla at login" when Windows
+  // New copy, Windows Store plan Task 2: the Store package's "Start Dilla at login" when Windows
   // Settings (or a policy) holds the startup task, so Dilla cannot change it.
   'desktop.autostart.windowsSettings': 'Turn this on in Windows Settings › Apps › Startup.',
-  // New copy (for Jonas's approval), Windows Store plan Task 3: the Store package's one update row, and an installer copy
+  // New copy, Windows Store plan Task 3: the Store package's one update row, and an installer copy
   // after the move to the Store (the notice at each launch and its tray row).
   'desktop.update.store': 'Updates come from the Microsoft Store',
   'desktop.update.moved.title': 'Dilla for Windows moved to the Microsoft Store',

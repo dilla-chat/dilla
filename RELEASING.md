@@ -201,8 +201,8 @@ switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releas
 **`store-submit`** runs after `publish`, in the `desktop-release` environment, and is `continue-on-error`: a failed
 submission shows as an annotation, never as a red release. It authenticates with OIDC federation first (the Entra app
 `dilla-store-submission`, with the vars `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID` and
-`MS_STORE_SELLER_ID`), and falls back to the environment secret `MS_STORE_CLIENT_SECRET` only when Entra refuses the
-federated credential. The federated credential's subject must match this repository's token format. This repository
+`MS_STORE_SELLER_ID`), and falls back to the environment secret `MS_STORE_CLIENT_SECRET` when Entra refuses the
+federated exchange or the job has no OIDC token. The federated credential's subject must match this repository's token format. This repository
 uses GitHub's immutable subject, so the credential `github-dilla-desktop-release-immutable` has the subject
 `repo:dilla-chat@269003311/dilla@1383013214:environment:desktop-release`. Check the format with
 `gh api repos/dilla-chat/dilla/actions/oidc/customization/sub`.
@@ -220,7 +220,9 @@ the job's status line.
 
 **If certification fails:**
 1. Read the certification report in Partner Center.
-2. Fix it in the next desktop release, or resubmit the same MSIX by re-running `store-submit`.
+2. Fix it in the next desktop release, or download that release run's `desktop-gpui-win-msix` artifact (kept 30
+   days) and submit it by hand in Partner Center. Re-running `store-submit` does not work: it refuses a re-run, like
+   every desktop sign job except `feed`.
 3. A failed submission never blocks the GitHub release or the feed.
 
 **A skipped submission** (the previous one is still in certification) catches up with the next release.
