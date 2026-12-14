@@ -499,6 +499,8 @@ pub(crate) async fn refresh(engine: &super::Engine, now_s: u64) -> Option<tokio:
     engine
         .trust_pass
         .run(|| async {
+            #[cfg(feature = "testing")]
+            engine.trust_pass_held().await;
             if engine.stopped() {
                 return;
             }

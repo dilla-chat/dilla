@@ -1,3 +1,6 @@
+// Native only, like tests/client_trust.rs: every test opens an in-memory SQLite connection.
+#![cfg(not(target_arch = "wasm32"))]
+
 //! Wire 8: how a sound catalog reaches a device (spec § 4 Joiner snapshots, § 1 Restore): the
 //! committer's snapshot, the joiner's request and its timers, the answer's backoff, the
 //! re-announce after a re-created group, and the own add's outbox. Alice and the joiners are
@@ -732,6 +735,9 @@ fn pruned_marks_incomplete_and_requests() {
 // ---------------------------------------------------------------------------------------------
 // Answers.
 
+// The seeded draws (`assets_test_seed`) are a test hook: this and the two other seeded tests below run where the
+// feature is on (server.yml's native `cargo test --workspace --all-features`).
+#[cfg(feature = "test-hooks")]
 #[test]
 fn answer_waits_0_to_5s_and_is_cancelled_by_a_seen_snapshot() {
     let (_, mut relay, mut alice, mut bob, records) = complete_alice(&[1, 2]);
@@ -872,6 +878,7 @@ fn sig_preserving_copies_cancel_no_answer() {
 }
 
 /// Fix round 1 (I1): the same copies, carried in a re-created group, suppress no re-announce.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn sig_preserving_copies_suppress_no_reannounce() {
     for which in 0..2 {
@@ -1151,6 +1158,7 @@ fn recreate(alice: &mut Core, instance: &Instance) -> (Relay, RawPeer) {
     (relay, carol)
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
 fn recreated_group_reannounces_after_0_to_10s_with_original_signatures() {
     let (instance, _relay, mut alice, _bob, records) = complete_alice(&[1, 2, 3]);

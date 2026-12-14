@@ -392,6 +392,9 @@ pub struct Engine {
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
+    /// Feature `testing` ([`Engine::hold_trust_passes`]): while `true`, a trust pass waits before it reads anything.
+    #[cfg(feature = "testing")]
+    trust_hold: tokio::sync::watch::Sender<bool>,
 }
 
 fn key(g: &Gid) -> String {
@@ -435,6 +438,8 @@ impl Engine {
             fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
             gateway: Mutex::new(None),
+            #[cfg(feature = "testing")]
+            trust_hold: tokio::sync::watch::channel(false).0,
         })
     }
 
@@ -2391,6 +2396,28 @@ impl Engine {
     pub fn trust_retries(&self) -> u64 {
         self.trust_retries
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Feature `testing`: every trust pass from now on waits before it reads the pending leaves, until
+    /// [`Engine::release_trust_passes`], so a test can have a send meet a leaf whose list this device has not read yet
+    /// however fast another group's change would have read it (a pass waiting holds the single flight; the requests
+    /// made meanwhile run as one pass after the release).
+    #[cfg(feature = "testing")]
+    pub fn hold_trust_passes(&self) {
+        self.trust_hold.send_replace(true);
+    }
+
+    /// Feature `testing`: lets the trust passes [`Engine::hold_trust_passes`] held (and later ones) go.
+    #[cfg(feature = "testing")]
+    pub fn release_trust_passes(&self) {
+        self.trust_hold.send_replace(false);
+    }
+
+    /// Feature `testing`: waits while the trust passes are held ([`Engine::hold_trust_passes`]).
+    #[cfg(feature = "testing")]
+    pub(crate) async fn trust_pass_held(&self) {
+        let mut rx = self.trust_hold.subscribe();
+        let _ = rx.wait_for(|held| !*held).await;
     }
 
     /// How many own rows the instance refused for good, each told to [`SyncHooks::fold_refused`] (feature `testing`).

@@ -992,6 +992,14 @@ impl Client {
         self.inner.engine.trust_retries()
     }
 
+    /// Feature `testing`: this client's trust passes wait before they read any device list until the answered guard is
+    /// dropped ([`crate::sync::Engine::hold_trust_passes`]); a test that panics releases them too.
+    #[cfg(feature = "testing")]
+    pub fn hold_trust_passes(&self) -> TrustHold {
+        self.inner.engine.hold_trust_passes();
+        TrustHold(Arc::clone(&self.inner.engine))
+    }
+
     /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).
     #[cfg(feature = "testing")]
     pub fn fold_refusals(&self) -> u64 {
@@ -1543,6 +1551,17 @@ impl Inner {
             .await?;
         let _ = self.updates.send(Update::Group(g));
         Ok(g)
+    }
+}
+
+/// Feature `testing`: [`Client::hold_trust_passes`]'s guard; dropping it lets the held trust passes go.
+#[cfg(feature = "testing")]
+pub struct TrustHold(Arc<crate::sync::Engine>);
+
+#[cfg(feature = "testing")]
+impl Drop for TrustHold {
+    fn drop(&mut self) {
+        self.0.release_trust_passes();
     }
 }
 

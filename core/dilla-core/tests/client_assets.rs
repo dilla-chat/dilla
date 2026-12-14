@@ -1,3 +1,6 @@
+// Native only, like tests/client_trust.rs: every test opens an in-memory SQLite connection.
+#![cfg(not(target_arch = "wasm32"))]
+
 //! Wire 8: the server assets group (kind 4) and its catalog (spec § 3, protocol/04 § Asset
 //! envelope). Alice is a `ClientCore`; Bob is a fixture member (`RawPeer`) whose records are built
 //! and signed here, so every receiver rule can be fed an input no honest client sends.

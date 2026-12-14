@@ -111,8 +111,17 @@ impl Drop for Player {
     }
 }
 
+/// `name` in the calling test's own scratch directory, which the test removes when it is done. The directory is the
+/// test's alone (libtest runs each test on a thread named after it): one shared by the process's tests was removed by
+/// the first test to finish while another was writing its WAV into it (`NotFound`, PR #264's media job).
 pub fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dilla-app-audio-{}", std::process::id()));
+    let test: String = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let dir = std::env::temp_dir().join(format!("dilla-app-audio-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
