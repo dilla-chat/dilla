@@ -2,7 +2,7 @@
 
 The desktop client is the native Rust/GPUI program in `clients/desktop`. It is released as an **alpha**
 (tags `desktop-v0.2.0-alpha.N`; up to alpha.28 they were `desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
-hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows an installer ([Install on macOS and
+hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows the Microsoft Store app or an installer ([Install on macOS and
 Windows](#install-on-macos-and-windows)). From the first signed alpha on it checks for updates itself (the tray's
 "Check for updates").
 
@@ -173,11 +173,21 @@ From the first signed alpha on, the same release also carries:
 | System | File | Install |
 |---|---|---|
 | macOS 13 or newer, Apple silicon | `dilla-<v>-mac-arm64.dmg` | Open it and drag **Dilla** to Applications. It is signed and notarized by Apple. |
-| Windows 10 or 11, x64 | `dilla-<v>-win-x64-setup.exe` | Run it. It installs for your user only, into `%LOCALAPPDATA%\Programs\Dilla`, with no administrator prompt. |
+| Windows 10 or 11, x64 | The Microsoft Store: <https://apps.microsoft.com/detail/9MVL8G660SP7> | Press **Get**. There is no SmartScreen step, and updates come from the Store. |
 
-The Windows installer is **not code-signed** during the alpha, so Windows SmartScreen says "Windows protected your
-PC". Choose **More info**, check that the App line names the file you downloaded (the publisher shows as unknown), then
-**Run anyway**.
+Until the Store listing is live (the release notes say when), install the setup file from the release page instead,
+`dilla-<v>-win-x64-setup.exe`. Run it. It installs for your user only, into `%LOCALAPPDATA%\Programs\Dilla`, with no
+administrator prompt. That installer is **not code-signed** during the alpha, so Windows SmartScreen says "Windows
+protected your PC". Choose **More info**, check that the App line names the file you downloaded (the publisher shows
+as unknown), then **Run anyway**.
+
+**The Microsoft Store copy.**
+- It is a new device: sign in and approve it, and your history arrives through history sharing.
+- **Moving from the installer:** keep the old copy until the Store copy has your history, then uninstall the old copy
+  in Settings › Apps. Both may start at sign-in until then.
+- Its log is at `%LOCALAPPDATA%\Packages\JonasThim.Dilla_xzwwtnqghrg0p\LocalState\logs`.
+- Start at login can be turned off in Settings › Apps › Startup.
+- The privacy policy is [docs/privacy.md](../privacy.md).
 
 **Upgrading from Dilla beta (the Electron app).**
 - **Windows:** the installer removes an installed beta.5 for you first, keeping its app data, which the new app does
@@ -266,6 +276,7 @@ terminal window and prints its log only to the file):
 | macOS | `~/Library/Logs/Dilla/dilla-desktop.log` (Console.app lists it under Log Reports) |
 | Linux | `$XDG_STATE_HOME/dilla/dilla-desktop.log`, usually `~/.local/state/dilla/dilla-desktop.log` |
 | Windows | `%LOCALAPPDATA%\Dilla\logs\dilla-desktop.log` |
+| Windows (Microsoft Store copy) | `%LOCALAPPDATA%\Packages\JonasThim.Dilla_xzwwtnqghrg0p\LocalState\logs\dilla-desktop.log` |
 
 At about 5 MiB the file moves to `dilla-desktop.log.1` (the one before that is deleted). By default it holds warnings
 and errors, and Dilla's own progress notes. For more, start the app with `RUST_LOG` set, for example

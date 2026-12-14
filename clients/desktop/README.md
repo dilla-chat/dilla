@@ -6,6 +6,11 @@ Crates: `dilla-client` (store, keychain, HTTP, gateway, sync, calls), `dilla-med
 `dilla-sframe/1`), `dilla-desktop-ui` (Signal tokens, fonts, icons, components), `dilla-desktop` (the app),
 `parity` (pixel-parity harness).
 
+## Windows
+
+Windows installs from the Microsoft Store: <https://apps.microsoft.com/detail/9MVL8G660SP7>. Until the Store listing
+is live (the release notes say when), install the setup file from the release page.
+
 ## Releasing
 
 Alphas are released from a `desktop-v<X.Y.Z>-alpha.<N>` tag by `.github/workflows/desktop-release.yml` and `desktop-sign.yml`;

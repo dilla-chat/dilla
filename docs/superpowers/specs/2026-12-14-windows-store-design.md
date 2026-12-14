@@ -135,7 +135,7 @@ verifies every file and its pixel size.
 
 - **The Entra app.** `dilla-store-submission` has a federated credential:
   - issuer `https://token.actions.githubusercontent.com`;
-  - subject `repo:dilla-chat/dilla:environment:desktop-release`;
+  - subject `repo:dilla-chat@269003311/dilla@1383013214:environment:desktop-release` (credential `github-dilla-desktop-release-immutable`; the immutable subject format);
   - audience `api://AzureADTokenExchange`.
 - **Environment variables**, which are vars, not secrets, in `desktop-release`: `MS_STORE_TENANT_ID`,
   `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID` (`9MVL8G660SP7`, which must equal `store-identity.json`), and
