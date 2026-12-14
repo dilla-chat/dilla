@@ -1445,9 +1445,10 @@ impl WebDriver {
     }
 
     fn retire_replaced_calls(&mut self, name: &str) -> Result<(), TestkitError> {
-        // Keep the old call leaf until the replacement's `call_join` removes it. Posting an own Remove here
-        // lets another member advance the epoch while the replacement builds its external join, turning that
-        // join into E_COMMIT_INVALID. Rotation still forgets the old device's local call state immediately.
+        // No own Remove of the old call leaf here: one posted now lets another member advance the epoch while the
+        // replacement builds its external join, turning that join into E_COMMIT_INVALID. The revocation at the end of
+        // the rotation has the instance propose it instead, and the replacement's `call_join` removes a leaf still
+        // left. Rotation still forgets the old device's local call state immediately.
         let left: Vec<([u8; 16], Vec<u8>)> = self
             .calls
             .iter()
@@ -1567,8 +1568,9 @@ impl WebDriver {
                     } else {
                         c.join_external(ds, &group, &binding)?;
                     }
-                    // Rotation forgets the replaced device's local call state without proposing a Remove.
-                    // Its leaf stays until the replacement joins and commits this removal itself.
+                    // Rotation forgets the replaced device's local call state without proposing a Remove itself;
+                    // its revocation has the instance propose one. A leaf of it still here (no other member has
+                    // committed that Remove) is removed by the replacement now.
                     let stale: Vec<DeviceId> = c
                         .roster(&group)
                         .unwrap_or_default()
