@@ -924,6 +924,7 @@ jobs:
         run: '& scripts/desktop-gpui-package-msix.ps1 -Version $env:DILLA_VERSION -Binary target/release/dilla-desktop.exe -OutDir "$env:RUNNER_TEMP\msix"'
       - name: MSIX smoke
         shell: powershell  # Windows PowerShell 5.1: the Appx, PKI and StartLayout modules load natively
+        timeout-minutes: 15  # every wait in the script is bounded but the Appx cmdlets and Get-StartApps
         run: '& scripts/desktop-gpui-msix-smoke.ps1 -Msix "$env:RUNNER_TEMP\msix\dilla-$env:DILLA_VERSION-win-x64.msix" -Version $env:DILLA_VERSION'
       - name: sccache statistics
         if: always()

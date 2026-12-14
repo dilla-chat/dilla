@@ -1941,6 +1941,8 @@ export const GPUI_WIN_MSIX_STEPS = {
   },
   'MSIX smoke': {
     shell: 'powershell',
+    // A hung Add-AppxPackage, Remove-AppxPackage or Get-StartApps must not hold the runner for the job's 120 minutes.
+    timeoutMinutes: 15,
     run: '& scripts/desktop-gpui-msix-smoke.ps1 -Msix "$env:RUNNER_TEMP\\msix\\dilla-$env:DILLA_VERSION-win-x64.msix" -Version $env:DILLA_VERSION',
   },
 };
@@ -1952,6 +1954,7 @@ function gpuiWinMsixProblems(steps, fail) {
     const step = steps[index[name]];
     if (!step) { problems.push(...fail(`has no step "${name}"`)); continue; }
     if (step.shell !== want.shell || typeof step.run !== 'string' || step.run.trim() !== want.run) problems.push(...fail(`step "${name}" must run, in shell: ${want.shell}: ${want.run}`));
+    if (step['timeout-minutes'] !== want.timeoutMinutes) problems.push(...fail(want.timeoutMinutes === undefined ? `step "${name}" has no timeout-minutes of its own` : `step "${name}" must have timeout-minutes: ${want.timeoutMinutes}`));
     if (Object.hasOwn(step, 'if') || Object.hasOwn(step, 'continue-on-error')) problems.push(...fail(`step "${name}" must fail the job: no if or continue-on-error`));
     if (/\$\{\{[^}]*\b(secrets|vars|github\.token)\b|MS_STORE_/.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
   }

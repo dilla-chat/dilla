@@ -39,17 +39,58 @@ function Invoke-Tool([string]$What, [string]$Exe, [string[]]$Arguments, [string[
   if ($code -ne 0) {
     foreach ($line in $out) {
       foreach ($h in $Hide) { if ($h) { $line = $line.Replace($h, '***') } }
-      Write-Host ($line -replace '[A-Za-z]:\\[^\s"'']*', '<path>')
+      Write-Host (Hide-Values $line)
     }
     Fail "$What failed (exit $code)"
   }
   ($out -join "`n").Trim()
 }
 
-# An exception's HRESULTs: its own and those its message quotes, never the message (it can name a path).
+# F11: a text with its paths (file: URLs, drive paths with either slash, UNC paths) and the identity's values (filled in
+# once they are read: name, family, publisher, publisher id, AUMID) replaced, so tool output and event messages can be shown.
+$script:hiddenValues = @()
+function Hide-Values([string]$Text) {
+  foreach ($v in $script:hiddenValues) { if ($v) { $Text = $Text.Replace($v, '<id>') } }
+  $Text = $Text -replace 'file:/{2,3}[^\s"'']*', '<path>'
+  $Text = $Text -replace '[A-Za-z]:[\\/][^\s"'']*', '<path>'
+  $Text -replace '\\\\[^\s"'']+', '<path>'
+}
+
+# An exception's codes: every exception in its InnerException chain as "<type> 0x<HRESULT>", with "win32=<n>" where it
+# carries a Win32 error (Win32Exception.NativeErrorCode: 1920 for an alias refused outside a desktop session, ...), and
+# the HRESULTs its messages quote. Never a message (it can name a path).
 function Get-Codes([System.Exception]$Exception) {
-  $codes = @('0x{0:X8}' -f $Exception.HResult) + @([regex]::Matches("$($Exception.Message)", '0x[0-9A-Fa-f]{8}') | ForEach-Object { $_.Value.ToUpperInvariant().Replace('0X', '0x') })
-  (@($codes | Select-Object -Unique)) -join ', '
+  $parts = @()
+  $quoted = @()
+  $e = $Exception
+  for ($depth = 0; $e -and $depth -lt 8; $depth++) {
+    $part = '{0} 0x{1:X8}' -f $e.GetType().Name, $e.HResult
+    if ($e -is [System.ComponentModel.Win32Exception]) { $part += " win32=$($e.NativeErrorCode)" }
+    $parts += $part
+    $quoted += @([regex]::Matches("$($e.Message)", '0x[0-9A-Fa-f]{8}') | ForEach-Object { '0x' + $_.Value.Substring(2).ToUpperInvariant() })
+    $e = $e.InnerException
+  }
+  $quoted = @($quoted | Select-Object -Unique)
+  $text = $parts -join ' <- '
+  if ($quoted.Count -ne 0) { $text += "; quoted: $($quoted -join ', ')" }
+  $text
+}
+
+# After an Add-AppxPackage failure: the latest deployment errors from the AppXDeploymentServer log (event id and message,
+# redacted). Best effort: a missing log or an empty answer prints a line saying so.
+function Write-DeploymentErrors([datetime]$Since) {
+  try {
+    $events = @(Get-WinEvent -LogName 'Microsoft-Windows-AppXDeploymentServer/Operational' -MaxEvents 200 -ErrorAction Stop |
+      Where-Object { $_.Level -le 2 -and $_.TimeCreated -ge $Since } | Select-Object -First 5)
+  } catch {
+    Write-Host "msix-smoke: the deployment log could not be read ($(Get-Codes $_.Exception))"
+    return
+  }
+  if ($events.Count -eq 0) { Write-Host 'msix-smoke: the deployment log has no error since the install began'; return }
+  foreach ($ev in $events) {
+    $message = (Hide-Values "$($ev.Message)") -replace '\s+', ' '
+    Write-Host "msix-smoke: deployment event $($ev.Id): $message"
+  }
 }
 
 if ($PSVersionTable.PSEdition -ne 'Desktop') { Fail 'run it in Windows PowerShell 5.1, where the Appx, PKI and StartLayout modules load natively' }
@@ -70,6 +111,9 @@ $family = Identity @('field', 'familyName')
 $appId = Identity @('field', 'appId')
 $storeVersion = Identity @('version', $Version)
 $aumid = "$family!$appId"
+# Longest first, so a family is hidden whole before its name or publisher id.
+$script:hiddenValues = @($aumid, $family, $publisher, $publisher.Substring(3), $name, $family.Substring($family.LastIndexOf('_') + 1)) |
+  Sort-Object { $_.Length } -Descending
 # The manifest template's own names (clients/desktop/packaging/windows/AppxManifest.xml.in).
 $protocolName = 'dilla'
 $startupTaskId = 'DillaStartup'
@@ -165,7 +209,12 @@ try {
   Step '5/10 Add-AppxPackage'
   $added = $true
   # The HRESULTs only (0x800B0109: untrusted chain, 0x80073CF3: dependency or conflict, ...): the message names paths.
-  try { Add-AppxPackage -Path $copy } catch { Fail "Add-AppxPackage failed ($(Get-Codes $_.Exception))" }
+  $since = (Get-Date).AddSeconds(-5)
+  try { Add-AppxPackage -Path $copy } catch {
+    $codes = Get-Codes $_.Exception
+    Write-DeploymentErrors $since
+    Fail "Add-AppxPackage failed ($codes)"
+  }
   $pkg = @(Get-AppxPackage -Name $name)
   if ($pkg.Count -ne 1) { Fail "Get-AppxPackage finds $($pkg.Count) packages of the identity's name, not 1" }
   $pkg = $pkg[0]
@@ -235,34 +284,43 @@ try {
   if ("$($_.Exception.Message)".StartsWith('msix-smoke: ')) { throw }
   # A cmdlet's own error (New-SelfSignedCertificate, Import-Certificate, ...): its message can name a path, so only its type
   # and codes, under the check it broke.
-  throw "msix-smoke: $($script:check): $($_.Exception.GetType().Name) ($(Get-Codes $_.Exception))"
+  throw "msix-smoke: $($script:check): $(Get-Codes $_.Exception)"
 } finally {
   $script:check = '10/10 cleanup'
   Write-Host "msix-smoke: $($script:check)"
+  # Each unit in its own try/catch: one failure never skips the rest (above all the certificate removal), and a cleanup
+  # error never replaces the first failure.
   $left = @()
-  foreach ($p in @(Get-PackageProcess)) { try { Stop-Process -Id $p.Id -Force; $null = $p.WaitForExit(30000) } catch { } }
+  $password = $null
+  try {
+    foreach ($p in @(Get-PackageProcess)) { Stop-Process -Id $p.Id -Force; $null = $p.WaitForExit(30000) }
+  } catch { $left += "stopping the packaged process failed ($(Get-Codes $_.Exception))" }
   if ($added) {
-    foreach ($p in @(Get-AppxPackage -Name $name)) {
-      try { Remove-AppxPackage -Package $p.PackageFullName } catch { $left += 'Remove-AppxPackage failed' }
-    }
-    if (@(Get-AppxPackage -Name $name).Count -ne 0) { $left += 'the package is still installed' }
+    try {
+      foreach ($p in @(Get-AppxPackage -Name $name)) { Remove-AppxPackage -Package $p.PackageFullName }
+    } catch { $left += "Remove-AppxPackage failed ($(Get-Codes $_.Exception))" }
+    try {
+      if (@(Get-AppxPackage -Name $name).Count -ne 0) { $left += 'the package is still installed' }
+    } catch { $left += "Get-AppxPackage failed after the removal ($(Get-Codes $_.Exception))" }
   }
   if ($thumb) {
     foreach ($store in 'Cert:\LocalMachine\TrustedPeople', 'Cert:\CurrentUser\My') {
-      $item = Join-Path $store $thumb
-      if (Test-Path -LiteralPath $item) {
-        try {
-          if ($store -like '*\My') { Remove-Item -LiteralPath $item -DeleteKey } else { Remove-Item -LiteralPath $item }
-        } catch { }
-        if (Test-Path -LiteralPath $item) { $left += "the certificate is left in $(Split-Path $store -Leaf)" }
-      }
+      $where = Split-Path $store -Leaf
+      try {
+        $item = Join-Path $store $thumb
+        if (Test-Path -LiteralPath $item) {
+          if ($where -eq 'My') { Remove-Item -LiteralPath $item -DeleteKey } else { Remove-Item -LiteralPath $item }
+          if (Test-Path -LiteralPath $item) { $left += "the certificate is left in $where" }
+        }
+      } catch { $left += "removing the certificate from $where failed ($(Get-Codes $_.Exception))" }
     }
   }
-  $password = $null
-  if (Test-Path -LiteralPath $work) {
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $work) { $left += 'the work folder is left' }
-  }
+  try {
+    if (Test-Path -LiteralPath $work) {
+      Remove-Item -LiteralPath $work -Recurse -Force
+      if (Test-Path -LiteralPath $work) { $left += 'the work folder is left' }
+    }
+  } catch { $left += "deleting the work folder failed ($(Get-Codes $_.Exception))" }
   if ($left.Count -ne 0) {
     $message = "msix-smoke: 10/10 cleanup: $($left -join '; ')"
     # After a failed check the first failure stays the error; the cleanup's own failure is a warning beside it.

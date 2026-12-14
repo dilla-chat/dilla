@@ -2904,9 +2904,9 @@ const inWinPackage = (from, to) => (text) => {
   assert.ok(at >= 0 && text.indexOf(from, at) >= 0, from);
   return text.slice(0, at) + text.slice(at).replace(from, to);
 };
-const MSIX_STEP_TEXT = (name, comment) => `      - name: ${name}\n        shell: ${GPUI_WIN_MSIX_STEPS[name].shell}${comment}\n        run: '${GPUI_WIN_MSIX_STEPS[name].run}'\n`;  // quoted: a plain scalar cannot start with &
+const MSIX_STEP_TEXT = (name, comment, timeout = '') => `      - name: ${name}\n        shell: ${GPUI_WIN_MSIX_STEPS[name].shell}${comment}\n${timeout}        run: '${GPUI_WIN_MSIX_STEPS[name].run}'\n`;  // quoted: a plain scalar cannot start with &
 const MSIX_PACKAGE_STEP = MSIX_STEP_TEXT('Package the MSIX', '');
-const MSIX_SMOKE_STEP = MSIX_STEP_TEXT('MSIX smoke', '  # Windows PowerShell 5.1: the Appx, PKI and StartLayout modules load natively');
+const MSIX_SMOKE_STEP = MSIX_STEP_TEXT('MSIX smoke', '  # Windows PowerShell 5.1: the Appx, PKI and StartLayout modules load natively', '        timeout-minutes: 15  # every wait in the script is bounded but the Appx cmdlets and Get-StartApps\n');
 
 test('gpui_win_package_builds_and_smokes_the_msix', () => {
   const text = readFileSync(join(REPO_ROOT, GPUI), 'utf8');
@@ -2928,6 +2928,11 @@ test('gpui_win_package_builds_and_smokes_the_msix', () => {
   reported(inWinPackage('desktop-gpui-msix-smoke.ps1 -Msix', 'desktop-gpui-msix-smoke.ps1 -Skip -Msix'), 'step "MSIX smoke" must run', 'smoke changed');
   reported(inWinPackage('        shell: powershell  # Windows PowerShell 5.1', '        shell: pwsh  # Windows PowerShell 5.1'), 'step "MSIX smoke" must run', 'smoke under pwsh');
   reported(inWinPackage(MSIX_SMOKE_STEP, `${MSIX_SMOKE_STEP}        continue-on-error: true\n`), 'step "MSIX smoke" must fail the job', 'continue-on-error');
+  // The smoke's own bound (a hung Appx cmdlet), exactly 15 minutes; the package step has none of its own.
+  assert.equal(GPUI_WIN_MSIX_STEPS['MSIX smoke'].timeoutMinutes, 15);
+  reported(inWinPackage('        timeout-minutes: 15  # every wait', '        timeout-minutes: 120  # every wait'), 'step "MSIX smoke" must have timeout-minutes: 15', 'timeout raised');
+  reported(inWinPackage('        timeout-minutes: 15  # every wait in the script is bounded but the Appx cmdlets and Get-StartApps\n', ''), 'step "MSIX smoke" must have timeout-minutes: 15', 'timeout removed');
+  reported(inWinPackage(MSIX_PACKAGE_STEP, MSIX_PACKAGE_STEP.replace('        run:', '        timeout-minutes: 5\n        run:')), 'step "Package the MSIX" has no timeout-minutes', 'package timeout');
   reported(inWinPackage(MSIX_SMOKE_STEP, MSIX_SMOKE_STEP.replace('        shell:', '        if: false\n        shell:')), 'step "MSIX smoke" must fail the job', 'skipped by if');
   // The order: the Inno smoke (its uninstall) first, then the package, then the smoke.
   reported(inWinPackage(MSIX_PACKAGE_STEP + MSIX_SMOKE_STEP, MSIX_SMOKE_STEP + MSIX_PACKAGE_STEP), 'after the Inno smoke, package then smoke', 'smoke before package');
