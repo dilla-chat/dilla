@@ -6,8 +6,9 @@
 #    2 its PFX, under a random password (never shown)  7 --self-check through the alias: all five true
 #    3 its public part trusted in LocalMachine\TrustedPeople
 #    4 a copy of the MSIX signed with it              8 the installed manifest's protocol and startup task, the Start
-#    5 Add-AppxPackage; the Store version installed     entry, and the HKCU dilla: key as it was before
-#                                                     9 a launch through shell:AppsFolder lives 10 s, then is stopped
+#    5 Add-AppxPackage; the Store version installed     entry (the HKCU dilla: key logged as booleans)
+#                                                     9 a launch through shell:AppsFolder lives 10 s, then is stopped,
+#                                                       and leaves the HKCU dilla: key as the install left it
 #   10 always (finally): the package removed, both certificates removed, the work folder deleted.
 #
 # It stops at the first failed check and exits non-zero. Messages name the check, never a value (no family, AUMID, id or
@@ -168,16 +169,26 @@ function Invoke-Alias([string]$Argument) {
   [pscustomobject]@{ Code = $p.ExitCode; Out = "$(Get-Content -Raw -LiteralPath $out)".Trim() }
 }
 
-# HKCU\Software\Classes\dilla as a comparable state: absent, or present with its shell\open\command default value. The
-# installer smokes earlier in the job write this key (dilla.iss), so checks 8 and 9 compare it with the state taken just
-# before Add-AppxPackage instead of requiring it absent. Kept in memory only, never printed (F11).
+# HKCU\Software\Classes\dilla: whether it exists, and its shell\open\command default value. The installer smokes earlier
+# in the job write this key (dilla.iss), and Windows' own packaged-protocol registration changes it during
+# Add-AppxPackage (CI run 2), so only the launch is judged: check 9 compares with the state taken after the install.
+# The command is kept in memory only, never printed (F11): the log shows booleans.
 function Get-DillaKeyState {
   $key = 'HKCU:\Software\Classes\dilla'
-  if (-not (Test-Path -LiteralPath $key)) { return 'absent' }
-  $command = $null
+  $state = [pscustomobject]@{ Exists = $false; Command = $null }
+  if (-not (Test-Path -LiteralPath $key)) { return $state }
+  $state.Exists = $true
   $open = Join-Path $key 'shell\open\command'
-  if (Test-Path -LiteralPath $open) { $command = (Get-Item -LiteralPath $open).GetValue('') }
-  "present|$command"
+  if (Test-Path -LiteralPath $open) { $state.Command = (Get-Item -LiteralPath $open).GetValue('') }
+  $state
+}
+
+# What changed between two states, as a word ('appeared', 'removed', 'command changed'), or $null; never a value.
+function Compare-DillaKeyState($Before, $After) {
+  if (-not $Before.Exists -and $After.Exists) { return 'appeared' }
+  if ($Before.Exists -and -not $After.Exists) { return 'removed' }
+  if ("$($Before.Command)" -cne "$($After.Command)") { return 'command changed' }
+  $null
 }
 
 function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
@@ -275,8 +286,12 @@ try {
   if ($task.Count -ne 1) { Fail 'the installed manifest has no windows.startupTask DillaStartup' }
   $start = Wait-Until 30 { @(Get-StartApps | Where-Object { $_.AppID -eq $aumid }).Count -ge 1 }
   if (-not $start) { Fail "Get-StartApps has no entry with the package's AppID" }
-  # The package registers dilla: through its manifest, so the install leaves the loose HKCU key as it found it.
-  if ((Get-DillaKeyState) -ne $keyBefore) { Fail "the install changed the user classes' dilla: key: dilla: is registered outside the package" }
+  # Not a check: Windows' packaged-protocol registration may touch the HKCU key during the install. Booleans for the log,
+  # and the post-install state check 9 compares with.
+  $keyAfterInstall = Get-DillaKeyState
+  Write-Host ("msix-smoke: HKCU dilla: key existed before install={0} after install={1} command changed={2}" -f `
+    $keyBefore.Exists.ToString().ToLowerInvariant(), $keyAfterInstall.Exists.ToString().ToLowerInvariant(),
+    ("$($keyBefore.Command)" -cne "$($keyAfterInstall.Command)").ToString().ToLowerInvariant())
 
   Step '9/10 a launch through shell:AppsFolder'
   if (@(Get-PackageProcess).Count -ne 0) { Fail 'a packaged dilla-desktop is running before the launch' }
@@ -289,7 +304,8 @@ try {
   Stop-Process -Id $proc.Id -Force
   if (-not $proc.WaitForExit(30000)) { Fail 'dilla-desktop did not stop within 30 s' }
   # The running app left it as it was, too (a weak check: a packaged process's HKCU writes may go to its private hive).
-  if ((Get-DillaKeyState) -ne $keyBefore) { Fail "the launch changed the user classes' dilla: key: the app registered dilla: itself" }
+  $launchChange = Compare-DillaKeyState $keyAfterInstall (Get-DillaKeyState)
+  if ($launchChange) { Fail "the launch changed the user classes' dilla: key ($launchChange): the app registered dilla: itself" }
 
   Write-Host 'msix-smoke: all checks passed'
 } catch {
