@@ -9,8 +9,8 @@ mod client_support;
 
 use client_support::*;
 use dilla_core::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta, derive_asset_id,
-    encode_op, signing_bytes,
+    AAD_ASSET_MLS, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta,
+    derive_asset_id, encode_op, signing_bytes,
 };
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::identity::{DeviceEntry, DeviceList, Tier};
@@ -220,7 +220,13 @@ fn decode_report(bytes: &[u8]) -> Report {
     .expect("report shape")
 }
 
+/// One read of the sound list, with the community's icon list read (empty) alongside it, as the
+/// caller reads both: completeness is backed only by both kinds' lists (review I2).
 fn ingest_refs(alice: &mut Core, refs: &[Ref]) -> Report {
+    alice
+        .core
+        .asset_refs_ingest(&COMMUNITY, ASSET_KIND_ICON, &refs_body(&[]), NOW * 1_000)
+        .expect("asset_refs_ingest kind 1");
     decode_report(
         &alice
             .core

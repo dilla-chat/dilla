@@ -600,7 +600,7 @@ fn cleared(c: &rusqlite::Connection) -> Result<Option<[u8; 16]>, StorageError> {
 }
 
 /// Whether `place` is a DM group (a text group with no community) this device holds.
-fn is_dm(c: &rusqlite::Connection, place: &[u8; 16]) -> Result<bool, StorageError> {
+pub(super) fn is_dm(c: &rusqlite::Connection, place: &[u8; 16]) -> Result<bool, StorageError> {
     Ok(c.query_row(
         "SELECT EXISTS (SELECT 1 FROM app_groups WHERE group_id=?1 AND kind=0 \
          AND community_id IS NULL)",

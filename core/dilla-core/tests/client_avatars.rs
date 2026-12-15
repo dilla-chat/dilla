@@ -810,6 +810,66 @@ fn a_dm_record_arrives_as_type_9_and_is_never_shown() {
     );
 }
 
+/// Review I1: a first contact's type 9 arrives with their first message, before the receiver holds
+/// their signed list. It waits as pending history and is judged when the leaf is released.
+#[test]
+fn a_type_9_held_for_its_senders_list_is_judged_on_release() {
+    let mut dm = Relay::new(DM_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    let mut bob = ready_core(0xb2, "bob");
+    alice.create_and_register_in(&mut dm, &Instance::generate(), None, &DM_CHANNEL);
+    bob.join_external_in(&mut dm, None, &DM_CHANNEL);
+    alice.sync(&dm);
+    ingest_core_list(&mut alice, &dm, &bob);
+
+    let (blob, _) = set_picture(&mut alice, 0x62, CONFIRMED);
+    alice.send(&mut dm, &DM_GROUP, "hi", NOW + 1);
+    let request = alice
+        .core
+        .avatar_dm_request()
+        .expect("avatar_dm_request")
+        .expect("a current record");
+    let msg_id = alice.prepare_request(&DM_GROUP, &request, NOW + 2);
+    let (_, body) = alice.encrypt(&msg_id);
+    let answer = dm.post_message(alice.device, &body).expect("upload");
+    alice
+        .core
+        .send_confirm(&msg_id, &answer)
+        .expect("send_confirm");
+
+    // Bob holds no list for Alice yet: both rows wait, and the record is not judged.
+    bob.sync(&dm);
+    assert!(bob.timeline(&DM_GROUP).iter().all(|r| r.body != "hi"));
+    assert_eq!(take(&mut bob), Changes::default());
+    assert_eq!(dropped(&bob), 0);
+
+    ingest_core_list(&mut bob, &dm, &alice);
+    let recovered = bob
+        .core
+        .revalidate_pending(&DM_GROUP, dm.leaf_of(alice.device), 256)
+        .expect("revalidate_pending");
+    assert_eq!(recovered, 2);
+    assert_eq!(
+        bob.timeline(&DM_GROUP)
+            .iter()
+            .map(|r| r.body.as_str())
+            .collect::<Vec<_>>(),
+        vec!["hi"],
+        "the released record is never a row"
+    );
+    // As on the live path: the record prompts a read of Alice's list, then counts.
+    assert_eq!(
+        take(&mut bob),
+        Changes {
+            needs_list: vec![alice.user],
+            ..Changes::default()
+        }
+    );
+    ingest(&mut bob, &alice.user, &[(blob, CONFIRMED, CREATED)]);
+    assert_eq!(shown(&bob, &alice.user).map(|s| s.blob_id), Some(blob));
+    assert_eq!(dropped(&bob), 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Requests and answers.
 

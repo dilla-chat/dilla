@@ -457,6 +457,11 @@ impl ClientCore {
                             )?;
                             refold_insert(c, id, *seq, &envelope, sender.user_id.as_bytes(),
                                 sender.device_id.as_bytes(), Some(&own))?;
+                            // Wire 9, as on a live row: a released type 9 in a DM is judged now. A
+                            // first contact's record often arrives before their list is held.
+                            if envelope.kind == EnvelopeType::AvatarRecord && super::avatars::is_dm(c, id)? {
+                                super::avatars::receive_dm(c, *sender.user_id.as_bytes(), *sender.device_id.as_bytes(), &envelope.body)?;
+                            }
                             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
                             Ok(())
                         })?;

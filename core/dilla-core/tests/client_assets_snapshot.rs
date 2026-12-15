@@ -11,8 +11,8 @@ mod client_support;
 
 use client_support::*;
 use dilla_core::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta, decode_op,
-    derive_asset_id, encode_op, signing_bytes,
+    AAD_ASSET_MLS, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta,
+    decode_op, derive_asset_id, encode_op, signing_bytes,
 };
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::identity::{DeviceEntry, DeviceList, Tier};
@@ -227,11 +227,18 @@ fn refs_body(refs: &[Ref]) -> Vec<u8> {
     e.into_vec()
 }
 
-/// Ingests the list; answers the report's `complete`.
+/// Ingests the sound list with an empty icon list read before it, as the caller reads both
+/// (review I2: one kind's list alone backs no judgment); answers the report's `complete`.
 fn ingest_refs(core: &mut Core, refs: &[Ref]) -> bool {
+    ingest_kind(core, ASSET_KIND_ICON, &[]);
+    ingest_kind(core, ASSET_KIND_SOUND, refs)
+}
+
+/// Ingests one kind's list alone; answers the report's `complete`.
+fn ingest_kind(core: &mut Core, kind: u8, refs: &[Ref]) -> bool {
     let report = core
         .core
-        .asset_refs_ingest(&COMMUNITY, ASSET_KIND_SOUND, &refs_body(refs), T0)
+        .asset_refs_ingest(&COMMUNITY, kind, &refs_body(refs), T0)
         .expect("asset_refs_ingest");
     decode_strict(&report, |d| {
         d.array(3)?;
@@ -462,6 +469,50 @@ fn empty_list_joiner_is_complete_at_once() {
         due(&mut carol, T0 + 31_000).is_empty(),
         "nothing to wait for"
     );
+}
+
+/// Review I2: one kind's list alone backs no judgment. A joiner that read only the sound list (or
+/// only the icon list) still waits, its join open; reading the other kind settles it. A prune
+/// forgets both reads.
+#[test]
+fn completeness_needs_both_kinds_lists_read_since_the_join() {
+    for (first, second) in [
+        (ASSET_KIND_SOUND, ASSET_KIND_ICON),
+        (ASSET_KIND_ICON, ASSET_KIND_SOUND),
+    ] {
+        let instance = Instance::generate();
+        let mut relay = Relay::new(ASSETS);
+        let mut alice = ready_core(0xa1, "alice");
+        create_assets(&mut alice, &mut relay, &instance);
+        let mut carol = ready_core(0xc1, "carol");
+        welcome_join(&mut alice, &mut relay, &instance, &mut [&mut carol]);
+        let joined = state_col(&carol, "joined_epoch");
+        assert!(joined.is_some(), "kind {first} first: waiting");
+
+        assert!(!ingest_kind(&mut carol, first, &[]), "kind {first} alone");
+        assert!(!carol.core.assets_complete(&COMMUNITY));
+        assert_eq!(state_col(&carol, "complete"), Some(0));
+        assert_eq!(
+            state_col(&carol, "joined_epoch"),
+            joined,
+            "the join stays open"
+        );
+        // Reading the same kind again backs nothing more.
+        assert!(!ingest_kind(&mut carol, first, &[]));
+        assert_eq!(state_col(&carol, "joined_epoch"), joined);
+
+        assert!(ingest_kind(&mut carol, second, &[]), "kind {second} too");
+        assert!(carol.core.assets_complete(&COMMUNITY));
+        assert_eq!(state_col(&carol, "complete"), Some(1));
+        assert_eq!(state_col(&carol, "joined_epoch"), None, "settled");
+
+        carol.core.asset_mark_pruned(&COMMUNITY).expect("pruned");
+        assert!(
+            !ingest_kind(&mut carol, second, &[]),
+            "a prune forgets both reads"
+        );
+        assert!(ingest_kind(&mut carol, first, &[]));
+    }
 }
 
 #[test]
@@ -1424,7 +1475,7 @@ fn still_picture() -> dilla_core::assets::PictureMeta {
 
 #[test]
 fn a_snapshot_carries_the_icon_and_never_an_avatar() {
-    use dilla_core::assets::{ASSET_KIND_AVATAR, ASSET_KIND_ICON, AssetScope, AvatarMeta};
+    use dilla_core::assets::{ASSET_KIND_AVATAR, AssetScope, AvatarMeta};
     let (_, mut relay, mut alice, mut bob, sounds) = complete_alice(&[1]);
     // The icon: its kind-1 list, then Bob's add.
     let icon = icon_record(&bob, 9);
@@ -1461,7 +1512,11 @@ fn a_snapshot_carries_the_icon_and_never_an_avatar() {
         "the icon is held too"
     );
     // The sound list read again leaves the icon alone.
-    assert!(ingest_refs(&mut alice, &[live(&bob, 1, OLD)]));
+    assert!(ingest_kind(
+        &mut alice,
+        ASSET_KIND_SOUND,
+        &[live(&bob, 1, OLD)]
+    ));
     assert!(alice.core.icon_of(&COMMUNITY).expect("icon_of").is_some());
     // The catalog of sounds does not list it.
     let catalog = alice.core.assets_catalog(&COMMUNITY).expect("catalog");

@@ -8,8 +8,10 @@
 //!   request went out, or for the device that created the group (nothing is owed to a creator).
 //! - `join_at_ms`: when the join was first seen by `assets_due` (`NULL` until then); `0` for an
 //!   external join, whose request is due at once (spec § 4).
-//! - `complete`: 1 once a reference list read since the join (or since a prune or gap) backs the
-//!   completeness judgment; a device that has not read the list is never complete.
+//! - `complete`: 1 once the reference lists of both catalog kinds (sounds and the icon, wire 9),
+//!   read since the join (or since a prune or gap), back the completeness judgment; a device that
+//!   has not read both lists is never complete. `app_asset_list_read` holds which kinds' lists were
+//!   read since then.
 //! - `last_request_ms`: this device's last op 3, for the once-a-minute limit.
 //! - `answer_since_seq`, `answer_due_ms`: an unanswered op 3 read at that seq, and the deadline
 //!   drawn for it (0 to 5 s); cleared only by a whole snapshot read after it that covers this
@@ -54,6 +56,11 @@ CREATE TABLE IF NOT EXISTS app_asset_snapshot_rx (
   covered       BLOB    NOT NULL,
   first_seq     INTEGER NOT NULL CHECK (first_seq >= 0),
   PRIMARY KEY (community_id, sender_device, epoch)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_asset_list_read (
+  community_id BLOB    NOT NULL CHECK (length(community_id) = 16),
+  kind         INTEGER NOT NULL CHECK (kind IN (0, 1)),
+  PRIMARY KEY (community_id, kind)
 ) WITHOUT ROWID;
 ";
 /// At most this many snapshots are assembled per community while an answer waits.
@@ -169,13 +176,30 @@ pub(super) fn defers(c: &rusqlite::Connection, community: &[u8; 16]) -> Result<b
     Ok(defers.unwrap_or(false))
 }
 
-/// `asset_refs_ingest` read the list: the judgment is backed from now on.
+/// `asset_refs_ingest` read the list of `kind`: once both catalog kinds' lists (sounds and the
+/// icon) are read since the join, prune or gap, the judgment is backed from then on. One kind's
+/// list alone backs nothing: the other kind's references are not known yet.
 pub(super) fn mark_list_read(
     c: &rusqlite::Connection,
     community: &[u8; 16],
+    kind: u8,
 ) -> Result<(), StorageError> {
     c.execute(
-        "UPDATE app_asset_state SET complete=1 WHERE community_id=?1",
+        "INSERT OR IGNORE INTO app_asset_list_read(community_id,kind) VALUES(?1,?2)",
+        params![community.as_slice(), i64::from(kind)],
+    )?;
+    c.execute(
+        "UPDATE app_asset_state SET complete=1 WHERE community_id=?1 AND \
+         (SELECT COUNT(*) FROM app_asset_list_read WHERE community_id=?1) = 2",
+        [community.as_slice()],
+    )?;
+    Ok(())
+}
+
+/// A join, prune or gap: no list read so far backs the judgment any more.
+fn forget_list_reads(c: &rusqlite::Connection, community: &[u8; 16]) -> Result<(), StorageError> {
+    c.execute(
+        "DELETE FROM app_asset_list_read WHERE community_id=?1",
         [community.as_slice()],
     )?;
     Ok(())
@@ -601,6 +625,7 @@ impl ClientCore {
                     "DELETE FROM app_asset_snapshot_rx WHERE community_id=?1",
                     [community.as_slice()],
                 )?;
+                forget_list_reads(c, &community)?;
                 Ok(())
             })
             .map_err(Into::into)
@@ -948,15 +973,16 @@ impl ClientCore {
                     "UPDATE app_asset_state SET complete=0 WHERE community_id=?1",
                     [community.as_slice()],
                 )?;
+                forget_list_reads(c, community)?;
                 Ok(())
             })
             .map_err(Into::into)
         })
     }
 
-    /// Whether the community's catalog is complete (spec § 4): a list read since the join backs
-    /// it and every live, confirmed reference has an accepted entry. A storage failure answers
-    /// false (incomplete).
+    /// Whether the community's catalog is complete (spec § 4): both kinds' lists read since the
+    /// join back it and every live, confirmed reference has an accepted entry. A storage failure
+    /// answers false (incomplete).
     pub fn assets_complete(&self, community: &[u8; 16]) -> bool {
         self.read(|c| judged_complete(c, community))
             .unwrap_or(false)

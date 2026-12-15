@@ -1150,9 +1150,9 @@ impl ClientCore {
     /// live, confirmed reference in it (spec rule 3), and re-checks the parked records of that kind
     /// against it: one whose reference is still missing or unconfirmed is dropped now. The other
     /// kind's references, entries and parked records are left as they are. Answers
-    /// `[dropped_asset_ids, needs_history_users, complete]`; `complete` covers both kinds' lists as
-    /// last read. A kind other than 0 or 1 is `E_ASSET_KIND` (profile pictures have their own list,
-    /// `avatar_refs_ingest`).
+    /// `[dropped_asset_ids, needs_history_users, complete]`; `complete` needs both kinds' lists read
+    /// since the join, prune or gap. A kind other than 0 or 1 is `E_ASSET_KIND` (profile pictures have
+    /// their own list, `avatar_refs_ingest`).
     pub fn asset_refs_ingest(
         &mut self,
         community: &[u8; 16],
@@ -1177,7 +1177,7 @@ impl ClientCore {
                     "DELETE FROM app_asset_refs WHERE community_id=?1 AND kind=?2",
                     params![community.as_slice(), i64::from(kind)],
                 )?;
-                snapshot::mark_list_read(c, community)?;
+                snapshot::mark_list_read(c, community, kind)?;
                 for r in &refs {
                     c.execute(
                         "INSERT OR REPLACE INTO app_asset_refs(community_id,blob_id,kind,uploader_user,\
