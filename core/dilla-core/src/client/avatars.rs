@@ -865,7 +865,8 @@ impl ClientCore {
     /// instance's seconds, above 0): its record becomes this device's current own record, which
     /// `avatar_send(Current)` and `avatar_dm_request` send and `avatar_pending_places` tracks. Every
     /// other own record (an earlier picture, a restored one) and a pending clear are dropped. An
-    /// unknown `blob_id` is `E_CORE_NOT_FOUND`.
+    /// unknown `blob_id` is `E_CORE_NOT_FOUND`, and so is a restored record's (`confirmed_ts` 0):
+    /// another device uploaded it, so it never becomes this device's own add.
     pub fn avatar_confirmed(
         &mut self,
         blob_id: &[u8; 32],
@@ -880,7 +881,8 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 let held: bool = c.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM app_avatar_outbox WHERE blob_id=?1)",
+                    "SELECT EXISTS (SELECT 1 FROM app_avatar_outbox WHERE blob_id=?1 \
+                     AND (confirmed_ts IS NULL OR confirmed_ts>0))",
                     [id.as_slice()],
                     |r| r.get(0),
                 )?;

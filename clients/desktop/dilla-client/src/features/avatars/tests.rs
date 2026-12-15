@@ -137,6 +137,8 @@ struct Fake {
     recorded: Mutex<Vec<Option<String>>>,
     /// The blobs this device prepared (the core's outbox): `confirmed` knows no other.
     prepared: Mutex<HashSet<[u8; 32]>>,
+    /// The outbox rows restored from `avatar.record` (another device's, `confirmed_ts` 0).
+    restored: Mutex<HashSet<[u8; 32]>>,
     /// How many of the next own-list reads and `confirmed` calls fail.
     own_list_fails: AtomicUsize,
     confirmed_fails: AtomicUsize,
@@ -163,6 +165,7 @@ impl Fake {
             own: Mutex::default(),
             recorded: Mutex::default(),
             prepared: Mutex::default(),
+            restored: Mutex::default(),
             own_list_fails: AtomicUsize::new(0),
             confirmed_fails: AtomicUsize::new(0),
         }
@@ -254,7 +257,10 @@ impl Ports for Fake {
         Ok((NEW, vec![1, 2, 3]))
     }
     async fn confirmed(&self, blob: [u8; 32], ts: u64) -> Result<(), String> {
-        if !self.prepared.lock().unwrap().contains(&blob) {
+        // As the core: only a prepared or this device's confirmed row; a restored one (confirmed_ts 0) is not found.
+        if !self.prepared.lock().unwrap().contains(&blob)
+            || self.restored.lock().unwrap().contains(&blob)
+        {
             self.note(format!("confirmed-unknown:{}", name(&blob)));
             return Err("E_CORE_NOT_FOUND".into());
         }
@@ -1304,6 +1310,29 @@ async fn another_devices_current_picture_is_left_alone() {
     let list = list_of(&fake.refs.lock().unwrap());
     assert!(!adopt_confirmed(&fake, &list).await);
     assert!(fake.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_restored_record_is_never_adopted_as_this_devices_own() {
+    // B1 is another device's picture, restored here from `avatar.record` (an outbox row, `confirmed_ts` 0). The own
+    // blob this device read is stale (OLD) or missing (a core error read as none, or a restore racing the read).
+    for own in [Some(OLD), None] {
+        let rt = Runtime::default();
+        let fake = Fake::new();
+        *fake.own.lock().unwrap() = own;
+        fake.prepared.lock().unwrap().insert(B1);
+        fake.restored.lock().unwrap().insert(B1);
+        *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90), r(B1, 400, 300)];
+        recover(&rt, &fake).await;
+        let log = fake.log();
+        assert!(log.iter().any(|s| s == "confirmed-unknown:b1"), "{log:?}");
+        assert!(!log.iter().any(|s| s.starts_with("confirmed:")), "{log:?}");
+        assert!(sends(&log).is_empty(), "nothing sent or deleted: {log:?}");
+        assert!(fake.recorded.lock().unwrap().is_empty());
+        assert!(fake.delivered.lock().unwrap().is_empty());
+        assert_eq!(*fake.own.lock().unwrap(), own);
+        assert_eq!(fake.refs.lock().unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]

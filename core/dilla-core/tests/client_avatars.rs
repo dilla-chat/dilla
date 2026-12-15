@@ -1183,6 +1183,25 @@ fn own_record_restores_on_a_new_device() {
             .expect("pending")
             .is_empty()
     );
+    // Nor can a confirm (a speculative one, as recovery makes) promote it to its own add: the restored
+    // record answers E_CORE_NOT_FOUND and stays restored, displayed and unsendable.
+    assert_eq!(
+        code(second.core.avatar_confirmed(&blob, CONFIRMED)),
+        "E_CORE_NOT_FOUND"
+    );
+    assert_eq!(second.core.avatar_dm_request().expect("request"), None);
+    assert!(
+        second
+            .core
+            .avatar_pending_places(&[COMMUNITY])
+            .expect("pending")
+            .is_empty()
+    );
+    assert_eq!(
+        second.core.avatar_own_export().expect("export"),
+        Some(value.clone())
+    );
+    assert_eq!(shown(&second, &second.user).map(|s| s.blob_id), Some(blob));
 
     // Another account's record, or a damaged one, is refused and changes nothing.
     let mut bob = ready_core(0xb2, "bob");
