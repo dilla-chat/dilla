@@ -1,6 +1,6 @@
 # Profile pictures and server icons — design
 
-Status: draft for Jonas's approval (2026-12-15).
+Status: approved by Jonas 2026-12-15. Plan rulings R1–R6 (docs/superpowers/plans/2026-12-15-avatars-and-server-icons.md) refine the own-record path (synced setting under K_backup) and the icon winner.
 
 ## Intent
 
