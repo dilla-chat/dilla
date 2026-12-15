@@ -235,6 +235,9 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
     crate::native::window_buttons::set_hidden(&ns_window, true);
     // An NSPanel hides whenever the app is not active, and the overlay shows exactly then (another app in front).
     ns_window.setHidesOnDeactivate(false);
+    // GPUI ordered the panel in before the line above, while Dilla was not the active app: ordered front now, whatever
+    // AppKit made of that. Neither activates the app nor makes the panel key.
+    ns_window.orderFrontRegardless();
     Ok(())
 }
 

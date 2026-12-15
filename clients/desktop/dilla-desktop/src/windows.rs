@@ -26,6 +26,7 @@ use crate::native::NativeShell;
 use crate::screens::instances::copy;
 use crate::screens::instances::model::Manager;
 use crate::screens::instances::{ManagerEvent, ManagerView};
+use crate::screens::overlay::controller::OverlayController;
 use crate::{AppView, Launch};
 
 /// The manager window's size, logical px (`showManager`: 720x760).
@@ -475,7 +476,7 @@ const RETIRE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// vanish with work in the background and nothing to bring it back), else quits. Wire it from `main`'s
 /// `on_window_closed`.
 pub fn after_window_closed(cx: &mut App, launch: &Launch, allow_loopback: bool) {
-    if !cx.windows().is_empty() || NativeShell::stays_in_background(cx) {
+    if !OverlayController::app_windows_empty(cx) || NativeShell::stays_in_background(cx) {
         return;
     }
     if running_instances(cx).is_empty() || open_manager(cx, launch, allow_loopback).is_err() {
@@ -779,11 +780,9 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
             crate::native::notifier::start_engine(instance, &client, cx);
         }
         NativeShell::window_closed(id, cx);
-        // The overlay goes with the call of the window that closed, and is closed first when it is the only window left:
-        // the app quits (or falls back to the manager) as it would without it.
-        crate::screens::overlay::controller::OverlayController::after_window_closed(cx);
-        // With the tray up the app stays in the background (beta.5 `window-all-closed` does not quit).
-        if cx.windows().is_empty() && !NativeShell::stays_in_background(cx) {
+        // With the tray up the app stays in the background (beta.5 `window-all-closed` does not quit). The overlay is
+        // no window of the app here: the app quits, or falls back to the manager, as it would without it.
+        if OverlayController::app_windows_empty(cx) && !NativeShell::stays_in_background(cx) {
             // The last window of a manager closes the app; the last window of an instance falls back to the manager
             // when its client keeps running.
             match closed {
@@ -791,6 +790,10 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
                 _ => NativeShell::quit_now(cx),
             }
         }
+        // Last: the overlay goes with the call of the window that closed, and closes when it is the only window left.
+        // Closed before the fallback above, it would be the last window and GPUI would quit the app inside its close
+        // (Linux and Windows), before the manager opened.
+        OverlayController::after_window_closed(cx);
     })
     .detach();
 }

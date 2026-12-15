@@ -6865,4 +6865,129 @@ mod overlay_window {
         assert!(cx.update(|cx| NativeShell::is_quitting(cx)), "the app quit");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Final review I1: closing the last window of an instance while it is not focused (the overlay is up: the taskbar's
+    /// "Close window") falls back as it does without the overlay. The client goes on in the background, the manager
+    /// takes the window's place and the app does not quit. The overlay closes after that fallback, never as the app's
+    /// last window: GPUI quits the app on Linux and Windows the moment its last window closes, from inside that close,
+    /// before the manager could open (`OverlayController::emptied` counts such a close; the test platform's quit does
+    /// nothing). Against a real dillad.
+    #[gpui::test]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    fn closing_the_last_window_with_the_overlay_up_falls_back_like_without_it(
+        cx: &mut TestAppContext,
+    ) {
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        use dilla_desktop::native::NativeShell;
+        use dilla_desktop::screens::instances::ManagerView;
+        use dilla_desktop::{AppView, Launch, windows};
+
+        let tag = "t-overlay-close";
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let media = super::media_slot();
+        let (_host, alice, voice_channel) = rt.block_on(async {
+            let host =
+                tokio::task::spawn_blocking(move || super::call_world::start_host_reachable(tag))
+                    .await
+                    .unwrap();
+            let invite = host.invites.last().unwrap().clone();
+            let alice = super::call_world::sign_up(&host, &invite, "alice", tag).await;
+            tokio::task::spawn_blocking(move || {
+                let (_, v) = super::call_world::voice_community(&host, &alice, &[]);
+                super::call_world::clear_session(&alice);
+                (host, alice, super::ChannelId(v))
+            })
+            .await
+            .unwrap()
+        });
+        let root = alice
+            .cfg
+            .data_dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .to_path_buf();
+        // The overlay is on in this device's prefs (the instance window reads them from the data root).
+        OverlayPrefs::set_on(&Prefs::app(&root), true).unwrap();
+        let launch = Launch::live(Some(root), alice.kc.clone());
+        cx.update(|cx| {
+            dilla_desktop::install(cx);
+            cx.set_global(TestOverlayWindow::PopUp);
+        });
+        cx.executor().allow_parking();
+        cx.update(|cx| windows::open_instance(cx, &launch, alice.cfg.clone(), None, false))
+            .expect("the instance window opens");
+        let id = alice.cfg.id;
+        let deadline = Instant::now() + super::CALL_WAIT;
+        let (client, window) = loop {
+            cx.run_until_parked();
+            let shell = cx
+                .windows()
+                .iter()
+                .filter_map(|w| w.downcast::<AppView>())
+                .find(|w| {
+                    w.read_with(cx, |v, _| v.screen_name() == "shell")
+                        .unwrap_or(false)
+                });
+            if let (Some(w), Some(c)) = (shell, cx.update(|cx| windows::running_client(cx, id))) {
+                break (c, AnyWindowHandle::from(w));
+            }
+            assert!(Instant::now() < deadline, "the shell showed");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "the instance's window only");
+        super::pump(cx, &rt, &client, "the voice channel is listed", |s| {
+            s.channel(voice_channel).is_some()
+        });
+        cx.update(|cx| voice::join(voice_channel, window.window_id(), cx));
+        super::pump(cx, &rt, &client, "alice is in the call", |s| {
+            s.voice.call.phase == super::CallPhase::In
+        });
+
+        // The window has no focus: the overlay shows over the call.
+        VisualTestContext::from_window(window, cx).deactivate_window();
+        cx.update(OverlayController::sync);
+        cx.run_until_parked();
+        assert!(overlay_open(cx), "the overlay is up");
+        assert_eq!(cx.windows().len(), 2, "the window and the overlay");
+
+        // Closed while unfocused.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| OverlayController::emptied(cx)),
+            0,
+            "the overlay never closed as the app's last window (GPUI would have quit the app there)"
+        );
+        let again = cx
+            .update(|cx| windows::running_client(cx, id))
+            .expect("the client survives its window");
+        assert!(Rc::ptr_eq(&client, &again));
+        assert!(!overlay_open(cx), "the overlay went with the call");
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "the manager takes the window's place"
+        );
+        assert!(
+            cx.windows()[0].downcast::<ManagerView>().is_some(),
+            "the window left is the manager"
+        );
+        assert!(
+            !cx.update(|cx| NativeShell::is_quitting(cx)),
+            "the app did not quit"
+        );
+        drop((client, again));
+        cx.update(windows::release_all);
+        drop(media);
+    }
 }

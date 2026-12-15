@@ -14,8 +14,7 @@ use super::platform::{self, OverlayOpenError};
 use super::view::OverlayView;
 use crate::screens::voice;
 
-/// Settings › Voice's reason where the compositor has no layer shell (and, until the overlay's Task 4, on Windows and
-/// macOS).
+/// Settings › Voice's reason where the compositor has no layer shell.
 pub const NO_LAYER_SHELL: &str = "signalSettings.voice.overlayNoLayerShell";
 /// Settings › Voice's reason in an X11 session.
 pub const NO_X11: &str = "signalSettings.voice.overlayNoX11";
@@ -55,6 +54,10 @@ pub struct OverlayController {
     /// Tests: how many times an overlay window was asked for.
     #[cfg(feature = "test-hooks")]
     attempts: usize,
+    /// Tests: how many times closing the overlay left the app with no window at all (GPUI's quit-on-empty then ends
+    /// the app on Linux and Windows, from inside the close).
+    #[cfg(feature = "test-hooks")]
+    emptied: usize,
 }
 
 impl Global for OverlayController {}
@@ -261,6 +264,10 @@ impl OverlayController {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
+        #[cfg(feature = "test-hooks")]
+        if cx.windows().is_empty() {
+            cx.default_global::<Self>().emptied += 1;
+        }
         cx.default_global::<Self>().closing = None;
     }
 
@@ -277,8 +284,10 @@ impl OverlayController {
         true
     }
 
-    /// The close hook, before it asks whether any window is left: the overlay follows the window that closed (its call
-    /// went with it), and an overlay left as the only window is closed, so it never keeps the app open.
+    /// The close hook, last: the overlay follows the window that closed (its call went with it), and an overlay left
+    /// as the only window is closed, so it never keeps the app open. Runs after the hook's fallback (the manager, the
+    /// tray or the quit) so closing it never leaves the app with no window before that fallback opened one: GPUI quits
+    /// on the last window's close on Linux and Windows.
     pub fn after_window_closed(cx: &mut App) {
         Self::apply(cx);
         let alone = cx
@@ -293,10 +302,21 @@ impl OverlayController {
         }
     }
 
+    /// Whether the app has no window left, the overlay not counted (the close hook's "empty").
+    pub fn app_windows_empty(cx: &App) -> bool {
+        cx.windows().iter().all(|w| is_overlay(w.window_id(), cx))
+    }
+
     /// Tests: how many times an overlay window was asked for.
     #[cfg(feature = "test-hooks")]
     pub fn attempts(cx: &App) -> usize {
         cx.try_global::<Self>().map_or(0, |c| c.attempts)
+    }
+
+    /// Tests: how many times closing the overlay left the app with no window at all.
+    #[cfg(feature = "test-hooks")]
+    pub fn emptied(cx: &App) -> usize {
+        cx.try_global::<Self>().map_or(0, |c| c.emptied)
     }
 
     /// Tests: the overlay window open now.
