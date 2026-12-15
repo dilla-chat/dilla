@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2535] = [
+pub static STRINGS: [(&str, &str); 2536] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -363,17 +363,18 @@ pub static STRINGS: [(&str, &str); 2535] = [
     ("avatar.crop.title", "Crop your picture"),
     ("avatar.crop.titleIcon", "Crop the server icon"),
     ("avatar.crop.zoom", "Zoom"),
-    ("avatar.error.animatedTooLarge", "That animation can't be made small enough. Try a shorter one."),
-    ("avatar.error.failed", "That didn't work. Try again."),
-    ("avatar.error.forbidden", "You can no longer change this server's icon."),
+    ("avatar.error.animatedTooLarge", "That animation can’t be made small enough. Try a shorter one."),
+    ("avatar.error.failed", "That didn’t work. Try again."),
+    ("avatar.error.forbidden", "You can no longer change this server’s icon."),
     ("avatar.error.format", "Use a PNG, JPEG, WebP or GIF image."),
     ("avatar.error.frames", "That animation has more than 300 frames."),
     ("avatar.error.limit", "Another change is still finishing. Try again in a few minutes."),
     ("avatar.error.long", "That animation is longer than 15 seconds."),
-    ("avatar.error.offline", "You're offline. Try again when you're connected."),
-    ("avatar.error.pixels", "That image is too big. Use one up to 4096 × 4096, or 1024 × 1024 if it's animated."),
+    ("avatar.error.offline", "You’re offline. Try again when you’re connected."),
+    ("avatar.error.pixels", "That image is too big. Use one up to 4096 × 4096, or 1024 × 1024 if it’s animated."),
+    ("avatar.error.serverTooLarge", "This server won’t accept a picture that large. Try a smaller one."),
     ("avatar.error.tooLarge", "That image is over 10 MB."),
-    ("avatar.error.undecodable", "That image couldn't be read."),
+    ("avatar.error.undecodable", "That image couldn’t be read."),
     ("avatar.icon.label", "Server icon"),
     ("avatar.remove", "Remove"),
     ("avatar.row.label", "Profile picture"),

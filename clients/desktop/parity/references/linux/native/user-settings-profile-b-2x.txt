@@ -5,9 +5,9 @@ How people see you across your servers.
 Profile
 Sign-in
 Profile picture
+Devices
 AL
 Change
-Devices
 AL
 Sync
 Display name
@@ -27,6 +27,7 @@ Maintainer of the release train.
 Diagnostics
 On call every other week, so expect slow replies on
 those. Ask me about voice, the build pipeline and
+why the staging box is called Bifrost.
 MIDGARD CREW
 Name, status and bio are stored readable by the host, unlike	messages.
 Overview

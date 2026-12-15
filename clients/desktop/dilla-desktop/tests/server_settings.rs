@@ -245,12 +245,25 @@ fn body_in(
     gpui::Entity<dilla_desktop::screens::server_settings::Body>,
     &mut gpui::VisualTestContext,
 ) {
+    let community = dilla_client::state::CommunityId([1; 16]);
+    body_with(cx, section, managed_state(community))
+}
+
+/// [`body_in`] over `state` (a managed server: `state` starts from [`managed_state`]).
+fn body_with(
+    cx: &mut gpui::TestAppContext,
+    section: ServerSection,
+    state: dilla_client::state::AppState,
+) -> (
+    gpui::Entity<dilla_desktop::screens::server_settings::Body>,
+    &mut gpui::VisualTestContext,
+) {
     cx.update(dilla_desktop::install);
     let community = dilla_client::state::CommunityId([1; 16]);
     let (body, cx) = cx.add_window_view(|window, cx| {
         dilla_desktop::screens::server_settings::Body::new(
             community,
-            std::sync::Arc::new(managed_state(community)),
+            std::sync::Arc::new(state),
             None,
             dilla_desktop::screens::shell::Clock::Local,
             window,
@@ -2360,8 +2373,9 @@ fn parity_server_settings_releases_unavailable() {
     });
 }
 
-/// Overview's icon row (avatars Task 7): Change opens the crop dialog on the picked file, Save sets the icon of this server
-/// through the client's `set_icon`, and with an icon set Remove removes it (`server-icon-remove`).
+/// Overview's icon row (avatars Task 7): with no icon set Remove is not drawn; Change opens the crop dialog on the picked
+/// file, and Save sets the icon of this server through the client's `set_icon` with the largest centred square, closing the
+/// dialog.
 #[gpui::test]
 fn overview_icon_row_saves_through_set_icon(cx: &mut gpui::TestAppContext) {
     use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
@@ -2417,4 +2431,58 @@ fn overview_icon_row_saves_through_set_icon(cx: &mut gpui::TestAppContext) {
         }]
     );
     assert!(cx.debug_bounds("crop-save").is_none(), "the dialog closed");
+}
+
+/// With an icon set, Remove shows (`server-icon-remove`) and calls `remove_icon` for this server; while the client reports a
+/// save step the row shows it.
+#[gpui::test]
+fn overview_icon_row_removes_through_remove_icon_and_shows_the_step(cx: &mut gpui::TestAppContext) {
+    use dilla_client::state::avatars::PictureRef;
+    use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
+    use std::rc::Rc;
+
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = managed_state(community);
+    state.avatars.icons.insert(
+        community,
+        PictureRef {
+            blob: [9; 32],
+            animated: false,
+            ready: false,
+        },
+    );
+    let (_body, cx) = body_with(cx, ServerSection::Overview, state);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let wid = cx.update(|window, _| window.window_handle().window_id());
+    let pictures = Rc::new(TestPictures::default());
+    cx.update(|_, cx| picture_flow::set_test_pictures(wid, pictures.clone(), cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("picture-progress").is_none(),
+        "no save is running"
+    );
+    let at = cx
+        .debug_bounds("server-icon-remove")
+        .expect("Remove shows with an icon set");
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*pictures.ops.borrow(), vec![Op::RemoveIcon(community)]);
+}
+
+/// A save step the client publishes for this server's icon is drawn on the row.
+#[gpui::test]
+fn overview_icon_row_shows_the_client_s_save_step(cx: &mut gpui::TestAppContext) {
+    use dilla_client::state::avatars::SaveStep;
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = managed_state(community);
+    state
+        .avatars
+        .icon_saving
+        .insert(community, SaveStep::Uploading);
+    let (_body, cx) = body_with(cx, ServerSection::Overview, state);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("picture-progress").is_some(),
+        "the step is on the row"
+    );
 }

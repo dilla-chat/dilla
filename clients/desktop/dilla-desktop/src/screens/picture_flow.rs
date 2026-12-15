@@ -19,6 +19,7 @@ use dilla_client::features::avatars::{
 };
 use dilla_client::state::CommunityId;
 use dilla_client::state::avatars::{OwnPicture, SaveStep};
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::avatar::{
     Animate, Avatar, AvatarPicture, AvatarShape, AvatarSize, bury, sweep,
 };
@@ -115,6 +116,8 @@ pub struct TestPictures {
     pub ops: std::cell::RefCell<Vec<Op>>,
     pub answer: std::cell::Cell<Result<(), AvatarError>>,
     pub picked: std::cell::RefCell<Option<PathBuf>>,
+    /// While set, a save or a removal does not answer until [`finish_held`] (a slow upload).
+    pub hold: std::cell::Cell<bool>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -124,6 +127,7 @@ impl Default for TestPictures {
             ops: std::cell::RefCell::new(Vec::new()),
             answer: std::cell::Cell::new(Ok(())),
             picked: std::cell::RefCell::new(None),
+            hold: std::cell::Cell::new(false),
         }
     }
 }
@@ -357,10 +361,14 @@ pub fn save(w: WindowId, cx: &mut App) {
     if f.busy.is_some() {
         return;
     }
-    let Some(s) = f.session.as_ref() else { return };
+    // The dialog closes at once: the row under it shows the steps (Preparing, Uploading, Sharing) and the error line the
+    // outcome, so a slow or hung upload never leaves a dialog that cannot be closed.
+    let Some(s) = f.session.take() else { return };
     let (owner, src, crop) = (s.owner, s.src.to_vec(), s.state.crop());
+    drop(s);
     f.busy = Some(owner);
     f.error = None;
+    sweep(cx);
     match via {
         Via::Client(c) => {
             let avatars = c.avatars();
@@ -370,7 +378,7 @@ pub fn save(w: WindowId, cx: &mut App) {
             };
             cx.spawn(async move |cx| {
                 let answer = rx.await.unwrap_or(Err(AvatarError::Failed));
-                cx.update(|cx| finished(w, owner, answer, true, cx));
+                cx.update(|cx| finished(w, owner, answer, cx));
             })
             .detach();
         }
@@ -387,10 +395,21 @@ pub fn save(w: WindowId, cx: &mut App) {
                     bytes: src.len(),
                 },
             });
-            finished(w, owner, t.answer.get(), true, cx);
+            if !t.hold.get() {
+                finished(w, owner, t.answer.get(), cx);
+            }
         }
     }
     cx.refresh_windows();
+}
+
+/// Tests (feature `test-hooks`): answers the save or removal [`TestPictures::hold`] kept waiting.
+#[cfg(feature = "test-hooks")]
+pub fn finish_held(w: WindowId, owner: PictureOwner, cx: &mut App) {
+    let answer = flow(w, cx)
+        .and_then(|f| f.test.clone())
+        .map_or(Ok(()), |t| t.answer.get());
+    finished(w, owner, answer, cx);
 }
 
 /// Removes the picture (Remove): the row shows progress, and an error lands on its line.
@@ -412,7 +431,7 @@ pub fn remove(owner: PictureOwner, window: &mut Window, cx: &mut App) {
             };
             cx.spawn(async move |cx| {
                 let answer = rx.await.unwrap_or(Err(AvatarError::Failed));
-                cx.update(|cx| finished(w, owner, answer, false, cx));
+                cx.update(|cx| finished(w, owner, answer, cx));
             })
             .detach();
         }
@@ -422,24 +441,17 @@ pub fn remove(owner: PictureOwner, window: &mut Window, cx: &mut App) {
                 PictureOwner::Me => Op::RemoveOwn,
                 PictureOwner::Server(id) => Op::RemoveIcon(id),
             });
-            finished(w, owner, t.answer.get(), false, cx);
+            if !t.hold.get() {
+                finished(w, owner, t.answer.get(), cx);
+            }
         }
     }
     cx.refresh_windows();
 }
 
-fn finished(
-    w: WindowId,
-    owner: PictureOwner,
-    answer: Result<(), AvatarError>,
-    closes_dialog: bool,
-    cx: &mut App,
-) {
+fn finished(w: WindowId, owner: PictureOwner, answer: Result<(), AvatarError>, cx: &mut App) {
     let f = flow_mut(w, cx);
     f.busy = None;
-    if closes_dialog {
-        f.session = None;
-    }
     f.error = answer.err().map(|e| (owner, e.key()));
     sweep(cx);
     cx.refresh_windows();
@@ -524,18 +536,26 @@ impl Row {
         });
         let mut row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(ROW_GAP))
             .child(crate::tracked_box(self.drop_id, target))
             .child(change)
             .children(remove);
         if let Some(text_) = progress {
-            row = row.child(line(
-                text_,
-                text::XS,
-                root_line_height(text::XS),
-                color::FG_3,
-            ));
+            row = row.child(
+                div()
+                    .id("picture-progress")
+                    .debug_selector(|| "picture-progress".to_owned())
+                    .a11y(Role::Label, text_)
+                    .live(Live::Polite)
+                    .child(line(
+                        text_,
+                        text::XS,
+                        root_line_height(text::XS),
+                        color::FG_3,
+                    )),
+            );
         }
         row.into_any_element()
     }

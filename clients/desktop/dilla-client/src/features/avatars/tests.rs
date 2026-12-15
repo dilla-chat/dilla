@@ -1234,7 +1234,7 @@ fn every_error_has_its_line() {
             "avatar.error.offline",
             "avatar.error.frames",
             "avatar.error.limit",
-            "avatar.error.tooLarge",
+            "avatar.error.serverTooLarge",
             "avatar.error.forbidden",
             "avatar.error.failed"
         ]

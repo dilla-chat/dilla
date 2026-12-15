@@ -1795,6 +1795,31 @@ pub(crate) async fn set_icon(
     if !p.online() {
         return Err(AvatarError::Offline);
     }
+    icon_step(&p, community, Some(SaveStep::Processing));
+    let out = set_icon_steps(inner, &p, community, src, crop).await;
+    icon_step(&p, community, None);
+    out
+}
+
+/// Publishes where `community`'s icon save stands (`None`: it is over).
+fn icon_step(p: &dyn Ports, community: CommunityId, step: Option<SaveStep>) {
+    p.publish(Box::new(move |s| match step {
+        Some(step) => {
+            s.icon_saving.insert(community, step);
+        }
+        None => {
+            s.icon_saving.remove(&community);
+        }
+    }));
+}
+
+async fn set_icon_steps(
+    inner: &Arc<Inner>,
+    p: &InnerPorts,
+    community: CommunityId,
+    src: Vec<u8>,
+    crop: Crop,
+) -> Result<(), AvatarError> {
     let c = community.0;
     let Processed { plain, meta } = p.process(src, crop).await.map_err(AvatarError::Refused)?;
     if let Err(e) = inner.engine().ensure_assets_group(c).await {
@@ -1826,6 +1851,7 @@ pub(crate) async fn set_icon(
             let _ = core(inner, move |core| core.asset_discard(&asset)).await;
         }
     };
+    icon_step(p, community, Some(SaveStep::Uploading));
     if let Err(e) = api.put_icon(&c, &blob, stored).await {
         log::info!(
             "avatars: the icon upload was refused: status {} code {}",
@@ -1847,6 +1873,7 @@ pub(crate) async fn set_icon(
         return Err(api_error(&e));
     }
     crate::features::soundboard::refresh_list(inner, community).await;
+    icon_step(p, community, Some(SaveStep::Sending));
     let mut tries = 0;
     let upload = loop {
         match core(inner, move |core| core.asset_send_add(&asset)).await {

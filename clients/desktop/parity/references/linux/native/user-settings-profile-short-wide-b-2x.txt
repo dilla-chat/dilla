@@ -5,9 +5,9 @@ How people see you across your servers.
 Profile
 Sign-in
 Profile picture
+Devices
 AD
 Change
-Devices
 AD
 Sync
 Display name

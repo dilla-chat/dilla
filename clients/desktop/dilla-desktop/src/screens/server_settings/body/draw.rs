@@ -178,7 +178,7 @@ impl Body {
                             name: name.clone(),
                             picture: crate::screens::avatars::server_icon(wid, self.community, cx),
                             set: self.state.avatars.icons.contains_key(&self.community),
-                            step: None,
+                            step: self.state.avatars.icon_saving.get(&self.community).copied(),
                         }
                         .controls(wid, cx),
                     )

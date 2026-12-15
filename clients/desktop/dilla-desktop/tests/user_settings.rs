@@ -626,12 +626,19 @@ mod picture {
     }
 
     fn profile(cx: &mut TestAppContext) -> (Opened, &mut gpui::VisualTestContext) {
+        profile_with(cx, SlotCx::default())
+    }
+
+    fn profile_with(
+        cx: &mut TestAppContext,
+        ctx: SlotCx,
+    ) -> (Opened, &mut gpui::VisualTestContext) {
         cx.update(dilla_desktop::install);
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_host, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
                 let mut v = UserSettings::new(window, cx);
-                v.show(UserSection::Profile, SlotCx::default(), cx);
+                v.show(UserSection::Profile, ctx.clone(), cx);
                 v
             });
             Host { view }
@@ -778,5 +785,74 @@ mod picture {
         cx.run_until_parked();
         assert!(cx.debug_bounds("crop-save").is_none(), "Escape closed it");
         assert_eq!(o.pictures.ops.borrow().len(), 1);
+    }
+
+    /// Save closes the dialog at once; while the upload runs the row shows the progress line (and an error lands on the
+    /// row's line afterwards).
+    #[gpui::test]
+    fn a_save_closes_the_dialog_and_the_row_shows_the_progress(cx: &mut TestAppContext) {
+        let files = files("progress");
+        let (o, cx) = profile(cx);
+        o.pictures.hold.set(true);
+        *o.pictures.picked.borrow_mut() = Some(files.png.clone());
+        click(cx, "profile-picture-change");
+        click(cx, "crop-save");
+        assert!(
+            cx.debug_bounds("crop-save").is_none(),
+            "the dialog is closed while it saves"
+        );
+        assert!(
+            cx.debug_bounds("picture-progress").is_some(),
+            "the row shows the progress line"
+        );
+        assert_eq!(o.pictures.ops.borrow().len(), 1);
+        o.pictures
+            .answer
+            .set(Err(dilla_client::features::avatars::AvatarError::Offline));
+        cx.update(|_, cx| picture_flow::finish_held(o.wid, PictureOwner::Me, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("picture-progress").is_none());
+        assert!(
+            cx.debug_bounds("profile-picture-error").is_some(),
+            "the failure is on the row's line"
+        );
+    }
+
+    /// With a picture set Remove shows and calls `remove_own`; the client's save step is the row's progress.
+    #[gpui::test]
+    fn remove_on_the_profile_row_calls_remove_own(cx: &mut TestAppContext) {
+        use dilla_client::state::avatars::{OwnPicture, PictureRef};
+        let mut state = dilla_client::state::AppState::default();
+        state.avatars.own = OwnPicture::Set(PictureRef {
+            blob: [5; 32],
+            animated: false,
+            ready: false,
+        });
+        let ctx = SlotCx {
+            state: std::sync::Arc::new(state),
+            ..SlotCx::default()
+        };
+        let (o, cx) = profile_with(cx, ctx);
+        assert!(cx.debug_bounds("picture-progress").is_none());
+        click(cx, "profile-picture-remove");
+        assert_eq!(*o.pictures.ops.borrow(), vec![Op::RemoveOwn]);
+    }
+
+    /// The client's own save step is the row's progress line.
+    #[gpui::test]
+    fn the_profile_row_shows_the_client_s_save_step(cx: &mut TestAppContext) {
+        use dilla_client::state::avatars::{OwnPicture, SaveStep};
+        let mut state = dilla_client::state::AppState::default();
+        state.avatars.own = OwnPicture::Saving(SaveStep::Uploading);
+        let ctx = SlotCx {
+            state: std::sync::Arc::new(state),
+            ..SlotCx::default()
+        };
+        let (_o, cx) = profile_with(cx, ctx);
+        assert!(cx.debug_bounds("picture-progress").is_some());
+        assert!(
+            cx.debug_bounds("profile-picture-change").is_some(),
+            "Change stays (disabled) while it saves"
+        );
     }
 }

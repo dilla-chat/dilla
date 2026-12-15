@@ -73,7 +73,7 @@ impl AvatarError {
             Self::Offline => "avatar.error.offline",
             Self::Refused(r) => r.key(),
             Self::Limit => "avatar.error.limit",
-            Self::TooLarge => "avatar.error.tooLarge",
+            Self::TooLarge => "avatar.error.serverTooLarge",
             Self::Forbidden => "avatar.error.forbidden",
             Self::Failed => "avatar.error.failed",
         }

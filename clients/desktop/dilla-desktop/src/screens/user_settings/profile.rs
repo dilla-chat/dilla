@@ -276,18 +276,6 @@ impl UserSettings {
                 t(key),
             )));
         }
-        // The picture row's refusal or failure, on the section's error line (where a failed save of the text shows).
-        if let Some(key) = crate::screens::picture_flow::error_of(
-            wid,
-            crate::screens::picture_flow::PictureOwner::Me,
-            cx,
-        ) {
-            col = col.child(div().pb(px(SECTION_GAP)).child(Banner::new(
-                "profile-picture-failed",
-                BannerTone::Danger,
-                t(key),
-            )));
-        }
         col.child(
             div()
                 .flex()

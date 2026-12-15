@@ -14,6 +14,8 @@ pub struct AvatarState {
     pub users: HashMap<UserId, PictureRef>,
     /// Each server's current icon.
     pub icons: HashMap<CommunityId, PictureRef>,
+    /// Where a server icon's save stands, while one runs (the row of Server settings shows its step).
+    pub icon_saving: HashMap<CommunityId, SaveStep>,
     /// This account's own picture, as Settings shows it (and the save in progress).
     pub own: OwnPicture,
     /// Raised each time a picture finishes decoding, so a view waiting for [`crate::features::avatars::Avatars::picture`]
