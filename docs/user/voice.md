@@ -278,7 +278,8 @@ It shows only while you are in a call, the setting is on, and no Dilla window is
 window, the server manager or a picture-in-picture video. It hides the moment you focus any Dilla window, when you leave
 the call, and when you turn the setting off.
 
-To turn it on, open **Settings → Voice** and find **Overlay**. Switch on **Show who’s speaking over other apps**, then
+It is off until you turn it on, and the setting belongs to this device: turning it on on one computer does not turn it on
+on another. To turn it on, open **Settings → Voice** and find **Overlay**. Switch on **Show who’s speaking over other apps**, then
 pick a corner under **Corner**: Top left (the default), Top right, Bottom left or Bottom right. The help line under the
 switch says: "Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees your whole
 screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
@@ -292,7 +293,7 @@ Where it works:
   let apps draw over other windows, and it does not work in an X11 session. Where it is not available, the switch says
   why: "Not available on this desktop: it doesn’t let apps draw over other windows (GNOME doesn’t). KDE Plasma, Hyprland
   and Sway do." or "Not available in an X11 session. Log in to a Wayland session to use it."
-- **Windows 10 and 11**: over windowed and borderless games. It does not show over a game in exclusive fullscreen.
+- **Windows**: over windowed and borderless games. It does not show over a game in exclusive fullscreen.
 - **macOS**: over other apps, including apps in full screen.
 
 ## Camera and screen
