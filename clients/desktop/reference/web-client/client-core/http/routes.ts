@@ -1378,6 +1378,43 @@ export class Routes {
     return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets-group`, 'read', true);
   }
 
+  // ---- wire 9: server icons (asset kind 1) and profile pictures (user avatar references, protocol/09 § Profile
+  // pictures). Kept beside the desktop's route table, which `route_table_matches_ts` holds to this file. ----
+
+  async putIcon(communityId: Uint8Array, blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}?kind=1`, body: stored,
+      contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
+  /** GET /v1/communities/{id}/assets?kind=1: the raw icon reference list, for the core's `asset_refs_ingest`. */
+  async listIcons(communityId: Uint8Array): Promise<Uint8Array> {
+    return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets?kind=1`, 'read', true);
+  }
+  async putAvatar(blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT', path: `/v1/accounts/me/avatar/${digest('blobId', blobId)}`, body: stored,
+      contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
+  async confirmAvatar(blobId: Uint8Array): Promise<void> {
+    await this.body('POST', `/v1/accounts/me/avatar/${digest('blobId', blobId)}/confirm`, 'write', true, { ok: [204] });
+  }
+  async deleteAvatar(blobId: Uint8Array): Promise<void> {
+    await this.body('DELETE', `/v1/accounts/me/avatar/${digest('blobId', blobId)}`, 'write', true, { ok: [204, 404] });
+  }
+  /** GET /v1/users/{id}/avatar: the raw reference list; a 404 (no picture, or not visible) is the empty list. */
+  async listAvatar(userId: Uint8Array): Promise<Uint8Array> {
+    const response = await this.send({ method: 'GET', path: `/v1/users/${id('userId', userId)}/avatar`,
+      bucket: 'read', idempotent: true, ok: [200, 404] });
+    return response.status === 404 ? new Uint8Array([0x80]) : response.body;
+  }
+  async getAvatar(userId: Uint8Array, blobId: Uint8Array, maxBytes?: number): Promise<Uint8Array | null> {
+    const response = await this.send({ method: 'GET', path: `/v1/users/${id('userId', userId)}/avatar/${digest('blobId', blobId)}`,
+      bucket: 'read', idempotent: true, ok: [200, 404], maxBodyBytes: maxBytes, timeoutMs: null });
+    return response.status === 404 ? null : response.body;
+  }
+
   // ---- web-3 calls (L-HTTP-100..104, L-TS-55) ----
 
   /** L-HTTP-100: the channel's call group (the live call's, else the newest open one, else null), its live call and who

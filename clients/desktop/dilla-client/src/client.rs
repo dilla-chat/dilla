@@ -362,6 +362,8 @@ impl SyncHooks for Hooks {
             inner.sharer.group_changed();
             // A type 7 naming this device may have landed (or been released by a trust pass): the joiner looks.
             crate::features::history::receive::on_group_changed(&inner, group);
+            // Wire 9: an apply may have queued avatar changes (records, requests, answers).
+            crate::features::avatars::runtime::on_group_changed(&inner);
         }
     }
     fn account_changed(&self) {
@@ -393,6 +395,8 @@ impl SyncHooks for Hooks {
                 crate::features::profile::refresh_presence_choice(&inner);
                 // The soundboard: every community's assets group and reference list are reconciled again.
                 crate::features::soundboard::on_ready(&inner);
+                // Wire 9: the own picture's record resent where owed, restored when none is held; lists read again.
+                crate::features::avatars::runtime::on_ready(&inner);
                 // Part C wave 4: the history requests raised while this device was away.
                 crate::features::history::share::on_ready(&inner);
                 // And the shared histories whose import may pass now.
@@ -495,6 +499,8 @@ impl SyncHooks for Hooks {
     ) {
         // Task 28 wave 2: a confirmed reaction may be a role panel action (controller.ts `onPosted`).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            // Wire 9: this account's post in a DM makes the DM count; its own picture record follows.
+            crate::features::avatars::runtime::on_posted(&inner, group, kind);
             crate::features::role_panels::on_posted(
                 &inner,
                 group,
@@ -577,9 +583,10 @@ pub(crate) struct Inner {
     receiver: Arc<crate::features::history::receive::Receiver>,
     /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
     soundboard: Arc<crate::features::soundboard::Runtime>,
-    /// The profile pictures' decrypted bytes (`features::avatars::cache`), read by the avatars handle (Task 5).
-    #[allow(dead_code)]
+    /// The profile pictures' decrypted bytes (`features::avatars::cache`).
     pictures: Arc<crate::features::avatars::cache::ImageCache>,
+    /// The pictures' runtime: wants, records, downloads, the decoded LRU (`features::avatars::runtime`).
+    avatars: Arc<crate::features::avatars::runtime::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -835,6 +842,7 @@ impl Client {
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             pictures: Arc::new(picture_cache),
+            avatars: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -930,6 +938,8 @@ impl Client {
         {
             let _enter = runtime.enter();
             crate::features::soundboard::start(&inner);
+            // The pictures' housekeeping.
+            crate::features::avatars::runtime::start(&inner);
         }
         if !owed {
             let _enter = runtime.enter();
@@ -1057,6 +1067,10 @@ impl Client {
 
     /// The channel the UI shows (or none): it is marked read now and whenever it changes while focused.
     pub fn focus(&self, channel: Option<ChannelId>) {
+        // The pictures ask the shown server first for the records they miss.
+        let community =
+            channel.and_then(|c| self.inner.snapshot().channel(c).map(|c| c.community_id));
+        self.inner.avatars().set_focus(community);
         // Counted before it is sent: the publisher never takes a focus it has not seen counted.
         self.inner.link.focus_asked.fetch_add(1, Ordering::AcqRel);
         let _ = self.inner.updates.send(Update::Focus(channel));
@@ -1474,6 +1488,14 @@ impl Inner {
 
     pub(crate) fn soundboard(&self) -> &Arc<crate::features::soundboard::Runtime> {
         &self.soundboard
+    }
+
+    pub(crate) fn avatars(&self) -> &Arc<crate::features::avatars::runtime::Runtime> {
+        &self.avatars
+    }
+
+    pub(crate) fn pictures(&self) -> &Arc<crate::features::avatars::cache::ImageCache> {
+        &self.pictures
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {

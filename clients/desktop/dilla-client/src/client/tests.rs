@@ -1387,6 +1387,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
             crate::features::soundboard::clips::ClipStore::memory(),
         )),
         pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
+        avatars: Arc::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1511,6 +1512,7 @@ fn offline_client_tapped(
                 crate::features::soundboard::clips::ClipStore::memory(),
             )),
             pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
+            avatars: Arc::default(),
             taps: Taps::default(),
         })
     };

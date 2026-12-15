@@ -318,6 +318,8 @@ async fn open_group(inner: &Arc<Inner>, channel: ChannelId) -> Result<[u8; 16], 
         }
     }
     publish_dms(inner).await;
+    // Wire 9: the own picture record goes to the DM when it is owed one (only a DM this account posted in is).
+    crate::features::avatars::runtime::dm_opened(inner, g);
     Ok(g)
 }
 
@@ -365,6 +367,15 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
             members: row.members,
             group,
         });
+    }
+    // Wire 9 (ruling F5): a group DM that gained a member is sent the own picture record again, for the newcomer.
+    for dm in &next {
+        let grew = before
+            .iter()
+            .any(|b| b.channel == dm.channel && dm.members.iter().any(|m| !b.members.contains(m)));
+        if grew && let Some(g) = dm.group {
+            crate::features::avatars::runtime::dm_members_added(inner, g);
+        }
     }
     let to_open: Vec<KnownDm> = {
         let mut m = memory.lock().await;
