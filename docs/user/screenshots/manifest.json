@@ -79,6 +79,8 @@
     "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1282, 488, 318] },
     "voice-join-blocked.png": { "test": "voice::native_voice_join_blocked", "frame": "native-voice-join-blocked-gpui-2x.png" },
     "voice-moderated-markers.png": { "test": "voice::parity_voice_moderated_markers", "frame": "native-voice-moderated-markers-gpui-2x.png" },
+    "voice-overlay.png": { "test": "voice::native_overlay_two", "frame": "overlay-two-2x.png" },
+    "voice-settings-overlay.png": { "test": "voice_settings::parity::parity_voice_settings_overlay_on", "frame": "voice-settings-overlay-on-2x.png" },
     "voice-settings-section.png": { "test": "voice_settings::parity::parity_voice_settings_section", "frame": "voice-settings-section-gpui-2x.png" },
     "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
     "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }
