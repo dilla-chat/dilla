@@ -637,6 +637,24 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     crate::native::global_keys::refresh(cx);
 }
 
+/// The window whose call this device is in (connected, with a channel): the call the voice overlay shows. One call per
+/// device, so there is at most one.
+pub fn live_call_window(cx: &App) -> Option<WindowId> {
+    cx.try_global::<VoiceAreas>()?
+        .windows
+        .iter()
+        .find(|(_, u)| {
+            u.state.voice.call.phase == CallPhase::In && u.state.voice.call.channel.is_some()
+        })
+        .map(|(w, _)| *w)
+}
+
+/// Whether a window of the app has the focus, as its voice area was last told ([`window_active`]).
+pub fn any_window_active(cx: &App) -> bool {
+    cx.try_global::<VoiceAreas>()
+        .is_some_and(|a| a.windows.values().any(|u| u.active))
+}
+
 /// Whether a window has a voice area (an open window of the app): system-wide shortcuts observe only then.
 pub fn has_windows(cx: &App) -> bool {
     cx.try_global::<VoiceAreas>()
@@ -1313,6 +1331,7 @@ pub fn simulate(
     }
     let next = ui.sim.over(ui.state.clone());
     ui.take_state(next);
+    crate::screens::overlay::controller::OverlayController::sync(cx);
     Ok(())
 }
 
@@ -1533,6 +1552,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     follow_afk(window, cx);
     follow_notice(window, cx);
+    // The overlay follows the call's phase and who speaks in it.
+    crate::screens::overlay::controller::OverlayController::sync(cx);
 }
 
 /// Task 12: an AFK move's notice shows once. It clears when this device joins a call and when the person comes back
@@ -1572,6 +1593,8 @@ pub fn window_active(window: WindowId, active: bool, cx: &mut App) {
     }
     ui_mut(window, cx).active = active;
     follow_notice(window, cx);
+    // The overlay shows only while no window of the app has the focus.
+    crate::screens::overlay::controller::OverlayController::sync(cx);
 }
 
 /// The notice's close button.
@@ -2003,6 +2026,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
             })
             .collect();
     }
+    let speaking = speaking_users(state, channel.id);
     let mut out: Vec<(UserId, Vec<&VoiceParticipant>)> = Vec::new();
     for p in state.voice.participants(channel.id) {
         match out.iter_mut().find(|(u, _)| *u == p.user_id) {
@@ -2019,9 +2043,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
             deafened: devices.iter().all(|d| d.deafened()),
             video: devices.iter().any(|d| d.video()),
             screen: devices.iter().any(|d| d.screen()),
-            speaking: devices
-                .iter()
-                .any(|d| state.voice.speaking.contains(&d.device_id)),
+            speaking: speaking.contains(&user),
             moderated: dilla_client::features::voice_moderation::moderated(
                 state,
                 channel.community_id,
@@ -3179,17 +3201,37 @@ pub fn person_avatar(id: ElementId, name: gpui::SharedString, bot: bool, speakin
         })
 }
 
-/// Who `device` is in this device's call: its user and the name the voice list shows for them, `None` while the call
-/// does not list it (the same mapping [`people`] makes).
-pub fn person_of(state: &AppState, device: DeviceId) -> Option<(UserId, gpui::SharedString)> {
-    let channel = state.voice.call.channel?;
-    let user = state
+/// The user of `device` in `channel`'s call, `None` while that call does not list it.
+fn user_in(state: &AppState, channel: ChannelId, device: DeviceId) -> Option<UserId> {
+    state
         .voice
         .participants(channel)
         .iter()
-        .find(|p| p.device_id == device)?
-        .user_id;
+        .find(|p| p.device_id == device)
+        .map(|p| p.user_id)
+}
+
+/// The user of `device` in this device's call, `None` while the call does not list it.
+pub fn user_of(state: &AppState, device: DeviceId) -> Option<UserId> {
+    user_in(state, state.voice.call.channel?, device)
+}
+
+/// Who `device` is in this device's call: its user and the name the voice list shows for them, `None` while the call
+/// does not list it (the mapping [`people`] makes, through [`speaking_users`]).
+pub fn person_of(state: &AppState, device: DeviceId) -> Option<(UserId, gpui::SharedString)> {
+    let channel = state.voice.call.channel?;
+    let user = user_in(state, channel, device)?;
     Some((user, name_of(state, state.channel(channel), user).into()))
+}
+
+/// The people of `channel`'s call heard speaking: a person speaks while any of their devices does.
+pub fn speaking_users(state: &AppState, channel: ChannelId) -> std::collections::BTreeSet<UserId> {
+    state
+        .voice
+        .speaking
+        .iter()
+        .filter_map(|d| user_in(state, channel, *d))
+        .collect()
 }
 
 fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {

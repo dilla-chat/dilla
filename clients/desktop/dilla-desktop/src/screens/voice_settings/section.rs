@@ -178,6 +178,7 @@ impl VoiceSection {
             _ => {
                 self.overlay_on = on;
                 self.error = None;
+                crate::screens::overlay::controller::OverlayController::sync(cx);
             }
         }
         cx.notify();
@@ -190,6 +191,7 @@ impl VoiceSection {
             _ => {
                 self.overlay_corner = corner;
                 self.error = None;
+                crate::screens::overlay::controller::OverlayController::sync(cx);
             }
         }
         cx.notify();

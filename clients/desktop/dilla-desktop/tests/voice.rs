@@ -6568,3 +6568,209 @@ fn the_compact_row_stays_clear_of_its_controls_at_the_narrowest_sidebar(cx: &mut
     let dock = vcx.debug_bounds("voice-dock").expect("the panel");
     assert_eq!(f32::from(dock.size.height), 153.0);
 }
+
+// ---- the overlay's controller and window (voice overlay Task 3) ------------------------------------------------------
+
+/// The overlay's controller over the test platform: the overlay window opens as a plain PopUp window
+/// (`TestOverlayWindow`), so it runs headless.
+mod overlay_window {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use dilla_client::prefs::{OverlayPrefs, Prefs};
+    use dilla_client::state::{AppState, DeviceId, UserId};
+    use dilla_desktop::screens::overlay::OverlaySupport;
+    use dilla_desktop::screens::overlay::controller::{
+        NO_LAYER_SHELL, OverlayController, TestOverlayWindow,
+    };
+    use dilla_desktop::screens::voice;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// A device data root of its own, with the overlay switched on, and the overlay window opened as `how`.
+    fn device(cx: &mut TestAppContext, how: TestOverlayWindow) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dilla-overlay-controller-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        cx.update(|cx| {
+            dilla_desktop::install(cx);
+            voice::keys::use_device(Prefs::app(&dir), cx);
+            OverlayPrefs::set_on(&voice::keys::device(cx).unwrap(), true).unwrap();
+            cx.set_global(how);
+        });
+        dir
+    }
+
+    fn overlay_open(vcx: &mut VisualTestContext) -> bool {
+        vcx.update(|_, cx| {
+            let Some(handle) = OverlayController::window(cx) else {
+                return false;
+            };
+            assert!(
+                cx.windows()
+                    .iter()
+                    .any(|w| w.window_id() == handle.window_id()),
+                "the controller's overlay is an open window"
+            );
+            true
+        })
+    }
+
+    fn active(vcx: &mut VisualTestContext, active: bool) {
+        vcx.update(|window, cx| voice::window_active(voice::wid(window), active, cx));
+    }
+
+    /// `s` with nobody heard speaking.
+    fn silent(s: &Arc<AppState>) -> Arc<AppState> {
+        let mut s = (**s).clone();
+        s.voice.speaking.clear();
+        Arc::new(s)
+    }
+
+    #[gpui::test]
+    fn overlay_opens_when_unfocused_in_call_and_closes_on_focus(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp);
+        let vcx = super::host(cx, super::state(3));
+        active(vcx, true);
+        assert!(!overlay_open(vcx), "the app has the focus: no overlay");
+        active(vcx, false);
+        assert!(overlay_open(vcx), "in a call, unfocused: the overlay shows");
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 2);
+        active(vcx, true);
+        assert!(!overlay_open(vcx), "focused again: it is gone");
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn turning_the_setting_off_closes_the_overlay_at_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp);
+        let vcx = super::host(cx, super::state(3));
+        assert!(overlay_open(vcx));
+        // What Settings › Voice's switch does: the device's prefs, then the controller.
+        vcx.update(|_, cx| {
+            OverlayPrefs::set_on(&voice::keys::device(cx).unwrap(), false).unwrap();
+            OverlayController::sync(cx);
+        });
+        assert!(!overlay_open(vcx), "closed in the same update");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn leaving_the_call_clears_the_overlay_at_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp);
+        let s = super::state(3);
+        let vcx = super::host(cx, s.clone());
+        let handle = vcx
+            .update(|_, cx| OverlayController::window(cx))
+            .expect("the overlay");
+        let drawn = |vcx: &mut VisualTestContext| -> Vec<(UserId, bool)> {
+            vcx.update(|_, cx| {
+                handle
+                    .read_with(cx, |v, _| {
+                        v.drawn()
+                            .iter()
+                            .map(|r| (r.user, r.fading.is_some()))
+                            .collect()
+                    })
+                    .unwrap()
+            })
+        };
+        vcx.run_until_parked();
+        assert_eq!(
+            drawn(vcx),
+            vec![(UserId([2; 16]), false)],
+            "person 2 speaks"
+        );
+        // Person 2 stops: the overlay draws again at once, and the row starts to fade.
+        super::put(vcx, silent(&s));
+        assert_eq!(drawn(vcx), vec![(UserId([2; 16]), true)], "the row fades");
+        // The call ends while it fades: no overlay window, at once.
+        vcx.update(|window, cx| voice::sync(voice::wid(window), super::ended(&s), None, cx));
+        assert!(!overlay_open(vcx));
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A person speaking from two devices is one row, as in the voice list.
+    #[gpui::test]
+    fn overlay_shows_two_devices_of_one_person_as_one_row(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp);
+        let mut s = (*super::state(3)).clone();
+        let channel = super::VOICE;
+        let mut people = s.voice.participants(channel).to_vec();
+        let mut second = people[2].clone();
+        second.device_id = DeviceId([150; 16]);
+        people.push(second);
+        s.voice.place(channel, Some(channel.0), people);
+        s.voice.speaking.insert(DeviceId([150; 16]));
+        let vcx = super::host(cx, Arc::new(s));
+        let handle = vcx
+            .update(|_, cx| OverlayController::window(cx))
+            .expect("the overlay");
+        vcx.run_until_parked();
+        let users: Vec<UserId> = vcx.update(|_, cx| {
+            handle
+                .read_with(cx, |v, _| v.drawn().iter().map(|r| r.user).collect())
+                .unwrap()
+        });
+        assert_eq!(users, vec![UserId([2; 16])]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn overlay_no_layer_shell_marks_unavailable_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::NoLayerShell);
+        let vcx = super::host(cx, super::state(3));
+        assert!(!overlay_open(vcx));
+        assert_eq!(
+            vcx.update(|_, cx| OverlaySupport::of(cx)),
+            OverlaySupport::Unavailable(NO_LAYER_SHELL)
+        );
+        assert_eq!(vcx.update(|_, cx| OverlayController::attempts(cx)), 1);
+        active(vcx, true);
+        active(vcx, false);
+        vcx.update(|_, cx| OverlayController::sync(cx));
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.update(|_, cx| OverlayController::attempts(cx)),
+            1,
+            "never asked again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The overlay never keeps the app open: closing the last window of the app with the overlay up takes the same path
+    /// as without it (here the manager's: the app quits), and no window is left.
+    #[gpui::test]
+    fn closing_the_last_window_with_the_overlay_open_quits_as_before(cx: &mut TestAppContext) {
+        use dilla_client::keychain::MemoryKeychain;
+        use dilla_desktop::native::NativeShell;
+
+        let dir = device(cx, TestOverlayWindow::PopUp);
+        let launch =
+            dilla_desktop::Launch::live(Some(dir.join("root")), Arc::new(MemoryKeychain::new()));
+        cx.update(|cx| {
+            dilla_desktop::windows::open_manager(cx, &launch, false).expect("the manager opens");
+        });
+        cx.run_until_parked();
+        let main = cx.windows()[0];
+        // The window holds a call and has no focus: the overlay shows.
+        cx.update(|cx| voice::sync(main.window_id(), super::state(3), None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "the window and the overlay");
+        assert!(cx.update(|cx| OverlayController::window(cx)).is_some());
+        main.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "no window is left");
+        assert!(cx.update(|cx| NativeShell::is_quitting(cx)), "the app quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

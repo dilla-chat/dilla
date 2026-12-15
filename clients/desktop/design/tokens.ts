@@ -219,7 +219,8 @@ export const structural = {
     progressGap: '6px',       // the gap between a progress bar's title, bar and line
     // The voice overlay (2026-12-15): a row's width, the gap between rows, a row's side and end padding and the margin from the chosen
     // corner. The row is the voice list's person row (26px, an 8px avatar gap) on a surface of its own, so it pads by 6px.
-    overlayRowW: '240px', overlayGap: '4px', overlayPad: '6px', overlayMargin: '16px',
+    // A row's name line is the voice list's 15px.
+    overlayRowW: '240px', overlayGap: '4px', overlayPad: '6px', overlayMargin: '16px', overlayLineH: '15px',
   },
 
   /**

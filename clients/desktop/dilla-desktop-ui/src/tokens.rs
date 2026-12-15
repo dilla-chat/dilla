@@ -339,6 +339,8 @@ pub mod layout {
     pub const OVERLAY_PAD: Pixels = px(6.0);
     /// `--overlay-margin`: 16px
     pub const OVERLAY_MARGIN: Pixels = px(16.0);
+    /// `--overlay-line-h`: 15px
+    pub const OVERLAY_LINE_H: Pixels = px(15.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).

@@ -3,6 +3,8 @@
 
 use gpui::Global;
 
+pub mod controller;
+pub mod platform;
 pub mod rows;
 pub mod view;
 
@@ -31,12 +33,11 @@ impl OverlaySupport {
 #[cfg(feature = "test-hooks")]
 pub fn simulate(what: &str, cx: &mut gpui::App) -> Result<gpui::AnyWindowHandle, String> {
     use dilla_client::prefs::OverlayCorner;
-    use dilla_client::state::{DeviceId, UserId};
+    use dilla_client::state::UserId;
     use dilla_desktop_ui::tokens::layout;
     use gpui::{Bounds, WindowBounds, WindowOptions, size};
 
     let row = |n: u8, name: &str, fading: Option<f32>| rows::OverlayRow {
-        device: DeviceId([n; 16]),
         user: UserId([n; 16]),
         name: name.to_owned().into(),
         fading,

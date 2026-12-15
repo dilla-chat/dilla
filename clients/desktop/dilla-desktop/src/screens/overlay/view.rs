@@ -34,6 +34,9 @@ pub struct OverlayView {
     rows: Rows,
     /// The wake a timer is set for: the end of the earliest fade. The task is dropped (and so cancelled) when replaced.
     wake: Option<(Instant, Task<()>)>,
+    /// Tests: the rows the last frame drew.
+    #[cfg(feature = "test-hooks")]
+    drawn: Vec<OverlayRow>,
 }
 
 impl OverlayView {
@@ -44,6 +47,8 @@ impl OverlayView {
             corner,
             rows: Rows::default(),
             wake: None,
+            #[cfg(feature = "test-hooks")]
+            drawn: Vec::new(),
         }
     }
 
@@ -55,7 +60,15 @@ impl OverlayView {
             corner,
             rows: Rows::default(),
             wake: None,
+            #[cfg(feature = "test-hooks")]
+            drawn: Vec::new(),
         }
+    }
+
+    /// Tests: the rows the last frame drew.
+    #[cfg(feature = "test-hooks")]
+    pub fn drawn(&self) -> &[OverlayRow] {
+        &self.drawn
     }
 
     /// Moves the overlay to another corner.
@@ -78,9 +91,12 @@ impl OverlayView {
                     return (Vec::new(), 0);
                 };
                 let state = &ui.state;
-                self.rows.update(&state.voice.speaking, now);
-                let (rows, over) = self.rows.view(now, |d| voice::person_of(state, d));
+                self.rows
+                    .update(&state.voice.speaking, |d| voice::user_of(state, d), now);
                 let channel = state.voice.call.channel.and_then(|c| state.channel(c));
+                let (rows, over) = self
+                    .rows
+                    .view(now, |u| Some(voice::name_of(state, channel, u).into()));
                 let rows = rows
                     .into_iter()
                     .map(|r| {
@@ -143,11 +159,15 @@ fn row(r: &OverlayRow, bot: bool) -> gpui::AnyElement {
         .opacity(1.0 - r.fading.unwrap_or(0.0))
         .child(div().flex_none().child(avatar))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(line(r.name.clone(), text::UI, 15.0, color::FG_STRONG).ellipsis()),
+            div().flex_1().min_w_0().overflow_hidden().child(
+                line(
+                    r.name.clone(),
+                    text::UI,
+                    f32::from(layout::OVERLAY_LINE_H),
+                    color::FG_STRONG,
+                )
+                .ellipsis(),
+            ),
         )
         .into_any_element()
 }
@@ -166,7 +186,7 @@ fn more(count: usize) -> gpui::AnyElement {
         .child(line(
             SharedString::from(format!("+{count}")),
             text::UI,
-            15.0,
+            f32::from(layout::OVERLAY_LINE_H),
             color::FG_2,
         ))
         .into_any_element()
@@ -177,6 +197,10 @@ impl Render for OverlayView {
         let now = Instant::now();
         let (rows, over) = self.shown(now, cx);
         self.wake_at(now, cx);
+        #[cfg(feature = "test-hooks")]
+        {
+            self.drawn = rows.iter().map(|(r, _)| r.clone()).collect();
+        }
         let bottom = matches!(
             self.corner,
             OverlayCorner::BottomLeft | OverlayCorner::BottomRight
@@ -185,6 +209,12 @@ impl Render for OverlayView {
             self.corner,
             OverlayCorner::TopRight | OverlayCorner::BottomRight
         );
+        // The platform's overlay window sits the margin from its corner already; a test window (`overlay-sim`) fills the
+        // screen shot, so the margin is drawn inside it.
+        #[cfg(feature = "test-hooks")]
+        let inset = matches!(self.source, Source::Fixed(_));
+        #[cfg(not(feature = "test-hooks"))]
+        let inset = false;
         // Rows grow away from the corner: the first to speak is nearest it.
         div()
             .size_full()
@@ -192,7 +222,7 @@ impl Render for OverlayView {
             .when(bottom, |d| d.flex_col_reverse())
             .when(!bottom, |d| d.flex_col())
             .gap(layout::OVERLAY_GAP)
-            .p(layout::OVERLAY_MARGIN)
+            .when(inset, |d| d.p(layout::OVERLAY_MARGIN))
             .when(right, |d| d.items_end())
             .when(!right, |d| d.items_start())
             .children(rows.iter().map(|(r, bot)| row(r, *bot)))

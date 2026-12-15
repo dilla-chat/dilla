@@ -765,6 +765,10 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
     }
     registry.closing_hook = true;
     cx.on_window_closed(move |cx, id| {
+        // The voice overlay's own close is no window of the app closing: no fan-out, and it never quits the app.
+        if crate::screens::overlay::controller::OverlayController::closed(id, cx) {
+            return;
+        }
         on_closed(cx, id);
         let closed = note_closed(cx, id);
         // The client stays in the background: its messages notify from the tray, even when the window closed before
@@ -775,6 +779,9 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
             crate::native::notifier::start_engine(instance, &client, cx);
         }
         NativeShell::window_closed(id, cx);
+        // The overlay goes with the call of the window that closed, and is closed first when it is the only window left:
+        // the app quits (or falls back to the manager) as it would without it.
+        crate::screens::overlay::controller::OverlayController::after_window_closed(cx);
         // With the tray up the app stays in the background (beta.5 `window-all-closed` does not quit).
         if cx.windows().is_empty() && !NativeShell::stays_in_background(cx) {
             // The last window of a manager closes the app; the last window of an instance falls back to the manager
