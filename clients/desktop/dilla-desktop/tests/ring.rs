@@ -93,6 +93,7 @@ fn banner(cx: &mut TestAppContext, n: usize) -> (gpui::Entity<BannerHost>, &mut 
             .map(|i| RingRow {
                 key: format!("ring{i}").into(),
                 name: "Ada".into(),
+                picture: None,
                 text: tf("call.ring.incoming", &[("name", "Ada")]).into(),
                 busy: false,
                 focus: RingFocus::new(cx),

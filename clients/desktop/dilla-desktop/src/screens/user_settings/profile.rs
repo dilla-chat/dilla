@@ -196,7 +196,15 @@ impl UserSettings {
                     .w(px(AVATAR_SIZE + 2.0 * AVATAR_RING))
                     .child(
                         Avatar::new("profile-preview-avatar", name.clone())
-                            .size(AvatarSize::Preview),
+                            .size(AvatarSize::Preview)
+                            .picture(self.ctx.state.account.user_id.and_then(|u| {
+                                crate::screens::avatars::user_picture(
+                                    u,
+                                    dilla_client::features::avatars::FetchPriority::Own,
+                                    cx,
+                                )
+                            }))
+                            .animate(dilla_desktop_ui::components::Animate::Always),
                     ),
             )
             // `.dw-profile-preview__name`: 14px (`--text-md`), bold.

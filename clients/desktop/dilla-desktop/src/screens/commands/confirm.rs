@@ -269,7 +269,13 @@ pub fn overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyEle
         .kind(DialogKind::Confirm)
         .lead(
             div().flex_none().child(
-                Avatar::new("command-confirm-person", m.name.clone()).size(AvatarSize::Confirm),
+                Avatar::new("command-confirm-person", m.name.clone())
+                    .size(AvatarSize::Confirm)
+                    .picture(crate::screens::avatars::user_picture(
+                        m.user,
+                        dilla_client::features::avatars::FetchPriority::Visible,
+                        cx,
+                    )),
             ),
         )
         .description(description)

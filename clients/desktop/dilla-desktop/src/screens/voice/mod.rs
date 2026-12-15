@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::calls::CallPhase;
+use dilla_client::features::avatars::FetchPriority;
 #[cfg(any(test, feature = "test-hooks"))]
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
@@ -3066,7 +3067,7 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
                     bounds: bounds.clone(),
                 })
             });
-            person_row(p, nav)
+            person_row(p, nav, cx)
         })
         .collect();
     let popup = menu::person_menu(w, channel, menu::Origin::Sidebar, cx);
@@ -3182,9 +3183,16 @@ pub fn focus_first_person(channel: ChannelId, window: &mut Window, cx: &mut App)
 
 /// A person's avatar as the voice list draws it: the voice size, the speaking ring while `speaking`, a rounded square for
 /// a bot. The voice overlay draws the same.
-pub fn person_avatar(id: ElementId, name: gpui::SharedString, bot: bool, speaking: bool) -> Avatar {
+pub fn person_avatar(
+    id: ElementId,
+    name: gpui::SharedString,
+    bot: bool,
+    speaking: bool,
+    picture: Option<dilla_desktop_ui::components::AvatarPicture>,
+) -> Avatar {
     Avatar::new(id, name)
         .size(AvatarSize::Voice)
+        .picture(picture)
         .speaking(speaking)
         .shape(if bot {
             AvatarShape::Bot
@@ -3218,12 +3226,13 @@ pub fn speaking_users(state: &AppState, channel: ChannelId) -> std::collections:
         .collect()
 }
 
-fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
+fn person_row(p: &Person, nav: Option<RowNav>, cx: &App) -> gpui::Stateful<Div> {
     let avatar = person_avatar(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
         p.name.clone().into(),
         p.bot,
         p.speaking,
+        crate::screens::avatars::person_picture(p.user, p.bot, FetchPriority::Call, cx),
     );
     // Speaking is only a ring on the avatar: 2px of the sidebar, then 1.5px of --ok.
     // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
@@ -4786,7 +4795,13 @@ fn tile(
                     ElementId::Name(format!("voice-tile-face-{}", k.device.hex()).into()),
                     name.clone(),
                 )
-                .size(face),
+                .size(face)
+                .picture(crate::screens::avatars::person_picture(
+                    k.user,
+                    is_bot(state, Some(channel), k.user),
+                    FetchPriority::Call,
+                    cx,
+                )),
             )
             .into_any_element(),
     };
@@ -5970,7 +5985,13 @@ fn preview(state: &AppState, channel: &Channel, cx: &App) -> AnyElement {
                     ElementId::Name(format!("voice-preview-face-{}", p.user.hex()).into()),
                     p.name.clone(),
                 )
-                .size(AvatarSize::StagePreview),
+                .size(AvatarSize::StagePreview)
+                .picture(crate::screens::avatars::person_picture(
+                    p.user,
+                    p.bot,
+                    FetchPriority::Call,
+                    cx,
+                )),
             )
     }));
     let text_block = div()

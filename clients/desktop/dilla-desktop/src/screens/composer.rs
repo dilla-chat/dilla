@@ -925,6 +925,15 @@ pub(crate) fn mention_list(
                 o.primary.clone(),
             )
             .size(AvatarSize::Sug)
+            .picture(
+                dilla_client::features::server_admin::unhex_id(user).and_then(|id| {
+                    crate::screens::avatars::user_picture(
+                        dilla_client::state::UserId(id),
+                        dilla_client::features::avatars::FetchPriority::Visible,
+                        cx,
+                    )
+                }),
+            )
             .into_any_element()
         } else {
             div()

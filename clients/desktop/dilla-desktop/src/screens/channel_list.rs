@@ -16,7 +16,7 @@ use gpui::{
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use dilla_desktop_ui::components::{Row, RowKind};
+use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize, Row, RowKind};
 use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::roving::{Roving, focus_handles, opens_context_menu};
 use dilla_desktop_ui::text::{Face, line, line_height};
@@ -752,6 +752,18 @@ pub fn render(
         .pl(Pixels::from(css::HEAD_LEFT))
         .pr(Pixels::from(css::HEAD_RIGHT))
         .gap(Pixels::from(css::HEAD_GAP))
+        // Wire 9: the server's icon, once decoded, goes before the title; with none the header is as it was.
+        .children(
+            model
+                .community
+                .and_then(|id| crate::screens::avatars::server_icon(id, cx).map(|icon| (id, icon)))
+                .map(|(id, icon)| {
+                    Avatar::new(SharedString::from(format!("server-icon-{}", id.hex())), title.clone())
+                        .shape(AvatarShape::Server)
+                        .size(AvatarSize::Sm)
+                        .picture(Some(icon))
+                }),
+        )
         .child(
             div().flex_1().min_w_0().flex().child(
                 line(title, text::TITLE, line_height(text::TITLE, 1.5), color::FG)

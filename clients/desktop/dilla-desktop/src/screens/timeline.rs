@@ -1757,6 +1757,14 @@ fn draw_row(
                     name.clone(),
                 )
                 .size(AvatarSize::Msg)
+                .picture(item.sender_user.and_then(|user| {
+                    crate::screens::avatars::person_picture(
+                        user,
+                        bot,
+                        dilla_client::features::avatars::FetchPriority::Visible,
+                        cx,
+                    )
+                }))
                 .shape(if bot {
                     AvatarShape::Bot
                 } else {

@@ -3,6 +3,7 @@
 
 // Task 8 (shell).
 pub mod activity;
+pub mod avatars;
 pub mod channel_list;
 pub mod header;
 pub mod rail;

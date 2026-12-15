@@ -1496,6 +1496,7 @@ fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
                     locked: (false, false),
                     ptt: self.0,
                     speaking: false,
+                    picture: None,
                 },
                 &handlers,
             ))
@@ -1558,6 +1559,7 @@ fn the_user_panel_opens_the_status_menu_and_picks_a_status(cx: &mut TestAppConte
                         locked: (false, false),
                         ptt: None,
                         speaking: false,
+                        picture: None,
                     },
                     &handlers,
                 ))

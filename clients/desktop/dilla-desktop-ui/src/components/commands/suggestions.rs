@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::{accent_bar, shadow_2};
-use crate::components::avatar::{Avatar, AvatarSize};
+use crate::components::avatar::{Avatar, AvatarPicture, AvatarSize};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::LABEL_TRACKING_WIDE;
@@ -36,6 +36,8 @@ pub struct SuggestionItem {
     pub sub: SharedString,
     /// A member's name: the row draws that member's avatar (initials, `AvatarSize::Sug`) in place of the icon tile.
     pub avatar: Option<SharedString>,
+    /// That member's profile picture, once decoded (initials until then).
+    pub picture: Option<AvatarPicture>,
 }
 
 type OnIndex = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -103,7 +105,8 @@ fn lead(item: &SuggestionItem, index: usize) -> AnyElement {
                     ElementId::Name(format!("command-suggestion-avatar-{index}").into()),
                     name.clone(),
                 )
-                .size(AvatarSize::Sug),
+                .size(AvatarSize::Sug)
+                .picture(item.picture.clone()),
             )
             .into_any_element(),
         None => div()

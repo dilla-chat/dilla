@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::a11y::{Accessible, Live, Role};
-use crate::components::avatar::{Avatar, AvatarSize};
+use crate::components::avatar::{Avatar, AvatarPicture, AvatarSize};
 use crate::metrics::focus_ring;
 use crate::text::line;
 use crate::tokens::{color, font, radius, text};
@@ -72,6 +72,8 @@ pub struct RingRow {
     pub key: SharedString,
     /// The caller, for the avatar.
     pub name: SharedString,
+    /// The caller's profile picture, once decoded.
+    pub picture: Option<AvatarPicture>,
     /// The filled `call.ring.incoming`, or `call.ring.busy` while this device is in voice.
     pub text: SharedString,
     pub busy: bool,
@@ -187,7 +189,8 @@ impl RenderOnce for RingBanner {
                         SharedString::from(format!("ring-avatar-{key}")),
                         ring.name.clone(),
                     )
-                    .size(AvatarSize::Row),
+                    .size(AvatarSize::Row)
+                    .picture(ring.picture.clone()),
                 );
             // The incoming ring's wave (`d-ring`): a 2px `--ok` ring that grows and fades, over and over; a busy ring has none.
             if !ring.busy {

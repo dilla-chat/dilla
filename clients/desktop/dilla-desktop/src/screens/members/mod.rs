@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use dilla_client::Client;
 use dilla_client::ClientError;
+use dilla_client::features::avatars::FetchPriority;
 use dilla_client::features::members::block_action;
 use dilla_client::features::members::channel_viewers;
 use dilla_client::features::members::{
@@ -47,7 +48,9 @@ use gpui_component::input::InputState;
 
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use dilla_desktop_ui::components::avatar::{Avatar, AvatarSize, Presence, colour_of};
+use dilla_desktop_ui::components::avatar::{
+    Avatar, AvatarPicture, AvatarSize, Presence, colour_of,
+};
 use dilla_desktop_ui::components::button::{Button, ButtonSize};
 use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
@@ -400,6 +403,7 @@ fn groups(
     state: &AppState,
     community: CommunityId,
     channel: Option<ChannelId>,
+    picture_of: &mut dyn FnMut(UserId, bool) -> Option<AvatarPicture>,
 ) -> Option<Vec<ListGroup>> {
     let members = state.members.get(&community)?;
     let viewers: Vec<Member>;
@@ -462,16 +466,20 @@ fn groups(
                 members: g
                     .members
                     .iter()
-                    .map(|row| ListMember {
-                        id: row.user_id.hex().into(),
-                        name: row.name.clone().into(),
-                        is_owner: row.user_id == owner,
-                        is_bot: members
+                    .map(|row| {
+                        let is_bot = members
                             .iter()
-                            .any(|m| m.user_id == row.user_id && m.kind == 1),
-                        status: status(row.user_id),
-                        color: row.color,
-                        presence: presence_of(shown_presence(state, community, row.user_id)),
+                            .any(|m| m.user_id == row.user_id && m.kind == 1);
+                        ListMember {
+                            id: row.user_id.hex().into(),
+                            name: row.name.clone().into(),
+                            is_owner: row.user_id == owner,
+                            is_bot,
+                            status: status(row.user_id),
+                            color: row.color,
+                            presence: presence_of(shown_presence(state, community, row.user_id)),
+                            picture: picture_of(row.user_id, is_bot),
+                        }
                     })
                     .collect(),
             })
@@ -522,7 +530,9 @@ fn list_with_overlays(
     let w = window.window_handle().window_id();
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
-    let groups = groups(&state, community, channel);
+    let groups = groups(&state, community, channel, &mut |u, bot| {
+        crate::screens::avatars::person_picture(u, bot, FetchPriority::Visible, cx)
+    });
     let loading = groups.is_none() || !state.people.presence.contains_key(&community);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
     let open_row = ui(w, cx).open_row.clone();
@@ -696,7 +706,7 @@ fn open_card(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let buttons = profile_card(w, ctx, community, user).map_or(0, |c| c.focusables());
+    let buttons = profile_card(w, ctx, community, user, cx).map_or(0, |c| c.focusables());
     let (root, items) = card_focus(w, buttons.max(1), cx);
     let u = ui(w, cx);
     u.menu = None;
@@ -1000,7 +1010,7 @@ fn card_overlay(
     let w = window.window_handle().window_id();
     let (user, at) = ui(w, cx).card?;
     // Escape (also `keys`' interceptor, wherever the focus is) and the keyboard's close × close it.
-    let view = profile_card(w, ctx, community, user)?.on_close(
+    let view = profile_card(w, ctx, community, user, cx)?.on_close(
         t("layout.profile.close"),
         move |window, cx| {
             close_card(w, window, cx);
@@ -1056,6 +1066,7 @@ pub fn profile_card(
     ctx: &SlotCx,
     community: CommunityId,
     user: UserId,
+    cx: &mut App,
 ) -> Option<ProfileCard> {
     let state = &ctx.state;
     let member = state
@@ -1103,6 +1114,12 @@ pub fn profile_card(
         colour_of(&card.name).0,
     )
     .bio(card.bio.clone())
+    .picture(crate::screens::avatars::person_picture(
+        user,
+        card.is_bot,
+        FetchPriority::Visible,
+        cx,
+    ))
     .owner(card.is_owner)
     .bot(card.is_bot)
     .roles(
@@ -1196,7 +1213,16 @@ fn menu_overlay(
         .mb(space::S4)
         .border_b_1()
         .border_color(color::HAIRLINE)
-        .child(Avatar::new("person-menu-avatar", card.name.clone()).size(AvatarSize::Member))
+        .child(
+            Avatar::new("person-menu-avatar", card.name.clone())
+                .size(AvatarSize::Member)
+                .picture(crate::screens::avatars::person_picture(
+                    user,
+                    card.is_bot,
+                    FetchPriority::Visible,
+                    cx,
+                )),
+        )
         // `.d-person-menu__who`: the name (12.5px 700) over where they are (`@username`, 10.5px `--fg-3`), at 1.3.
         .child({
             let mut who = div().flex().flex_col().min_w_0().child(
@@ -1503,6 +1529,11 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         t("mod.cancel"),
     )
     .person(d.name.clone())
+    .person_picture(crate::screens::avatars::user_picture(
+        d.target,
+        FetchPriority::Visible,
+        cx,
+    ))
     .busy(is_busy)
     .error(error.map(SharedString::from))
     .on_confirm(move |_w, cx| confirm(w, cx))
@@ -2508,7 +2539,7 @@ mod tests {
             },
         );
         assert!(
-            groups(&state, c, Some(channel)).is_none(),
+            groups(&state, c, Some(channel), &mut |_, _| None).is_none(),
             "no list while the overwrites are not read"
         );
         assert_eq!(
@@ -2531,7 +2562,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let listed = groups(&state, c, Some(channel)).expect("the list");
+        let listed = groups(&state, c, Some(channel), &mut |_, _| None).expect("the list");
         let shape: Vec<(SharedString, usize)> = listed
             .iter()
             .filter(|g| !g.members.is_empty())
@@ -2553,7 +2584,7 @@ mod tests {
         );
         assert_eq!(header_count(&state, c, None), 6);
         // Without a channel (Server settings) the whole roster stays.
-        let all = groups(&state, c, None).expect("the roster");
+        let all = groups(&state, c, None, &mut |_, _| None).expect("the roster");
         assert_eq!(all.iter().map(|g| g.members.len()).sum::<usize>(), 6);
     }
 

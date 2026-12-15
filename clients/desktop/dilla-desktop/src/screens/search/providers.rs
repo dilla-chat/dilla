@@ -157,6 +157,8 @@ fn people(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
                 glyph: Glyph::Avatar {
                     name: p.name.clone().into(),
                     bot: false,
+                    // The palette is not given the people yet (`Inputs::people` is empty), so no id to look up.
+                    picture: None,
                 },
                 target: Navigate::Dm(p.channel),
             })

@@ -371,6 +371,8 @@ pub fn render(
         let (id, on_pick, on_key) = (c.id, handlers.on_pick.clone(), handlers.on_pick.clone());
         let press: super::shell::Action = Rc::new(move |window, cx| on_key(id, window, cx));
         let (unread, mentions) = counts(state, c.id, model.muted);
+        // Wire 9: the server's icon, once decoded, takes the tile's place of the initials; the fill is only under initials.
+        let icon = crate::screens::avatars::server_icon(c.id, cx);
         let tile = div()
             .id(SharedString::from(format!("server-{}", c.id.hex())))
             .a11y(Role::Button, item_label(&c.name, unread, mentions))
@@ -381,7 +383,9 @@ pub fn render(
             .size(layout::RAIL_TILE)
             // CommunityRail.css: a server is a round tile in `--hover`; the selected one a rounded square in the accent.
             .rounded(if picked { radius::XL } else { radius::PILL })
-            .bg(if picked { color::ACCENT } else { color::HOVER })
+            .when(icon.is_none(), |tile| {
+                tile.bg(if picked { color::ACCENT } else { color::HOVER })
+            })
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
             .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
@@ -390,14 +394,28 @@ pub fn render(
             ))
             .on_click(move |_: &ClickEvent, window, cx| on_pick(id, window, cx))
             .on_key_down(key_handler(stops.clone(), i + 2, press))
-            .child(initials_line(
-                &initials,
-                if picked {
-                    color::ACCENT_INK
-                } else {
-                    color::FG_2
-                },
-            ));
+            .child(match icon {
+                // A pill's 999px radius is cut to half the tile: the picture's own corners are not clamped.
+                Some(icon) => dilla_desktop_ui::picture::rounded_picture(
+                    gpui::ImageSource::Render(icon.still),
+                    if picked {
+                        radius::XL
+                    } else {
+                        radius::PILL.min(layout::RAIL_TILE / 2.0)
+                    },
+                    gpui::Pixels::ZERO,
+                    gpui::ObjectFit::Cover,
+                )
+                .into_any_element(),
+                None => initials_line(
+                    &initials,
+                    if picked {
+                        color::ACCENT_INK
+                    } else {
+                        color::FG_2
+                    },
+                ),
+            });
         #[cfg(feature = "automation")]
         let tile = tile.child(crate::automation::focus_probe(
             crate::screens::channel_list::probe_id("rail-server", &c.name),

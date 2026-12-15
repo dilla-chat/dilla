@@ -128,7 +128,7 @@ impl OverlayView {
     }
 }
 
-fn row(r: &OverlayRow, bot: bool) -> gpui::AnyElement {
+fn row(r: &OverlayRow, bot: bool, cx: &gpui::App) -> gpui::AnyElement {
     let hex = r.user.hex();
     let avatar = voice::person_avatar(
         ElementId::Name(format!("overlay-person-{hex}").into()),
@@ -136,6 +136,12 @@ fn row(r: &OverlayRow, bot: bool) -> gpui::AnyElement {
         bot,
         // Speaking is the ring, as in the voice list; a row that is fading has stopped.
         r.fading.is_none(),
+        crate::screens::avatars::person_picture(
+            r.user,
+            bot,
+            dilla_client::features::avatars::FetchPriority::Call,
+            cx,
+        ),
     );
     div()
         .flex()
@@ -218,7 +224,7 @@ impl Render for OverlayView {
             .when(inset, |d| d.p(layout::OVERLAY_MARGIN))
             .when(right, |d| d.items_end())
             .when(!right, |d| d.items_start())
-            .children(rows.iter().map(|(r, bot)| row(r, *bot)))
+            .children(rows.iter().map(|(r, bot)| row(r, *bot, cx)))
             .when(over > 0, |d| d.child(more(over)))
     }
 }

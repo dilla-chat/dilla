@@ -10,7 +10,7 @@ use gpui::{
     RenderOnce, SharedString, Styled, Window, div, px,
 };
 
-use super::avatar::{Avatar, AvatarSize};
+use super::avatar::{Avatar, AvatarPicture, AvatarSize};
 use super::button::{Button, ButtonSize, ButtonVariant};
 use super::dialog::{Dialog, DialogKind, InitialFocus};
 use crate::a11y::{Accessible, Live, Role};
@@ -59,6 +59,7 @@ pub struct ConfirmDialog {
     can_confirm: bool,
     can_close: bool,
     person: Option<SharedString>,
+    person_picture: Option<AvatarPicture>,
     fields: Option<AnyElement>,
     field_focus: Option<FocusHandle>,
     on_confirm: Option<Handler>,
@@ -90,6 +91,7 @@ impl ConfirmDialog {
             can_confirm: true,
             can_close: true,
             person: None,
+            person_picture: None,
             fields: None,
             field_focus: None,
             on_confirm: None,
@@ -130,6 +132,12 @@ impl ConfirmDialog {
     /// False prevents cancelling while an indivisible local save is pending.
     pub fn can_close(mut self, can: bool) -> Self {
         self.can_close = can;
+        self
+    }
+
+    /// The picture of the person the action is about, once decoded (initials until then).
+    pub fn person_picture(mut self, picture: Option<AvatarPicture>) -> Self {
+        self.person_picture = picture;
         self
     }
 
@@ -233,10 +241,13 @@ impl RenderOnce for ConfirmDialog {
             dialog = dialog.on_backdrop(move |window, cx| handler(window, cx));
         }
         if let Some(name) = self.person {
-            dialog =
-                dialog.lead(div().flex_none().child(
-                    Avatar::new((self.id.clone(), "person"), name).size(AvatarSize::Confirm),
-                ));
+            dialog = dialog.lead(
+                div().flex_none().child(
+                    Avatar::new((self.id.clone(), "person"), name)
+                        .size(AvatarSize::Confirm)
+                        .picture(self.person_picture),
+                ),
+            );
         }
         if self.fields.is_some() || self.error.is_some() {
             let mut body = div().flex().flex_col().gap(px(14.0));

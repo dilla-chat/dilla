@@ -567,6 +567,12 @@ pub fn person_menu(
             .child(
                 Avatar::new("voice-person-menu-avatar", name.clone())
                     .size(AvatarSize::Member)
+                    .picture(crate::screens::avatars::person_picture(
+                        user,
+                        bot,
+                        dilla_client::features::avatars::FetchPriority::Call,
+                        cx,
+                    ))
                     .shape(if bot {
                         AvatarShape::Bot
                     } else {
@@ -859,7 +865,7 @@ pub fn profile_card(
     let (community, user) = (channel.community_id, key.user);
     // Every action closes this card too (MemberCardHost.tsx `onAction`), Message and Compare included (final review
     // R4a): the member list's own action path closes only the member list's card.
-    let card = crate::screens::members::profile_card(w, &ctx, community, user)?.on_action(
+    let card = crate::screens::members::profile_card(w, &ctx, community, user, cx)?.on_action(
         move |id, window, cx| {
             if ui_of(w, cx).is_some() {
                 ui_mut(w, cx).menu.card = None;

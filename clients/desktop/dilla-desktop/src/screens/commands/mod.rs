@@ -730,7 +730,7 @@ pub fn picker(
     let state = crate::per_window::get::<PickerState>(wid, cx)?.clone();
     // A picked command's chips: the popup is the active chip's suggestions instead of the list.
     if let Some(chips) = &state.chips {
-        return chips::popup(ctx, owner, chips, gifs_on(ctx, cx), wid);
+        return chips::popup(ctx, owner, chips, gifs_on(ctx, cx), wid, cx);
     }
     let (zone, _) = zone_of(ctx.clock);
     let rows = picker::list(

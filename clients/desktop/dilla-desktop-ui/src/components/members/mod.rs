@@ -15,7 +15,9 @@ use gpui::{
 };
 
 use crate::a11y::{Accessible, Role};
-use crate::components::avatar::{Avatar, AvatarShape, AvatarSize, Presence, colour_of};
+use crate::components::avatar::{
+    Animate, Avatar, AvatarPicture, AvatarShape, AvatarSize, Presence, colour_of,
+};
 use crate::components::dialog::{TrapNext, TrapPrevious, trap_tab};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -46,6 +48,8 @@ pub struct ListMember {
     /// The top coloured role's 0xRRGGBB, when it has one.
     pub color: Option<u32>,
     pub presence: Presence,
+    /// The member's profile picture, once decoded (a Bot has none).
+    pub picture: Option<AvatarPicture>,
 }
 
 /// One section (MemberList.tsx `MemberListGroup`).
@@ -349,7 +353,8 @@ fn row(
                 } else {
                     AvatarShape::Circle
                 })
-                .presence(m.presence);
+                .presence(m.presence)
+                .picture(m.picture.clone());
             // MemberList.css: an offline row's avatar is desaturated, `filter: grayscale(0.7)`.
             if dim && !m.is_bot {
                 let (h, s, l) = colour_of(&m.name);
@@ -688,6 +693,7 @@ pub struct ProfileCard {
     on_action: Option<OnId>,
     on_close: Option<(SharedString, OnClose)>,
     focus: Option<(FocusHandle, Vec<FocusHandle>)>,
+    picture: Option<AvatarPicture>,
 }
 
 impl ProfileCard {
@@ -713,7 +719,14 @@ impl ProfileCard {
             on_action: None,
             on_close: None,
             focus: None,
+            picture: None,
         }
+    }
+
+    /// The person's profile picture, once decoded; an animated one plays in the card.
+    pub fn picture(mut self, picture: Option<AvatarPicture>) -> Self {
+        self.picture = picture;
+        self
     }
 
     pub fn bio(mut self, bio: impl Into<SharedString>) -> Self {
@@ -894,6 +907,8 @@ impl RenderOnce for ProfileCard {
                     ring(self.is_bot).child(
                         Avatar::new("profile-avatar", self.name.clone())
                             .size(AvatarSize::Card)
+                            .picture(self.picture.clone())
+                            .animate(Animate::Always)
                             .shape(if self.is_bot {
                                 AvatarShape::Bot
                             } else {
