@@ -267,6 +267,72 @@ impl GlobalKeysPrefs {
     }
 }
 
+/// The corner of the screen the voice overlay sits in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayCorner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl OverlayCorner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "top-left" => Some(Self::TopLeft),
+            "top-right" => Some(Self::TopRight),
+            "bottom-left" => Some(Self::BottomLeft),
+            "bottom-right" => Some(Self::BottomRight),
+            _ => None,
+        }
+    }
+}
+
+/// The voice overlay (who is speaking, over other apps), the device's (`<root>/desktop.json`): the switch, off unless the
+/// person turned it on, and the corner it sits in.
+pub struct OverlayPrefs;
+
+impl OverlayPrefs {
+    pub const ON: &'static str = "overlay.speaking";
+    pub const CORNER: &'static str = "overlay.corner";
+
+    /// Whether the switch is on (absent or not a bool: off).
+    pub fn on(prefs: &Prefs) -> bool {
+        prefs.get::<bool>(Self::ON).unwrap_or(false)
+    }
+
+    /// Turns the switch on or off (off is the default, so it is removed).
+    pub fn set_on(prefs: &Prefs, on: bool) -> Result<(), PrefsError> {
+        if on {
+            prefs.set(Self::ON, &true)
+        } else {
+            prefs.remove(Self::ON)
+        }
+    }
+
+    /// The corner (absent or invalid: top left).
+    pub fn corner(prefs: &Prefs) -> OverlayCorner {
+        prefs
+            .get::<String>(Self::CORNER)
+            .and_then(|s| OverlayCorner::parse(&s))
+            .unwrap_or_default()
+    }
+
+    pub fn set_corner(prefs: &Prefs, corner: OverlayCorner) -> Result<(), PrefsError> {
+        prefs.set(Self::CORNER, &corner.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +442,8 @@ mod tests {
             "keys.deafen",
             GlobalKeysPrefs::ON,
             GlobalKeysPrefs::BOUND,
+            OverlayPrefs::ON,
+            OverlayPrefs::CORNER,
             "monkey",
             "tokens.seen",
         ] {
@@ -401,6 +469,38 @@ mod tests {
             GlobalKeysPrefs::bound(&Prefs::app(&dir)).as_deref(),
             Some("mute=CTRL+SHIFT+m")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_is_off_by_default_and_off_removes_the_key() {
+        let dir = scratch("overlay-on");
+        let prefs = Prefs::app(&dir);
+        assert!(!OverlayPrefs::on(&prefs));
+        OverlayPrefs::set_on(&prefs, true).unwrap();
+        assert!(OverlayPrefs::on(&Prefs::app(&dir)));
+        OverlayPrefs::set_on(&prefs, false).unwrap();
+        assert_eq!(prefs.get::<bool>("overlay.speaking"), None);
+        assert!(!OverlayPrefs::on(&prefs));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_corner_round_trips_and_bad_values_read_top_left() {
+        let dir = scratch("overlay-corner");
+        let prefs = Prefs::app(&dir);
+        assert_eq!(OverlayPrefs::corner(&prefs), OverlayCorner::TopLeft);
+        for corner in [
+            OverlayCorner::TopLeft,
+            OverlayCorner::TopRight,
+            OverlayCorner::BottomLeft,
+            OverlayCorner::BottomRight,
+        ] {
+            OverlayPrefs::set_corner(&prefs, corner).unwrap();
+            assert_eq!(OverlayPrefs::corner(&Prefs::app(&dir)), corner);
+        }
+        prefs.set("overlay.corner", &"middle").unwrap();
+        assert_eq!(OverlayPrefs::corner(&prefs), OverlayCorner::TopLeft);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

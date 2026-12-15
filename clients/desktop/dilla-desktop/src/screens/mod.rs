@@ -20,6 +20,7 @@ pub mod commands;
 pub mod dms;
 pub mod members;
 pub mod notify;
+pub mod overlay;
 pub mod reactions;
 pub mod ring;
 pub mod search;

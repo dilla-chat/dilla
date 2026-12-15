@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2501] = [
+pub static STRINGS: [(&str, &str); 2511] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2126,6 +2126,16 @@ pub static STRINGS: [(&str, &str); 2501] = [
     ("signalSettings.voice.noiseTag", "BETA"),
     ("signalSettings.voice.notTesting", "Not testing"),
     ("signalSettings.voice.outputVolume", "Output volume"),
+    ("signalSettings.voice.overlay", "Overlay"),
+    ("signalSettings.voice.overlayCorner.bottomLeft", "Bottom left"),
+    ("signalSettings.voice.overlayCorner.bottomRight", "Bottom right"),
+    ("signalSettings.voice.overlayCorner.topLeft", "Top left"),
+    ("signalSettings.voice.overlayCorner.topRight", "Top right"),
+    ("signalSettings.voice.overlayCornerLabel", "Corner"),
+    ("signalSettings.voice.overlayHelp", "Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees your whole screen, in a stream or a screen share, sees it too."),
+    ("signalSettings.voice.overlayNoLayerShell", "Not available on this desktop: it doesn’t let apps draw over other windows (GNOME doesn’t). KDE Plasma, Hyprland and Sway do."),
+    ("signalSettings.voice.overlayNoX11", "Not available in an X11 session. Log in to a Wayland session to use it."),
+    ("signalSettings.voice.overlayShow", "Show who’s speaking over other apps"),
     ("signalSettings.voice.processing", "Processing"),
     ("signalSettings.voice.pttCancel", "Cancel"),
     ("signalSettings.voice.pttHint", "Works only while the Dilla window is active. Any key that doesn’t type text, such as F5, Insert or Ctrl+Space."),
