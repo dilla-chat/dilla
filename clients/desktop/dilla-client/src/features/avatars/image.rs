@@ -546,6 +546,58 @@ fn format_of(mime: PictureMime) -> ImageFormat {
     }
 }
 
+/// A still main part, decoded: its header size is `w` x `h` (checked by the caller) and so is the picture.
+fn decode_main_still(main: &[u8], w: u32, h: u32) -> Result<RgbaFrame, PictureRefused> {
+    let img = decode_rgba(main, limits(w, h, still_alloc(w, h)))?;
+    if img.dimensions() != (w, h) {
+        return Err(PictureRefused::Undecodable);
+    }
+    Ok(RgbaFrame::of(img))
+}
+
+/// The 256 still of an animated picture, checked from its header (a PNG or JPEG of at most 256 x 256, one frame) and
+/// decoded under limits. The animation's own part is never read.
+fn decode_cover(plain: &[u8], meta: &PictureMeta) -> Result<RgbaFrame, PictureRefused> {
+    let cover = slice(plain, meta.still.ok_or(PictureRefused::Undecodable)?)?;
+    let head = probe(cover)?;
+    let ok = !head.animated
+        && head.w <= STILL_OUT
+        && head.h <= STILL_OUT
+        && matches!(
+            ::image::guess_format(cover),
+            Ok(ImageFormat::Png | ImageFormat::Jpeg)
+        );
+    if !ok {
+        return Err(PictureRefused::Undecodable);
+    }
+    let img = decode_rgba(cover, limits(head.w, head.h, still_alloc(head.w, head.h)))?;
+    if img.dimensions() != (head.w, head.h) {
+        return Err(PictureRefused::Undecodable);
+    }
+    Ok(RgbaFrame::of(img))
+}
+
+/// Only the still of a received picture: a still's whole picture, or an animation's 256 cover (what Reduce Motion and
+/// every first-frame view shows). It runs the meta's rules and checks the still's header, then decodes that one part;
+/// the GIF is never read.
+pub fn decode_stored_still(plain: &[u8], meta: &PictureMeta) -> Result<RgbaFrame, PictureRefused> {
+    meta.check(plain.len() as u64)
+        .map_err(|_| PictureRefused::Undecodable)?;
+    if meta.animated {
+        return decode_cover(plain, meta);
+    }
+    let (w, h) = (u32::from(meta.width), u32::from(meta.height));
+    let main = slice(plain, meta.main)?;
+    let head = probe(main)?;
+    if head.animated
+        || (head.w, head.h) != (w, h)
+        || ::image::guess_format(main).ok() != Some(format_of(meta.mime))
+    {
+        return Err(PictureRefused::Undecodable);
+    }
+    decode_main_still(main, w, h)
+}
+
 /// Decodes a received picture's plaintext as `meta` describes it. Each part is probed first, and its header size must
 /// be the meta's own (the main part) or at most 256 x 256 (the still part) before anything is decoded; a decode then
 /// runs under limits the cap implies. A part that lies is `Undecodable` or over a cap, never a large allocation.
@@ -563,38 +615,12 @@ pub fn decode_stored(plain: &[u8], meta: &PictureMeta) -> Result<Picture, Pictur
         return Err(PictureRefused::Undecodable);
     }
     if !meta.animated {
-        let img = decode_rgba(main, limits(w, h, still_alloc(w, h)))?;
-        if img.dimensions() != (w, h) {
-            return Err(PictureRefused::Undecodable);
-        }
         return Ok(Picture {
-            still: RgbaFrame::of(img),
+            still: decode_main_still(main, w, h)?,
             frames: None,
         });
     }
-    let cover = slice(plain, meta.still.ok_or(PictureRefused::Undecodable)?)?;
-    let cover_head = probe(cover)?;
-    let cover_ok = !cover_head.animated
-        && cover_head.w <= STILL_OUT
-        && cover_head.h <= STILL_OUT
-        && matches!(
-            ::image::guess_format(cover),
-            Ok(ImageFormat::Png | ImageFormat::Jpeg)
-        );
-    if !cover_ok {
-        return Err(PictureRefused::Undecodable);
-    }
-    let still = decode_rgba(
-        cover,
-        limits(
-            cover_head.w,
-            cover_head.h,
-            still_alloc(cover_head.w, cover_head.h),
-        ),
-    )?;
-    if still.dimensions() != (cover_head.w, cover_head.h) {
-        return Err(PictureRefused::Undecodable);
-    }
+    let still = decode_cover(plain, meta)?;
     let mut frames: Vec<(RgbaFrame, Duration)> = Vec::new();
     for_each_frame(
         main,
@@ -615,7 +641,7 @@ pub fn decode_stored(plain: &[u8], meta: &PictureMeta) -> Result<Picture, Pictur
         return Err(PictureRefused::Undecodable);
     }
     Ok(Picture {
-        still: RgbaFrame::of(still),
+        still,
         frames: Some(frames.into()),
     })
 }
@@ -1007,6 +1033,71 @@ mod tests {
         // Orientation 1 leaves the sides alone.
         let flat = jpeg_with_orientation(16, 8, 1);
         assert_eq!(probe(&flat).map(|p| (p.w, p.h)), Ok((16, 8)));
+    }
+
+    #[test]
+    fn the_still_alone_never_reads_the_gif() {
+        let src = gif(300, 40, 5, |f, x, _| {
+            [(f * 6) as u8, (x / 2) as u8, 200, 255]
+        });
+        let out = process(
+            &src,
+            Crop {
+                x: 0,
+                y: 0,
+                side: 300,
+            },
+        )
+        .expect("processes");
+        let full = decode_stored(&out.plain, &out.meta).expect("decodes");
+        let cover = decode_stored_still(&out.plain, &out.meta).expect("the cover decodes");
+        assert_eq!((cover.w, cover.h), (256, 256));
+        assert_eq!(cover, full.still);
+        // Frame 0 has red 0, green x/2 (x = 128 of the 256 cover is source x = 150: green 75), blue 200.
+        let at = (100 * 256 + 128) * 4;
+        let px = [cover.rgba[at], cover.rgba[at + 1], cover.rgba[at + 2]];
+        assert!(
+            px[0] < 12 && px[1].abs_diff(75) < 12 && px[2].abs_diff(200) < 12,
+            "pixel {px:?}"
+        );
+        // Overwrite the GIF part with junk: the still is unaffected, the full decode refuses.
+        let mut broken = out.plain.clone();
+        for b in &mut broken[..out.meta.main.len as usize] {
+            *b = 0xff;
+        }
+        assert_eq!(decode_stored_still(&broken, &out.meta), Ok(cover));
+        assert_eq!(
+            decode_stored(&broken, &out.meta),
+            Err(PictureRefused::Format)
+        );
+        // A broken cover is refused by the still path.
+        let mut no_cover = out.plain.clone();
+        let c = out.meta.still.expect("still");
+        for b in &mut no_cover[c.offset as usize..] {
+            *b = 0;
+        }
+        assert_eq!(
+            decode_stored_still(&no_cover, &out.meta),
+            Err(PictureRefused::Format)
+        );
+    }
+
+    #[test]
+    fn the_still_of_a_still_is_the_whole_picture() {
+        let src = png(300, 300, |x, y| [x as u8, y as u8, 7, 255]);
+        let out = process(
+            &src,
+            Crop {
+                x: 0,
+                y: 0,
+                side: 300,
+            },
+        )
+        .expect("processes");
+        let full = decode_stored(&out.plain, &out.meta).expect("decodes");
+        let still = decode_stored_still(&out.plain, &out.meta).expect("decodes");
+        assert_eq!((still.w, still.h), (256, 256));
+        assert_eq!(still, full.still);
     }
 
     #[test]
