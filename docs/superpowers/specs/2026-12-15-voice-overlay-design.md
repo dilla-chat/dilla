@@ -47,7 +47,7 @@ speaking right now and nothing to click.
 
 ## Design
 
-- **Content.** One row per person speaking now: avatar, display name and a small level bar, using the voice panel's
+- **Content.** One row per person speaking now: avatar with the speaking ring and display name, shown as in the voice list (no level bar: Jonas 2026-12-15), using the voice panel's
   speaking colours and the design tokens. Rows come and go with the speaking state the call already computes
   (`screens/voice/session.rs` `speaking_set`, which already includes this device's own speaking). A row fades out about
   0.5 s after its person stops. When nobody speaks, nothing is drawn at all: the window has no background, border or

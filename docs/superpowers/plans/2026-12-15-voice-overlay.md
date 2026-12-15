@@ -6,7 +6,6 @@
 
 **Architecture:**
 - A per-device setting (on/off and a corner) lives beside the system-wide shortcut switch in `Prefs::app`.
-- The call loop also publishes a coarse per-device level next to the speaking set it already publishes.
 - An overlay controller in dilla-desktop watches the call state and the main window's focus. It opens one overlay window when it should show and closes it when it shouldn't.
 - The overlay window is a layer-shell surface on Wayland, and a PopUp window made click-through after creation on Windows and macOS (raw handle calls). It is unavailable on X11 and on compositors without layer-shell.
 - The overlay window is never a "window" for the quit/fallback gate.
@@ -27,17 +26,17 @@
 - Rows include this device's own speaking (already in `state.voice.speaking`).
 - No px literals under `dilla-desktop/src/screens/**`: guard test `no_window_coordinates_in_screens`, baseline `clients/desktop/parity/screens-px-baseline.txt`. Sizes come from `dilla-desktop-ui` tokens (`tokens.rs` is generated from `clients/desktop/design/tokens.ts` by `scripts/gen-gpui-tokens.mjs`; add tokens there and regenerate).
 - Strings are added to `clients/desktop/strings/signalSettings.ts` and `strings.rs` regenerated with `scripts/gen-gpui-strings.mjs`. Never hand-edit generated files.
-- Never log who spoke, names, device ids or levels.
+- Never log who spoke, names or device ids.
 - Build env: `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg`, one cargo command at a time, never `cargo clean`, `bash ~/.cache/dg/prune-dg.sh` after builds.
 - Commits: `git add <paths>` then `git commit -s --only <paths> -F <msg in /home/thim/.cache/dg>`; no `add -A`, no stash; trailers `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_012Nny5K2B969mk49QX3XSXG`.
 
 ## Review Focus
 
-1. The overlay window keeps the app alive or swaps it to the manager window when the last real window closes. `cx.windows().is_empty()` is the quit gate (`windows.rs:761` `install_close_hook`), so the overlay must be closed first or excluded. Task 4 test.
-2. Leaving the call, or the call being paused, while someone is mid-row must clear the overlay at once, not after the fade. Task 3 test.
-3. Turning the setting off while the overlay is open closes it immediately. Turning it on during a call while the app is unfocused opens it at once. Task 4 test.
-4. A compositor without layer-shell, or X11: no crash and no error loop. The setting shows unavailable with the reason, and the controller does not retry opening on every state change. Task 4 test.
-5. Long display names truncate with an ellipsis inside a fixed row width. Many simultaneous speakers cap at a visible maximum (8 rows), with "+N" on the last. Task 3 goldens.
+1. The overlay window keeps the app alive or swaps it to the manager window when the last real window closes. `cx.windows().is_empty()` is the quit gate (`windows.rs:761` `install_close_hook`), so the overlay must be closed first or excluded. Task 3 test.
+2. Leaving the call, or the call being paused, while someone is mid-row must clear the overlay at once, not after the fade. Task 2 test.
+3. Turning the setting off while the overlay is open closes it immediately. Turning it on during a call while the app is unfocused opens it at once. Task 3 test.
+4. A compositor without layer-shell, or X11: no crash and no error loop. The setting shows unavailable with the reason, and the controller does not retry opening on every state change. Task 3 test.
+5. Long display names truncate with an ellipsis inside a fixed row width. Many simultaneous speakers cap at a visible maximum (8 rows), with "+N" on the last. Task 2 goldens.
 
 ---
 
@@ -77,28 +76,7 @@
 - [ ] **Step 7:** Run `cargo test -p dilla-desktop --features automation --test voice_settings` (or the file holding `parity_voice_settings_section`). Expected: PASS. Run `cargo clippy -p dilla-client -p dilla-desktop --tests --locked -- -D warnings`. Expected: clean.
 - [ ] **Step 8:** Commit as "overlay: setting and Settings › Voice rows".
 
-### Task 2: Publish a coarse per-device level
-
-**Files:**
-- Modify: `clients/desktop/dilla-client/src/features/voice.rs:1320` (`set_speaking`) and the AppState voice struct holding `speaking`
-- Modify: `clients/desktop/dilla-desktop/src/screens/voice/session.rs` (call sites `:1892`, `:1899`, `:1946`; levels from `RemoteLevels` at `:1938` and `local_speaking_level()` at `:1822`)
-- Test: the `#[cfg(test)]` module of `session.rs`, and `voice.rs` tests
-
-**Interfaces:**
-- Produces: `state.voice.levels: BTreeMap<DeviceId, u8>`, a level step 1..=3 for each device in `state.voice.speaking`, and no others.
-- Produces: `pub fn level_step(rms: f32) -> u8` in `session.rs`, with steps at `rms < 0.05 → 1`, `< 0.15 → 2`, `else 3`, comparing against the same RMS scale `SPEAK_RMS` uses.
-- `set_speaking(set, levels)` publishes only when the set or any step changed. Paused clears both.
-
-- [ ] **Step 1: Failing tests.**
-  - `level_step_bands`: `level_step(0.0) == 1`, `level_step(0.049) == 1`, `level_step(0.05) == 2`, `level_step(0.149) == 2`, `level_step(0.15) == 3`, `level_step(1.0) == 3`.
-  - `levels_cover_exactly_the_speaking_set`: build a speaking set {a, own} with remote levels {a: 0.2, b: 0.3} and own level 0.01 → levels == {a: 3, own: 1} (b is not speaking, so it is absent).
-  - `set_speaking_skips_unchanged_steps`: two publishes with equal set and steps → one state change (use the existing change counter or notification test pattern in `voice.rs` tests).
-- [ ] **Step 2:** Run `cargo test -p dilla-desktop --lib screens::voice::session` and `cargo test -p dilla-client --lib features::voice`. Expected: FAIL.
-- [ ] **Step 3:** Implement `level_step`, a `speaking_levels(set, remote_levels, own, own_level) -> BTreeMap<DeviceId, u8>` beside `speaking_set`, and the widened `set_speaking`. Update all three call sites.
-- [ ] **Step 4:** Run the same commands. Expected: PASS. Run the whole `dilla-desktop` voice test file once (`cargo test -p dilla-desktop --features automation --test voice`) to catch a changed `set_speaking` signature in sims (`voice/mod.rs:511-513`). Expected: PASS.
-- [ ] **Step 5:** Commit as "overlay: publish a coarse level for each speaking device".
-
-### Task 3: Overlay rows (model and view) with goldens
+### Task 2: Overlay rows (model and view) with goldens
 
 **Files:**
 - Create: `clients/desktop/dilla-desktop/src/screens/overlay/rows.rs` (pure model)
@@ -108,10 +86,10 @@
 - Test: `rows.rs` tests; `dilla-desktop/tests/voice.rs` native goldens
 
 **Interfaces:**
-- Consumes: `state.voice.speaking`, `state.voice.levels` (Task 2), and `name_of(state, Some(channel), user)` (`voice/mod.rs:1802`). Device→user mapping is the same as the panel's `Person` build (`voice/mod.rs:~1990-2030`). Extract a shared `fn person_of(state, device) -> Option<(UserId, SharedString)>` there if one doesn't exist, rather than copying.
+- Consumes: `state.voice.speaking` and `name_of(state, Some(channel), user)` (`voice/mod.rs:1802`). Device→user mapping is the same as the panel's `Person` build (`voice/mod.rs:~1990-2030`). Extract a shared `fn person_of(state, device) -> Option<(UserId, SharedString)>` there if one doesn't exist, rather than copying.
 - Produces:
-  - `pub struct OverlayRow { device: DeviceId, user: UserId, name: SharedString, level: u8, fading: Option<f32> /* 0..1 elapsed fraction */ }`.
-  - `pub struct Rows { … }` with `fn update(&mut self, speaking: &BTreeSet<DeviceId>, levels: &BTreeMap<DeviceId,u8>, now: Instant)` and `fn rows(&self, now: Instant) -> Vec<OverlayRow>` (resolved names supplied by the caller through a closure `impl Fn(DeviceId) -> Option<(UserId, SharedString)>`).
+  - `pub struct OverlayRow { device: DeviceId, user: UserId, name: SharedString, fading: Option<f32> /* 0..1 elapsed fraction */ }`.
+  - `pub struct Rows { … }` with `fn update(&mut self, speaking: &BTreeSet<DeviceId>, now: Instant)` and `fn rows(&self, now: Instant) -> Vec<OverlayRow>` (resolved names supplied by the caller through a closure `impl Fn(DeviceId) -> Option<(UserId, SharedString)>`).
   - `fn clear(&mut self)`.
   - `fn next_wake(&self, now: Instant) -> Option<Instant>` (when the earliest fade ends).
   - `pub const FADE: Duration = Duration::from_millis(500); pub const MAX_ROWS: usize = 8;`.
@@ -129,12 +107,13 @@
 - [ ] **Step 4:** Run the same command. Expected: PASS.
 - [ ] **Step 5: View.** `OverlayView` renders a column of rows anchored to the chosen corner (rows grow away from the corner). Each row has:
   - `Avatar::new(user, name).size(AvatarSize::Voice).speaking(true)`;
-  - the name, truncated with an ellipsis in a fixed row width;
-  - three level ticks, lit up to `level`.
+  - the name, truncated with an ellipsis in a fixed row width.
+
+  Speaking shows exactly as in the voice list: the avatar's speaking ring, nothing else (no level bar; Jonas 2026-12-15).
 
   The row background is the voice panel's surface colour at the panel's own opacity token. Fading rows multiply opacity by `1 - fading`. The root has no background. When `rows` is empty, render an empty root. Re-render on state change, and on `next_wake` via a timer (`cx.spawn` + `Timer::after`), never by polling. Add tokens to `tokens.ts` for the overlay row width, gap, padding and corner margin: `layout.overlayRowW`, `layout.overlayGap`, `layout.overlayPad`, `layout.overlayMargin`. Pick values that match the voice panel's row metrics, and note the choice in the commit message.
 - [ ] **Step 6: Sim + goldens.** Add `overlay-sim <what>` under `#[cfg(feature = "test-hooks")]`, which opens the overlay view in a plain test window (not the platform overlay window) with scripted rows. `what` is one of:
-  - `two` (two speakers, levels 3 and 1);
+  - `two` (two speakers);
   - `long` (a 60-character name);
   - `ten` (10 speakers);
   - `fade` (one row at fading 0.5);
@@ -144,7 +123,7 @@
 - [ ] **Step 7:** Run `cargo test -p dilla-desktop --features automation --test voice native_overlay` and the px guard `cargo test -p dilla-parity --test screen no_window_coordinates_in_screens`. Expected: PASS. Run clippy as in Task 1. Expected: clean.
 - [ ] **Step 8:** Commit as "overlay: rows with fade and overflow, view and goldens".
 
-### Task 4: Overlay controller and the Linux window
+### Task 3: Overlay controller and the Linux window
 
 **Files:**
 - Create: `clients/desktop/dilla-desktop/src/screens/overlay/controller.rs`
@@ -153,7 +132,7 @@
 - Test: `controller.rs` tests (pure decision), `dilla-desktop/tests/voice.rs` integration
 
 **Interfaces:**
-- Consumes: `OverlayPrefs`, `OverlayCorner`, `OverlaySupport` (Task 1), `OverlayView` (Task 3), `screens::voice::ui_of(w, cx)`.active and `.state.voice.call.phase`.
+- Consumes: `OverlayPrefs`, `OverlayCorner`, `OverlaySupport` (Task 1), `OverlayView` (Task 2), `screens::voice::ui_of(w, cx)`.active and `.state.voice.call.phase`.
 - Produces:
   - `pub fn should_show(enabled: bool, support: &OverlaySupport, in_call: bool, main_active: bool) -> bool`.
   - `pub struct OverlayController` (Global) with `fn sync(cx: &mut App)`, called on: activation change, call phase change, speaking change while shown, and setting change (Task 1's toggle and corner call `OverlayController::sync` after writing).
@@ -169,7 +148,7 @@
   - **Wayland:** `WindowKind::LayerShell(LayerShellOptions { namespace: "dilla-overlay".into(), layer: Layer::Overlay, anchor: <corner → TOP|LEFT etc.>, exclusive_zone: None, margin: <layout.overlayMargin on the two anchored edges>, keyboard_interactivity: KeyboardInteractivity::None, .. })`. Use `WindowBackgroundAppearance::Transparent`, `focus: false`, `show: true`, and a size of `overlayRowW × MAX_ROWS rows`. Right after opening, call `window.set_input_region(Some(&[]))`.
   - **Errors:** map `err.downcast_ref::<LayerShellNotSupportedError>()` to `NoLayerShell`. An X11 session (GPUI's X11 client is in use; detect by `WAYLAND_DISPLAY` being unset at start, the same way the app picks its backend) returns `X11` without trying.
   - **Support:** on `NoLayerShell` or `X11`, set `OverlaySupport::Unavailable("signalSettings.voice.overlayNoLayerShell" | "…overlayNoX11")` once, and stop trying. The controller never re-attempts until restart.
-  - **Elsewhere:** on Windows and macOS this task's `open_overlay` returns `Other(anyhow!("not yet"))`, and the controller marks those unavailable with `overlayNoLayerShell`. Task 5 replaces that.
+  - **Elsewhere:** on Windows and macOS this task's `open_overlay` returns `Other(anyhow!("not yet"))`, and the controller marks those unavailable with `overlayNoLayerShell`. Task 4 replaces that.
 - [ ] **Step 5: Quit gate.**
   - In `install_close_hook`, the overlay's own close never triggers `on_closed` fan-out or the empty-windows check.
   - Before checking `cx.windows().is_empty()` for a real window's close, close the overlay first if it is the only window left.
@@ -189,14 +168,14 @@
   Screenshot it with `spectacle -b -n -o /home/thim/.cache/dg/overlay-live.png` and keep the path for the report.
 - [ ] **Step 9:** Commit as "overlay: controller and Wayland layer-shell window".
 
-### Task 5: Windows and macOS click-through windows
+### Task 4: Windows and macOS click-through windows
 
 **Files:**
 - Modify: `clients/desktop/dilla-desktop/src/screens/overlay/platform.rs`
 - Modify: `clients/desktop/dilla-desktop/Cargo.toml` (only if a feature is missing: `objc2-app-kit` needs no new feature for `NSWindow`/`NSView`; windows-sys already has `Win32_UI_WindowsAndMessaging`)
 
 **Interfaces:**
-- Consumes: Task 4's `open_overlay` signature and `OverlayOpenError`.
+- Consumes: Task 3's `open_overlay` signature and `OverlayOpenError`.
 - Produces: `open_overlay` works on Windows and macOS. The controller marks them `Available`.
 
 - [ ] **Step 1: Windows.**
@@ -213,7 +192,7 @@
 - [ ] **Step 4:** Run `cargo test -p dilla-desktop --lib screens::overlay::platform` on Linux. Expected: PASS. Check that both targets compile: `cargo check -p dilla-desktop --target x86_64-pc-windows-msvc` if that target is installed. If not, push and rely on CI `gpui-win-x64` and `gpui-mac-arm64`, and say so in the report.
 - [ ] **Step 5:** Commit as "overlay: click-through windows on Windows and macOS". Live checks on Windows and macOS are Jonas's (listed in the PR body): borderless game, click-through, no focus steal, push to talk works.
 
-### Task 6: Docs
+### Task 5: Docs
 
 **Files:**
 - Modify: `docs/user/voice.md` (a section "Who's speaking, over your game" after "Mute, deafen and push to talk", `:141`; add a line to "Known limits", `:568`), `docs/user/screenshots/manifest.json`, README "what works"
