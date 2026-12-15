@@ -95,7 +95,7 @@ func TestAppBuildHintNeverAdvertisesInvalidEntry(t *testing.T) {
 	for _, entry := range []string{"", "https://other.test/a.js", "/assets/../a.js", "/assets/a.css"} {
 		h := newHarness(t)
 		h.gw.opts.Auth = &capabilityRecordingAuth{Authenticator: h}
-		h.gw.opts.WireVersions = []uint64{8}
+		h.gw.opts.WireVersions = []uint64{9}
 		h.gw.opts.CurrentAppEntry = func() string { return entry }
 		c := h.connect(t, id.New())
 		h.drainReady(t, c)

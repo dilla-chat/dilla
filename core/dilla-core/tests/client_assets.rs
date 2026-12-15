@@ -603,6 +603,7 @@ fn forged_remove_removes_nothing() {
         &AssetOp::Remove {
             asset_id: aid(1),
             kind: 0,
+            user: None,
         },
     );
     let out = apply(&mut alice, &relay);

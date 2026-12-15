@@ -78,7 +78,7 @@ func TestManagedBotIdentifyUsesSelectedWireAndPersistsIt(t *testing.T) {
 	}{{name: "unnegotiated", persisted: 0}, {name: "wire-two", persisted: 2}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.gw.opts.WireVersions = []uint64{8}
+			h.gw.opts.WireVersions = []uint64{9}
 			recorder := &capabilityRecordingAuth{Authenticator: h}
 			h.gw.opts.Auth = recorder
 			device := id.New()
@@ -86,14 +86,14 @@ func TestManagedBotIdentifyUsesSelectedWireAndPersistsIt(t *testing.T) {
 			bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
 			session := auth.Session{Scope: auth.ScopeEnrolled, WireVersion: tc.persisted, TokenHash: hash, Bot: &bot}
 			token := scopedSession(h, device, session)
-			in := h.onBotSocket(identifyInbound(t, token, 8))
+			in := h.onBotSocket(identifyInbound(t, token, 9))
 			sink := newRecordingSink(8, false)
 			c, ok := h.gw.identifyConnection(context.Background(), sink, in)
 			if !ok || c == nil {
 				t.Fatal("selected wire 6 was refused for a valid Joining bot")
 			}
-			if got, ok := recorder.selected(hash); !ok || got != [3]uint64{8, 1, 1} {
-				t.Fatalf("selected capabilities persisted = %v, %v; want [8 1 1]", got, ok)
+			if got, ok := recorder.selected(hash); !ok || got != [3]uint64{9, 1, 1} {
+				t.Fatalf("selected capabilities persisted = %v, %v; want [9 1 1]", got, ok)
 			}
 			if ready := h.readFrom(t, sink); ready.Op != OpReady {
 				t.Fatalf("first frame op=%d, want ready", ready.Op)
@@ -136,14 +136,14 @@ func TestManagedBotIdentifySelectedWireTwoReturnsUpgradeRequired(t *testing.T) {
 // app_build tells a web client to update; a managed Bot connection is not sent it (Bot v2 task 5, review M6).
 func TestManagedBotConnectionIsNotSentAppBuild(t *testing.T) {
 	h := newHarness(t)
-	h.gw.opts.WireVersions = []uint64{8}
+	h.gw.opts.WireVersions = []uint64{9}
 	h.gw.opts.Auth = &capabilityRecordingAuth{Authenticator: h}
 	h.gw.opts.CurrentAppEntry = func() string { return "/assets/index-current.js" }
 	device := id.New()
 	bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
 	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 0, TokenHash: []byte("01234567890123456789012345678901"), Bot: &bot})
 	sink := newRecordingSink(16, false)
-	c, ok := h.gw.identifyConnection(context.Background(), sink, h.onBotSocket(identifyInbound(t, token, 8)))
+	c, ok := h.gw.identifyConnection(context.Background(), sink, h.onBotSocket(identifyInbound(t, token, 9)))
 	if !ok {
 		t.Fatal("a ready Bot on wire 6 was refused")
 	}
@@ -198,7 +198,7 @@ func TestManagedBotResumeRequiresOriginalAndCurrentBearerWireSix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn, err := h.gw.registerVersions(context.Background(), original, newRecordingSink(8, false), [3]uint64{8, 1, 1})
+			conn, err := h.gw.registerVersions(context.Background(), original, newRecordingSink(8, false), [3]uint64{9, 1, 1})
 			if err != nil {
 				t.Fatal(err)
 			}

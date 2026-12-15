@@ -28,7 +28,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store/sqlite"
 )
 
-// WireVersion is the one wire version dillad offers (wire 8, the server assets group, for people and managed Bots;
+// WireVersion is the one wire version dillad offers (wire 9, profile pictures and server icons, for people and managed Bots;
 // no older client is served, and one that identifies or negotiates below it is told
 // E_UPGRADE_REQUIRED).
 const WireVersion = auth.WireVersion

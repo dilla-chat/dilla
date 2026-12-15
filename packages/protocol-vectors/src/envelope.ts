@@ -3,7 +3,7 @@ import { hmacSha256 } from './hmac.ts';
 import { concat, utf8, be64 } from './bytes.ts';
 
 // A const object, not a TypeScript enum: Node's type stripping (used by `npm run vectors`) cannot execute enums.
-export const EnvelopeType = { Message: 0, Edit: 1, Delete: 2, ReactionAdd: 3, ReactionRemove: 4, Pin: 5, Unpin: 6, History: 7, HistoryOptIn: 8 } as const;
+export const EnvelopeType = { Message: 0, Edit: 1, Delete: 2, ReactionAdd: 3, ReactionRemove: 4, Pin: 5, Unpin: 6, History: 7, HistoryOptIn: 8, AvatarRecord: 9 } as const;
 export type EnvelopeType = (typeof EnvelopeType)[keyof typeof EnvelopeType];
 const ENVELOPE_TYPES = new Set<number>(Object.values(EnvelopeType));
 
@@ -26,6 +26,7 @@ const MAX_BODY_SHORT = 32; // type 3/4, UTF-8 bytes
 const MAX_BODY_NONE = 0; // type 2/5/6: a tombstone, pin or unpin carries no body at all
 const MAX_BODY_HISTORY = 160; // type 7, ASCII: "v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>"
 const MAX_BODY_OPT_IN = 3; // type 8: "on" or "off"
+const MAX_BODY_AVATAR = 1024; // type 9 (wire 9): an asset envelope op of kind 2, unpadded base64url
 export const HISTORY_MIME = 'application/vnd.dilla.history';
 const MAX_ATTACHMENTS = 10;
 const MAX_PREVIEWS = 2;
@@ -53,6 +54,7 @@ export function senderAllows(type: EnvelopeType, bodyLen: number, kind: number):
     [EnvelopeType.Unpin]: MAX_BODY_NONE,
     [EnvelopeType.History]: MAX_BODY_HISTORY,
     [EnvelopeType.HistoryOptIn]: MAX_BODY_OPT_IN,
+    [EnvelopeType.AvatarRecord]: MAX_BODY_AVATAR,
   };
   const limit = limits[type];
   return limit !== undefined && bodyLen <= limit;
@@ -73,6 +75,28 @@ export function isHistoryBody(body: string): boolean {
   if (!nums.every(x => DEC.test(x))) return false;
   const [lo, hi, entries] = nums.map(x => BigInt(x)) as [bigint, bigint, bigint];
   return lo <= U64_MAX && hi <= U64_MAX && entries <= U64_MAX && lo <= hi && entries >= 1n;
+}
+
+// A type-9 body: non-empty unpadded base64url (RFC 4648 § 5) whose unused bits are zero, so it is
+// the one encoding of the bytes it carries.
+const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+export function isAvatarBody(body: string): boolean {
+  if (body.length === 0 || body.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(body)) return false;
+  const last = B64URL.indexOf(body[body.length - 1]!);
+  if (body.length % 4 === 2) return (last & 0x0f) === 0;
+  if (body.length % 4 === 3) return (last & 0x03) === 0;
+  return true;
+}
+
+/** The unpadded base64url of `bytes`: a type-9 body. */
+export function base64url(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    const chars = Math.min(4, Math.ceil(((bytes.length - i) * 8) / 6));
+    for (let k = 0; k < chars; k++) out += B64URL[(n >> (18 - 6 * k)) & 0x3f];
+  }
+  return out;
 }
 
 function toArray(e: Envelope, kf: Uint8Array): CborValue {
@@ -110,6 +134,7 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   if (type === EnvelopeType.Delete || type === EnvelopeType.Pin || type === EnvelopeType.Unpin) assertLimit(bodyLen <= MAX_BODY_NONE, 'body on type 2/5/6');
   if (type === EnvelopeType.History) assertLimit(bodyLen <= MAX_BODY_HISTORY, 'body over 160 bytes for type 7');
   if (type === EnvelopeType.HistoryOptIn) assertLimit(bodyLen <= MAX_BODY_OPT_IN, 'body over 3 bytes for type 8');
+  if (type === EnvelopeType.AvatarRecord) assertLimit(bodyLen <= MAX_BODY_AVATAR, 'body over 1024 bytes for type 9');
   assertLimit(attachments.length <= MAX_ATTACHMENTS, 'more than 10 attachments');
   assertLimit(previews.length <= MAX_PREVIEWS, 'more than 2 previews');
 
@@ -146,6 +171,12 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
     if (replyTo !== null || threadId !== null) throw new Error('envelope: shape: type 8 names nothing');
     if (decodedAttachments.length > 0 || decodedPreviews.length > 0) throw new Error('envelope: shape: type 8 carries no attachments or previews');
     if (body !== 'on' && body !== 'off') throw new Error('envelope: shape: type 8 body is on or off');
+  }
+  // Wire 9: an avatar record (9) names nothing, carries nothing, and its body is base64url.
+  if (type === EnvelopeType.AvatarRecord) {
+    if (replyTo !== null || threadId !== null) throw new Error('envelope: shape: type 9 names nothing');
+    if (decodedAttachments.length > 0 || decodedPreviews.length > 0) throw new Error('envelope: shape: type 9 carries no attachments or previews');
+    if (!isAvatarBody(body)) throw new Error('envelope: shape: type 9 body is unpadded base64url');
   }
   return {
     v: 1, msgId, type: type as EnvelopeType, threadId, replyTo, body,

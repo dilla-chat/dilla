@@ -10,11 +10,11 @@ Every application message in a `text` or `interaction` group is one **envelope**
   v,             ; uint, = 1
   msg_id,        ; bstr, 16: random, chosen by the sender; edits/deletes/reactions reference it
   type,          ; uint: 0 message, 1 edit, 2 delete, 3 reaction add, 4 reaction remove, 5 pin, 6 unpin,
-                 ;       7 history, 8 history opt-in (§ History envelopes)
-  thread_id,     ; bstr 16 or null: the msg_id that roots the thread this belongs to; null for 7/8
+                 ;       7 history, 8 history opt-in, 9 avatar record (§ History envelopes)
+  thread_id,     ; bstr 16 or null: the msg_id that roots the thread this belongs to; null for 7/8/9
   reply_to,      ; bstr 16 or null: for type 0 the message replied to (or null); for types 1..6 the target msg_id, never null;
-                 ;   null for 7/8
-  body,          ; tstr: markdown for type 0/1; the emoji for 3/4; empty for 2/5/6; § History envelopes for 7/8
+                 ;   null for 7/8/9
+  body,          ; tstr: markdown for type 0/1; the emoji for 3/4; empty for 2/5/6; § History envelopes for 7/8/9
   attachments,   ; array of [blob_id (bstr 32, SHA-256 of the stored bytes), key (bstr 32), nonce (bstr 12),
                  ;           size (uint, plaintext bytes), mime (tstr), w (uint|null), h (uint|null),
                  ;           thumb (bstr|null: the sealed thumbnail, § Attachments), name (tstr: the file's name)]
@@ -25,13 +25,13 @@ Every application message in a `text` or `interaction` group is one **envelope**
 
 Limits: `body` ≤ **16 000** UTF-8 bytes for type 0 (more than 4 000 only from a Bot: the sender
 rule below); ≤ 4 000 bytes for type 1; ≤ 32 bytes for type 3/4; **0 bytes for type
-2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8. At most **10** attachments; at most
+2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8; ≤ **1 024** bytes for type 9. At most **10** attachments; at most
 **2** previews. In an attachment: `mime` ≤ **255**
 bytes, `name` ≤ **255** bytes, `thumb` ≤ **8 192** bytes. In a preview: `url` ≤ **2 048** bytes,
 `title` ≤ **256** bytes, `description` ≤ **1 024** bytes, `image` ≤ **16 384** bytes. An envelope of
 type 1 to 6 names its target: its `reply_to` is not null, and its `attachments` and `previews` are
-empty. Types 7 and 8 follow § History envelopes. A receiver rejects an envelope over any limit
-(`E_ENVELOPE_LIMIT`), of the wrong length or breaking the type 1 to 6 rule or the type 7 or 8 rule
+empty. Types 7, 8 and 9 follow § History envelopes. A receiver rejects an envelope over any limit
+(`E_ENVELOPE_LIMIT`), of the wrong length or breaking the type 1 to 6 rule or the type 7, 8 or 9 rule
 (`E_ENVELOPE_SHAPE`), or with an unknown `type` (`E_ENVELOPE_TYPE`); it MUST NOT render a partially
 valid envelope. The limits are checked before the shape, so a type-7 body over 160 bytes is
 `E_ENVELOPE_LIMIT` and a shorter one of the wrong form `E_ENVELOPE_SHAPE`.
@@ -88,6 +88,18 @@ archives them (§ Semantics).
   can turn sharing off but never back on by what it does to the rows it serves; it can still
   withhold a member's `off` it never serves at all (`08` § Residual trust); a member with no
   attributable type 8 is `off`.
+- **Type 9, avatar record** (wire 9). A DM or group-DM member's profile-picture record, sent into
+  every DM group the member is in when the picture is set or cleared, and to a DM's members when
+  the DM is created or a member is added. `reply_to` and `thread_id` are null, `attachments` and
+  `previews` are empty, and the `body` is the unpadded base64url (RFC 4648 § 5, no `=`, unused
+  bits zero, so one encoding per value) of an asset envelope (§ Asset envelope): op 0 add of a
+  kind-2 record, or op 1 remove of kind 2, `[asset_id, 2, user_id]`. It is non-empty and at most
+  **1 024** bytes, and uploaded as class 1. The envelope's shape (base64url, at most 1 024 bytes)
+  is the decode rule, checked by every receiver and by the instance; what the body decodes to is
+  the receiver's asset rule (§ Asset envelope, kind 2): a body that does not decode to an add or a
+  remove of kind 2 is dropped like a refused record. In a DM the record itself is the prompt: a
+  receiver re-reads the owner's reference list (`GET /v1/users/{user_id}/avatar`) when a record
+  or a remove arrives.
 
 On a **server-readable channel** (`09-http-api.md` § Readable channels) the instance stores the
 envelope in the clear and keys each message by the channel's own `seq`, not by `msg_id`. There, an
@@ -253,7 +265,8 @@ group reads it). Threads apply to every text group: community channel groups, DM
 
 ## Asset envelope
 
-Wire 8. A community's `assets` group (`01` § The assets group) carries its own application payload,
+Wire 8; wire 9 adds asset kinds 1 and 2, ops 4 and 5 and the kind-2 remove body. A community's
+`assets` group (`01` § The assets group) carries its own application payload,
 the **asset envelope**, not the nine-element envelope above (that format stays `text`-group only).
 It is deterministic CBOR (§ Deterministic CBOR), padded by MLS to 256 bytes like all application
 data (`01`), and uploaded as **class 5** (`02` § Upload class). Every application message in a
@@ -267,17 +280,17 @@ the upload to the same string (`02` § Upload class).
 ```
 [
   v,       ; uint, = 1
-  op,      ; uint: 0 add, 1 remove, 2 snapshot, 3 snapshot request
+  op,      ; uint: 0 add, 1 remove, 2 snapshot, 3 snapshot request, 4 records request, 5 records
   body     ; per op, below
 ]
 ```
 
-**An asset record** (used by add and snapshot):
+**An asset record** (used by add, snapshot and records):
 
 ```
 [
   asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16]
-  kind,             ; uint: the asset kind, 0 sound
+  kind,             ; uint: the asset kind, 0 sound, 1 server icon, 2 profile picture
   blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
   key,              ; bstr 32: random per asset
   nonce,            ; bstr 12: random per asset
@@ -295,6 +308,13 @@ The signed bytes are the deterministic CBOR of one **eleven-element** array: the
 `asset_id` to `created_ms`, not nested in an inner array. The community id is that of the assets
 group's binding, so a record signed for one community never verifies in another.
 
+**Scopes (wire 9).** Kinds 0 and 1 are **community-authored**: signed, and their `asset_id`
+derived, under the community as above. Kind 2, a profile picture, is **user-authored**: one record
+serves every community and DM its owner is in, so its community id is the **empty bstr** (`0x40`)
+in the signed array, and its `asset_id` is the first 16 bytes of SHA-256(`"dilla asset id v1"` ‖
+`blob_id`). Its signer is `uploader_device`, one of the owner's devices (`meta.user_id`), with its
+device signature key.
+
 `asset_id` is never chosen: it is the first 16 bytes of SHA-256(`"dilla asset id v1"` ‖
 community_id (16 bytes) ‖ `blob_id`). A `blob_id` belongs to exactly one uploader's confirmed
 reference, so two records with the same `asset_id` name the same reference, and no member can claim
@@ -306,6 +326,12 @@ over the **canonical clip**: a WAV file, PCM 16-bit little-endian, one channel, 
 480 000 samples (10 s). Later kinds use their own `aad`. The stored bytes are the ciphertext followed
 by its 16-byte tag, exactly as an attachment's (§ Attachments), `blob_id` is their SHA-256, and a
 community asset reference publishes them (`09` § Server assets).
+
+For a picture (kinds 1 and 2), the stored ciphertext is `AES-256-GCM(key, nonce, aad)` over the
+picture's parts back to back, with `aad = "dilla icon v1"` for a server icon and `"dilla avatar
+v1"` for a profile picture, so one never opens as the other; `size` is the plaintext's length and
+the stored bytes are at most 3 MiB (3 145 728). A server icon's community asset reference
+publishes them; a profile picture's user avatar reference does.
 
 **Sound meta** (kind 0):
 
@@ -324,14 +350,44 @@ trimming white space. So a name of 24 scalar values after NFC that is 97 bytes a
 sequences) is refused, and 24 four-byte emoji (96 bytes) are accepted. A control character is a
 scalar of the Unicode general category `Cc`, anywhere in the raw string.
 
+**Picture meta** (kind 1; wire 9):
+
+```
+[
+  mime,       ; tstr: "image/png", "image/jpeg" or "image/gif", the main part's format
+  animated,   ; uint: 1 for an animation, 0 for a still (the CBOR subset has no boolean)
+  w,          ; uint: the main image's width
+  h,          ; uint: the main image's height
+  main,       ; [offset(uint), len(uint)]: the main image, in the plaintext
+  still       ; [offset(uint), len(uint)] or null: an animation's 256 × 256 first frame, PNG or JPEG
+]
+```
+
+**Avatar meta** (kind 2): `[user_id(bstr16), mime, animated, w, h, main, still]`, the owner's user
+id followed by the picture meta's six elements in place.
+
+A picture meta's limits: only a GIF is animated (`animated` is 1 exactly when `mime` is
+`image/gif`), and an animation carries a still part while a still carries none; a still is at most
+**256 × 256** and an animation at most **128 × 128**, and neither side is 0; every part is
+non-empty, lies inside `size` (`offset + len ≤ size`, with `offset` and `len` below 2^32), and the
+two parts do not overlap. An unknown `mime`, an `animated` other than 0 or 1, or a side over 65 535
+is outside the limits too.
+
 **Bodies:**
 
 | op | body | sent by |
 |---|---|---|
 | 0 add | `asset` (one record) | the uploader's device, after confirming the reference |
-| 1 remove | `[asset_id(bstr16), kind(uint)]` | the device that deleted the reference |
+| 1 remove | `[asset_id(bstr16), kind(uint)]`; for kind 2 `[asset_id(bstr16), 2, user_id(bstr16)]` | the device that deleted the reference |
 | 2 snapshot | `[epoch(uint), part(uint), parts(uint), [asset, …]]` | the committer of an Add commit, or the answerer of a request (below) |
 | 3 snapshot request | `[for_device(bstr16)]` | a member device whose catalog is incomplete or stale |
+| 4 records request | `[kind(uint), [user_id(bstr16), …]]`: kind 2, 1 to 48 distinct users | a member device about to draw people whose profile-picture records it lacks |
+| 5 records | `[asset, …]`: 1 to 48 records, every one of kind 2 | the owner's online device first; any other member holding a record after the snapshot backoff, if no one has answered |
+
+A remove names the owner exactly when it removes a profile picture: a kind-2 remove of two
+elements, or another kind's of three, is malformed. A snapshot carries sounds and the server icon,
+never a profile picture: late joiners ask for the profile pictures of the people on screen with
+op 4, and get them back in op 5, so a large community costs only what is drawn.
 
 **The snapshot format is frozen by wire 8 as above.** A snapshot is an application message to the
 whole group, so it names no device. It covers every device that holds the epoch it was sent in:
@@ -344,16 +400,20 @@ part of about 11 KB. A receiver merges parts as they come and needs no reassembl
 
 - `E_ASSET_STRUCTURE`: bytes that are not deterministic CBOR (a non-minimal integer, an
   indefinite length, trailing bytes); an envelope that is not a three-element array, or whose `v`
-  is not 1, or whose `op` is not 0 to 3; a body, a record or a sound meta of the wrong element
-  count, or an element of the wrong type or length (`asset_id` and `uploader_device` 16 bytes,
-  `blob_id` and `key` 32, `nonce` 12, `sig` 64; `for_device` 16).
+  is not 1, or whose `op` is not 0 to 5; a body, a record, a sound meta or a picture meta of the
+  wrong element count, or an element of the wrong type or length (`asset_id` and
+  `uploader_device` 16 bytes, `blob_id` and `key` 32, `nonce` 12, `sig` 64; `for_device` and
+  every `user_id` 16); a remove whose `user_id` is not there exactly for kind 2; an op 4 naming 0
+  or more than 48 users, or one user twice; an op 5 carrying 0 or more than 48 records.
 - `E_ASSET_SNAPSHOT`: a snapshot whose `parts` is over 64, whose `part` is not below `parts`, or
   whose part carries more than 48 records.
-- `E_ASSET_KIND`: a record, or a remove, of an asset kind other than 0. Kinds 1 and up are
-  reserved for later specs (server icons, custom emoji, avatars) and are refused, not ignored.
+- `E_ASSET_KIND`: a record, or a remove, of an asset kind other than 0 to 2; a snapshot carrying
+  a kind-2 record; an op 4 of a kind other than 2, or an op 5 carrying a record of another kind.
+  Kinds 3 and up are reserved for later specs (custom emoji) and are refused, not ignored.
 - `E_ASSET_META`: a sound meta outside its limits: a name over 96 raw bytes, holding a control
   character, or of 0 or more than 24 scalar values after NFC and trimming; an icon over 32 bytes; a
-  `duration_ms` of 0 or over 10 000; a `format` other than 0.
+  `duration_ms` of 0 or over 10 000; a `format` other than 0. A picture meta outside its limits
+  (above).
 
 An envelope refused at decoding is dropped whole, never logged with ids.
 
@@ -395,6 +455,21 @@ An envelope refused at decoding is dropped whole, never logged with ids.
 6. A record the receiver accepts is stored in the core's per-community catalog with its key; the
    blob is prefetched in the background, at most 4 at a time, retried with the prefetcher's own
    backoff. Prefetching is driven by the catalog alone, never by a play.
+
+**Which picture counts (wire 9).** The server's clock decides, never the uploader's: a record's
+`created_ms` orders nothing.
+
+- A profile picture (kind 2) counts only if its owner's reference list (`GET
+  /v1/users/{user_id}/avatar`: `blob_id`, the instance's `created_ts` and `confirmed_ts`) holds its
+  `blob_id` confirmed, and that reference is the current one: of the confirmed references, the
+  greatest by (`confirmed_ts`, `created_ts`, `blob_id`), so every receiver of the same list picks
+  the same one. Its `uploader_device` must be in the device list of `meta.user_id` as of the
+  reference's `created_ts` (the add-time rule of `03` § Device list); arriving through an assets
+  group, `meta.user_id` must also be a member of that community. A remove makes the receiver
+  re-read the list, so a forged remove removes nothing.
+- A server icon (kind 1) is an ordinary community asset: rule 2 applies, with Manage server
+  checked against the signer at its reference's `created_ts`. The current icon is the confirmed
+  kind-1 reference greatest by (`created_ts`, `blob_id`).
 
 **Reconciliation.** On every op 54 `community_changed` for the community, and on start, the client
 re-reads the reference list and drops entries without a live reference. A live confirmed reference

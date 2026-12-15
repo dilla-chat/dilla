@@ -1,6 +1,8 @@
 // Wire 8: the server assets group (kind 4), the asset envelope and the play payload
-// (protocol/01 § Group kinds, protocol/04 § Asset envelope and § Play payload). This file is the
-// reference encoder and checker; protocol/vectors/assets.json is generated from it.
+// (protocol/01 § Group kinds, protocol/04 § Asset envelope and § Play payload). Wire 9 adds
+// pictures: server icons (kind 1), profile pictures (kind 2, signed with an empty community), the
+// picture meta, ops 4 and 5 and the kind-2 remove. This file is the reference encoder and checker;
+// protocol/vectors/assets.json is generated from it.
 import { concat, hex, utf8 } from './bytes.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, sign } from './ed25519.ts';
@@ -16,9 +18,19 @@ export const AAD_ASSET_MLS = 'dilla asset v1';
 export const AAD_PLAY_MLS = 'dilla play v1';
 /** The AES-256-GCM aad of a sound blob (asset kind 0). */
 export const AAD_SOUND = 'dilla sound v1';
+/** The AES-256-GCM aad of a profile picture's blob (asset kind 2). */
+export const AAD_AVATAR = 'dilla avatar v1';
+/** The AES-256-GCM aad of a server icon's blob (asset kind 1). */
+export const AAD_ICON = 'dilla icon v1';
 
 export const GROUP_KIND_ASSETS = 4;
 export const ASSET_KIND_SOUND = 0;
+export const ASSET_KIND_ICON = 1;
+export const ASSET_KIND_AVATAR = 2;
+export const MAX_RECORDS_REQUEST = 48;
+export const STILL_SIDE = 256;
+export const ANIMATED_SIDE = 128;
+export const PICTURE_MIMES = ['image/png', 'image/jpeg', 'image/gif'] as const;
 export const ENVELOPE_V = 1;
 export const PLAY_V = 1;
 export const MAX_RECORDS_PER_PART = 48;
@@ -28,7 +40,7 @@ export const MAX_NAME_BYTES = 96;
 export const MAX_ICON_BYTES = 32;
 export const MAX_DURATION_MS = 10_000;
 
-export const AssetOp = { Add: 0, Remove: 1, Snapshot: 2, SnapshotRequest: 3 } as const;
+export const AssetOp = { Add: 0, Remove: 1, Snapshot: 2, SnapshotRequest: 3, RecordsRequest: 4, Records: 5 } as const;
 export type AssetOp = (typeof AssetOp)[keyof typeof AssetOp];
 export const PlayOp = { Play: 0, Stop: 1 } as const;
 export type PlayOp = (typeof PlayOp)[keyof typeof PlayOp];
@@ -51,13 +63,20 @@ export interface AssetRecord {
 
 export const soundMeta = (m: SoundMeta): CborValue[] => [m.name, m.icon, m.durationMs, m.format];
 
+/** A picture's meta: the main image's mime, size and part, and an animation's still part. */
+export interface PictureMeta { mime: string; animated: boolean; w: number; h: number; main: [number, number]; still: [number, number] | null }
+/** Kind 1: `[mime, animated(uint 0|1), w, h, [off, len], [off, len] | null]` (the subset has no boolean). */
+export const pictureMeta = (m: PictureMeta): CborValue[] => [m.mime, m.animated ? 1 : 0, m.w, m.h, m.main, m.still];
+/** Kind 2: the owner's user_id, then the picture meta's six elements in place. */
+export const avatarMeta = (userId: Uint8Array, m: PictureMeta): CborValue[] => [userId, ...pictureMeta(m)];
+
 /** The record's first nine elements, in order. */
 function unsigned(r: Omit<AssetRecord, 'sig'>): CborValue[] {
   return [r.assetId, r.kind, r.blobId, r.key, r.nonce, r.size, r.meta, r.uploaderDevice, r.createdMs];
 }
 
 /**
- * What `sig` signs: the deterministic CBOR of the eleven-element array
+ * What `sig` signs (`communityId` is the empty bstr for a profile picture, kind 2): the deterministic CBOR of the eleven-element array
  * `["dilla asset v1", community_id, asset_id, kind, blob_id, key, nonce, size, meta, uploader_device, created_ms]`,
  * the context, the community, then the record's first nine elements in place (not nested).
  */
@@ -72,14 +91,17 @@ export async function signRecord(dskSeed: Uint8Array, communityId: Uint8Array, r
 
 export const recordValue = (r: AssetRecord): CborValue[] => [...unsigned(r), r.sig];
 
-/** `asset_id` = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). */
+/** `asset_id` = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id); a profile picture's community is empty. */
 export async function deriveAssetId(communityId: Uint8Array, blobId: Uint8Array): Promise<Uint8Array> {
   return (await sha256(concat(utf8(ASSET_ID_CONTEXT), communityId, blobId))).subarray(0, 16);
 }
 
 export function encodeEnvelope(op: number, body: CborValue): Uint8Array { return encode([ENVELOPE_V, op, body]); }
 export const addBody = (r: AssetRecord): CborValue => recordValue(r);
-export const removeBody = (assetId: Uint8Array, kind: number): CborValue => [assetId, kind];
+/** `[asset_id, kind]`, and `[asset_id, 2, user_id]` for a profile picture. */
+export const removeBody = (assetId: Uint8Array, kind: number, userId?: Uint8Array): CborValue => userId ? [assetId, kind, userId] : [assetId, kind];
+export const recordsRequestBody = (kind: number, users: Uint8Array[]): CborValue => [kind, users];
+export const recordsBody = (records: AssetRecord[]): CborValue => records.map(recordValue);
 export const snapshotBody = (epoch: number, part: number, parts: number, records: AssetRecord[]): CborValue =>
   [epoch, part, parts, records.map(recordValue)];
 export const requestBody = (forDevice: Uint8Array): CborValue => [forDevice];
@@ -116,10 +138,21 @@ export async function openSound(key: Uint8Array, nonce: Uint8Array, stored: Uint
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: utf8(AAD_SOUND), tagLength: 128 }, k, stored));
 }
 
+/** A picture blob: AES-256-GCM under `aad` ("dilla avatar v1" or "dilla icon v1") over its parts back to back. */
+export async function sealPicture(aad: string, key: Uint8Array, nonce: Uint8Array, plain: Uint8Array): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['encrypt']);
+  return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: utf8(aad), tagLength: 128 }, k, plain));
+}
+
+export async function openPicture(aad: string, key: Uint8Array, nonce: Uint8Array, stored: Uint8Array): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['decrypt']);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: utf8(aad), tagLength: 128 }, k, stored));
+}
+
 // ---------------------------------------------------------------------------------------------
 // The reference checker. It applies 04's decode rules in the order 04 names: structure (the whole
-// envelope, every record's shape included), then the snapshot bounds, then the asset kind, then
-// the kind's meta limits. Signatures and the reference list are receiver rules, not decode rules.
+// envelope, every record's shape included), then the snapshot bounds, then the asset kind (every
+// record's), then the kind's meta limits. Signatures and the reference list are receiver rules, not decode rules.
 
 const isUint = (v: CborValue): boolean => typeof v === 'number' || typeof v === 'bigint';
 const isBstr = (v: CborValue, n: number): boolean => v instanceof Uint8Array && v.length === n;
@@ -140,13 +173,40 @@ function checkRecordShape(r: CborValue): CborValue[] {
     || !isUint(size!) || !Array.isArray(meta) || !isBstr(dev!, 16) || !isUint(created!) || !isBstr(sig!, 64)) {
     throw new AssetVectorError(s, 'a record element has the wrong type or length');
   }
+  const m = meta as CborValue[];
   if (kind === ASSET_KIND_SOUND) {
-    const m = meta as CborValue[];
     if (m.length !== 4 || typeof m[0] !== 'string' || typeof m[1] !== 'string' || !isUint(m[2]!) || !isUint(m[3]!)) {
       throw new AssetVectorError(s, 'sound meta is [name, icon, duration_ms, format]');
     }
   }
+  if (kind === ASSET_KIND_ICON && !(m.length === 6 && isPictureShape(m))) throw new AssetVectorError(s, 'icon meta is [mime, animated, w, h, part, part | null]');
+  if (kind === ASSET_KIND_AVATAR && !(m.length === 7 && isBstr(m[0]!, 16) && isPictureShape(m.slice(1)))) {
+    throw new AssetVectorError(s, 'avatar meta is [user_id, mime, animated, w, h, part, part | null]');
+  }
   return r as CborValue[];
+}
+
+const isPart = (v: CborValue): boolean => Array.isArray(v) && v.length === 2 && isUint(v[0]!) && isUint(v[1]!);
+function isPictureShape(m: CborValue[]): boolean {
+  return typeof m[0] === 'string' && isUint(m[1]!) && isUint(m[2]!) && isUint(m[3]!) && isPart(m[4]!) && (m[5] === null || isPart(m[5]!));
+}
+
+/** The picture meta rule of 04 § Asset envelope: `m` is the six picture elements, `size` the record's plaintext size. */
+export function pictureProblem(m: CborValue[], size: number): string | null {
+  const [mime, animated, w, h, main, still] = m as [string, number, number, number, [number, number], [number, number] | null];
+  if (!(PICTURE_MIMES as readonly string[]).includes(mime)) return `mime ${mime}`;
+  if (animated !== 0 && animated !== 1) return `animated ${animated}`;
+  if ((animated === 1) !== (mime === 'image/gif')) return 'only a GIF is animated';
+  if ((still !== null) !== (animated === 1)) return 'a still part exactly when animated';
+  const side = animated === 1 ? ANIMATED_SIDE : STILL_SIDE;
+  if (w < 1 || w > side || h < 1 || h > side) return `${w} x ${h}`;
+  const parts = still ? [main, still] : [main];
+  for (const [off, len] of parts) {
+    if (off > 0xffff_ffff || len > 0xffff_ffff) return 'a part over u32';
+    if (len === 0 || off + len > size) return 'a part outside the plaintext';
+  }
+  if (still && !(still[0] + still[1] <= main[0] || main[0] + main[1] <= still[0])) return 'overlapping parts';
+  return null;
 }
 
 /** The name rule of 04 § Asset envelope (R11): the byte limit on the raw tstr, the scalar limit after NFC and trimming. */
@@ -158,8 +218,18 @@ export function nameProblem(name: string): string | null {
   return null;
 }
 
+function checkRecordKind(r: CborValue[]): void {
+  if (r[1] !== ASSET_KIND_SOUND && r[1] !== ASSET_KIND_ICON && r[1] !== ASSET_KIND_AVATAR) throw new AssetVectorError('E_ASSET_KIND', `asset kind ${String(r[1])}`);
+}
+
 function checkRecordValues(r: CborValue[]): void {
-  if (r[1] !== ASSET_KIND_SOUND) throw new AssetVectorError('E_ASSET_KIND', `asset kind ${String(r[1])}`);
+  checkRecordKind(r);
+  if (r[1] !== ASSET_KIND_SOUND) {
+    const m = r[6] as CborValue[];
+    const problem = pictureProblem(r[1] === ASSET_KIND_AVATAR ? m.slice(1) : m, r[5] as number);
+    if (problem) throw new AssetVectorError('E_ASSET_META', problem);
+    return;
+  }
   const [name, icon, duration, format] = r[6] as [string, string, number, number];
   const problem = nameProblem(name)
     ?? (utf8(icon).length > MAX_ICON_BYTES ? 'icon over 32 bytes' : null)
@@ -179,8 +249,10 @@ export function checkEnvelope(bytes: Uint8Array): { op: AssetOp; records: number
   switch (op) {
     case AssetOp.Add: records = [checkRecordShape(body)]; break;
     case AssetOp.Remove:
-      if (!Array.isArray(body) || body.length !== 2 || !isBstr(body[0]!, 16) || !isUint(body[1]!)) throw new AssetVectorError(s, 'remove is [asset_id, kind]');
-      if (body[1] !== ASSET_KIND_SOUND) throw new AssetVectorError('E_ASSET_KIND', `asset kind ${String(body[1])}`);
+      if (!Array.isArray(body) || (body.length !== 2 && body.length !== 3) || !isBstr(body[0]!, 16) || !isUint(body[1]!)) throw new AssetVectorError(s, 'remove is [asset_id, kind] or [asset_id, 2, user_id]');
+      if ((body.length === 3) !== (body[1] === ASSET_KIND_AVATAR)) throw new AssetVectorError(s, 'a remove names a user_id exactly for kind 2');
+      if (body.length === 3 && !isBstr(body[2]!, 16)) throw new AssetVectorError(s, 'user_id of 16 bytes');
+      if (body[1] !== ASSET_KIND_SOUND && body[1] !== ASSET_KIND_ICON && body[1] !== ASSET_KIND_AVATAR) throw new AssetVectorError('E_ASSET_KIND', `asset kind ${String(body[1])}`);
       return { op: AssetOp.Remove, records: 0 };
     case AssetOp.Snapshot: {
       if (!Array.isArray(body) || body.length !== 4 || !isUint(body[0]!) || !isUint(body[1]!) || !isUint(body[2]!) || !Array.isArray(body[3])) {
@@ -191,6 +263,26 @@ export function checkEnvelope(bytes: Uint8Array): { op: AssetOp; records: number
       if (parts > MAX_PARTS) throw new AssetVectorError('E_ASSET_SNAPSHOT', `parts ${parts}`);
       if (part >= parts) throw new AssetVectorError('E_ASSET_SNAPSHOT', `part ${part} of ${parts}`);
       if (records.length > MAX_RECORDS_PER_PART) throw new AssetVectorError('E_ASSET_SNAPSHOT', `${records.length} records`);
+      records.forEach(checkRecordKind);
+      // A snapshot carries sounds and the icon; profile pictures come by op 4 and 5.
+      if (records.some((r) => r[1] === ASSET_KIND_AVATAR)) throw new AssetVectorError('E_ASSET_KIND', 'a profile picture in a snapshot');
+      break;
+    }
+    case AssetOp.RecordsRequest: {
+      if (!Array.isArray(body) || body.length !== 2 || !isUint(body[0]!) || !Array.isArray(body[1])) throw new AssetVectorError(s, 'records request is [kind, [user_id, …]]');
+      const users = body[1] as CborValue[];
+      if (users.length < 1 || users.length > MAX_RECORDS_REQUEST) throw new AssetVectorError(s, `${users.length} users`);
+      if (!users.every((u) => isBstr(u, 16))) throw new AssetVectorError(s, 'user_id of 16 bytes');
+      if (new Set(users.map((u) => hex(u as Uint8Array))).size !== users.length) throw new AssetVectorError(s, 'a user named twice');
+      if (body[0] !== ASSET_KIND_AVATAR) throw new AssetVectorError('E_ASSET_KIND', `asset kind ${String(body[0])}`);
+      return { op: AssetOp.RecordsRequest, records: 0 };
+    }
+    case AssetOp.Records: {
+      if (!Array.isArray(body)) throw new AssetVectorError(s, 'records is [asset, …]');
+      records = (body as CborValue[]).map(checkRecordShape);
+      if (records.length < 1 || records.length > MAX_RECORDS_REQUEST) throw new AssetVectorError(s, `${records.length} records`);
+      records.forEach(checkRecordKind);
+      if (records.some((r) => r[1] !== ASSET_KIND_AVATAR)) throw new AssetVectorError('E_ASSET_KIND', 'op 5 carries profile pictures only');
       break;
     }
     case AssetOp.SnapshotRequest:
@@ -235,6 +327,9 @@ const INSTANCE_ID = fill(16, 0x81);
 const COMMUNITY_ID = fill(16, 0x82);
 const DSK_SEED_A = fill(32, 0x83);
 const DSK_SEED_B = fill(32, 0x84);
+/** A profile picture (kind 2) is signed, and its asset_id derived, under the empty community. */
+const USER_SCOPE = new Uint8Array(0);
+const USER_ID = fill(16, 0x8b);
 
 /** 24 scalar values after NFC but 97 raw bytes: 8 decomposed Hangul syllables (3 jamo of 3 bytes each), 3 four-byte emoji, 13 ASCII letters. */
 export const NAME_97_RAW_BYTES = '각'.repeat(8) + '\u{1f50a}'.repeat(3) + 'abcdefghijklm';
@@ -253,6 +348,19 @@ export async function assetVectors() {
   const blobId = await sha256(stored);
   const sound_blob = { aad: utf8(AAD_SOUND), clip, key: blobKey, nonce: blobNonce, stored, blob_id: blobId, size: clip.length };
 
+  // Wire 9: a picture blob under each aad. The plaintexts stand in for images (the vectors never
+  // decode one): the icon's single PNG part, and the avatar's animated GIF part, then its still.
+  const pictureBlob = async (name: string, aad: string, plain: Uint8Array, b: number) => {
+    const key = fill(32, b);
+    const nonce = fill(12, b + 1);
+    const sealed = await sealPicture(aad, key, nonce, plain);
+    return { name, aad: utf8(aad), plain, key, nonce, stored: sealed, blob_id: await sha256(sealed), size: plain.length };
+  };
+  const iconBlob = await pictureBlob('a server icon, one 64-byte PNG part', AAD_ICON, concat(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), seqId(60, 0x10)), 0xa0);
+  const avatarBlob = await pictureBlob('a profile picture, a 64-byte GIF part then a 32-byte PNG still', AAD_AVATAR,
+    concat(utf8('GIF89a'), seqId(58, 0x20), new Uint8Array([0x89, 0x50, 0x4e, 0x47]), seqId(28, 0x30)), 0xa2);
+  const picture_blobs = [iconBlob, avatarBlob];
+
   const devA = (await keyFromSeed(DSK_SEED_A));
   const devB = (await keyFromSeed(DSK_SEED_B));
   const deviceA = fill(16, 0x87);
@@ -262,21 +370,30 @@ export async function assetVectors() {
     nonce: seqId(12, 0xc0 + i), size: 960_044, meta: soundMeta(meta), uploaderDevice: dev, createdMs: 1_765_620_000_000 + i,
   });
 
-  const recordInputs: Array<{ name: string; seed: Uint8Array; rec: Omit<AssetRecord, 'sig'> }> = [
+  const iconMeta: PictureMeta = { mime: 'image/png', animated: false, w: 256, h: 256, main: [0, 64], still: null };
+  const avatarPicture: PictureMeta = { mime: 'image/gif', animated: true, w: 128, h: 128, main: [0, 64], still: [64, 32] };
+  const recordInputs: Array<{ name: string; seed: Uint8Array; community?: Uint8Array; rec: Omit<AssetRecord, 'sig'> }> = [
     { name: 'a sound named Tada, the sound blob below', seed: DSK_SEED_A, rec: {
       assetId: await deriveAssetId(COMMUNITY_ID, blobId), kind: ASSET_KIND_SOUND, blobId, key: blobKey, nonce: blobNonce, size: clip.length,
       meta: soundMeta({ name: 'Tada', icon: 'party-popper', durationMs: 10, format: 0 }), uploaderDevice: deviceA, createdMs: 1_765_620_000_000 } },
     { name: 'a name of 24 four-byte emoji (96 bytes)', seed: DSK_SEED_B, rec: await base(1, { name: NAME_24_EMOJI, icon: 'megaphone', durationMs: 10_000, format: 0 }, deviceB) },
     { name: 'a decomposed name of 96 raw bytes (23 scalar values after NFC)', seed: DSK_SEED_A, rec: await base(2, { name: NAME_96_RAW_BYTES, icon: 'an-icon-name-of-exactly-32-bytes', durationMs: 1, format: 0 }, deviceA) },
+    { name: 'a server icon (kind 1), the icon picture blob', seed: DSK_SEED_A, rec: {
+      assetId: await deriveAssetId(COMMUNITY_ID, iconBlob.blob_id), kind: ASSET_KIND_ICON, blobId: iconBlob.blob_id, key: iconBlob.key, nonce: iconBlob.nonce, size: iconBlob.size,
+      meta: pictureMeta(iconMeta), uploaderDevice: deviceA, createdMs: 1_765_620_000_100 } },
+    { name: 'a profile picture (kind 2, the empty community), the avatar picture blob', seed: DSK_SEED_B, community: USER_SCOPE, rec: {
+      assetId: await deriveAssetId(USER_SCOPE, avatarBlob.blob_id), kind: ASSET_KIND_AVATAR, blobId: avatarBlob.blob_id, key: avatarBlob.key, nonce: avatarBlob.nonce, size: avatarBlob.size,
+      meta: avatarMeta(USER_ID, avatarPicture), uploaderDevice: deviceB, createdMs: 1_765_620_000_200 } },
   ];
   const records = [];
   const signed: AssetRecord[] = [];
-  for (const { name, seed, rec } of recordInputs) {
-    const r = await signRecord(seed, COMMUNITY_ID, rec);
+  for (const { name, seed, community = COMMUNITY_ID, rec } of recordInputs) {
+    const r = await signRecord(seed, community, rec);
     signed.push(r);
-    records.push({ name, community_id: COMMUNITY_ID, dsk_seed: seed, dsk_pub: seed === DSK_SEED_A ? devA.publicKey : devB.publicKey,
-      record_cbor: encode(recordValue(r)), signing_bytes: signingBytes(COMMUNITY_ID, rec), sig: r.sig });
+    records.push({ name, community_id: community, dsk_seed: seed, dsk_pub: seed === DSK_SEED_A ? devA.publicKey : devB.publicKey,
+      record_cbor: encode(recordValue(r)), signing_bytes: signingBytes(community, rec), sig: r.sig });
   }
+  const avatar = signed[4]!;
 
   // 48 distinct records, the most a snapshot part may carry.
   const full: AssetRecord[] = [];
@@ -288,6 +405,9 @@ export async function assetVectors() {
     ['remove', AssetOp.Remove, removeBody(signed[0]!.assetId, ASSET_KIND_SOUND)],
     ['a full snapshot part of 48 records', AssetOp.Snapshot, snapshotBody(7, 0, 1, full)],
     ['snapshot request', AssetOp.SnapshotRequest, requestBody(deviceB)],
+    ['remove of a profile picture, naming its owner', AssetOp.Remove, removeBody(avatar.assetId, ASSET_KIND_AVATAR, USER_ID)],
+    ['records request for three users', AssetOp.RecordsRequest, recordsRequestBody(ASSET_KIND_AVATAR, [USER_ID, fill(16, 0x8c), fill(16, 0x8d)])],
+    ['records carrying one profile picture', AssetOp.Records, recordsBody([avatar])],
   ];
   const envelopes = envelopeCases.map(([name, op, body]) => {
     const cbor = encodeEnvelope(op, body);
@@ -312,6 +432,7 @@ export async function assetVectors() {
     const { sig: _sig, ...rest } = good;
     return encodeEnvelope(AssetOp.Add, addBody(await signRecord(DSK_SEED_A, COMMUNITY_ID, { ...rest, meta: soundMeta(m) })));
   };
+  const withoutSig = (r: AssetRecord): Omit<AssetRecord, 'sig'> => { const { sig: _sig, ...rest } = r; return rest; };
   const withRecord = async (patch: Partial<Omit<AssetRecord, 'sig'>>) => {
     const { sig: _sig, ...rest } = good;
     return signRecord(DSK_SEED_A, COMMUNITY_ID, { ...rest, ...patch });
@@ -327,7 +448,7 @@ export async function assetVectors() {
   const record = (name: string, cbor: Uint8Array) => ({ name, target: 'record', community_id: COMMUNITY_ID, cbor, error: 'E_ASSET_STRUCTURE' as AssetCode });
   const rejects = [
     env('envelope v 2', encode([2, AssetOp.Add, addBody(good)]), 'E_ASSET_STRUCTURE'),
-    env('unknown op 4', encode([1, 4, requestBody(deviceB)]), 'E_ASSET_STRUCTURE'),
+    env('unknown op 6', encode([1, 6, requestBody(deviceB)]), 'E_ASSET_STRUCTURE'),
     env('asset_id of 15 bytes', encodeEnvelope(AssetOp.Add, addBody(await withRecord({ assetId: fill(15, 0x89) }))), 'E_ASSET_STRUCTURE'),
     env('blob_id of 31 bytes', encodeEnvelope(AssetOp.Add, addBody(await withRecord({ blobId: blobId.subarray(0, 31) }))), 'E_ASSET_STRUCTURE'),
     env('sig of 63 bytes', encodeEnvelope(AssetOp.Add, [...recordValue(good).slice(0, 9), good.sig.subarray(0, 63)]), 'E_ASSET_STRUCTURE'),
@@ -343,7 +464,16 @@ export async function assetVectors() {
     env('duration_ms 0', await withMeta({ durationMs: 0 }), 'E_ASSET_META'),
     env('duration_ms 10001', await withMeta({ durationMs: 10_001 }), 'E_ASSET_META'),
     env('format 1', await withMeta({ format: 1 }), 'E_ASSET_META'),
-    env('a record of asset kind 1', encodeEnvelope(AssetOp.Add, addBody(await withRecord({ kind: 1 }))), 'E_ASSET_KIND'),
+    env('a record of asset kind 3', encodeEnvelope(AssetOp.Add, addBody(await withRecord({ kind: 3 }))), 'E_ASSET_KIND'),
+    env('a records request of 49 users', encodeEnvelope(AssetOp.RecordsRequest, recordsRequestBody(ASSET_KIND_AVATAR, Array.from({ length: 49 }, (_, i) => seqId(16, i)))), 'E_ASSET_STRUCTURE'),
+    env('a records request naming a user twice', encodeEnvelope(AssetOp.RecordsRequest, recordsRequestBody(ASSET_KIND_AVATAR, [USER_ID, USER_ID])), 'E_ASSET_STRUCTURE'),
+    env('a records request of kind 0', encodeEnvelope(AssetOp.RecordsRequest, recordsRequestBody(ASSET_KIND_SOUND, [USER_ID])), 'E_ASSET_KIND'),
+    env('a records answer carrying a sound', encodeEnvelope(AssetOp.Records, recordsBody([good])), 'E_ASSET_KIND'),
+    env('a profile-picture remove without a user', encodeEnvelope(AssetOp.Remove, removeBody(avatar.assetId, ASSET_KIND_AVATAR)), 'E_ASSET_STRUCTURE'),
+    env('a sound remove naming a user', encodeEnvelope(AssetOp.Remove, removeBody(good.assetId, ASSET_KIND_SOUND, USER_ID)), 'E_ASSET_STRUCTURE'),
+    env('a snapshot carrying a profile picture', encodeEnvelope(AssetOp.Snapshot, snapshotBody(7, 0, 1, [good, avatar])), 'E_ASSET_KIND'),
+    env('an animated picture of 129 x 128', encodeEnvelope(AssetOp.Add, addBody(await signRecord(DSK_SEED_B, USER_SCOPE, { ...withoutSig(avatar), meta: avatarMeta(USER_ID, { ...avatarPicture, w: 129 }) }))), 'E_ASSET_META'),
+    env('a GIF that says it is not animated', encodeEnvelope(AssetOp.Add, addBody(await signRecord(DSK_SEED_A, COMMUNITY_ID, { ...withoutSig(signed[3]!), meta: pictureMeta({ ...iconMeta, mime: 'image/gif' }) }))), 'E_ASSET_META'),
     env('a snapshot part of 49 records', encodeEnvelope(AssetOp.Snapshot, snapshotBody(7, 0, 1, [...full, good])), 'E_ASSET_SNAPSHOT'),
     env('a snapshot of 65 parts', encodeEnvelope(AssetOp.Snapshot, snapshotBody(7, 0, 65, [good])), 'E_ASSET_SNAPSHOT'),
     env('a snapshot part 1 of 1', encodeEnvelope(AssetOp.Snapshot, snapshotBody(7, 1, 1, [good])), 'E_ASSET_SNAPSHOT'),
@@ -355,7 +485,7 @@ export async function assetVectors() {
 
   return {
     version: 1,
-    description: 'wire 8 server assets (01 § Group kinds, 04 § Asset envelope, § Play payload). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group and "dilla play v1" for a play or stop. sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
+    description: 'wire 8 server assets and wire 9 pictures (01 § Group kinds, 04 § Asset envelope, § Play payload). A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1" or "dilla avatar v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group and "dilla play v1" for a play or stop. sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
     aad_asset_mls: utf8(AAD_ASSET_MLS),
     aad_play_mls: utf8(AAD_PLAY_MLS),
     binding_kind4,
@@ -363,6 +493,7 @@ export async function assetVectors() {
     envelopes,
     plays,
     sound_blob,
+    picture_blobs,
     rejects,
   };
 }

@@ -8,7 +8,7 @@ Three independent unsigned integers:
 |---|---|---|
 | 2026-10-21 | e2ee 1, media 1, wire 3 | The unreleased Bot send receipt in `10` changes to twelve fields with logical operation and exact ciphertext attempt IDs, predecessor, generation, class, outcome and original send response. A serialized resolve route closes unused attempts and records uncertainty after restore; only a durable nonacceptance permits a successor. Helper op7/op8 and shared codecs/vectors advance together. Human uploads and E2EE/media formats stay unchanged. |
 | 2026-10-21 | e2ee 1, media 1, wire 3 | Managed Bot KeyPackage inventory adds a read-only collection GET in `09`/`10`: current generation, server time, active ordinary count and fallback availability under the publication authority fences. Historical receipts remain separate. The authenticated timestamp supports safe obsolete-intent recovery without trusting the bot host clock. No MLS or browser ABI change. |
-| `wire_version` | HTTP API paths under `/v1`, gateway frame layouts | 8 |
+| `wire_version` | HTTP API paths under `/v1`, gateway frame layouts | 9 |
 | `e2ee_version` | `01-groups.md`, `02`, `03`, `04`, `06` | 1 |
 | `media_version` | `05-media-frames.md` | 1 |
 
@@ -26,8 +26,36 @@ supports. Both sides MUST support the current version and the two before it (**N
 version** published with each release and refuse instances below it, showing the advisory that
 explains why.
 
-**Wire 8 (the server assets group and the soundboard) is the only wire.** The instance advertises
-`[8]`; human clients and managed Bots offer and negotiate `[8]`. Wire 8 is forced: an older core
+**Wire 9 (profile pictures and server icons) is the only wire.** The instance advertises `[9]`;
+human clients and managed Bots offer and negotiate `[9]`. Wire 9 is forced: an older core refuses
+asset kinds 1 and 2 (`E_ASSET_KIND`), so it would drop every server icon and profile picture its
+assets groups carry, and it refuses envelope type 9 (`E_ENVELOPE_TYPE`) in every DM. A wire-8
+`identify` is therefore an `error` naming `E_UPGRADE_REQUIRED` with close 4006, and a wire-8
+`POST /v1/sessions/negotiate` is `426 E_UPGRADE_REQUIRED`, exactly as wire 8 refused wire 7. The
+managed Bot speaks wire 9 too; it is never in an assets group, and a type 9 is no event it acts on.
+`e2ee_version` and `media_version` stay 1: the new kinds, ops and envelope type are added inside
+e2ee 1.
+
+What wire 9 adds, and freezes:
+
+- asset kinds 1 (a server icon, community-authored) and 2 (a profile picture, user-authored: its
+  signature and its `asset_id` carry the empty community), and their blobs' AES-GCM `aad`s,
+  `"dilla icon v1"` and `"dilla avatar v1"` (`04` § Asset envelope);
+- the picture meta `[mime, animated, w, h, [offset, len], [offset, len] | null]`, and the kind-2
+  meta, the owner's `user_id` followed by the same six elements;
+- asset envelope ops 4 (records request, `[kind, [user_id, …]]`) and 5 (records, `[asset, …]`),
+  uploaded as class 5 (`02` § Upload class), and the kind-2 remove body `[asset_id, 2, user_id]`;
+- envelope type 9, a DM's avatar record (`04` § History envelopes);
+- user avatar references and their routes (`PUT`, `POST …/confirm` and `DELETE
+  /v1/accounts/me/avatar/{blob_id}`, `GET /v1/users/{user_id}/avatar` and
+  `GET /v1/users/{user_id}/avatar/{blob_id}`);
+- the `avatar.record` synced key (`06` § Section bodies).
+
+Migration 00068 lets sessions record wire 9 (its down maps wire 9 back to 8). The paragraphs below
+describe wire 8 and the wires before it.
+
+**Wire 8 (the server assets group and the soundboard) was the only wire before wire 9.** The
+instance advertised `[8]`; human clients and managed Bots offered and negotiated `[8]`. Wire 8 is forced: an older core
 does not know group kind 4, so it would be handed Welcomes for a kind it refuses, and with one wire
 only a bump is the clean way to keep old devices out. A wire-7 `identify` is therefore an `error`
 naming `E_UPGRADE_REQUIRED` with close 4006, and a wire-7 `POST /v1/sessions/negotiate` is
@@ -144,6 +172,7 @@ Encrypted envelopes and media stay at version1; no existing MLS group migrates.
 
 | date | version | change |
 |---|---|---|
+| 2026-12-15 | e2ee 1, media 1, wire 9 | Wire 9: profile pictures and server icons. Asset kinds 1 (icon) and 2 (avatar, user-authored, empty community in the signature), the picture meta, envelope ops 4 and 5 (class 5), the kind-2 remove body, envelope type 9 (a DM's avatar record), user avatar references and routes, the `avatar.record` synced key. Forced: older cores refuse kinds 1 and 2. `vectors/assets.json` gains the kind-1 and kind-2 records, ops 1 (kind 2), 4 and 5, the picture blobs and their rejects; `vectors/envelope.json` gains a type 9 and its rejects. Migration 00068 (wire-9 sessions). |
 | 2026-12-13 | e2ee 1, media 1, wire 8 | Wire 8: server assets group (kind 4), community asset references, call-group play messages (classes 3–5). Forced: old cores cannot join kind-4 groups. `hello` and `GET /v1/instance` offer `[8]`; `GET /v1/instance` gains a last element, `upload_classes`, and `hello` keeps its nine elements so a wire-7 desktop reaches its update prompt; a wire-7 `identify` is `E_UPGRADE_REQUIRED` with close 4006 and a wire-7 `POST /v1/sessions/negotiate` is `426 E_UPGRADE_REQUIRED`. `01` § Group kinds and § The assets group: kind 4, one per community, every non-Bot member device, the instance its external sender, past epoch 300 s, created lazily by any non-Bot member device. `02` § Upload class: classes 3 (play) and 4 (stop) in a community voice call's `call` group, 5 (asset message) in an `assets` group, their DS checks, and the fixed MLS `authenticated_data` `"dilla asset v1"` and `"dilla play v1"` in place of the franking commitment; invariants 1, 4 and 10 and § Retention gain kind 4 (any non-Bot member registers it; a Bot is never eligible; exempt from archival retention); § Errors gains `E_ASSET_LIMIT` (409); the testkit DSL gains `group … kind=assets`. `03` § Device list: asset records are judged by the uploader's key at the reference's `created_ts`, the one exception to "a revoked device's messages are final". `04` § Asset envelope and § Play payload: the formats, decode codes and receiver rules. `06` § Section bodies: the `soundboard.fav.` prefix. `08` § Residual trust: what the instance learns, and the backdating trade-off. `09` § Server assets: the community asset reference routes and `GET …/assets-group`; § Permissions: bits 27 `manage_sounds` (community) and 28 `use_soundboard` (channel), all bits `536870911`; § Instance: `upload_classes`. `vectors/assets.json` added. Migrations 00063 (wire-8 sessions), 00064 (bits), 00065 (references), 00066 (group kind 4) and 00067 (classes 3 to 5). |
 | 2026-12-07 | e2ee 1, media 1, wire 7 | **Additive (no version bump).** `02` § Errors gains `E_RELEASES_UNAVAILABLE` (409), the refusal of `PUT /v1/communities/{community}/releases` turning the releases channel on while the instance runs no Bot, its releases feed is off (`[releases] feed_url` `""`), or the community's Bot is not installed and ready (`09`, `10` § Release posts). A new code on a new route; no existing code, field or frame changed. |
 | 2026-12-07 | e2ee 1, media 1, wire 7 | **Additive (no version bump).** The releases channel's posts: `10` § Release posts specifies what is queued in `release_posts` (migration 00062) and when; `02` § Bot runtime: gateway op 65 `bot_event` gains kind 12 `release` `[community_id, channel_id, event, kind, tag, title, body]`, sent for each pending post live and in the snapshot until the Bot confirms it; `09` and `10`: `POST /v1/bot-runtime/communities/{community}/release-posts` `[channel_id, tag, event]`, optionally followed by `outcome` (`0` posted, the default, or `1` given_up, which retires the post without stamping it posted and frees the running post held behind it) (socket, the community's ready Bot) answers `204`, idempotently; migration 00062's `release_posts.given_up_at` records a give-up. An older Bot refuses and skips kind 12 and posts nothing; no existing field, route or error changed. |

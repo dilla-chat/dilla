@@ -27,7 +27,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 		ok    bool
 	}{{"upload_classes", classes, true}, {"a text tenth element", "x", false}} {
 		raw, err := cborx.Marshal([]any{uint64(OpHello), uint64(0), nil, []any{
-			[]any{uint64(8)}, []any{uint64(1)}, []any{uint64(1)}, uint64(30000), uint64(131584), instance, uint64(1), uint64(300), uint64(300), c.tenth,
+			[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}, uint64(30000), uint64(131584), instance, uint64(1), uint64(300), uint64(300), c.tenth,
 		}})
 		if err != nil {
 			t.Fatal(err)
@@ -43,7 +43,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 		{"unknown opcode", []any{uint64(13), uint64(0), nil, []any{}}},
 		{"wrong arity", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{uint64(1), uint64(2)}}},
 		{"wrong scope", []any{uint64(OpHeartbeatAck), uint64(0), make([]byte, 16), []any{uint64(1)}}},
-		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(8), uint64(1), uint64(1), uint64(0)}}},
+		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(9), uint64(1), uint64(1), uint64(0)}}},
 		{"heartbeat ack requires uint", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{"1"}}},
 	}
 	for _, tc := range tests {

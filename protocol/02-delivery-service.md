@@ -843,7 +843,8 @@ current-leaf check, and stores and relays nothing it refuses:
   `429 E_RATE_LIMITED` past it.
 - **Class 5**: the group is an assets group; the uploader is not a Bot and not under a timeout
   (`403 E_FORBIDDEN`); a per-user limiter of 60 messages a minute answers `429 E_RATE_LIMITED`
-  past it. "Manage sounds" is enforced on the reference routes (`09` § Server assets), and receivers
+  past it. Every op of the asset envelope is class 5, wire 9's ops 4 (records request) and 5
+  (records) included, and they count against the same limiter. "Manage sounds" is enforced on the reference routes (`09` § Server assets), and receivers
   bind every record to a reference (`04`), so the class needs no permission of its own.
 
 Class-3 and class-4 rows are stored like any call-group message and go with the call group;

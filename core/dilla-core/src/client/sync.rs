@@ -36,10 +36,11 @@ fn class_lies(class: Option<u64>, ty: crate::envelope::EnvelopeType) -> bool {
 /// Part C wave 4: a decrypted history envelope or opt-in that is not accepted (held for its
 /// sender's signed list, refused as revoked, or a sender mismatch) is stored with its type, so it
 /// shows no "cannot be read" placeholder as every other refused row does (`timeline` lists only
-/// untyped and type-0 rows). Members never see either type. A class lie keeps type 255.
+/// untyped and type-0 rows). Members never see either type. A class lie keeps type 255. Wire 9's
+/// avatar record (type 9) is hidden the same way.
 fn hidden_while_held(ty: crate::envelope::EnvelopeType) -> bool {
-    use crate::envelope::EnvelopeType::{History, HistoryOptIn};
-    matches!(ty, History | HistoryOptIn)
+    use crate::envelope::EnvelopeType::{AvatarRecord, History, HistoryOptIn};
+    matches!(ty, History | HistoryOptIn | AvatarRecord)
 }
 fn absent() -> ClientError {
     ClientError::new(E_CORE_NOT_FOUND, "")

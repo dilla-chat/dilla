@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +26,9 @@ const (
 	// folded, so a readable channel never stores one (readable.go).
 	EnvHistory      uint8 = 7
 	EnvHistoryOptIn uint8 = 8
+	// Wire 9 (protocol/04 § History envelopes): a DM member's profile-picture
+	// record, an asset envelope op in unpadded base64url. Never shown either.
+	EnvAvatarRecord uint8 = 9
 )
 
 // The limits of protocol/04 as amended by interfaces.md §2.8. Every one of them
@@ -35,6 +39,7 @@ const (
 	maxBodyReaction    = 32
 	maxBodyHistory     = 160
 	maxBodyOptIn       = 3
+	maxBodyAvatar      = 1024
 	historyMime        = "application/vnd.dilla.history"
 	maxAttachments     = 10
 	maxPreviews        = 2
@@ -122,6 +127,8 @@ func SenderAllows(typ uint8, n int, kind uint8) bool {
 		limit = maxBodyHistory
 	case EnvHistoryOptIn:
 		limit = maxBodyOptIn
+	case EnvAvatarRecord:
+		limit = maxBodyAvatar
 	}
 	return n <= limit
 }
@@ -133,7 +140,7 @@ func SenderAllows(typ uint8, n int, kind uint8) bool {
 //	400 E_ENVELOPE_SHAPE  the envelope is not a 9-element deterministic CBOR array,
 //	                      or a field has the wrong type or length,
 //	                      or a type 1..6 envelope has no reply_to or carries files,
-//	                      or a type 7 or 8 breaks protocol/04 § History envelopes
+//	                      or a type 7, 8 or 9 breaks protocol/04 § History envelopes
 //	400 E_ENVELOPE_TYPE  the type byte names no envelope type this version knows
 //	400 E_ENVELOPE_LIMIT  a field or list exceeds a protocol/04 § Limits bound
 func envErr(code server.Code, format string, a ...any) error {
@@ -169,7 +176,7 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 	if err != nil {
 		return Envelope{}, shapeErr("type must be a uint")
 	}
-	if typ > uint64(EnvHistoryOptIn) {
+	if typ > uint64(EnvAvatarRecord) {
 		return Envelope{}, envErr(server.CodeEnvelopeType, "unknown type %d", typ)
 	}
 	e.Type = uint8(typ)
@@ -206,6 +213,10 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		if len(e.Body) > maxBodyOptIn {
 			return Envelope{}, limitErr("an opt-in body is %d bytes, at most %d", len(e.Body), maxBodyOptIn)
 		}
+	case EnvAvatarRecord:
+		if len(e.Body) > maxBodyAvatar {
+			return Envelope{}, limitErr("an avatar record body is %d bytes, at most %d", len(e.Body), maxBodyAvatar)
+		}
 	default: // delete, pin, unpin
 		if len(e.Body) != 0 {
 			return Envelope{}, limitErr("type %d carries no body", e.Type)
@@ -234,6 +245,13 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 			(e.Body != "on" && e.Body != "off") {
 			return Envelope{}, shapeErr("a history opt-in breaks its rule")
 		}
+	case EnvAvatarRecord:
+		// protocol/04 § History envelopes: names nothing, carries nothing, and
+		// its body is non-empty canonical unpadded base64url.
+		if e.ReplyTo != nil || e.ThreadID != nil || len(e.Attachments) > 0 || len(e.Previews) > 0 ||
+			!avatarBodyShaped(e.Body) {
+			return Envelope{}, shapeErr("an avatar record breaks its rule")
+		}
 	default:
 		// protocol/04 § Envelope (web-2b task 1): a fold names its target and carries no files.
 		if e.ReplyTo == nil {
@@ -249,6 +267,17 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		e.MentionCount = countMentions(e.Body)
 	}
 	return e, nil
+}
+
+// avatarBodyShaped is the core's type-9 body rule (avatar_body_shaped):
+// non-empty unpadded base64url (RFC 4648 § 5) whose unused bits are zero, so
+// the body is the one encoding of the bytes it carries.
+func avatarBodyShaped(body string) bool {
+	if body == "" {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(body)
+	return err == nil && base64.RawURLEncoding.EncodeToString(raw) == body
 }
 
 // historyShaped is the core's type-7 rule (Envelope::validate): reply_to and

@@ -795,6 +795,9 @@ pub(super) fn apply_row(
                 out.requests.push(*for_device);
                 snapshot::on_request(c, community, row.seq)?;
             }
+            // Wire 9's profile-picture request and answer: this catalog holds sounds alone, so
+            // there is nothing to settle here.
+            AssetOp::RecordsRequest { .. } | AssetOp::Records { .. } => {}
         }
         Ok(())
     })?;
@@ -1162,12 +1165,12 @@ impl ClientCore {
             };
             Ok(held
                 .iter()
-                .map(|(r, _, _)| r.meta.sound().name.clone())
+                .filter_map(|(r, _, _)| r.meta.sound().map(|m| m.name.clone()))
                 .chain(
                     unsent
                         .iter()
                         .filter_map(|b| AssetRecord::decode(b).ok())
-                        .map(|r| r.meta.sound().name.clone()),
+                        .filter_map(|r| r.meta.sound().map(|m| m.name.clone())),
                 )
                 .any(|held| name_key(&held) == key))
         })?;
@@ -1349,6 +1352,7 @@ impl ClientCore {
             &AssetOp::Remove {
                 asset_id: *asset_id,
                 kind: ASSET_KIND_SOUND,
+                user: None,
             },
             move |c| {
                 c.execute(
@@ -1388,11 +1392,15 @@ impl ClientCore {
     /// rule 5).
     pub fn assets_catalog(&self, community: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         let entries = self.read(|c| catalog_entries(c, community))?;
-        let mut seen: Vec<String> = Vec::with_capacity(entries.len());
+        // The sound catalog: a picture's entry (wire 9) is not a sound.
+        let sounds: Vec<_> = entries
+            .iter()
+            .filter_map(|(r, user, ts)| r.meta.sound().map(|m| (r, m, user, ts)))
+            .collect();
+        let mut seen: Vec<String> = Vec::with_capacity(sounds.len());
         let mut e = Encoder::new();
-        e.array(entries.len());
-        for (record, uploader_user, created_ts) in &entries {
-            let meta = record.meta.sound();
+        e.array(sounds.len());
+        for (record, meta, uploader_user, created_ts) in sounds {
             let key = name_key(&meta.name);
             let earlier = seen.iter().filter(|k| **k == key).count() as u64;
             seen.push(key);

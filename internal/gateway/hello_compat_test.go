@@ -95,7 +95,7 @@ func TestAWireSevenDesktopDecodesTheWire8HelloAndIsAskedToUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alpha.37's strict decoder refused dillad's hello (%d elements): %v", len(in.Payload), err)
 	}
-	if auth.WireVersion != 8 || len(wire) != 1 || wire[0] != auth.WireVersion {
+	if auth.WireVersion != 9 || len(wire) != 1 || wire[0] != auth.WireVersion {
 		t.Fatalf("hello offers wire %v, want [%d]", wire, auth.WireVersion)
 	}
 	if got := alpha37Refusal(wire); got != "upgrade" {

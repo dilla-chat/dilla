@@ -16,7 +16,8 @@ A `readable` text channel has no group. A call in any voice channel, including a
 a community whose text channels are `readable`, always has a `call` group: calls are always
 end-to-end encrypted. Every community has one `assets` group, readable communities included:
 `E_MODE_READABLE` never applies to kind 4. It carries the community's shared end-to-end encrypted
-assets (the soundboard's sounds; § The assets group, `04` § Asset envelope).
+assets (the soundboard's sounds, the server icon and, on request, its members' profile pictures;
+§ The assets group, `04` § Asset envelope).
 
 The instance keeps a `call` group to the devices present in the call. A device that stays out of
 the call's room while it holds a leaf — its leave report lost, or disconnected by the instance and
@@ -237,7 +238,11 @@ the send block for that group alone; it does not verify the changed key or relea
 
 A community's `assets` group (kind 4, wire 8) holds every member device of the community, so every
 member device holds the community's shared asset catalog and keys (`04` § Asset envelope). The
-instance never reads it.
+instance never reads it. From wire 9 it also carries the community's server icon (asset kind 1),
+its members' profile-picture records (kind 2, op 0 add and op 1 remove, sent by the owner's device
+when a picture is set or cleared), and ops 4 (records request) and 5 (records), with which a device
+asks for the profile pictures of the people it is about to draw; snapshots carry no profile
+picture.
 
 - **Creation.** One per community, created lazily. `GET /v1/communities/{id}/assets-group`
   (`09` § Server assets) answers `200 [group_id(bstr16)|null]` to a member. A client that reads

@@ -112,7 +112,7 @@ func TestManagedBotPublicationRejectsHumanCredentialWithMatchingRegisteredIDs(t 
 		t.Fatal(err)
 	}
 	session := humanSession
-	session.WireVersion = 8
+	session.WireVersion = 9
 	session.Bot = &auth.BotSessionBinding{InstallationID: installation.ID, CommunityID: community, State: store.BotInstallationJoining}
 	upload, err := cborx.Marshal([]any{[]any{humanPackage}, nil})
 	if err != nil {
@@ -284,7 +284,7 @@ func runManagedKeyPackageFlow(t *testing.T, repo store.Repository, delivery *ds.
 		t.Fatal(err)
 	}
 	session := auth.Session{UserID: user, DeviceID: device, Scope: auth.ScopeEnrolled}
-	session.WireVersion = 8
+	session.WireVersion = 9
 	session.Bot = &auth.BotSessionBinding{InstallationID: installation.ID, CommunityID: community, State: store.BotInstallationJoining}
 	empty, err := delivery.ManagedBotKeyPackageInventory(ctx, session, installation.ID)
 	if err != nil || empty.Generation != 1 || empty.ServerTime != uint64(clk.Now().Unix()) || empty.OrdinaryActiveCount != 0 || empty.HasCurrentFallback != 0 {
