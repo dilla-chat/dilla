@@ -1763,7 +1763,11 @@ pub fn open_pip(key: CardKey, cx: &mut App) {
             }
             true
         });
-        gpui::AppContext::new(cx, |_| super::PipView { key })
+        gpui::AppContext::new(cx, |cx| {
+            // The voice overlay hides while the video's window has the focus too.
+            crate::screens::overlay::controller::follow_activation(window, cx);
+            super::PipView { key }
+        })
     });
     if let Ok(handle) = opened {
         ui(cx).pip = Some(Pip {

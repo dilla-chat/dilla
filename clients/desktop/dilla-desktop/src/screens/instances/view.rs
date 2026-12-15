@@ -95,6 +95,8 @@ impl ManagerView {
         let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        // The voice overlay hides while this window has the focus too.
+        crate::screens::overlay::controller::follow_activation(window, cx);
         let url = field(copy::ADDRESS_PLACEHOLDER, window, cx);
         let invite = field(copy::INVITE_PLACEHOLDER, window, cx);
         let subscriptions = vec![

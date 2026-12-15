@@ -28,7 +28,7 @@ impl OverlaySupport {
 
 /// The automation build's `overlay-sim <what>` (feature `test-hooks`): opens the overlay's view in a plain test window
 /// of its own (not the platform's overlay window), with rows scripted: `two` (two speakers), `long` (a 60-character
-/// name), `ten` (ten speakers), `fade` (one row half faded), `empty` (nobody), `two-bottom-right` (two speakers, the
+/// name), `ten` (ten speakers), `fade` (one row half faded), `two-bottom-right` (two speakers, the
 /// overlay in the bottom-right corner). Returns the window, for the session to follow.
 #[cfg(feature = "test-hooks")]
 pub fn simulate(what: &str, cx: &mut gpui::App) -> Result<gpui::AnyWindowHandle, String> {
@@ -61,7 +61,6 @@ pub fn simulate(what: &str, cx: &mut gpui::App) -> Result<gpui::AnyWindowHandle,
             .map(|n| row(n, &format!("Speaker {n}"), None))
             .collect(),
         "fade" => vec![row(1, "Ada", None), row(2, "Mira", Some(0.5))],
-        "empty" => Vec::new(),
         other => return Err(format!("`{other}` is no overlay state")),
     };
     let bounds = Bounds::centered(

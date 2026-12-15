@@ -649,12 +649,6 @@ pub fn live_call_window(cx: &App) -> Option<WindowId> {
         .map(|(w, _)| *w)
 }
 
-/// Whether a window of the app has the focus, as its voice area was last told ([`window_active`]).
-pub fn any_window_active(cx: &App) -> bool {
-    cx.try_global::<VoiceAreas>()
-        .is_some_and(|a| a.windows.values().any(|u| u.active))
-}
-
 /// Whether a window has a voice area (an open window of the app): system-wide shortcuts observe only then.
 pub fn has_windows(cx: &App) -> bool {
     cx.try_global::<VoiceAreas>()
@@ -1593,8 +1587,6 @@ pub fn window_active(window: WindowId, active: bool, cx: &mut App) {
     }
     ui_mut(window, cx).active = active;
     follow_notice(window, cx);
-    // The overlay shows only while no window of the app has the focus.
-    crate::screens::overlay::controller::OverlayController::sync(cx);
 }
 
 /// The notice's close button.

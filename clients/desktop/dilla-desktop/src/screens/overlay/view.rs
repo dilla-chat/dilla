@@ -7,8 +7,8 @@ use dilla_client::calls::CallPhase;
 use dilla_client::prefs::OverlayCorner;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, ElementId, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
-    div, px,
+    Context, ElementId, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    Styled, Task, Window, div, px,
 };
 
 use dilla_desktop_ui::text::line;
@@ -154,6 +154,7 @@ fn row(r: &OverlayRow, bot: bool) -> gpui::AnyElement {
         .w(layout::OVERLAY_ROW_W)
         .h(layout::ROW_H_SUB)
         .px(layout::OVERLAY_PAD)
+        .debug_selector(|| "overlay-row".to_owned())
         .rounded(radius::MD)
         .bg(color::SURFACE)
         .opacity(1.0 - r.fading.unwrap_or(0.0))
@@ -181,6 +182,7 @@ fn more(count: usize) -> gpui::AnyElement {
         .w(layout::OVERLAY_ROW_W)
         .h(layout::ROW_H_SUB)
         .px(layout::OVERLAY_PAD)
+        .debug_selector(|| "overlay-row".to_owned())
         .rounded(radius::MD)
         .bg(color::SURFACE)
         .child(line(

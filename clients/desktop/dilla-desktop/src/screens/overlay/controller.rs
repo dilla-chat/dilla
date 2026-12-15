@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use dilla_client::prefs::{OverlayCorner, OverlayPrefs};
 use dilla_client::state::DeviceId;
-use gpui::{App, Global, WindowHandle, WindowId};
+use gpui::{App, Context, Global, Window, WindowHandle, WindowId};
 
 use super::OverlaySupport;
 use super::platform::{self, OverlayOpenError};
@@ -48,6 +48,8 @@ pub struct OverlayController {
     closing: Option<WindowId>,
     /// A [`OverlayController::sync`] is deferred already.
     queued: bool,
+    /// An open waits for the next tick already ([`OverlayController::open_later`]).
+    open_queued: bool,
     /// The window failed to open for a reason the platform did not name: not tried again until the app restarts.
     failed: bool,
     /// Tests: how many times an overlay window was asked for.
@@ -75,6 +77,19 @@ fn speaking(main: WindowId, cx: &App) -> BTreeSet<DeviceId> {
     voice::ui_of(main, cx).map_or_else(BTreeSet::new, |u| u.state.voice.speaking.clone())
 }
 
+/// Whether a window of the app has the focus (the platform's active window, the overlay never counted).
+fn app_in_front(cx: &App) -> bool {
+    cx.active_window()
+        .is_some_and(|w| !is_overlay(w.window_id(), cx))
+}
+
+/// Tells the controller each time `window` (any window of the app) gains or loses the focus: the overlay hides while one
+/// of them has it. Lives as long as the view of `cx`.
+pub fn follow_activation<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
+    cx.observe_window_activation(window, |_, _, cx| OverlayController::sync(cx))
+        .detach();
+}
+
 /// Whether `id` is the overlay window (open, or being closed by the controller).
 pub fn is_overlay(id: WindowId, cx: &App) -> bool {
     cx.try_global::<OverlayController>().is_some_and(|c| {
@@ -97,9 +112,31 @@ impl OverlayController {
         });
     }
 
-    /// Brings the overlay up to date now: opens, closes, moves it to another corner (closed and opened again at the new
-    /// anchor) or draws it again when who speaks changed.
+    /// Brings the overlay up to date now: closes it, moves it to another corner (closed, and opened again at the new
+    /// anchor) or draws it again when who speaks changed. An open waits for the next tick ([`Self::open_later`]).
     pub fn apply(cx: &mut App) {
+        Self::apply_with(false, cx);
+    }
+
+    /// An open is settled on the next tick: focus moving from one window of the app to another arrives as a
+    /// deactivation, then an activation, and the moment between them (no window of the app in front) must not flash
+    /// the overlay up.
+    fn open_later(cx: &mut App) {
+        let c = cx.default_global::<Self>();
+        if c.open_queued {
+            return;
+        }
+        c.open_queued = true;
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                cx.default_global::<Self>().open_queued = false;
+                Self::apply_with(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_with(may_open: bool, cx: &mut App) {
         let device = voice::keys::device(cx);
         let enabled = device.as_ref().is_some_and(OverlayPrefs::on);
         let corner = device
@@ -108,7 +145,7 @@ impl OverlayController {
             .unwrap_or_default();
         let support = OverlaySupport::of(cx);
         let call = voice::live_call_window(cx);
-        let main_active = voice::any_window_active(cx);
+        let main_active = app_in_front(cx);
         let failed = cx.try_global::<Self>().is_some_and(|c| c.failed);
         let want = call.filter(|_| !failed && should_show(enabled, &support, true, main_active));
         let open = cx
@@ -134,8 +171,10 @@ impl OverlayController {
                 if open.is_some() {
                     Self::close(cx);
                 }
-                if let Some(main) = want {
-                    Self::open(main, corner, cx);
+                match want {
+                    Some(main) if may_open => Self::open(main, corner, cx),
+                    Some(_) => Self::open_later(cx),
+                    None => {}
                 }
             }
         }

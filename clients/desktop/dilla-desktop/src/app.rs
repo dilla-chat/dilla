@@ -273,6 +273,8 @@ impl AppView {
                 );
             }),
             _activation: cx.observe_window_activation(window, |_, window, cx| {
+                // The overlay hides while any window of the app has the focus.
+                crate::screens::overlay::controller::OverlayController::sync(cx);
                 let w = crate::screens::voice::wid(window);
                 crate::screens::voice::window_active(w, window.is_window_active(), cx);
                 if !window.is_window_active() {
