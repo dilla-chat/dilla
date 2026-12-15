@@ -172,15 +172,72 @@ pub fn shows_animation(
     }
 }
 
+thread_local! {
+    /// Images the app let go whose GPU textures are still in a window's atlas, waiting for their last holder to drop them.
+    static GRAVE: std::cell::RefCell<Vec<Arc<RenderImage>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether a [`sweep`] is already queued.
+    static SWEEPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Hands `image` over to be freed from the GPU: GPUI frees a texture only through `drop_image`, and an image dropped
+/// without it stays in every window's atlas for good. It is freed by the next [`sweep`] once nobody else holds it.
+pub fn bury(image: Arc<RenderImage>) {
+    GRAVE.with(|g| {
+        let mut g = g.borrow_mut();
+        if !g.iter().any(|i| Arc::ptr_eq(i, &image)) {
+            g.push(image);
+        }
+    });
+}
+
+/// Frees (`App::drop_image`, in every window) the buried images that nothing else holds, after the update in progress:
+/// an image another avatar, a drawn tree or the cache still holds waits for a later sweep.
+pub fn sweep(cx: &mut App) {
+    if GRAVE.with(|g| g.borrow().is_empty()) || SWEEPING.with(|s| s.replace(true)) {
+        return;
+    }
+    cx.defer(|cx| {
+        SWEEPING.with(|s| s.set(false));
+        let free: Vec<Arc<RenderImage>> = GRAVE.with(|g| {
+            let mut g = g.borrow_mut();
+            let (free, held) = std::mem::take(&mut *g)
+                .into_iter()
+                .partition(|i| Arc::strong_count(i) == 1);
+
+            *g = held;
+            free
+        });
+        for image in free {
+            cx.drop_image(image, None);
+        }
+    });
+}
+
+/// The frames an avatar holds while its picture plays: when it lets go (the play ends, or the avatar leaves the screen) they
+/// are buried for the GPU.
+#[derive(Default)]
+struct Playing(Option<Arc<RenderImage>>);
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        if let Some(frames) = self.0.take() {
+            bury(frames);
+        }
+    }
+}
+
 /// What `picture` draws now. While it plays, its frames are held in `held` (built on the first draw of the play, once for
-/// every avatar of the picture while one holds them); when it stops, `held` lets them go and the still is drawn.
+/// every avatar of the picture while one holds them); when it stops, `held` lets them go (to be freed from the GPU by the
+/// next [`sweep`]) and the still is drawn.
 pub fn frames_to_draw(
     picture: &AvatarPicture,
     play: bool,
     held: &mut Option<Arc<RenderImage>>,
 ) -> Arc<RenderImage> {
     if !play {
-        *held = None;
+        if let Some(frames) = held.take() {
+            bury(frames);
+        }
         return picture.still.clone();
     }
     if held.is_none() {
@@ -206,10 +263,9 @@ pub fn picture_to_draw(
         .then(|| window.use_keyed_state((id.clone(), "avatar-hover"), cx, |_, _| false));
     let hovered = hover.as_ref().is_some_and(|h| *h.read(cx));
     let play = shows_animation(true, animate, hovered, cx.reduce_motion());
-    let held = window.use_keyed_state((id.clone(), "avatar-frames"), cx, |_, _| {
-        None::<Arc<RenderImage>>
-    });
-    let frames = held.update(cx, |h, _| frames_to_draw(picture, play, h));
+    let held = window.use_keyed_state((id.clone(), "avatar-frames"), cx, |_, _| Playing::default());
+    let frames = held.update(cx, |h, _| frames_to_draw(picture, play, &mut h.0));
+    sweep(cx);
     (frames, hover)
 }
 
@@ -528,6 +584,7 @@ impl RenderOnce for Avatar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{AppContext as _, VisualContext as _};
 
     /// The expectation of Avatar.test.tsx ("the prototype sample people get the prototype colours").
     #[test]
@@ -868,6 +925,163 @@ mod tests {
             &pic.still
         ));
         assert_eq!(builds.get(), 1);
+    }
+
+    /// A decoded one-frame `w` x `h` picture: GPUI uploads a picture's frames as they are drawn, and a one-frame picture's
+    /// whole set is in the atlas as soon as it is drawn once (`has_image_atlas_entry` wants every frame).
+    fn one_sized(cx: &mut gpui::TestAppContext, w: u32, h: u32) -> Arc<RenderImage> {
+        let image = crate::picture::testing::png_sized(w, h);
+        let vcx = cx.add_empty_window();
+        let first = vcx.update(|window, cx| image.clone().get_render_image(window, cx));
+        let decoded = match first {
+            Some(r) => r,
+            None => {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| image.clone().get_render_image(window, cx))
+                    .expect("decoded")
+            }
+        };
+        // GPUI's asset cache holds a decoded image for good; the app's pictures are held by no cache.
+        vcx.update(|_, cx| image.clone().remove_asset(cx));
+        decoded
+    }
+
+    /// A picture whose every play builds new frames (a new image, so a new id), and the frames it has built.
+    fn replayed(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        AvatarPicture,
+        Rc<std::cell::RefCell<Vec<std::sync::Weak<RenderImage>>>>,
+    ) {
+        let made = Rc::new(std::cell::RefCell::new(Vec::new()));
+        // One image per play, ready before the plays (each differs in size, so in id). The picture hands each over once and
+        // keeps no hold of it, as the app's does; the test only watches.
+        let ready: std::collections::VecDeque<_> =
+            (0..4u32).map(|n| one_sized(cx, 8 + n, 8)).collect();
+        let (log, ready) = (made.clone(), std::cell::RefCell::new(ready));
+        let pic = AvatarPicture {
+            animation: Some(Lazy::new(move || {
+                let frames = ready.borrow_mut().pop_front()?;
+                log.borrow_mut().push(Arc::downgrade(&frames));
+                Some(frames)
+            })),
+            ..AvatarPicture::new(one_frame(cx))
+        };
+        (pic, made)
+    }
+
+    /// Avatars of pictures whose `animate` the test turns: `Always` plays one, `OnHover` (never hovered) stops it.
+    fn switched(
+        cx: &mut gpui::TestAppContext,
+        pics: Vec<(AvatarPicture, Rc<std::cell::Cell<Animate>>)>,
+    ) -> gpui::AnyWindowHandle {
+        let (_host, vcx) = cx.add_window_view(move |_, _| {
+            Host(Box::new(move |_, _| {
+                let mut row = div().pt(px(100.0)).pl(px(100.0)).flex();
+                for (n, (p, animate)) in pics.iter().enumerate() {
+                    row = row.child(
+                        Avatar::new(("a", n), "Ada")
+                            .picture(Some(p.clone()))
+                            .animate(animate.get()),
+                    );
+                }
+                row.into_any_element()
+            }))
+        });
+        vcx.run_until_parked();
+        vcx.window_handle()
+    }
+
+    fn in_atlas(
+        cx: &mut gpui::TestAppContext,
+        window: gpui::AnyWindowHandle,
+        i: &RenderImage,
+    ) -> bool {
+        cx.update_window(window, |_, window, _| window.has_image_atlas_entry(i))
+            .expect("window")
+    }
+
+    fn settle(cx: &mut gpui::TestAppContext, window: gpui::AnyWindowHandle) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, _| window.refresh())
+                .expect("window");
+            cx.run_until_parked();
+        }
+    }
+
+    /// GPU memory: each play builds new frames, which are uploaded to the atlas as they are drawn; when the play stops they
+    /// leave the atlas (`drop_image`), so hovering again and again does not grow the GPU's memory. The still stays.
+    #[gpui::test]
+    fn a_stopped_play_frees_its_frames_from_the_atlas(cx: &mut gpui::TestAppContext) {
+        let (pic, made) = replayed(cx);
+        let animate = Rc::new(std::cell::Cell::new(Animate::Always));
+        let window = switched(cx, vec![(pic.clone(), animate.clone())]);
+        let play = |n: usize| made.borrow()[n].clone();
+        let drawn = |cx: &mut gpui::TestAppContext, n: usize| {
+            play(n).upgrade().is_some_and(|f| in_atlas(cx, window, &f))
+        };
+        assert!(drawn(cx, 0), "the play's frames are drawn");
+        animate.set(Animate::OnHover);
+        settle(cx, window);
+        settle(cx, window);
+        settle(cx, window);
+        // The sweep's `drop_image` was the last to hold them: they are gone, not just unreferenced by the avatar.
+
+        assert!(play(0).upgrade().is_none(), "the stopped play is freed");
+        assert!(in_atlas(cx, window, &pic.still), "the still stays");
+        animate.set(Animate::Always);
+        settle(cx, window);
+        assert_eq!(made.borrow().len(), 2, "a new play builds new frames");
+        assert!(drawn(cx, 1), "the second play is drawn");
+        animate.set(Animate::OnHover);
+        settle(cx, window);
+        assert!(play(1).upgrade().is_none(), "and the second is freed");
+        assert!(in_atlas(cx, window, &pic.still), "the still stays");
+    }
+
+    /// Frames two avatars of one picture share (as the app builds them, held weakly) stay in the atlas while either plays
+    /// them, and leave it when the last one stops.
+    #[gpui::test]
+    fn shared_frames_stay_while_another_avatar_plays_them(cx: &mut gpui::TestAppContext) {
+        let ready = std::cell::RefCell::new(Some(one_sized(cx, 8, 8)));
+        let live = std::cell::RefCell::new(std::sync::Weak::<RenderImage>::new());
+        let seen = Rc::new(std::cell::RefCell::new(
+            std::sync::Weak::<RenderImage>::new(),
+        ));
+        let log = seen.clone();
+        let pic = AvatarPicture {
+            animation: Some(Lazy::new(move || {
+                if let Some(f) = live.borrow().upgrade() {
+                    return Some(f);
+                }
+                let f = ready.borrow_mut().take()?;
+                *live.borrow_mut() = Arc::downgrade(&f);
+                *log.borrow_mut() = Arc::downgrade(&f);
+                Some(f)
+            })),
+            ..AvatarPicture::new(one_frame(cx))
+        };
+        let (a, b) = (
+            Rc::new(std::cell::Cell::new(Animate::Always)),
+            Rc::new(std::cell::Cell::new(Animate::Always)),
+        );
+        let window = switched(cx, vec![(pic.clone(), a.clone()), (pic, b.clone())]);
+        let drawn = |cx: &mut gpui::TestAppContext| {
+            let frames = seen.borrow().upgrade();
+            frames.is_some_and(|f| in_atlas(cx, window, &f))
+        };
+        assert!(drawn(cx), "both play the one build");
+        a.set(Animate::OnHover);
+        settle(cx, window);
+        assert!(drawn(cx), "the other still plays them");
+        b.set(Animate::OnHover);
+        settle(cx, window);
+        // Nobody holds them, and the sweep that freed their textures was the last to (the weak no longer upgrades).
+        assert!(
+            seen.borrow().upgrade().is_none(),
+            "the last to stop lets them go"
+        );
     }
 
     /// An offline picture is the desaturated still, with no animation; with none built it is the picture itself.

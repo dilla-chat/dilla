@@ -25,7 +25,7 @@ use dilla_client::features::avatars::{
     AvatarTarget, DECODED_BUDGET, FetchPriority, Picture, RgbaFrame,
 };
 use dilla_client::state::{AppState, CommunityId, UserId};
-use dilla_desktop_ui::components::avatar::{AvatarPicture, Lazy};
+use dilla_desktop_ui::components::avatar::{AvatarPicture, Lazy, bury, sweep};
 use dilla_desktop_ui::components::members::OFFLINE_GRAYSCALE;
 use gpui::{App, Global, RenderImage, WindowId};
 
@@ -48,6 +48,25 @@ struct Held {
     /// Whether it was built with an animation.
     animated: bool,
     bytes: usize,
+}
+
+impl Drop for Held {
+    /// A still evicted, replaced or released leaves the GPU with its last holder (the avatars drawing it keep it until then).
+    fn drop(&mut self) {
+        bury(self.picture.still.clone());
+    }
+}
+
+/// An offline row's desaturated still, built on the first ask: it is buried for the GPU when the last copy of its picture goes.
+#[derive(Default)]
+struct Gray(RefCell<Option<Arc<RenderImage>>>);
+
+impl Drop for Gray {
+    fn drop(&mut self) {
+        if let Some(gray) = self.0.take() {
+            bury(gray);
+        }
+    }
 }
 
 /// The stills by blob, least recently used first, within `budget` bytes.
@@ -210,6 +229,8 @@ fn serve_with(
             images.add(serial, state.clone(), want, load);
         }
     }
+    // What the last renders let go (an evicted still, a stopped play's frames) leaves the GPU.
+    sweep(cx);
 }
 
 /// `client` goes (Sign out, Forget): what its windows resolved against, its pictures and its runtime's doors are dropped,
@@ -223,6 +244,7 @@ fn release_serial(serial: u64, cx: &mut App) {
         cx.global_mut::<AvatarImages>().sides.remove(&serial);
     }
     crate::per_window::retain::<Scope>(cx, |_, s| s.0 != serial);
+    sweep(cx);
 }
 
 fn resolve_for(
@@ -318,9 +340,9 @@ fn build(blob: &[u8; 32], picture: &Picture, load: &Load) -> (AvatarPicture, boo
     let animated = picture.frames.as_ref().is_some_and(|f| f.len() > 1);
     // The desaturated still, built on its first ask and then held with the still.
     let offline = {
-        let (still, made) = (still.clone(), RefCell::new(None::<Arc<RenderImage>>));
+        let (still, made) = (still.clone(), Gray::default());
         Lazy::new(move || {
-            if let Some(g) = made.borrow().as_ref() {
+            if let Some(g) = made.0.borrow().as_ref() {
                 return Some(g.clone());
             }
             let (w, h) = {
@@ -333,7 +355,7 @@ fn build(blob: &[u8; 32], picture: &Picture, load: &Load) -> (AvatarPicture, boo
                     image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(0, 1))
                 })
                 .map(|f| Arc::new(RenderImage::new(vec![f])))?;
-            *made.borrow_mut() = Some(gray.clone());
+            *made.0.borrow_mut() = Some(gray.clone());
             Some(gray)
         })
     };
@@ -803,6 +825,123 @@ mod tests {
         });
         assert_eq!(Arc::strong_count(&probe), 1, "the doors are gone");
         assert_eq!(Arc::strong_count(&state), 1, "the state is gone");
+    }
+
+    /// A window drawing the pictures it is given (one avatar each).
+    struct Wall(Rc<RefCell<Vec<AvatarPicture>>>);
+
+    impl gpui::Render for Wall {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            let mut row = gpui::div().flex().pt(gpui::rems(6.0)).pl(gpui::rems(6.0));
+            for (n, p) in self.0.borrow().iter().enumerate() {
+                row = row.child(
+                    dilla_desktop_ui::components::avatar::Avatar::new(("p", n), "Ada")
+                        .picture(Some(p.clone())),
+                );
+            }
+            row
+        }
+    }
+
+    /// GPU memory: a still the cache lets go (evicted by the budget, or released with its client) leaves the window's atlas
+    /// once nobody draws it; one an avatar still draws stays until that avatar lets go too.
+    #[gpui::test]
+    fn a_still_the_cache_lets_go_leaves_the_atlas_unless_it_is_drawn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, VisualContext as _};
+        let mut state = AppState::default();
+        for n in 1..=3 {
+            with_user(&mut state, user(n), n, false, true);
+        }
+        let state = Arc::new(state);
+        let wall = Rc::new(RefCell::new(Vec::<AvatarPicture>::new()));
+        let (_view, vcx) = {
+            let wall = wall.clone();
+            cx.add_window_view(move |_, _| Wall(wall))
+        };
+        let handle = vcx.window_handle();
+        let window = vcx.update(|window, _| window.window_handle().window_id());
+        // A budget of two pictures (a still and its offline twin weigh 32 bytes each).
+        cx.update(|cx| {
+            cx.set_global(AvatarImages::with_budget(64));
+            serve_with(1, window, &state, cx, || {
+                (
+                    Rc::new(|_, _| {}),
+                    Rc::new(|blob: &[u8; 32]| Some(still_picture([blob[0], 1, 1, 255]))),
+                )
+            });
+        });
+        let ask = |cx: &mut gpui::TestAppContext, n: u8| {
+            cx.update(|cx| user_picture(window, user(n), FetchPriority::Visible, cx))
+                .expect("ready")
+        };
+        // What the shell's render does each pass, then the window's own passes.
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, _| window.refresh())
+                    .expect("window");
+                cx.run_until_parked();
+                cx.update(sweep);
+                cx.run_until_parked();
+            }
+        };
+        // Whether the still is alive, and whether it is in the window's atlas.
+        let state_of = |cx: &mut gpui::TestAppContext, still: &std::sync::Weak<RenderImage>| {
+            let image = still.upgrade();
+            let drawn = image.as_ref().is_some_and(|i| {
+                cx.update_window(handle, |_, window, _| window.has_image_atlas_entry(i))
+                    .expect("window")
+            });
+            (image.is_some(), drawn)
+        };
+        let weak = |p: &AvatarPicture| Arc::downgrade(&p.still);
+
+        // Two pictures drawn, then undrawn; the third's ask evicts the first, the least recently used.
+        let (one, two) = (ask(cx, 1), ask(cx, 2));
+        let (w1, w2) = (weak(&one), weak(&two));
+        wall.replace(vec![one, two]);
+        settle(cx);
+        assert_eq!(state_of(cx, &w1), (true, true), "drawn");
+        assert_eq!(state_of(cx, &w2), (true, true), "drawn");
+        wall.replace(vec![]);
+        let three = ask(cx, 3);
+        settle(cx);
+        assert_eq!(
+            state_of(cx, &w1),
+            (false, false),
+            "evicted and undrawn: freed"
+        );
+        assert_eq!(state_of(cx, &w2), (true, true), "cached: stays");
+
+        // Two is drawn by an avatar when the next ask evicts it: it stays until the avatar lets go.
+        let w3 = weak(&three);
+        wall.replace(vec![ask(cx, 2), three]);
+        settle(cx);
+        let _ = ask(cx, 3);
+        let _ = ask(cx, 1);
+        settle(cx);
+        assert_eq!(state_of(cx, &w2), (true, true), "evicted but drawn: stays");
+        wall.replace(vec![]);
+        settle(cx);
+        assert_eq!(state_of(cx, &w2), (false, false), "then freed");
+
+        // The client's release frees what its side held, once nothing draws it.
+        wall.replace(vec![ask(cx, 3)]);
+        settle(cx);
+        assert_eq!(state_of(cx, &w3), (true, true), "cached and drawn");
+        cx.update(|cx| release_serial(1, cx));
+        settle(cx);
+        assert_eq!(state_of(cx, &w3), (true, true), "released but drawn: stays");
+        wall.replace(vec![]);
+        settle(cx);
+        assert_eq!(state_of(cx, &w3), (false, false), "released and undrawn");
     }
 
     /// A Bot is neither asked for nor drawn with a picture, whatever the state holds.
