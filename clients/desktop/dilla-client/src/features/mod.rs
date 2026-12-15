@@ -4,6 +4,7 @@
 //! a line here.
 
 pub mod attachments;
+pub mod avatars;
 pub mod blocks;
 pub mod bot;
 pub mod bot_admin;

@@ -577,6 +577,9 @@ pub(crate) struct Inner {
     receiver: Arc<crate::features::history::receive::Receiver>,
     /// The soundboard's runtime: the play gate, the clip store, the catalogs' lifecycle (`features::soundboard`).
     soundboard: Arc<crate::features::soundboard::Runtime>,
+    /// The profile pictures' decrypted bytes (`features::avatars::cache`), read by the avatars handle (Task 5).
+    #[allow(dead_code)]
+    pictures: Arc<crate::features::avatars::cache::ImageCache>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -684,6 +687,15 @@ impl Client {
             .unwrap_or_else(|| {
                 log::warn!("soundboard: the clip store did not open; clips are kept in memory");
                 crate::features::soundboard::clips::ClipStore::memory()
+            });
+        // The profile pictures' decrypted bytes sit in the same store, on a connection of their own; a store that will
+        // not open one keeps them in memory for the session.
+        let picture_cache = crate::store::open_side_connection(&cfg, kc.as_ref())
+            .ok()
+            .and_then(|conn| crate::features::avatars::cache::ImageCache::open(conn).ok())
+            .unwrap_or_else(|| {
+                log::warn!("avatars: the picture cache did not open; pictures are kept in memory");
+                crate::features::avatars::cache::ImageCache::memory()
             });
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
@@ -822,6 +834,7 @@ impl Client {
             sharer: Arc::default(),
             receiver: Arc::default(),
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
+            pictures: Arc::new(picture_cache),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
