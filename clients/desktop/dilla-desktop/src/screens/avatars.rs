@@ -902,14 +902,19 @@ mod tests {
             (image.is_some(), drawn)
         };
         let weak = |p: &AvatarPicture| Arc::downgrade(&p.still);
+        // Whether the sweep passed the image to `drop_image` (the record is the id, read before it is dropped).
+        let freed =
+            |id: gpui::ImageId| dilla_desktop_ui::components::avatar::freed_images().contains(&id);
 
         // Two pictures drawn, then undrawn; the third's ask evicts the first, the least recently used.
         let (one, two) = (ask(cx, 1), ask(cx, 2));
         let (w1, w2) = (weak(&one), weak(&two));
+        let (i1, i2) = (one.still.id, two.still.id);
         wall.replace(vec![one, two]);
         settle(cx);
         assert_eq!(state_of(cx, &w1), (true, true), "drawn");
         assert_eq!(state_of(cx, &w2), (true, true), "drawn");
+        assert!(!freed(i1) && !freed(i2), "nothing freed yet");
         wall.replace(vec![]);
         let three = ask(cx, 3);
         settle(cx);
@@ -918,30 +923,40 @@ mod tests {
             (false, false),
             "evicted and undrawn: freed"
         );
+        assert!(freed(i1), "the evicted still went through drop_image");
+        assert!(!freed(i2), "the cached still did not");
         assert_eq!(state_of(cx, &w2), (true, true), "cached: stays");
 
         // Two is drawn by an avatar when the next ask evicts it: it stays until the avatar lets go.
-        let w3 = weak(&three);
+        let (w3, i3) = (weak(&three), three.still.id);
         wall.replace(vec![ask(cx, 2), three]);
         settle(cx);
         let _ = ask(cx, 3);
         let _ = ask(cx, 1);
         settle(cx);
         assert_eq!(state_of(cx, &w2), (true, true), "evicted but drawn: stays");
+        assert!(!freed(i2), "an evicted still an avatar draws is not freed");
         wall.replace(vec![]);
         settle(cx);
         assert_eq!(state_of(cx, &w2), (false, false), "then freed");
+        assert!(freed(i2), "freed once undrawn");
 
         // The client's release frees what its side held, once nothing draws it.
         wall.replace(vec![ask(cx, 3)]);
         settle(cx);
         assert_eq!(state_of(cx, &w3), (true, true), "cached and drawn");
+        assert!(!freed(i3), "cached: not freed");
         cx.update(|cx| release_serial(1, cx));
         settle(cx);
         assert_eq!(state_of(cx, &w3), (true, true), "released but drawn: stays");
+        assert!(!freed(i3), "released but drawn: not freed");
         wall.replace(vec![]);
         settle(cx);
         assert_eq!(state_of(cx, &w3), (false, false), "released and undrawn");
+        assert!(
+            freed(i3),
+            "the released client's still went through drop_image"
+        );
     }
 
     /// A Bot is neither asked for nor drawn with a picture, whatever the state holds.

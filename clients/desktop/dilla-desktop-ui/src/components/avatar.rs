@@ -175,6 +175,9 @@ pub fn shows_animation(
 thread_local! {
     /// Images the app let go whose GPU textures are still in a window's atlas, waiting for their last holder to drop them.
     static GRAVE: std::cell::RefCell<Vec<Arc<RenderImage>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The ids of every image [`sweep`] passed to `drop_image`, for the tests that check what left the GPU.
+    #[cfg(any(test, feature = "probe"))]
+    static FREED: std::cell::RefCell<Vec<gpui::ImageId>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether a [`sweep`] is already queued.
     static SWEEPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -208,9 +211,17 @@ pub fn sweep(cx: &mut App) {
             free
         });
         for image in free {
+            #[cfg(any(test, feature = "probe"))]
+            FREED.with(|f| f.borrow_mut().push(image.id));
             cx.drop_image(image, None);
         }
     });
+}
+
+/// The ids of the images [`sweep`] has freed from the GPU on this thread.
+#[cfg(any(test, feature = "probe"))]
+pub fn freed_images() -> Vec<gpui::ImageId> {
+    FREED.with(|f| f.borrow().clone())
 }
 
 /// The frames an avatar holds while its picture plays: when it lets go (the play ends, or the avatar leaves the screen) they
@@ -1022,21 +1033,25 @@ mod tests {
             play(n).upgrade().is_some_and(|f| in_atlas(cx, window, &f))
         };
         assert!(drawn(cx, 0), "the play's frames are drawn");
+        let first = play(0).upgrade().expect("live").id;
+        assert!(!freed_images().contains(&first), "not freed while playing");
         animate.set(Animate::OnHover);
         settle(cx, window);
-        settle(cx, window);
-        settle(cx, window);
-        // The sweep's `drop_image` was the last to hold them: they are gone, not just unreferenced by the avatar.
-
-        assert!(play(0).upgrade().is_none(), "the stopped play is freed");
+        // `drop_image` was called on them (the record of the sweep), and they are gone.
+        assert!(freed_images().contains(&first), "the stopped play is freed");
+        assert!(play(0).upgrade().is_none(), "and nobody holds them");
         assert!(in_atlas(cx, window, &pic.still), "the still stays");
         animate.set(Animate::Always);
         settle(cx, window);
         assert_eq!(made.borrow().len(), 2, "a new play builds new frames");
         assert!(drawn(cx, 1), "the second play is drawn");
+        let second = play(1).upgrade().expect("live").id;
+        assert_ne!(first, second);
+        assert!(!freed_images().contains(&second), "not freed while playing");
         animate.set(Animate::OnHover);
         settle(cx, window);
-        assert!(play(1).upgrade().is_none(), "and the second is freed");
+        assert!(freed_images().contains(&second), "and the second is freed");
+        assert!(!freed_images().contains(&pic.still.id), "never the still");
         assert!(in_atlas(cx, window, &pic.still), "the still stays");
     }
 
@@ -1072,14 +1087,18 @@ mod tests {
             frames.is_some_and(|f| in_atlas(cx, window, &f))
         };
         assert!(drawn(cx), "both play the one build");
+        let id = seen.borrow().upgrade().expect("live").id;
         a.set(Animate::OnHover);
         settle(cx, window);
         assert!(drawn(cx), "the other still plays them");
+        assert!(
+            !freed_images().contains(&id),
+            "held by the other: not freed"
+        );
         b.set(Animate::OnHover);
         settle(cx, window);
-        // Nobody holds them, and the sweep that freed their textures was the last to (the weak no longer upgrades).
         assert!(
-            seen.borrow().upgrade().is_none(),
+            freed_images().contains(&id),
             "the last to stop lets them go"
         );
     }
