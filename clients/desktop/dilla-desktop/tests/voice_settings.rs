@@ -965,6 +965,30 @@ fn keyboard_picks_a_server_device(cx: &mut gpui::TestAppContext) {
     assert_eq!(window::focused_name(cx).as_deref(), Some("Input device"));
 }
 
+/// The overlay switch and corner picked in the section are written to the device's prefs and read back from them.
+#[gpui::test]
+fn the_overlay_choices_are_kept_in_the_device_prefs(cx: &mut gpui::TestAppContext) {
+    use dilla_client::prefs::{OverlayCorner, OverlayPrefs, Prefs};
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = std::env::temp_dir().join(format!("dilla-overlay-prefs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (host, cx, _fake) = window::open(cx);
+    cx.update(|_, cx| dilla_desktop::screens::voice::keys::use_device(Prefs::app(&dir), cx));
+    let section = window::section(&host, cx);
+    assert!(!OverlayPrefs::on(&Prefs::app(&dir)));
+    section.update(cx, |s, cx| s.set_overlay_on(true, cx));
+    section.update(cx, |s, cx| {
+        s.set_overlay_corner(OverlayCorner::BottomRight, cx)
+    });
+    cx.run_until_parked();
+    let device = Prefs::app(&dir);
+    assert!(OverlayPrefs::on(&device));
+    assert_eq!(OverlayPrefs::corner(&device), OverlayCorner::BottomRight);
+    assert_eq!(section.read_with(cx, |s, _| s.error), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sound server's description can be long: its row keeps the whole text as its name and is drawn no wider than any
 /// other row of the list, the text cut inside. Task 4 review M1: the text's own box is pinned too, with a name longer
 /// than the list is wide.
@@ -1105,6 +1129,53 @@ mod parity {
     )]
     fn parity_voice_settings_mic_test_running() {
         check("mic-test-running");
+    }
+
+    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window. A GPUI-only golden.
+    fn overlay_shot(state: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+        let path = fixture(&format!("overlay-{state}"));
+        dilla_parity::screen::assert_native_screen(
+            &path,
+            &format!("voice-settings-overlay-{state}"),
+            prepare,
+        )
+        .unwrap_or_else(|e| {
+            panic!("voice-settings/overlay-{state} differs from its golden native/voice-settings-overlay-{state}: {e}")
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_off() {
+        overlay_shot("off", |_| {});
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_on() {
+        overlay_shot("on", |app| {
+            app.click("voice-overlay");
+            app.wait_idle();
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_unavailable() {
+        overlay_shot("unavailable", |app| {
+            let reply = app.request("overlay-support no-layer-shell");
+            assert_eq!(reply, "ok", "overlay-support: {reply}");
+            app.wait_idle();
+        });
     }
 
     #[test]

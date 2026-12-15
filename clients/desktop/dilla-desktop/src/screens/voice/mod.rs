@@ -54,6 +54,9 @@ const OWN_CODEC: (&str, &str) = ("opus", "48");
 /// `.d-call-stage__where`'s line height (CallStage.css:102 `line-height: 1.3`): fixed, at every density.
 const BAR_LINE: f32 = 1.3;
 
+/// A person row's gap between the avatar and the name; the voice overlay's rows use it too.
+pub const PERSON_GAP: f32 = m::PERSON_GAP;
+
 /// The area's sizes, logical px, named after the packages/ui CSS they come from (R21: no literal `px(..)` in screens).
 mod m {
     /// VoiceChannelRow.css `__people`: indented 30px under the row, 8px off the right.
@@ -632,6 +635,18 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     // A call never outlives its window (it is left above), so with the last window gone system-wide shortcuts stop
     // observing until a window opens again (#161, I3).
     crate::native::global_keys::refresh(cx);
+}
+
+/// The window whose call this device is in (connected, with a channel): the call the voice overlay shows. One call per
+/// device, so there is at most one.
+pub fn live_call_window(cx: &App) -> Option<WindowId> {
+    cx.try_global::<VoiceAreas>()?
+        .windows
+        .iter()
+        .find(|(_, u)| {
+            u.state.voice.call.phase == CallPhase::In && u.state.voice.call.channel.is_some()
+        })
+        .map(|(w, _)| *w)
 }
 
 /// Whether a window has a voice area (an open window of the app): system-wide shortcuts observe only then.
@@ -1310,6 +1325,7 @@ pub fn simulate(
     }
     let next = ui.sim.over(ui.state.clone());
     ui.take_state(next);
+    crate::screens::overlay::controller::OverlayController::sync(cx);
     Ok(())
 }
 
@@ -1530,6 +1546,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     follow_afk(window, cx);
     follow_notice(window, cx);
+    // The overlay follows the call's phase and who speaks in it.
+    crate::screens::overlay::controller::OverlayController::sync(cx);
 }
 
 /// Task 12: an AFK move's notice shows once. It clears when this device joins a call and when the person comes back
@@ -1818,7 +1836,7 @@ pub fn name_of(state: &AppState, channel: Option<&Channel>, user: UserId) -> Str
         .unwrap_or_else(|| user.hex()[..8].to_owned())
 }
 
-fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
+pub fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
     channel
         .and_then(|c| state.members.get(&c.community_id))
         .and_then(|m| m.iter().find(|m| m.user_id == user))
@@ -2000,6 +2018,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
             })
             .collect();
     }
+    let speaking = speaking_users(state, channel.id);
     let mut out: Vec<(UserId, Vec<&VoiceParticipant>)> = Vec::new();
     for p in state.voice.participants(channel.id) {
         match out.iter_mut().find(|(u, _)| *u == p.user_id) {
@@ -2016,9 +2035,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
             deafened: devices.iter().all(|d| d.deafened()),
             video: devices.iter().any(|d| d.video()),
             screen: devices.iter().any(|d| d.screen()),
-            speaking: devices
-                .iter()
-                .any(|d| state.voice.speaking.contains(&d.device_id)),
+            speaking: speaking.contains(&user),
             moderated: dilla_client::features::voice_moderation::moderated(
                 state,
                 channel.community_id,
@@ -3163,18 +3180,51 @@ pub fn focus_first_person(channel: ChannelId, window: &mut Window, cx: &mut App)
     }
 }
 
+/// A person's avatar as the voice list draws it: the voice size, the speaking ring while `speaking`, a rounded square for
+/// a bot. The voice overlay draws the same.
+pub fn person_avatar(id: ElementId, name: gpui::SharedString, bot: bool, speaking: bool) -> Avatar {
+    Avatar::new(id, name)
+        .size(AvatarSize::Voice)
+        .speaking(speaking)
+        .shape(if bot {
+            AvatarShape::Bot
+        } else {
+            AvatarShape::Circle
+        })
+}
+
+/// The user of `device` in `channel`'s call, `None` while that call does not list it.
+fn user_in(state: &AppState, channel: ChannelId, device: DeviceId) -> Option<UserId> {
+    state
+        .voice
+        .participants(channel)
+        .iter()
+        .find(|p| p.device_id == device)
+        .map(|p| p.user_id)
+}
+
+/// The user of `device` in this device's call, `None` while the call does not list it.
+pub fn user_of(state: &AppState, device: DeviceId) -> Option<UserId> {
+    user_in(state, state.voice.call.channel?, device)
+}
+
+/// The people of `channel`'s call heard speaking: a person speaks while any of their devices does.
+pub fn speaking_users(state: &AppState, channel: ChannelId) -> std::collections::BTreeSet<UserId> {
+    state
+        .voice
+        .speaking
+        .iter()
+        .filter_map(|d| user_in(state, channel, *d))
+        .collect()
+}
+
 fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
-    let avatar = Avatar::new(
+    let avatar = person_avatar(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
-        p.name.clone(),
-    )
-    .size(AvatarSize::Voice)
-    .speaking(p.speaking)
-    .shape(if p.bot {
-        AvatarShape::Bot
-    } else {
-        AvatarShape::Circle
-    });
+        p.name.clone().into(),
+        p.bot,
+        p.speaking,
+    );
     // Speaking is only a ring on the avatar: 2px of the sidebar, then 1.5px of --ok.
     // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
     let marker = moderator_marker_element(

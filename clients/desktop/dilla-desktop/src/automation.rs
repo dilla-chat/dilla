@@ -39,6 +39,11 @@
 //! connection <status>     -> ok | err <why>                     (a fixture's shell takes the gateway status `reconnecting` (the
 //!                                                                link dropped: the banner "Offline. Reconnecting…"),
 //!                                                                `connecting` or `online`: the `offline` step's GPUI side)
+//! overlay-support <which> -> ok | err <why>                     (Settings › Voice's view of the overlay's support: `available`,
+//!                                                                `no-layer-shell` or `no-x11`)
+//! overlay-sim <what>      -> ok | err <why>                     (the overlay's view, scripted, in a plain window the session
+//!                                                                follows: `two`, `long`, `ten`, `fade` or `two-bottom-right`,
+//!                                                                `screens::overlay::simulate`)
 //! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
@@ -1598,6 +1603,44 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Ok(Ok(())) => "ok".to_owned(),
                 Ok(Err(why)) => format!("err {why}"),
                 Err(e) => format!("err {e}"),
+            }
+        }
+        // Tests: what the overlay's support is, as Settings › Voice reads it (`available`, `no-layer-shell`, `no-x11`).
+        (Some("overlay-support"), Some(which), None) => {
+            use crate::screens::overlay::OverlaySupport;
+            use crate::screens::overlay::controller::{NO_LAYER_SHELL, NO_X11};
+            let support = match which {
+                "available" => OverlaySupport::Available,
+                "no-layer-shell" => OverlaySupport::Unavailable(NO_LAYER_SHELL),
+                "no-x11" => OverlaySupport::Unavailable(NO_X11),
+                other => return Some(format!("err unknown overlay support `{other}`")),
+            };
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, _: &mut Window, cx: &mut App| {
+                    cx.set_global(support);
+                    cx.refresh_windows();
+                });
+            session.frame();
+            match done {
+                Ok(()) => "ok".to_owned(),
+                Err(e) => format!("err {e}"),
+            }
+        }
+        // Tests: the overlay's view, scripted, in a plain window of its own that the session follows.
+        (Some("overlay-sim"), Some(what), None) => {
+            let from = session.window();
+            let opened = session
+                .cx
+                .update(|cx| crate::screens::overlay::simulate(what, cx));
+            match opened {
+                Ok(to) => {
+                    handed_over(from, to);
+                    session.frame();
+                    "ok".to_owned()
+                }
+                Err(why) => format!("err {why}"),
             }
         }
         (Some("rest"), None, None) => {

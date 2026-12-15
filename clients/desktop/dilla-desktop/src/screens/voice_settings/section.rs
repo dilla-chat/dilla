@@ -15,6 +15,7 @@ use std::time::Duration;
 use dilla_client::features::voice_prefs::ptt::{self, Capture, HeldModifiers};
 use dilla_client::features::voice_prefs::values::NoisePreference as Noise;
 use dilla_client::features::voice_prefs::{InputMode, Setting, VoiceError, VoiceValues};
+use dilla_client::prefs::{OverlayCorner, OverlayPrefs};
 use dilla_client::state::AppState;
 use dilla_client::state::voice_prefs::{
     AudioDevices, AudioNotice, MicTestState, Processor, ProcessorNote, VoicePrefsState,
@@ -41,6 +42,7 @@ use super::{
     INPUT_RESET, MIC_SWITCHED, OUTPUT_RESET, SPEAKER_LOST, SPEAKER_SWITCHED, audio_host,
     audio_host_is_set, sounds,
 };
+use crate::screens::overlay::OverlaySupport;
 use crate::screens::user_settings::keyboard;
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
 use crate::slots::SlotCx;
@@ -92,6 +94,9 @@ pub struct VoiceSection {
     pub handles: Handles,
     /// Whether a call holds the microphone ([`dilla_client::features::voice_prefs::in_call`]; a test injects its own).
     pub in_call: fn(&AppState) -> bool,
+    /// The overlay switch and corner (the device's prefs, [`OverlayPrefs`]; a window without them keeps them here).
+    overlay_on: bool,
+    overlay_corner: OverlayCorner,
 }
 
 fn code_of(e: &VoiceError) -> &'static str {
@@ -141,9 +146,17 @@ impl VoiceSection {
             release: cx.focus_handle().tab_stop(true),
             capture: cx.focus_handle().tab_stop(true),
         };
+        let device = voice_keys::device(cx);
+        let overlay_on = device.as_ref().is_some_and(OverlayPrefs::on);
+        let overlay_corner = device
+            .as_ref()
+            .map(OverlayPrefs::corner)
+            .unwrap_or_default();
         Self {
             ctx,
             local,
+            overlay_on,
+            overlay_corner,
             capturing: false,
             refused: None,
             capture_token: None,
@@ -155,6 +168,33 @@ impl VoiceSection {
             handles,
             in_call: dilla_client::features::voice_prefs::in_call,
         }
+    }
+
+    /// The overlay switch: kept in the device's prefs, then drawn again. A write that fails leaves the switch where it
+    /// was and raises the section's error line, as the other settings do.
+    pub fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        match voice_keys::device(cx).map(|device| OverlayPrefs::set_on(&device, on)) {
+            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
+            _ => {
+                self.overlay_on = on;
+                self.error = None;
+                crate::screens::overlay::controller::OverlayController::sync(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The overlay's corner: kept in the device's prefs, then drawn again (a failed write: as [`Self::set_overlay_on`]).
+    pub fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) {
+        match voice_keys::device(cx).map(|device| OverlayPrefs::set_corner(&device, corner)) {
+            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
+            _ => {
+                self.overlay_corner = corner;
+                self.error = None;
+                crate::screens::overlay::controller::OverlayController::sync(cx);
+            }
+        }
+        cx.notify();
     }
 
     fn in_call(&self) -> bool {
@@ -894,12 +934,77 @@ impl Render for VoiceSection {
                 tracked_box("voice-agc", agc),
             ));
 
+        // ---- Overlay
+        let support = OverlaySupport::of(cx);
+        let available = support == OverlaySupport::Available;
+        let overlay_on = available && self.overlay_on;
+        let overlay_toggle = {
+            let me = me.clone();
+            Toggle::new(
+                "voice-overlay-switch",
+                t("signalSettings.voice.overlayShow"),
+                overlay_on,
+            )
+            .show_label(false)
+            .fit(Fit::Tight)
+            .disabled(!available)
+            .on_change(move |on, _, cx| {
+                me.update(cx, |this, cx| this.set_overlay_on(on, cx));
+            })
+        };
+        let overlay_help = match support {
+            OverlaySupport::Available => t("signalSettings.voice.overlayHelp"),
+            OverlaySupport::Unavailable(key) => t(key),
+        };
+        let mut overlay_group = layout::group()
+            .child(layout::heading(t("signalSettings.voice.overlay")))
+            .child(layout::switch_row(
+                t("signalSettings.voice.overlayShow"),
+                overlay_help,
+                tracked_box("voice-overlay", overlay_toggle),
+            ));
+        if overlay_on {
+            let corners = [
+                (
+                    OverlayCorner::TopLeft,
+                    t("signalSettings.voice.overlayCorner.topLeft"),
+                ),
+                (
+                    OverlayCorner::TopRight,
+                    t("signalSettings.voice.overlayCorner.topRight"),
+                ),
+                (
+                    OverlayCorner::BottomLeft,
+                    t("signalSettings.voice.overlayCorner.bottomLeft"),
+                ),
+                (
+                    OverlayCorner::BottomRight,
+                    t("signalSettings.voice.overlayCorner.bottomRight"),
+                ),
+            ];
+            let pairs: Vec<(&str, &str)> = corners.iter().map(|(c, l)| (c.as_str(), *l)).collect();
+            let corner = {
+                let me = me.clone();
+                Segmented::new("voice-overlay-corner", &pairs, self.overlay_corner.as_str())
+                    .label(t("signalSettings.voice.overlayCornerLabel"))
+                    .on_change(move |picked, _, cx| {
+                        let corner = OverlayCorner::parse(picked).unwrap_or_default();
+                        me.update(cx, |this, cx| this.set_overlay_corner(corner, cx));
+                    })
+            };
+            overlay_group = overlay_group.child(layout::control_row(
+                layout::row_label(t("signalSettings.voice.overlayCornerLabel"), None),
+                tracked_box("voice-overlay-corner", corner),
+            ));
+        }
+
         let mut section = layout::page().child(page).child(
             layout::panel()
                 .child(devices_group)
                 .child(test_group)
                 .child(mode_group)
-                .child(processing_group),
+                .child(processing_group)
+                .child(overlay_group),
         );
         // The status line under the groups: what the microphone test runs on and why it fell back.
         if let Some(line) = processor_line(&test) {

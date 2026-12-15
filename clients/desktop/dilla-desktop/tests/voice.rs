@@ -5373,6 +5373,40 @@ fn native_soundboard_long_name() {
     .unwrap_or_else(|e| panic!("native/soundboard-long-name differs from its golden shot: {e}"));
 }
 
+/// Voice overlay Task 2: the overlay's view in a plain test window (the platform window is Task 3's), one golden per
+/// state: two speakers, a 60-character name cut with an ellipsis, ten speakers (seven rows and "+3"), a row half faded
+/// and two speakers anchored at the bottom right (rows grow upward). Nobody speaking draws nothing: asserted on the live
+/// overlay (`overlay_window::nobody_speaking_draws_no_row`), not by a golden.
+macro_rules! native_overlay {
+    ($($test:ident => $what:literal, $golden:literal),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            dilla_parity::screen::assert_native_screen(
+                &parity_fixture("overlay"),
+                $golden,
+                |driver| {
+                    let reply = driver.request(concat!("overlay-sim ", $what));
+                    assert_eq!(reply, "ok", "overlay-sim {}: {reply}", $what);
+                    driver.wait_idle();
+                },
+            )
+            .unwrap_or_else(|e| panic!("native/{} differs from its golden shot: {e}", $golden));
+        }
+    )*};
+}
+
+native_overlay! {
+    native_overlay_two => "two", "overlay-two",
+    native_overlay_long_name => "long", "overlay-long-name",
+    native_overlay_overflow => "ten", "overlay-overflow",
+    native_overlay_fade => "fade", "overlay-fade",
+    native_overlay_bottom_right => "two-bottom-right", "overlay-bottom-right",
+}
+
 /// Soundboard plan Task 12: the add dialog's second step (a twelve-second file chosen, its selection trimmed to 2.4 s to
 /// 6.0 s, the icon and name beside it), beside the design's `voice-panel/png/add-sound.png` "2 - Trim, icon and name".
 #[test]
@@ -6533,4 +6567,427 @@ fn the_compact_row_stays_clear_of_its_controls_at_the_narrowest_sidebar(cx: &mut
     assert_eq!(f32::from(music.size.height), 58.0);
     let dock = vcx.debug_bounds("voice-dock").expect("the panel");
     assert_eq!(f32::from(dock.size.height), 153.0);
+}
+
+// ---- the overlay's controller and window (voice overlay Task 3) ------------------------------------------------------
+
+/// The overlay's controller over the test platform: the overlay window opens as a plain PopUp window
+/// (`TestOverlayWindow`), so it runs headless. Focus is the test platform's own (`activate_window`,
+/// `deactivate_window`); no window is active until a test activates one.
+mod overlay_window {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use dilla_client::prefs::{OverlayPrefs, Prefs};
+    use dilla_client::state::{AppState, DeviceId, UserId};
+    use dilla_desktop::screens::overlay::OverlaySupport;
+    use dilla_desktop::screens::overlay::controller::{
+        NO_LAYER_SHELL, OverlayController, TestOverlayWindow, follow_activation,
+    };
+    use dilla_desktop::screens::voice;
+    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    /// A device data root of its own, with the overlay switched on (`on`), and the overlay window opened as `how`.
+    fn device(cx: &mut TestAppContext, how: TestOverlayWindow, on: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dilla-overlay-controller-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        cx.update(|cx| {
+            dilla_desktop::install(cx);
+            voice::keys::use_device(Prefs::app(&dir), cx);
+            OverlayPrefs::set_on(&voice::keys::device(cx).unwrap(), on).unwrap();
+            cx.set_global(how);
+        });
+        dir
+    }
+
+    /// The workspace's stand-in: a window whose call is `s`, telling the controller of its focus as the app's windows do.
+    fn host(cx: &mut TestAppContext, s: Arc<AppState>) -> &mut VisualTestContext {
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            follow_activation(window, cx);
+            super::Host
+        });
+        vcx.update(|window, cx| voice::sync(voice::wid(window), s, None, cx));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    fn handle_of(vcx: &mut VisualTestContext) -> AnyWindowHandle {
+        vcx.update(|window, _| window.window_handle())
+    }
+
+    /// The manager window (the instances list): a window of the app with no voice area.
+    fn manager(cx: &mut TestAppContext, dir: &Path) -> AnyWindowHandle {
+        use dilla_client::keychain::MemoryKeychain;
+        let launch =
+            dilla_desktop::Launch::live(Some(dir.join("root")), Arc::new(MemoryKeychain::new()));
+        let handle = cx.update(|cx| {
+            dilla_desktop::windows::open_manager(cx, &launch, false).expect("the manager opens")
+        });
+        cx.run_until_parked();
+        handle.into()
+    }
+
+    fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn overlay_open(cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            let Some(handle) = OverlayController::window(cx) else {
+                return false;
+            };
+            assert!(
+                cx.windows()
+                    .iter()
+                    .any(|w| w.window_id() == handle.window_id()),
+                "the controller's overlay is an open window"
+            );
+            true
+        })
+    }
+
+    fn attempts(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| OverlayController::attempts(cx))
+    }
+
+    /// The rows the overlay drew last, each with whether it is fading.
+    fn drawn(cx: &mut TestAppContext) -> Vec<(UserId, bool)> {
+        cx.update(|cx| {
+            let handle = OverlayController::window(cx).expect("the overlay");
+            handle
+                .read_with(cx, |v, _| {
+                    v.drawn()
+                        .iter()
+                        .map(|r| (r.user, r.fading.is_some()))
+                        .collect()
+                })
+                .unwrap()
+        })
+    }
+
+    /// The bounds of the overlay's first row, as its window last drew it.
+    fn row_bounds(cx: &mut TestAppContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let handle = cx
+            .update(|cx| OverlayController::window(cx))
+            .expect("the overlay");
+        let mut ocx = VisualTestContext::from_window(handle.into(), cx);
+        ocx.run_until_parked();
+        ocx.debug_bounds("overlay-row")
+    }
+
+    /// `s` with nobody heard speaking.
+    fn silent(s: &Arc<AppState>) -> Arc<AppState> {
+        let mut s = (**s).clone();
+        s.voice.speaking.clear();
+        Arc::new(s)
+    }
+
+    #[gpui::test]
+    fn overlay_opens_when_unfocused_in_call_and_closes_on_focus(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        let main = handle_of(host(cx, super::state(3)));
+        assert!(
+            overlay_open(cx),
+            "in a call, nothing focused: the overlay shows"
+        );
+        assert_eq!(cx.windows().len(), 2);
+        activate(main, cx);
+        assert!(!overlay_open(cx), "the app has the focus: it is gone");
+        assert_eq!(cx.windows().len(), 1);
+        VisualTestContext::from_window(main, cx).deactivate_window();
+        assert!(overlay_open(cx), "unfocused again: it shows");
+        activate(main, cx);
+        assert!(!overlay_open(cx));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Important 1 (review): a window of the app without a voice area (here the manager) hides the overlay too.
+    #[gpui::test]
+    fn focusing_the_manager_hides_the_overlay(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        host(cx, super::state(3));
+        assert!(overlay_open(cx), "the workspace's call, nothing focused");
+        let manager = manager(cx, &dir);
+        activate(manager, cx);
+        assert!(
+            !overlay_open(cx),
+            "the manager is in front: no overlay over it"
+        );
+        VisualTestContext::from_window(manager, cx).deactivate_window();
+        assert!(
+            overlay_open(cx),
+            "no window of the app in front: it shows again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Focus moving between windows of the app never opens the overlay, not even for the moment no window is in front.
+    #[gpui::test]
+    fn moving_focus_between_dilla_windows_never_flashes_the_overlay(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, false);
+        let main = handle_of(host(cx, super::state(3)));
+        let manager = manager(cx, &dir);
+        // The moment between a deactivation and the next activation: the controller is told while no window of the
+        // app is in front (none is active yet here), and one comes to the front in a later update, before the next
+        // tick. The open waits for that tick, and then sees the window in front. (The test platform's own deactivation
+        // always runs the executor, so the moment is made this way.)
+        cx.update(|cx| {
+            OverlayPrefs::set_on(&voice::keys::device(cx).unwrap(), true).unwrap();
+            OverlayController::sync(cx);
+        });
+        cx.update(|cx| {
+            main.update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+        cx.run_until_parked();
+        assert_eq!(attempts(cx), 0, "no open for the moment in between");
+        assert!(!overlay_open(cx));
+        // From one window of the app to the other and back: nothing opens.
+        activate(manager, cx);
+        activate(main, cx);
+        assert_eq!(attempts(cx), 0);
+        assert!(!overlay_open(cx));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn turning_the_setting_off_closes_the_overlay_at_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        host(cx, super::state(3));
+        assert!(overlay_open(cx));
+        // What Settings › Voice's switch does: the device's prefs, then the controller.
+        cx.update(|cx| {
+            OverlayPrefs::set_on(&voice::keys::device(cx).unwrap(), false).unwrap();
+            OverlayController::sync(cx);
+        });
+        assert!(!overlay_open(cx), "closed in the same update");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn leaving_the_call_clears_the_overlay_at_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        let s = super::state(3);
+        let vcx = host(cx, s.clone());
+        assert_eq!(
+            drawn(vcx),
+            vec![(UserId([2; 16]), false)],
+            "person 2 speaks"
+        );
+        // Person 2 stops: the overlay draws again at once, and the row starts to fade.
+        super::put(vcx, silent(&s));
+        assert_eq!(drawn(vcx), vec![(UserId([2; 16]), true)], "the row fades");
+        // The call ends while it fades: no overlay window, at once.
+        vcx.update(|window, cx| voice::sync(voice::wid(window), super::ended(&s), None, cx));
+        assert!(!overlay_open(vcx));
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nobody speaking draws nothing: no row, no box (this replaces Task 2's empty golden).
+    #[gpui::test]
+    fn nobody_speaking_draws_no_row(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        host(cx, silent(&super::state(3)));
+        assert!(
+            overlay_open(cx),
+            "in a call, unfocused: the overlay window is up"
+        );
+        assert!(drawn(cx).is_empty());
+        assert_eq!(row_bounds(cx), None, "no row element is drawn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A person speaking from two devices is one row, as in the voice list.
+    #[gpui::test]
+    fn overlay_shows_two_devices_of_one_person_as_one_row(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        let mut s = (*super::state(3)).clone();
+        let channel = super::VOICE;
+        let mut people = s.voice.participants(channel).to_vec();
+        let mut second = people[2].clone();
+        second.device_id = DeviceId([150; 16]);
+        people.push(second);
+        s.voice.place(channel, Some(channel.0), people);
+        s.voice.speaking.insert(DeviceId([150; 16]));
+        host(cx, Arc::new(s));
+        assert_eq!(drawn(cx), vec![(UserId([2; 16]), false)]);
+        assert!(row_bounds(cx).is_some(), "the row is drawn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn overlay_no_layer_shell_marks_unavailable_once(cx: &mut TestAppContext) {
+        let dir = device(cx, TestOverlayWindow::NoLayerShell, true);
+        let main = handle_of(host(cx, super::state(3)));
+        assert!(!overlay_open(cx));
+        assert_eq!(
+            cx.update(|cx| OverlaySupport::of(cx)),
+            OverlaySupport::Unavailable(NO_LAYER_SHELL)
+        );
+        assert_eq!(attempts(cx), 1);
+        activate(main, cx);
+        VisualTestContext::from_window(main, cx).deactivate_window();
+        cx.update(OverlayController::sync);
+        cx.run_until_parked();
+        assert_eq!(attempts(cx), 1, "never asked again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The overlay never keeps the app open: closing the last window of the app with the overlay up takes the same path
+    /// as without it (here the manager's: the app quits), and no window is left.
+    #[gpui::test]
+    fn closing_the_last_window_with_the_overlay_open_quits_as_before(cx: &mut TestAppContext) {
+        use dilla_desktop::native::NativeShell;
+
+        let dir = device(cx, TestOverlayWindow::PopUp, true);
+        let main = manager(cx, &dir);
+        // The window holds a call and has no focus: the overlay shows.
+        cx.update(|cx| voice::sync(main.window_id(), super::state(3), None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "the window and the overlay");
+        assert!(overlay_open(cx));
+        main.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "no window is left");
+        assert!(cx.update(|cx| NativeShell::is_quitting(cx)), "the app quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Final review I1: closing the last window of an instance while it is not focused (the overlay is up: the taskbar's
+    /// "Close window") falls back as it does without the overlay. The client goes on in the background, the manager
+    /// takes the window's place and the app does not quit. The overlay closes after that fallback, never as the app's
+    /// last window: GPUI quits the app on Linux and Windows the moment its last window closes, from inside that close,
+    /// before the manager could open (`OverlayController::emptied` counts such a close; the test platform's quit does
+    /// nothing). Against a real dillad.
+    #[gpui::test]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    fn closing_the_last_window_with_the_overlay_up_falls_back_like_without_it(
+        cx: &mut TestAppContext,
+    ) {
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        use dilla_desktop::native::NativeShell;
+        use dilla_desktop::screens::instances::ManagerView;
+        use dilla_desktop::{AppView, Launch, windows};
+
+        let tag = "t-overlay-close";
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let media = super::media_slot();
+        let (_host, alice, voice_channel) = rt.block_on(async {
+            let host =
+                tokio::task::spawn_blocking(move || super::call_world::start_host_reachable(tag))
+                    .await
+                    .unwrap();
+            let invite = host.invites.last().unwrap().clone();
+            let alice = super::call_world::sign_up(&host, &invite, "alice", tag).await;
+            tokio::task::spawn_blocking(move || {
+                let (_, v) = super::call_world::voice_community(&host, &alice, &[]);
+                super::call_world::clear_session(&alice);
+                (host, alice, super::ChannelId(v))
+            })
+            .await
+            .unwrap()
+        });
+        let root = alice
+            .cfg
+            .data_dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .to_path_buf();
+        // The overlay is on in this device's prefs (the instance window reads them from the data root).
+        OverlayPrefs::set_on(&Prefs::app(&root), true).unwrap();
+        let launch = Launch::live(Some(root), alice.kc.clone());
+        cx.update(|cx| {
+            dilla_desktop::install(cx);
+            cx.set_global(TestOverlayWindow::PopUp);
+        });
+        cx.executor().allow_parking();
+        cx.update(|cx| windows::open_instance(cx, &launch, alice.cfg.clone(), None, false))
+            .expect("the instance window opens");
+        let id = alice.cfg.id;
+        let deadline = Instant::now() + super::CALL_WAIT;
+        let (client, window) = loop {
+            cx.run_until_parked();
+            let shell = cx
+                .windows()
+                .iter()
+                .filter_map(|w| w.downcast::<AppView>())
+                .find(|w| {
+                    w.read_with(cx, |v, _| v.screen_name() == "shell")
+                        .unwrap_or(false)
+                });
+            if let (Some(w), Some(c)) = (shell, cx.update(|cx| windows::running_client(cx, id))) {
+                break (c, AnyWindowHandle::from(w));
+            }
+            assert!(Instant::now() < deadline, "the shell showed");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "the instance's window only");
+        super::pump(cx, &rt, &client, "the voice channel is listed", |s| {
+            s.channel(voice_channel).is_some()
+        });
+        cx.update(|cx| voice::join(voice_channel, window.window_id(), cx));
+        super::pump(cx, &rt, &client, "alice is in the call", |s| {
+            s.voice.call.phase == super::CallPhase::In
+        });
+
+        // The window has no focus: the overlay shows over the call.
+        VisualTestContext::from_window(window, cx).deactivate_window();
+        cx.update(OverlayController::sync);
+        cx.run_until_parked();
+        assert!(overlay_open(cx), "the overlay is up");
+        assert_eq!(cx.windows().len(), 2, "the window and the overlay");
+
+        // Closed while unfocused.
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| OverlayController::emptied(cx)),
+            0,
+            "the overlay never closed as the app's last window (GPUI would have quit the app there)"
+        );
+        let again = cx
+            .update(|cx| windows::running_client(cx, id))
+            .expect("the client survives its window");
+        assert!(Rc::ptr_eq(&client, &again));
+        assert!(!overlay_open(cx), "the overlay went with the call");
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "the manager takes the window's place"
+        );
+        assert!(
+            cx.windows()[0].downcast::<ManagerView>().is_some(),
+            "the window left is the manager"
+        );
+        assert!(
+            !cx.update(|cx| NativeShell::is_quitting(cx)),
+            "the app did not quit"
+        );
+        drop((client, again));
+        cx.update(windows::release_all);
+        drop(media);
+    }
 }

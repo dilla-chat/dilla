@@ -223,7 +223,7 @@ and **mute** closes it at once. While push to talk is in force the call panel sa
 ![Settings → Voice: the input and output devices with their volumes, the mic test with Let’s check, its meter and
 threshold line, Set sensitivity automatically, Input mode and Noise suppression](screenshots/voice-settings-section.png)
 
-Settings → Voice has four groups:
+Settings → Voice has five groups:
 
 - **Devices**: **Input device** and **Output device** ("System default" unless you pick one), each with its **Volume**
   (0 to 200 %, 100 % unless you change it). The input volume is applied on this device before your voice is encrypted;
@@ -260,6 +260,43 @@ Settings → Voice has four groups:
   control** ("Evens out loud and quiet speech") are on unless you turn them off; a switch the system cannot apply is not
   shown. A change during a call applies at once: the microphone is captured again on the same connection, and the
   others notice nothing but the difference.
+- **Overlay**: **Show who’s speaking over other apps** and its **Corner**, off until you turn it on (see "Who's
+  speaking, over your game" below).
+
+## Who's speaking, over your game
+
+![Two people speaking, Ada and Mira, shown as a small panel over another app: each has their avatar with a green ring
+and their name](screenshots/voice-overlay.png)
+
+The overlay is a small panel that shows who is speaking in your call while you play a game or use another app. It is
+watch-only: it has no buttons and takes no input, so you mute, deafen or leave from Dilla itself.
+
+It shows the people who are speaking the same way the voice list does: their avatar with the green speaking ring, and
+their name. It has no level bars. Someone who talks from two devices shows once. Up to 8 people fit; if more are
+speaking, the last row reads "+N" with how many more there are. A row fades out about half a second after the person
+stops speaking.
+
+It shows only while you are in a call, the setting is on, and no Dilla window is in front. A Dilla window is the main
+window, the server manager or a picture-in-picture video. It hides the moment you focus any Dilla window, when you leave
+the call, and when you turn the setting off.
+
+It is off until you turn it on, and the setting belongs to this device: turning it on on one computer does not turn it on
+on another. To turn it on, open **Settings → Voice** and find **Overlay**. Switch on **Show who’s speaking over other apps**, then
+pick a corner under **Corner**: Top left (the default), Top right, Bottom left or Bottom right. The help line under the
+switch says: "Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees your whole
+screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
+off first.
+
+![Settings → Voice with Overlay on: the switch Show who’s speaking over other apps, and Corner set to Top left](screenshots/voice-settings-overlay.png)
+
+Where it works:
+
+- **Linux**: on KDE Plasma, Hyprland and Sway, in a Wayland session. It does not work on GNOME, because GNOME does not
+  let apps draw over other windows, and it does not work in an X11 session. Where it is not available, the switch says
+  why: "Not available on this desktop: it doesn’t let apps draw over other windows (GNOME doesn’t). KDE Plasma, Hyprland
+  and Sway do." or "Not available in an X11 session. Log in to a Wayland session to use it."
+- **Windows**: over windowed and borderless games. It does not show over a game in exclusive fullscreen.
+- **macOS**: over other apps, including apps in full screen.
 
 ## Camera and screen
 
@@ -576,3 +613,4 @@ more than a moment, ask the missing person to leave and join again.
   share you still hear them until you use **Mute for me**, and unblocking does not undo that mute.
 - A moderator's server mute and deafen work in community voice channels only, not in direct-message calls.
 - Sounds cannot be renamed, or given a new icon, yet: remove one and add it again.
+- The overlay does not run on GNOME or in an X11 session, and on Windows it does not show over exclusive fullscreen games.

@@ -35,6 +35,8 @@ url = "2"
 # Text selection: grapheme and word bounds (already in the lock).
 unicode-segmentation = "1.13.3"
 zeroize = "1"
+# The voice overlay's window error (screens/overlay/platform.rs): what `open_window` fails with. Already in the lock (gpui).
+anyhow = "1"
 # Task 19: the Voice section's device, microphone-test and sound threads log what they could not do (already in the lock through dilla-media).
 log = "0.4"
 # Message times, log timestamps and the updater feed's dates, in the local zone. Only what is used: `tz-system` finds the OS
