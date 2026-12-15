@@ -5373,6 +5373,40 @@ fn native_soundboard_long_name() {
     .unwrap_or_else(|e| panic!("native/soundboard-long-name differs from its golden shot: {e}"));
 }
 
+/// Voice overlay Task 2: the overlay's view in a plain test window (the platform window is Task 3's), one golden per
+/// state: two speakers, a 60-character name cut with an ellipsis, ten speakers (seven rows and "+3"), a row half faded,
+/// nobody (nothing drawn by the overlay), and two speakers anchored at the bottom right (rows grow upward).
+macro_rules! native_overlay {
+    ($($test:ident => $what:literal, $golden:literal),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            dilla_parity::screen::assert_native_screen(
+                &parity_fixture("overlay"),
+                $golden,
+                |driver| {
+                    let reply = driver.request(concat!("overlay-sim ", $what));
+                    assert_eq!(reply, "ok", "overlay-sim {}: {reply}", $what);
+                    driver.wait_idle();
+                },
+            )
+            .unwrap_or_else(|e| panic!("native/{} differs from its golden shot: {e}", $golden));
+        }
+    )*};
+}
+
+native_overlay! {
+    native_overlay_two => "two", "overlay-two",
+    native_overlay_long_name => "long", "overlay-long-name",
+    native_overlay_overflow => "ten", "overlay-overflow",
+    native_overlay_fade => "fade", "overlay-fade",
+    native_overlay_empty => "empty", "overlay-empty",
+    native_overlay_bottom_right => "two-bottom-right", "overlay-bottom-right",
+}
+
 /// Soundboard plan Task 12: the add dialog's second step (a twelve-second file chosen, its selection trimmed to 2.4 s to
 /// 6.0 s, the icon and name beside it), beside the design's `voice-panel/png/add-sound.png` "2 - Trim, icon and name".
 #[test]

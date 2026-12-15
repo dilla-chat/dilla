@@ -1626,6 +1626,21 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        // Tests: the overlay's view, scripted, in a plain window of its own that the session follows.
+        (Some("overlay-sim"), Some(what), None) => {
+            let from = session.window();
+            let opened = session
+                .cx
+                .update(|cx| crate::screens::overlay::simulate(what, cx));
+            match opened {
+                Ok(to) => {
+                    handed_over(from, to);
+                    session.frame();
+                    "ok".to_owned()
+                }
+                Err(why) => format!("err {why}"),
+            }
+        }
         (Some("rest"), None, None) => {
             session.rest();
             "ok".to_owned()

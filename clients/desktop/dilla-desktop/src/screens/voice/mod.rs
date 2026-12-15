@@ -54,6 +54,9 @@ const OWN_CODEC: (&str, &str) = ("opus", "48");
 /// `.d-call-stage__where`'s line height (CallStage.css:102 `line-height: 1.3`): fixed, at every density.
 const BAR_LINE: f32 = 1.3;
 
+/// A person row's gap between the avatar and the name; the voice overlay's rows use it too.
+pub const PERSON_GAP: f32 = m::PERSON_GAP;
+
 /// The area's sizes, logical px, named after the packages/ui CSS they come from (R21: no literal `px(..)` in screens).
 mod m {
     /// VoiceChannelRow.css `__people`: indented 30px under the row, 8px off the right.
@@ -1818,7 +1821,7 @@ pub fn name_of(state: &AppState, channel: Option<&Channel>, user: UserId) -> Str
         .unwrap_or_else(|| user.hex()[..8].to_owned())
 }
 
-fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
+pub fn is_bot(state: &AppState, channel: Option<&Channel>, user: UserId) -> bool {
     channel
         .and_then(|c| state.members.get(&c.community_id))
         .and_then(|m| m.iter().find(|m| m.user_id == user))
@@ -3163,18 +3166,39 @@ pub fn focus_first_person(channel: ChannelId, window: &mut Window, cx: &mut App)
     }
 }
 
+/// A person's avatar as the voice list draws it: the voice size, the speaking ring while `speaking`, a rounded square for
+/// a bot. The voice overlay draws the same.
+pub fn person_avatar(id: ElementId, name: gpui::SharedString, bot: bool, speaking: bool) -> Avatar {
+    Avatar::new(id, name)
+        .size(AvatarSize::Voice)
+        .speaking(speaking)
+        .shape(if bot {
+            AvatarShape::Bot
+        } else {
+            AvatarShape::Circle
+        })
+}
+
+/// Who `device` is in this device's call: its user and the name the voice list shows for them, `None` while the call
+/// does not list it (the same mapping [`people`] makes).
+pub fn person_of(state: &AppState, device: DeviceId) -> Option<(UserId, gpui::SharedString)> {
+    let channel = state.voice.call.channel?;
+    let user = state
+        .voice
+        .participants(channel)
+        .iter()
+        .find(|p| p.device_id == device)?
+        .user_id;
+    Some((user, name_of(state, state.channel(channel), user).into()))
+}
+
 fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
-    let avatar = Avatar::new(
+    let avatar = person_avatar(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
-        p.name.clone(),
-    )
-    .size(AvatarSize::Voice)
-    .speaking(p.speaking)
-    .shape(if p.bot {
-        AvatarShape::Bot
-    } else {
-        AvatarShape::Circle
-    });
+        p.name.clone().into(),
+        p.bot,
+        p.speaking,
+    );
     // Speaking is only a ring on the avatar: 2px of the sidebar, then 1.5px of --ok.
     // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
     let marker = moderator_marker_element(

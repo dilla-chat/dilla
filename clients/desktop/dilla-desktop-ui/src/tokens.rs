@@ -331,6 +331,14 @@ pub mod layout {
     pub const PROGRESS_H: Pixels = px(4.0);
     /// `--progress-gap`: 6px
     pub const PROGRESS_GAP: Pixels = px(6.0);
+    /// `--overlay-row-w`: 240px
+    pub const OVERLAY_ROW_W: Pixels = px(240.0);
+    /// `--overlay-gap`: 4px
+    pub const OVERLAY_GAP: Pixels = px(4.0);
+    /// `--overlay-pad`: 6px
+    pub const OVERLAY_PAD: Pixels = px(6.0);
+    /// `--overlay-margin`: 16px
+    pub const OVERLAY_MARGIN: Pixels = px(16.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
