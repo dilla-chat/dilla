@@ -156,6 +156,15 @@ a name.", "That name is too long. A server name is up to 255 characters (fewer f
 cannot rename this server." or "Could not save ({code}). Try again." If "Someone else changed the server at the same
 time. Check the name and save again.
 
+Above the name, **Overview** has a **Server icon** row, for people who may manage the server. **Change** opens the same
+crop dialog ("Crop the server icon"), and **Remove** clears the icon. Everyone in the server sees the icon on the server
+rail and in the server header; it is encrypted, and the server cannot see it. The same file rules as for a profile
+picture apply ([Profile](#profile)). Without the permission the row is not there.
+
+![Server settings → Overview: the Server icon row with Change](screenshots/server-settings-overview-icon.png)
+
+![The server rail with server icons](screenshots/shell-rail-icons.png)
+
 Under the name, **Overview** holds the **Inactive timeout** ("Idle computers in voice move to AFK after"): how long someone
 can sit idle in a voice channel on a computer before the server disconnects them and lists them as away in the server's AFK
 channel. Choose 1m, 5m (the default), 15m, 30m or 1h, and press **Save**. The same card ends with
@@ -1426,7 +1435,8 @@ read it never contact giphy.com.
 
 ### Profile
 
-Settings → **Profile** is the first section: "How people see you across your servers." It has three fields: **Display
+Settings → **Profile** is the first section: "How people see you across your servers." It has a **Profile picture**
+(below) and three fields: **Display
 name** (up to 64 characters, and never empty), **Status message** (one line, up to 190 characters) and **Bio** (up to 500
 characters, with line breaks), and beside them a preview of your profile card as you type. There is no Save button: a
 change is saved a moment after you stop typing (Enter in the name or the status saves at once), and only what you changed
@@ -1439,9 +1449,31 @@ leave it empty." for only spaces; nothing is saved until it is fixed, and leavin
 
 The status message shows on your profile card after your handle, and the bio shows under your name, with its line breaks.
 Both show to everyone who shares a server with you. "Name, status and bio are stored readable by the host, unlike
-messages.": they are not end-to-end encrypted, so do not put anything in them that the host should not read. There is no
-picture yet.
+messages.": they are not end-to-end encrypted, so do not put anything in them that the host should not read. Your picture is
+different: it is encrypted, and the host stores it without being able to see it.
 Other people's changes show in your member list the next time it is read, which is when you open the server.
+
+**Profile picture.** The row at the top of the section shows your picture, or your initials when you have none. Press
+**Change** and choose an image, or drop an image onto the avatar. The crop dialog ("Crop your picture") opens: drag the
+picture or move it with the arrow keys, zoom with **+** and **−** or the **Zoom** slider, then **Save** (or **Cancel**).
+**Remove** appears once a picture is set. While it saves, the row says "Preparing…", then "Uploading…", then "Sharing…".
+
+![Settings → Profile: the Profile picture row with Change and Remove](screenshots/user-settings-profile-picture.png)
+
+![The crop dialog: the picture under a round mask, the Zoom slider, Cancel and Save](screenshots/user-settings-crop-dialog.png)
+
+- **Which files.** PNG, JPEG, WebP or GIF, up to 10 MB. A still picture may be up to 4096 × 4096. An animated one may be
+  up to 1024 × 1024, 300 frames and 15 seconds. A file that does not fit says why under the row, for example "That image
+  is over 10 MB." or "That animation is longer than 15 seconds."
+- **Animated pictures** play when you hover over them, and always in the profile card and in the settings preview. With
+  Reduce Motion on (Settings → Appearance → Motion, or your system's setting) they show their first frame.
+- **Who sees it.** People who share a server with you, and people in a direct message where you have sent at least one
+  message. Strangers do not see it, and a Bot never shows a picture. Where a picture is missing or still arriving, you
+  see the initials.
+- **It is private.** Your picture is encrypted: the server stores it and cannot see it.
+- **A new device** shows your own picture from your encrypted backup when Sync is on ([Sync](#sync)).
+
+![The member list with profile pictures beside the names](screenshots/members-pictures.png)
 
 ### Contacts and safety numbers
 

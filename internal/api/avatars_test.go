@@ -124,7 +124,7 @@ func (a *assetEnv) dm(users ...id.ID) id.ID {
 func (a *assetEnv) post(ch, user id.ID) {
 	a.t.Helper()
 	class := uint8(0)
-	seq := uint64(a.Clk.Now().UnixNano()) //nolint:gosec // G115: a test clock, far below 2^63
+	seq := uint64(a.Clk.Now().UnixNano())
 	a.Clk.Advance(1)
 	if err := a.Repo.PutFingerprint(a.t.Context(), store.FingerprintRow{GroupID: id.New(), Seq: seq, ChannelID: ch, Epoch: 1,
 		UploaderDevice: id.New(), CommitmentC: make([]byte, 32), FrankingTag: make([]byte, 32), RecvTS: a.Clk.Now().Unix(),

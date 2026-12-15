@@ -14,7 +14,7 @@
 //! - op 54 re-reads and the soundboard's `icon_changed`: the set, remove and icon tests.
 //!
 //! Needs `target/dilla-testhost` and the WASI core; the tests are `#[ignore]`d:
-//! `DILLA_E2E_HOST_DATA_ROOT=/home/thim/.cache/dg/dw cargo test -p dilla-client --test avatars --locked -- --ignored`.
+//! `DILLA_E2E_HOST_DATA_ROOT=<a scratch directory> cargo test -p dilla-client --test avatars --locked -- --ignored`.
 //!
 //! Log check: with `DILLA_AVATARS_E2E_IDS=<file>` set, every user, device, community, DM and blob id these tests meet is
 //! appended to that file (hex, one per line), never printed, so a `grep` of the run's captured output (`--nocapture`) for
