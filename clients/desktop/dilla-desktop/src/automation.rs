@@ -39,7 +39,9 @@
 //! connection <status>     -> ok | err <why>                     (a fixture's shell takes the gateway status `reconnecting` (the
 //!                                                                link dropped: the banner "Offline. Reconnecting…"),
 //!                                                                `connecting` or `online`: the `offline` step's GPUI side)
-//! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
+//! overlay-support <which> -> ok | err <why>                     (Settings › Voice's view of the overlay's support: `available`,
+//!                                                                `no-layer-shell` or `no-x11`)
+//! share-sim <state>      -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`

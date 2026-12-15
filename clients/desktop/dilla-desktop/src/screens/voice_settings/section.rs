@@ -170,24 +170,27 @@ impl VoiceSection {
         }
     }
 
-    /// The overlay switch: kept in the device's prefs, then drawn again.
-    fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.overlay_on = on;
-        if let Some(device) = voice_keys::device(cx)
-            && let Err(e) = OverlayPrefs::set_on(&device, on)
-        {
-            log::warn!("overlay: the switch was not saved: {e}");
+    /// The overlay switch: kept in the device's prefs, then drawn again. A write that fails leaves the switch where it
+    /// was and raises the section's error line, as the other settings do.
+    pub fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        match voice_keys::device(cx).map(|device| OverlayPrefs::set_on(&device, on)) {
+            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
+            _ => {
+                self.overlay_on = on;
+                self.error = None;
+            }
         }
         cx.notify();
     }
 
-    /// The overlay's corner: kept in the device's prefs, then drawn again.
-    fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) {
-        self.overlay_corner = corner;
-        if let Some(device) = voice_keys::device(cx)
-            && let Err(e) = OverlayPrefs::set_corner(&device, corner)
-        {
-            log::warn!("overlay: the corner was not saved: {e}");
+    /// The overlay's corner: kept in the device's prefs, then drawn again (a failed write: as [`Self::set_overlay_on`]).
+    pub fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) {
+        match voice_keys::device(cx).map(|device| OverlayPrefs::set_corner(&device, corner)) {
+            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
+            _ => {
+                self.overlay_corner = corner;
+                self.error = None;
+            }
         }
         cx.notify();
     }
