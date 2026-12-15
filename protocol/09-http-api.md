@@ -299,9 +299,16 @@ as in § Blobs, which the routes follow (the headers, the hash, `Range`) unless 
   expires after `blobs.pending_ttl`. `confirmed_ts` and `created_ts` are the instance's times of the
   confirm and the `PUT`.
 - **The read rule**, checked on every read: the owner always reads their own. Anyone else reads when
-  they share a live community or a live DM with the owner, are not a Bot account, and the owner's
-  account is neither deleted nor disabled. Everything else is `404 E_NOT_FOUND`, the same body as for
-  a user that does not exist, so a refusal does not reveal whether a picture exists.
+  they are not a Bot account, the owner's account is neither deleted nor disabled, and they share with
+  the owner a live community or a live DM **in which the owner has posted at least once**. Anyone can
+  open a DM with a user id they know (`POST /v1/dms`), so an open DM alone admits nobody, and neither
+  does a DM only the requester posted in. A post is an accepted class-0 upload (§ Upload class of `02`)
+  into the DM's text group by one of the owner's sessions, as its message fingerprint records; the
+  fingerprint outlives the ciphertext, so retention does not end the admission. A client therefore sends
+  its own avatar record into a DM as class 1, which does not count. Everything else is
+  `404 E_NOT_FOUND`, the same body as for a user that does not exist, so a refusal does not reveal
+  whether a picture exists. Every refusal of a reader who shares nothing, or of a Bot, makes the same
+  reads whether the owner exists or not.
 - **The list** holds the confirmed references only. The owner's own list holds their pending references
   too, first, with `confirmed_ts` `0`, so a device can delete one a crashed upload left instead of
   waiting for the sweeper. A reader the rule admits who would see an empty list gets the same `404`:

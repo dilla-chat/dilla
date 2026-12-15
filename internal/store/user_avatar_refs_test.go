@@ -156,8 +156,9 @@ func TestUserAvatarRefs(t *testing.T) {
 	}
 }
 
-// The read rule's query: a shared live community or a shared live DM, never a deleted one, a group DM
-// the user was removed from, or a community channel's members.
+// The read rule's query: a shared live community, or a shared live DM the owner (the second argument) has
+// posted in; never a DM only opened or only the requester posted in, a deleted one, a DM the user was
+// removed from, or a community channel's members.
 func TestUsersShareCommunityOrDM(t *testing.T) {
 	for engine, repo := range engines(t) {
 		t.Run(engine, func(t *testing.T) {
@@ -205,6 +206,7 @@ func TestUsersShareCommunityOrDM(t *testing.T) {
 				t.Fatal("a deleted community still counts")
 			}
 			dm := store.ChannelRow{ID: id.New(), Kind: 3, Name: "dm", SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: 1}
+			dmGroup := id.New()
 			if err := repo.CreateChannel(ctx, dm); err != nil {
 				t.Fatal(err)
 			}
@@ -213,8 +215,36 @@ func TestUsersShareCommunityOrDM(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// carol is the owner: anyone can open a DM with a known user id, so the DM counts only once
+			// carol has posted in it.
+			seq := uint64(0)
+			post := func(user id.ID, class *uint8) {
+				t.Helper()
+				seq++
+				if err := repo.PutFingerprint(ctx, store.FingerprintRow{GroupID: dmGroup, Seq: seq, ChannelID: dm.ID, Epoch: 1,
+					UploaderDevice: id.New(), CommitmentC: make([]byte, 32), FrankingTag: make([]byte, 32), RecvTS: int64(seq),
+					FrankingKeyID: id.New(), UploaderUser: user, Class: class}); err != nil {
+					t.Fatalf("PutFingerprint: %v", err)
+				}
+			}
+			postClass, otherClass := uint8(0), uint8(1)
+			if shares(alice, carol) {
+				t.Fatal("an open DM the owner never posted in counts")
+			}
+			post(alice, &postClass)
+			if shares(alice, carol) {
+				t.Fatal("a DM only the requester posted in counts for the owner's picture")
+			}
+			if !shares(carol, alice) {
+				t.Fatal("a DM alice posted in does not admit carol to alice's picture")
+			}
+			post(carol, &otherClass)
+			if shares(alice, carol) {
+				t.Fatal("the owner's non-post upload (class 1) counted as a post")
+			}
+			post(carol, &postClass)
 			if !shares(alice, carol) {
-				t.Fatal("two people in a live DM share no place")
+				t.Fatal("a live DM the owner posted in shares no place")
 			}
 			if err := repo.DeleteChannelMember(ctx, dm.ID, carol); err != nil {
 				t.Fatal(err)

@@ -650,9 +650,13 @@ type Querier interface {
 	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
 	// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 	UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error)
-	// The avatar read rule: 1 when the two users share a live community (a members row each) or a live DM (a
-	// channel_members row each in a channel with no community), else 0. COUNT over a LIMIT 1, so it stops at the
-	// first shared place; COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+	// The avatar read rule: 1 when the requester and the owner share a live community (a members row each),
+	// or a live DM (a channel_members row each in a channel with no community) in which the owner has posted
+	// at least once, else 0. Anyone can open a DM with a known user id, so an open DM alone admits nobody
+	// (Jonas, 2026-12-15). A post is a class-0 upload (or a legacy one with no class) whose fingerprint names
+	// the owner as the uploading session's user; the fingerprint outlives the ciphertext, so retention does not
+	// end the DM's admission. COUNT over a LIMIT 1, so it stops at the first shared place; COUNT, not EXISTS,
+	// for the reason GetBlobTombstone gives.
 	UsersShareCommunityOrDM(ctx context.Context, arg UsersShareCommunityOrDMParams) (int64, error)
 	VoidProposal(ctx context.Context, arg VoidProposalParams) error
 }

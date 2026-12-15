@@ -204,8 +204,8 @@ func (r *Repo) ListUserAvatarRefsOfGoneUsers(ctx context.Context, limit int32) (
 	return userAvatarRefs(rows)
 }
 
-func (r *Repo) UsersShareCommunityOrDM(ctx context.Context, a, b id.ID) (bool, error) {
-	n, err := r.r.UsersShareCommunityOrDM(ctx, pgdb.UsersShareCommunityOrDMParams{UserA: a, UserB: b})
+func (r *Repo) UsersShareCommunityOrDM(ctx context.Context, requester, owner id.ID) (bool, error) {
+	n, err := r.r.UsersShareCommunityOrDM(ctx, pgdb.UsersShareCommunityOrDMParams{Requester: requester, Owner: owner})
 	if err != nil {
 		return false, wrap(err)
 	}

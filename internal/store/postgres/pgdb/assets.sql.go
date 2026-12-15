@@ -675,30 +675,37 @@ func (q *Queries) UserCommunityReferencesBlob(ctx context.Context, arg UserCommu
 
 const usersShareCommunityOrDM = `-- name: UsersShareCommunityOrDM :one
 SELECT COUNT(*) FROM (
-  SELECT 1 AS shared FROM members ma
-  JOIN members mb ON mb.community_id = ma.community_id
-  JOIN communities c ON c.id = ma.community_id
-  WHERE ma.user_id = $1 AND mb.user_id = $2 AND c.deleted_at IS NULL
+  SELECT 1 AS shared FROM members mr
+  JOIN members mo ON mo.community_id = mr.community_id
+  JOIN communities c ON c.id = mr.community_id
+  WHERE mr.user_id = $1 AND mo.user_id = $2 AND c.deleted_at IS NULL
   UNION ALL
-  SELECT 1 AS shared FROM channel_members ca
-  JOIN channel_members cb ON cb.channel_id = ca.channel_id
-  JOIN channels ch ON ch.id = ca.channel_id
-  WHERE ca.user_id = $1 AND cb.user_id = $2
+  SELECT 1 AS shared FROM channel_members cr
+  JOIN channel_members co ON co.channel_id = cr.channel_id
+  JOIN channels ch ON ch.id = cr.channel_id
+  WHERE cr.user_id = $1 AND co.user_id = $2
     AND ch.community_id IS NULL AND ch.deleted_at IS NULL
+    AND EXISTS (SELECT 1 FROM message_fingerprints f
+                WHERE f.channel_id = ch.id AND f.uploader_user = $2
+                  AND (f.class = 0 OR f.class IS NULL))
   LIMIT 1
 ) places
 `
 
 type UsersShareCommunityOrDMParams struct {
-	UserA id.ID
-	UserB id.ID
+	Requester id.ID
+	Owner     id.ID
 }
 
-// The avatar read rule: 1 when the two users share a live community (a members row each) or a live DM (a
-// channel_members row each in a channel with no community), else 0. COUNT over a LIMIT 1, so it stops at the
-// first shared place; COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+// The avatar read rule: 1 when the requester and the owner share a live community (a members row each),
+// or a live DM (a channel_members row each in a channel with no community) in which the owner has posted
+// at least once, else 0. Anyone can open a DM with a known user id, so an open DM alone admits nobody
+// (Jonas, 2026-12-15). A post is a class-0 upload (or a legacy one with no class) whose fingerprint names
+// the owner as the uploading session's user; the fingerprint outlives the ciphertext, so retention does not
+// end the DM's admission. COUNT over a LIMIT 1, so it stops at the first shared place; COUNT, not EXISTS,
+// for the reason GetBlobTombstone gives.
 func (q *Queries) UsersShareCommunityOrDM(ctx context.Context, arg UsersShareCommunityOrDMParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, usersShareCommunityOrDM, arg.UserA, arg.UserB)
+	row := q.db.QueryRowContext(ctx, usersShareCommunityOrDM, arg.Requester, arg.Owner)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

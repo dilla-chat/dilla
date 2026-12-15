@@ -110,7 +110,9 @@ and `"dilla icon v1"` for a server. The record's `meta` gives each part's offset
   `confirmed_ts` and the instance's `created_ts`.
 - `GET /v1/users/{user_id}/avatar/{blob_id}` fetches one ciphertext.
 
-Both are allowed when the requester and the owner share at least one community or one DM. Owners can always read
+Both are allowed when the requester and the owner share at least one community, or one DM in which the owner has
+sent at least one message (Jonas, 2026-12-15: anyone can open a DM with any known user id, so opening one alone
+must not reveal a picture). Owners can always read
 their own. Everything else gets 404, so the response doesn't reveal whether the picture
 exists. This is the new read rule, and it's checked on every fetch.
 
@@ -164,8 +166,9 @@ check Q4).
 **Delivery:**
 - **Servers:** when a user sets or removes a picture, their device sends the record, wrapped in the asset envelope
   (op 0 add or op 1 remove), into the assets group of every community they're in.
-- **DMs:** the device sends the same record as a new DM control message in every DM group they're in. The DM group
-  is already an MLS group of exactly the right people.
+- **DMs:** the device sends the same record as a new DM control message in every DM group they're in and have sent
+  at least one message in (Jonas, 2026-12-15). A DM someone else opened stays on initials until the owner replies;
+  the owner's first message in it triggers the send. The DM group is already an MLS group of exactly the right people.
 - **Late joiners, servers (my call, builder check Q2):** snapshots don't carry avatar records. They carry sounds and
   the icon, as now. Avatars come on demand:
   - A device asks the assets group for the records of the people it is about to draw, with a new envelope op 4
@@ -176,7 +179,8 @@ check Q4).
   - Both ops count against the existing class-5 limiter.
   - A 10 000-member server costs only what's on screen.
 - **Late joiners, DMs:** a new DM gets each participant's current record from that participant's device when the DM
-  is created or a member is added.
+  is created or a member is added, but only from participants who have sent a message in it (the DM's opener counts
+  once their first message goes out).
 - **Owner's other devices (my call, builder check Q5):**
   - The owner's devices keep their current avatar record in the encrypted history backup, which a new device already
     restores (README:93).

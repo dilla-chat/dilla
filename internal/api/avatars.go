@@ -60,8 +60,10 @@ func (a *UserAvatars) Register(mux *server.Mux) {
 func errNoAvatar() error { return server.Errorf(server.CodeNotFound, "no such object") }
 
 // mayReadAvatar is the avatar read rule, checked on every read: the owner always passes. Anyone else
-// passes when they are not a Bot account, the owner's account is neither deleted nor disabled, and the
-// two share a live community or a live DM. Every refusal is the same 404.
+// passes when they are not a Bot account, the two share a live community or a live DM the owner has posted
+// in (UsersShareCommunityOrDM), and the owner's account is neither deleted nor disabled. Every refusal is
+// the same 404. The share query runs for every reader, before the owner's row is read, so a stranger and a
+// Bot cost the same two reads whether the owner exists or not, and the timing tells nothing either.
 func mayReadAvatar(ctx context.Context, repo store.Repository, requester, owner id.ID) error {
 	if requester == owner {
 		return nil
@@ -70,7 +72,11 @@ func mayReadAvatar(ctx context.Context, repo store.Repository, requester, owner 
 	if err != nil {
 		return notFound(err)
 	}
-	if reader.Kind == 1 {
+	shared, err := repo.UsersShareCommunityOrDM(ctx, requester, owner)
+	if err != nil {
+		return err
+	}
+	if reader.Kind == 1 || !shared {
 		return errNoAvatar()
 	}
 	user, err := repo.GetUser(ctx, owner)
@@ -78,13 +84,6 @@ func mayReadAvatar(ctx context.Context, repo store.Repository, requester, owner 
 		return notFound(err)
 	}
 	if user.DeletedAt != nil || user.DisabledAt != nil {
-		return errNoAvatar()
-	}
-	shared, err := repo.UsersShareCommunityOrDM(ctx, requester, owner)
-	if err != nil {
-		return err
-	}
-	if !shared {
 		return errNoAvatar()
 	}
 	return nil

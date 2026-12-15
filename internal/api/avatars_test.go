@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -117,6 +119,20 @@ func (a *assetEnv) dm(users ...id.ID) id.ID {
 	return ch.ID
 }
 
+// post records that user posted in the DM ch, as an accepted class-0 upload into its text group leaves it:
+// the message fingerprint naming the uploading session's user.
+func (a *assetEnv) post(ch, user id.ID) {
+	a.t.Helper()
+	class := uint8(0)
+	seq := uint64(a.Clk.Now().UnixNano()) //nolint:gosec // G115: a test clock, far below 2^63
+	a.Clk.Advance(1)
+	if err := a.Repo.PutFingerprint(a.t.Context(), store.FingerprintRow{GroupID: id.New(), Seq: seq, ChannelID: ch, Epoch: 1,
+		UploaderDevice: id.New(), CommitmentC: make([]byte, 32), FrankingTag: make([]byte, 32), RecvTS: a.Clk.Now().Unix(),
+		FrankingKeyID: id.New(), UploaderUser: user, Class: &class}); err != nil {
+		a.t.Fatalf("PutFingerprint: %v", err)
+	}
+}
+
 func TestUserAvatarPutConfirmListGet(t *testing.T) {
 	a := newAssetEnv(t)
 	_, memberTok := a.member("member")
@@ -195,8 +211,15 @@ func TestUserAvatarReadRuleSharesCommunity(t *testing.T) {
 func TestUserAvatarReadRuleSharesDM(t *testing.T) {
 	a := newAssetEnv(t)
 	friend, friendTok := a.NewUser("friend")
-	a.dm(a.owner, friend)
+	ch := a.dm(a.owner, friend)
 	sum := a.mustAvatar(a.tok, 64, true)
+	// Opened, and only the friend has posted: not yet.
+	a.post(ch, friend)
+	if status, _ := a.Do(http.MethodGet, avatarListURL(a.owner), friendTok, nil); status != http.StatusNotFound {
+		t.Fatalf("a DM contact's list before the owner posted = %d, want 404", status)
+	}
+	// The owner posted in the DM: the friend reads the picture.
+	a.post(ch, a.owner)
 	if rows := listAvatars(t, a, friendTok, a.owner); len(rows) != 1 || !bytes.Equal(rows[0].BlobID, sum[:]) {
 		t.Fatalf("a DM contact's list = %+v, want the picture", rows)
 	}
@@ -227,11 +250,23 @@ func TestUserAvatarReadRuleEdges(t *testing.T) {
 			removed, tok := a.NewUser("removed")
 			other, _ := a.NewUser("other")
 			ch := a.dm(a.owner, removed, other)
+			a.post(ch, a.owner)
 			sum := a.mustAvatar(a.tok, 64, true)
 			if err := a.Repo.DeleteChannelMember(a.t.Context(), ch, removed); err != nil {
 				a.t.Fatal(err)
 			}
 			return tok, sum
+		}},
+		{"a stranger opened a DM and the owner never posted", func(a *assetEnv) (string, [32]byte) {
+			stranger, tok := a.NewUser("stranger")
+			a.dm(stranger, a.owner)
+			return tok, a.mustAvatar(a.tok, 64, true)
+		}},
+		{"only the stranger posted in the DM", func(a *assetEnv) (string, [32]byte) {
+			stranger, tok := a.NewUser("stranger")
+			ch := a.dm(stranger, a.owner)
+			a.post(ch, stranger)
+			return tok, a.mustAvatar(a.tok, 64, true)
 		}},
 		{"owner deleted", func(a *assetEnv) (string, [32]byte) {
 			_, tok := a.member("member")
@@ -579,5 +614,50 @@ func TestCommunityAssetRoutesRefuseKind2(t *testing.T) {
 	}
 	if _, err := a.Repo.GetCommunityBlobRef(t.Context(), a.cid, sum); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("a refused kind-2 PUT wrote a reference")
+	}
+}
+
+// readCounting records the reads the avatar read rule makes.
+type readCounting struct {
+	store.Repository
+	reads []string
+}
+
+func (r *readCounting) GetUser(ctx context.Context, user id.ID) (store.UserRow, error) {
+	r.reads = append(r.reads, "GetUser")
+	return r.Repository.GetUser(ctx, user)
+}
+
+func (r *readCounting) UsersShareCommunityOrDM(ctx context.Context, requester, owner id.ID) (bool, error) {
+	r.reads = append(r.reads, "UsersShareCommunityOrDM")
+	return r.Repository.UsersShareCommunityOrDM(ctx, requester, owner)
+}
+
+// Every refusal of a reader who shares nothing with the owner, or is a Bot, makes the same reads whether
+// the owner exists, is deleted or is live, so the response time does not tell whether a user id exists.
+func TestUserAvatarRefusalsCostTheSameReads(t *testing.T) {
+	a := newAssetEnv(t)
+	stranger, _ := a.NewUser("stranger")
+	gone, _ := a.NewUser("gone")
+	if err := a.Repo.TombstoneUser(t.Context(), gone, a.Clk.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	bot := a.sess[a.botMember()].UserID
+	want := []string{"GetUser", "UsersShareCommunityOrDM"}
+	for name, pair := range map[string][2]id.ID{
+		"a live owner who shares nothing": {stranger, a.owner},
+		"an owner who does not exist":     {stranger, id.New()},
+		"a deleted owner":                 {stranger, gone},
+		"a Bot reader of a co-member":     {bot, a.owner},
+	} {
+		repo := &readCounting{Repository: a.Repo}
+		err := api.MayReadAvatarForTest(t.Context(), repo, pair[0], pair[1])
+		var se *server.Error
+		if !errors.As(err, &se) || se.Code != server.CodeNotFound {
+			t.Fatalf("%s: %v, want 404", name, err)
+		}
+		if !slices.Equal(repo.reads, want) {
+			t.Fatalf("%s: reads %v, want %v", name, repo.reads, want)
+		}
 	}
 }

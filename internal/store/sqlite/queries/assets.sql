@@ -150,19 +150,26 @@ WHERE user_avatar_refs.blob_id = sqlc.arg(blob_id) AND user_avatar_refs.user_id 
 DELETE FROM user_avatar_refs WHERE user_avatar_refs.blob_id = sqlc.arg(blob_id);
 
 -- name: UsersShareCommunityOrDM :one
--- The avatar read rule: 1 when the two users share a live community (a members row each) or a live DM (a
--- channel_members row each in a channel with no community), else 0. COUNT over a LIMIT 1, so it stops at the
--- first shared place; COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+-- The avatar read rule: 1 when the requester and the owner share a live community (a members row each),
+-- or a live DM (a channel_members row each in a channel with no community) in which the owner has posted
+-- at least once, else 0. Anyone can open a DM with a known user id, so an open DM alone admits nobody
+-- (Jonas, 2026-12-15). A post is a class-0 upload (or a legacy one with no class) whose fingerprint names
+-- the owner as the uploading session's user; the fingerprint outlives the ciphertext, so retention does not
+-- end the DM's admission. COUNT over a LIMIT 1, so it stops at the first shared place; COUNT, not EXISTS,
+-- for the reason GetBlobTombstone gives.
 SELECT COUNT(*) FROM (
-  SELECT 1 AS shared FROM members ma
-  JOIN members mb ON mb.community_id = ma.community_id
-  JOIN communities c ON c.id = ma.community_id
-  WHERE ma.user_id = sqlc.arg(user_a) AND mb.user_id = sqlc.arg(user_b) AND c.deleted_at IS NULL
+  SELECT 1 AS shared FROM members mr
+  JOIN members mo ON mo.community_id = mr.community_id
+  JOIN communities c ON c.id = mr.community_id
+  WHERE mr.user_id = sqlc.arg(requester) AND mo.user_id = sqlc.arg(owner) AND c.deleted_at IS NULL
   UNION ALL
-  SELECT 1 AS shared FROM channel_members ca
-  JOIN channel_members cb ON cb.channel_id = ca.channel_id
-  JOIN channels ch ON ch.id = ca.channel_id
-  WHERE ca.user_id = sqlc.arg(user_a) AND cb.user_id = sqlc.arg(user_b)
+  SELECT 1 AS shared FROM channel_members cr
+  JOIN channel_members co ON co.channel_id = cr.channel_id
+  JOIN channels ch ON ch.id = cr.channel_id
+  WHERE cr.user_id = sqlc.arg(requester) AND co.user_id = sqlc.arg(owner)
     AND ch.community_id IS NULL AND ch.deleted_at IS NULL
+    AND EXISTS (SELECT 1 FROM message_fingerprints f
+                WHERE f.channel_id = ch.id AND f.uploader_user = sqlc.arg(owner)
+                  AND (f.class = 0 OR f.class IS NULL))
   LIMIT 1
 ) places;

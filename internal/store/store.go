@@ -125,9 +125,10 @@ type UserAvatars interface {
 	// ListUserAvatarRefsOfGoneUsers returns at most limit references of deleted, disabled or absent
 	// accounts, oldest first.
 	ListUserAvatarRefsOfGoneUsers(ctx context.Context, limit int32) ([]UserAvatarRef, error)
-	// UsersShareCommunityOrDM reports whether a and b are both members of one live community or both
-	// in one live DM: the avatar read rule.
-	UsersShareCommunityOrDM(ctx context.Context, a, b id.ID) (bool, error)
+	// UsersShareCommunityOrDM is the avatar read rule's query: whether requester and owner are both
+	// members of one live community, or both in one live DM in which owner has posted at least once (a
+	// class-0 or legacy upload whose fingerprint names owner). An open DM alone admits nobody.
+	UsersShareCommunityOrDM(ctx context.Context, requester, owner id.ID) (bool, error)
 }
 
 // CommunityBlobRef is one community's reference to a blob of one asset kind (0 sound), the soundboard's
