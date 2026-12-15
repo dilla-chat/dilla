@@ -1,5 +1,6 @@
 //! `Avatar` (packages/ui/src/Avatar): a coloured disc (or a square for a bot) with initials and an optional presence dot.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -71,31 +72,74 @@ pub enum AvatarShape {
     Server,
 }
 
-/// A decoded profile picture or server icon: the still (an animation's first frame) and, for an animation, all its frames
-/// (each with its delay).
+/// An image the app builds only when it is asked for (an animation's frames, an offline row's desaturated still), and may
+/// have dropped since: asking again builds it again.
+#[derive(Clone)]
+pub struct Lazy(Rc<dyn Fn() -> Option<Arc<RenderImage>>>);
+
+impl Lazy {
+    pub fn new(build: impl Fn() -> Option<Arc<RenderImage>> + 'static) -> Self {
+        Self(Rc::new(build))
+    }
+
+    /// The image, built now if it is not held.
+    pub fn get(&self) -> Option<Arc<RenderImage>> {
+        (self.0)()
+    }
+}
+
+/// A decoded profile picture or server icon: the still (an animation's first frame), the animation (its frames, each with
+/// its delay) when there is one, and the desaturated still an offline row draws. Only the still is held: the other two are
+/// built when they are drawn (an animation's frames weigh megabytes, a still's are small).
 #[derive(Clone)]
 pub struct AvatarPicture {
     pub still: Arc<RenderImage>,
-    pub animated: Option<Arc<RenderImage>>,
+    pub animation: Option<Lazy>,
+    pub offline: Option<Lazy>,
+}
+
+impl AvatarPicture {
+    pub fn new(still: Arc<RenderImage>) -> Self {
+        Self {
+            still,
+            animation: None,
+            offline: None,
+        }
+    }
+
+    /// This picture as an offline row draws it (MemberList.css `filter: grayscale(0.7)`): the desaturated still, with no
+    /// animation. A picture with no desaturated still draws as it is.
+    pub fn offline(&self) -> Self {
+        match self.offline.as_ref().and_then(Lazy::get) {
+            Some(gray) => Self {
+                still: gray,
+                animation: None,
+                offline: None,
+            },
+            None => self.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for AvatarPicture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AvatarPicture")
-            .field("animated", &self.animated.is_some())
+            .field("animation", &self.animation.is_some())
             .finish_non_exhaustive()
     }
 }
 
-/// The same frames (not the same pixels): what a props struct compares.
+/// The same picture (not the same pixels): what a props struct compares.
 impl PartialEq for AvatarPicture {
     fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Option<Lazy>, b: &Option<Lazy>| match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(&a.0, &b.0),
+            (None, None) => true,
+            _ => false,
+        };
         Arc::ptr_eq(&self.still, &other.still)
-            && match (&self.animated, &other.animated) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+            && same(&self.animation, &other.animation)
+            && same(&self.offline, &other.offline)
     }
 }
 
@@ -125,6 +169,59 @@ pub fn shows_animation(
     match animate {
         Animate::Always => true,
         Animate::OnHover => hovered,
+    }
+}
+
+/// What `picture` draws now. While it plays, its frames are held in `held` (built on the first draw of the play, once for
+/// every avatar of the picture while one holds them); when it stops, `held` lets them go and the still is drawn.
+pub fn frames_to_draw(
+    picture: &AvatarPicture,
+    play: bool,
+    held: &mut Option<Arc<RenderImage>>,
+) -> Arc<RenderImage> {
+    if !play {
+        *held = None;
+        return picture.still.clone();
+    }
+    if held.is_none() {
+        *held = picture.animation.as_ref().and_then(Lazy::get);
+    }
+    held.clone().unwrap_or_else(|| picture.still.clone())
+}
+
+/// What `picture` draws in the element `id` (an avatar, a rail tile): its still, or its frames while it plays, and the
+/// hover state to track on the element when the pointer starts it. The one path of every picture, so a server icon plays
+/// as a person's does.
+pub fn picture_to_draw(
+    picture: &AvatarPicture,
+    id: &ElementId,
+    animate: Animate,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Arc<RenderImage>, Option<gpui::Entity<bool>>) {
+    if picture.animation.is_none() {
+        return (picture.still.clone(), None);
+    }
+    let hover = (animate == Animate::OnHover)
+        .then(|| window.use_keyed_state((id.clone(), "avatar-hover"), cx, |_, _| false));
+    let hovered = hover.as_ref().is_some_and(|h| *h.read(cx));
+    let play = shows_animation(true, animate, hovered, cx.reduce_motion());
+    let held = window.use_keyed_state((id.clone(), "avatar-frames"), cx, |_, _| {
+        None::<Arc<RenderImage>>
+    });
+    let frames = held.update(cx, |h, _| frames_to_draw(picture, play, h));
+    (frames, hover)
+}
+
+/// The handler that tracks the pointer over an element for [`picture_to_draw`].
+pub fn track_hover(hover: gpui::Entity<bool>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |&over, _, cx| {
+        hover.update(cx, |h, cx| {
+            if *h != over {
+                *h = over;
+                cx.notify();
+            }
+        });
     }
 }
 
@@ -346,28 +443,9 @@ impl RenderOnce for Avatar {
             .size(side)
             .rounded(corner);
         if let Some(picture) = picture {
-            let hover = (picture.animated.is_some() && self.animate == Animate::OnHover)
-                .then(|| window.use_keyed_state((id.clone(), "avatar-hover"), cx, |_, _| false));
-            let hovered = hover.as_ref().is_some_and(|h| *h.read(cx));
-            let play = shows_animation(
-                picture.animated.is_some(),
-                self.animate,
-                hovered,
-                cx.reduce_motion(),
-            );
-            let frames = match (&picture.animated, play) {
-                (Some(animated), true) => animated.clone(),
-                _ => picture.still,
-            };
+            let (frames, hover) = picture_to_draw(&picture, &id, self.animate, window, cx);
             if let Some(hover) = hover {
-                root = root.on_hover(move |&over, _, cx| {
-                    hover.update(cx, |h, cx| {
-                        if *h != over {
-                            *h = over;
-                            cx.notify();
-                        }
-                    });
-                });
+                root = root.on_hover(track_hover(hover));
             }
             // A pill's 999px radius is cut to half the box: the picture's own corners are not clamped by the shader.
             let outer = corner.min(side / 2.0);
@@ -488,10 +566,7 @@ mod tests {
     }
 
     fn still_picture(cx: &mut gpui::TestAppContext) -> AvatarPicture {
-        AvatarPicture {
-            still: one_frame(cx),
-            animated: None,
-        }
+        AvatarPicture::new(one_frame(cx))
     }
 
     type Build = Box<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>;
@@ -587,10 +662,7 @@ mod tests {
                 .size(AvatarSize::Lg)
                 .presence(Presence::Online)
                 .speaking(true)
-                .picture(Some(AvatarPicture {
-                    still: image.clone(),
-                    animated: None,
-                }))
+                .picture(Some(AvatarPicture::new(image.clone())))
                 .into_any_element()
         }
     }
@@ -672,9 +744,10 @@ mod tests {
     /// An animated picture plays under `Always`, and holds its first frame under Reduce Motion or on hover alone.
     #[gpui::test]
     fn animation_plays_only_where_the_rules_say(cx: &mut gpui::TestAppContext) {
+        let frames_image = crate::picture::testing::decoded(cx, 8, 8);
         let pic = AvatarPicture {
-            still: one_frame(cx),
-            animated: Some(crate::picture::testing::decoded(cx, 8, 8)),
+            animation: Some(Lazy::new(move || Some(frames_image.clone()))),
+            ..AvatarPicture::new(one_frame(cx))
         };
         let frames = |cx: &mut gpui::TestAppContext, animate: Animate, reduced: bool| {
             let pic = pic.clone();
@@ -694,6 +767,120 @@ mod tests {
         assert_eq!(frames(cx, Animate::Always, false), 2, "plays");
         assert_eq!(frames(cx, Animate::Always, true), 1, "reduce motion");
         assert_eq!(frames(cx, Animate::OnHover, false), 1, "not hovered");
+    }
+
+    /// An animated picture whose frames are built on demand, and how many times they were.
+    fn counted(cx: &mut gpui::TestAppContext) -> (AvatarPicture, Rc<std::cell::Cell<usize>>) {
+        let builds = Rc::new(std::cell::Cell::new(0));
+        let (n, frames) = (builds.clone(), crate::picture::testing::decoded(cx, 8, 8));
+        let pic = AvatarPicture {
+            animation: Some(Lazy::new(move || {
+                n.set(n.get() + 1);
+                Some(frames.clone())
+            })),
+            ..AvatarPicture::new(one_frame(cx))
+        };
+        (pic, builds)
+    }
+
+    /// Frames are built when a picture plays, once while they are held, and let go when it stops; a picture that does not
+    /// play draws its still and builds nothing.
+    #[gpui::test]
+    fn frames_are_built_only_while_a_picture_plays(cx: &mut gpui::TestAppContext) {
+        let (pic, builds) = counted(cx);
+        let mut held = None;
+        for _ in 0..3 {
+            let drawn = frames_to_draw(&pic, false, &mut held);
+            assert!(Arc::ptr_eq(&drawn, &pic.still));
+        }
+        assert_eq!(
+            (builds.get(), held.is_none()),
+            (0, true),
+            "a still builds nothing"
+        );
+        let first = frames_to_draw(&pic, true, &mut held);
+        let again = frames_to_draw(&pic, true, &mut held);
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(!Arc::ptr_eq(&first, &pic.still), "the frames are drawn");
+        assert_eq!(builds.get(), 1, "built once for the whole play");
+        frames_to_draw(&pic, false, &mut held);
+        assert!(held.is_none(), "the frames are let go when it stops");
+    }
+
+    /// Five animated pictures on screen, none hovered: nothing is built across renders. One that plays builds its frames once.
+    #[gpui::test]
+    fn only_the_playing_avatar_builds_its_frames(cx: &mut gpui::TestAppContext) {
+        let made: Vec<_> = (0..5).map(|_| counted(cx)).collect();
+        let pics: Vec<AvatarPicture> = made.iter().map(|(p, _)| p.clone()).collect();
+        let (_host, vcx) = cx.add_window_view(move |_, _| {
+            Host(Box::new(move |_, _| {
+                let mut row = div().pt(px(100.0)).pl(px(100.0)).flex();
+                for (n, p) in pics.iter().enumerate() {
+                    // The fourth one plays; the others wait for a hover that never comes.
+                    let animate = if n == 3 {
+                        Animate::Always
+                    } else {
+                        Animate::OnHover
+                    };
+                    row = row.child(
+                        Avatar::new(("a", n), "Ada")
+                            .picture(Some(p.clone()))
+                            .animate(animate),
+                    );
+                }
+                row.into_any_element()
+            }))
+        });
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, _| window.refresh());
+        }
+        let built: Vec<usize> = made.iter().map(|(_, b)| b.get()).collect();
+        assert_eq!(built, vec![0, 0, 0, 1, 0]);
+    }
+
+    /// The choice every picture makes (an avatar, the rail tile): the frames under `Always`, the still when it is not
+    /// hovered or Reduce Motion is on.
+    #[gpui::test]
+    fn a_tile_plays_by_the_avatar_rules(cx: &mut gpui::TestAppContext) {
+        let (pic, builds) = counted(cx);
+        let choose = |cx: &mut gpui::TestAppContext, animate: Animate, reduced: bool| {
+            cx.update(|cx| cx.set_reduce_motion(reduced));
+            let (pic, got) = (pic.clone(), Rc::new(std::cell::RefCell::new(None)));
+            let out = got.clone();
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                Host(Box::new(move |window, cx| {
+                    let id = ElementId::from("tile");
+                    *out.borrow_mut() = Some(picture_to_draw(&pic, &id, animate, window, cx).0);
+                    div().into_any_element()
+                }))
+            });
+            vcx.run_until_parked();
+            got.take().expect("drawn")
+        };
+        assert!(Arc::ptr_eq(
+            &choose(cx, Animate::OnHover, false),
+            &pic.still
+        ));
+        assert_eq!(builds.get(), 0);
+        assert!(!Arc::ptr_eq(
+            &choose(cx, Animate::Always, false),
+            &pic.still
+        ));
+        assert_eq!(builds.get(), 1);
+    }
+
+    /// An offline picture is the desaturated still, with no animation; with none built it is the picture itself.
+    #[gpui::test]
+    fn an_offline_picture_draws_its_desaturated_still(cx: &mut gpui::TestAppContext) {
+        let gray = crate::picture::testing::decoded(cx, 4, 4);
+        let (mut pic, _) = counted(cx);
+        assert_eq!(pic.offline(), pic, "no desaturated still: as it is");
+        let g = gray.clone();
+        pic.offline = Some(Lazy::new(move || Some(g.clone())));
+        let off = pic.offline();
+        assert!(Arc::ptr_eq(&off.still, &gray));
+        assert!(off.animation.is_none());
     }
 
     #[test]

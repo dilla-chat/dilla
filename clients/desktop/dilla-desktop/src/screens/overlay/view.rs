@@ -128,7 +128,14 @@ impl OverlayView {
     }
 }
 
-fn row(r: &OverlayRow, bot: bool, cx: &gpui::App) -> gpui::AnyElement {
+/// One person's row. `main` is the window of the call it shows (the in-call instance's): its pictures are that instance's,
+/// never another's; a fixed row source has none.
+fn row(
+    r: &OverlayRow,
+    bot: bool,
+    main: Option<gpui::WindowId>,
+    cx: &gpui::App,
+) -> gpui::AnyElement {
     let hex = r.user.hex();
     let avatar = voice::person_avatar(
         ElementId::Name(format!("overlay-person-{hex}").into()),
@@ -136,12 +143,15 @@ fn row(r: &OverlayRow, bot: bool, cx: &gpui::App) -> gpui::AnyElement {
         bot,
         // Speaking is the ring, as in the voice list; a row that is fading has stopped.
         r.fading.is_none(),
-        crate::screens::avatars::person_picture(
-            r.user,
-            bot,
-            dilla_client::features::avatars::FetchPriority::Call,
-            cx,
-        ),
+        main.and_then(|main| {
+            crate::screens::avatars::person_picture(
+                main,
+                r.user,
+                bot,
+                dilla_client::features::avatars::FetchPriority::Call,
+                cx,
+            )
+        }),
     );
     div()
         .flex()
@@ -214,6 +224,11 @@ impl Render for OverlayView {
         let inset = matches!(self.source, Source::Fixed(_));
         #[cfg(not(feature = "test-hooks"))]
         let inset = false;
+        let main = match &self.source {
+            Source::Live(main) => Some(*main),
+            #[cfg(feature = "test-hooks")]
+            Source::Fixed(_) => None,
+        };
         // Rows grow away from the corner: the first to speak is nearest it.
         div()
             .size_full()
@@ -224,7 +239,7 @@ impl Render for OverlayView {
             .when(inset, |d| d.p(layout::OVERLAY_MARGIN))
             .when(right, |d| d.items_end())
             .when(!right, |d| d.items_start())
-            .children(rows.iter().map(|(r, bot)| row(r, *bot, cx)))
+            .children(rows.iter().map(|(r, bot)| row(r, *bot, main, cx)))
             .when(over > 0, |d| d.child(more(over)))
     }
 }

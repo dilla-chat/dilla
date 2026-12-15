@@ -1313,6 +1313,7 @@ pub fn popup(
                 .and_then(|_| dilla_client::features::server_admin::unhex_id(&s.value))
                 .and_then(|id| {
                     crate::screens::avatars::person_picture(
+                        window,
                         dilla_client::state::UserId(id),
                         false,
                         dilla_client::features::avatars::FetchPriority::Visible,

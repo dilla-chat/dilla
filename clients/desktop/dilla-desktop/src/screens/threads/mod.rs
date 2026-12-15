@@ -528,9 +528,10 @@ fn readable(item: &TimelineItem) -> bool {
 pub fn reply_chip(
     item: &TimelineItem,
     ctx: &SlotCx,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Option<Extra> {
+    let win = window.window_handle().window_id();
     remember(ctx, cx);
     let reply = item.reply.as_ref()?;
     let state = match reply.state {
@@ -548,6 +549,7 @@ pub fn reply_chip(
     let mut line = ReplyLine::new("reply-line", author, text, state).picture(
         reply.sender_user.and_then(|user| {
             crate::screens::avatars::user_picture(
+                win,
                 user,
                 dilla_client::features::avatars::FetchPriority::Visible,
                 cx,

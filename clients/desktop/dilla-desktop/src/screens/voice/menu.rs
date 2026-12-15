@@ -568,6 +568,7 @@ pub fn person_menu(
                 Avatar::new("voice-person-menu-avatar", name.clone())
                     .size(AvatarSize::Member)
                     .picture(crate::screens::avatars::person_picture(
+                        w,
                         user,
                         bot,
                         dilla_client::features::avatars::FetchPriority::Call,

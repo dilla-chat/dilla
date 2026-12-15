@@ -727,6 +727,7 @@ pub fn render(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let state = model.state;
+    let wid = window.window_handle().window_id();
     let community = model
         .community
         .and_then(|id| state.communities.iter().find(|c| c.id == id));
@@ -756,7 +757,7 @@ pub fn render(
         .children(
             model
                 .community
-                .and_then(|id| crate::screens::avatars::server_icon(id, cx).map(|icon| (id, icon)))
+                .and_then(|id| crate::screens::avatars::server_icon(wid, id, cx).map(|icon| (id, icon)))
                 .map(|(id, icon)| {
                     Avatar::new(SharedString::from(format!("server-icon-{}", id.hex())), title.clone())
                         .shape(AvatarShape::Server)

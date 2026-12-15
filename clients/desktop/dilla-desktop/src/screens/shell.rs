@@ -1527,8 +1527,9 @@ impl Render for ShellView {
         }
         let state = self.state.clone();
         // The pictures every avatar of this window draws are resolved against this render's state (wire 9).
+        let wid = window.window_handle().window_id();
         if let Some(client) = &self.client {
-            super::avatars::serve(client, &state, cx);
+            super::avatars::serve(client, wid, &state, cx);
         }
         // An open DM is drawn with the channel's log, header and composer (Task 9's views on the DM's id, 13): a channel
         // record of no server, named as the DM is.
@@ -1848,6 +1849,7 @@ impl Render for ShellView {
                 // Wire 9: the own picture is fetched first.
                 picture: state.account.user_id.and_then(|u| {
                     super::avatars::user_picture(
+                        wid,
                         u,
                         dilla_client::features::avatars::FetchPriority::Own,
                         cx,

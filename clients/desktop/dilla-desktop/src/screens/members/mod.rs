@@ -531,7 +531,7 @@ fn list_with_overlays(
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
     let groups = groups(&state, community, channel, &mut |u, bot| {
-        crate::screens::avatars::person_picture(u, bot, FetchPriority::Visible, cx)
+        crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
     });
     let loading = groups.is_none() || !state.people.presence.contains_key(&community);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
@@ -1115,6 +1115,7 @@ pub fn profile_card(
     )
     .bio(card.bio.clone())
     .picture(crate::screens::avatars::person_picture(
+        w,
         user,
         card.is_bot,
         FetchPriority::Visible,
@@ -1217,6 +1218,7 @@ fn menu_overlay(
             Avatar::new("person-menu-avatar", card.name.clone())
                 .size(AvatarSize::Member)
                 .picture(crate::screens::avatars::person_picture(
+                    w,
                     user,
                     card.is_bot,
                     FetchPriority::Visible,
@@ -1530,6 +1532,7 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
     )
     .person(d.name.clone())
     .person_picture(crate::screens::avatars::user_picture(
+        w,
         d.target,
         FetchPriority::Visible,
         cx,

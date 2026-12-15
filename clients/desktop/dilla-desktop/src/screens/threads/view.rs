@@ -1966,6 +1966,7 @@ impl Render for PaneView {
                     .child(mention_list(
                         &mention_options,
                         self.mentions.shown(mention_options.len()),
+                        self.window,
                         cx,
                     ))
                     .child(crate::screens::messages::probe(

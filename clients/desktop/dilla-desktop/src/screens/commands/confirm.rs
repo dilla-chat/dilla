@@ -272,6 +272,7 @@ pub fn overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyEle
                 Avatar::new("command-confirm-person", m.name.clone())
                     .size(AvatarSize::Confirm)
                     .picture(crate::screens::avatars::user_picture(
+                        w,
                         m.user,
                         dilla_client::features::avatars::FetchPriority::Visible,
                         cx,

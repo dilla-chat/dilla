@@ -904,6 +904,7 @@ fn tool(icon: IconName) -> impl IntoElement {
 pub(crate) fn mention_list(
     options: &[MentionOption],
     active: usize,
+    window: gpui::WindowId,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
@@ -928,6 +929,7 @@ pub(crate) fn mention_list(
             .picture(
                 dilla_client::features::server_admin::unhex_id(user).and_then(|id| {
                     crate::screens::avatars::user_picture(
+                        window,
                         dilla_client::state::UserId(id),
                         dilla_client::features::avatars::FetchPriority::Visible,
                         cx,
@@ -1078,6 +1080,7 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wid = window.window_handle().window_id();
         self.switch_channel(window, cx);
         self.reopen(window, cx);
         // ComposerArea.tsx: a reply started (the toolbar's Reply) puts the keyboard in the field.
@@ -1443,7 +1446,7 @@ impl Render for Composer {
                     .left(len(AREA_PAD_X))
                     .bottom_full()
                     .mb(len(6.))
-                    .child(mention_list(&options, active, cx))
+                    .child(mention_list(&options, active, wid, cx))
                     .child(crate::screens::messages::probe(list_probe(&options)))
             }))
             .children(popup.map(|popup| {

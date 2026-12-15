@@ -82,7 +82,11 @@ fn band_stop(name: &str, lightness: f32) -> Hsla {
 }
 
 impl UserSettings {
-    pub(super) fn profile_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn profile_view(
+        &mut self,
+        wid: gpui::WindowId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let username = self.ctx.state.account.username.clone();
         let (e, preview, failed, pending, done, display_error, dirty) = {
             let d = self.draft.borrow();
@@ -199,6 +203,7 @@ impl UserSettings {
                             .size(AvatarSize::Preview)
                             .picture(self.ctx.state.account.user_id.and_then(|u| {
                                 crate::screens::avatars::user_picture(
+                                    wid,
                                     u,
                                     dilla_client::features::avatars::FetchPriority::Own,
                                     cx,

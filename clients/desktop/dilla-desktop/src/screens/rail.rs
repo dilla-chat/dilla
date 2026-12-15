@@ -307,6 +307,7 @@ pub fn render(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let state = model.state;
+    let wid = window.window_handle().window_id();
     // Stops in order: the DMs tile, the `@` tile, then the servers; the "+" tile is the last.
     let count = state.communities.len() + 3;
     let handles = focus_handles("rail-focus", count, window, cx);
@@ -372,9 +373,28 @@ pub fn render(
         let press: super::shell::Action = Rc::new(move |window, cx| on_key(id, window, cx));
         let (unread, mentions) = counts(state, c.id, model.muted);
         // Wire 9: the server's icon, once decoded, takes the tile's place of the initials; the fill is only under initials.
-        let icon = crate::screens::avatars::server_icon(c.id, cx);
+        let icon = crate::screens::avatars::server_icon(wid, c.id, cx);
+        let tile_id = SharedString::from(format!("server-{}", c.id.hex()));
+        // The tile draws its icon by the avatar's rules: the still, and an animated icon's frames while the pointer is over
+        // the tile (never under Reduce Motion).
+        let (drawn, hover) = match &icon {
+            Some(icon) => {
+                let (frames, hover) = dilla_desktop_ui::components::avatar::picture_to_draw(
+                    icon,
+                    &gpui::ElementId::from(tile_id.clone()),
+                    dilla_desktop_ui::components::avatar::Animate::OnHover,
+                    window,
+                    cx,
+                );
+                (Some(frames), hover)
+            }
+            None => (None, None),
+        };
         let tile = div()
-            .id(SharedString::from(format!("server-{}", c.id.hex())))
+            .id(tile_id)
+            .when_some(hover, |tile, hover| {
+                tile.on_hover(dilla_desktop_ui::components::avatar::track_hover(hover))
+            })
             .a11y(Role::Button, item_label(&c.name, unread, mentions))
             .aria_selected(picked)
             .track_focus(&tab_stop(i + 2))
@@ -394,10 +414,10 @@ pub fn render(
             ))
             .on_click(move |_: &ClickEvent, window, cx| on_pick(id, window, cx))
             .on_key_down(key_handler(stops.clone(), i + 2, press))
-            .child(match icon {
+            .child(match drawn {
                 // A pill's 999px radius is cut to half the tile: the picture's own corners are not clamped.
-                Some(icon) => dilla_desktop_ui::picture::rounded_picture(
-                    gpui::ImageSource::Render(icon.still),
+                Some(frames) => dilla_desktop_ui::picture::rounded_picture(
+                    gpui::ImageSource::Render(frames),
                     if picked {
                         radius::XL
                     } else {

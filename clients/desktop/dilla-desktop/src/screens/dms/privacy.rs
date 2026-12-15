@@ -262,6 +262,7 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
             let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
                 .position(GroupPosition::of(i, n))
                 .picture(crate::screens::avatars::user_picture(
+                    wid,
                     record.user_id,
                     dilla_client::features::avatars::FetchPriority::Visible,
                     cx,

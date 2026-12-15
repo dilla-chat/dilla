@@ -326,9 +326,10 @@ pub fn sidebar(
     ctx: &SlotCx,
     selected: Option<ChannelId>,
     menu: DmsMenu,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let wid = window.window_handle().window_id();
     let online = online_count(&ctx.state);
     let state = ctx.state.clone();
     if let Some(client) = &ctx.client {
@@ -357,7 +358,7 @@ pub fn sidebar(
         t("shell.dms.empty"),
         t("shell.dms.new"),
         items(&state, selected, &mut |u| {
-            crate::screens::avatars::person_picture(u, false, FetchPriority::Visible, cx)
+            crate::screens::avatars::person_picture(wid, u, false, FetchPriority::Visible, cx)
         }),
     )
     .live(online > 0)

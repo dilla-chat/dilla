@@ -965,7 +965,7 @@ impl Render for UserSettings {
             self.bio.update(cx, |s, cx| s.set_value(f.bio, window, cx));
         }
         let body = match self.which {
-            UserSection::Profile => self.profile_view(cx),
+            UserSection::Profile => self.profile_view(window.window_handle().window_id(), cx),
             UserSection::Devices => self.devices_view(cx),
             UserSection::Appearance => self.appearance_view(cx),
             UserSection::Sync => self.sync_view(cx),
