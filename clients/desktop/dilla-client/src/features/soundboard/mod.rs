@@ -1075,7 +1075,11 @@ async fn remove_flow(
         });
     }
     // The hint: a lost one changes nothing (op 54 and the list are the authority).
-    match core_call(&inner, move |core| core.asset_send_remove(&c, &asset.0)).await {
+    match core_call(&inner, move |core| {
+        core.asset_send_remove(&c, &asset.0, dilla_core::assets::ASSET_KIND_SOUND)
+    })
+    .await
+    {
         Ok(raw) => {
             if let Some(upload) = Value::decode(&raw).ok().and_then(|v| upload_of(&v).ok()) {
                 let sent = now_ms();
@@ -1332,7 +1336,7 @@ async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
         .live_refs
         .insert(community, live);
     let report = core_call(inner, move |core| {
-        core.asset_refs_ingest(&c, &list, now_ms())
+        core.asset_refs_ingest(&c, dilla_core::assets::ASSET_KIND_SOUND, &list, now_ms())
     })
     .await;
     match report.as_deref().ok().and_then(report_of) {

@@ -1,8 +1,9 @@
 //! Wire 8's server assets (protocol/04 § Asset envelope, § Play payload): the asset envelope and
 //! its signed records, sound meta and its name rules, the sound blob's AES-256-GCM, and the play
 //! payload's codec. Wire 9 adds pictures (`picture`): server icons (kind 1) and profile pictures
-//! (kind 2), ops 4 and 5, and the rules that pick the current picture. Pure codec and cryptography: the catalog and the receiver rules are the
-//! client's (`client::assets`), which has the store and the reference list.
+//! (kind 2), ops 4 and 5, and the rules that pick the current picture. Pure codec and
+//! cryptography: the catalog and the receiver rules are the client's (`client::assets`,
+//! `client::avatars`), which has the store and the reference lists.
 
 mod meta;
 mod picture;

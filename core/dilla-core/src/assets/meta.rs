@@ -65,6 +65,15 @@ impl AssetMeta {
         e.into_vec()
     }
 
+    /// A meta on its own (a stored one, as `encode` wrote it) of a record of `kind` and `size`, with
+    /// every decode and limit rule of an envelope's: `E_ASSET_STRUCTURE` for the wrong shape,
+    /// `E_ASSET_KIND` for a kind wire 9 does not know, `E_ASSET_META` for a meta outside its limits.
+    pub fn decode(kind: u8, size: u64, bytes: &[u8]) -> Result<Self, AssetError> {
+        crate::cbor::decode_strict(bytes, |d| Ok(RawMeta::decode(u64::from(kind), d)))
+            .map_err(|_| AssetError::Structure)??
+            .into_checked(size)
+    }
+
     /// The kind's limits (protocol/04, `E_ASSET_META`); a picture's parts lie inside `size`.
     pub fn check(&self, size: u64) -> Result<(), AssetError> {
         match self {

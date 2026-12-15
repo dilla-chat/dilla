@@ -289,7 +289,8 @@ the upload to the same string (`02` § Upload class).
 
 ```
 [
-  asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16]
+  asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16];
+                    ;   for kind 2 the community_id is absent (§ Scopes), never chosen by the uploader
   kind,             ; uint: the asset kind, 0 sound, 1 server icon, 2 profile picture
   blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
   key,              ; bstr 32: random per asset
@@ -297,7 +298,8 @@ the upload to the same string (`02` § Upload class).
   size,             ; uint: plaintext bytes
   meta,             ; array: kind-specific, below
   uploader_device,  ; bstr 16
-  created_ms,       ; uint: the uploader's clock, for ordering only
+  created_ms,       ; uint: the uploader's clock, informative only: it never orders anything. The
+                    ;   server's times decide (a reference's created_ts, an avatar's confirmed_ts)
   sig               ; bstr 64: Ed25519 under the uploader device's signature key (dsk) over the
                     ;   deterministic CBOR of ["dilla asset v1", community_id, the record's first nine elements]
 ]

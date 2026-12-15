@@ -52,7 +52,8 @@ impl core::fmt::Debug for AssetRecord {
 }
 
 /// The six ops of the asset envelope.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// `Debug` is written by hand below: it never prints a user id.
+#[derive(Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // An add carries its whole record; one op is decoded per row.
 pub enum AssetOp {
     /// Op 0: one record, sent by its uploader's device.
@@ -79,6 +80,43 @@ pub enum AssetOp {
     RecordsRequest { kind: u8, users: Vec<[u8; 16]> },
     /// Op 5 (wire 9): 1 to 48 profile-picture records, the answer to an op 4.
     Records { records: Vec<AssetRecord> },
+}
+
+/// Never prints a user id (a remove's owner, a request's users), a device id or an `asset_id`:
+/// only the op, the kind and the counts. A record prints as `AssetRecord`'s redacted `Debug`.
+impl core::fmt::Debug for AssetOp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Add(r) => f.debug_tuple("Add").field(r).finish(),
+            Self::Remove { kind, user, .. } => f
+                .debug_struct("Remove")
+                .field("kind", kind)
+                .field("names_owner", &user.is_some())
+                .finish_non_exhaustive(),
+            Self::Snapshot {
+                epoch,
+                part,
+                parts,
+                records,
+            } => f
+                .debug_struct("Snapshot")
+                .field("epoch", epoch)
+                .field("part", part)
+                .field("parts", parts)
+                .field("records", &records.len())
+                .finish(),
+            Self::Request { .. } => f.debug_struct("Request").finish_non_exhaustive(),
+            Self::RecordsRequest { kind, users } => f
+                .debug_struct("RecordsRequest")
+                .field("kind", kind)
+                .field("users", &users.len())
+                .finish(),
+            Self::Records { records } => f
+                .debug_struct("Records")
+                .field("records", &records.len())
+                .finish(),
+        }
+    }
 }
 
 /// The record's first nine elements, in place: what the signature covers after its context and
@@ -138,6 +176,13 @@ pub fn encode_op(op: &AssetOp) -> Vec<u8> {
             kind,
             user,
         } => {
+            // A profile picture's remove names its owner, and no other kind's does: `decode_op`
+            // refuses anything else (`E_ASSET_STRUCTURE`), so no caller may build one.
+            debug_assert_eq!(
+                user.is_some(),
+                *kind == ASSET_KIND_AVATAR,
+                "a kind-2 remove names its owner, and only a kind-2 remove does"
+            );
             e.uint(OP_REMOVE)
                 .array(if user.is_some() { 3 } else { 2 })
                 .bytes(asset_id)

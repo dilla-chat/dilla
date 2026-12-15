@@ -15,7 +15,7 @@ use super::messages::{
 };
 use super::{ClientCore, ClientError, Own, wire};
 use crate::cbor::Encoder;
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, EnvelopeType};
 use crate::error::ProtocolError;
 use crate::ids::MsgId;
 use crate::mls::{DillaGroup, DillaProcessed, StorageError};
@@ -889,6 +889,10 @@ impl ClientCore {
         } else {
             None
         };
+        // Wire 9: a type 9 (a profile-picture record) is valid only in a DM's group, a text group
+        // with no community (`avatars::receive_dm`); anywhere else it is refused as a class lie is.
+        let dm_group = r.kind == super::groups::row_kind(crate::mls::GroupKind::Text)
+            && r.community_id.is_none();
         let mut assets_out = assets_community.map(|community| super::assets::ApplyAssets {
             community,
             ..Default::default()
@@ -1075,7 +1079,8 @@ impl ClientCore {
                                     // sender's trust, so a lying row never waits as pending history.
                                     Ok(DillaProcessed::Application(r))
                                         if r.sender.device_id.as_bytes() == &m.uploader_device
-                                            && class_lies(m.class, r.envelope.kind) =>
+                                            && (class_lies(m.class, r.envelope.kind)
+                                                || r.envelope.kind == EnvelopeType::AvatarRecord && !dm_group) =>
                                     {
                                         (STATUS_CANNOT_DECRYPT, REASON_CLASS_MISMATCH, None, None)
                                     }
@@ -1190,6 +1195,11 @@ impl ClientCore {
                                             )?;
                                         }
                                         refold_insert(c, id, m.seq, &r.envelope, r.sender.user_id.as_bytes(), r.sender.device_id.as_bytes(), Some(&own))?;
+                                        // Wire 9: an accepted type 9 in a DM carries its sender's
+                                        // profile-picture record; it is stored out of sight above.
+                                        if status == STATUS_OK && dm_group && r.envelope.kind == EnvelopeType::AvatarRecord {
+                                            super::avatars::receive_dm(c, *r.sender.user_id.as_bytes(), *r.sender.device_id.as_bytes(), &r.envelope.body)?;
+                                        }
                                     } else {
                                         let mut empty = empty_message(id, m, status, reason);
                                         if reason == REASON_CLASS_MISMATCH {

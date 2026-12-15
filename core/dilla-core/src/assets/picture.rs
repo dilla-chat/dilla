@@ -121,6 +121,23 @@ impl PictureMeta {
         if ok { Ok(()) } else { Err(AssetError::Meta) }
     }
 
+    /// The six-element meta alone, `[mime, animated, w, h, main, still]`: a kind-1 record's meta,
+    /// and the form `ClientCore::icon_of` and `ClientCore::avatar_of` answer for either kind.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Encoder::new();
+        self.encode_into(&mut e);
+        e.into_vec()
+    }
+
+    /// The six-element meta `encode` wrote, of a picture of `size` plaintext bytes, with every
+    /// decode and limit rule of a kind-1 record's meta.
+    pub fn decode(bytes: &[u8], size: u64) -> Result<Self, AssetError> {
+        match super::AssetMeta::decode(ASSET_KIND_ICON, size, bytes)? {
+            super::AssetMeta::Icon(m) => Ok(m),
+            _ => Err(AssetError::Kind),
+        }
+    }
+
     /// The kind-1 meta, `[mime, animated, w, h, main, still]`.
     pub(super) fn encode_into(&self, e: &mut Encoder) {
         e.array(6);
@@ -228,16 +245,35 @@ pub struct OwnerRef {
     pub confirmed_ts: u64,
 }
 
+/// The one "newest confirmed" rule both pickers share: of the references `confirmed` admits, the
+/// greatest by `order` (a total order ending in `blob_id`, so every receiver of the same list
+/// picks the same one whatever the list's order).
+fn newest_confirmed<R, K: Ord>(
+    refs: &[R],
+    confirmed: impl Fn(&R) -> bool,
+    order: impl Fn(&R) -> K,
+) -> Option<&R> {
+    refs.iter()
+        .filter(|r| confirmed(r))
+        .max_by_key(|r| order(r))
+}
+
 /// The owner's current picture: of the confirmed references, the greatest by `(confirmed_ts,
 /// created_ts, blob_id)`, so every receiver of the same list picks the same one.
 pub fn current_avatar(refs: &[OwnerRef]) -> Option<&OwnerRef> {
-    refs.iter()
-        .filter(|r| r.confirmed_ts > 0)
-        .max_by_key(|r| (r.confirmed_ts, r.created_ts, r.blob_id))
+    newest_confirmed(
+        refs,
+        |r| r.confirmed_ts > 0,
+        |r| (r.confirmed_ts, r.created_ts, r.blob_id),
+    )
 }
 
 /// Whether a record counts: it is a profile picture and names the reference `current_avatar`
 /// picks. The record's own `created_ms` plays no part.
+///
+/// `refs` must be the reference list of the record's own owner, `meta.user_id`
+/// (`GET /v1/users/{meta.user_id}/avatar`): this function cannot tell whose list it is given, and
+/// another user's list would let a record count under the wrong owner.
 pub fn record_counts(record: &AssetRecord, refs: &[OwnerRef]) -> bool {
     record.kind == ASSET_KIND_AVATAR
         && current_avatar(refs).is_some_and(|r| r.blob_id == record.blob_id)
@@ -253,10 +289,7 @@ pub struct IconRef {
 
 /// The community's current icon: the confirmed reference greatest by `(created_ts, blob_id)`.
 pub fn current_icon(refs: &[IconRef]) -> Option<[u8; 32]> {
-    refs.iter()
-        .filter(|r| r.confirmed)
-        .max_by_key(|r| (r.created_ts, r.blob_id))
-        .map(|r| r.blob_id)
+    newest_confirmed(refs, |r| r.confirmed, |r| (r.created_ts, r.blob_id)).map(|r| r.blob_id)
 }
 
 #[cfg(test)]
@@ -613,19 +646,23 @@ mod tests {
             user: Some([7; 16]),
         };
         assert_eq!(decode_op(&encode_op(&with_user)), Ok(with_user));
-        let no_user = AssetOp::Remove {
-            asset_id: [1; 16],
-            kind: 2,
-            user: None,
+        // `encode_op` never builds these (it asserts so in debug builds): written by hand.
+        let remove = |kind: u64, user: Option<[u8; 16]>| {
+            let mut e = Encoder::new();
+            e.array(3)
+                .uint(1)
+                .uint(1)
+                .array(if user.is_some() { 3 } else { 2 })
+                .bytes(&[1; 16])
+                .uint(kind);
+            if let Some(user) = user {
+                e.bytes(&user);
+            }
+            e.into_vec()
         };
-        assert_eq!(decode_op(&encode_op(&no_user)), Err(AssetError::Structure));
-        let sound_with_user = AssetOp::Remove {
-            asset_id: [1; 16],
-            kind: 0,
-            user: Some([7; 16]),
-        };
+        assert_eq!(decode_op(&remove(2, None)), Err(AssetError::Structure));
         assert_eq!(
-            decode_op(&encode_op(&sound_with_user)),
+            decode_op(&remove(0, Some([7; 16]))),
             Err(AssetError::Structure)
         );
         for kind in [0, 1] {

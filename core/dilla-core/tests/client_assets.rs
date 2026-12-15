@@ -224,7 +224,7 @@ fn ingest_refs(alice: &mut Core, refs: &[Ref]) -> Report {
     decode_report(
         &alice
             .core
-            .asset_refs_ingest(&COMMUNITY, &refs_body(refs), NOW * 1_000)
+            .asset_refs_ingest(&COMMUNITY, ASSET_KIND_SOUND, &refs_body(refs), NOW * 1_000)
             .expect("asset_refs_ingest"),
     )
 }

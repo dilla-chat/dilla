@@ -231,7 +231,7 @@ fn refs_body(refs: &[Ref]) -> Vec<u8> {
 fn ingest_refs(core: &mut Core, refs: &[Ref]) -> bool {
     let report = core
         .core
-        .asset_refs_ingest(&COMMUNITY, &refs_body(refs), T0)
+        .asset_refs_ingest(&COMMUNITY, ASSET_KIND_SOUND, &refs_body(refs), T0)
         .expect("asset_refs_ingest");
     decode_strict(&report, |d| {
         d.array(3)?;
@@ -1379,4 +1379,169 @@ fn joiner_settles_twelve_records_of_departed_devices_from_one_snapshot() {
 #[test]
 fn joiner_that_read_the_list_first_settles_all_twelve_too() {
     twelve_from_a_departed_device(true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wire 9: the server icon rides in snapshots; a profile picture never does.
+
+/// Bob's kind-1 icon record for blob `[blob; 32]`, signed in the community scope.
+fn icon_record(bob: &RawPeer, blob: u8) -> AssetRecord {
+    let blob_id = [blob; 32];
+    let mut record = AssetRecord {
+        asset_id: derive_asset_id(&COMMUNITY, &blob_id),
+        kind: dilla_core::assets::ASSET_KIND_ICON,
+        blob_id,
+        key: [0x6c; 32],
+        nonce: [0x6f; 12],
+        size: 1_000,
+        meta: AssetMeta::Icon(still_picture()),
+        uploader_device: bob.device,
+        created_ms: NOW * 1_000,
+        sig: [0; 64],
+    };
+    record.sig = bob
+        .signer
+        .sign(&signing_bytes(&COMMUNITY, &record))
+        .expect("sign")
+        .try_into()
+        .expect("64 bytes");
+    record
+}
+
+fn still_picture() -> dilla_core::assets::PictureMeta {
+    dilla_core::assets::PictureMeta {
+        mime: dilla_core::assets::PictureMime::Png,
+        animated: false,
+        width: 256,
+        height: 256,
+        main: dilla_core::assets::Part {
+            offset: 0,
+            len: 1_000,
+        },
+        still: None,
+    }
+}
+
+#[test]
+fn a_snapshot_carries_the_icon_and_never_an_avatar() {
+    use dilla_core::assets::{ASSET_KIND_AVATAR, ASSET_KIND_ICON, AssetScope, AvatarMeta};
+    let (_, mut relay, mut alice, mut bob, sounds) = complete_alice(&[1]);
+    // The icon: its kind-1 list, then Bob's add.
+    let icon = icon_record(&bob, 9);
+    let report = alice
+        .core
+        .asset_refs_ingest(
+            &COMMUNITY,
+            ASSET_KIND_ICON,
+            &refs_body(&[live(&bob, 9, OLD)]),
+            T0,
+        )
+        .expect("asset_refs_ingest kind 1");
+    assert!(!report.is_empty());
+    send_op(&mut bob, &mut relay, &AssetOp::Add(icon.clone()));
+    alice.sync(&relay);
+    let shown = alice
+        .core
+        .icon_of(&COMMUNITY)
+        .expect("icon_of")
+        .expect("an icon");
+    let (blob, meta) = decode_strict(&shown, |d| {
+        d.array(5)?;
+        let blob = d.bytes_exact::<32>()?;
+        d.bytes_exact::<32>()?;
+        d.bytes_exact::<12>()?;
+        assert_eq!(d.uint()?, 1_000);
+        Ok((blob, d.bytes()?.to_vec()))
+    })
+    .expect("[blob_id, key, nonce, size, meta]");
+    assert_eq!(blob, [9; 32]);
+    assert_eq!(meta, still_picture().encode());
+    assert!(
+        alice.core.assets_complete(&COMMUNITY),
+        "the icon is held too"
+    );
+    // The sound list read again leaves the icon alone.
+    assert!(ingest_refs(&mut alice, &[live(&bob, 1, OLD)]));
+    assert!(alice.core.icon_of(&COMMUNITY).expect("icon_of").is_some());
+    // The catalog of sounds does not list it.
+    let catalog = alice.core.assets_catalog(&COMMUNITY).expect("catalog");
+    let n = decode_strict(&catalog, |d| {
+        let n = d.array_len()?;
+        for _ in 0..n {
+            d.skip()?;
+        }
+        Ok(n)
+    })
+    .expect("catalog");
+    assert_eq!(n, 1);
+
+    // Bob's profile picture, held by Alice.
+    let blob_id = [0x2a; 32];
+    let mut avatar = AssetRecord {
+        asset_id: dilla_core::assets::derive_asset_id_in(&AssetScope::User, &blob_id),
+        kind: ASSET_KIND_AVATAR,
+        blob_id,
+        key: [0x6d; 32],
+        nonce: [0x70; 12],
+        size: 1_000,
+        meta: AssetMeta::Avatar(AvatarMeta {
+            user_id: bob.user,
+            picture: still_picture(),
+        }),
+        uploader_device: bob.device,
+        created_ms: 0,
+        sig: [0; 64],
+    };
+    avatar.sig = bob
+        .signer
+        .sign(&dilla_core::assets::signing_bytes_in(
+            &AssetScope::User,
+            &avatar,
+        ))
+        .expect("sign")
+        .try_into()
+        .expect("64 bytes");
+    let mut list = Encoder::new();
+    list.array(1).array(3).bytes(&blob_id).uint(YOUNG).uint(OLD);
+    alice
+        .core
+        .avatar_refs_ingest(&bob.user, &list.into_vec())
+        .expect("avatar_refs_ingest");
+    send_op(&mut bob, &mut relay, &AssetOp::Add(avatar));
+    alice.sync(&relay);
+    assert!(
+        alice
+            .core
+            .avatar_of(&bob.user)
+            .expect("avatar_of")
+            .is_some(),
+        "Alice holds Bob's picture"
+    );
+
+    // A request: Alice's answer carries the sound and the icon, and no profile picture.
+    send_op(
+        &mut bob,
+        &mut relay,
+        &AssetOp::Request {
+            for_device: [0x77; 16],
+        },
+    );
+    alice.sync(&relay);
+    // The answer waits 0 to 5 s.
+    let mut out = due(&mut alice, T0);
+    if out.is_empty() {
+        out = due(&mut alice, T0 + 5_000);
+    }
+    assert_eq!(actions(&out), vec![1]);
+    let uploads = out[0].uploads.as_ref().expect("uploads");
+    match read_op(&mut bob, &uploads[0].1) {
+        AssetOp::Snapshot { records, .. } => {
+            assert_eq!(
+                records.iter().map(|r| r.kind).collect::<Vec<_>>(),
+                vec![0, 1]
+            );
+            assert_eq!(records, vec![sounds[0].clone(), icon]);
+        }
+        other => panic!("expected a snapshot, got {other:?}"),
+    }
 }

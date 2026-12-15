@@ -233,20 +233,21 @@ pub(super) fn settle_join(
 }
 
 /// The `blob_id`s this device's answer would have to carry: every live, confirmed reference it
-/// holds a catalog entry for.
+/// holds a catalog entry for, sounds and the icon alike (wire 9).
 fn answer_blobs(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<Vec<[u8; 32]>, StorageError> {
     let mut stmt = c.prepare(
-        "SELECT r.blob_id FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind=?2 \
+        "SELECT r.blob_id FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3) \
          AND r.confirmed<>0 AND EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
     )?;
     stmt.query_map(
         params![
             community.as_slice(),
-            i64::from(crate::assets::ASSET_KIND_SOUND)
+            i64::from(crate::assets::ASSET_KIND_SOUND),
+            i64::from(crate::assets::ASSET_KIND_ICON)
         ],
         |r| r.get(0),
     )?
@@ -448,20 +449,22 @@ fn anchor(
     Ok(Some(s))
 }
 
-/// Whether a confirmed reference created at or before `ts` (the instance's seconds) has no entry.
+/// Whether a confirmed reference (a sound or the icon) created at or before `ts` (the instance's
+/// seconds) has no entry.
 fn missing_since(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     ts: u64,
 ) -> Result<bool, StorageError> {
     let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind=?2 \
+        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?4) \
          AND r.confirmed<>0 AND r.created_ts<=?3 AND NOT EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
         params![
             community.as_slice(),
             i64::from(crate::assets::ASSET_KIND_SOUND),
-            to_i64(ts)
+            to_i64(ts),
+            i64::from(crate::assets::ASSET_KIND_ICON)
         ],
         |r| r.get(0),
     )?;
