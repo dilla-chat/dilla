@@ -661,3 +661,26 @@ func TestUserAvatarRefusalsCostTheSameReads(t *testing.T) {
 		}
 	}
 }
+
+// A Bot account has no profile picture: every write route answers 403 E_FORBIDDEN and leaves no reference.
+func TestUserAvatarWritesRefuseBot(t *testing.T) {
+	a := newAssetEnv(t)
+	botTok := a.botMember()
+	bot := a.sess[botTok].UserID
+	body, sum := randomSound(t, 64)
+	if status, raw := a.putAvatar(botTok, body); status != http.StatusForbidden || a.ErrCode(raw) != "E_FORBIDDEN" {
+		t.Fatalf("a Bot's PUT = %d %x, want 403 E_FORBIDDEN", status, raw)
+	}
+	if status, raw := a.Do(http.MethodPost, ownAvatarURL(sum)+"/confirm", botTok, nil); status != http.StatusForbidden || a.ErrCode(raw) != "E_FORBIDDEN" {
+		t.Fatalf("a Bot's confirm = %d %x, want 403 E_FORBIDDEN", status, raw)
+	}
+	if status, raw := a.Do(http.MethodDelete, ownAvatarURL(sum), botTok, nil); status != http.StatusForbidden || a.ErrCode(raw) != "E_FORBIDDEN" {
+		t.Fatalf("a Bot's DELETE = %d %x, want 403 E_FORBIDDEN", status, raw)
+	}
+	if n, err := a.Repo.CountUserAvatarRefs(t.Context(), bot); err != nil || n != 0 {
+		t.Fatalf("the Bot holds %d references (%v), want none", n, err)
+	}
+	if _, err := a.Repo.GetBlob(t.Context(), sum[:]); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the refused PUT stored the bytes (%v)", err)
+	}
+}

@@ -264,3 +264,52 @@ func TestUsersShareCommunityOrDM(t *testing.T) {
 		})
 	}
 }
+
+// The DM arm on its own, over the partial index message_fingerprints_owner_posts (class 0 or NULL): the
+// owner's legacy fingerprint with no class admits the co-member, a class-1 one does not.
+func TestUsersShareDMLegacyPost(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			owner := seedUser(ctx, t, repo).ID
+			peer := seedUser(ctx, t, repo).ID
+			dm := store.ChannelRow{ID: id.New(), Kind: 3, Name: "dm", SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: 1}
+			if err := repo.CreateChannel(ctx, dm); err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range []id.ID{owner, peer} {
+				if err := repo.PutChannelMember(ctx, dm.ID, u, 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			group := id.New()
+			seq := uint64(0)
+			post := func(class *uint8) {
+				t.Helper()
+				seq++
+				if err := repo.PutFingerprint(ctx, store.FingerprintRow{GroupID: group, Seq: seq, ChannelID: dm.ID, Epoch: 1,
+					UploaderDevice: id.New(), CommitmentC: make([]byte, 32), FrankingTag: make([]byte, 32), RecvTS: int64(seq),
+					FrankingKeyID: id.New(), UploaderUser: owner, Class: class}); err != nil {
+					t.Fatalf("PutFingerprint: %v", err)
+				}
+			}
+			shares := func() bool {
+				t.Helper()
+				ok, err := repo.UsersShareCommunityOrDM(ctx, peer, owner)
+				if err != nil {
+					t.Fatalf("UsersShareCommunityOrDM: %v", err)
+				}
+				return ok
+			}
+			other := uint8(1)
+			post(&other)
+			if shares() {
+				t.Fatal("the owner's class-1 fingerprint admitted the co-member")
+			}
+			post(nil)
+			if !shares() {
+				t.Fatal("the owner's legacy fingerprint with no class did not admit the co-member")
+			}
+		})
+	}
+}

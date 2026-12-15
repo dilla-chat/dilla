@@ -544,6 +544,82 @@ fn relayed_and_forged_records_change_nothing() {
     assert_eq!(dropped(&bob), 4);
 }
 
+/// An op 5 answer counts as answered only when its record is kept: one whose signature does not
+/// verify, or whose owner holds no leaf in the group, leaves `answered` empty, so the wait for a
+/// real answer goes on; the genuine record relayed by any member is answered and shown.
+#[test]
+fn only_a_kept_relayed_record_is_answered() {
+    let (_, mut relay, mut alice, mut bob) = alice_and_bob_assets();
+    let (blob, _) = set_picture(&mut alice, 0x34, CONFIRMED);
+    let genuine = own_record(&alice);
+    ingest(&mut bob, &alice.user, &[(blob, CONFIRMED, CREATED)]);
+    let mut mallory = RawPeer::new(0xd1, 0xd2);
+    mallory.join_external_as(&mut relay, &assets_binding(COMMUNITY));
+    bob.sync(&relay);
+    let before = dropped(&bob);
+
+    // Alice's record with one signature byte flipped: her listed device, a signature that fails.
+    let mut tampered = genuine.clone();
+    tampered.sig[0] ^= 0x01;
+    raw_op(
+        &mut mallory,
+        &mut relay,
+        &AssetOp::Records {
+            records: vec![tampered],
+        },
+    );
+    bob.sync(&relay);
+    assert_eq!(dropped(&bob), before + 1, "the bad signature is dropped");
+    assert_eq!(shown(&bob, &alice.user), None);
+    assert_eq!(
+        take(&mut bob),
+        Changes::default(),
+        "a dropped answer is no answer"
+    );
+
+    // A validly signed record of a user who holds no leaf in this group.
+    let outsider = RawPeer::new(0xf1, 0xf2);
+    let foreign = raw_record(&outsider, outsider.user, outsider.device, 0x45);
+    raw_op(
+        &mut mallory,
+        &mut relay,
+        &AssetOp::Records {
+            records: vec![foreign],
+        },
+    );
+    bob.sync(&relay);
+    assert_eq!(
+        dropped(&bob),
+        before + 2,
+        "the non-member's record is dropped"
+    );
+    assert_eq!(
+        take(&mut bob),
+        Changes::default(),
+        "nor is a non-member answered"
+    );
+
+    // The genuine record, relayed by Mallory, is kept: answered and shown.
+    raw_op(
+        &mut mallory,
+        &mut relay,
+        &AssetOp::Records {
+            records: vec![genuine],
+        },
+    );
+    bob.sync(&relay);
+    assert_eq!(dropped(&bob), before + 2);
+    assert_eq!(shown(&bob, &alice.user).map(|s| s.blob_id), Some(blob));
+    assert_eq!(
+        take(&mut bob),
+        Changes {
+            changed: vec![alice.user],
+            answered: vec![alice.user],
+            ..Changes::default()
+        }
+    );
+}
+
 /// (d) of the review focus: a type 9 in a community's text group is refused as a class lie is,
 /// shown nowhere and judged never; the same envelope in a DM is read.
 #[test]

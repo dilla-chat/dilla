@@ -89,12 +89,20 @@ func mayReadAvatar(ctx context.Context, repo store.Repository, requester, owner 
 	return nil
 }
 
-// ownTarget parses {blob_id} of an /accounts/me route for an enrolled session.
-func ownTarget(r *http.Request) (auth.Session, [32]byte, error) {
+// ownTarget parses {blob_id} of an /accounts/me route for an enrolled session. A Bot account has no
+// profile picture: it gets 403 before the path is parsed or the blob store is touched.
+func (a *UserAvatars) ownTarget(r *http.Request) (auth.Session, [32]byte, error) {
 	var blobID [32]byte
 	s, err := enrolledSession(r)
 	if err != nil {
 		return s, blobID, err
+	}
+	u, err := a.repo.GetUser(r.Context(), s.UserID)
+	if err != nil {
+		return s, blobID, notFound(err)
+	}
+	if u.Kind == 1 {
+		return s, blobID, server.Errorf(server.CodeForbidden, "a Bot account has no profile picture")
 	}
 	raw, err := server.PathDigest(r, "blob_id")
 	if err != nil {
@@ -111,7 +119,7 @@ func ownTarget(r *http.Request) (auth.Session, [32]byte, error) {
 func (a *UserAvatars) put(w http.ResponseWriter, r *http.Request) {
 	a.uploadDeadline(w)
 	const route = "put"
-	s, blobID, err := ownTarget(r)
+	s, blobID, err := a.ownTarget(r)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return
@@ -163,7 +171,7 @@ func (a *UserAvatars) changed(r *http.Request, owner id.ID) {
 // holds no such reference. An accepted confirm sends op 54 to every community the owner is in.
 func (a *UserAvatars) confirm(w http.ResponseWriter, r *http.Request) {
 	const route = "confirm"
-	s, blobID, err := ownTarget(r)
+	s, blobID, err := a.ownTarget(r)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return
@@ -195,7 +203,7 @@ func (a *UserAvatars) confirm(w http.ResponseWriter, r *http.Request) {
 // a success and sends nothing; an accepted delete sends op 54 to every community the owner is in.
 func (a *UserAvatars) delete(w http.ResponseWriter, r *http.Request) {
 	const route = "delete"
-	s, blobID, err := ownTarget(r)
+	s, blobID, err := a.ownTarget(r)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return

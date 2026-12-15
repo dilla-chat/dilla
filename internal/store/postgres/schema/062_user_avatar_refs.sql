@@ -17,3 +17,6 @@ CREATE TABLE user_avatar_refs (
 );
 CREATE INDEX user_avatar_refs_pending ON user_avatar_refs(confirmed_at) WHERE confirmed_at IS NULL;
 CREATE INDEX user_avatar_refs_by_blob ON user_avatar_refs(blob_id);
+-- The read rule's DM arm (UsersShareCommunityOrDM) asks whether the owner has posted in a DM: a class-0
+-- (or legacy, class NULL) fingerprint of the channel naming the owner as uploader.
+CREATE INDEX message_fingerprints_owner_posts ON message_fingerprints(channel_id, uploader_user) WHERE class = 0 OR class IS NULL;

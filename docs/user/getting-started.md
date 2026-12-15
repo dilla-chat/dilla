@@ -158,8 +158,8 @@ time. Check the name and save again.
 
 Above the name, **Overview** has a **Server icon** row, for people who may manage the server. **Change** opens the same
 crop dialog ("Crop the server icon"), and **Remove** clears the icon. Everyone in the server sees the icon on the server
-rail and in the server header; it is encrypted, and the server cannot see it. The same file rules as for a profile
-picture apply ([Profile](#profile)). Without the permission the row is not there.
+rail and in the server header. The same file rules as for a profile picture apply ([Profile](#profile)). Without the
+permission the row is not there.
 
 ![Server settings → Overview: the Server icon row with Change](screenshots/server-settings-overview-icon.png)
 
@@ -1449,8 +1449,7 @@ leave it empty." for only spaces; nothing is saved until it is fixed, and leavin
 
 The status message shows on your profile card after your handle, and the bio shows under your name, with its line breaks.
 Both show to everyone who shares a server with you. "Name, status and bio are stored readable by the host, unlike
-messages.": they are not end-to-end encrypted, so do not put anything in them that the host should not read. Your picture is
-different: it is encrypted, and the host stores it without being able to see it.
+messages.": they are not end-to-end encrypted, so do not put anything in them that the host should not read.
 Other people's changes show in your member list the next time it is read, which is when you open the server.
 
 **Profile picture.** The row at the top of the section shows your picture, or your initials when you have none. Press

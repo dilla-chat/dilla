@@ -283,9 +283,9 @@ as in § Blobs, which the routes follow (the headers, the hash, `Range`) unless 
 
 | Method and path | Request | Response | Who |
 |---|---|---|---|
-| `PUT /v1/accounts/me/avatar/{blob_id}` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over 3 145 728 bytes; `409 E_ASSET_LIMIT` at two live references; `422 E_INVALID_REQUEST` on a hash mismatch | the caller, for themselves |
-| `POST /v1/accounts/me/avatar/{blob_id}/confirm` | — | `204`; `404` when the caller holds no such reference | the caller |
-| `DELETE /v1/accounts/me/avatar/{blob_id}` | — | `204`, also when already gone | the caller |
+| `PUT /v1/accounts/me/avatar/{blob_id}` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over 3 145 728 bytes; `409 E_ASSET_LIMIT` at two live references; `422 E_INVALID_REQUEST` on a hash mismatch; `403 E_FORBIDDEN` for a Bot account | the caller, for themselves |
+| `POST /v1/accounts/me/avatar/{blob_id}/confirm` | — | `204`; `404` when the caller holds no such reference; `403 E_FORBIDDEN` for a Bot account | the caller |
+| `DELETE /v1/accounts/me/avatar/{blob_id}` | — | `204`, also when already gone; `403 E_FORBIDDEN` for a Bot account | the caller |
 | `GET /v1/users/{user_id}/avatar` | — | `200 [[blob_id(bstr32), confirmed_ts(uint), created_ts(uint)]]`, sorted by `confirmed_ts` then `blob_id` | the read rule |
 | `GET /v1/users/{user_id}/avatar/{blob_id}` | — | `200` the ciphertext, `206` for `Range` | the read rule |
 | `HEAD /v1/users/{user_id}/avatar/{blob_id}` | — | as `GET`, no body | the read rule |

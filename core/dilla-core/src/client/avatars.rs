@@ -380,32 +380,48 @@ fn unpark(
     Ok(())
 }
 
-/// One record through `judge`, with its outcome written. Answers whether the owner's shown
-/// picture changed.
+/// What `settle` did with one record: whether the owner's shown picture changed, and whether the
+/// record was kept (accepted, held or parked) rather than dropped.
+struct Settled {
+    changed: bool,
+    kept: bool,
+}
+
+/// One record through `judge`, with its outcome written.
 fn settle(
     c: &rusqlite::Connection,
     record: &AssetRecord,
     sender: &[u8; 16],
     history: Option<&[DeviceList]>,
     fresh: bool,
-) -> Result<bool, StorageError> {
+) -> Result<Settled, StorageError> {
+    let dropped = Settled {
+        changed: false,
+        kept: false,
+    };
     let Some(owner) = record_owner(record) else {
         count_dropped(c)?;
-        return Ok(false);
+        return Ok(dropped);
     };
     let waiting = match judge(c, record, history, fresh, false)? {
         Outcome::Accepted => {
             unpark(c, &owner, sender)?;
-            return Ok(true);
+            return Ok(Settled {
+                changed: true,
+                kept: true,
+            });
         }
         Outcome::Held => {
             unpark(c, &owner, sender)?;
-            return Ok(false);
+            return Ok(Settled {
+                changed: false,
+                kept: true,
+            });
         }
         Outcome::Dropped => {
             unpark(c, &owner, sender)?;
             count_dropped(c)?;
-            return Ok(false);
+            return Ok(dropped);
         }
         Outcome::ParkList => WAIT_LIST,
         Outcome::ParkHistory => WAIT_HISTORY,
@@ -417,10 +433,14 @@ fn settle(
             NEEDS_HISTORY
         };
         note(c, what, &owner, None)?;
+        Ok(Settled {
+            changed: false,
+            kept: true,
+        })
     } else {
         count_dropped(c)?;
+        Ok(dropped)
     }
-    Ok(false)
 }
 
 /// Receiver rules 1 to 3 for one profile-picture record, then `settle` (rules 4 to 6). `sender` is
@@ -457,10 +477,13 @@ pub(super) fn receive(
     if !admitted {
         return count_dropped(c);
     }
-    if relayed {
+    let settled = settle(c, record, &sender, None, false)?;
+    // An answer counts as answered only when its record was kept: a dropped one (a signature that
+    // does not verify, say) must not end the caller's wait for a real answer.
+    if relayed && settled.kept {
         note(c, ANSWERED, &owner, None)?;
     }
-    if settle(c, record, &sender, None, false)? {
+    if settled.changed {
         note(c, CHANGED, &owner, None)?;
     }
     Ok(())
