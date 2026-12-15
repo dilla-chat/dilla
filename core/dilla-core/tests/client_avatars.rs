@@ -380,6 +380,47 @@ fn an_add_in_the_assets_group_is_shown_once_the_list_holds_it() {
     assert_eq!(dropped(&bob), 0);
 }
 
+/// A record's `size` is its owner's word: one past the cap every picture is prepared under
+/// (`MAX_PICTURE_STORED`, the sealed size) is dropped on arrival, so no client is ever asked to
+/// fetch it; one exactly at the cap is taken as any other.
+#[test]
+fn a_record_naming_an_oversized_picture_is_dropped() {
+    let (_, mut relay, _alice, mut bob) = alice_and_bob_assets();
+    let mut mallory = RawPeer::new(0xd1, 0xd2);
+    mallory.join_external_as(&mut relay, &assets_binding(COMMUNITY));
+    bob.sync(&relay);
+    let at_cap = (dilla_core::assets::MAX_PICTURE_STORED - 16) as u64;
+    let signed = |mut r: AssetRecord| {
+        r.sig = mallory
+            .signer
+            .sign(&signing_bytes_in(&AssetScope::User, &r))
+            .expect("sign")
+            .try_into()
+            .expect("64 bytes");
+        r
+    };
+    let mut over = raw_record(&mallory, mallory.user, mallory.device, 0x41);
+    over.size = at_cap + 1;
+    let over = signed(over);
+    let mut fits = raw_record(&mallory, mallory.user, mallory.device, 0x42);
+    fits.size = at_cap;
+    let fits = signed(fits);
+    raw_op(&mut mallory, &mut relay, &AssetOp::Add(over));
+    bob.sync(&relay);
+    assert_eq!(dropped(&bob), 1);
+    assert_eq!(take(&mut bob), Changes::default(), "nothing to look up");
+    raw_op(&mut mallory, &mut relay, &AssetOp::Add(fits));
+    bob.sync(&relay);
+    assert_eq!(dropped(&bob), 1, "the record at the cap is not dropped");
+    assert_eq!(
+        take(&mut bob),
+        Changes {
+            needs_list: vec![mallory.user],
+            ..Changes::default()
+        }
+    );
+}
+
 #[test]
 fn relayed_and_forged_records_change_nothing() {
     let (instance, mut relay, mut alice, mut bob) = alice_and_bob_assets();

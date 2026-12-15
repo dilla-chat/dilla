@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use dilla_core::assets::{AAD_AVATAR, AAD_ICON, AssetRecord, OwnerRef, PictureMeta};
+use dilla_core::assets::{
+    AAD_AVATAR, AAD_ICON, AssetRecord, MAX_PICTURE_STORED, OwnerRef, PictureMeta,
+};
 use dilla_core::client::AvatarSend;
 
 use super::cache::{Cached, DecodedLru, ImageCache};
@@ -683,18 +685,28 @@ async fn set_steps(
         return Err(api_error(&e));
     }
     // The confirmed reference, read back: its instance time makes the record current (and the core judges its own
-    // record against the list exactly as every receiver will).
-    let list = p.list_avatar(me).await.map_err(|e| api_error(&e))?;
-    let refs = owner_refs(&list);
-    let confirmed_ts = refs
-        .iter()
-        .find(|r| r.blob_id == blob)
-        .map(|r| r.confirmed_ts)
-        .filter(|ts| *ts > 0)
-        .ok_or(AvatarError::Failed)?;
-    p.confirmed(blob, confirmed_ts)
-        .await
-        .map_err(|code| core_error(&code))?;
+    // record against the list exactly as every receiver will). A step that fails here is tried once more; when it
+    // fails again the new reference is deleted, so the instance's current picture stays the old one, whose record
+    // everyone holds. Were that delete to fail too, the next ready adopts the confirmed blob ([`adopt_confirmed`]).
+    let (list, refs) = match confirm_record(p, me, blob).await {
+        Ok(found) => found,
+        Err(first) => {
+            log::info!("avatars: the confirmed picture was not recorded, trying once more");
+            match confirm_record(p, me, blob).await {
+                Ok(found) => found,
+                Err(_) => {
+                    if let Err(e) = p.delete_avatar(blob).await {
+                        log::info!(
+                            "avatars: the unrecorded picture was not deleted: status {} code {}",
+                            e.status,
+                            e.code
+                        );
+                    }
+                    return Err(first);
+                }
+            }
+        }
+    };
     if let Err(code) = p.refs_ingest(me, list).await {
         log::info!("avatars: the own list was not ingested: {code}");
     }
@@ -724,6 +736,53 @@ async fn set_steps(
         animated: meta.animated,
         ready: true,
     })
+}
+
+/// Reads the own list back and gives the core the confirmed `blob`'s instance time (`avatar_confirmed`). Answers the
+/// list and its references.
+async fn confirm_record(
+    p: &dyn Ports,
+    me: UserId,
+    blob: [u8; 32],
+) -> Result<(Vec<u8>, Vec<OwnerRef>), AvatarError> {
+    let list = p.list_avatar(me).await.map_err(|e| api_error(&e))?;
+    let refs = owner_refs(&list);
+    let confirmed_ts = refs
+        .iter()
+        .find(|r| r.blob_id == blob)
+        .map(|r| r.confirmed_ts)
+        .filter(|ts| *ts > 0)
+        .ok_or(AvatarError::Failed)?;
+    p.confirmed(blob, confirmed_ts)
+        .await
+        .map_err(|code| core_error(&code))?;
+    Ok((list, refs))
+}
+
+/// The instance's current own picture (the newest confirmed reference in `list`) adopted when this device prepared it
+/// but never recorded its confirmation (a crash, or a failed step after the confirm): without it every viewer would
+/// hold no record that counts. A blob this device never prepared (another device's) answers `E_CORE_NOT_FOUND` and is
+/// left alone. Answers whether a record was adopted; the caller delivers it.
+pub(crate) async fn adopt_confirmed(p: &dyn Ports, list: &[u8]) -> bool {
+    let refs = owner_refs(list);
+    let Some(current) = dilla_core::assets::current_avatar(&refs).copied() else {
+        return false;
+    };
+    if p.own_blob().await == Some(current.blob_id) {
+        return false;
+    }
+    match p.confirmed(current.blob_id, current.confirmed_ts).await {
+        Ok(()) => {
+            log::info!("avatars: a confirmed own picture was recorded after the fact");
+            p.record_setting(p.own_export().await).await;
+            true
+        }
+        Err(code) if code == "E_CORE_NOT_FOUND" => false,
+        Err(code) => {
+            log::info!("avatars: a confirmed own picture was not recorded: {code}");
+            false
+        }
+    }
 }
 
 /// The own `PUT`. At the two-reference cap (`409`) the own list is read once: a stale pending reference (a crashed
@@ -855,6 +914,17 @@ pub(crate) async fn recover(rt: &Runtime, p: &dyn Ports) {
     {
         log::info!("avatars: avatar.record was not restored: {code}");
     }
+    // A picture the instance confirmed but this device never recorded (a crash after the confirm).
+    match p.list_avatar(me).await {
+        Ok(list) => {
+            adopt_confirmed(p, &list).await;
+        }
+        Err(e) => log::info!(
+            "avatars: the own list was not read: status {} code {}",
+            e.status,
+            e.code
+        ),
+    }
     refresh_user(rt, p, me).await;
     deliver(p).await;
 }
@@ -969,12 +1039,25 @@ pub(crate) async fn run_download(
     rt.done(&d.blob);
 }
 
+/// The most bytes a download of a picture whose plaintext is `size` bytes may take: the sealed size (`size` plus the
+/// tag), or `None` past [`MAX_PICTURE_STORED`], the cap every picture is prepared under.
+pub(crate) fn download_cap(size: u64) -> Option<u64> {
+    let stored = size.checked_add(dilla_core::attachment::TAG_LEN as u64)?;
+    (stored <= MAX_PICTURE_STORED as u64).then_some(stored)
+}
+
 async fn fetch_one(rt: &Runtime, p: &dyn Ports, fetcher: &dyn PictureFetch, d: Download) {
     // The record may have moved on since the plan: only the blob it still names is fetched.
     let Some(sealed) = p.picture_of(d.target).await.filter(|s| s.blob == d.blob) else {
         return;
     };
-    let cap = sealed.size.saturating_add(16);
+    // The size comes from the picture's owner: a record naming more than a picture may hold is never fetched.
+    let Some(cap) = download_cap(sealed.size) else {
+        log::info!("avatars: a record names an oversized picture and is marked bad");
+        rt.mark_bad(d.blob, p.cache());
+        republish_ready(p, d.target, d.blob, false);
+        return;
+    };
     let stored = match fetcher.get(d.target, d.blob, cap).await {
         Ok(Some(b)) => b,
         Ok(None) => {

@@ -108,7 +108,12 @@ impl PictureMeta {
             STILL_SIDE
         };
         let parts_ok = |p: Part| p.len > 0 && p.end() <= size;
-        let ok = self.animated == (self.mime == PictureMime::Gif)
+        // The record's `size` is its owner's word: past the cap every picture is prepared under, no client would ever
+        // fetch it, so the record is refused where it arrives.
+        let fits =
+            size.saturating_add(crate::attachment::TAG_LEN as u64) <= MAX_PICTURE_STORED as u64;
+        let ok = fits
+            && self.animated == (self.mime == PictureMime::Gif)
             && self.still.is_some() == self.animated
             && (1..=side).contains(&self.width)
             && (1..=side).contains(&self.height)
@@ -518,14 +523,45 @@ mod tests {
             PictureMeta { width: 129, ..anim }.check(1_000),
             Err(AssetError::Meta)
         );
-        // An offset near u32::MAX does not wrap.
+        // An offset near u32::MAX does not wrap (and such a size is past the cap anyway).
         let mut m = picture();
         m.main = Part {
             offset: u32::MAX,
             len: u32::MAX,
         };
-        assert_eq!(m.check(u64::MAX), Ok(()));
+        assert_eq!(m.check(u64::MAX), Err(AssetError::Meta));
         assert_eq!(m.check(u64::from(u32::MAX)), Err(AssetError::Meta));
+    }
+
+    /// A record's `size` is its owner's word: one whose sealed blob (`size` plus the 16-byte tag)
+    /// would pass `MAX_PICTURE_STORED` is refused where it arrives; one exactly at the cap is not.
+    #[test]
+    fn a_picture_past_the_stored_cap_is_refused() {
+        let at_cap = (MAX_PICTURE_STORED - crate::attachment::TAG_LEN) as u64;
+        assert_eq!(at_cap, 3_145_712);
+        assert_eq!(picture().check(at_cap), Ok(()));
+        assert_eq!(picture().check(at_cap + 1), Err(AssetError::Meta));
+        assert_eq!(picture().check(u64::MAX), Err(AssetError::Meta));
+        // Through the record decode, for both kinds.
+        let mut avatar = avatar_record(1, 5);
+        avatar.size = at_cap;
+        assert_eq!(AssetRecord::decode(&avatar.encode()), Ok(avatar.clone()));
+        avatar.size = at_cap + 1;
+        assert_eq!(AssetRecord::decode(&avatar.encode()), Err(AssetError::Meta));
+        let mut icon = avatar_record(1, 5);
+        icon.kind = ASSET_KIND_ICON;
+        icon.meta = AssetMeta::Icon(picture());
+        icon.size = at_cap;
+        assert_eq!(AssetRecord::decode(&icon.encode()), Ok(icon.clone()));
+        icon.size = 1 << 40;
+        assert_eq!(AssetRecord::decode(&icon.encode()), Err(AssetError::Meta));
+        // And the stored meta the client decodes beside a size.
+        let meta = picture().encode();
+        assert_eq!(PictureMeta::decode(&meta, at_cap), Ok(picture()));
+        assert_eq!(
+            PictureMeta::decode(&meta, at_cap + 1),
+            Err(AssetError::Meta)
+        );
     }
 
     #[test]

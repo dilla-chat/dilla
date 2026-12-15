@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use dilla_core::assets::{OwnerRef, Part, PictureMeta, PictureMime};
+use dilla_core::assets::{MAX_PICTURE_STORED, OwnerRef, Part, PictureMeta, PictureMime};
 use dilla_core::client::AvatarSend;
 
 use super::cache::{Cached, ImageCache};
@@ -135,6 +135,11 @@ struct Fake {
     delivered: Mutex<Vec<Delivered>>,
     own: Mutex<Option<[u8; 32]>>,
     recorded: Mutex<Vec<Option<String>>>,
+    /// The blobs this device prepared (the core's outbox): `confirmed` knows no other.
+    prepared: Mutex<HashSet<[u8; 32]>>,
+    /// How many of the next own-list reads and `confirmed` calls fail.
+    own_list_fails: AtomicUsize,
+    confirmed_fails: AtomicUsize,
 }
 
 impl Fake {
@@ -157,7 +162,17 @@ impl Fake {
             delivered: Mutex::default(),
             own: Mutex::default(),
             recorded: Mutex::default(),
+            prepared: Mutex::default(),
+            own_list_fails: AtomicUsize::new(0),
+            confirmed_fails: AtomicUsize::new(0),
         }
+    }
+
+    /// Takes one of `counter`'s scripted failures, if any are left.
+    fn fail(counter: &AtomicUsize) -> bool {
+        counter
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
     }
 
     fn note(&self, s: String) {
@@ -235,9 +250,18 @@ impl Ports for Fake {
         })
     }
     async fn prepare(&self, _: Vec<u8>, _: PictureMeta) -> Result<([u8; 32], Vec<u8>), String> {
+        self.prepared.lock().unwrap().insert(NEW);
         Ok((NEW, vec![1, 2, 3]))
     }
     async fn confirmed(&self, blob: [u8; 32], ts: u64) -> Result<(), String> {
+        if !self.prepared.lock().unwrap().contains(&blob) {
+            self.note(format!("confirmed-unknown:{}", name(&blob)));
+            return Err("E_CORE_NOT_FOUND".into());
+        }
+        if Self::fail(&self.confirmed_fails) {
+            self.note("confirmed-failed".into());
+            return Err("E_CORE_STORAGE".into());
+        }
         self.note(format!("confirmed:{}:{ts}", name(&blob)));
         *self.own.lock().unwrap() = Some(blob);
         // Every place is owed the new record.
@@ -346,6 +370,10 @@ impl Ports for Fake {
     async fn list_avatar(&self, user: UserId) -> Result<Vec<u8>, ApiError> {
         *self.list_reads.lock().unwrap().entry(user).or_default() += 1;
         if user == ME {
+            if Self::fail(&self.own_list_fails) {
+                self.note("list-failed".into());
+                return Err(api(0, "E_NETWORK"));
+            }
             self.note("list".into());
             return Ok(list_of(&self.refs.lock().unwrap()));
         }
@@ -373,6 +401,7 @@ fn user_name(u: UserId) -> &'static str {
 /// Answers whatever it is asked for, counting the gets.
 struct Serving {
     gets: AtomicUsize,
+    caps: Mutex<Vec<u64>>,
     body: Mutex<Option<Vec<u8>>>,
 }
 
@@ -380,6 +409,7 @@ impl Serving {
     fn new(body: Option<Vec<u8>>) -> Self {
         Self {
             gets: AtomicUsize::new(0),
+            caps: Mutex::default(),
             body: Mutex::new(body),
         }
     }
@@ -390,7 +420,13 @@ impl Serving {
 
 #[async_trait::async_trait]
 impl PictureFetch for Serving {
-    async fn get(&self, _: AvatarTarget, _: [u8; 32], _: u64) -> Result<Option<Vec<u8>>, ApiError> {
+    async fn get(
+        &self,
+        _: AvatarTarget,
+        _: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        self.caps.lock().unwrap().push(cap);
         self.gets.fetch_add(1, Ordering::SeqCst);
         Ok(self.body.lock().unwrap().clone())
     }
@@ -1204,4 +1240,178 @@ fn every_error_has_its_line() {
     assert_eq!(api_error(&api(500, "E_INTERNAL")), AvatarError::Failed);
     assert_eq!(core_error("E_CORE_LIMIT"), AvatarError::TooLarge);
     assert_eq!(core_error("E_ASSET_META"), AvatarError::Failed);
+}
+
+// ---- a confirmed picture never recorded ----
+
+fn sends(log: &[String]) -> Vec<&str> {
+    log.iter()
+        .map(String::as_str)
+        .filter(|s| s.starts_with("post:") || s.starts_with("dm:") || s.starts_with("delete:"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_picture_confirmed_on_the_server_before_a_crash_is_recovered() {
+    let rt = Runtime::default();
+    let fake = Fake::new();
+    // The old picture is this device's record; the new one was prepared and confirmed, then the app died before
+    // `avatar_confirmed`.
+    *fake.own.lock().unwrap() = Some(OLD);
+    fake.prepared.lock().unwrap().insert(NEW);
+    *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90), r(NEW, 400, 300)];
+    recover(&rt, &fake).await;
+    let log = fake.log();
+    assert!(log.iter().any(|s| s == "confirmed:new:400"), "{log:?}");
+    assert_eq!(
+        sends(&log),
+        vec!["post:c1:Current", "post:c2:Current", "dm:d1", "dm:d2"]
+    );
+    assert_eq!(
+        *fake.recorded.lock().unwrap(),
+        vec![Some("export:new".to_owned())]
+    );
+    assert_eq!(*fake.own.lock().unwrap(), Some(NEW));
+    // A second ready finds it current and adopts nothing more.
+    let before = fake.log().len();
+    recover(&rt, &fake).await;
+    let tail: Vec<String> = fake.log().into_iter().skip(before).collect();
+    assert!(!tail.iter().any(|s| s.starts_with("confirmed")), "{tail:?}");
+    assert!(sends(&tail).is_empty());
+    assert_eq!(fake.recorded.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn another_devices_current_picture_is_left_alone() {
+    let rt = Runtime::default();
+    let fake = Fake::new();
+    // B1 is the current picture, set by another device of this account: this device never prepared it.
+    *fake.own.lock().unwrap() = Some(OLD);
+    *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90), r(B1, 400, 300)];
+    recover(&rt, &fake).await;
+    let log = fake.log();
+    assert!(log.iter().any(|s| s == "confirmed-unknown:b1"), "{log:?}");
+    assert!(
+        sends(&log).is_empty(),
+        "nothing sent, nothing deleted: {log:?}"
+    );
+    assert!(fake.recorded.lock().unwrap().is_empty());
+    assert_eq!(*fake.own.lock().unwrap(), Some(OLD));
+    assert_eq!(fake.refs.lock().unwrap().len(), 2);
+    // Nothing current at all: nothing is tried.
+    let fake = Fake::new();
+    *fake.refs.lock().unwrap() = vec![r(STALE, 0, 95)];
+    let list = list_of(&fake.refs.lock().unwrap());
+    assert!(!adopt_confirmed(&fake, &list).await);
+    assert!(fake.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_step_after_the_confirm_is_tried_again_or_undone() {
+    let rt = Runtime::default();
+    // The list read back fails once: the second read records the picture and the set goes on.
+    let fake = Fake::new();
+    *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90)];
+    fake.own_list_fails.store(1, Ordering::SeqCst);
+    let crop = Crop {
+        x: 0,
+        y: 0,
+        side: 8,
+    };
+    assert_eq!(set_own_with(&rt, &fake, vec![7; 40], crop).await, Ok(()));
+    let log = fake.log();
+    let confirm = log.iter().position(|s| s == "confirm").unwrap();
+    assert_eq!(
+        log[confirm..confirm + 4],
+        ["confirm", "list-failed", "list", "confirmed:new:400"]
+    );
+    assert_eq!(
+        sends(&log),
+        vec![
+            "post:c1:Current",
+            "post:c2:Current",
+            "dm:d1",
+            "dm:d2",
+            "delete:old"
+        ]
+    );
+    assert_eq!(
+        *fake.recorded.lock().unwrap(),
+        vec![Some("export:new".to_owned())]
+    );
+
+    // `avatar_confirmed` fails twice: the new reference is deleted, so the old picture stays current, and nothing
+    // was sent.
+    let fake = Fake::new();
+    *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90)];
+    fake.confirmed_fails.store(2, Ordering::SeqCst);
+    assert_eq!(
+        set_own_with(&rt, &fake, vec![7; 40], crop).await,
+        Err(AvatarError::Failed)
+    );
+    let log = fake.log();
+    assert_eq!(log.iter().filter(|s| *s == "confirmed-failed").count(), 2);
+    assert_eq!(sends(&log), vec!["delete:new"]);
+    assert_eq!(*fake.refs.lock().unwrap(), vec![r(OLD, 100, 90)]);
+    assert!(fake.recorded.lock().unwrap().is_empty());
+    assert_eq!(*fake.own.lock().unwrap(), None);
+
+    // The list read back fails twice: the same undo.
+    let fake = Fake::new();
+    *fake.refs.lock().unwrap() = vec![r(OLD, 100, 90)];
+    fake.own_list_fails.store(2, Ordering::SeqCst);
+    assert_eq!(
+        set_own_with(&rt, &fake, vec![7; 40], crop).await,
+        Err(AvatarError::Offline)
+    );
+    assert_eq!(sends(&fake.log()), vec!["delete:new"]);
+    assert_eq!(*fake.refs.lock().unwrap(), vec![r(OLD, 100, 90)]);
+}
+
+// ---- the download cap ----
+
+#[test]
+fn the_download_cap_is_the_sealed_size_up_to_the_stored_cap() {
+    let at_cap = (MAX_PICTURE_STORED - 16) as u64;
+    assert_eq!(download_cap(100), Some(116));
+    assert_eq!(download_cap(at_cap), Some(MAX_PICTURE_STORED as u64));
+    assert_eq!(download_cap(at_cap + 1), None);
+    assert_eq!(download_cap(u64::MAX - 15), None);
+    assert_eq!(download_cap(u64::MAX), None);
+}
+
+#[tokio::test]
+async fn an_oversized_record_is_never_fetched_and_is_marked_bad() {
+    let at_cap = (MAX_PICTURE_STORED - 16) as u64;
+    for (size, fetched) in [(at_cap + 1, false), (u64::MAX, false), (at_cap, true)] {
+        let rt = Runtime::default();
+        let fake = Fake::new();
+        fake.records.lock().unwrap().insert(
+            AvatarTarget::User(ALICE),
+            FakeRecord {
+                blob: B1,
+                key: [9; 32],
+                nonce: [8; 12],
+                size,
+                meta: still_meta(100),
+            },
+        );
+        let serving = Serving::new(Some(vec![0x5a; 116]));
+        rt.want(AvatarTarget::User(ALICE), FetchPriority::Visible);
+        let plan = pump(&rt, &fake).await;
+        assert_eq!(plan.len(), 1);
+        run_download(&rt, &fake, &serving, plan[0]).await;
+        assert_eq!(fake.cache.get(&B1), Cached::Bad);
+        if fetched {
+            // At the cap the picture is fetched, bounded by the cap (the bytes here do not open, so it is bad).
+            assert_eq!(
+                *serving.caps.lock().unwrap(),
+                vec![MAX_PICTURE_STORED as u64]
+            );
+        } else {
+            assert_eq!(serving.gets(), 0);
+        }
+        // Bad either way: never planned again.
+        assert!(pump(&rt, &fake).await.is_empty());
+    }
 }
