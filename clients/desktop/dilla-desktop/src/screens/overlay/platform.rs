@@ -209,7 +209,8 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
 }
 
 /// macOS: GPUI's non-activating popup panel stops taking the mouse (every click and scroll goes to the window
-/// underneath) and drops its shadow, which would outline the transparent rectangle.
+/// underneath), drops its shadow, which would outline the transparent rectangle, hides its window buttons and stays up
+/// while another app is active.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // One cast of GPUI's AppKit view handle to an NSView reference; its SAFETY note is at the cast.
 fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
@@ -229,6 +230,11 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
     };
     ns_window.setIgnoresMouseEvents(true);
     ns_window.setHasShadow(false);
+    // GPUI's panel is `Titled` even with no titlebar: AppKit would draw the three window buttons in the overlay at all
+    // times, even when nobody speaks and the overlay must draw nothing.
+    crate::native::window_buttons::set_hidden(&ns_window, true);
+    // An NSPanel hides whenever the app is not active, and the overlay shows exactly then (another app in front).
+    ns_window.setHidesOnDeactivate(false);
     Ok(())
 }
 

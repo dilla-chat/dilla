@@ -12,7 +12,7 @@ use crate::screens::shell::window::WindowMode;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // One cast of GPUI's AppKit view handle to an NSView reference; its SAFETY note is at the cast.
 pub fn apply(window: &mut Window, mode: WindowMode) {
-    use objc2_app_kit::{NSView, NSWindowButton};
+    use objc2_app_kit::NSView;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let position = crate::mac_window_buttons(mode);
@@ -31,13 +31,21 @@ pub fn apply(window: &mut Window, mode: WindowMode) {
     let Some(ns_window) = view.window() else {
         return;
     };
+    set_hidden(&ns_window, position.is_none());
+}
+
+/// Hides or shows `ns_window`'s three traffic lights. GPUI gives every window a `Titled` style mask, even with no
+/// titlebar, so AppKit draws them unless they are hidden (the voice overlay's panel hides them too).
+#[cfg(target_os = "macos")]
+pub fn set_hidden(ns_window: &objc2_app_kit::NSWindow, hidden: bool) {
+    use objc2_app_kit::NSWindowButton;
     for kind in [
         NSWindowButton::CloseButton,
         NSWindowButton::MiniaturizeButton,
         NSWindowButton::ZoomButton,
     ] {
         if let Some(button) = ns_window.standardWindowButton(kind) {
-            button.setHidden(position.is_none());
+            button.setHidden(hidden);
         }
     }
 }
