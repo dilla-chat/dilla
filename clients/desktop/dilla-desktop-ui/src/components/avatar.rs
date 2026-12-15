@@ -12,7 +12,7 @@ use gpui::{
 use crate::metrics::Density;
 use crate::picture::rounded_picture;
 use crate::text::line;
-use crate::tokens::{color, font, radius, text};
+use crate::tokens::{color, font, layout, radius, text};
 
 /// The Signal prototype's avatar colours (`AVATAR_PALETTE` in Avatar.tsx): hue in degrees, saturation and lightness in percent.
 pub const PALETTE: [(u16, u8, u8); 7] = [
@@ -472,6 +472,12 @@ impl Avatar {
     }
 }
 
+/// A server icon's corner: the rail tile's `--r-xl` on its 38px box, and on a smaller box the same share of its side, so a
+/// small icon (the server header's 20px) stays a rounded square instead of `--r-xl` making it a circle.
+pub fn server_corner(side: Pixels) -> Pixels {
+    radius::XL.min(side * (f32::from(radius::XL) / f32::from(layout::RAIL_TILE)))
+}
+
 impl RenderOnce for Avatar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (mut side, initials_size) = self.size.metrics();
@@ -495,7 +501,7 @@ impl RenderOnce for Avatar {
         let (bg, corner) = match self.shape {
             AvatarShape::Circle => (disc, radius::AVATAR),
             AvatarShape::Bot => (color::BRAND, self.size.bot_radius()),
-            AvatarShape::Server => (disc, radius::XL),
+            AvatarShape::Server => (disc, server_corner(side)),
         };
         // A Bot never shows a picture.
         let picture = self.picture.filter(|_| self.shape != AvatarShape::Bot);
@@ -807,6 +813,26 @@ mod tests {
         assert_eq!((quads.len(), sprites), (1, 0));
         // The test window paints at scale 2: 10px is 20 scaled, where a circle's would be 64.
         assert!(quads[0].contains("top_left: 20px"), "{}", quads[0]);
+    }
+
+    /// The server header's 20px icon keeps the rail tile's share of its side as its corner: a rounded square, not a circle
+    /// (review of avatars Task 8).
+    #[gpui::test]
+    fn a_small_server_icon_stays_a_rounded_square(cx: &mut gpui::TestAppContext) {
+        let pic = still_picture(cx);
+        let corner = crate::picture::testing::picture_corner(cx, move |_, _| {
+            Avatar::new("s", "Ada")
+                .shape(AvatarShape::Server)
+                .size(AvatarSize::Sm)
+                .picture(Some(pic.clone()))
+                .into_any_element()
+        });
+        assert!(
+            corner < px(10.0) && corner > px(4.0),
+            "a 20px icon's corner is about 5px, not a circle's 10px: {corner:?}"
+        );
+        assert_eq!(server_corner(layout::RAIL_TILE), radius::XL);
+        assert_eq!(server_corner(px(64.0)), radius::XL);
     }
 
     /// An animated picture plays under `Always`, and holds its first frame under Reduce Motion or on hover alone.

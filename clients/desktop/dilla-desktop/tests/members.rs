@@ -1614,9 +1614,10 @@ mod card {
 }
 
 /// Wire 9, GPUI-only references (`native/members-pictures`, `native/members-profile-card-picture`): the members pane and the
-/// sidebar's voice list over pictures (Ada idle, Mira online, Björn do-not-disturb, each dot over the picture; Lin has none and
-/// draws her initials; Mira speaks, so her ring is round her picture), and Björn's profile card with his picture. The pictures
-/// are generated patterns the fixture names.
+/// sidebar's voice list over pictures (Ada, the viewer, idle with her dot over her picture, the others offline as in every
+/// parity world, so the pane's online count is the sidebar's one; Lin has no picture and draws her initials; Mira speaks, so
+/// her ring is round her picture), and Björn's profile card with his picture and no `WEB` client tag
+/// (`fixture::devices::DESKTOP_ONLY`). The pictures are generated patterns the fixture names.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

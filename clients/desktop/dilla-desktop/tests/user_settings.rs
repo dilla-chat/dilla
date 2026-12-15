@@ -128,10 +128,10 @@ fn parity_user_settings_appearance_compact() {
     assert!(report.text_lines > 0);
 }
 
-/// Wire 9, GPUI-only references of Settings › Profile's picture row (`native/user-settings-profile-picture`, and the
-/// `crop-dialog`, `crop-dialog-zoomed` and `profile-picture-error` states of it): the picture set (Change and Remove), the crop
-/// dialog on a first picture (the circle's mask over a generated landscape, the keyboard hint, the focus ring on the view), the
-/// same zoomed and panned, and a failed save (the picture set, Remove shown, the danger line under the row).
+/// A fixture of Settings › Profile's picture row, for the wire 9 GPUI-only references `native/user-settings-profile-picture`
+/// (the picture set: Change and Remove), `-crop-dialog` (the crop dialog on a first picture: the circle's mask over a generated
+/// landscape and the keyboard hint), `-crop-dialog-zoomed` (the same zoomed and panned from the keyboard, the focus ring on
+/// the view) and `-profile-picture-error` (a failed save: the picture set, Remove shown, the danger line under the row).
 fn picture_fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/user-settings")
@@ -143,9 +143,83 @@ fn open_crop_dialog(app: &mut Driver) {
     let reply = app.request("picture-sim source");
     assert_eq!(reply, "ok", "picture-sim source: {reply}");
     app.click("profile-picture-change");
-    // The automation build reports no bounds for the dialog's own parts: the dialog is found by its effect (a frame later).
+    app.wait_for("crop-save", Duration::from_secs(30));
     app.wait_idle();
+}
+
+/// The open dialog's chosen square and zoom: `<x> <y> <side> <zoom in tenths>`.
+fn crop_now(app: &mut Driver) -> String {
+    let reply = app.request("picture-sim crop");
+    reply
+        .strip_prefix("ok ")
+        .unwrap_or_else(|| panic!("picture-sim crop: {reply}"))
+        .to_owned()
+}
+
+/// The crop dialog in the running app, from the keyboard alone (review I1 of avatars Task 8): focus starts on the view, `=`
+/// zooms and an arrow pans; Tab goes slider, Save, Cancel and wraps to the view; Escape closes. With the focus taken out of
+/// the dialog (the pointer at rest, the window's root holding it) Tab comes back into it, the keys work again and Escape
+/// still closes it.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build runs on Linux and macOS"
+)]
+fn crop_dialog_takes_the_keyboard_in_the_app() {
+    let mut app = Driver::launch_fixture(&picture_fixture("crop-dialog"), None, &[]);
+    open_crop_dialog(&mut app);
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("crop-view"),
+        "focus starts on the view"
+    );
+    let start = crop_now(&mut app);
+    app.press("equals");
     app.wait_idle();
+    let zoomed = crop_now(&mut app);
+    assert!(
+        zoomed.ends_with(" 11"),
+        "`=` zooms in a tenth: {start} -> {zoomed}"
+    );
+    app.press("right");
+    app.wait_idle();
+    let panned = crop_now(&mut app);
+    assert_ne!(panned, zoomed, "an arrow pans");
+
+    for stop in ["crop-zoom", "crop-save", "crop-cancel", "crop-view"] {
+        app.press("tab");
+        app.wait_idle();
+        assert_eq!(app.focused().as_deref(), Some(stop), "Tab order");
+    }
+    app.press("escape");
+    app.wait_idle();
+    assert!(
+        app.element("crop-save").is_none(),
+        "Escape closed the dialog"
+    );
+
+    // The focus taken out: the window's root holds it, and Tab comes back to the view.
+    open_crop_dialog(&mut app);
+    app.rest();
+    assert_eq!(app.focused().as_deref(), Some("app-root"));
+    app.press("tab");
+    app.wait_idle();
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("crop-view"),
+        "Tab from the root"
+    );
+    let before = crop_now(&mut app);
+    app.press("equals");
+    app.wait_idle();
+    assert_ne!(crop_now(&mut app), before, "`=` zooms again");
+    app.rest();
+    app.press("escape");
+    app.wait_idle();
+    assert!(
+        app.element("crop-save").is_none(),
+        "Escape from the root closed the dialog"
+    );
 }
 
 #[test]
@@ -183,6 +257,37 @@ fn native_user_settings_crop_dialog() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
+fn native_user_settings_crop_dialog_zoomed() {
+    dilla_parity::screen::assert_native_screen_focused(
+        &picture_fixture("crop-dialog"),
+        "user-settings-crop-dialog-zoomed",
+        |app| {
+            open_crop_dialog(app);
+            // The pointer at rest, then the keyboard alone: Tab to the view, zoom to 1.5 and pan to the sun.
+            app.rest();
+            app.press("tab");
+            for key in ["equals"; 5]
+                .into_iter()
+                .chain(["right"; 6])
+                .chain(["up"; 4])
+            {
+                app.press(key);
+            }
+            app.wait_idle();
+            assert_eq!(app.focused().as_deref(), Some("crop-view"));
+            assert!(crop_now(app).ends_with(" 15"), "zoom 1.5");
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("user-settings/crop-dialog (zoomed) differs from its golden shot: {e}")
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_profile_picture_error() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -191,8 +296,7 @@ fn native_user_settings_profile_picture_error() {
             let reply = app.request("picture-sim answer failed");
             assert_eq!(reply, "ok", "picture-sim answer: {reply}");
             open_crop_dialog(app);
-            // Save, by its place: the dialog is centred and the window's size fixed.
-            app.click_at(853.0, 550.0);
+            app.click("crop-save");
             app.wait_idle();
         },
     )

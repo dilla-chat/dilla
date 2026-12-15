@@ -963,12 +963,10 @@ fn native_server_settings_overview_icon_error() {
             picture_row_reply(app, "picture-sim answer forbidden");
             picture_row_reply(app, "picture-sim source");
             app.click("server-icon-change");
-            app.wait_idle();
+            app.wait_for("crop-save", std::time::Duration::from_secs(30));
             app.wait_idle();
             // The simulated save answers at once: the dialog closes and the row's alert is drawn in the same frame.
-            // The server settings window reports no bounds for the dialog's buttons: Save is clicked by its place (the
-            // dialog is centred, so it is the same at the golden's fixed window size).
-            app.click_at(853.0, 550.0);
+            app.click("crop-save");
             app.wait_idle();
         },
     )
@@ -989,10 +987,13 @@ fn native_user_settings_crop_dialog_server() {
         |app| {
             picture_row_reply(app, "picture-sim source");
             app.click("server-icon-change");
+            app.wait_for("crop-save", std::time::Duration::from_secs(30));
             app.wait_idle();
-            app.wait_idle();
+            // From the window's root (the pointer at rest, nothing focused) Tab goes into the dialog: the view's ring.
             app.rest();
             app.press("tab");
+            app.wait_idle();
+            assert_eq!(app.focused().as_deref(), Some("crop-view"));
         },
     )
     .unwrap_or_else(|e| {

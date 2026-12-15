@@ -154,11 +154,14 @@ async fn up(p: &Person) -> Client {
 /// a send is the instance's `E_COMMIT_INVALID`, and a record not sent is owed until the next start.
 async fn member(p: &Person, community: CommunityId) -> Client {
     let c = up(p).await;
-    // Best effort: a record not sent now is owed and goes out when the catalog is read (`icon_changed`).
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline
-        && !state(&c).soundboard.catalogs.contains_key(&community)
-    {
+    // The community's assets group is joined and its catalog read before a test goes on, so a slow or failed join fails
+    // here, by name, instead of as a picture that never arrived later.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !state(&c).soundboard.catalogs.contains_key(&community) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "member(): the client never read the server's assets catalog in 30 s (its assets group join did not finish)"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     c

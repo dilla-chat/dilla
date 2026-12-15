@@ -4,10 +4,10 @@ ESC
 Midgard Crew
 Profile
 Sign-in
-Server icon
-Devices
 Change
 Remove
+Devices
+Server icon
 You can no longer change this server’s icon.
 Sync
 Notifications
@@ -15,8 +15,8 @@ Server name
 Midgard Crew
 Up to 255 characters (fewer for some letters). Everyone in	the server, and the host, can read it.
 Voice
-Keyboard
 Inactive timeout
+Keyboard
 1m
 5m
 15m
@@ -25,8 +25,8 @@ Inactive timeout
 Idle computers in voice move to AFK after
 Appearance
 Leave server
-Privacy
 Leave
+Privacy
 You can rejoin with a new invite
 Diagnostics
 MIDGARD CREW

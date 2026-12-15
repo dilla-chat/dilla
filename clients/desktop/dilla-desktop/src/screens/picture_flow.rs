@@ -143,9 +143,17 @@ pub fn set_test_pictures(window: WindowId, pictures: Rc<TestPictures>, cx: &mut 
 /// crop dialog, Save and Remove as a person would.
 ///
 /// - `source`: the next Change picks a generated picture, a 640 x 400 landscape (written to a file of the session's own);
-/// - `answer <ok|failed|forbidden|offline|limit|large>`: what a save or a removal answers.
+/// - `answer <ok|failed|forbidden|offline|limit|large>`: what a save or a removal answers;
+/// - `crop`: the open dialog's chosen square and zoom, `<x> <y> <side> <zoom tenths>` (what the keys moved).
+///
+/// Answers what the reply carries after `ok` (empty for a setting).
 #[cfg(feature = "test-hooks")]
-pub fn simulate(w: WindowId, what: &str, arg: Option<&str>, cx: &mut App) -> Result<(), String> {
+pub fn simulate(
+    w: WindowId,
+    what: &str,
+    arg: Option<&str>,
+    cx: &mut App,
+) -> Result<String, String> {
     let pictures = match flow(w, cx).and_then(|f| f.test.clone()) {
         Some(t) => t,
         None => {
@@ -164,7 +172,20 @@ pub fn simulate(w: WindowId, what: &str, arg: Option<&str>, cx: &mut App) -> Res
                 .save(&path)
                 .map_err(|e| format!("the picture: {e}"))?;
             *pictures.picked.borrow_mut() = Some(path);
-            Ok(())
+            Ok(String::new())
+        }
+        ("crop", None) => {
+            let s = flow(w, cx)
+                .and_then(|f| f.session.as_ref())
+                .ok_or("no crop dialog is open")?;
+            let c = s.state.crop();
+            Ok(format!(
+                "{} {} {} {}",
+                c.x,
+                c.y,
+                c.side,
+                (s.state.zoom() * 10.0).round() as i32
+            ))
         }
         ("answer", Some(answer)) => {
             pictures.answer.set(match answer {
@@ -176,7 +197,7 @@ pub fn simulate(w: WindowId, what: &str, arg: Option<&str>, cx: &mut App) -> Res
                 "large" => Err(AvatarError::TooLarge),
                 other => return Err(format!("`{other}` is no answer")),
             });
-            Ok(())
+            Ok(String::new())
         }
         _ => Err(format!("`picture-sim {what}` is not a simulation")),
     }
@@ -381,8 +402,21 @@ pub fn dialog(w: WindowId, owner: PictureOwner, cx: &App) -> Option<AnyElement> 
         PictureOwner::Me => t("avatar.crop.title"),
         PictureOwner::Server(_) => t("avatar.crop.titleIcon"),
     };
+    let dialog = CropDialog::new("crop-dialog", title, image, s.state);
+    // The automation build finds the dialog's view, slider and buttons, and knows which holds the focus.
+    #[cfg(feature = "automation")]
+    let dialog = dialog.probe(std::rc::Rc::new(|id, handle| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(crate::automation::bounds_probe(id))
+            .child(crate::automation::focus_probe(id, handle))
+            .into_any_element()
+    }));
     Some(
-        CropDialog::new("crop-dialog", title, image, s.state)
+        dialog
             .shape(owner.shape())
             .busy(f.busy == Some(owner))
             .labels(

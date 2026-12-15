@@ -14,11 +14,13 @@ use dilla_client::state::profile::DeviceEntry;
 use dilla_client::state::voice_prefs::{AudioDevice, AudioDevices};
 use dilla_client::testing::spec::{WorldSpec, derive_id};
 
-/// The docs' native fixtures, drawn as the native app is with no web reference behind them.
-pub const DESKTOP_ONLY: [&str; 3] = [
+/// The docs' native fixtures, drawn as the native app is with no web reference behind them (and the profile card with a
+/// picture, a native reference too).
+pub const DESKTOP_ONLY: [&str; 4] = [
     "user-settings/devices-named",
     "user-settings/devices-sign-out-named",
     "members/profile-card-native",
+    "members/profile-card-picture",
 ];
 
 /// The fixture whose Voice section lists the machine's microphones and speakers, as a sound server names them.

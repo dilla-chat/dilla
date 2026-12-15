@@ -46,7 +46,9 @@
 //!                                                                `screens::overlay::simulate`)
 //! picture-sim <what> [arg] -> ok | err <why>                    (the picture rows: `source` gives the next Change a generated
 //!                                                                landscape, `answer <ok|failed|forbidden|offline|limit|large>`
-//!                                                                what a save or a removal answers: `screens::picture_flow::simulate`)
+//!                                                                what a save or a removal answers, `crop` -> ok <x> <y> <side>
+//!                                                                <zoom tenths> the open dialog's square:
+//!                                                                `screens::picture_flow::simulate`)
 //! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
@@ -1536,7 +1538,8 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 });
             session.frame();
             match done {
-                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Ok(said)) if said.is_empty() => "ok".to_owned(),
+                Ok(Ok(said)) => format!("ok {said}"),
                 Ok(Err(why)) => format!("err {why}"),
                 Err(e) => format!("err {e}"),
             }

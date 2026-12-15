@@ -13,7 +13,6 @@ use std::time::Duration;
 use dilla_client::features::avatars::{Picture, RgbaFrame};
 use dilla_client::state::AppState;
 use dilla_client::state::avatars::{OwnPicture, PictureRef};
-use dilla_client::state::members::Presence;
 use dilla_client::testing::spec::{PICTURE_PATTERNS, WorldSpec};
 use gpui::{App, WindowId};
 
@@ -45,26 +44,6 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: Ids<'_>, state: &mut A
                 .avatars
                 .icons
                 .insert(community, record(community.0, name));
-        }
-    }
-}
-
-/// `members/pictures` only: the members facet leaves everyone but the viewer offline, so the pane would show one presence
-/// dot over a picture; here Mira is online and Björn does not want to be disturbed, so the pane draws each dot over a picture
-/// (Lin, with none, is offline).
-pub(super) fn apply_presence(name: &str, world: &WorldSpec, ids: Ids<'_>, state: &mut AppState) {
-    if name != "members/pictures" {
-        return;
-    }
-    for (person, presence) in [("mira", Presence::Online), ("bjorn", Presence::Dnd)] {
-        if !world.people.iter().any(|p| p.id == person) {
-            continue;
-        }
-        let user = ids.user(person);
-        for rows in state.people.presence.values_mut() {
-            if let Some(p) = rows.get_mut(&user) {
-                *p = presence;
-            }
         }
     }
 }
@@ -141,12 +120,14 @@ fn frame(side: u32, color: impl Fn(u32, u32, u32) -> [u8; 4]) -> RgbaFrame {
     }
 }
 
-/// Diagonal bands of three colours, a corner mark so a crop that moved the picture would show.
+/// Diagonal bands of three colours, a corner mark so a crop that moved the picture would show. The mark is the teal band's
+/// colour: where a circle's mask leaves it visible it borders the red and orange bands, so it stays distinct without the
+/// white that read as a glitch.
 fn stripes(x: u32, y: u32, side: u32) -> [u8; 4] {
     let band = ((x + y) * 8 / side) % 3;
     let corner = x < side / 5 && y < side / 5;
     match (corner, band) {
-        (true, _) => [250, 250, 250, 255],
+        (true, _) => [46, 196, 182, 255],
         (_, 0) => [255, 159, 28, 255],
         (_, 1) => [46, 196, 182, 255],
         _ => [231, 29, 54, 255],

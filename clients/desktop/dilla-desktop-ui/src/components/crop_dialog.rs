@@ -186,6 +186,9 @@ type KeyHandler = Rc<dyn Fn(CropKey, &mut Window, &mut App) + 'static>;
 type DragHandler = Rc<dyn Fn(f32, f32, f32, &mut Window, &mut App) + 'static>;
 type ZoomHandler = Rc<dyn Fn(f32, &mut Window, &mut App) + 'static>;
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+/// The automation build's probe: laid over a control by its id (`crop-view`, `crop-zoom`, `crop-save`, `crop-cancel`) with the
+/// control's focus handle, so a test finds it and knows when it holds the focus.
+pub type Probe = Rc<dyn Fn(&'static str, &FocusHandle) -> gpui::AnyElement + 'static>;
 
 /// The corner of a server's mask, as a share of the view (the rail tile's `--r-xl` on its 38px box, rounded up).
 const SERVER_MASK_SHARE: f32 = 0.28;
@@ -208,6 +211,7 @@ pub struct CropDialog {
     on_zoom: Option<ZoomHandler>,
     on_save: Option<CloseHandler>,
     on_cancel: Option<CloseHandler>,
+    probe: Option<Probe>,
 }
 
 impl CropDialog {
@@ -233,7 +237,14 @@ impl CropDialog {
             on_zoom: None,
             on_save: None,
             on_cancel: None,
+            probe: None,
         }
+    }
+
+    /// See [`Probe`].
+    pub fn probe(mut self, probe: Probe) -> Self {
+        self.probe = Some(probe);
+        self
     }
 
     /// The strings: the slider's name, the hint under the view, Save and Cancel.
@@ -331,6 +342,9 @@ fn mask(shape: AvatarShape, scrim: Hsla) -> impl IntoElement {
 
 struct ViewMemory {
     focus: FocusHandle,
+    zoom: FocusHandle,
+    save: FocusHandle,
+    cancel: FocusHandle,
     last: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
@@ -341,10 +355,24 @@ impl RenderOnce for CropDialog {
             cx,
             |_, cx| ViewMemory {
                 focus: cx.focus_handle().tab_stop(true),
+                zoom: cx.focus_handle().tab_stop(true),
+                save: cx.focus_handle().tab_stop(true),
+                cancel: cx.focus_handle().tab_stop(true),
                 last: Rc::new(Cell::new(None)),
             },
         );
-        let (focus, last) = memory.read_with(cx, |m, _| (m.focus.clone(), m.last.clone()));
+        let (focus, zoom_focus, save_focus, cancel_focus, last) = memory.read_with(cx, |m, _| {
+            (
+                m.focus.clone(),
+                m.zoom.clone(),
+                m.save.clone(),
+                m.cancel.clone(),
+                m.last.clone(),
+            )
+        });
+        let probe = self.probe.clone();
+        let probed =
+            move |id: &'static str, handle: &FocusHandle| probe.as_ref().map(|p| p(id, handle));
         let view_side = f32::from(layout::CROP_VIEW);
         let (size, at) = image_box(&self.state, view_side);
 
@@ -408,6 +436,7 @@ impl RenderOnce for CropDialog {
             .child(picture)
             .child(mask(self.shape, color::SCRIM))
             .child(drag_layer)
+            .children(probed("crop-view", &focus))
             .on_mouse_down(
                 MouseButton::Left,
                 move |event: &MouseDownEvent, window, cx| {
@@ -440,9 +469,11 @@ impl RenderOnce for CropDialog {
                 ))
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .debug_selector(|| "crop-zoom".to_owned())
+                        .children(probed("crop-zoom", &zoom_focus))
                         .child(
                             Slider::new(
                                 "crop-zoom",
@@ -450,6 +481,7 @@ impl RenderOnce for CropDialog {
                                 tenths(ZOOM_MIN),
                                 tenths(ZOOM_MAX),
                             )
+                            .focus_handle(&zoom_focus)
                             .label(self.zoom_label.clone())
                             .disabled(self.busy)
                             .on_change(move |value, _, window, cx| {
@@ -484,30 +516,40 @@ impl RenderOnce for CropDialog {
             .items_center()
             .gap(px(8.0))
             .child(
-                div().debug_selector(|| "crop-save".to_owned()).child(
-                    Button::new("crop-save", self.save_label.clone())
-                        .variant(ButtonVariant::Accent)
-                        .size(ButtonSize::Dialog)
-                        .disabled(self.busy)
-                        .on_click(move |_, window, cx| {
-                            if let Some(f) = &on_save {
-                                f(window, cx);
-                            }
-                        }),
-                ),
+                div()
+                    .relative()
+                    .debug_selector(|| "crop-save".to_owned())
+                    .children(probed("crop-save", &save_focus))
+                    .child(
+                        Button::new("crop-save", self.save_label.clone())
+                            .focus_handle(&save_focus)
+                            .variant(ButtonVariant::Accent)
+                            .size(ButtonSize::Dialog)
+                            .disabled(self.busy)
+                            .on_click(move |_, window, cx| {
+                                if let Some(f) = &on_save {
+                                    f(window, cx);
+                                }
+                            }),
+                    ),
             )
             .child(
-                div().debug_selector(|| "crop-cancel".to_owned()).child(
-                    Button::new("crop-cancel", self.cancel_label.clone())
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Dialog)
-                        .disabled(self.busy)
-                        .on_click(move |_, window, cx| {
-                            if let Some(f) = &on_cancel_button {
-                                f(window, cx);
-                            }
-                        }),
-                ),
+                div()
+                    .relative()
+                    .debug_selector(|| "crop-cancel".to_owned())
+                    .children(probed("crop-cancel", &cancel_focus))
+                    .child(
+                        Button::new("crop-cancel", self.cancel_label.clone())
+                            .focus_handle(&cancel_focus)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Dialog)
+                            .disabled(self.busy)
+                            .on_click(move |_, window, cx| {
+                                if let Some(f) = &on_cancel_button {
+                                    f(window, cx);
+                                }
+                            }),
+                    ),
             );
 
         let on_cancel = self.on_cancel.clone();

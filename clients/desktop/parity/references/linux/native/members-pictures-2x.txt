@@ -10,23 +10,23 @@ Midgard Crew
 1 online
 ·
 2 in voice
-ONLINE — 3
+ONLINE — 1
 Lounge
 2
 Ada
 idle
 Mira
 MC
+OFFLINE — 3
 Björn
 Björn
-do not disturb
 general
-Mira
-online
+offline
 AFK
-OFFLINE — 1
 Lin
 LI
+offline
+Mira
 offline
 Welcome to #general
 This is the start of #general.

@@ -371,8 +371,6 @@ pub fn build_state(
     calls::apply(world, viewer, ids, &mut state);
     calls::apply_block(fixture, ids, &mut state);
     members::apply(world, viewer, ids, fixture.clock + shift, &mut state);
-    // After the members: it gives two people of `members/pictures` another presence.
-    avatars::apply_presence(&fixture.name, world, ids, &mut state);
     messages::apply(world, viewer, ids, fixture.clock + shift, &mut state);
     music::apply(world, ids, &mut state);
     notify::apply(fixture, ids, &mut state);
