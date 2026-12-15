@@ -15,6 +15,7 @@ use ::image::codecs::jpeg::JpegEncoder;
 use ::image::codecs::png::PngEncoder;
 use ::image::codecs::webp::WebPDecoder;
 use ::image::imageops::{self, FilterType};
+use ::image::metadata::Orientation;
 use ::image::{
     AnimationDecoder, Delay, DynamicImage, ExtendedColorType, Frame, Frames, ImageDecoder,
     ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage,
@@ -235,11 +236,21 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PictureRefused> {
     })
 }
 
-/// The canvas size from the headers alone.
+/// The size a picture is shown at, from the headers alone: its stored size, with the sides swapped when its EXIF
+/// orientation turns it a quarter.
 fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ::image::ImageError> {
-    ImageReader::new(Cursor::new(bytes))
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
-        .into_dimensions()
+        .into_decoder()?;
+    let (w, h) = decoder.dimensions();
+    let turned = matches!(
+        decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    Ok(if turned { (h, w) } else { (w, h) })
 }
 
 /// The limits of a decode of one picture: no side over `w` x `h`, and no allocation over `alloc` bytes.
@@ -262,16 +273,20 @@ fn animated_alloc(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h) * 16
 }
 
-/// The first frame of `bytes` (a still, or an animation's cover) as RGBA, under `limits`.
+/// The first frame of `bytes` (a still, or an animation's cover) as RGBA, under `limits`, turned as its EXIF orientation
+/// says: the pixels as they are displayed, which is the space a [`Crop`] is in.
 fn decode_rgba(bytes: &[u8], limits: Limits) -> Result<RgbaImage, PictureRefused> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
+    let bad = |_: ::image::ImageError| PictureRefused::Undecodable;
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|_| PictureRefused::Undecodable)?;
-    reader.limits(limits);
-    reader
-        .decode()
-        .map(DynamicImage::into_rgba8)
-        .map_err(|_| PictureRefused::Undecodable)
+        .map_err(|_| PictureRefused::Undecodable)?
+        .into_decoder()
+        .map_err(bad)?;
+    decoder.set_limits(limits).map_err(bad)?;
+    let orientation = decoder.orientation().map_err(bad)?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    img.apply_orientation(orientation);
+    Ok(img.into_rgba8())
 }
 
 /// Calls `each` with every frame of the GIF or animated WebP `bytes` (composed to the whole canvas) and its normalised
@@ -891,6 +906,107 @@ mod tests {
                 "pixel ({x},{y}) is {r},{g},{b}"
             );
         }
+    }
+
+    /// A JPEG of `w` x `h` (left half red, right half blue) with an EXIF orientation tag of `orientation`.
+    fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
+        let img = RgbaImage::from_fn(w, h, |x, _| {
+            ::image::Rgba(if x < w / 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        let rgb = DynamicImage::ImageRgba8(img).into_rgb8();
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .write_image(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
+            .expect("a jpeg encodes");
+        // APP1: "Exif\0\0", a big-endian TIFF header and one IFD entry (0x0112 Orientation, SHORT, 1).
+        let mut app1 = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        app1.extend_from_slice(&[0, orientation, 0, 0, 0, 0, 0, 0]);
+        let mut out = jpeg[..2].to_vec();
+        out.extend_from_slice(&[0xff, 0xe1]);
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn exif_orientation_6_turns_the_picture_before_the_crop() {
+        // Stored 16 x 8, red left and blue right; orientation 6 shows it turned 90 degrees clockwise: 8 x 16 with the
+        // red half on top and the blue half below.
+        let src = jpeg_with_orientation(16, 8, 6);
+        let p = probe(&src).expect("probes");
+        assert_eq!((p.w, p.h), (8, 16));
+        let pixel = |pic: &Picture, x: usize, y: usize| {
+            let at = (y * 256 + x) * 4;
+            [
+                pic.still.rgba[at],
+                pic.still.rgba[at + 1],
+                pic.still.rgba[at + 2],
+            ]
+        };
+        let top = process(
+            &src,
+            Crop {
+                x: 0,
+                y: 0,
+                side: 8,
+            },
+        )
+        .expect("the top square");
+        let top = decode_stored(&top.plain, &top.meta).expect("decodes");
+        let [r, g, b] = pixel(&top, 128, 128);
+        assert!(r > 235 && g < 20 && b < 20, "top is {r},{g},{b}");
+        let low = process(
+            &src,
+            Crop {
+                x: 0,
+                y: 8,
+                side: 8,
+            },
+        )
+        .expect("the lower square");
+        let low = decode_stored(&low.plain, &low.meta).expect("decodes");
+        let [r, g, b] = pixel(&low, 128, 128);
+        assert!(r < 20 && g < 20 && b > 235, "bottom is {r},{g},{b}");
+        // A crop that fits the stored sides but not the displayed ones is refused.
+        assert_eq!(
+            process(
+                &src,
+                Crop {
+                    x: 8,
+                    y: 0,
+                    side: 8
+                }
+            ),
+            Err(PictureRefused::Undecodable)
+        );
+    }
+
+    #[test]
+    fn the_stored_picture_carries_no_exif() {
+        for orientation in [1u8, 6] {
+            let src = jpeg_with_orientation(16, 8, orientation);
+            let out = process(
+                &src,
+                Crop {
+                    x: 0,
+                    y: 0,
+                    side: 8,
+                },
+            )
+            .expect("processes");
+            assert!(
+                !out.plain.windows(4).any(|w| w == b"Exif" || w == b"eXIf"),
+                "orientation {orientation} leaked metadata"
+            );
+        }
+        // Orientation 1 leaves the sides alone.
+        let flat = jpeg_with_orientation(16, 8, 1);
+        assert_eq!(probe(&flat).map(|p| (p.w, p.h)), Ok((16, 8)));
     }
 
     #[test]
