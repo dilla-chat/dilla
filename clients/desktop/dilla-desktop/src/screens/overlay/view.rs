@@ -60,7 +60,6 @@ impl OverlayView {
             corner,
             rows: Rows::default(),
             wake: None,
-            #[cfg(feature = "test-hooks")]
             drawn: Vec::new(),
         }
     }
@@ -69,14 +68,6 @@ impl OverlayView {
     #[cfg(feature = "test-hooks")]
     pub fn drawn(&self) -> &[OverlayRow] {
         &self.drawn
-    }
-
-    /// Moves the overlay to another corner.
-    pub fn set_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) {
-        if self.corner != corner {
-            self.corner = corner;
-            cx.notify();
-        }
     }
 
     /// The people to draw now, each with whether they are a bot, and how many more there are than fit.

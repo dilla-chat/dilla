@@ -223,7 +223,7 @@ and **mute** closes it at once. While push to talk is in force the call panel sa
 ![Settings → Voice: the input and output devices with their volumes, the mic test with Let’s check, its meter and
 threshold line, Set sensitivity automatically, Input mode and Noise suppression](screenshots/voice-settings-section.png)
 
-Settings → Voice has four groups:
+Settings → Voice has five groups:
 
 - **Devices**: **Input device** and **Output device** ("System default" unless you pick one), each with its **Volume**
   (0 to 200 %, 100 % unless you change it). The input volume is applied on this device before your voice is encrypted;
@@ -260,6 +260,8 @@ Settings → Voice has four groups:
   control** ("Evens out loud and quiet speech") are on unless you turn them off; a switch the system cannot apply is not
   shown. A change during a call applies at once: the microphone is captured again on the same connection, and the
   others notice nothing but the difference.
+- **Overlay**: **Show who’s speaking over other apps** and its **Corner**, off until you turn it on (see "Who's
+  speaking, over your game" below).
 
 ## Who's speaking, over your game
 

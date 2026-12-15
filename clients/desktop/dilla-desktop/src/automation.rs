@@ -41,7 +41,10 @@
 //!                                                                `connecting` or `online`: the `offline` step's GPUI side)
 //! overlay-support <which> -> ok | err <why>                     (Settings › Voice's view of the overlay's support: `available`,
 //!                                                                `no-layer-shell` or `no-x11`)
-//! share-sim <state>      -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
+//! overlay-sim <what>      -> ok | err <why>                     (the overlay's view, scripted, in a plain window the session
+//!                                                                follows: `two`, `long`, `ten`, `fade` or `two-bottom-right`,
+//!                                                                `screens::overlay::simulate`)
+//! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`
@@ -1605,12 +1608,11 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
         // Tests: what the overlay's support is, as Settings › Voice reads it (`available`, `no-layer-shell`, `no-x11`).
         (Some("overlay-support"), Some(which), None) => {
             use crate::screens::overlay::OverlaySupport;
+            use crate::screens::overlay::controller::{NO_LAYER_SHELL, NO_X11};
             let support = match which {
                 "available" => OverlaySupport::Available,
-                "no-layer-shell" => {
-                    OverlaySupport::Unavailable("signalSettings.voice.overlayNoLayerShell")
-                }
-                "no-x11" => OverlaySupport::Unavailable("signalSettings.voice.overlayNoX11"),
+                "no-layer-shell" => OverlaySupport::Unavailable(NO_LAYER_SHELL),
+                "no-x11" => OverlaySupport::Unavailable(NO_X11),
                 other => return Some(format!("err unknown overlay support `{other}`")),
             };
             let window = session.window();

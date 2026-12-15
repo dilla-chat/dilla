@@ -3208,14 +3208,6 @@ pub fn user_of(state: &AppState, device: DeviceId) -> Option<UserId> {
     user_in(state, state.voice.call.channel?, device)
 }
 
-/// Who `device` is in this device's call: its user and the name the voice list shows for them, `None` while the call
-/// does not list it (the mapping [`people`] makes, through [`speaking_users`]).
-pub fn person_of(state: &AppState, device: DeviceId) -> Option<(UserId, gpui::SharedString)> {
-    let channel = state.voice.call.channel?;
-    let user = user_in(state, channel, device)?;
-    Some((user, name_of(state, state.channel(channel), user).into()))
-}
-
 /// The people of `channel`'s call heard speaking: a person speaks while any of their devices does.
 pub fn speaking_users(state: &AppState, channel: ChannelId) -> std::collections::BTreeSet<UserId> {
     state
