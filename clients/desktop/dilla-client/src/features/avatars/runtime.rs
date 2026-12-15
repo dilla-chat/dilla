@@ -324,6 +324,9 @@ pub(crate) struct Runtime {
     lru: Mutex<DecodedLru>,
     pump_queued: AtomicBool,
     take_queued: AtomicBool,
+    /// Feature `testing`: while set, no own record leaves this client (a crash between the confirm and the sends).
+    #[cfg(feature = "testing")]
+    hold_sends: AtomicBool,
 }
 
 impl Runtime {
@@ -637,6 +640,17 @@ pub(crate) async fn set_own_with(
     src: Vec<u8>,
     crop: Crop,
 ) -> Result<(), AvatarError> {
+    set_own_input(rt, p, Input::Source(src, crop)).await
+}
+
+/// What a set starts from: a chosen file and its crop, or (tests only) a picture already made.
+pub(crate) enum Input {
+    Source(Vec<u8>, Crop),
+    #[cfg(feature = "testing")]
+    Made(Processed),
+}
+
+async fn set_own_input(rt: &Runtime, p: &dyn Ports, input: Input) -> Result<(), AvatarError> {
     if !p.online() {
         return Err(AvatarError::Offline);
     }
@@ -644,7 +658,7 @@ pub(crate) async fn set_own_with(
         return Err(AvatarError::Failed);
     };
     set_own_state(p, OwnPicture::Saving(SaveStep::Processing));
-    let out = set_steps(rt, p, me, src, crop).await;
+    let out = set_steps(rt, p, me, input).await;
     match out {
         Ok(r) => {
             p.publish(Box::new(move |s| {
@@ -665,10 +679,13 @@ async fn set_steps(
     rt: &Runtime,
     p: &dyn Ports,
     me: UserId,
-    src: Vec<u8>,
-    crop: Crop,
+    input: Input,
 ) -> Result<PictureRef, AvatarError> {
-    let Processed { plain, meta } = p.process(src, crop).await.map_err(AvatarError::Refused)?;
+    let Processed { plain, meta } = match input {
+        Input::Source(src, crop) => p.process(src, crop).await.map_err(AvatarError::Refused)?,
+        #[cfg(feature = "testing")]
+        Input::Made(made) => made,
+    };
     let (blob, stored) = p
         .prepare(plain.clone(), meta)
         .await
@@ -1447,6 +1464,10 @@ impl Ports for InnerPorts {
         community: CommunityId,
         send: AvatarSend,
     ) -> Result<bool, String> {
+        #[cfg(feature = "testing")]
+        if self.0.avatars().hold_sends.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let c = community.0;
         let again = send.clone();
         let sealed = match core(&self.0, move |core| core.avatar_send(&c, send)).await {
@@ -1470,6 +1491,10 @@ impl Ports for InnerPorts {
     }
 
     async fn send_dm(&self, group: [u8; 16]) -> Result<bool, String> {
+        #[cfg(feature = "testing")]
+        if self.0.avatars().hold_sends.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let Some(request) = core(&self.0, |c| c.avatar_dm_request()).await? else {
             return Ok(false);
         };
@@ -1693,6 +1718,9 @@ pub(crate) fn icon_changed(inner: &Arc<Inner>, community: CommunityId) {
     drop(inner.spawn(async move {
         let p = ports(&me);
         publish_target(me.avatars(), p.as_ref(), AvatarTarget::Community(community)).await;
+        // The catalog is read once the community's assets group is held, and a start's `recover` can have run before the
+        // community list was known: the own record is sent to this community now when it is still owed (nothing otherwise).
+        deliver_to(p.as_ref(), &[community], vec![community.0]).await;
         wake(&me);
         Ok(())
     }));
@@ -1773,6 +1801,28 @@ pub(crate) async fn set_own(
     let out = set_own_with(inner.avatars(), p.as_ref(), src, crop).await;
     wake(inner);
     out
+}
+
+/// Feature `testing`: sets this account's picture from `made`, already processed (a picture the pipeline would never
+/// make, such as one whose bytes do not decode).
+#[cfg(feature = "testing")]
+pub(crate) async fn set_own_made(inner: &Arc<Inner>, made: Processed) -> Result<(), AvatarError> {
+    let p = ports(inner);
+    let out = set_own_input(inner.avatars(), p.as_ref(), Input::Made(made)).await;
+    wake(inner);
+    out
+}
+
+/// Feature `testing`: holds (or lets go) every send of the own record.
+#[cfg(feature = "testing")]
+pub(crate) fn hold_sends(inner: &Arc<Inner>, hold: bool) {
+    inner.avatars().hold_sends.store(hold, Ordering::Release);
+}
+
+/// Feature `testing`: whether `blob` is marked bad in the runtime.
+#[cfg(feature = "testing")]
+pub(crate) fn is_bad(inner: &Arc<Inner>, blob: &[u8; 32]) -> bool {
+    lock(&inner.avatars().st).bad.contains(blob)
 }
 
 /// Removes this account's picture.

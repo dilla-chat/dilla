@@ -44,6 +44,9 @@
 //! overlay-sim <what>      -> ok | err <why>                     (the overlay's view, scripted, in a plain window the session
 //!                                                                follows: `two`, `long`, `ten`, `fade` or `two-bottom-right`,
 //!                                                                `screens::overlay::simulate`)
+//! picture-sim <what> [arg] -> ok | err <why>                    (the picture rows: `source` gives the next Change a generated
+//!                                                                landscape, `answer <ok|failed|forbidden|offline|limit|large>`
+//!                                                                what a save or a removal answers: `screens::picture_flow::simulate`)
 //! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
 //!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
@@ -1511,6 +1514,25 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 .update_window(window, |_, window: &mut Window, cx: &mut App| {
                     let w = window.window_handle().window_id();
                     crate::screens::soundboard::simulate(w, window, what, cx)
+                });
+            session.frame();
+            match done {
+                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Err(why)) => format!("err {why}"),
+                Err(e) => format!("err {e}"),
+            }
+        }
+        (Some("picture-sim"), Some(what), arg) => {
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, window: &mut Window, cx: &mut App| {
+                    crate::screens::picture_flow::simulate(
+                        window.window_handle().window_id(),
+                        what,
+                        arg,
+                        cx,
+                    )
                 });
             session.frame();
             match done {

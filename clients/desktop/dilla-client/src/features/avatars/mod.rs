@@ -153,6 +153,39 @@ impl Avatars {
     }
 }
 
+/// Feature `testing`: what the end-to-end tests reach beyond the product's own handle.
+#[cfg(feature = "testing")]
+impl Avatars {
+    /// Sets this account's picture from `plain` and `meta` as they are, skipping the image pipeline: a picture the
+    /// pipeline would never make (random bytes whose meta says an image), to meet a receiver's bad-blob rule.
+    pub fn set_own_made(
+        &self,
+        plain: Vec<u8>,
+        meta: dilla_core::assets::PictureMeta,
+    ) -> oneshot::Receiver<Result<(), AvatarError>> {
+        let inner = self.inner.clone();
+        run(&self.inner, async move {
+            runtime::set_own_made(&inner, Processed { plain, meta }).await
+        })
+    }
+
+    /// Holds every send of the own record while `hold` is true: a set then confirms and records, and sends nothing, as a
+    /// client that crashed between the confirm and the sends. The next start sends what is owed.
+    pub fn hold_sends(&self, hold: bool) {
+        runtime::hold_sends(&self.inner, hold);
+    }
+
+    /// The picture cache's row for `blob`.
+    pub fn cached(&self, blob: &[u8; 32]) -> Cached {
+        self.inner.pictures().get(blob)
+    }
+
+    /// Whether the runtime marked `blob` bad (it is never fetched again until a record names another).
+    pub fn is_bad(&self, blob: &[u8; 32]) -> bool {
+        runtime::is_bad(&self.inner, blob)
+    }
+}
+
 /// Runs `f` on the client's runtime; a client that stops first answers [`AvatarError::Failed`].
 fn run(
     inner: &Arc<Inner>,

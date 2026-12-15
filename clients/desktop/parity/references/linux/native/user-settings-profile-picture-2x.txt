@@ -1,0 +1,34 @@
+Profile
+YOU
+ESC
+How people see you across your servers.
+Profile
+Sign-in
+Profile picture
+Devices
+Change
+Remove
+Sync
+Display name
+Ada
+Notifications
+@ada
+Ada
+Voice
+Status message
+Keyboard
+Appearance
+Bio
+Privacy
+Diagnostics
+MIDGARD CREW
+Name, status and bio are stored readable by the host, unlike	messages.
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles

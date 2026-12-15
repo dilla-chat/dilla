@@ -32,6 +32,7 @@ mod activity;
 mod announcements;
 pub mod appearance;
 mod attachments;
+pub mod avatars;
 mod calls;
 mod devices;
 mod diagnostics;
@@ -352,6 +353,7 @@ pub fn build_state(
         ..AppState::default()
     };
     attachments::apply(world, viewer, &mut state);
+    avatars::apply(world, viewer, ids, &mut state);
     devices::apply(&fixture.name, world, viewer, &mut state);
     devices::apply_audio(&fixture.name, &mut state);
     diagnostics::apply(world, viewer, &mut state);
@@ -369,6 +371,8 @@ pub fn build_state(
     calls::apply(world, viewer, ids, &mut state);
     calls::apply_block(fixture, ids, &mut state);
     members::apply(world, viewer, ids, fixture.clock + shift, &mut state);
+    // After the members: it gives two people of `members/pictures` another presence.
+    avatars::apply_presence(&fixture.name, world, ids, &mut state);
     messages::apply(world, viewer, ids, fixture.clock + shift, &mut state);
     music::apply(world, ids, &mut state);
     notify::apply(fixture, ids, &mut state);

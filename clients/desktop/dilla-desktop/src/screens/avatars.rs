@@ -212,6 +212,26 @@ pub fn serve(client: &Rc<Client>, window: WindowId, state: &Arc<AppState>, cx: &
     });
 }
 
+/// The serial a fixture's side is kept under (a client's serial starts at 1).
+const FIXTURE_SERIAL: u64 = 0;
+
+/// A fixture has no client: its window is served a side whose runtime doors are the fixture's (what a screen wants goes
+/// nowhere, and a blob's decoded picture is the one the fixture made, `fixture::avatars`), the same side a client's window is
+/// served ([`serve`]), so the screens resolve a fixture's pictures through the code they resolve a client's with.
+pub fn serve_fixture(
+    window: WindowId,
+    state: &Arc<AppState>,
+    pictures: HashMap<[u8; 32], Arc<Picture>>,
+    cx: &mut App,
+) {
+    serve_with(FIXTURE_SERIAL, window, state, cx, || {
+        (
+            Rc::new(|_, _| {}),
+            Rc::new(move |blob| pictures.get(blob).cloned()),
+        )
+    });
+}
+
 /// [`serve`] for a client known by its serial; `doors` makes its runtime's two doors the first time it is served.
 fn serve_with(
     serial: u64,

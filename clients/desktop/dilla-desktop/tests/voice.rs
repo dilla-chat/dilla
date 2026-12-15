@@ -4757,6 +4757,21 @@ fn shoot_fixture(fixture: &str, golden: &str, sims: &[&str]) {
     .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
 }
 
+/// Wire 9, a GPUI-only reference (`native/voice-speaking-picture`): the group call over pictures (Ada, Mira and Björn have one,
+/// Lin draws her initials), everyone with media and Mira heard speaking: her ring and the sidebar's are drawn over her picture.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_speaking_picture() {
+    shoot_fixture(
+        "speaking-picture",
+        "voice-speaking-picture",
+        &["media mira", "media bjorn", "media lin", "speaking mira"],
+    );
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

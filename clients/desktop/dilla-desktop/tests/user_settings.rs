@@ -128,6 +128,79 @@ fn parity_user_settings_appearance_compact() {
     assert!(report.text_lines > 0);
 }
 
+/// Wire 9, GPUI-only references of Settings › Profile's picture row (`native/user-settings-profile-picture`, and the
+/// `crop-dialog`, `crop-dialog-zoomed` and `profile-picture-error` states of it): the picture set (Change and Remove), the crop
+/// dialog on a first picture (the circle's mask over a generated landscape, the keyboard hint, the focus ring on the view), the
+/// same zoomed and panned, and a failed save (the picture set, Remove shown, the danger line under the row).
+fn picture_fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures/user-settings")
+        .join(format!("{name}.json"))
+}
+
+/// Gives the next Change a generated landscape, presses Change and waits for the dialog.
+fn open_crop_dialog(app: &mut Driver) {
+    let reply = app.request("picture-sim source");
+    assert_eq!(reply, "ok", "picture-sim source: {reply}");
+    app.click("profile-picture-change");
+    // The automation build reports no bounds for the dialog's own parts: the dialog is found by its effect (a frame later).
+    app.wait_idle();
+    app.wait_idle();
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_profile_picture() {
+    dilla_parity::screen::assert_native_screen(
+        &picture_fixture("profile-picture"),
+        "user-settings-profile-picture",
+        |app| {
+            app.wait_for("profile-picture-remove", Duration::from_secs(60));
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/profile-picture differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_crop_dialog() {
+    dilla_parity::screen::assert_native_screen(
+        &picture_fixture("crop-dialog"),
+        "user-settings-crop-dialog",
+        open_crop_dialog,
+    )
+    .unwrap_or_else(|e| panic!("user-settings/crop-dialog differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_profile_picture_error() {
+    dilla_parity::screen::assert_native_screen(
+        &picture_fixture("profile-picture"),
+        "user-settings-profile-picture-error",
+        |app| {
+            let reply = app.request("picture-sim answer failed");
+            assert_eq!(reply, "ok", "picture-sim answer: {reply}");
+            open_crop_dialog(app);
+            // Save, by its place: the dialog is centred and the window's size fixed.
+            app.click_at(853.0, 550.0);
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("user-settings/profile-picture (error) differs from its golden shot: {e}")
+    });
+}
+
 /// Settings → Sign-in (a GPUI-only reference, plan "Desktop docs screenshots" Task 2d): the password, the authenticator
 /// app, one passkey and eight backup codes left, from the factors slice the fixture fills (`fixture::factors`); the
 /// web's world has no reference of it.

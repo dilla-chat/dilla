@@ -138,6 +138,79 @@ pub fn set_test_pictures(window: WindowId, pictures: Rc<TestPictures>, cx: &mut 
     crate::per_window::get_mut::<Flow>(window, cx).test = Some(pictures);
 }
 
+/// The automation interface's `picture-sim <what> [arg]` (feature `test-hooks`): the window's picture flow acts on a
+/// [`TestPictures`] of its own, so a fixture (which has no client and no system file picker) can be driven through Change, the
+/// crop dialog, Save and Remove as a person would.
+///
+/// - `source`: the next Change picks a generated picture, a 640 x 400 landscape (written to a file of the session's own);
+/// - `answer <ok|failed|forbidden|offline|limit|large>`: what a save or a removal answers.
+#[cfg(feature = "test-hooks")]
+pub fn simulate(w: WindowId, what: &str, arg: Option<&str>, cx: &mut App) -> Result<(), String> {
+    let pictures = match flow(w, cx).and_then(|f| f.test.clone()) {
+        Some(t) => t,
+        None => {
+            let t = Rc::new(TestPictures::default());
+            set_test_pictures(w, t.clone(), cx);
+            t
+        }
+    };
+    match (what, arg) {
+        ("source", None) => {
+            let dir =
+                std::env::temp_dir().join(format!("dilla-picture-sim-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).map_err(|e| format!("the picture's directory: {e}"))?;
+            let path = dir.join("landscape.png");
+            source_picture()
+                .save(&path)
+                .map_err(|e| format!("the picture: {e}"))?;
+            *pictures.picked.borrow_mut() = Some(path);
+            Ok(())
+        }
+        ("answer", Some(answer)) => {
+            pictures.answer.set(match answer {
+                "ok" => Ok(()),
+                "failed" => Err(AvatarError::Failed),
+                "forbidden" => Err(AvatarError::Forbidden),
+                "offline" => Err(AvatarError::Offline),
+                "limit" => Err(AvatarError::Limit),
+                "large" => Err(AvatarError::TooLarge),
+                other => return Err(format!("`{other}` is no answer")),
+            });
+            Ok(())
+        }
+        _ => Err(format!("`picture-sim {what}` is not a simulation")),
+    }
+}
+
+/// The picture the simulated Change picks: a 640 x 400 landscape, a sky over a field with a sun, so a crop square (400 high)
+/// shows what it keeps and what it drops at both sides.
+#[cfg(feature = "test-hooks")]
+fn source_picture() -> image::RgbaImage {
+    const W: u32 = 640;
+    const H: u32 = 400;
+    image::RgbaImage::from_fn(W, H, |x, y| {
+        let (dx, dy) = (x as f32 - 430.0, y as f32 - 140.0);
+        if dx * dx + dy * dy < 60.0 * 60.0 {
+            image::Rgba([255, 226, 120, 255])
+        } else if y > 260 {
+            let band = (x / 40 + y / 40) % 2;
+            image::Rgba(if band == 0 {
+                [34, 120, 84, 255]
+            } else {
+                [52, 150, 104, 255]
+            })
+        } else {
+            let t = y as f32 / 260.0;
+            image::Rgba([
+                (90.0 + 120.0 * t) as u8,
+                (140.0 + 60.0 * t) as u8,
+                (230.0 - 60.0 * t) as u8,
+                255,
+            ])
+        }
+    })
+}
+
 fn flow_mut(w: WindowId, cx: &mut App) -> &mut Flow {
     crate::per_window::get_mut::<Flow>(w, cx)
 }

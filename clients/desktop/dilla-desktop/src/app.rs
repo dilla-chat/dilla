@@ -302,6 +302,12 @@ impl AppView {
                 crate::fixture::appearance::density_of(&fixture.spec),
                 cx,
             );
+            // The window's pictures (wire 9): a fixture's people and servers with an `avatar` or an `icon` draw them.
+            crate::fixture::avatars::serve(
+                &Arc::new(fixture.state.clone()),
+                window.window_handle().window_id(),
+                cx,
+            );
             // The route decides the screen (`fixture::screen_of`): the fixture loader already refused any route the app
             // cannot draw, so this match is exhaustive over what it can.
             match fixture.screen {

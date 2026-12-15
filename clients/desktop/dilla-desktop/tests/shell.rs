@@ -110,6 +110,37 @@ fn native_shell_private_channel() {
     .unwrap_or_else(|e| panic!("shell/private-channel differs from its golden shot: {e}"));
 }
 
+/// Wire 9, GPUI-only references (`native/shell-rail-icons`, `native/server-header-icon`): the rail with one server's icon
+/// picked (Midgard Crew, selected), another's icon not picked (Asgard Guild) and a third with none (Vanaheim, initials); and
+/// the server header showing the opened server's icon. The pictures are generated patterns the fixture names.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_rail_icons() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("shell/rail-icons"),
+        "shell-rail-icons",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("shell/rail-icons differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_header_icon() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("shell/header-icon"),
+        "server-header-icon",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("shell/header-icon differs from its golden shot: {e}"));
+}
+
 /// A GPUI-only reference (`native/shell-removed`, the docs' removal banner): Mira, removed from Midgard Crew, sees "You
 /// are no longer in Midgard Crew." with dismiss over her other server, Bridge Watch. The notice is the fixture loader's
 /// (`fixture/diagnostics.rs`), since the parity world has no removal to shoot.

@@ -180,7 +180,16 @@ pub struct PersonSpec {
     pub status: String,
     #[serde(default)]
     pub bio: String,
+    /// A profile picture, by the generated pattern's name ([`PICTURE_PATTERNS`]). GPUI fixtures only: the host's world sets
+    /// no pictures, and a Bot never shows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
+
+/// The patterns a fixture's `avatar` and `icon` may name: each is made in code (`dilla-desktop`'s `fixture::avatars`), so no
+/// image file travels with a fixture. The last is an animation (a GIF's frames); a fixture draws its first frame under Reduce
+/// Motion.
+pub const PICTURE_PATTERNS: [&str; 3] = ["stripes", "sunset", "rings-animated"];
 
 impl PersonSpec {
     pub fn username(&self) -> &str {
@@ -215,6 +224,10 @@ pub struct ServerSpec {
     /// feed (the setting reads off and unavailable). GPUI fixtures only: the host's world does not set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub releases: Option<ReleasesSpec>,
+    /// The server's icon, by the generated pattern's name ([`PICTURE_PATTERNS`]). GPUI fixtures only: the host's world sets
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// A server's releases channel setting (see [`ServerSpec::releases`]).
@@ -946,7 +959,25 @@ impl WorldSpec {
         unique("server", self.servers.iter().map(|s| s.id.as_str()))?;
         unique("dm", self.dms.iter().map(|d| d.id.as_str()))?;
         unique("message", self.messages.iter().map(|m| m.key.as_str()))?;
+        for p in &self.people {
+            if let Some(name) = &p.avatar {
+                if !PICTURE_PATTERNS.contains(&name.as_str()) {
+                    return invalid(format!(
+                        "person {}: avatar pattern `{name}` is unknown",
+                        p.id
+                    ));
+                }
+                if p.bot {
+                    return invalid(format!("person {}: a Bot shows no picture", p.id));
+                }
+            }
+        }
         for s in &self.servers {
+            if let Some(name) = &s.icon
+                && !PICTURE_PATTERNS.contains(&name.as_str())
+            {
+                return invalid(format!("server {}: icon pattern `{name}` is unknown", s.id));
+            }
             unique(
                 &format!("channel of {}", s.id),
                 s.channels.iter().map(|c| c.id.as_str()),

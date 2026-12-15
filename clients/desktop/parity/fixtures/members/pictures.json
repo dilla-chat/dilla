@@ -1,0 +1,106 @@
+{
+  "name": "members/pictures",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada",
+        "avatar": "stripes"
+      },
+      {
+        "id": "mira",
+        "display": "Mira",
+        "avatar": "sunset"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn",
+        "avatar": "rings-animated"
+      },
+      {
+        "id": "lin",
+        "display": "Lin"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "lin"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "lounge",
+            "kind": "voice",
+            "name": "Lounge"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481678,
+        "body": "morning, crew"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481708,
+        "body": "morning! who is on watch today?"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "lin",
+        "ts": 1794481718,
+        "body": "not me, I am in the lounge"
+      }
+    ],
+    "calls": [
+      {
+        "channel": "midgard/lounge",
+        "participants": [
+          {
+            "person": "mira"
+          },
+          {
+            "person": "bjorn"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

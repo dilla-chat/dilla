@@ -1,0 +1,102 @@
+{
+  "name": "shell/header-icon",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{asgard}/{asgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada",
+        "avatar": "stripes"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ],
+        "icon": "stripes"
+      },
+      {
+        "id": "asgard",
+        "name": "Asgard Guild",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ],
+        "icon": "sunset"
+      },
+      {
+        "id": "vanaheim",
+        "name": "Vanaheim",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "asgard/general",
+        "sender": "mira",
+        "ts": 1794481678,
+        "body": "the new icon looks good on the rail"
+      },
+      {
+        "key": "m2",
+        "channel": "asgard/general",
+        "sender": "bjorn",
+        "ts": 1794481708,
+        "body": "it does. a pity Vanaheim has none yet"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

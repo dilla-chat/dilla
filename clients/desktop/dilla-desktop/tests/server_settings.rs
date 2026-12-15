@@ -925,6 +925,81 @@ fn access_golden(name: &str) {
     .unwrap_or_else(|e| panic!("server-settings/{name} differs from its golden shot: {e}"));
 }
 
+/// Wire 9, GPUI-only references of Server settings › Overview's icon row: `native/server-settings-overview-icon` (an icon set,
+/// Change and Remove), `native/server-settings-overview-icon-error` (a save refused, "not allowed": the icon set, Remove shown
+/// and the danger alert) and `native/user-settings-crop-dialog-server` (the crop dialog on a first icon: the rounded-square
+/// mask).
+fn picture_row_reply(app: &mut dilla_parity::Driver, command: &str) {
+    let reply = app.request(command);
+    assert_eq!(reply, "ok", "{command}: {reply}");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_overview_icon() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("overview-icon"),
+        "server-settings-overview-icon",
+        |app| {
+            app.wait_for("server-icon-remove", std::time::Duration::from_secs(60));
+        },
+    )
+    .unwrap_or_else(|e| panic!("server-settings/overview-icon differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_overview_icon_error() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("overview-icon"),
+        "server-settings-overview-icon-error",
+        |app| {
+            picture_row_reply(app, "picture-sim answer forbidden");
+            picture_row_reply(app, "picture-sim source");
+            app.click("server-icon-change");
+            app.wait_idle();
+            app.wait_idle();
+            // The simulated save answers at once: the dialog closes and the row's alert is drawn in the same frame.
+            // The server settings window reports no bounds for the dialog's buttons: Save is clicked by its place (the
+            // dialog is centred, so it is the same at the golden's fixed window size).
+            app.click_at(853.0, 550.0);
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/overview-icon (error) differs from its golden shot: {e}")
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_crop_dialog_server() {
+    dilla_parity::screen::assert_native_screen_focused(
+        &fixture("overview-no-icon"),
+        "user-settings-crop-dialog-server",
+        |app| {
+            picture_row_reply(app, "picture-sim source");
+            app.click("server-icon-change");
+            app.wait_idle();
+            app.wait_idle();
+            app.rest();
+            app.press("tab");
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/overview-no-icon (crop dialog) differs from its golden shot: {e}")
+    });
+}
+
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
 /// of the Bot's channels, and its editor shows the Bot channel switch on.
 #[test]
