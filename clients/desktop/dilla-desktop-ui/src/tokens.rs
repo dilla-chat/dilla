@@ -341,6 +341,10 @@ pub mod layout {
     pub const OVERLAY_MARGIN: Pixels = px(16.0);
     /// `--overlay-line-h`: 15px
     pub const OVERLAY_LINE_H: Pixels = px(15.0);
+    /// `--crop-view`: 17.5rem
+    pub const CROP_VIEW: Pixels = px(280.0);
+    /// `--crop-gap`: 0.75rem
+    pub const CROP_GAP: Pixels = px(12.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).

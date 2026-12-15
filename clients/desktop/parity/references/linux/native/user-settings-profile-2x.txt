@@ -4,23 +4,26 @@ ESC
 How people see you across your servers.
 Profile
 Sign-in
-Display name
-Ada
+Profile picture
+AD
+Change
 Devices
 AD
 Sync
-Status message
+Display name
 Ada
 Notifications
 @ada
+Ada
 Voice
-Bio
+Status message
 Keyboard
 Appearance
+Bio
 Privacy
-Name, status and bio are stored readable by the host, unlike	messages.
 Diagnostics
 MIDGARD CREW
+Name, status and bio are stored readable by the host, unlike	messages.
 Overview
 Roles
 Invites

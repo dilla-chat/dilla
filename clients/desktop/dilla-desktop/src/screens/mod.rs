@@ -28,6 +28,7 @@ pub mod search;
 pub mod server_settings;
 pub mod settings_host;
 // The screen-share picker (GPUI parity plan Package 2).
+pub mod picture_flow;
 pub mod share_picker;
 pub mod soundboard;
 pub mod threads;

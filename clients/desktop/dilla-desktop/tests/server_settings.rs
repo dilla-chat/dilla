@@ -2359,3 +2359,62 @@ fn parity_server_settings_releases_unavailable() {
         panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
     });
 }
+
+/// Overview's icon row (avatars Task 7): Change opens the crop dialog on the picked file, Save sets the icon of this server
+/// through the client's `set_icon`, and with an icon set Remove removes it (`server-icon-remove`).
+#[gpui::test]
+fn overview_icon_row_saves_through_set_icon(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
+    use dilla_desktop_ui::components::crop_dialog::CropRect;
+    use std::rc::Rc;
+
+    let dir = std::env::temp_dir().join(format!("dilla-icon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("tall.png");
+    image::RgbaImage::from_pixel(20, 60, image::Rgba([40, 90, 200, 255]))
+        .save(&png)
+        .unwrap();
+    let community = dilla_client::state::CommunityId([1; 16]);
+
+    let (_body, cx) = body_in(cx, ServerSection::Overview);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let wid = cx.update(|window, _| window.window_handle().window_id());
+    let pictures = Rc::new(TestPictures::default());
+    cx.update(|_, cx| picture_flow::set_test_pictures(wid, pictures.clone(), cx));
+    cx.run_until_parked();
+
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("server-icon-change").is_some());
+    assert!(
+        cx.debug_bounds("server-icon-remove").is_none(),
+        "no icon is set, so there is nothing to remove"
+    );
+
+    *pictures.picked.borrow_mut() = Some(png.clone());
+    click(cx, "server-icon-change");
+    assert!(
+        cx.debug_bounds("crop-save").is_some(),
+        "the crop dialog opened"
+    );
+    click(cx, "crop-save");
+    assert_eq!(
+        *pictures.ops.borrow(),
+        vec![Op::SetIcon {
+            community,
+            // The largest centred square of 20 x 60: 20 wide, from y = 20.
+            crop: CropRect {
+                x: 0,
+                y: 20,
+                side: 20
+            },
+            bytes: std::fs::metadata(&png).unwrap().len() as usize,
+        }]
+    );
+    assert!(cx.debug_bounds("crop-save").is_none(), "the dialog closed");
+}

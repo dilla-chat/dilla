@@ -593,3 +593,190 @@ fn the_system_wide_switch_says_why_and_what(cx: &mut TestAppContext) {
         "Works in other apps"
     );
 }
+
+// ---- the profile picture row (avatars Task 7) ----------------------------------------------------------------------------
+
+mod picture {
+    use super::*;
+    use dilla_desktop::screens::picture_flow::{self, Op, PictureOwner, TestPictures};
+    use dilla_desktop_ui::components::crop_dialog::CropRect;
+    use std::rc::Rc;
+
+    /// A 40 x 20 PNG and a text file, in a directory of the test's own.
+    pub(super) struct Files {
+        pub png: PathBuf,
+        pub text: PathBuf,
+    }
+
+    pub(super) fn files(tag: &str) -> Files {
+        let dir = std::env::temp_dir().join(format!("dilla-picture-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("wide.png");
+        image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 60, 90, 255]))
+            .save(&png)
+            .unwrap();
+        let text = dir.join("notes.png.txt");
+        std::fs::write(&text, b"this is not a picture").unwrap();
+        Files { png, text }
+    }
+
+    pub(super) struct Opened {
+        pub pictures: Rc<TestPictures>,
+        pub wid: gpui::WindowId,
+    }
+
+    fn profile(cx: &mut TestAppContext) -> (Opened, &mut gpui::VisualTestContext) {
+        cx.update(dilla_desktop::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut v = UserSettings::new(window, cx);
+                v.show(UserSection::Profile, SlotCx::default(), cx);
+                v
+            });
+            Host { view }
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+        let wid = cx.update(|window, _| window.window_handle().window_id());
+        let pictures = Rc::new(TestPictures::default());
+        cx.update(|_, cx| picture_flow::set_test_pictures(wid, pictures.clone(), cx));
+        cx.run_until_parked();
+        (Opened { pictures, wid }, cx)
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Enter on the focused control: the key down, then the key up that activates a button.
+    fn activate(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn settings_picture_row_change_opens_the_crop_dialog_and_save_calls_set_own(
+        cx: &mut TestAppContext,
+    ) {
+        let files = files("save");
+        let (o, cx) = profile(cx);
+        assert!(cx.debug_bounds("profile-picture-change").is_some());
+        assert!(
+            cx.debug_bounds("profile-picture-remove").is_none(),
+            "Remove shows only when a picture is set"
+        );
+        assert!(cx.debug_bounds("crop-save").is_none(), "no dialog yet");
+        *o.pictures.picked.borrow_mut() = Some(files.png.clone());
+        click(cx, "profile-picture-change");
+        assert!(
+            cx.debug_bounds("crop-save").is_some(),
+            "the crop dialog opened"
+        );
+        assert!(cx.debug_bounds("crop-zoom").is_some());
+        click(cx, "crop-save");
+        // The largest centred square of 40 x 20: 20 wide, from x = 10.
+        assert_eq!(
+            *o.pictures.ops.borrow(),
+            vec![Op::SetOwn {
+                crop: CropRect {
+                    x: 10,
+                    y: 0,
+                    side: 20
+                },
+                bytes: std::fs::metadata(&files.png).unwrap().len() as usize,
+            }]
+        );
+        assert!(cx.debug_bounds("crop-save").is_none(), "the dialog closed");
+        assert_eq!(
+            cx.update(|_, cx| picture_flow::error_of(o.wid, PictureOwner::Me, cx)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn settings_picture_row_shows_the_refusal_line_for_a_text_file(cx: &mut TestAppContext) {
+        let files = files("refuse");
+        let (o, cx) = profile(cx);
+        *o.pictures.picked.borrow_mut() = Some(files.text.clone());
+        click(cx, "profile-picture-change");
+        assert!(
+            cx.debug_bounds("crop-save").is_none(),
+            "no dialog for a text file"
+        );
+        assert_eq!(
+            cx.update(|_, cx| picture_flow::error_of(o.wid, PictureOwner::Me, cx)),
+            Some("avatar.error.format")
+        );
+        assert_eq!(
+            dilla_desktop::strings::t("avatar.error.format"),
+            "Use a PNG, JPEG, WebP or GIF image."
+        );
+        assert!(o.pictures.ops.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_failed_save_lands_on_the_row_s_line(cx: &mut TestAppContext) {
+        let files = files("fail");
+        let (o, cx) = profile(cx);
+        o.pictures
+            .answer
+            .set(Err(dilla_client::features::avatars::AvatarError::Limit));
+        *o.pictures.picked.borrow_mut() = Some(files.png.clone());
+        click(cx, "profile-picture-change");
+        click(cx, "crop-save");
+        assert_eq!(
+            cx.update(|_, cx| picture_flow::error_of(o.wid, PictureOwner::Me, cx)),
+            Some("avatar.error.limit")
+        );
+    }
+
+    /// The crop dialog is keyboard only: focus starts on the view (the zoom key reaches it), Tab goes slider, Save, Cancel,
+    /// Enter on Save saves, Escape cancels.
+    #[gpui::test]
+    fn crop_dialog_is_keyboard_only(cx: &mut TestAppContext) {
+        let files = files("keys");
+        let (o, cx) = profile(cx);
+        let open = |cx: &mut gpui::VisualTestContext| {
+            *o.pictures.picked.borrow_mut() = Some(files.png.clone());
+            click(cx, "profile-picture-change");
+            assert!(cx.debug_bounds("crop-save").is_some(), "the dialog opened");
+            cx.run_until_parked();
+        };
+
+        // Focus is on the view: two zoom steps; Tab to the slider, Tab to Save; Enter saves.
+        open(cx);
+        cx.simulate_keystrokes("= =");
+        cx.simulate_keystrokes("tab tab");
+        activate(cx);
+        cx.run_until_parked();
+        let ops = o.pictures.ops.borrow().clone();
+        let [Op::SetOwn { crop, .. }] = ops.as_slice() else {
+            panic!("Enter on Save saved once: {ops:?}");
+        };
+        assert_eq!(crop.side, 17, "zoom 1.2 of a 20 px square");
+        assert!(crop.x + crop.side <= 40);
+        assert!(cx.debug_bounds("crop-save").is_none(), "the dialog closed");
+
+        // Three Tabs reach Cancel: Enter closes without saving.
+        open(cx);
+        cx.simulate_keystrokes("tab tab tab");
+        activate(cx);
+        cx.run_until_parked();
+        assert_eq!(o.pictures.ops.borrow().len(), 1, "Cancel saves nothing");
+        assert!(cx.debug_bounds("crop-save").is_none(), "Cancel closed it");
+
+        // Escape cancels.
+        open(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("crop-save").is_none(), "Escape closed it");
+        assert_eq!(o.pictures.ops.borrow().len(), 1);
+    }
+}

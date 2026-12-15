@@ -156,6 +156,7 @@ impl UserSettings {
             .flex_1()
             .min_w_0()
             .gap(px(FORM_GAP))
+            .child(self.picture_row(wid, &preview.display, cx))
             .child(display)
             .child(status)
             .child(bio)
@@ -271,6 +272,18 @@ impl UserSettings {
             // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
             col = col.child(div().pb(px(SECTION_GAP)).child(Banner::new(
                 "profile-failed",
+                BannerTone::Danger,
+                t(key),
+            )));
+        }
+        // The picture row's refusal or failure, on the section's error line (where a failed save of the text shows).
+        if let Some(key) = crate::screens::picture_flow::error_of(
+            wid,
+            crate::screens::picture_flow::PictureOwner::Me,
+            cx,
+        ) {
+            col = col.child(div().pb(px(SECTION_GAP)).child(Banner::new(
+                "profile-picture-failed",
                 BannerTone::Danger,
                 t(key),
             )));

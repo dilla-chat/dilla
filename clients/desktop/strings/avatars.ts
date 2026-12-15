@@ -1,0 +1,28 @@
+// Profile pictures and server icons (2026-12-15): the settings rows, the crop dialog and the errors of a save
+// (design 2026-12-15-avatars-and-server-icons-design.md).
+export const avatars = {
+  'avatar.row.label': 'Profile picture',
+  'avatar.icon.label': 'Server icon',
+  'avatar.change': 'Change',
+  'avatar.remove': 'Remove',
+  'avatar.crop.title': 'Crop your picture',
+  'avatar.crop.titleIcon': 'Crop the server icon',
+  'avatar.crop.zoom': 'Zoom',
+  'avatar.crop.save': 'Save',
+  'avatar.crop.cancel': 'Cancel',
+  'avatar.crop.hint': 'Drag or use the arrow keys to move. + and − zoom.',
+  'avatar.saving.processing': 'Preparing…',
+  'avatar.saving.uploading': 'Uploading…',
+  'avatar.saving.sending': 'Sharing…',
+  'avatar.error.format': 'Use a PNG, JPEG, WebP or GIF image.',
+  'avatar.error.tooLarge': 'That image is over 10 MB.',
+  'avatar.error.pixels': "That image is too big. Use one up to 4096 × 4096, or 1024 × 1024 if it's animated.",
+  'avatar.error.frames': 'That animation has more than 300 frames.',
+  'avatar.error.long': 'That animation is longer than 15 seconds.',
+  'avatar.error.animatedTooLarge': "That animation can't be made small enough. Try a shorter one.",
+  'avatar.error.undecodable': "That image couldn't be read.",
+  'avatar.error.offline': "You're offline. Try again when you're connected.",
+  'avatar.error.limit': 'Another change is still finishing. Try again in a few minutes.',
+  'avatar.error.forbidden': "You can no longer change this server's icon.",
+  'avatar.error.failed': "That didn't work. Try again.",
+} as const;

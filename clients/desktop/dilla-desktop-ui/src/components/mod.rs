@@ -14,6 +14,7 @@ pub mod button;
 pub mod check_list;
 pub mod choice_cards;
 pub mod confirm_dialog;
+pub mod crop_dialog;
 pub mod dialog;
 pub mod empty_state;
 pub mod icon_button;

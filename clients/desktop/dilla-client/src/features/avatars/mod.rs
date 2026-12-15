@@ -21,8 +21,8 @@ pub use cache::{Cached, DECODED_BUDGET, DecodedLru, ImageCache, ImageCacheError}
 pub use fetch::MAX_PICTURE_DOWNLOADS;
 pub use image::{
     ANIMATED_OUT, Crop, MAX_ANIMATED_BYTES, MAX_ANIMATED_SIDE, MAX_DURATION, MAX_FRAMES,
-    MAX_INPUT_BYTES, MAX_STILL_SIDE, MAX_STORED, Picture, PictureRefused, Probe, Processed,
-    RgbaFrame, STILL_OUT, decode_stored, decode_stored_still, probe, process,
+    MAX_INPUT_BYTES, MAX_STILL_SIDE, MAX_STORED, PREVIEW_FRAMES, Picture, PictureRefused, Probe,
+    Processed, RgbaFrame, STILL_OUT, decode_stored, decode_stored_still, preview, probe, process,
 };
 
 /// Whose picture: a person's profile picture or a server's icon.

@@ -373,6 +373,70 @@ fn thin(frames: &[(RgbaImage, u64)], k: usize) -> Vec<(RgbaImage, u64)> {
         .collect()
 }
 
+/// The most frames a crop preview keeps: a longer animation keeps every `k`-th, with the delays summed.
+pub const PREVIEW_FRAMES: usize = 90;
+
+/// What the crop dialog shows of a chosen file: the whole picture scaled to fit `longest` pixels on its longer side, as it
+/// is displayed (EXIF-turned), and for an animation its frames (thinned to [`PREVIEW_FRAMES`]) with their delays. A still
+/// has one frame. `probe` is the file's own [`probe`]: the caps are already held.
+pub fn preview(
+    bytes: &[u8],
+    probe: &Probe,
+    longest: u32,
+) -> Result<Vec<(RgbaFrame, Duration)>, PictureRefused> {
+    let longest = longest.max(1);
+    let fit = |img: &RgbaImage| -> RgbaImage {
+        let (w, h) = img.dimensions();
+        let scale = f64::from(longest) / f64::from(w.max(h));
+        if scale >= 1.0 {
+            return img.clone();
+        }
+        let size = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+        imageops::resize(img, size(w), size(h), imageops::FilterType::Triangle)
+    };
+    if !probe.animated {
+        let img = decode_rgba(
+            bytes,
+            limits(
+                MAX_STILL_SIDE,
+                MAX_STILL_SIDE,
+                still_alloc(MAX_STILL_SIDE, MAX_STILL_SIDE),
+            ),
+        )?;
+        if img.dimensions() != (probe.w, probe.h) {
+            return Err(PictureRefused::Undecodable);
+        }
+        return Ok(vec![(RgbaFrame::of(fit(&img)), Duration::ZERO)]);
+    }
+    let format = ::image::guess_format(bytes).map_err(|_| PictureRefused::Format)?;
+    let keep_every = probe.frames.div_ceil(PREVIEW_FRAMES).max(1);
+    let lim = limits(probe.w, probe.h, animated_alloc(probe.w, probe.h));
+    let mut seen = 0usize;
+    let mut out: Vec<(RgbaFrame, u64)> = Vec::new();
+    for_each_frame(bytes, format, lim, |img, ms| {
+        if seen >= MAX_FRAMES {
+            return Err(PictureRefused::TooManyFrames);
+        }
+        if img.dimensions() != (probe.w, probe.h) {
+            return Err(PictureRefused::Undecodable);
+        }
+        if seen.is_multiple_of(keep_every) {
+            out.push((RgbaFrame::of(fit(&img)), ms));
+        } else if let Some(last) = out.last_mut() {
+            last.1 += ms;
+        }
+        seen += 1;
+        Ok(())
+    })?;
+    if out.is_empty() {
+        return Err(PictureRefused::Undecodable);
+    }
+    Ok(out
+        .into_iter()
+        .map(|(f, ms)| (f, Duration::from_millis(ms)))
+        .collect())
+}
+
 /// A picture ready to seal: its plaintext (`[main][still]`) and the meta that says where each part is.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Processed {
@@ -1166,6 +1230,40 @@ mod tests {
         )
         .expect("alpha");
         assert_eq!(out.meta.mime, PictureMime::Png);
+    }
+
+    #[test]
+    fn a_still_previews_whole_and_scaled_to_the_longest_side() {
+        let src = png(300, 100, |x, _| [x as u8, 0, 0, 255]);
+        let p = probe(&src).expect("probes");
+        let frames = preview(&src, &p, 150).expect("a preview");
+        assert_eq!(frames.len(), 1);
+        let (still, delay) = &frames[0];
+        assert_eq!(
+            (still.w, still.h),
+            (150, 50),
+            "the whole picture, not a square"
+        );
+        assert_eq!(*delay, Duration::ZERO);
+        // Under the cap it keeps its own size.
+        let small = preview(&src, &p, 1000).expect("a preview");
+        assert_eq!((small[0].0.w, small[0].0.h), (300, 100));
+    }
+
+    #[test]
+    fn an_animation_previews_thinned_with_its_length_kept() {
+        let src = gif(20, 200, 5, |f, x, y| [f as u8, x as u8, y as u8, 255]);
+        let p = probe(&src).expect("probes");
+        let frames = preview(&src, &p, 10).expect("a preview");
+        // 200 frames keep every third: 67, and the animation lasts as long as before.
+        assert_eq!(
+            frames.len(),
+            200usize.div_ceil(200usize.div_ceil(PREVIEW_FRAMES))
+        );
+        assert!(frames.len() <= PREVIEW_FRAMES);
+        assert_eq!((frames[0].0.w, frames[0].0.h), (10, 10));
+        let total: Duration = frames.iter().map(|f| f.1).sum();
+        assert_eq!(total, Duration::from_millis(200 * 50));
     }
 
     #[test]
