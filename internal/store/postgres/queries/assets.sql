@@ -69,3 +69,100 @@ WHERE community_blob_refs.blob_id = sqlc.arg(blob_id) AND community_blob_refs.up
 -- name: DeleteAllCommunityBlobRefs :execrows
 -- The admin purge removes every community's reference to the blob too (DeleteAllBlobRefs).
 DELETE FROM community_blob_refs WHERE community_blob_refs.blob_id = sqlc.arg(blob_id);
+
+-- User avatar references (profile pictures, 00069_user_avatar_refs.sql): a user's reference to the blob
+-- that holds their sealed picture. At most two live per user, counted under LockUserAvatars.
+
+-- name: LockUserAvatars :one
+-- The user's avatar lock: the upload's count and insert take it first, so two uploads cannot both take the
+-- last place. FOR NO KEY UPDATE, as LockCommunity; a deleted or disabled account holds no lock.
+SELECT id FROM users WHERE id = sqlc.arg(user_id) AND deleted_at IS NULL AND disabled_at IS NULL FOR NO KEY UPDATE;
+
+-- name: PutUserAvatarRef :execrows
+-- A pending reference; a repeat keeps the first row, pending or confirmed. One row is a new reference.
+INSERT INTO user_avatar_refs (blob_id, user_id, uploader_device, size, created_at, confirmed_at)
+VALUES (sqlc.arg(blob_id), sqlc.arg(user_id), sqlc.arg(uploader_device), sqlc.arg(size), sqlc.arg(created_at), NULL)
+ON CONFLICT (user_id, blob_id) DO NOTHING;
+
+-- name: CountUserAvatarRefs :one
+-- The user's live references, pending and confirmed alike: what the two-reference cap bounds.
+SELECT COUNT(*) FROM user_avatar_refs WHERE user_avatar_refs.user_id = sqlc.arg(user_id);
+
+-- name: GetUserAvatarRef :one
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = sqlc.arg(user_id) AND user_avatar_refs.blob_id = sqlc.arg(blob_id);
+
+-- name: ConfirmUserAvatarRef :execrows
+-- Idempotent: a confirmed reference keeps its first confirmation time.
+UPDATE user_avatar_refs SET confirmed_at = COALESCE(user_avatar_refs.confirmed_at, sqlc.arg(at)::bigint)
+WHERE user_avatar_refs.user_id = sqlc.arg(user_id) AND user_avatar_refs.blob_id = sqlc.arg(blob_id);
+
+-- name: DeleteUserAvatarRef :exec
+DELETE FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = sqlc.arg(user_id) AND user_avatar_refs.blob_id = sqlc.arg(blob_id);
+
+-- name: ListUserAvatarRefs :many
+-- GET /v1/users/{user_id}/avatar for anyone but the owner: the confirmed references, by confirmed_at, then blob_id.
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = sqlc.arg(user_id) AND user_avatar_refs.confirmed_at IS NOT NULL
+ORDER BY user_avatar_refs.confirmed_at, user_avatar_refs.blob_id;
+
+-- name: ListOwnUserAvatarRefs :many
+-- GET /v1/users/{user_id}/avatar for the owner: the pending references too, first (confirmed_at as 0).
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = sqlc.arg(user_id)
+ORDER BY COALESCE(user_avatar_refs.confirmed_at, 0), user_avatar_refs.blob_id;
+
+-- name: ListPendingUserAvatarRefs :many
+-- References their owner never confirmed, created strictly before the cutoff, oldest first; the sweeper
+-- drops them after blobs.pending_ttl.
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.confirmed_at IS NULL AND user_avatar_refs.created_at < sqlc.arg(before)::bigint
+ORDER BY user_avatar_refs.created_at, user_avatar_refs.user_id, user_avatar_refs.blob_id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListUserAvatarRefsOfGoneUsers :many
+-- Accounts are tombstoned or disabled, not removed, and user_id has no foreign key: the sweeper drops the
+-- references of an account that is deleted, disabled or absent itself.
+SELECT user_avatar_refs.blob_id, user_avatar_refs.user_id, user_avatar_refs.uploader_device, user_avatar_refs.size,
+       user_avatar_refs.created_at, user_avatar_refs.confirmed_at
+FROM user_avatar_refs
+LEFT JOIN users ON users.id = user_avatar_refs.user_id
+WHERE users.id IS NULL OR users.deleted_at IS NOT NULL OR users.disabled_at IS NOT NULL
+ORDER BY user_avatar_refs.created_at, user_avatar_refs.user_id, user_avatar_refs.blob_id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: CountUserAvatarRefsOfBlob :one
+-- How many users' pictures reference the blob; CountBlobRefs adds it to the channel and community references.
+SELECT COUNT(*) FROM user_avatar_refs WHERE user_avatar_refs.blob_id = sqlc.arg(blob_id);
+
+-- name: UserAvatarReferencesBlob :one
+-- Whether the user's own picture references the blob; UserReferencesBlob adds it to the other references.
+SELECT COUNT(*) FROM user_avatar_refs
+WHERE user_avatar_refs.blob_id = sqlc.arg(blob_id) AND user_avatar_refs.user_id = sqlc.arg(user_id);
+
+-- name: DeleteAllUserAvatarRefs :execrows
+-- The admin purge removes every user's reference to the blob too (DeleteAllBlobRefs).
+DELETE FROM user_avatar_refs WHERE user_avatar_refs.blob_id = sqlc.arg(blob_id);
+
+-- name: UsersShareCommunityOrDM :one
+-- The avatar read rule: 1 when the two users share a live community (a members row each) or a live DM (a
+-- channel_members row each in a channel with no community), else 0. COUNT over a LIMIT 1, so it stops at the
+-- first shared place; COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+SELECT COUNT(*) FROM (
+  SELECT 1 AS shared FROM members ma
+  JOIN members mb ON mb.community_id = ma.community_id
+  JOIN communities c ON c.id = ma.community_id
+  WHERE ma.user_id = sqlc.arg(user_a) AND mb.user_id = sqlc.arg(user_b) AND c.deleted_at IS NULL
+  UNION ALL
+  SELECT 1 AS shared FROM channel_members ca
+  JOIN channel_members cb ON cb.channel_id = ca.channel_id
+  JOIN channels ch ON ch.id = ca.channel_id
+  WHERE ca.user_id = sqlc.arg(user_a) AND cb.user_id = sqlc.arg(user_b)
+    AND ch.community_id IS NULL AND ch.deleted_at IS NULL
+  LIMIT 1
+) places;

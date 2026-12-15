@@ -166,6 +166,9 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	// store and upload meter, and their reference list is a socket route; an accepted confirm or delete tells
 	// the members (op 54).
 	api.NewAssets(repo, p.blobs, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).WithNotifier(notify).Register(m)
+	// Profile pictures: a user's avatar bodies stay on HTTP too, on the same blob store and upload meter, and
+	// their reference list is a socket route; an accepted confirm or delete tells each community the owner is in.
+	api.NewUserAvatars(repo, p.blobs, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).WithNotifier(notify).Register(m)
 	// The community's assets group id (wire 8), a socket route like the reference list; members only.
 	api.NewAssetsGroup(repo, log).Register(m)
 	api.NewReports(repo, p.keys, clk, log).WithMaxCiphertextBytes(cfg.Limits.MaxCiphertextBytes).Register(m)

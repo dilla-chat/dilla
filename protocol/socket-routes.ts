@@ -187,6 +187,7 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'PATCH', pattern: '/v1/reports/{id}' },
   { method: 'DELETE', pattern: '/v1/roles/{id}' },
   { method: 'PATCH', pattern: '/v1/roles/{id}' },
+  { method: 'GET', pattern: '/v1/users/{user_id}/avatar' }, // a user's profile picture references (wire 9); the bodies stay on HTTP
   { method: 'GET', pattern: '/v1/welcomes' },
   { method: 'DELETE', pattern: '/v1/welcomes/{welcome_id}' },
 ];
@@ -229,6 +230,10 @@ export const HTTP_ONLY_ROUTES: readonly SocketRoute[] = [
   { method: 'PUT', pattern: '/v1/communities/{id}/assets/{blob_id}' },
   { method: 'DELETE', pattern: '/v1/communities/{id}/assets/{blob_id}' },
   { method: 'POST', pattern: '/v1/communities/{id}/assets/{blob_id}/confirm' },
+  { method: 'PUT', pattern: '/v1/accounts/me/avatar/{blob_id}' }, // a sealed profile picture's bytes (wire 9), like the asset bodies
+  { method: 'DELETE', pattern: '/v1/accounts/me/avatar/{blob_id}' },
+  { method: 'POST', pattern: '/v1/accounts/me/avatar/{blob_id}/confirm' },
+  { method: 'GET', pattern: '/v1/users/{user_id}/avatar/{blob_id}' },
   { method: 'GET', pattern: '/v1/communities/{id}/gifs/media/{gif_id}' },
   { method: 'POST', pattern: '/v1/devices/{device_id}/sessions' },
   { method: 'DELETE', pattern: '/v1/devices/{device_id}/sessions' },

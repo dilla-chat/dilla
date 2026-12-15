@@ -556,6 +556,7 @@ SELECT blobs.blob_id, blobs.size, blobs.storage_ref, blobs.created, blobs.unref_
 WHERE blobs.unref_since IS NOT NULL AND blobs.unref_since < $1::bigint
   AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
   AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM user_avatar_refs WHERE user_avatar_refs.blob_id = blobs.blob_id)
   AND NOT EXISTS (SELECT 1 FROM backups WHERE backups.blob_id = blobs.blob_id)
 ORDER BY blobs.unref_since
 LIMIT $2::bigint
@@ -730,6 +731,7 @@ WHERE blobs.blob_id = $2
   AND blobs.unref_since IS NULL
   AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE blob_refs.blob_id = blobs.blob_id)
   AND NOT EXISTS (SELECT 1 FROM community_blob_refs WHERE community_blob_refs.blob_id = blobs.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM user_avatar_refs WHERE user_avatar_refs.blob_id = blobs.blob_id)
 `
 
 type MarkBlobUnreferencedParams struct {
@@ -922,6 +924,10 @@ WHERE b.blob_id IN (
   SELECT c.blob_id FROM community_blob_refs c
   JOIN users u ON u.id = c.uploader_user
   WHERE c.uploader_user = $1 AND u.deleted_at IS NULL
+  UNION
+  SELECT a.blob_id FROM user_avatar_refs a
+  JOIN users ua ON ua.id = a.user_id
+  WHERE a.user_id = $1 AND ua.deleted_at IS NULL
 )
 `
 
@@ -935,6 +941,7 @@ type UserBlobBytesParams struct {
 // NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
 // is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's reference counts
 // like an attachment's, on top of the claim's daily volume (Part C wave 4 final review I1).
+// A community asset and a profile picture count too, except for a deleted account.
 func (q *Queries) UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userBlobBytes, arg.UserID)
 	var column_1 int64

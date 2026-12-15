@@ -31,19 +31,21 @@ type assetKind struct {
 	Audit string
 }
 
-// assetKinds is every asset kind the instance serves; any other kind is 400 E_INVALID_REQUEST.
+// assetKinds is every asset kind the community routes serve; any other kind, kind 2 (a user's profile
+// picture, userAvatarKind) included, is 400 E_INVALID_REQUEST.
 var assetKinds = map[uint8]assetKind{
 	0: {MaxBytes: 2_097_152, MaxCount: 48, Manage: PermManageSounds, Audit: "sound.delete"},
+	1: {MaxBytes: 3_145_728, MaxCount: 2, Manage: PermManageCommunity, Audit: "community.icon"},
 }
 
-// errAssetLimit aborts the reference transaction when the community holds its kind's count cap.
-var errAssetLimit = errors.New("api: the community holds its asset kind's count cap")
+// errAssetLimit aborts the reference transaction when the scope holds its count cap.
+var errAssetLimit = errors.New("api: the scope holds its asset kind's count cap")
 
-// Assets serves the community asset reference routes of protocol/09 § Server assets: a community's
-// content-addressed blobs of one asset kind (0 sound), over the same blob store, quota and upload meter
-// as the channel blob routes. The routes stay on HTTP, like the channel blob routes. They log no
-// community, blob or user id at any level: an error names the route and the code only.
-type Assets struct {
+// refRoutes is what the community asset routes and the user avatar routes share: one blob store, the
+// [blobs] configuration, the upload meter the channel blob routes spend too, and the op 54 notifier. They
+// log no community, blob, device or user id at any level: a failure writes msg with the route and a code
+// only.
+type refRoutes struct {
 	repo   store.Repository
 	store  *blob.Store
 	cfg    config.Blobs
@@ -51,11 +53,21 @@ type Assets struct {
 	log    *slog.Logger
 	meter  *UploadMeter
 	notify *StructureNotifier
+	msg    string
 }
+
+func newRefRoutes(repo store.Repository, bs *blob.Store, cfg config.Blobs, clk clock.Clock, log *slog.Logger, msg string) refRoutes {
+	return refRoutes{repo: repo, store: bs, cfg: cfg, clk: clk, log: log, meter: NewUploadMeter(clk, cfg), msg: msg}
+}
+
+// Assets serves the community asset reference routes of protocol/09 § Server assets: a community's
+// content-addressed blobs of one asset kind (0 sound, 1 server icon), over the same blob store, quota and
+// upload meter as the channel blob routes. The routes stay on HTTP, like the channel blob routes.
+type Assets struct{ refRoutes }
 
 // NewAssets wires the routes over one blob store and the [blobs] configuration.
 func NewAssets(repo store.Repository, bs *blob.Store, cfg config.Blobs, clk clock.Clock, log *slog.Logger) *Assets {
-	return &Assets{repo: repo, store: bs, cfg: cfg, clk: clk, log: log, meter: NewUploadMeter(clk, cfg)}
+	return &Assets{newRefRoutes(repo, bs, cfg, clk, log, "community asset route failed")}
 }
 
 // WithUploadMeter makes the routes spend m, the per-user budget the channel blob routes spend too.
@@ -85,10 +97,10 @@ func (a *Assets) Register(mux *server.Mux) {
 
 // fail answers err, logging an unexpected one by the route and a code only: never an id or the error
 // text, which may carry one.
-func (a *Assets) fail(w http.ResponseWriter, r *http.Request, route string, err error) {
+func (a *refRoutes) fail(w http.ResponseWriter, r *http.Request, route string, err error) {
 	var se *server.Error
 	if !errors.As(err, &se) {
-		a.log.ErrorContext(r.Context(), "community asset route failed", "route", route, "err_code", "internal")
+		a.log.ErrorContext(r.Context(), a.msg, "route", route, "err_code", "internal")
 	}
 	server.WriteError(w, err)
 }
@@ -167,16 +179,10 @@ func addGate(ctx context.Context, repo store.Repository, cid, uid id.ID, k asset
 // put is PUT /v1/communities/{id}/assets/{blob_id}?kind=: raw ciphertext in, `201 [blob_id, size]` when
 // the bytes were new or `200 [blob_id, size]` when they were already stored. The community gains a
 // pending reference unless it already held the caller's; another user's reference is 409
-// E_NOT_UPLOADER. The kind's byte cap is checked on Content-Length before the body is read and on the
-// bytes read (413), and its count cap (409 E_ASSET_LIMIT) is checked before the body and again with
-// the insert, in one transaction under the community lock.
+// E_NOT_UPLOADER. The kind's caps are putRef's, the count checked in one transaction under the
+// community lock.
 func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
-	// The read deadline first, as Blobs.put explains.
-	if d := a.cfg.UploadTimeout.Value(); d > 0 {
-		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {
-			a.log.Warn("community asset route failed", "route", "put", "err_code", "deadline")
-		}
-	}
+	a.uploadDeadline(w)
 	const route = "put"
 	s, cid, blobID, _, err := a.target(r)
 	if err != nil {
@@ -197,6 +203,74 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, route, err)
 		return
 	}
+	a.putRef(w, r, route, s, blobID, refScope{
+		kind:  k,
+		limit: errAssetLimitAnswer(k),
+		held: func(ctx context.Context, repo store.Repository) (bool, error) {
+			ref, err := repo.GetCommunityBlobRef(ctx, cid, blobID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return false, nil
+			case err != nil:
+				return false, err
+			case ref.UploaderUser != s.UserID:
+				return false, errOthersReference
+			}
+			return true, nil
+		},
+		count: func(ctx context.Context, repo store.Repository) (int, error) {
+			return repo.CountCommunityBlobRefs(ctx, cid, kind)
+		},
+		lock: func(ctx context.Context, tx store.Repository, now int64) error {
+			if err := tx.LockCommunity(ctx, cid); err != nil {
+				return notFound(err)
+			}
+			return addGate(ctx, tx, cid, s.UserID, k, now)
+		},
+		insert: func(ctx context.Context, tx store.Repository, n, now int64) error {
+			_, err := tx.PutCommunityBlobRef(ctx, store.CommunityBlobRef{
+				BlobID: blobID, CommunityID: cid, UploaderUser: s.UserID, UploaderDevice: s.DeviceID,
+				Kind: kind, Size: n, CreatedAt: now,
+			})
+			return err
+		},
+	})
+}
+
+// uploadDeadline sets the read deadline first, as Blobs.put explains.
+func (a *refRoutes) uploadDeadline(w http.ResponseWriter) {
+	if d := a.cfg.UploadTimeout.Value(); d > 0 {
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {
+			a.log.Warn(a.msg, "route", "put", "err_code", "deadline")
+		}
+	}
+}
+
+// refScope is one reference upload's scope, the part putRef leaves to its route: a community's references
+// of one kind, or a user's profile pictures.
+type refScope struct {
+	// kind is the scope's caps: MaxBytes bounds the body and MaxCount bounds count.
+	kind assetKind
+	// limit is the answer at the count cap.
+	limit error
+	// held reports whether the caller already holds the reference, which takes no new place; another
+	// user's reference is errOthersReference.
+	held func(ctx context.Context, repo store.Repository) (bool, error)
+	// count is the scope's live references, pending and confirmed.
+	count func(ctx context.Context, repo store.Repository) (int, error)
+	// lock takes the scope's lock in tx, before the blob's, and checks the caller's authority again under it.
+	lock func(ctx context.Context, tx store.Repository, now int64) error
+	// insert writes the caller's pending reference to n bytes.
+	insert func(ctx context.Context, tx store.Repository, n, now int64) error
+}
+
+// putRef stores the request body under blobID and gives the scope the caller's pending reference to it,
+// answering `201 [blob_id, size]` when the bytes were new or `200` when they were already stored. The
+// scope's byte cap is checked on Content-Length before the body is read and on the bytes read (413), and
+// its count cap (409) before the body and again with the insert, in one transaction under the scope's
+// lock; the bytes count against the caller's quota and spend the upload meter, as an attachment's do.
+func (a *refRoutes) putRef(w http.ResponseWriter, r *http.Request, route string, s auth.Session, blobID [32]byte, sc refScope) {
+	ctx := r.Context()
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != octetStream {
 		a.fail(w, r, route, server.WithStatus(http.StatusUnsupportedMediaType,
 			server.Errorf(server.CodeInvalidRequest, "Content-Type must be %s", octetStream)))
@@ -206,7 +280,7 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, route, err)
 		return
 	}
-	limit := k.MaxBytes
+	limit := sc.kind.MaxBytes
 	if a.cfg.MaxBlobBytes > 0 && a.cfg.MaxBlobBytes < limit {
 		limit = a.cfg.MaxBlobBytes
 	}
@@ -222,24 +296,25 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 	}
 	// The cheap refusal of the count cap, before a byte is read; the caller's own reference re-PUT is not
 	// a new place. The exact check runs with the insert below.
-	existing, err := a.repo.GetCommunityBlobRef(ctx, cid, blobID)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		n, err := a.repo.CountCommunityBlobRefs(ctx, cid, kind)
+	held, err := sc.held(ctx, a.repo)
+	if errors.Is(err, errOthersReference) {
+		a.fail(w, r, route, errOthersAsset())
+		return
+	}
+	if err != nil {
+		a.fail(w, r, route, err)
+		return
+	}
+	if !held {
+		n, err := sc.count(ctx, a.repo)
 		if err != nil {
 			a.fail(w, r, route, err)
 			return
 		}
-		if n >= k.MaxCount {
-			a.fail(w, r, route, errAssetLimitAnswer(k))
+		if n >= sc.kind.MaxCount {
+			a.fail(w, r, route, sc.limit)
 			return
 		}
-	case err != nil:
-		a.fail(w, r, route, err)
-		return
-	case existing.UploaderUser != s.UserID:
-		a.fail(w, r, route, errOthersAsset())
-		return
 	}
 	owned, err := a.repo.UserReferencesBlob(ctx, s.UserID, blobID[:])
 	if err != nil {
@@ -269,14 +344,14 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	held, err := a.meter.begin(s.UserID, reserve)
+	reserved, err := a.meter.begin(s.UserID, reserve)
 	if err != nil {
 		a.fail(w, r, route, err)
 		return
 	}
 	counted := &countingReader{r: http.MaxBytesReader(w, r.Body, limit)}
 	n, created, err := a.store.Put(ctx, blobID[:], counted, limit)
-	a.meter.settle(s.UserID, held, counted.n)
+	a.meter.settle(s.UserID, reserved, counted.n)
 	var mbe *http.MaxBytesError
 	switch {
 	case errors.Is(err, blob.ErrTooLarge), errors.As(err, &mbe):
@@ -292,12 +367,9 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.clk.Now().Unix()
 	err = a.repo.Tx(ctx, func(tx store.Repository) error {
-		// The community lock first, then the blob's (lockSharerTx's order): the count and the insert
-		// below cannot interleave with another upload's, so two cannot both take the last place.
-		if err := tx.LockCommunity(ctx, cid); err != nil {
-			return notFound(err)
-		}
-		if err := addGate(ctx, tx, cid, s.UserID, k, now); err != nil {
+		// The scope's lock first, then the blob's (lockSharerTx's order): the count and the insert below
+		// cannot interleave with another upload's, so two cannot both take the last place.
+		if err := sc.lock(ctx, tx, now); err != nil {
 			return err
 		}
 		if err := tx.PutBlob(ctx, store.BlobRow{
@@ -325,27 +397,17 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 		if err := tx.ClearBlobUnreferenced(ctx, blobID[:]); err != nil {
 			return err
 		}
-		ref, err := tx.GetCommunityBlobRef(ctx, cid, blobID)
-		switch {
-		case err == nil:
-			if ref.UploaderUser != s.UserID {
-				return errOthersReference
-			}
-			return nil // the caller's own reference stays as it is
-		case !errors.Is(err, store.ErrNotFound):
-			return err
+		if held, err := sc.held(ctx, tx); err != nil || held {
+			return err // the caller's own reference stays as it is
 		}
-		count, err := tx.CountCommunityBlobRefs(ctx, cid, kind)
+		count, err := sc.count(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if count >= k.MaxCount {
+		if count >= sc.kind.MaxCount {
 			return errAssetLimit
 		}
-		if _, err := tx.PutCommunityBlobRef(ctx, store.CommunityBlobRef{
-			BlobID: blobID, CommunityID: cid, UploaderUser: s.UserID, UploaderDevice: s.DeviceID,
-			Kind: kind, Size: n, CreatedAt: now,
-		}); err != nil {
+		if err := sc.insert(ctx, tx, n, now); err != nil {
 			return err
 		}
 		if quota <= 0 {
@@ -366,7 +428,7 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 			named, nerr := a.repo.BackupRefersToBlob(ctx, blobID[:])
 			if nerr == nil && !named {
 				if derr := a.store.Delete(blobID[:]); derr != nil {
-					a.log.ErrorContext(ctx, "community asset route failed", "route", route, "err_code", "unlink")
+					a.log.ErrorContext(ctx, a.msg, "route", route, "err_code", "unlink")
 				}
 			}
 			server.WriteError(w, errPruned())
@@ -387,7 +449,7 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case errors.Is(err, errAssetLimit):
-			server.WriteError(w, errAssetLimitAnswer(k))
+			server.WriteError(w, sc.limit)
 		case errors.Is(err, errQuota):
 			server.WriteError(w, errStorageFull())
 		default:
@@ -400,7 +462,7 @@ func (a *Assets) put(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	if err := server.EncodeBody(w, status, []any{blobID[:], uint64(n)}); err != nil { //nolint:gosec // G115: n is a byte count, never negative
-		a.log.Warn("community asset route failed", "route", route, "err_code", "encode")
+		a.log.Warn(a.msg, "route", route, "err_code", "encode")
 	}
 }
 
@@ -415,7 +477,7 @@ func errOthersAsset() error {
 
 // orphan records bytes a refused transaction left without a row, marked unreferenced, for the sweeper
 // (Blobs.orphan).
-func (a *Assets) orphan(ctx context.Context, blobID [32]byte, n, now int64) {
+func (a *refRoutes) orphan(ctx context.Context, blobID [32]byte, n, now int64) {
 	ctx = context.WithoutCancel(ctx)
 	err := a.repo.Tx(ctx, func(tx store.Repository) error {
 		if err := tx.PutBlob(ctx, store.BlobRow{
@@ -427,7 +489,7 @@ func (a *Assets) orphan(ctx context.Context, blobID [32]byte, n, now int64) {
 		return tx.MarkBlobUnreferenced(ctx, blobID[:], now)
 	})
 	if err != nil {
-		a.log.ErrorContext(ctx, "community asset route failed", "route", "put", "err_code", "orphan")
+		a.log.ErrorContext(ctx, a.msg, "route", "put", "err_code", "orphan")
 	}
 }
 

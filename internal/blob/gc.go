@@ -37,7 +37,8 @@ const maxRetentionDays = 36500
 // and with a 24 h window that race needs a 24 h stall inside one pass.
 //
 // Each pass first drops the references that have expired — those of a deleted
-// channel or community, those their uploader never confirmed within blobs.pending_ttl, and those older than
+// channel or community or of a deleted or disabled account's picture, those their uploader never confirmed
+// within blobs.pending_ttl, and those older than
 // their community's archival retention (R28, the policy's retention_days; absent or 0 keeps them
 // indefinitely) — which
 // marks their blobs unreferenced, and then collects the blobs whose grace
@@ -273,38 +274,104 @@ func (s *Sweeper) expireReferences(ctx context.Context, now int64) error {
 		}
 		communityPending = len(refs)
 	}
-	if n := len(gone) + expired + pending + len(history) + unclaimed + len(communityGone) + communityPending; n > 0 {
+	// Profile pictures: a pending reference goes after blobs.pending_ttl, and a deleted or disabled
+	// account's references go at the next pass.
+	var avatarPending int
+	if s.pendingTTL > 0 {
+		refs, err := s.repo.ListPendingUserAvatarRefs(ctx, now-int64(s.pendingTTL/time.Second), sweepBatch)
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if err := s.dropAvatarReference(ctx, ref, now, true); err != nil {
+				return err
+			}
+		}
+		avatarPending = len(refs)
+	}
+	avatarGone, err := s.repo.ListUserAvatarRefsOfGoneUsers(ctx, sweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, ref := range avatarGone {
+		if err := s.dropAvatarReference(ctx, ref, now, false); err != nil {
+			return err
+		}
+	}
+	if n := len(gone) + expired + pending + len(history) + unclaimed + len(communityGone) + communityPending +
+		avatarPending + len(avatarGone); n > 0 {
 		s.log.Info("blob references expired", "channel_deleted", len(gone), "retention", expired, "pending", pending,
 			"history", len(history), "history_lapsed", unclaimed, "community_deleted", len(communityGone),
-			"community_pending", communityPending)
+			"community_pending", communityPending, "avatar_pending", avatarPending, "avatar_gone", len(avatarGone))
 	}
 	return nil
 }
 
-// dropCommunityReference drops one community reference under the blob lock the asset confirm takes
-// too; onlyPending re-reads it first and keeps a reference a confirm landed on after the listing.
+// dropAvatarReference drops one user avatar reference (dropScopedReference); onlyPending keeps a reference
+// a confirm landed on after the listing.
+func (s *Sweeper) dropAvatarReference(ctx context.Context, ref store.UserAvatarRef, now int64, onlyPending bool) error {
+	var stillPending func(store.Repository) (bool, error)
+	reason := "avatar_gone"
+	if onlyPending {
+		reason = "avatar_pending"
+		stillPending = func(tx store.Repository) (bool, error) {
+			current, err := tx.GetUserAvatarRef(ctx, ref.UserID, ref.BlobID)
+			return isPending(current.ConfirmedAt, err)
+		}
+	}
+	return s.dropScopedReference(ctx, ref.BlobID, now, reason, stillPending, func(tx store.Repository) error {
+		return tx.DeleteUserAvatarRef(ctx, ref.UserID, ref.BlobID)
+	})
+}
+
+// dropCommunityReference drops one community reference (dropScopedReference); onlyPending keeps a
+// reference a confirm landed on after the listing.
 func (s *Sweeper) dropCommunityReference(ctx context.Context, ref store.CommunityBlobRef, now int64, onlyPending bool) error {
+	var stillPending func(store.Repository) (bool, error)
+	reason := "community_deleted"
+	if onlyPending {
+		reason = "community_pending"
+		stillPending = func(tx store.Repository) (bool, error) {
+			current, err := tx.GetCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID)
+			return isPending(current.ConfirmedAt, err)
+		}
+	}
+	return s.dropScopedReference(ctx, ref.BlobID, now, reason, stillPending, func(tx store.Repository) error {
+		return tx.DeleteCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID)
+	})
+}
+
+// isPending is a re-read reference's pending state: false, and no error, when it is gone.
+func isPending(confirmedAt *int64, err error) (bool, error) {
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return confirmedAt == nil, nil
+}
+
+// dropScopedReference drops one community or user avatar reference with del and marks its blob
+// unreferenced, under the blob lock the confirm routes take too. A non-nil stillPending re-reads the
+// reference first, and a false answer (gone, or confirmed after the listing) keeps it. A drop counts
+// under reason.
+func (s *Sweeper) dropScopedReference(ctx context.Context, blobID [32]byte, now int64, reason string,
+	stillPending func(store.Repository) (bool, error), del func(store.Repository) error) error {
 	var dropped bool
 	err := s.repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockBlob(ctx, ref.BlobID[:]); err != nil {
+		if err := tx.LockBlob(ctx, blobID[:]); err != nil {
 			return err
 		}
-		if onlyPending {
-			current, err := tx.GetCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID)
-			if errors.Is(err, store.ErrNotFound) {
-				return nil
-			}
-			if err != nil {
+		if stillPending != nil {
+			if pending, err := stillPending(tx); err != nil || !pending {
 				return err
 			}
-			if current.ConfirmedAt != nil {
-				return nil
-			}
 		}
-		if err := tx.DeleteCommunityBlobRef(ctx, ref.CommunityID, ref.BlobID); err != nil {
+		if err := del(tx); err != nil {
 			return err
 		}
-		if err := tx.MarkBlobUnreferenced(ctx, ref.BlobID[:], now); err != nil {
+		if err := tx.MarkBlobUnreferenced(ctx, blobID[:], now); err != nil {
 			return err
 		}
 		dropped = true
@@ -314,10 +381,6 @@ func (s *Sweeper) dropCommunityReference(ctx context.Context, ref store.Communit
 		return err
 	}
 	if dropped {
-		reason := "community_deleted"
-		if onlyPending {
-			reason = "community_pending"
-		}
 		s.metrics.BlobRefExpired(reason)
 	}
 	return nil

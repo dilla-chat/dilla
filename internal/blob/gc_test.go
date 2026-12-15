@@ -674,6 +674,12 @@ func (h *gcHarness) communityOf(ch id.ID) id.ID {
 // write the blobs row and the community's pending reference; confirmed confirms it too.
 func (h *gcHarness) UploadSound(payload []byte, cid id.ID, confirmed bool) [32]byte {
 	h.t.Helper()
+	return h.uploadCommunityAsset(payload, cid, 0, confirmed)
+}
+
+// uploadCommunityAsset is UploadSound for any asset kind (1 is a server icon).
+func (h *gcHarness) uploadCommunityAsset(payload []byte, cid id.ID, kind uint8, confirmed bool) [32]byte {
+	h.t.Helper()
 	ctx := h.t.Context()
 	sum := sha256.Sum256(payload)
 	n, _, err := h.Store.Put(ctx, sum[:], bytes.NewReader(payload), 1<<20)
@@ -691,7 +697,7 @@ func (h *gcHarness) UploadSound(payload []byte, cid id.ID, confirmed bool) [32]b
 			return err
 		}
 		if _, err := tx.PutCommunityBlobRef(ctx, store.CommunityBlobRef{BlobID: sum, CommunityID: cid, UploaderUser: h.owner,
-			UploaderDevice: h.device, Kind: 0, Size: n, CreatedAt: now}); err != nil {
+			UploaderDevice: h.device, Kind: kind, Size: n, CreatedAt: now}); err != nil {
 			return err
 		}
 		if !confirmed {
@@ -853,4 +859,174 @@ func TestCommunityRefsOutsideChannelRetention(t *testing.T) {
 	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 1 {
 		t.Fatalf("SweepOnce after the grace window = (%d, %v), want (1, nil)", n, err)
 	}
+}
+
+// UploadAvatar does what PUT /v1/accounts/me/avatar/{blob_id} does for user: store the bytes, then write
+// the blobs row and the user's pending reference; confirmed confirms it too.
+func (h *gcHarness) UploadAvatar(payload []byte, user id.ID, confirmed bool) [32]byte {
+	h.t.Helper()
+	ctx := h.t.Context()
+	sum := sha256.Sum256(payload)
+	n, _, err := h.Store.Put(ctx, sum[:], bytes.NewReader(payload), 1<<20)
+	if err != nil {
+		h.t.Fatalf("Put: %v", err)
+	}
+	now := h.Clock.Now().Unix()
+	if err := h.Repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.PutBlob(ctx, store.BlobRow{
+			BlobID: sum[:], Size: uint64(n), StorageRef: blob.StorageRef("fs", sum[:]), Created: now,
+		}); err != nil {
+			return err
+		}
+		if err := tx.ClearBlobUnreferenced(ctx, sum[:]); err != nil {
+			return err
+		}
+		if _, err := tx.PutUserAvatarRef(ctx, store.UserAvatarRef{BlobID: sum, UserID: user, UploaderDevice: h.device,
+			Size: n, CreatedAt: now}); err != nil {
+			return err
+		}
+		if !confirmed {
+			return nil
+		}
+		return tx.ConfirmUserAvatarRef(ctx, user, sum, now)
+	}); err != nil {
+		h.t.Fatalf("record avatar: %v", err)
+	}
+	return sum
+}
+
+// newUser is a live account beside the harness owner.
+func (h *gcHarness) newUser(name string) id.ID {
+	h.t.Helper()
+	uid := id.New()
+	if err := h.Repo.CreateUser(h.t.Context(), store.UserRow{
+		ID: uid, Username: name + "-" + uid.String()[:8], Display: name,
+		UMKPub: make([]byte, 32), SSKPub: make([]byte, 32), SigUMKSSK: make([]byte, 64), Created: h.Clock.Now().Unix(),
+	}); err != nil {
+		h.t.Fatalf("CreateUser: %v", err)
+	}
+	return uid
+}
+
+// unlinkedOnlyAfterGrace checks that the dropped blob sum, marked unreferenced at the current time, keeps
+// its file through blobs.gc_grace and is unlinked by the first pass after it, while kept stays on disk.
+func (h *gcHarness) unlinkedOnlyAfterGrace(sum [32]byte, kept ...[32]byte) {
+	h.t.Helper()
+	ctx := h.t.Context()
+	row, err := h.Repo.GetBlob(ctx, sum[:])
+	if err != nil || row.UnrefSince == nil || *row.UnrefSince != h.Clock.Now().Unix() {
+		h.t.Fatalf("the dropped blob was not marked unreferenced now: %+v, %v", row, err)
+	}
+	h.Clock.Advance(23 * time.Hour)
+	if _, err := h.Sweeper.SweepOnce(ctx); err != nil {
+		h.t.Fatalf("SweepOnce: %v", err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err != nil {
+		h.t.Fatalf("the file went inside the grace window: %v", err)
+	}
+	h.Clock.Advance(2 * time.Hour)
+	if _, err := h.Sweeper.SweepOnce(ctx); err != nil {
+		h.t.Fatalf("SweepOnce: %v", err)
+	}
+	if _, err := h.Store.Stat(sum[:]); err == nil {
+		h.t.Fatal("the file survived the grace window")
+	}
+	for _, k := range kept {
+		if _, err := h.Store.Stat(k[:]); err != nil {
+			h.t.Fatalf("a kept file was unlinked: %v", err)
+		}
+	}
+}
+
+// A picture reference its owner never confirmed goes after blobs.pending_ttl, as a community's does; a
+// confirmed one stays.
+func TestSweeperExpiresPendingAvatarRefs(t *testing.T) {
+	h := newGCHarness(t)
+	sum := h.UploadAvatar([]byte("a picture never confirmed"), h.owner, false)
+	kept := h.UploadAvatar([]byte("the current picture"), h.owner, true)
+	h.Clock.Advance(23 * time.Hour)
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Repo.GetUserAvatarRef(t.Context(), h.owner, sum); err != nil {
+		t.Fatalf("a pending reference younger than pending_ttl was dropped: %v", err)
+	}
+	h.Clock.Advance(2 * time.Hour)
+	if n, err := h.Sweeper.SweepOnce(t.Context()); err != nil || n != 0 {
+		t.Fatalf("SweepOnce past pending_ttl = (%d, %v); the blob still owes its grace window", n, err)
+	}
+	if _, err := h.Repo.GetUserAvatarRef(t.Context(), h.owner, sum); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the unconfirmed reference survived pending_ttl: %v", err)
+	}
+	if _, err := h.Repo.GetUserAvatarRef(t.Context(), h.owner, kept); err != nil {
+		t.Fatalf("a confirmed reference was swept as pending: %v", err)
+	}
+	if got := h.metric("dilla_blob_refs_expired_total", "reason", "avatar_pending"); got != 1 {
+		t.Fatalf("dilla_blob_refs_expired_total{reason=avatar_pending} = %v, want 1", got)
+	}
+	h.unlinkedOnlyAfterGrace(sum, kept)
+}
+
+// A deleted or disabled account's pictures go at the next pass, pending and confirmed alike; a live
+// account's stay.
+func TestSweeperDropsGoneUsersAvatarRefs(t *testing.T) {
+	h := newGCHarness(t)
+	deleted, disabled := h.newUser("deleted"), h.newUser("disabled")
+	gone := h.UploadAvatar([]byte("a deleted account's picture"), deleted, true)
+	off := h.UploadAvatar([]byte("a disabled account's pending picture"), disabled, false)
+	kept := h.UploadAvatar([]byte("a live account's picture"), h.owner, true)
+	if err := h.Repo.TombstoneUser(t.Context(), deleted, h.Clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	at := h.Clock.Now().Unix()
+	if err := h.Repo.SetUserDisabled(t.Context(), disabled, &at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for user, sum := range map[id.ID][32]byte{deleted: gone, disabled: off} {
+		if _, err := h.Repo.GetUserAvatarRef(t.Context(), user, sum); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a gone account's reference survived the pass: %v", err)
+		}
+	}
+	if _, err := h.Repo.GetUserAvatarRef(t.Context(), h.owner, kept); err != nil {
+		t.Fatalf("a live account's reference was dropped: %v", err)
+	}
+	if got := h.metric("dilla_blob_refs_expired_total", "reason", "avatar_gone"); got != 2 {
+		t.Fatalf("dilla_blob_refs_expired_total{reason=avatar_gone} = %v, want 2", got)
+	}
+	if row, err := h.Repo.GetBlob(t.Context(), off[:]); err != nil || row.UnrefSince == nil {
+		t.Fatalf("the disabled account's blob = %+v, %v; want it marked unreferenced", row, err)
+	}
+	h.unlinkedOnlyAfterGrace(gone, kept)
+	if _, err := h.Store.Stat(off[:]); err == nil {
+		t.Fatal("the disabled account's file survived the grace window")
+	}
+}
+
+// A deleted community's server icon goes as its sounds do: the reference at the next pass, the file after
+// blobs.gc_grace.
+func TestSweeperDropsDeletedCommunityIcon(t *testing.T) {
+	h := newGCHarness(t)
+	cid := h.communityOf(h.NewChannel())
+	icon := h.uploadCommunityAsset([]byte("a server icon"), cid, 1, true)
+	live := h.communityOf(h.NewChannel())
+	kept := h.uploadCommunityAsset([]byte("another server's icon"), live, 1, true)
+	if err := h.Repo.SoftDeleteCommunity(t.Context(), cid, h.Clock.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Sweeper.SweepOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), cid, icon); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a deleted community's icon reference survived: %v", err)
+	}
+	if _, err := h.Repo.GetCommunityBlobRef(t.Context(), live, kept); err != nil {
+		t.Fatalf("a live community's icon was dropped: %v", err)
+	}
+	if got := h.metric("dilla_blob_refs_expired_total", "reason", "community_deleted"); got != 1 {
+		t.Fatalf("dilla_blob_refs_expired_total{reason=community_deleted} = %v, want 1", got)
+	}
+	h.unlinkedOnlyAfterGrace(icon, kept)
 }

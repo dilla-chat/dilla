@@ -29,8 +29,8 @@ import (
 // soundCap is asset kind 0's stored-ciphertext cap (protocol/09 § Server assets).
 const soundCap = 2_097_152
 
-// assetEnv mounts the community asset routes over a real blob directory, with a notifier that records
-// every op 54 and a JSON logger that keeps every line, in a community the owner created.
+// assetEnv mounts the community asset routes and the user avatar routes over a real blob directory, with a
+// notifier that records every op 54 and a JSON logger that keeps every line, in a community the owner created.
 type assetEnv struct {
 	*env
 	cid   id.ID
@@ -60,7 +60,9 @@ func newAssetEnvWith(t *testing.T, set func(*config.Blobs)) *assetEnv {
 	logs := &lockedBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	gw := &changedGW{seen: map[id.ID][]id.ID{}}
-	api.NewAssets(e.Repo, bs, cfg, e.Clk, log).WithNotifier(api.NewStructureNotifier(gw, e.Repo, log)).Register(e.Mux)
+	notify := api.NewStructureNotifier(gw, e.Repo, log)
+	api.NewAssets(e.Repo, bs, cfg, e.Clk, log).WithNotifier(notify).Register(e.Mux)
+	api.NewUserAvatars(e.Repo, bs, cfg, e.Clk, log).WithNotifier(notify).Register(e.Mux)
 	api.NewBans(e.Repo, e.DS, e.Clk, log).Register(e.Mux)
 	e.Blobs = bs
 	return &assetEnv{env: e, cid: cid, owner: userOf(t, e, tok), tok: tok, gw: gw, logs: logs}
@@ -224,14 +226,14 @@ func TestAssetPutNeedsManageSounds(t *testing.T) {
 func TestAssetPutRefusesUnknownKind(t *testing.T) {
 	a := newAssetEnv(t)
 	body, sum := randomSound(t, 64)
-	for _, q := range []string{"?kind=1", "?kind=255", "?kind=256", "?kind=x", ""} {
+	for _, q := range []string{"?kind=2", "?kind=3", "?kind=255", "?kind=256", "?kind=x", ""} {
 		status, raw := a.DoRaw(http.MethodPut, assetURL(a.cid, sum)+q, a.tok, "application/octet-stream", body)
 		if status != http.StatusBadRequest || a.ErrCode(raw) != "E_INVALID_REQUEST" {
 			t.Fatalf("PUT %q = %d %x, want 400 E_INVALID_REQUEST", q, status, raw)
 		}
 	}
-	if status, raw := a.Do(http.MethodGet, "/v1/communities/"+a.cid.String()+"/assets?kind=1", a.tok, nil); status != http.StatusBadRequest {
-		t.Fatalf("list of kind 1 = %d %x, want 400", status, raw)
+	if status, raw := a.Do(http.MethodGet, "/v1/communities/"+a.cid.String()+"/assets?kind=3", a.tok, nil); status != http.StatusBadRequest {
+		t.Fatalf("list of kind 3 = %d %x, want 400", status, raw)
 	}
 }
 

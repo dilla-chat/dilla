@@ -99,3 +99,115 @@ func (r *Repo) ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context, li
 	}
 	return communityBlobRefs(rows)
 }
+
+// Profile pictures' user blob references (00069_user_avatar_refs.sql, store.UserAvatars).
+
+func userAvatarRef(row pgdb.UserAvatarRefs) (store.UserAvatarRef, error) {
+	if len(row.BlobID) != 32 {
+		return store.UserAvatarRef{}, errBlobIDSize
+	}
+	ref := store.UserAvatarRef{
+		UserID: row.UserID, UploaderDevice: row.UploaderDevice, Size: row.Size, CreatedAt: row.CreatedAt,
+		ConfirmedAt: ptrInt64(row.ConfirmedAt),
+	}
+	copy(ref.BlobID[:], row.BlobID)
+	return ref, nil
+}
+
+func userAvatarRefs(rows []pgdb.UserAvatarRefs) ([]store.UserAvatarRef, error) {
+	out := make([]store.UserAvatarRef, 0, len(rows))
+	for _, row := range rows {
+		ref, err := userAvatarRef(row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+// LockUserAvatars takes the live account row FOR NO KEY UPDATE until the transaction ends. Outside a
+// transaction the lock would be released with the statement, so it is refused there.
+func (r *Repo) LockUserAvatars(ctx context.Context, user id.ID) error {
+	if !r.inTx {
+		return errors.New("store: LockUserAvatars outside a transaction")
+	}
+	_, err := r.w.LockUserAvatars(ctx, pgdb.LockUserAvatarsParams{UserID: user})
+	return wrap(err)
+}
+
+func (r *Repo) PutUserAvatarRef(ctx context.Context, ref store.UserAvatarRef) (bool, error) {
+	n, err := r.w.PutUserAvatarRef(ctx, pgdb.PutUserAvatarRefParams{
+		BlobID: ref.BlobID[:], UserID: ref.UserID, UploaderDevice: ref.UploaderDevice, Size: ref.Size, CreatedAt: ref.CreatedAt,
+	})
+	if err != nil {
+		return false, wrap(err)
+	}
+	return n == 1, nil
+}
+
+func (r *Repo) CountUserAvatarRefs(ctx context.Context, user id.ID) (int, error) {
+	n, err := r.r.CountUserAvatarRefs(ctx, pgdb.CountUserAvatarRefsParams{UserID: user})
+	return int(n), wrap(err)
+}
+
+func (r *Repo) GetUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte) (store.UserAvatarRef, error) {
+	row, err := r.r.GetUserAvatarRef(ctx, pgdb.GetUserAvatarRefParams{UserID: user, BlobID: blob[:]})
+	if err != nil {
+		return store.UserAvatarRef{}, wrap(err)
+	}
+	return userAvatarRef(row)
+}
+
+func (r *Repo) ConfirmUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte, now int64) error {
+	n, err := r.w.ConfirmUserAvatarRef(ctx, pgdb.ConfirmUserAvatarRefParams{At: now, UserID: user, BlobID: blob[:]})
+	if err != nil {
+		return wrap(err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (r *Repo) DeleteUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte) error {
+	return wrap(r.w.DeleteUserAvatarRef(ctx, pgdb.DeleteUserAvatarRefParams{UserID: user, BlobID: blob[:]}))
+}
+
+func (r *Repo) ListUserAvatarRefs(ctx context.Context, user id.ID, withPending bool) ([]store.UserAvatarRef, error) {
+	var rows []pgdb.UserAvatarRefs
+	var err error
+	if withPending {
+		rows, err = r.r.ListOwnUserAvatarRefs(ctx, pgdb.ListOwnUserAvatarRefsParams{UserID: user})
+	} else {
+		rows, err = r.r.ListUserAvatarRefs(ctx, pgdb.ListUserAvatarRefsParams{UserID: user})
+	}
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return userAvatarRefs(rows)
+}
+
+func (r *Repo) ListPendingUserAvatarRefs(ctx context.Context, before int64, limit int32) ([]store.UserAvatarRef, error) {
+	rows, err := r.r.ListPendingUserAvatarRefs(ctx, pgdb.ListPendingUserAvatarRefsParams{Before: before, MaxRows: int64(limit)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return userAvatarRefs(rows)
+}
+
+func (r *Repo) ListUserAvatarRefsOfGoneUsers(ctx context.Context, limit int32) ([]store.UserAvatarRef, error) {
+	rows, err := r.r.ListUserAvatarRefsOfGoneUsers(ctx, pgdb.ListUserAvatarRefsOfGoneUsersParams{MaxRows: int64(limit)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return userAvatarRefs(rows)
+}
+
+func (r *Repo) UsersShareCommunityOrDM(ctx context.Context, a, b id.ID) (bool, error) {
+	n, err := r.r.UsersShareCommunityOrDM(ctx, pgdb.UsersShareCommunityOrDMParams{UserA: a, UserB: b})
+	if err != nil {
+		return false, wrap(err)
+	}
+	return n > 0, nil
+}

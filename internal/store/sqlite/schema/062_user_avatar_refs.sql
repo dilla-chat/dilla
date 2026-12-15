@@ -1,0 +1,19 @@
+-- Profile pictures (docs/superpowers/specs/2026-12-15-avatars-and-server-icons-design.md § Server side): a
+-- user's reference to the blob that holds their sealed picture, as community_blob_refs is a community's. One
+-- reference per (user, blob); at most two live per user (the current picture and the one replacing it), which
+-- the route counts under the user's avatar lock. confirmed_at is NULL while the reference is pending; the
+-- sweeper drops a pending one after blobs.pending_ttl, and every reference of a deleted or disabled account.
+-- user_id carries no foreign key, so the sweeper, not a cascade, removes the rows and marks their blobs
+-- unreferenced; blobs names the bytes with ON DELETE RESTRICT, as for blob_refs.
+CREATE TABLE user_avatar_refs (
+  blob_id         BLOB    NOT NULL CHECK (length(blob_id) = 32)
+                          REFERENCES blobs(blob_id) ON DELETE RESTRICT,
+  user_id         BLOB    NOT NULL CHECK (length(user_id) = 16),
+  uploader_device BLOB    NOT NULL CHECK (length(uploader_device) = 16),
+  size            INTEGER NOT NULL CHECK (size >= 0),
+  created_at      INTEGER NOT NULL,
+  confirmed_at    INTEGER,
+  PRIMARY KEY (user_id, blob_id)
+) STRICT;
+CREATE INDEX user_avatar_refs_pending ON user_avatar_refs(confirmed_at) WHERE confirmed_at IS NULL;
+CREATE INDEX user_avatar_refs_by_blob ON user_avatar_refs(blob_id);

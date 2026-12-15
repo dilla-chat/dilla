@@ -184,6 +184,11 @@ var stayOnHTTP = []string{
 	"PUT /v1/communities/{id}/assets/{blob_id}",
 	"DELETE /v1/communities/{id}/assets/{blob_id}",
 	"POST /v1/communities/{id}/assets/{blob_id}/confirm",
+	// A user's profile picture bodies (wire 9); their reference list is a socket route.
+	"PUT /v1/accounts/me/avatar/{blob_id}",
+	"DELETE /v1/accounts/me/avatar/{blob_id}",
+	"POST /v1/accounts/me/avatar/{blob_id}/confirm",
+	"GET /v1/users/{user_id}/avatar/{blob_id}",
 }
 
 // TestHTTPOnlyListIsExactlyTheStaysOnHTTPList: every /v1 and /hooks pattern on the HTTP mux is in the fixed list above

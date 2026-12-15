@@ -132,6 +132,10 @@ var DumpTables = []string{
 	// parents are blobs and communities; a restore that dropped it would leave every server without its sounds
 	// and let the sweeper collect their bytes.
 	"community_blob_refs",
+	// 062_user_avatar_refs.sql (profile pictures): a user's references to their picture's blobs. Its parent is
+	// blobs; a restore that dropped it would leave every account without its picture and let the sweeper
+	// collect the bytes.
+	"user_avatar_refs",
 	// 020_bot_installations.sql: runtime before installation, then claim/operation/session children.
 	"bot_runtimes", "bot_installations", "bot_join_role_policy", "bot_join_role_grant_receipts", "bot_claims", "bot_operations", "bot_session_bindings",
 	// 032_role_panels.sql: panels reference both channels and installations;
