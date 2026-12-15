@@ -202,13 +202,7 @@ impl OverlayController {
                 log::info!("overlay unavailable: X11 session");
                 Self::unavailable(NO_X11, cx);
             }
-            #[cfg(not(target_os = "linux"))]
-            Err(OverlayOpenError::Other(_)) => {
-                // The overlay's Task 4 brings the Windows and macOS windows.
-                log::info!("overlay unavailable: not on this platform yet");
-                Self::unavailable(NO_LAYER_SHELL, cx);
-            }
-            #[cfg(target_os = "linux")]
+            // Linux, Windows and macOS alike: not tried again until the app restarts.
             Err(OverlayOpenError::Other(e)) => {
                 log::warn!("overlay: the window did not open: {e:#}");
                 cx.default_global::<Self>().failed = true;
@@ -252,10 +246,19 @@ impl OverlayController {
         let Some(shown) = cx.default_global::<Self>().shown.take() else {
             return;
         };
-        let id = shown.handle.window_id();
-        cx.default_global::<Self>().closing = Some(id);
-        shown
-            .handle
+        Self::remove(shown.handle, cx);
+    }
+
+    /// A platform window that opened but could not be set up (Windows and macOS: not made click-through) is closed at
+    /// once, as the overlay's own close, so the close hook takes it for no window of the app.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub(super) fn discard(handle: WindowHandle<OverlayView>, cx: &mut App) {
+        Self::remove(handle, cx);
+    }
+
+    fn remove(handle: WindowHandle<OverlayView>, cx: &mut App) {
+        cx.default_global::<Self>().closing = Some(handle.window_id());
+        handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
         cx.default_global::<Self>().closing = None;
