@@ -1107,6 +1107,53 @@ mod parity {
         check("mic-test-running");
     }
 
+    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window. A GPUI-only golden.
+    fn overlay_shot(state: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+        let path = fixture(&format!("overlay-{state}"));
+        dilla_parity::screen::assert_native_screen(
+            &path,
+            &format!("voice-settings-overlay-{state}"),
+            prepare,
+        )
+        .unwrap_or_else(|e| {
+            panic!("voice-settings/overlay-{state} differs from its golden native/voice-settings-overlay-{state}: {e}")
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_off() {
+        overlay_shot("off", |_| {});
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_on() {
+        overlay_shot("on", |app| {
+            app.click("voice-overlay");
+            app.wait_idle();
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_overlay_unavailable() {
+        overlay_shot("unavailable", |app| {
+            let reply = app.request("overlay-support no-layer-shell");
+            assert_eq!(reply, "ok", "overlay-support: {reply}");
+            app.wait_idle();
+        });
+    }
+
     #[test]
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos")),

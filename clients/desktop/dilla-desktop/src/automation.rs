@@ -1600,6 +1600,30 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        // Tests: what the overlay's support is, as Settings › Voice reads it (`available`, `no-layer-shell`, `no-x11`).
+        (Some("overlay-support"), Some(which), None) => {
+            use crate::screens::overlay::OverlaySupport;
+            let support = match which {
+                "available" => OverlaySupport::Available,
+                "no-layer-shell" => {
+                    OverlaySupport::Unavailable("signalSettings.voice.overlayNoLayerShell")
+                }
+                "no-x11" => OverlaySupport::Unavailable("signalSettings.voice.overlayNoX11"),
+                other => return Some(format!("err unknown overlay support `{other}`")),
+            };
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, _: &mut Window, cx: &mut App| {
+                    cx.set_global(support);
+                    cx.refresh_windows();
+                });
+            session.frame();
+            match done {
+                Ok(()) => "ok".to_owned(),
+                Err(e) => format!("err {e}"),
+            }
+        }
         (Some("rest"), None, None) => {
             session.rest();
             "ok".to_owned()
