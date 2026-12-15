@@ -177,6 +177,11 @@
   --list-gap: 0.0625rem;
   --progress-h: 4px;
   --progress-gap: 6px;
+  --overlay-row-w: 240px;
+  --overlay-gap: 4px;
+  --overlay-pad: 6px;
+  --overlay-margin: 16px;
+  --overlay-line-h: 15px;
   --focus-ring: 2px solid var(--accent);
   --duration-toggle: 240ms;
   --duration-track: 200ms;
