@@ -97,6 +97,7 @@ pub fn row_text(state: &AppState, row: &MentionRow) -> RowText {
         Some(row.channel),
         row.community,
         &row.excerpt,
+        dilla_client::features::notify::CORE_EXCERPT_CHARS,
     );
     let excerpt = preview.trim();
     let what = if excerpt.is_empty() {

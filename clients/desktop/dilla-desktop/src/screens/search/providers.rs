@@ -296,6 +296,7 @@ fn messages(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
                         Some(h.channel),
                         h.community,
                         &h.snippet,
+                        dilla_client::features::search::MAX_SNIPPET_CHARS,
                     )
                     .split_whitespace()
                     .collect::<Vec<_>>()

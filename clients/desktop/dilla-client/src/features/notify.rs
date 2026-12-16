@@ -1045,17 +1045,27 @@ fn cut_spoiler_start(body: &str) -> Option<usize> {
 /// `body`, a text a core excerpt may have cut (a search snippet, a pin's or a reply's excerpt), closed: a trailing `||`
 /// the cut left unpaired gets its closer, so every reader of the text hides what follows it. A body that is not cut keeps
 /// its literal `||` (do not call this on one).
-pub fn seal_cut_spoiler(body: &str) -> std::borrow::Cow<'_, str> {
-    match cut_spoiler_start(body) {
+/// `cut`: the text was cut (see [`was_cut`]); an uncut text keeps a literal `||` as the log shows it.
+pub fn seal_cut_spoiler(body: &str, cut: bool) -> std::borrow::Cow<'_, str> {
+    match cut.then(|| cut_spoiler_start(body)).flatten() {
         // A space first: a trailing backslash must not escape the closer.
         Some(_) => std::borrow::Cow::Owned(format!("{body} ||")),
         None => std::borrow::Cow::Borrowed(body),
     }
 }
 
+/// The characters the core keeps of a message in an excerpt (a reply's, a thread root's, a pin's, a mention's).
+pub const CORE_EXCERPT_CHARS: usize = 120;
+
+/// Whether `excerpt`, a text cut to `max` characters, may have been cut: it has `max` of them (a body of exactly `max`
+/// characters looks the same, and is sealed too: a literal `||` at its end then reads as a spoiler, never the reverse).
+pub fn was_cut(excerpt: &str, max: usize) -> bool {
+    excerpt.chars().nth(max.saturating_sub(1)).is_some()
+}
+
 /// `body` read as a preview does ([`hide_spoilers`]), for a text a core excerpt cut ([`seal_cut_spoiler`] first).
-pub fn hide_spoilers_in_cut(body: &str, text: &Text) -> String {
-    hide_spoilers(&seal_cut_spoiler(body), text).into_owned()
+pub fn hide_spoilers_in_cut(body: &str, text: &Text, cut: bool) -> String {
+    hide_spoilers(&seal_cut_spoiler(body, cut), text).into_owned()
 }
 
 /// `body` with each [`spoiler_spans`] range replaced by the word `emoji.spoiler` says.
@@ -2375,7 +2385,7 @@ mod tests {
     #[test]
     fn a_cut_spoiler_is_closed_and_hidden() {
         let t = text();
-        let hid = |b: &str| hide_spoilers_in_cut(b, &t);
+        let hid = |b: &str| hide_spoilers_in_cut(b, &t, true);
         assert_eq!(hid("a ||sec"), "a spoiler");
         assert_eq!(hid("a ||b|| c ||se"), "a spoiler c spoiler");
         assert_eq!(hid("a ||b|| c"), "a spoiler c");
@@ -2386,7 +2396,13 @@ mod tests {
         assert!(!hid("`x` ||secret").contains("sec"));
         assert!(!hid("`||` ||secret").contains("sec"));
         assert!(!hid(&format!("{}||sec", "x".repeat(110))).contains("sec"));
-        assert_eq!(seal_cut_spoiler("plain"), "plain");
+        assert_eq!(seal_cut_spoiler("plain", true), "plain");
+        // An excerpt that was not cut keeps its literal `||`.
+        assert_eq!(hide_spoilers_in_cut("run a || b", &t, false), "run a || b");
+        assert_eq!(hide_spoilers_in_cut("`x || y`", &t, false), "`x || y`");
+        assert!(was_cut(&"x".repeat(120), 120));
+        assert!(!was_cut(&"x".repeat(119), 120));
+        assert!(!was_cut("", 120));
     }
 
     #[test]

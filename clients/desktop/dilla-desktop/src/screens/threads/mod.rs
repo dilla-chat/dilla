@@ -93,6 +93,7 @@ pub(super) fn cut_reply_quote(
         channel,
         community,
         excerpt_text,
+        dilla_client::features::notify::CORE_EXCERPT_CHARS,
     ))
 }
 
@@ -865,11 +866,22 @@ mod tests {
         let cut = excerpt(&body);
         assert!(cut.contains("sec"));
         assert!(!cut_reply_quote(&s, None, None, &cut).contains("sec"));
-        assert!(!cut_preview_text(&s, None, None, &cut).contains("sec"));
+        let max = dilla_client::features::notify::CORE_EXCERPT_CHARS;
+        assert!(!cut_preview_text(&s, None, None, &cut, max).contains("sec"));
         let snippet: String = body.chars().take(160).collect();
-        assert!(!cut_preview_text(&s, None, None, &snippet).contains("sec"));
+        assert!(!cut_preview_text(&s, None, None, &snippet, 160).contains("sec"));
         assert!(!reply_quote(&s, None, None, &body).contains("sec"));
-        assert_eq!(cut_preview_text(&s, None, None, "a ||b|| c"), "a spoiler c");
+        assert_eq!(
+            cut_preview_text(&s, None, None, "a ||b|| c", max),
+            "a spoiler c"
+        );
+        // Not cut (shorter than the cap): a literal `||` stays, on the excerpt, snippet and quote paths.
+        for short in ["run a || b", "`x || y`"] {
+            assert_eq!(excerpt(short), short);
+            assert_eq!(cut_preview_text(&s, None, None, short, max), short);
+            assert_eq!(cut_preview_text(&s, None, None, short, 160), short);
+            assert_eq!(cut_reply_quote(&s, None, None, short), short);
+        }
     }
 
     /// The reply quote and the reply bar show a mention as a name, an unknown one as "@unknown user".

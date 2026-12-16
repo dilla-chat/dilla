@@ -685,31 +685,30 @@ pub fn preview_text(
     named(state, channel, community, body)
 }
 
-/// [`preview_text`] of a text a core excerpt cut (a search snippet, a pin's, a reply's or a removal's excerpt): a spoiler
-/// the cut left open is closed first, so none of its text shows.
+/// [`preview_text`] of a text a core excerpt cut to `max` characters (a search snippet, a pin's, a reply's excerpt): when it
+/// has `max` of them it may have been cut, and a spoiler the cut left open is closed first, so none of its text shows. A
+/// shorter text was not cut and keeps its literal `||`.
 pub fn cut_preview_text(
     state: &dilla_client::state::AppState,
     channel: Option<dilla_client::state::ChannelId>,
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
+    max: usize,
 ) -> String {
+    use dilla_client::features::notify::{seal_cut_spoiler, was_cut};
     named(
         state,
         channel,
         community,
-        &dilla_client::features::notify::seal_cut_spoiler(body),
+        &seal_cut_spoiler(body, was_cut(body, max)),
     )
 }
 
 /// `body` with each spoiler read as the one word the previews show, for a text with no state to name its tokens from.
-/// `cut`: the text is an excerpt a core cut, so a spoiler it left open counts too.
+/// `cut`: the text was cut (the caller says: it has the cap's length), so a spoiler it left open counts too.
 pub fn hide_spoilers_plain(body: &str, cut: bool) -> String {
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
-    if cut {
-        dilla_client::features::notify::hide_spoilers_in_cut(body, &text)
-    } else {
-        dilla_client::features::notify::hide_spoilers(body, &text).into_owned()
-    }
+    dilla_client::features::notify::hide_spoilers_in_cut(body, &text, cut)
 }
 
 /// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,

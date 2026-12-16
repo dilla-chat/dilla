@@ -350,7 +350,13 @@ fn pin_excerpt_lines(
             state,
             Some(channel),
             None,
-            &dilla_client::features::notify::seal_cut_spoiler(excerpt),
+            &dilla_client::features::notify::seal_cut_spoiler(
+                excerpt,
+                dilla_client::features::notify::was_cut(
+                    excerpt,
+                    dilla_client::features::notify::CORE_EXCERPT_CHARS,
+                ),
+            ),
         ),
         size,
         width,
@@ -511,6 +517,17 @@ mod tests {
         let shown = lines.join("\n");
         assert!(!shown.contains("sec"), "{shown}");
         assert!(shown.ends_with("spoiler"));
+        // A pin that was not cut keeps its literal `||`.
+        for short in ["run a || b", "`x || y`"] {
+            let lines = pin_excerpt_lines(
+                &state,
+                ChannelId([2; 16]),
+                short,
+                gpui::px(PREVIEW_PX),
+                2000.0,
+            );
+            assert_eq!(lines, [short]);
+        }
     }
 
     /// A pin keeps a joined emoji's ZWJ (body naming), and a hidden channel there still reads `#unknown`.

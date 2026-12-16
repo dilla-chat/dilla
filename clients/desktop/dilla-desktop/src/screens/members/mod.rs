@@ -2013,7 +2013,15 @@ pub(crate) fn moderation_log_section(
             ],
         );
         root = root.child(div().flex().flex_col().child(note(meta)).child(note(
-            crate::screens::messages::mentions::hide_spoilers_plain(&row.excerpt, true),
+            crate::screens::messages::mentions::hide_spoilers_plain(
+                &row.excerpt,
+                // Cut to 120 characters, then to 512 bytes at a character boundary.
+                dilla_client::features::notify::was_cut(
+                    &row.excerpt,
+                    dilla_client::features::notify::CORE_EXCERPT_CHARS,
+                ) || row.excerpt.len()
+                    >= dilla_client::features::moderation::REMOVAL_EXCERPT_MAX_BYTES - 3,
+            ),
         )));
     }
     if let Some(cursor) = log.more() {
