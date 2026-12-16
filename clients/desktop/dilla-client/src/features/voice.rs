@@ -56,6 +56,9 @@ pub struct MediaLink {
     pub token: Zeroizing<String>,
     /// `(urls, username, credential)`.
     pub ice_servers: Vec<(Vec<String>, String, Zeroizing<String>)>,
+    /// The instance's share cap in b/s (`CallStarted::max_share_bitrate_bps`), for the media layer's
+    /// `CallOptions::share_cap_bps`.
+    pub max_share_bitrate_bps: Option<u64>,
     /// The call group's newest epoch keys; the first is the join epoch's.
     pub epochs: watch::Receiver<Option<Arc<MediaEpoch>>>,
 }
@@ -773,6 +776,7 @@ impl Voice {
             url: joined.started.livekit_url.clone(),
             token: joined.started.token.clone(),
             ice_servers: joined.started.ice_servers.clone(),
+            max_share_bitrate_bps: joined.started.max_share_bitrate_bps,
             epochs,
         });
         let current = {
@@ -2142,6 +2146,7 @@ mod tests {
                 "u".into(),
                 Zeroizing::new("cred".into()),
             )],
+            max_share_bitrate_bps: None,
             epochs,
         };
         let shown = format!("{link:?}");

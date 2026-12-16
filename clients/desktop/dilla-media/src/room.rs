@@ -122,6 +122,9 @@ pub struct CallOptions {
     /// Where the call's room close goes when the call is dropped without `leave` (see [`RoomCloses`]). The runtime the
     /// call joins on awaits it before it shuts down; the default is a registry of this call's own.
     pub room_closes: RoomCloses,
+    /// The instance's share cap in b/s (the calls response's `max_share_bitrate_bps`): no camera or screen share is
+    /// published above it. `None`: the picked quality's own estimate.
+    pub share_cap_bps: Option<u64>,
 }
 
 /// The room closes that dropped calls handed to their runtime, until they finish. A `Call` dropped without
@@ -172,6 +175,7 @@ impl Default for CallOptions {
             muted: false,
             mic_withheld: false,
             room_closes: RoomCloses::default(),
+            share_cap_bps: None,
         }
     }
 }
@@ -992,6 +996,100 @@ pub fn fit(width: u32, height: u32, bound: Option<(u32, u32)>) -> (u32, u32) {
     (side(w), side(h))
 }
 
+/// A screen share's lower simulcast layer: its shorter side at most this many pixels (720p).
+pub const SHARE_LOW_SIDE: u32 = 720;
+/// The lower layer's frame rate at most.
+pub const SHARE_LOW_FPS: u32 = 15;
+/// The lower layer's bitrate at most, in b/s (and never over half the top layer's).
+pub const SHARE_LOW_BPS: u64 = 1_200_000;
+
+/// What a share of `kind` sent at `size` (after [`send_bound`]) is published with (smooth-video plan, "Publish
+/// defaults"):
+/// - VP8 always: dilla-sframe/1 has prefix rules for VP8, VP9 and H.264 only, whatever the SFU offers (a sender with
+///   another codec sends nothing: transform.rs `unsupportedCodec`);
+/// - the top layer at `quality`'s frame rate and at `min(estimate, cap_bps)` ([`ShareOptions::bitrate_bps`]), `cap_bps`
+///   being the instance's share cap from the calls response;
+/// - a screen share simulcast, with one lower layer ([`share_lower_layer`]) a congested viewer is moved to instead of
+///   freezing; a camera stays one layer;
+/// - under pressure a camera keeps its frame rate and a screen share balances frame rate and resolution (LiveKit's
+///   default for a screen share keeps the resolution and drops to a few fps).
+fn share_publish_options(
+    kind: ShareKind,
+    quality: ShareOptions,
+    size: (u32, u32),
+    cap_bps: Option<u64>,
+) -> TrackPublishOptions {
+    use livekit::options::{DegradationPreference, VideoCodec, VideoEncoding};
+    let max_bitrate = quality.bitrate_bps(cap_bps);
+    let (source, simulcast_layers, degradation) = match kind {
+        ShareKind::Camera => (
+            TrackSource::Camera,
+            None,
+            DegradationPreference::MaintainFramerate,
+        ),
+        ShareKind::Screen => (
+            TrackSource::Screenshare,
+            Some(vec![share_lower_layer(size, quality.fps, max_bitrate)]),
+            DegradationPreference::Balanced,
+        ),
+    };
+    TrackPublishOptions {
+        source,
+        video_codec: VideoCodec::VP8,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate,
+            max_framerate: f64::from(quality.fps),
+        }),
+        simulcast: simulcast_layers.is_some(),
+        simulcast_layers,
+        degradation_preference: Some(degradation),
+        red: false,
+        dtx: false,
+        preconnect_buffer: false,
+        ..Default::default()
+    }
+}
+
+/// A screen share's lower layer under a top layer of `size` at `fps` and `top_bps`: its shorter side
+/// [`SHARE_LOW_SIDE`] (half the top's when that is no larger), at most [`SHARE_LOW_FPS`], and at most [`SHARE_LOW_BPS`]
+/// and half the top's bitrate. LiveKit adds it under the top layer when the larger side is at least 480 pixels.
+fn share_lower_layer(size: (u32, u32), fps: u32, top_bps: u64) -> livekit::options::VideoPreset {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    let short = w.min(h);
+    let low_short = if short > SHARE_LOW_SIDE {
+        SHARE_LOW_SIDE
+    } else {
+        (short / 2).max(1)
+    };
+    let scale = |v: u32| (u64::from(v) * u64::from(low_short) / u64::from(short)) as u32;
+    let (lw, lh) = if w <= h {
+        (low_short, scale(h))
+    } else {
+        (scale(w), low_short)
+    };
+    livekit::options::VideoPreset::new(
+        lw,
+        lh,
+        SHARE_LOW_BPS.min(top_bps / 2),
+        f64::from(fps.min(SHARE_LOW_FPS)),
+    )
+}
+
+/// What every call's room subscribes with: every track, adaptive stream (the SFU picks each viewer's layer by the link it
+/// has) and dynacast (a layer no viewer takes is not encoded).
+fn subscribe_settings(options: &mut RoomOptions) {
+    options.auto_subscribe = true;
+    options.adaptive_stream = true;
+    options.dynacast = true;
+}
+
+/// The quality a newly subscribed video first asks for: the top layer of a simulcast one. The Rust SDK reports no
+/// viewport, and with adaptive stream the SFU starts a viewer on the LOW layer until one is reported; it still lowers the
+/// layer when the viewer's link cannot carry it. A one-layer video has nothing to ask.
+fn first_quality(simulcasted: bool) -> Option<livekit::track::VideoQuality> {
+    simulcasted.then_some(livekit::track::VideoQuality::High)
+}
+
 /// Converts one captured frame to I420 at `size` (scaling it when the frame's own size differs); `None` for a frame
 /// whose bytes do not cover what it says.
 pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
@@ -1226,6 +1324,8 @@ pub struct Call {
     ended: watch::Receiver<Option<RoomEnd>>,
     /// The connection paths last logged ([`Call::link`]).
     logged_paths: LoggedPaths,
+    /// [`CallOptions::share_cap_bps`].
+    share_cap_bps: Option<u64>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -1373,9 +1473,7 @@ impl Call {
                 key_provider: KeyProvider::new(KeyProviderOptions::default()),
             });
         }
-        room_options.auto_subscribe = true;
-        room_options.adaptive_stream = false;
-        room_options.dynacast = false;
+        subscribe_settings(&mut room_options);
         room_options.rtc_config.ice_servers = token.ice_servers.clone();
 
         let apm = Apm::default();
@@ -1485,6 +1583,7 @@ impl Call {
             shares_ended_rx: Mutex::new(Some(shares_ended_rx)),
             ended,
             logged_paths: LoggedPaths::default(),
+            share_cap_bps: options.share_cap_bps,
             tasks: Vec::new(),
         };
         match call
@@ -2108,9 +2207,9 @@ impl Call {
         };
         let bound = Some(send_bound(kind, quality));
         let (width, height) = fit(width, height, bound);
-        let (slot, track_source, name) = match kind {
-            ShareKind::Camera => (Slot::Camera, TrackSource::Camera, "camera"),
-            ShareKind::Screen => (Slot::ScreenVideo, TrackSource::Screenshare, "screen"),
+        let (slot, name) = match kind {
+            ShareKind::Camera => (Slot::Camera, "camera"),
+            ShareKind::Screen => (Slot::ScreenVideo, "screen"),
         };
         let rtc =
             NativeVideoSource::new(VideoResolution { width, height }, kind == ShareKind::Screen);
@@ -2122,21 +2221,7 @@ impl Call {
             .local_participant()
             .publish_track(
                 LocalTrack::Video(track.clone()),
-                TrackPublishOptions {
-                    source: track_source,
-                    // dilla-sframe/1 has prefix rules for VP8, VP9 and H.264 only: VP8 always, whatever the SFU offers
-                    // (a sender with another codec sends nothing: transform.rs `unsupportedCodec`).
-                    video_codec: livekit::options::VideoCodec::VP8,
-                    video_encoding: Some(livekit::options::VideoEncoding {
-                        max_bitrate: quality.bitrate_bps(None),
-                        max_framerate: f64::from(quality.fps),
-                    }),
-                    simulcast: false,
-                    red: false,
-                    dtx: false,
-                    preconnect_buffer: false,
-                    ..Default::default()
-                },
+                share_publish_options(kind, quality, (width, height), self.share_cap_bps),
             )
             .await
             .map_err(|e| MediaError::Room(e.to_string()))?;
@@ -2804,6 +2889,9 @@ async fn remote_tracks(
                     continue;
                 }
                 if let RemoteTrack::Video(t) = &track {
+                    if let Some(quality) = first_quality(publication.simulcasted()) {
+                        publication.set_video_quality(quality);
+                    }
                     let key = format!("{}:{}", hex(&device), publication.sid().as_str());
                     let stream = StreamKey {
                         device: hex(&device),
@@ -3989,6 +4077,160 @@ mod link_path_tests {
         assert_eq!(path_changed(&mut last, None), None, "a read with no pair");
         assert_eq!(path_changed(&mut last, host), None, "still the same path");
         assert_eq!(path_changed(&mut last, relay), relay);
+    }
+}
+
+#[cfg(test)]
+mod publish_settings_tests {
+    use super::*;
+    use crate::capture_source::ShareResolution;
+    use livekit::options::{DegradationPreference, compute_video_encodings};
+    use livekit::track::VideoQuality;
+
+    fn share(resolution: ShareResolution, fps: u32) -> ShareOptions {
+        ShareOptions { resolution, fps }
+    }
+
+    /// The encodings libwebrtc gets for a share of `kind` sent at `size`: the top layer first.
+    fn encodings(
+        kind: ShareKind,
+        quality: ShareOptions,
+        size: (u32, u32),
+        cap: Option<u64>,
+    ) -> Vec<livekit::webrtc::prelude::RtpEncodingParameters> {
+        let options = share_publish_options(kind, quality, size, cap);
+        compute_video_encodings(size.0, size.1, &options)
+    }
+
+    /// Smooth-video plan, "Publish defaults": a screen share is simulcast, with one lower layer (at most 720p, 15 fps and
+    /// 1.2 Mb/s) under the chosen one, so a congested viewer gets it instead of a freeze. A camera stays one layer.
+    #[test]
+    fn a_screen_share_publishes_a_lower_layer() {
+        for (quality, size) in [
+            (share(ShareResolution::P1080, 30), (1920, 1080)),
+            (share(ShareResolution::Source, 60), (3840, 2160)),
+            (share(ShareResolution::P1440, 60), (2560, 1440)),
+            (share(ShareResolution::P720, 15), (1280, 720)),
+            // A portrait window: its shorter side is the width.
+            (share(ShareResolution::Source, 30), (1080, 1920)),
+        ] {
+            let options = share_publish_options(ShareKind::Screen, quality, size, None);
+            assert!(options.simulcast, "{size:?}");
+            let layers = encodings(ShareKind::Screen, quality, size, None);
+            assert_eq!(
+                layers.len(),
+                2,
+                "{size:?}: the chosen layer and one under it"
+            );
+            let (top, low) = (&layers[0], &layers[1]);
+            assert_eq!(top.scale_resolution_down_by, Some(1.0), "{size:?}");
+            assert_eq!(top.max_bitrate, Some(quality.bitrate_bps(None)));
+            assert_eq!(top.max_framerate, Some(f64::from(quality.fps)));
+            let short = f64::from(size.0.min(size.1));
+            let low_short = short / low.scale_resolution_down_by.unwrap();
+            assert!(
+                low_short <= 720.0,
+                "{size:?}: the lower layer is {low_short}p"
+            );
+            assert!(low_short < short, "{size:?}: the lower layer is smaller");
+            assert!(low.max_framerate.unwrap() <= 15.0, "{size:?}");
+            assert!(low.max_bitrate.unwrap() <= 1_200_000, "{size:?}");
+            assert!(low.max_bitrate < top.max_bitrate, "{size:?}");
+        }
+        // The default 1080p share's lower layer is 720p at 15 fps.
+        let layers = encodings(
+            ShareKind::Screen,
+            share(ShareResolution::P1080, 30),
+            (1920, 1080),
+            None,
+        );
+        assert_eq!(layers[1].scale_resolution_down_by, Some(1.5));
+        assert_eq!(layers[1].max_framerate, Some(15.0));
+        assert_eq!(layers[1].max_bitrate, Some(1_200_000));
+
+        let camera = share_publish_options(
+            ShareKind::Camera,
+            share(ShareResolution::P720, 30),
+            (1280, 720),
+            None,
+        );
+        assert!(!camera.simulcast);
+        let layers = encodings(
+            ShareKind::Camera,
+            share(ShareResolution::P720, 30),
+            (1280, 720),
+            None,
+        );
+        assert_eq!(layers.len(), 1);
+        // VP8 stays (dilla-sframe/1's prefix rules; no H.264 hardware path in this batch).
+        assert_eq!(
+            share_publish_options(
+                ShareKind::Screen,
+                ShareOptions::default(),
+                (1920, 1080),
+                None
+            )
+            .video_codec,
+            livekit::options::VideoCodec::VP8
+        );
+    }
+
+    /// The top layer's bitrate is `min(estimate, instance cap)`: Source/60 no longer asks for 19.2 Mb/s on an instance
+    /// that allows 8, and the lower layer stays under the top one even under a small cap.
+    #[test]
+    fn the_bitrate_respects_the_instance_cap() {
+        let source60 = share(ShareResolution::Source, 60);
+        let top = |cap| encodings(ShareKind::Screen, source60, (3840, 2160), cap)[0].max_bitrate;
+        assert_eq!(top(None), Some(19_200_000), "no cap: the estimate");
+        assert_eq!(top(Some(8_000_000)), Some(8_000_000));
+        assert_eq!(
+            top(Some(40_000_000)),
+            Some(19_200_000),
+            "a cap over the estimate"
+        );
+        let small = encodings(ShareKind::Screen, source60, (3840, 2160), Some(1_000_000));
+        assert_eq!(small[0].max_bitrate, Some(1_000_000));
+        assert!(small[1].max_bitrate.unwrap() < 1_000_000);
+        // A camera is held to the cap too.
+        let camera = encodings(
+            ShareKind::Camera,
+            share(ShareResolution::P1080, 30),
+            (1920, 1080),
+            Some(2_000_000),
+        );
+        assert_eq!(camera[0].max_bitrate, Some(2_000_000));
+    }
+
+    /// Under pressure a camera keeps its frame rate (it loses resolution); a screen share balances the two instead of
+    /// LiveKit's default for it (keep the resolution, drop to a few fps).
+    #[test]
+    fn degradation_preference_per_source() {
+        let pref = |kind| {
+            share_publish_options(kind, ShareOptions::default(), (1920, 1080), None)
+                .degradation_preference
+        };
+        assert_eq!(
+            pref(ShareKind::Camera),
+            Some(DegradationPreference::MaintainFramerate)
+        );
+        assert_eq!(
+            pref(ShareKind::Screen),
+            Some(DegradationPreference::Balanced)
+        );
+    }
+
+    /// A viewer joins with adaptive stream and dynacast on (the SFU picks a layer per viewer, and a layer no one watches
+    /// is not encoded). The Rust SDK reports no viewport, and with adaptive stream the SFU starts a viewer on the LOW
+    /// layer: each simulcast video asks for the top one, which the SFU still lowers when the link cannot carry it.
+    #[test]
+    fn subscribers_use_adaptive_stream_and_dynacast() {
+        let mut options = RoomOptions::default();
+        subscribe_settings(&mut options);
+        assert!(options.auto_subscribe);
+        assert!(options.adaptive_stream);
+        assert!(options.dynacast);
+        assert_eq!(first_quality(true), Some(VideoQuality::High));
+        assert_eq!(first_quality(false), None, "one layer: nothing to ask");
     }
 }
 

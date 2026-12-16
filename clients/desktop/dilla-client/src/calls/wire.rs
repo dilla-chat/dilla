@@ -38,6 +38,10 @@ pub struct CallStarted {
     pub token: Zeroizing<String>,
     /// `(urls, username, credential)`.
     pub ice_servers: Vec<(Vec<String>, String, Zeroizing<String>)>,
+    /// The instance's share cap in b/s (the caps' `max_share_bitrate_bps`, DEV-26): no camera or screen share is
+    /// published above it. `None` when the caps give none (0 or another shape): the cap is advisory and never fails a
+    /// join.
+    pub max_share_bitrate_bps: Option<u64>,
 }
 
 impl std::fmt::Debug for CallStarted {
@@ -241,7 +245,20 @@ pub fn decode_call_started(status: u16, body: &[u8]) -> Result<CallStarted, Rout
         livekit_url: text(&a[2], "livekit url")?,
         token: Zeroizing::new(text(&a[3], "token")?),
         ice_servers,
+        max_share_bitrate_bps: share_cap(&a[5]),
     })
+}
+
+/// The share cap of the calls response's caps `[max_audio_bitrate_bps, max_share_bitrate_bps, vp9]`: `None` for 0 or a
+/// caps element of another shape.
+fn share_cap(caps: &Value) -> Option<u64> {
+    match caps {
+        Value::Array(c) => c
+            .get(1)
+            .and_then(|v| uint(v, "share cap").ok())
+            .filter(|bps| *bps > 0),
+        _ => None,
+    }
 }
 
 /// `ClientCore::call_media_epoch`: `[epoch, base_key(16), own_leaf, [[leaf, device_id, user_id]],

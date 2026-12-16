@@ -287,6 +287,7 @@ fn started() -> CallStarted {
         livekit_url: "ws://127.0.0.1:7880".into(),
         token: Zeroizing::new("lk-token".into()),
         ice_servers: vec![],
+        max_share_bitrate_bps: None,
     }
 }
 
@@ -1219,6 +1220,37 @@ fn the_call_answers_decode_as_routes_ts_decodes_them() {
     assert_eq!(s.livekit_url, "wss://sfu.example");
     assert_eq!(s.token.as_str(), "jwt");
     assert_eq!(s.ice_servers[0].0, ["turn:relay.example:3478"]);
+    assert_eq!(s.max_share_bitrate_bps, Some(1));
+}
+
+/// Smooth-video plan, Task 3: the calls response's caps `[max_audio_bitrate_bps, max_share_bitrate_bps, vp9]` give the
+/// instance's share cap, which a share's bitrate never exceeds. A cap of 0 or a caps element of another shape is no cap
+/// (the cap is advisory: it never fails a join).
+#[test]
+fn the_call_start_carries_the_instance_share_cap() {
+    let started = |caps: &dyn Fn(&mut Encoder)| {
+        let mut e = Encoder::new();
+        e.array(6)
+            .bytes(&CHANNEL)
+            .bytes(&GROUP)
+            .text("wss://sfu.example")
+            .text("jwt");
+        e.array(0);
+        caps(&mut e);
+        decode_call_started(200, &e.into_vec()).unwrap()
+    };
+    let cap = |e: &mut Encoder| {
+        e.array(3).uint(64_000).uint(2_500_000).uint(0);
+    };
+    assert_eq!(started(&cap).max_share_bitrate_bps, Some(2_500_000));
+    let zero = |e: &mut Encoder| {
+        e.array(3).uint(64_000).uint(0).uint(0);
+    };
+    assert_eq!(started(&zero).max_share_bitrate_bps, None);
+    let odd = |e: &mut Encoder| {
+        e.text("caps");
+    };
+    assert_eq!(started(&odd).max_share_bitrate_bps, None);
 }
 
 #[tokio::test]
