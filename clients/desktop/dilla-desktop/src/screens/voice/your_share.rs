@@ -257,6 +257,8 @@ pub fn set_share_quality(w: WindowId, options: ShareOptions, cx: &mut App) {
     );
     ui_mut(w, cx).share_options = options;
     if sharing && let (Some(s), Some(call)) = (session, call) {
+        // The own preview's badge follows the change (share quality badge Task 1).
+        s.feed().set_own_setting(options);
         s.quality(options, call);
     }
     cx.refresh_windows();

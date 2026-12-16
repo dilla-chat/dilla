@@ -2952,6 +2952,7 @@ pub fn share_portal(
     // Dilla never learns what the system's dialog shares: it is "your screen".
     ui.share_name = None;
     ui.share_window = None;
+    session.feed().set_own_setting(options);
     session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
 }
 
@@ -3023,6 +3024,7 @@ pub fn share_source(
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
     ui.share_options = options;
+    session.feed().set_own_setting(options);
     ui.share_name = Some(source.title.clone().into());
     ui.share_window = is_window.then(|| source.clone());
     let seq = ui.share_seq;
@@ -5786,6 +5788,31 @@ fn live_stat(window: WindowId, key: &StreamKey, cx: &App) -> Option<String> {
     let height = *ui.heights.get(key)?;
     let fps = ui.rates.get(key)?.2;
     Some(frame_stat(height, fps))
+}
+
+/// The quality badge of the screen share whose tile is `key` in `window` (share quality badge Task 1): the own share's
+/// preview reads its chosen setting only, a remote share what this window receives of it. `None` for a camera, a
+/// stream with no frame yet, or no call.
+pub fn share_badge(window: WindowId, key: &StreamKey, cx: &App) -> Option<frames::ShareBadge> {
+    let ui = ui_of(window, cx)?;
+    let feed = ui.feed()?;
+    if key.kind != ShareKind::Screen {
+        return None;
+    }
+    if own_device(&ui.state).is_some_and(|d| d.hex() == key.device) {
+        return feed.own_badge();
+    }
+    feed.badge(key)
+}
+
+/// A counter that moves when any of `window`'s share badges changes (once a second at most for the live values, never
+/// per frame): await `changed()` and read [`share_badge`] again. It belongs to the window's current media session, so
+/// a new session (a new call) needs a new subscription.
+pub fn share_badge_changes(
+    window: WindowId,
+    cx: &App,
+) -> Option<tokio::sync::watch::Receiver<u64>> {
+    Some(ui_of(window, cx)?.feed()?.badge_changes())
 }
 
 /// The DM call box's controls (CallControls without the call bar's words): mute, deafen, camera, share, then leave set
