@@ -974,13 +974,15 @@ impl ShellView {
         // through the threads area (11), once. Otherwise a DM's message goes through the DM area (13), which opens the
         // DM's group; a channel's through the client.
         let reply = crate::screens::threads::take_reply(&self.slot_cx(), channel, cx);
-        // The previews the composer made ready for this post (taken every time, so none outlives its send); only a
-        // plain post carries them (an attachment post and a reply go as before).
+        // The previews the composer made ready for this post (taken every time, so none outlives its send); a plain
+        // post and a reply carry them (an attachment post does not).
         let previews = crate::screens::messages::previews::take_sent(self.window_id);
         let queued = if !files.is_empty() {
             client.attachments().send(channel, text, files, reply)
         } else if let Some(to) = reply {
-            client.threads().reply(channel, to, text)
+            client
+                .threads()
+                .reply_with_previews(channel, to, text, previews)
         } else if self.dm_view {
             client
                 .dms()

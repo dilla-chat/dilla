@@ -314,6 +314,25 @@ pub fn decoded_size(bytes: &[u8]) -> Option<u64> {
     )
 }
 
+/// What a picture's headers claim: its width, its height and its frame count (1 for a still); `None` when they do not
+/// say, and for a GIF (a preview's picture is never one).
+pub fn header_info(bytes: &[u8]) -> Option<(u32, u32, u64)> {
+    if bytes.starts_with(b"GIF8") {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    let frames = match format {
+        image::ImageFormat::Png => png_frames(bytes),
+        image::ImageFormat::WebP => webp_frames(bytes),
+        _ => 1,
+    };
+    Some((w, h, frames))
+}
+
 /// Whether a picture may be decoded whole: its headers say it fits [`DECODE_BUDGET`].
 pub fn fits_decode_budget(bytes: &[u8]) -> bool {
     decoded_size(bytes).is_some_and(|n| n <= DECODE_BUDGET)

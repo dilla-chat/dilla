@@ -1100,7 +1100,7 @@ mod link_preview_automation {
 
     /// A source whose answers the test decides: `ready` links answer a card at once, the others stay pending.
     struct Fake {
-        on: bool,
+        on: std::cell::Cell<bool>,
         ready: Vec<String>,
         asked: RefCell<Vec<String>>,
         held: RefCell<HashMap<String, Slot>>,
@@ -1109,7 +1109,7 @@ mod link_preview_automation {
     impl Fake {
         fn new(ready: &[&str]) -> Rc<Self> {
             Rc::new(Fake {
-                on: true,
+                on: std::cell::Cell::new(true),
                 ready: ready.iter().map(|s| (*s).to_owned()).collect(),
                 asked: RefCell::default(),
                 held: RefCell::default(),
@@ -1130,7 +1130,7 @@ mod link_preview_automation {
 
     impl PreviewSource for Src {
         fn enabled(&self) -> bool {
-            self.0.on
+            self.0.on.get()
         }
         fn set_enabled(&self, _: bool) {}
         fn own_host(&self) -> String {
@@ -1316,6 +1316,118 @@ mod link_preview_automation {
         // A click opens the address at once.
         click(vcx, at.center());
         assert_eq!(vcx.opened_url().as_deref(), Some(url));
+    }
+
+    /// The tree of the window's last frame: (focused node, the Link nodes' (id, name)).
+    fn links_and_focus(vcx: &mut VisualTestContext) -> (u64, Vec<(u64, String)>) {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on");
+            let links = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::Link)
+                .filter_map(|(id, n)| n.label().map(|l| (id.0, l.to_owned())))
+                .collect();
+            (update.focus.0, links)
+        })
+    }
+
+    #[gpui::test]
+    fn the_card_takes_the_keyboard_and_opens_through_safe_link(cx: &mut TestAppContext) {
+        let url = "https://example.com/a";
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        let (_, links) = links_and_focus(vcx);
+        let (id, name) = links
+            .iter()
+            .find(|(_, n)| n.starts_with("Link preview:"))
+            .cloned()
+            .expect("the card is a Link node");
+        assert_eq!(name, "Link preview: A title, example.com");
+        let mut reached = false;
+        for _ in 0..60 {
+            vcx.simulate_keystrokes("tab");
+            if links_and_focus(vcx).0 == id {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches the card");
+        vcx.simulate_keystrokes("enter");
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.opened_url().as_deref(),
+            Some(url),
+            "Enter opens the address safe_link gives back"
+        );
+    }
+
+    #[gpui::test]
+    fn rendering_a_message_with_a_card_never_asks_the_source(cx: &mut TestAppContext) {
+        let url = "https://example.com/a";
+        let fake = Fake::new(&[url]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        assert!(
+            bounds(vcx, "link-preview-m1-0").is_some(),
+            "the card is drawn"
+        );
+        vcx.executor().advance_clock(SETTLE * 3);
+        vcx.run_until_parked();
+        assert!(fake.asked.borrow().is_empty(), "a receiver never fetches");
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn turning_previews_off_stops_a_ready_card_without_an_edit(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert!(
+            bounds(vcx, "draft-preview-0").is_some(),
+            "the card is ready"
+        );
+        fake.on.set(false);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "no draft card once the switch is off"
+        );
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(take_sent(w).is_empty(), "and nothing is sent with the post");
+        set_test_source(None);
     }
 
     #[gpui::test]

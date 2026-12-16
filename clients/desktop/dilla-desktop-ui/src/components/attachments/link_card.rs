@@ -184,39 +184,47 @@ pub fn link_card(card: LinkCard) -> (AnyElement, f32) {
             menu(e.position, window, cx);
         });
     }
-    if let Some((label, on_dismiss)) = card.on_dismiss {
-        let probe = format!("{}-dismiss", card.id);
-        el = el.child(
-            div()
-                .id(gpui::ElementId::Name(format!("{}-dismiss", card.id).into()))
-                .debug_selector(move || probe.clone())
-                .absolute()
-                .top(px(4.0))
-                .right(px(4.0))
-                .size(px(DISMISS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius::MD)
-                .bg(color::SURFACE_2)
-                .a11y(Role::Button, label)
-                .tab_index(0)
-                .cursor_pointer()
-                .hover(|s| s.bg(color::SURFACE_HI))
-                .focus_visible(|s| s.shadow(focus_ring()))
-                // The press is the button's: the card behind it does not open.
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |e, w, cx| {
-                    cx.stop_propagation();
-                    on_dismiss(e, w, cx);
-                })
-                .child(Icon::new(IconName::X).size(px(12.0)).color(color::FG_2)),
-        );
-    }
-    (el.into_any_element(), h)
+    // The draft card: a group of two siblings, the link and its remove button (a button never sits inside a link).
+    let Some((label, on_dismiss)) = card.on_dismiss else {
+        return (el.into_any_element(), h);
+    };
+    let probe = format!("{}-dismiss", card.id);
+    let dismiss = div()
+        .id(gpui::ElementId::Name(format!("{}-dismiss", card.id).into()))
+        .debug_selector(move || probe.clone())
+        .absolute()
+        .top(px(4.0))
+        .right(px(4.0))
+        .size(px(DISMISS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::MD)
+        .bg(color::SURFACE_2)
+        .a11y(Role::Button, label)
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(|s| s.bg(color::SURFACE_HI))
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |e, w, cx| {
+            cx.stop_propagation();
+            on_dismiss(e, w, cx);
+        })
+        .child(Icon::new(IconName::X).size(px(12.0)).color(color::FG_2));
+    let group = div()
+        .id(gpui::ElementId::Name(format!("{}-group", card.id).into()))
+        .relative()
+        .flex_none()
+        .w(preview::WIDTH)
+        .h(px(h))
+        .a11y(Role::Group, card.name.clone())
+        .child(el)
+        .child(dismiss);
+    (group.into_any_element(), h)
 }
 
 #[cfg(test)]

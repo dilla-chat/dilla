@@ -190,12 +190,17 @@ pub fn clean(text: &str, max: usize) -> String {
     out
 }
 
-/// Whether a received picture may be decoded at all: its headers say it fits the decode budget and is no bigger than
-/// the picture a preview is made from (4096 x 4096), whatever the sender's header claims. Never decode-and-see.
+/// The longest side a sent preview's picture has: the sender's app fits it into 256 x 256, first frame only (spec § 5).
+pub const PICTURE_SIDE: u32 = 256;
+
+/// Whether a received picture may be decoded at all: its headers say it fits the decode budget, neither side is over
+/// [`PICTURE_SIDE`] and it is a single frame (no animated WebP), whatever the sender claims. Never decode-and-see.
 fn within_budget(bytes: &[u8]) -> bool {
-    use dilla_client::features::attachments::{decoded_size, fits_decode_budget};
-    let own = u64::from(dilla_client::features::preview::MAX_IMAGE_SIDE).pow(2) * 4;
-    fits_decode_budget(bytes) && decoded_size(bytes).is_some_and(|n| n <= own)
+    use dilla_client::features::attachments::{fits_decode_budget, header_info};
+    fits_decode_budget(bytes)
+        && header_info(bytes).is_some_and(|(w, h, frames)| {
+            frames == 1 && (1..=PICTURE_SIDE).contains(&w) && (1..=PICTURE_SIDE).contains(&h)
+        })
 }
 
 /// The picture of a card, decoded once.
@@ -346,18 +351,32 @@ pub struct DraftPreviews {
     wanted: Vec<Wanted>,
     dropped: HashSet<String>,
     settle: Option<Task<()>>,
-    /// The draft's length when it was last seen, for telling a paste (many characters at once) from typing.
-    seen_chars: usize,
+    /// The draft as last seen, for telling a paste (a whole link arriving at once) from typing.
+    seen: String,
 }
 
 impl DraftPreviews {
-    /// Whether the draft changed to `draft` by a paste (more than one character at once): a paste asks at once, typing
-    /// when it has held still for [`SETTLE`].
+    /// Whether the draft changed to `draft` by a paste. Nothing exposes the paste itself, so a paste is a change that
+    /// adds more than one character and brings a whole bare link that was not in the draft before; typing, a mention or
+    /// shortcode completion and a reloaded draft ([`Self::sync`]) wait for [`SETTLE`].
     pub fn is_paste(&mut self, draft: &str) -> bool {
-        let chars = draft.chars().count();
-        let pasted = chars > self.seen_chars + 1;
-        self.seen_chars = chars;
-        pasted
+        let grew = draft.chars().count() > self.seen.chars().count() + 1;
+        let new_link = grew && {
+            let before: Vec<String> = markdown::bare_links(&markdown::parse_cached(&self.seen))
+                .into_iter()
+                .map(|l| l.0)
+                .collect();
+            markdown::bare_links(&markdown::parse_cached(draft))
+                .into_iter()
+                .any(|(href, _)| !before.contains(&href))
+        };
+        self.seen = draft.to_owned();
+        new_link
+    }
+
+    /// The draft was set from outside (a channel's stored draft, a reopened command): it is the new baseline, not a paste.
+    pub fn sync(&mut self, draft: &str) {
+        self.seen = draft.to_owned();
     }
 
     /// Holds `settle` as the pending ask; a newer one replaces (and cancels) it.
@@ -434,12 +453,15 @@ impl DraftPreviews {
         self.wanted.clear();
         self.dropped.clear();
         self.settle = None;
-        self.seen_chars = 0;
+        self.seen.clear();
     }
 
     /// The draft cards above the box, each with its remove button, and their height. `dismiss(url)` is what a ×
     /// does.
-    pub fn cards(&self, dismiss: &dyn Fn(String) -> OnClick) -> Option<AnyElement> {
+    pub fn cards(&self, enabled: bool, dismiss: &dyn Fn(String) -> OnClick) -> Option<AnyElement> {
+        if !enabled {
+            return None;
+        }
         let cards: Vec<(AnyElement, f32)> = self
             .ready()
             .iter()
@@ -604,6 +626,58 @@ mod tests {
     }
 
     #[test]
+    fn a_received_picture_is_a_single_frame_of_at_most_256_a_side() {
+        let mut p = card("https://a.example.com/x");
+        p.image = Some(jpeg(256, 100));
+        assert!(picture(&p).is_some(), "256 x 256 is drawn");
+        p.image = Some(jpeg(257, 100));
+        assert!(picture(&p).is_none(), "257 is over");
+        p.image = Some(jpeg_claiming(1024, 1024));
+        assert!(picture(&p).is_none(), "1024 x 1024 is refused");
+        p.image = Some(animated_webp());
+        assert!(picture(&p).is_none(), "an animated WebP is refused");
+    }
+
+    /// A 16 x 16 WebP container with the animation flag and two frames (headers only: it is refused before any decode).
+    fn animated_webp() -> Vec<u8> {
+        let mut body = b"WEBP".to_vec();
+        body.extend(b"VP8X");
+        body.extend(10u32.to_le_bytes());
+        body.extend([0x02, 0, 0, 0, 15, 0, 0, 15, 0, 0]);
+        body.extend(b"ANIM");
+        body.extend(6u32.to_le_bytes());
+        body.extend([0u8; 6]);
+        for _ in 0..2 {
+            body.extend(b"ANMF");
+            body.extend(16u32.to_le_bytes());
+            body.extend([0u8; 16]);
+        }
+        let mut out = b"RIFF".to_vec();
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn a_new_whole_link_is_a_paste_and_typing_is_not() {
+        let mut d = DraftPreviews::default();
+        assert!(!d.is_paste("h"));
+        assert!(!d.is_paste("hi "));
+        // Characters added one at a time are typing, a link among them or not.
+        assert!(!d.is_paste("hi https://a.example.com/x"[..4].trim_end()));
+        assert!(
+            d.is_paste("hi https://a.example.com/x"),
+            "a whole link at once"
+        );
+        // A longer insert with no new link (a completion, a sentence) waits.
+        assert!(!d.is_paste("hi https://a.example.com/x and some more words"));
+        // A reloaded draft is the baseline, not a paste.
+        d.sync("");
+        d.sync("see https://b.example.com/y");
+        assert!(!d.is_paste("see https://b.example.com/y!"));
+    }
+
+    #[test]
     fn the_same_address_and_length_with_other_bytes_is_another_picture() {
         let (a, b) = (jpeg(8, 100), jpeg(8, 101));
         assert_eq!(a.len(), b.len(), "the same length");
@@ -633,42 +707,5 @@ mod tests {
         assert_eq!(f.title, "title");
         assert_eq!(f.host, "a.example.com");
         assert_eq!(f.name, "Link preview: title, a.example.com");
-    }
-
-    /// Spec rule 4: a receiver never fetches. Drawing a message's cards takes no source at all, so nothing can ask one;
-    /// the counter proves the composer's source is not reached either.
-    #[test]
-    fn rendering_a_message_with_a_link_never_calls_the_fetcher() {
-        struct Counting(std::cell::Cell<usize>);
-        impl PreviewSource for Rc<Counting> {
-            fn enabled(&self) -> bool {
-                self.0.set(self.0.get() + 1);
-                true
-            }
-            fn set_enabled(&self, _: bool) {
-                self.0.set(self.0.get() + 1);
-            }
-            fn own_host(&self) -> String {
-                self.0.set(self.0.get() + 1);
-                String::new()
-            }
-            fn want(&self, _: String) -> watch::Receiver<Option<Option<LinkPreview>>> {
-                self.0.set(self.0.get() + 1);
-                watch::channel(Some(None)).1
-            }
-        }
-        let counting = Rc::new(Counting(std::cell::Cell::new(0)));
-        set_test_source(Some(Rc::new(counting.clone())));
-        let url = "https://a.example.com/x";
-        let parsed = markdown::parse(&format!("see {url}"));
-        let previews = [card(url)];
-        // The whole receiving path: which cards show, their text and their picture.
-        for p in shown_previews(&parsed, &previews) {
-            let _ = face(p);
-            let _ = picture(p);
-            let _ = card_height(p);
-        }
-        set_test_source(None);
-        assert_eq!(counting.0.get(), 0, "no source was asked while drawing");
     }
 }

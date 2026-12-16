@@ -693,6 +693,8 @@ impl Composer {
         // (`<ComposerArea key={targetId}>`, Shell.tsx:1464): what was picked in the last one never runs here.
         let field = self.input.read(cx).focus_handle(cx);
         crate::screens::commands::reset_composer(window.window_handle().window_id(), &field, cx);
+        // The stored draft is the new baseline of the preview paste check, not a paste.
+        self.previews.sync(&draft);
         self.input
             .update(cx, |s, cx| s.set_value(draft, window, cx));
     }
@@ -827,6 +829,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.previews.sync(text);
         set_input_text(&self.input, text, caret, window, cx);
         // A draft set from outside holds no pick.
         self.mentions.picks.sync(text);
@@ -954,7 +957,8 @@ impl Composer {
         // The cards ready now go with a plain post (never waited for, none for a post with files: the web's rule is one
         // envelope kind per post); the shell's send takes them.
         let ready = match previews::source_for(self.slots.client.as_ref()) {
-            Some(source) if attachments.is_empty() => {
+            // With the setting turned off since the card was made, nothing goes, whatever was ready.
+            Some(source) if attachments.is_empty() && source.enabled() => {
                 self.previews.for_send(&posted, &source.own_host())
             }
             _ => Vec::new(),
@@ -1370,7 +1374,8 @@ impl Render for Composer {
         let tray = slots::composer_tray(&ctx, window, cx);
         let draft_cards = {
             let me = cx.weak_entity();
-            self.previews.cards(&|url| {
+            let enabled = previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
+            self.previews.cards(enabled, &|url| {
                 let me = me.clone();
                 std::rc::Rc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
                     let _ = me.update(cx, |this, cx| {
