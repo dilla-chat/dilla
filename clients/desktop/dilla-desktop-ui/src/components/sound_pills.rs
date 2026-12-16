@@ -136,7 +136,7 @@ impl RenderOnce for SoundPills {
                     .size(px(12.0))
                     .flex_none()
                     .rounded(radius::PILL)
-                    .border_1()
+                    .border(px(1.5))
                     .border_color(color::FG_3)
             };
             group = group.child(

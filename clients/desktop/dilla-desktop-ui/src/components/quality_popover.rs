@@ -168,7 +168,7 @@ pub fn quality_popover(
         .gap(px(10.0))
         .bg(color::SURFACE)
         .border_1()
-        .border_color(color::LINE_STRONG)
+        .border_color(color::CONTROL_EDGE_FIELD)
         .rounded(radius::XL)
         .shadow(css_shadow(gpui::hsla(0.0, 0.0, 0.0, 0.55), 20.0, 50.0))
         .child(heading(&options.resolution_label))

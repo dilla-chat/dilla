@@ -280,8 +280,10 @@ pub struct Dialog {
     close_handle: Option<FocusHandle>,
     on_close: Option<CloseHandler>,
     on_backdrop: Option<CloseHandler>,
+    /// The dialog's default action, pressed by Enter anywhere inside that no control took.
+    on_enter: Option<CloseHandler>,
     /// A wider form dialog's own width (`min(width, 100vw - 24px)`), as a component's CSS widens `.d-dialog` (the
-    /// screen-share picker's 680px).
+    /// screen-share picker's 700px).
     wide: Option<f32>,
     /// The heading column's least height (`.d-poll-dialog .d-dialog__heading { min-height: 28px }`), its title centred in it.
     heading_min: Option<f32>,
@@ -315,6 +317,7 @@ impl Dialog {
             close_handle: None,
             on_close: None,
             on_backdrop: None,
+            on_enter: None,
             wide: None,
             heading_min: None,
             a11y_description: None,
@@ -421,6 +424,13 @@ impl Dialog {
     }
 
     /// A distinct handler for abandoning the dialog by its scrim instead of choosing Cancel.
+    /// The default action: Enter pressed anywhere in the dialog runs it, unless the focused control took the key (a
+    /// button presses itself; its Enter does not reach here).
+    pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_enter = Some(Rc::new(handler));
+        self
+    }
+
     pub fn on_backdrop(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_backdrop = Some(Rc::new(handler));
         self
@@ -575,6 +585,11 @@ impl RenderOnce for Dialog {
             footer = footer.child(
                 div()
                     .debug_selector(|| "dialog-close-button".to_owned())
+                    .on_key_down(|event, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(
                         Button::new((self.id.clone(), "close-button"), self.close_label)
                             .variant(ButtonVariant::Ghost)
@@ -599,8 +614,19 @@ impl RenderOnce for Dialog {
         if let Some(text) = self.a11y_description.clone() {
             panel_el = panel_el.aria_description(text);
         }
+        let on_enter = self.on_enter.clone();
         let mut panel_el = panel_el
             .track_focus(&panel)
+            .on_key_down(move |event, window, cx| {
+                let m = &event.keystroke.modifiers;
+                if event.keystroke.key == "enter"
+                    && !(m.alt || m.control || m.platform || m.shift)
+                    && let Some(f) = &on_enter
+                {
+                    cx.stop_propagation();
+                    f(window, cx);
+                }
+            })
             .key_context(OVERLAY_CONTEXT)
             .flex()
             .flex_col()

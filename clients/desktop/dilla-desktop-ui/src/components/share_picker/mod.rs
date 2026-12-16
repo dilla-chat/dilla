@@ -574,10 +574,24 @@ impl RenderOnce for SharePicker {
         let share_key = selected.clone();
         let share = self.on_share.clone();
         let on_continue = self.on_continue.clone();
+        let action = PrimaryAction {
+            enabled,
+            continuing,
+            key: share_key,
+            share,
+            on_continue,
+        };
+        let (primary_action, click_action) = (action.clone(), action);
         let cancel = self.on_cancel.clone();
         let lead = self.labels.quality.clone().map(|button| {
             div()
                 .relative()
+                // The quality button and its open popover keep their own Enter (a press, a segment).
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(button)
                 .when_some(self.quality_popover, |d, popover| {
                     d.child(
@@ -599,32 +613,55 @@ impl RenderOnce for SharePicker {
         ))
         .body(body)
         .when_some(lead, |d, lead| d.footer_lead(lead))
+        .on_enter(move |window, cx| press(&primary_action, window, cx))
         .footer(
-            Button::new(
-                (id.clone(), "share"),
-                primary.text(&self.labels.primary_texts),
-            )
-            .variant(ButtonVariant::Accent)
-            .size(ButtonSize::Dialog)
-            .disabled(!enabled)
-            .on_click(move |_, window, cx| {
-                if !enabled {
-                    return;
-                }
-                if continuing {
-                    if let Some(f) = &on_continue {
-                        f(window, cx);
+            // The focused primary presses itself on Enter; it must not also reach the dialog's default action.
+            div()
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
                     }
-                } else if let (Some(k), Some(f)) = (&share_key, &share) {
-                    f(k.clone(), window, cx);
-                }
-            }),
+                })
+                .child(
+                    Button::new(
+                        (id.clone(), "share"),
+                        primary.text(&self.labels.primary_texts),
+                    )
+                    .variant(ButtonVariant::Accent)
+                    .size(ButtonSize::Dialog)
+                    .disabled(!enabled)
+                    .on_click(move |_, window, cx| press(&click_action, window, cx)),
+                ),
         )
         .on_close(move |window, cx| {
             if let Some(f) = &cancel {
                 f(window, cx);
             }
         })
+    }
+}
+
+/// What the primary button does, for its press and the dialog's Enter.
+#[derive(Clone)]
+struct PrimaryAction {
+    enabled: bool,
+    continuing: bool,
+    key: Option<SharedString>,
+    share: Option<OnTile>,
+    on_continue: Option<OnContinue>,
+}
+
+/// Runs the primary's action: nothing while disabled, `on_continue` in the system-picks form, else shares the selection.
+fn press(action: &PrimaryAction, window: &mut Window, cx: &mut App) {
+    if !action.enabled {
+        return;
+    }
+    if action.continuing {
+        if let Some(f) = &action.on_continue {
+            f(window, cx);
+        }
+    } else if let (Some(k), Some(f)) = (&action.key, &action.share) {
+        f(k.clone(), window, cx);
     }
 }
 
@@ -790,6 +827,84 @@ mod tests {
             PrimaryLabel::Share(wide.into()).text(&t),
             format!("Share {}…", "é".repeat(23))
         );
+    }
+
+    /// Enter presses the primary from anywhere in the dialog (a tab, a sound pill), and does nothing while it reads
+    /// "Choose what to share"; in the system-picks form it continues.
+    #[gpui::test]
+    fn enter_presses_the_primary_from_anywhere(cx: &mut gpui::TestAppContext) {
+        use crate::components::sound_pills::{SoundChoice, SoundPills};
+        use std::cell::RefCell;
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(id, _)| *id == u.focus)
+                    .and_then(|(_, n)| n.label().map(str::to_owned))
+            })
+        };
+        // (primary, with a selected tile, enter on a pill, expected presses)
+        for (primary, selected, on_pill, shared, continued) in [
+            (PrimaryLabel::Share("Firefox".into()), true, true, 1, 0),
+            (PrimaryLabel::Share("Firefox".into()), true, false, 1, 0),
+            (PrimaryLabel::Continue, false, true, 0, 1),
+            (PrimaryLabel::Continue, false, false, 0, 1),
+            (PrimaryLabel::Choose, false, true, 0, 0),
+            (PrimaryLabel::Choose, false, false, 0, 0),
+        ] {
+            let shares = Rc::new(RefCell::new(Vec::<SharedString>::new()));
+            let continues = Rc::new(RefCell::new(0));
+            let (sh, co) = (shares.clone(), continues.clone());
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let (sh, co, primary) = (sh.clone(), co.clone(), primary.clone());
+                Host(Box::new(move || {
+                    let (sh, co) = (sh.clone(), co.clone());
+                    let mut l = labels();
+                    l.primary = primary.clone();
+                    l.sound = Some(
+                        SoundPills::new("sound", vec![SoundChoice::new("No sound", true)], 0)
+                            .label("Sound"),
+                    );
+                    SharePicker::new("share", l)
+                        .tiles(vec![PickerTile {
+                            key: "w1".into(),
+                            name: "Firefox".into(),
+                            kind: TileKind::Window,
+                            thumbnail: None,
+                        }])
+                        .selected(selected.then(|| "w1".into()))
+                        .on_share(move |k, _, _| sh.borrow_mut().push(k))
+                        .on_continue(move |_, _| *co.borrow_mut() += 1)
+                        .into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            if on_pill {
+                for _ in 0..12 {
+                    if focused(vcx).as_deref() == Some("No sound") {
+                        break;
+                    }
+                    vcx.update(|window, cx| window.focus_next(cx));
+                }
+                assert_eq!(focused(vcx).as_deref(), Some("No sound"));
+            }
+            vcx.simulate_keystrokes("enter");
+            assert_eq!(shares.borrow().len(), shared);
+            assert_eq!(*continues.borrow(), continued);
+        }
     }
 
     /// A disabled primary stays in the accessibility tree under its name, disabled; with a tile it reads "Share {name}".
