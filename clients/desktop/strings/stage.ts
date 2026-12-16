@@ -40,6 +40,8 @@ export const stage = {
   'callStage.share.title': 'Share your screen',
   'callStage.share.titleSharing': 'Stream quality',
   'callStage.share.quality': 'Stream quality',
+  // The share dialog's quality button: the setting it holds.
+  'callStage.share.qualityLabel': '{res} · {fps} fps',
   'callStage.share.source': 'Source',
   'callStage.share.resolution': 'Resolution',
   'callStage.share.frameRate': 'Frame rate',
