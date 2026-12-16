@@ -14,6 +14,7 @@ pub mod collate;
 pub mod devices;
 pub mod diagnostics;
 pub mod dms;
+pub mod emoji;
 pub mod enrol;
 pub mod factors;
 pub mod gifs;

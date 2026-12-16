@@ -199,10 +199,12 @@ the key `avatar.record`: the owner's current profile-picture record (`04` § Ass
 reference list (`GET /v1/users/{user_id}/avatar`) and shows the picture only when the record
 names the list's current reference; on start, a device whose newest reference it made itself and
 never sent a record for resends the record; and, from wire 10, the keys `emoji.tone` (the
-default skin tone: none, or one of the five) and `emoji.recent` (the recently picked emoji: a CBOR
-list, newest first, of Unicode emoji of at most 32 bytes as `tstr` and custom emoji `asset_id`s
-as `bstr` 16, in unpadded base64url, trimmed from the oldest end so the value stays within 1024
-bytes; a custom entry of a server the device cannot see is kept but not shown). Per-device
+default skin tone: `"1"` to `"5"`, light to dark; the tombstone means none) and `emoji.recent`
+(the recently picked emoji: a CBOR list, newest first, distinct and at most 32 entries, of `tstr`
+Unicode emoji of at most 32 bytes and `bstr` 16 custom emoji `asset_id`s, stored as the unpadded
+base64url of that CBOR, the encoded value at most 1024 bytes, trimmed from the oldest end; a custom
+entry of a server the device cannot see is kept but not shown). A device ignores a stored value of
+either key that does not decode as this, as if it were unset. Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 

@@ -838,6 +838,18 @@ impl Api {
             .map(|_| ())
     }
 
+    /// routes.ts `putEmoji`: the sealed custom emoji under its `blob_id`, as a pending reference of kind 3.
+    pub async fn put_emoji(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+        stored: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        self.http_call::<r::PutEmoji>(&[&hex(community), &hex(blob)], Raw(stored), true)
+            .await
+            .map(|_| ())
+    }
+
     /// routes.ts `putAvatar`: this account's sealed profile picture under its `blob_id`, as a pending reference.
     pub async fn put_avatar(&self, blob: &[u8; 32], stored: Vec<u8>) -> Result<(), ApiError> {
         self.http_call::<r::PutAvatar>(&[&hex(blob)], Raw(stored), true)

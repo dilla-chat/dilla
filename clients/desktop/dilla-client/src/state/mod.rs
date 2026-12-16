@@ -15,6 +15,7 @@ pub mod bot_admin;
 pub mod channels;
 pub mod diagnostics;
 pub mod dms;
+pub mod emoji;
 pub mod factors;
 pub mod members;
 pub mod messages;
@@ -213,6 +214,8 @@ pub struct AppState {
     pub soundboard: soundboard::SoundboardState,
     /// Wire 9: profile pictures and server icons (`features::avatars`).
     pub avatars: avatars::AvatarState,
+    /// Wire 10: custom server emoji, the default skin tone and the recent emoji (`features::emoji`).
+    pub emoji: emoji::EmojiState,
     /// Task 20 (commands, private results, polls, reminders).
     pub bot: bot::BotState,
     /// Task 21 (Bot admin and music).

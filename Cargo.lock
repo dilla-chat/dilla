@@ -2149,6 +2149,7 @@ dependencies = [
  "ciborium",
  "dilla-client",
  "dilla-core",
+ "dilla-emoji",
  "dilla-testkit",
  "dirs 6.0.0",
  "futures-util",

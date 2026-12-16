@@ -637,6 +637,7 @@ routes! {
     PutAvatar { "put_avatar", PUT, "/v1/accounts/me/avatar/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutBlob { "put_blob", PUT, "/v1/channels/{channel_id}/blobs/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
+    PutEmoji { "put_emoji", PUT, "/v1/communities/{community_id}/assets/{blob_id}?kind=3", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutHistoryBlob { "put_history_blob", PUT, "/v1/channels/{channel_id}/history-blobs/{blob_id}?request={request}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutIcon { "put_icon", PUT, "/v1/communities/{community_id}/assets/{blob_id}?kind=1", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutMemberTimeout { "put_member_timeout", PUT, "/v1/communities/{community_id}/members/{user_id}/timeout", Cbor, Body, true, [], None, Socket, Raw => Raw }

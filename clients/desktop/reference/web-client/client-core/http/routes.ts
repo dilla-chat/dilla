@@ -1395,6 +1395,13 @@ export class Routes {
   async listEmoji(communityId: Uint8Array): Promise<Uint8Array> {
     return this.body('GET', `/v1/communities/${id('communityId', communityId)}/assets?kind=3`, 'read', true);
   }
+  /** PUT /v1/communities/{id}/assets/{blob}?kind=3: the sealed custom emoji (wire 10), as a pending reference. */
+  async putEmoji(communityId: Uint8Array, blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT', path: `/v1/communities/${id('communityId', communityId)}/assets/${digest('blobId', blobId)}?kind=3`, body: stored,
+      contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
   async putAvatar(blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
     const response = await this.send({ method: 'PUT', path: `/v1/accounts/me/avatar/${digest('blobId', blobId)}`, body: stored,
       contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });

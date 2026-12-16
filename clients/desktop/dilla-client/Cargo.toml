@@ -21,6 +21,7 @@ testing-host = ["testing", "dep:dilla-testkit", "dep:hmac", "dep:sha1"]
 # Every dependency the later desktop tasks need is declared here so Cargo.lock is settled once.
 [dependencies]
 dilla-core = { path = "../../../core/dilla-core" }
+dilla-emoji = { path = "../dilla-emoji" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
 async-trait = "0.1"
 url = "2"

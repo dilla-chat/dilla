@@ -175,10 +175,40 @@ fn webp_scan(b: &[u8]) -> (u64, u32, u32) {
     (total, max_w, max_h)
 }
 
+/// The caps a chosen file is held to before anything is decoded: what a picture of one kind (a profile picture, a custom
+/// emoji) may be. [`probe_with`] applies them from the headers alone.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct PictureLimits {
+    /// The most the file may be.
+    pub max_input: usize,
+    /// The longest side of a still, decoded.
+    pub still_side: u32,
+    /// The longest side of an animation, decoded.
+    pub animated_side: u32,
+    /// The most frames an animation has.
+    pub max_frames: usize,
+    /// The longest an animation lasts.
+    pub max_duration: Duration,
+}
+
+/// A profile picture's or a server icon's caps.
+pub const PICTURE_LIMITS: PictureLimits = PictureLimits {
+    max_input: MAX_INPUT_BYTES,
+    still_side: MAX_STILL_SIDE,
+    animated_side: MAX_ANIMATED_SIDE,
+    max_frames: MAX_FRAMES,
+    max_duration: MAX_DURATION,
+};
+
 /// What the headers of `bytes` say, refusing what is over the caps. Nothing is decoded: a lying header (a GIF whose
 /// frame declares 65 535 x 65 535, a flood of frames) is refused from a scan of its blocks.
 pub fn probe(bytes: &[u8]) -> Result<Probe, PictureRefused> {
-    if bytes.len() > MAX_INPUT_BYTES {
+    probe_with(bytes, &PICTURE_LIMITS)
+}
+
+/// [`probe`] under `caps`.
+pub fn probe_with(bytes: &[u8], caps: &PictureLimits) -> Result<Probe, PictureRefused> {
+    if bytes.len() > caps.max_input {
         return Err(PictureRefused::TooLarge);
     }
     let format = ::image::guess_format(bytes).map_err(|_| PictureRefused::Format)?;
@@ -208,9 +238,9 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PictureRefused> {
     }
     let animated = frames > 1;
     let cap = if animated {
-        MAX_ANIMATED_SIDE
+        caps.animated_side
     } else {
-        MAX_STILL_SIDE
+        caps.still_side
     };
     if w > cap
         || h > cap
@@ -220,11 +250,11 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, PictureRefused> {
     {
         return Err(PictureRefused::TooManyPixels);
     }
-    if animated && frames > MAX_FRAMES as u64 {
+    if animated && frames > caps.max_frames as u64 {
         return Err(PictureRefused::TooManyFrames);
     }
     let duration = Duration::from_millis(duration_ms);
-    if animated && duration > MAX_DURATION {
+    if animated && duration > caps.max_duration {
         return Err(PictureRefused::TooLong);
     }
     Ok(Probe {
@@ -254,7 +284,7 @@ fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ::image::ImageError> {
 }
 
 /// The limits of a decode of one picture: no side over `w` x `h`, and no allocation over `alloc` bytes.
-fn limits(w: u32, h: u32, alloc: u64) -> Limits {
+pub(crate) fn limits(w: u32, h: u32, alloc: u64) -> Limits {
     let mut l = Limits::default();
     l.max_image_width = Some(w);
     l.max_image_height = Some(h);
@@ -263,19 +293,19 @@ fn limits(w: u32, h: u32, alloc: u64) -> Limits {
 }
 
 /// The allocation a still of up to `w` x `h` may take while it decodes (its RGBA twice over).
-fn still_alloc(w: u32, h: u32) -> u64 {
+pub(crate) fn still_alloc(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h) * 8
 }
 
 /// The allocation an animation of up to `w` x `h` may take while it decodes (a few full canvases: the frame being
 /// drawn, the one before it, the screen).
-fn animated_alloc(w: u32, h: u32) -> u64 {
+pub(crate) fn animated_alloc(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h) * 16
 }
 
 /// The first frame of `bytes` (a still, or an animation's cover) as RGBA, under `limits`, turned as its EXIF orientation
 /// says: the pixels as they are displayed, which is the space a [`Crop`] is in.
-fn decode_rgba(bytes: &[u8], limits: Limits) -> Result<RgbaImage, PictureRefused> {
+pub(crate) fn decode_rgba(bytes: &[u8], limits: Limits) -> Result<RgbaImage, PictureRefused> {
     let bad = |_: ::image::ImageError| PictureRefused::Undecodable;
     let mut decoder = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -291,7 +321,7 @@ fn decode_rgba(bytes: &[u8], limits: Limits) -> Result<RgbaImage, PictureRefused
 
 /// Calls `each` with every frame of the GIF or animated WebP `bytes` (composed to the whole canvas) and its normalised
 /// delay in milliseconds, in order. `each` may stop the walk with an error.
-fn for_each_frame(
+pub(crate) fn for_each_frame(
     bytes: &[u8],
     format: ImageFormat,
     limits: Limits,
@@ -349,7 +379,7 @@ fn encode_still(img: &RgbaImage) -> Result<(Vec<u8>, PictureMime), PictureRefuse
 }
 
 /// `frames` as an endlessly looping GIF.
-fn encode_gif(frames: &[(RgbaImage, u64)]) -> Result<Vec<u8>, PictureRefused> {
+pub(crate) fn encode_gif(frames: &[(RgbaImage, u64)]) -> Result<Vec<u8>, PictureRefused> {
     let fail = |_| PictureRefused::Undecodable;
     let mut out = Vec::new();
     {
@@ -366,7 +396,7 @@ fn encode_gif(frames: &[(RgbaImage, u64)]) -> Result<Vec<u8>, PictureRefused> {
 
 /// Every `k`-th frame of `frames`, each keeping the delays of the frames dropped after it, so the animation lasts as
 /// long as before.
-fn thin(frames: &[(RgbaImage, u64)], k: usize) -> Vec<(RgbaImage, u64)> {
+pub(crate) fn thin(frames: &[(RgbaImage, u64)], k: usize) -> Vec<(RgbaImage, u64)> {
     frames
         .chunks(k)
         .map(|c| (c[0].0.clone(), c.iter().map(|f| f.1).sum()))
@@ -566,7 +596,7 @@ pub struct RgbaFrame {
 }
 
 impl RgbaFrame {
-    fn of(img: RgbaImage) -> Self {
+    pub(crate) fn of(img: RgbaImage) -> Self {
         let (w, h) = img.dimensions();
         Self {
             w,

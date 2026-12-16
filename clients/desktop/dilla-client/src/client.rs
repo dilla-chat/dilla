@@ -587,6 +587,8 @@ pub(crate) struct Inner {
     pictures: Arc<crate::features::avatars::cache::ImageCache>,
     /// The pictures' runtime: wants, records, downloads, the decoded LRU (`features::avatars::runtime`).
     avatars: Arc<crate::features::avatars::runtime::Runtime>,
+    /// The custom emoji's runtime: wants, downloads, the decoded LRU (`features::emoji::runtime`).
+    emoji: Arc<crate::features::emoji::runtime::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -843,6 +845,7 @@ impl Client {
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             pictures: Arc::new(picture_cache),
             avatars: Arc::default(),
+            emoji: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -940,6 +943,8 @@ impl Client {
             crate::features::soundboard::start(&inner);
             // The pictures' housekeeping.
             crate::features::avatars::runtime::start(&inner);
+            // The skin tone and the recent emoji the prefs hold.
+            crate::features::emoji::runtime::start(&inner);
         }
         if !owed {
             let _enter = runtime.enter();
@@ -1492,6 +1497,10 @@ impl Inner {
 
     pub(crate) fn avatars(&self) -> &Arc<crate::features::avatars::runtime::Runtime> {
         &self.avatars
+    }
+
+    pub(crate) fn emoji(&self) -> &Arc<crate::features::emoji::runtime::Runtime> {
+        &self.emoji
     }
 
     pub(crate) fn pictures(&self) -> &Arc<crate::features::avatars::cache::ImageCache> {

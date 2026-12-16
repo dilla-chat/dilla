@@ -890,7 +890,7 @@ pub(crate) fn favourites_changed(inner: &Arc<Inner>) {
     publish_favourites(inner);
 }
 
-async fn core_call<T: Send + 'static>(
+pub(crate) async fn core_call<T: Send + 'static>(
     inner: &Arc<Inner>,
     f: impl FnOnce(&mut dilla_core::client::ClientCore) -> Result<T, dilla_core::client::ClientError>
     + Send
@@ -1112,7 +1112,7 @@ fn own_call(inner: &Arc<Inner>) -> Option<([u8; 16], CommunityId)> {
     Some((call.group_id?, call.community?))
 }
 
-fn observe_upload(inner: &Arc<Inner>, sent_local_ms: u64, resp: &[u8]) {
+pub(crate) fn observe_upload(inner: &Arc<Inner>, sent_local_ms: u64, resp: &[u8]) {
     let recv = Value::decode(resp)
         .ok()
         .and_then(|v| at_least(&v, 3).ok().and_then(|a| a[2].as_uint()));
@@ -1523,6 +1523,8 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
     prefetch(inner);
     // Wire 9: the same catalog holds the server icon.
     crate::features::avatars::runtime::icon_changed(inner, community);
+    // Wire 10: and the custom emoji (read after the kind-3 list was ingested).
+    crate::features::emoji::runtime::catalog_changed(inner, community);
 }
 
 /// An assets group's apply changed `assets.community`'s catalog.
@@ -1903,6 +1905,7 @@ fn forget(inner: &Arc<Inner>, community: CommunityId) {
         .map(|(k, _)| k)
         .collect();
     crate::features::avatars::runtime::community_forgotten(inner, community);
+    crate::features::emoji::runtime::community_forgotten(inner, community);
     let (gone, tombstones) = inner.soundboard().forget_community(community, &keys);
     for k in tombstones {
         tombstone(inner, &k);
