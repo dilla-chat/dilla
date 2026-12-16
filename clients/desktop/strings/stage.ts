@@ -52,15 +52,8 @@ export const stage = {
   'callStage.share.pickerWindows': 'Windows',
   'callStage.share.pickerCancel': 'Cancel',
   'callStage.share.pickerEmpty': 'Nothing to share here',
-  // The desktop's sound section (the picker's "Also share system audio" row): one application's sound, chosen in a
-  // dialog (beta.5 main.ts `dilla:app-audio` copy).
-  'callStage.share.audioAppNote': 'Dilla’s own call audio is excluded.',
-  'callStage.share.appTitle': 'Share application sound',
-  'callStage.share.appChoose': 'Choose the application others will hear',
-  'callStage.share.appNone': 'No playback applications are available. Start audio in the application, then try again.',
-  'callStage.share.appCancel': 'Cancel',
-  // Desktop polish 1 (#37): your own share sends no sound, on its tile and in the sound row; Add sound opens the
-  // application chooser. Where application audio does not exist, only the line, with no action.
+  // Desktop polish 1 (#37): your own share sends no sound, on its tile; Add sound opens "Your share" (its sound
+  // pills). Where application audio does not exist, only the line, with no action.
   'callStage.share.noSound': 'Sharing without sound',
   'callStage.share.addSound': 'Add sound',
   'callStage.share.soundUnsupported': 'This system can’t share an app’s sound',
@@ -89,7 +82,10 @@ export const stage = {
   // The live share's own popover.
   'callStage.share.yours': 'Your share',
   'callStage.share.change': 'Change',
-  'callStage.share.atOnce': 'Changes apply at once.',
+  // share-stop.html: its quality section's heading, a frame rate's segment, and the line under them.
+  'callStage.share.yoursQuality': 'Quality',
+  'callStage.share.fps': '{fps} fps',
+  'callStage.share.estimateAtOnce': '{estimate}. Changes apply at once.',
   // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.

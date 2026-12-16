@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2563] = [
+pub static STRINGS: [(&str, &str); 2560] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -530,17 +530,13 @@ pub static STRINGS: [(&str, &str); 2563] = [
     ("callStage.screenOf", "{name} · screen"),
     ("callStage.screenYours", "Your screen"),
     ("callStage.share.addSound", "Add sound"),
-    ("callStage.share.appCancel", "Cancel"),
-    ("callStage.share.appChoose", "Choose the application others will hear"),
-    ("callStage.share.appNone", "No playback applications are available. Start audio in the application, then try again."),
-    ("callStage.share.appTitle", "Share application sound"),
-    ("callStage.share.atOnce", "Changes apply at once."),
-    ("callStage.share.audioAppNote", "Dilla’s own call audio is excluded."),
     ("callStage.share.change", "Change"),
     ("callStage.share.choose", "Choose what to share"),
     ("callStage.share.continue", "Continue"),
     ("callStage.share.estimate", "About {mbps} Mb/s up"),
+    ("callStage.share.estimateAtOnce", "{estimate}. Changes apply at once."),
     ("callStage.share.estimateHeavy", "About {mbps} Mb/s up · may drop frames on your link"),
+    ("callStage.share.fps", "{fps} fps"),
     ("callStage.share.frameRate", "Frame rate"),
     ("callStage.share.noSound", "Sharing without sound"),
     ("callStage.share.openSettings", "Open System Settings"),
@@ -571,6 +567,7 @@ pub static STRINGS: [(&str, &str); 2563] = [
     ("callStage.share.title", "Share your screen"),
     ("callStage.share.yourScreen", "your screen"),
     ("callStage.share.yours", "Your share"),
+    ("callStage.share.yoursQuality", "Quality"),
     ("callStage.stat.codec", "{codec} {khz}k"),
     ("callStage.stat.frame", "{height}p · {fps} fps"),
     ("callStage.stat.frameAudio", "{height}p · {fps} fps · audio"),
