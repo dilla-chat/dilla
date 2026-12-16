@@ -1,0 +1,105 @@
+name: store submit
+# The hand-run Microsoft Store submission of a published desktop release: what desktop-sign.yml's store-submit job does
+# after publish, for a release that job skipped (store-identity.json's listed was still false) or whose submission
+# failed. Running it is the operator's decision that the app is listed, so it sets STORE_LISTED itself. It takes the
+# tag (desktop-v<x.y.z>-alpha.<n>, validated in the first step and passed only through env), finds that tag's newest
+# successful desktop-sign run on main and its published release, downloads that run's desktop-gpui-win-msix artifact,
+# and checks the file is the one that run's build-win attested (gh attestation verify: signed by main's desktop-sign.yml
+# in exactly that run, on a GitHub-hosted runner). Then, last, scripts/msstore-submit.mjs submits it (it deletes a stale
+# PendingCommit draft and refuses a version at or below the Store's). Re-running is safe for the same reasons. The MSIX
+# artifact lives 30 days. Run by hand on main; the desktop-release environment admits only main. Pinned by
+# checkStoreSubmitWorkflow in scripts/check-ci-workflow.mjs.
+run-name: store submit ${{ inputs.tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published desktop release tag, e.g. desktop-v0.2.0-alpha.41
+        type: string
+        required: true
+permissions: {}
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    # Above msstore-submit.mjs's worst case (WORST_CASE_MS: the upload plus 60 polls) with margin, as desktop-sign's.
+    timeout-minutes: 100
+    environment: desktop-release
+    # id-token: write for the OIDC token Entra exchanges; actions: read for the desktop-sign run and its artifact;
+    # attestations: read for gh attestation verify; contents: read checks the scripts out and reads the release.
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    steps:
+      - name: The tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          re='^desktop-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*)$'
+          if ! [[ "$TAG" =~ $re ]]; then
+            echo "::error title=Microsoft Store::the tag is not a desktop-v<x.y.z>-alpha.<n> release tag"
+            exit 1
+          fi
+          test "$GITHUB_REF" = refs/heads/main
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#desktop-v}" >> "$GITHUB_ENV"
+      - name: The tag's desktop-sign run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow desktop-sign.yml --branch main --limit 200 \
+            --json databaseId,displayTitle,conclusion,createdAt \
+            | jq -r --arg title "desktop sign $TAG" '[.[] | select(.conclusion == "success" and .displayTitle == $title)] | sort_by(.createdAt) | last | .databaseId // empty')"
+          if ! [[ "$run" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error title=Microsoft Store::no successful desktop-sign run for $TAG"
+            exit 1
+          fi
+          echo "desktop-sign run $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Fetch the MSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-gpui-win-msix
+          path: ${{ runner.temp }}/msix
+          run-id: ${{ steps.run.outputs.run }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - name: The MSIX is the one that run built
+        working-directory: ${{ runner.temp }}/msix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.run.outputs.run }}
+        run: |
+          test "$(ls -A | wc -l)" -eq 1
+          test -f "dilla-$VERSION-win-x64.msix"
+          gh attestation verify "dilla-$VERSION-win-x64.msix" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/desktop-sign.yml" --source-ref refs/heads/main \
+            --deny-self-hosted-runners --format json > "$RUNNER_TEMP/attestation.json"
+          jq -e --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/" \
+            'any(.[]; (.verificationResult.signature.certificate.runInvocationURI // "") | startswith($run))' "$RUNNER_TEMP/attestation.json"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .nvmrc
+            scripts/msstore-submit.mjs
+            scripts/msstore-auth.mjs
+            scripts/store-identity.mjs
+            clients/desktop/packaging/windows/store-identity.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Submit to the Microsoft Store
+        env:
+          STORE_LISTED: 'true'
+          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}
+          MS_STORE_CLIENT_ID: ${{ vars.MS_STORE_CLIENT_ID }}
+          MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+          MS_STORE_SELLER_ID: ${{ vars.MS_STORE_SELLER_ID }}
+          MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+        run: node scripts/msstore-submit.mjs --msix "$RUNNER_TEMP/msix/dilla-$VERSION-win-x64.msix"
