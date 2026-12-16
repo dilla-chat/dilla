@@ -193,19 +193,15 @@ pub struct ProcFacts {
     pub prefix: Option<String>,
 }
 
-/// Whether a process named `name` (or running Wine's loader, `wine`) belongs to a Wine or Proton session: Wine itself,
-/// its server, Proton's script or Steam's per-game `reaper`.
-fn wineish(facts: &ProcFacts) -> bool {
-    let name = facts.name.to_ascii_lowercase();
-    facts.wine || name.starts_with("wine") || name.contains("proton") || name == "reaper"
-}
-
 /// The playing application a window owned by `owner` brings, Wine and Proton included (Jonas 2026-12-16):
 /// 1. [`app_of_window`]: the owner or its closest playing descendant.
-/// 2. Else, when the window belongs to Wine or Proton (the owner, or one of its ancestors, is Wine's loader, its server,
-///    Proton or Steam's `reaper`): the first source in `sources` that is itself a Wine process of the same prefix
-///    (`WINEPREFIX`). Wine starts each Windows process apart (a Proton game's are siblings under the container's
-///    launcher, not its children), so a game whose window and sound are in two of them is found here.
+/// 2. Else, only when the owner itself runs Wine's loader ([`ProcFacts::wine`]: its `/proc/<pid>/exe` is `wine`,
+///    `wine64`, `wine-preloader` or `wine64-preloader`) with a `WINEPREFIX` set: the first source in `sources` that is
+///    itself such a Wine process with exactly that prefix. Wine starts each Windows process apart (a Proton game's are
+///    siblings under the container's launcher, not its children), so a game whose window and sound are in two of them
+///    is found here. Process names (`reaper`, `proton`, `wine…`) decide nothing, and a missing prefix never matches a
+///    missing prefix (security review of 74768f35b: a native Steam game under `reaper` must not take a Wine app's
+///    sound).
 ///
 /// The same refusals as [`app_of_window`] hold: nothing for an owner of 0 or 1, Dilla, its tree or its ancestors, and
 /// never a source in Dilla's tree. A native application (a browser, a music player) is never matched by step 2.
@@ -222,28 +218,12 @@ pub fn app_of_wine_window(
     if !owner_allowed(owner, own, &parent_of) {
         return None;
     }
-    let owner_facts = facts(owner)?;
-    let mut wine_session = wineish(&owner_facts);
-    let mut pid = owner_facts.parent;
-    let mut seen = HashSet::from([owner]);
-    for _ in 0..MAX_ANCESTORS {
-        if wine_session {
-            break;
-        }
-        let Some(p) = pid.filter(|&p| p > 1 && seen.insert(p)) else {
-            break;
-        };
-        let Some(f) = facts(p) else { break };
-        wine_session = wineish(&f);
-        pid = f.parent;
-    }
-    if !wine_session {
-        return None;
-    }
+    let owner_facts = facts(owner).filter(|f| f.wine)?;
+    let prefix = owner_facts.prefix.filter(|p| !p.is_empty())?;
     sources
         .iter()
         .filter(|s| s.pid > 1 && !in_tree(s.pid, own, parent_of))
-        .find(|s| facts(s.pid).is_some_and(|f| f.wine && f.prefix == owner_facts.prefix))
+        .find(|s| facts(s.pid).is_some_and(|f| f.wine && f.prefix.as_deref() == Some(&prefix)))
         .cloned()
 }
 
@@ -404,6 +384,11 @@ mod tests {
             70 => p(52, "Main", true, GAME),
             71 => p(52, "PathOfExileSte", true, GAME),
             80 => p(1, "Other.exe", true, Some("/home/x/.wine-other")),
+            // A native Linux Steam game under its own `reaper` (no Wine, no prefix), and Wine apps without a prefix.
+            89 => p(40, "reaper", false, None),
+            90 => p(89, "native_game", false, None),
+            95 => p(1, "Notepad.exe", true, None),
+            97 => p(1, "Wine.exe", true, None),
             100 => p(1, "dilla", false, None),
             110 => p(100, "helper.exe", true, GAME),
             300 => p(1, "firefox", false, None),
@@ -454,6 +439,24 @@ mod tests {
         assert_eq!(wine_pick(100, &[71]), None);
         assert_eq!(wine_pick(999, &[71]), None);
         assert_eq!(wine_pick(0, &[71]), None);
+    }
+
+    /// Security review of 74768f35b: only the owner's own Wine evidence (its loader, and a prefix that is set) opens the
+    /// Wine match. A native Steam game under `reaper` never takes a prefix-less Wine app's sound; two prefix-less Wine
+    /// apps are not one session; two prefixes never cross.
+    #[test]
+    fn a_wine_match_needs_the_window_s_own_wine_prefix() {
+        assert_eq!(wine_pick(90, &[95]), None, "native game under reaper");
+        assert_eq!(wine_pick(90, &[71, 95]), None);
+        assert_eq!(
+            wine_pick(97, &[95]),
+            None,
+            "no prefix never matches no prefix"
+        );
+        assert_eq!(wine_pick(80, &[71]), None, "another prefix");
+        assert_eq!(wine_pick(70, &[80, 95]), None);
+        // The Proton game still finds its sound.
+        assert_eq!(wine_pick(70, &[95, 80, 71]), Some(71));
     }
 
     #[test]
