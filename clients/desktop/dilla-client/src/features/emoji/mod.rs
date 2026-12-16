@@ -48,8 +48,15 @@ impl EmojiError {
     pub fn key(&self) -> &'static str {
         match self {
             Self::Offline => "emoji.error.offline",
-            Self::Refused(r) => r.key(),
-            Self::BadName => "emoji.error.name",
+            Self::Refused(r) => match r {
+                PictureRefused::Format | PictureRefused::Undecodable => "emoji.error.format",
+                PictureRefused::TooLarge => "emoji.error.tooLarge",
+                PictureRefused::TooManyPixels => "emoji.error.pixels",
+                PictureRefused::TooManyFrames => "emoji.error.frames",
+                PictureRefused::TooLong => "emoji.error.long",
+                PictureRefused::AnimatedTooLarge => "emoji.error.animatedTooLarge",
+            },
+            Self::BadName => "emoji.error.badName",
             Self::Taken => "emoji.error.taken",
             Self::Limit => "emoji.error.limit",
             Self::Forbidden => "emoji.error.forbidden",
@@ -106,7 +113,7 @@ impl Emoji {
         })
     }
 
-    /// Removes emoji `id` from `community` (its uploader, or a holder of Manage server): the remove hint is sealed and
+    /// Removes emoji `id` from `community` (a holder of Manage server): the remove hint is sealed and
     /// the blob's reference deleted.
     pub fn remove(
         &self,

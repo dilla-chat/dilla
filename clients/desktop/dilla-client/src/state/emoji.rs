@@ -41,7 +41,7 @@ pub struct CustomEmoji {
     /// The name as it is shown and typed: `name`, or `name~N` for the Nth emoji whose case-folded name an earlier one has.
     pub shown: String,
     pub animated: bool,
-    /// The account that added it ("Remove" shows to it and to holders of Manage server).
+    /// The account that added it (only holders of Manage server remove an emoji).
     pub uploader: UserId,
     /// The `blob_id` of its picture once its bytes are held here (what `picture` is asked with); `None` until then, and
     /// for a bad one.

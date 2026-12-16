@@ -917,3 +917,29 @@ async fn no_log_line_names_emoji() {
         assert!(!shown.contains(id.as_str()), "{shown}");
     }
 }
+
+#[test]
+fn error_keys_are_the_plans_strings() {
+    use PictureRefused::*;
+    let cases = [
+        (EmojiError::Offline, "emoji.error.offline"),
+        (EmojiError::BadName, "emoji.error.badName"),
+        (EmojiError::Taken, "emoji.error.taken"),
+        (EmojiError::Limit, "emoji.error.limit"),
+        (EmojiError::Forbidden, "emoji.error.forbidden"),
+        (EmojiError::Failed, "emoji.error.failed"),
+        (EmojiError::Refused(Format), "emoji.error.format"),
+        (EmojiError::Refused(Undecodable), "emoji.error.format"),
+        (EmojiError::Refused(TooLarge), "emoji.error.tooLarge"),
+        (EmojiError::Refused(TooManyPixels), "emoji.error.pixels"),
+        (EmojiError::Refused(TooManyFrames), "emoji.error.frames"),
+        (EmojiError::Refused(TooLong), "emoji.error.long"),
+        (
+            EmojiError::Refused(AnimatedTooLarge),
+            "emoji.error.animatedTooLarge",
+        ),
+    ];
+    for (e, key) in cases {
+        assert_eq!(e.key(), key, "{e:?}");
+    }
+}
