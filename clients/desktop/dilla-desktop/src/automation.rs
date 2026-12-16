@@ -2295,6 +2295,7 @@ mod tests {
                         user: None,
                         channel: None,
                     },
+                    &crate::screens::messages::markdown::no_emoji,
                 );
                 let laid = crate::screens::messages::body::layout(&parts, 80., gpui::white());
                 div()

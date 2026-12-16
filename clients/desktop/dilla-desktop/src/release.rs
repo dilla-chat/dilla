@@ -32,6 +32,7 @@ pub fn release_client(client: &Rc<Client>, cx: &mut App) {
     }
     screens::voice::release(client, cx);
     screens::avatars::release(client, cx);
+    screens::emoji_images::release(client, cx);
     screens::bot_admin::player::release(client, cx);
     screens::attachments::ui::release(client, cx);
     screens::webhook_avatar::release(client, cx);

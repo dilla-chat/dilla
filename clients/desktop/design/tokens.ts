@@ -232,6 +232,8 @@ export const structural = {
    * bar, a pressed toggle's underline) can never swallow the ring — and so
    * the Windows forced-colors indicator survives.
    */
+  /** Custom emoji (2026-12-16): inline in a message, in a reaction chip, in the picker. */
+  emoji: { inline: '20px', chip: '16px', picker: '28px' },
   focusRing: '2px solid var(--accent)',
   motion: { toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '380ms',
     // Voice panel (2026-12-12): the exit, the rows' delay/stagger/fade/exit, the bars' pulse and stagger, and the hairline line.

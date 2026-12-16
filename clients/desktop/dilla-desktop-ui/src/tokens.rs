@@ -347,6 +347,18 @@ pub mod layout {
     pub const CROP_GAP: Pixels = px(12.0);
 }
 
+/// Custom emoji sizes (`--emoji-<name>`): inline in a message, in a reaction chip, in the picker.
+pub mod emoji {
+    use gpui::{Pixels, px};
+
+    /// `--emoji-inline`: 20px
+    pub const INLINE: Pixels = px(20.0);
+    /// `--emoji-chip`: 16px
+    pub const CHIP: Pixels = px(16.0);
+    /// `--emoji-picker`: 28px
+    pub const PICKER: Pixels = px(28.0);
+}
+
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
 pub mod font {
     use gpui::FontWeight;

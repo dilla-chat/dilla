@@ -19,6 +19,8 @@ use crate::features::avatars::{Picture, PictureRefused};
 use crate::state::CommunityId;
 use crate::state::emoji::RecentEntry;
 
+/// The core's token grammar (`<:name:id>`), so a screen reads a message with the one parser the envelope checks with.
+pub use dilla_core::envelope::{EmojiToken, parse_token};
 pub use image::{
     EMOJI_OUT, MAX_EMOJI_DURATION, MAX_EMOJI_FRAMES, MAX_EMOJI_INPUT, MAX_EMOJI_PLAIN,
     MAX_EMOJI_SIDE_IN, MAX_EMOJI_STORED, ProcessedEmoji, default_name, gif_budget, process_emoji,

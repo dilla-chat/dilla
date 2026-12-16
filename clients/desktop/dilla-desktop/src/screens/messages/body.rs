@@ -11,22 +11,28 @@
 //!
 //! Em is drawn upright: the embedded mono family has no italic face.
 
-use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    StatefulInteractiveElement as _, Styled, div, px,
+};
 
 use dilla_desktop_ui::text::{
     Face, MONO_ADVANCE, ascent_descent, char_advance, chromium_baseline, line, line_height,
     mono_covers, text_advance,
 };
-use dilla_desktop_ui::tokens::{color, font, motion as token, radius, text};
+use dilla_desktop_ui::tokens::{color, emoji, font, motion as token, radius, text};
 
+use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::cache::{Lru, Shared};
 use super::highlight::{TokenKind, highlight_cached};
 use super::links::{self, Acts};
-use super::markdown::{Body, Pill};
+use super::markdown::{Body, EmojiRef, Fallback, Pill};
 use super::selection::{GlyphRun, TextMap, glyph_offsets, selection_rects};
+use crate::screens::emoji_images;
 use crate::screens::messages::css::len;
 use crate::strings::{t, tf};
 
@@ -81,6 +87,10 @@ struct Style {
     pill: Option<PillStyle>,
     /// The link this span is, by its number in the body (live bug T11).
     link: Option<u16>,
+    /// The spoiler this span is in: its place among the body's and whether it is hidden (nothing of it is drawn).
+    spoiler: Option<(u16, bool)>,
+    /// A custom emoji drawn as `:name:`: why, for its tooltip.
+    tip: Option<Fallback>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,7 +112,14 @@ impl Style {
             underline: false,
             pill: None,
             link: None,
+            spoiler: None,
+            tip: None,
         }
+    }
+
+    /// Whether the span is in a spoiler that has not been revealed.
+    fn hidden(&self) -> bool {
+        matches!(self.spoiler, Some((_, true)))
     }
 }
 
@@ -111,6 +128,11 @@ enum Cell {
     Ch(char, u16),
     /// Padding inside a span (left or right), in px.
     Pad(f32, u16),
+    /// A char that takes no room and draws nothing but is in the copy text: a spoiler's `||`, a custom emoji's `:name:`.
+    Mark(char, u16),
+    /// A custom emoji's picture (the flow's `emojis`), one inline box wide. It is no char of the copy text: the `Mark`s after
+    /// it are its `:name:`.
+    Emoji(usize, u16),
     Break,
 }
 
@@ -124,6 +146,8 @@ struct Flow {
     names: Vec<gpui::SharedString>,
     /// The links that are `<#id>` pills, by their number, and the channel each opens.
     channels: Vec<(u16, dilla_client::state::ChannelId)>,
+    /// The custom emoji with a picture slot in this flow, by [`Cell::Emoji`]'s number.
+    emojis: Vec<EmojiRef>,
     /// The flow's base font size and the height of its lines (a heading's are its own).
     size: f32,
     lh: f32,
@@ -138,6 +162,7 @@ impl Flow {
             hrefs: Vec::new(),
             names: Vec::new(),
             channels: Vec::new(),
+            emojis: Vec::new(),
             size: body_size(),
             lh: body_line(),
         }
@@ -205,14 +230,23 @@ impl Flow {
         }
     }
 
+    /// Chars of the copy text that take no room and draw nothing, in a style of their own (so the glyphs on either side of
+    /// them keep their runs).
+    fn marks(&mut self, s: &str, style: Style) {
+        let st = self.style(style);
+        for c in s.chars() {
+            self.cells.push(Cell::Mark(c, st));
+        }
+    }
+
     /// The flow's text as copied: its chars, a line break as `\n`, padding as nothing.
     fn plain(&self) -> String {
         self.cells
             .iter()
             .filter_map(|c| match c {
-                Cell::Ch(ch, _) => Some(*ch),
+                Cell::Ch(ch, _) | Cell::Mark(ch, _) => Some(*ch),
                 Cell::Break => Some('\n'),
-                Cell::Pad(..) => None,
+                Cell::Pad(..) | Cell::Emoji(..) => None,
             })
             .collect()
     }
@@ -223,7 +257,7 @@ impl Flow {
         let mut out = Vec::with_capacity(self.cells.len() + 1);
         for c in &self.cells {
             out.push(at);
-            at += usize::from(!matches!(c, Cell::Pad(..)));
+            at += usize::from(!matches!(c, Cell::Pad(..) | Cell::Emoji(..)));
         }
         out.push(at);
         out
@@ -257,7 +291,11 @@ impl Flow {
                     out.push(w);
                     i += 1;
                 }
-                Cell::Break => {
+                Cell::Emoji(..) => {
+                    out.push(f32::from(emoji::INLINE));
+                    i += 1;
+                }
+                Cell::Mark(..) | Cell::Break => {
                     out.push(0.0);
                     i += 1;
                 }
@@ -265,6 +303,25 @@ impl Flow {
         }
         out
     }
+}
+
+thread_local! {
+    /// The spoilers of the body being laid out that have been revealed (`Acts::revealed`): none when it is only measured, so
+    /// every spoiler is hidden (its box is as wide either way, and a hidden one holds no link).
+    static REVEALED: std::cell::RefCell<Rc<HashSet<u16>>> = std::cell::RefCell::new(Rc::default());
+}
+
+/// Whether spoiler `index` of the body being laid out has been revealed.
+fn is_revealed(index: u16) -> bool {
+    REVEALED.with(|r| r.borrow().contains(&index))
+}
+
+/// Runs `f` (a body's layout) with the spoilers `revealed` shown.
+fn with_revealed<T>(revealed: Rc<HashSet<u16>>, f: impl FnOnce() -> T) -> T {
+    let before = REVEALED.with(|r| std::mem::replace(&mut *r.borrow_mut(), revealed));
+    let out = f();
+    REVEALED.with(|r| *r.borrow_mut() = before);
+    out
 }
 
 /// Adds `parts` to `flow` in `base` (inherited) style. Quotes are blocks and handled by the caller.
@@ -302,9 +359,44 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.text(s, st);
                 flow.cells.push(Cell::Pad(CODE_PAD, st));
             }
+            Body::Spoiler { index, children } => {
+                // Revealed or not, the copy text keeps the markers: a copied spoiler pastes as one.
+                let hidden = !is_revealed(*index);
+                flow.marks("||", base);
+                add_inline(
+                    flow,
+                    children,
+                    Style {
+                        spoiler: Some((*index, hidden)),
+                        // A hidden link is not a link: it takes no press and no tab stop until the spoiler is revealed.
+                        link: if hidden { None } else { base.link },
+                        ..base
+                    },
+                );
+                flow.marks("||", base);
+            }
+            Body::Emoji(e) => match e.fallback {
+                Some(why) => {
+                    let st = flow.style(Style {
+                        color: color::FG_3,
+                        tip: Some(why),
+                        ..base
+                    });
+                    flow.text(&e.shown, st);
+                }
+                None => {
+                    // Its own style: the picture and the `:name:` after it are one run.
+                    let st = flow.style(base);
+                    flow.cells.push(Cell::Emoji(flow.emojis.len(), st));
+                    flow.emojis.push(e.clone());
+                    for c in format!(":{}:", e.shown).chars() {
+                        flow.cells.push(Cell::Mark(c, st));
+                    }
+                }
+            },
             Body::Link { href } => {
                 // Past the index limit a link is plain text, never another link's number.
-                let link = flow.next_link();
+                let link = flow.next_link().filter(|_| !base.hidden());
                 if link.is_some() {
                     flow.hrefs.push(href.clone().into());
                     flow.names.push(href.clone().into());
@@ -324,7 +416,7 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 let link = if base.link.is_some() {
                     base.link
                 } else {
-                    pill.channel.and_then(|channel| {
+                    pill.channel.filter(|_| !base.hidden()).and_then(|channel| {
                         let link = flow.next_link()?;
                         flow.hrefs.push(links::channel_href(channel));
                         flow.names.push(channel_name(pill).into());
@@ -344,7 +436,7 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(MENTION_PAD, st));
             }
             Body::NamedLink { href, text, host } => {
-                let link = flow.next_link();
+                let link = flow.next_link().filter(|_| !base.hidden());
                 if link.is_some() {
                     flow.hrefs.push(href.clone().into());
                     flow.names.push(
@@ -610,7 +702,7 @@ fn draw_line(
     lh: f32,
     group: u64,
     acts: Option<&Acts>,
-    frags: &mut std::collections::HashMap<u16, usize>,
+    frags: &mut std::collections::HashMap<(bool, u16), usize>,
     mut map: Option<LineMap<'_>>,
 ) {
     // Trailing spaces hang: nothing is drawn for them.
@@ -622,12 +714,39 @@ fn draw_line(
     let cells = &cells[..end];
     let parent_baseline = top + chromium_baseline(Face::Mono, flow.size, lh);
     let mut x = x0;
+    let style_of = |c: &Cell| match c {
+        Cell::Ch(_, s) | Cell::Pad(_, s) | Cell::Mark(_, s) | Cell::Emoji(_, s) => Some(*s),
+        Cell::Break => None,
+    };
+    // A hidden spoiler is one block over its cells on this line, whatever styles they hold, and its press area.
+    let hidden_at = |c: &Cell| {
+        style_of(c)
+            .and_then(|s| flow.styles[usize::from(s)].spoiler)
+            .filter(|(_, hidden)| *hidden)
+            .map(|(index, _)| index)
+    };
+    let mut at = x0;
+    let mut k = 0;
+    while k < cells.len() {
+        let Some(index) = hidden_at(&cells[k]) else {
+            at += widths[k];
+            k += 1;
+            continue;
+        };
+        let from = at;
+        while k < cells.len() && hidden_at(&cells[k]) == Some(index) {
+            at += widths[k];
+            k += 1;
+        }
+        out.push(spoiler_block(from, top, at - from, lh));
+        if let Some(acts) = acts {
+            let frag = frags.entry((true, index)).or_insert(0);
+            out.push(acts.spoiler_hit(index, *frag, from, top, at - from, lh));
+            *frag += 1;
+        }
+    }
     let mut i = 0;
     while i < cells.len() {
-        let style_of = |c: &Cell| match c {
-            Cell::Ch(_, s) | Cell::Pad(_, s) => Some(*s),
-            Cell::Break => None,
-        };
         let s = style_of(&cells[i]).unwrap_or(0);
         let mut j = i;
         while j < cells.len() && style_of(&cells[j]) == Some(s) {
@@ -650,7 +769,8 @@ fn draw_line(
         let sz = st.size;
         let (ascent, descent) = ascent_descent(Face::Mono, sz);
         // The span's box: the font's content area around the shared baseline.
-        if st.code {
+        let shown_text = !st.hidden();
+        if st.code && shown_text {
             out.push(frame(
                 x,
                 parent_baseline - ascent - 1.0,
@@ -658,7 +778,7 @@ fn draw_line(
                 ascent + descent + 2.0,
             ));
         }
-        if let Some(kind) = st.pill {
+        if let Some(kind) = st.pill.filter(|_| shown_text) {
             out.push(pill_box(
                 kind,
                 x,
@@ -669,7 +789,7 @@ fn draw_line(
         }
         let own_lh = line_height(gpui::px(sz), 1.55);
         let shown = || line(text.clone(), px(sz), own_lh, st.color).weight(st.weight);
-        if let Some(m) = map.as_mut() {
+        if let Some(m) = map.as_mut().filter(|_| shown_text) {
             let len = text.chars().count();
             if len > 0 {
                 let run = GlyphRun {
@@ -691,11 +811,27 @@ fn draw_line(
                 m.runs.push(run);
             }
         }
-        if !text.is_empty() {
+        if !text.is_empty() && shown_text {
             let own_top = parent_baseline - chromium_baseline(Face::Mono, sz, own_lh);
             out.push(shown().group(group).exact(x + pad_left, own_top));
         }
-        if st.underline {
+        if let Some(Cell::Emoji(k, _)) = run.iter().find(|c| matches!(c, Cell::Emoji(..)))
+            && shown_text
+            && let Some(e) = flow.emojis.get(*k)
+        {
+            let side = f32::from(emoji::INLINE);
+            out.push(emoji_images::inline(
+                e,
+                x,
+                top + (lh - side) / 2.0,
+                side,
+                acts.map(Acts::row_key),
+            ));
+        }
+        if let (Some(why), true) = (st.tip, shown_text) {
+            out.push(emoji_tip(why, x, top, width, lh));
+        }
+        if st.underline && shown_text {
             out.push(rule(
                 x,
                 // `text-underline-offset: 0.15em` from the baseline (MessageRow.css `.d-link`); 1px thick.
@@ -704,7 +840,7 @@ fn draw_line(
                 color_of(st),
             ));
         }
-        if st.strike {
+        if st.strike && shown_text {
             out.push(rule(
                 x,
                 // Blink puts a line-through a third of the ascent above the baseline.
@@ -715,7 +851,7 @@ fn draw_line(
         }
         // Live bug T11: the link's press area over its part on this line, a line tall (a wrapped link has one a line).
         if let (Some(link), Some(acts)) = (st.link, acts) {
-            let frag = frags.entry(link).or_insert(0);
+            let frag = frags.entry((false, link)).or_insert(0);
             out.push(acts.hit(
                 usize::from(link),
                 *frag,
@@ -735,7 +871,7 @@ fn draw_line(
     if let (Some(m), true) = (map, hung > 0) {
         m.runs.push(GlyphRun {
             start: m.at[end],
-            len: hung,
+            len: m.at[end + hung] - m.at[end],
             x,
             top,
             height: lh,
@@ -748,6 +884,41 @@ fn draw_line(
 
 fn color_of(st: Style) -> Hsla {
     st.color
+}
+
+/// A hidden spoiler's block over `width` px of one line: `color::SURFACE_HI`, `radius::SM`, a pixel in from the line's edges so
+/// the blocks of two lines do not touch.
+fn spoiler_block(x: f32, top: f32, width: f32, lh: f32) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(top + 1.0))
+        .w(px(width))
+        .h(px((lh - 2.0).max(1.0)))
+        .rounded(radius::SM)
+        .bg(color::SURFACE_HI)
+        .into_any_element()
+}
+
+/// The tooltip of a custom emoji drawn as `:name:`, over its text: why it is not a picture.
+fn emoji_tip(why: Fallback, x: f32, top: f32, width: f32, lh: f32) -> AnyElement {
+    let label = t(match why {
+        Fallback::Elsewhere => "emoji.fallback.elsewhere",
+        Fallback::Removed => "emoji.fallback.removed",
+    });
+    div()
+        .id(ElementId::NamedInteger(
+            "emoji-tip".into(),
+            u64::from(x.to_bits()) << 32 | u64::from(top.to_bits()),
+        ))
+        .debug_selector(|| "message-emoji-tip".to_owned())
+        .absolute()
+        .left(px(x))
+        .top(px(top))
+        .w(px(width))
+        .h(px(lh))
+        .tooltip(dilla_desktop_ui::components::tooltip::tooltip(label, &[]))
+        .into_any_element()
 }
 
 fn rule(x: f32, top: f32, width: f32, c: Hsla) -> AnyElement {
@@ -1328,6 +1499,15 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
                 lead(out, after_block, false);
                 out.push_str(&channel_name(pill));
             }
+            Body::Emoji(e) => {
+                lead(out, after_block, false);
+                out.push_str(&e.spoken());
+            }
+            // Revealed or not, a spoiler is read as one word: the reader's own reveal is the screen's, not the speech's.
+            Body::Spoiler { .. } => {
+                lead(out, after_block, false);
+                out.push_str(t("emoji.spoiler"));
+            }
             Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
                 speak(c, out, after_block);
             }
@@ -1690,6 +1870,15 @@ fn content_key(parts: &[Body], out: &mut String) {
                 text('u', pill.user.as_deref().unwrap_or(""), out);
                 let _ = write!(out, "c{:?}", pill.channel.map(|c| c.0));
             }
+            Body::Emoji(e) => {
+                text('j', &e.shown, out);
+                let _ = write!(out, "{:?}", e.fallback);
+            }
+            Body::Spoiler { index, children } => {
+                let _ = write!(out, "X{index}:{}(", children.len());
+                content_key(children, out);
+                out.push(')');
+            }
             Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
                 let tag = match p {
                     Body::Strong(_) => 'S',
@@ -1787,6 +1976,22 @@ pub fn copy_text(parts: &[Body]) -> String {
 /// [`layout_entering`] that also draws `selected` (a char range of the copy text) as a fill of its colour behind the
 /// glyphs, and returns the copy text with where its glyphs are.
 pub fn layout_selecting(
+    parts: &[Body],
+    width: f32,
+    fg: Hsla,
+    y0: f32,
+    entered: Option<std::time::Duration>,
+    acts: Option<(&Acts, &gpui::App)>,
+    selected: Option<(Range<usize>, Hsla)>,
+) -> Laid {
+    // The spoilers the row has revealed are shown; a body only measured has every spoiler hidden.
+    let revealed = acts.map(|(a, _)| a.revealed()).unwrap_or_default();
+    with_revealed(revealed, || {
+        layout_selecting_in(parts, width, fg, y0, entered, acts, selected)
+    })
+}
+
+fn layout_selecting_in(
     parts: &[Body],
     width: f32,
     fg: Hsla,
@@ -1942,13 +2147,17 @@ mod tests {
     }
 
     fn parts(s: &str) -> Vec<Body> {
-        parse_markdown(s, &|t| Pill {
-            label: format!("@{}", &t[..t.len().min(3)]),
-            me: false,
-            broadcast: false,
-            user: None,
-            channel: None,
-        })
+        parse_markdown(
+            s,
+            &|t| Pill {
+                label: format!("@{}", &t[..t.len().min(3)]),
+                me: false,
+                broadcast: false,
+                user: None,
+                channel: None,
+            },
+            &crate::screens::messages::markdown::no_emoji,
+        )
     }
 
     fn lines_of(s: &str, width: f32) -> usize {
@@ -2177,7 +2386,10 @@ mod tests {
         let mut out = Vec::new();
         let mut d = Draw::new(None);
         layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
-        assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
+        assert_eq!(
+            d.links,
+            crate::screens::messages::links::hrefs(&body, &Default::default()).len()
+        );
         assert_eq!(d.links, 8);
     }
 
@@ -2208,7 +2420,10 @@ mod tests {
         let mut out = Vec::new();
         let mut d = Draw::new(None);
         layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
-        assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
+        assert_eq!(
+            d.links,
+            crate::screens::messages::links::hrefs(&body, &Default::default()).len()
+        );
         assert_eq!(d.links, 2);
     }
 
@@ -2519,5 +2734,129 @@ mod tests {
         });
         // The break comes after the 4th wide glyph (cells 0..6) and its hung space.
         assert_eq!(lines, [0..7, 7..11]);
+    }
+}
+
+/// Spoilers and custom emoji in a laid body (Task 5).
+#[cfg(test)]
+mod spoiler_body_tests {
+    use super::*;
+    use crate::screens::messages::markdown::{EmojiRef, parse_markdown};
+
+    const ID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    fn pill(t: &str) -> Pill {
+        Pill {
+            label: t.to_owned(),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: None,
+        }
+    }
+
+    /// `ID` is the community's "party"; any other token is another server's.
+    fn emoji(name: &str, id: &str) -> EmojiRef {
+        if id == ID {
+            EmojiRef {
+                id: [0x5a; 16],
+                shown: "party".into(),
+                picture: None,
+                fallback: None,
+            }
+        } else {
+            EmojiRef::fallback([0; 16], name, Fallback::Elsewhere)
+        }
+    }
+
+    fn parts(s: &str) -> Vec<Body> {
+        parse_markdown(s, &pill, &emoji)
+    }
+
+    /// The chars of the copy text some glyph run draws.
+    fn drawn(laid: &Laid) -> std::collections::BTreeSet<usize> {
+        laid.map
+            .runs
+            .iter()
+            .filter(|r| r.advance > 0.0)
+            .flat_map(|r| r.start..r.start + r.len)
+            .collect()
+    }
+
+    #[test]
+    fn a_hidden_spoiler_draws_no_glyph_and_copies_with_its_markers() {
+        let body = parts("a ||secret|| b");
+        assert_eq!(copy_text(&body), "a ||secret|| b", "Copy keeps the markers");
+        let laid = layout(&body, 600.0, color::FG_BODY);
+        let drawn = drawn(&laid);
+        for at in 4..10 {
+            assert!(!drawn.contains(&at), "char {at} of the secret is drawn");
+        }
+        for at in [0, 1, 12, 13] {
+            assert!(drawn.contains(&at), "char {at} outside it is drawn");
+        }
+        assert_eq!(speak_of(&body), "a spoiler b");
+    }
+
+    fn speak_of(parts: &[Body]) -> String {
+        spoken(parts)
+    }
+
+    #[test]
+    fn a_revealed_spoiler_draws_its_glyphs_in_the_same_box() {
+        let body = parts("a ||secret|| b");
+        let hidden = layout(&body, 600.0, color::FG_BODY);
+        let shown = with_revealed(Rc::new(HashSet::from([0])), || {
+            layout_selecting_in(&body, 600.0, color::FG_BODY, 0.0, None, None, None)
+        });
+        assert_eq!(hidden.height, shown.height);
+        assert_eq!(hidden.map.text, shown.map.text);
+        assert!((4..10).all(|at| drawn(&shown).contains(&at)));
+        assert!(
+            hidden.elements.len() > shown.elements.len() - 3,
+            "a block took the glyphs' place"
+        );
+    }
+
+    #[test]
+    fn an_emoji_is_one_box_wide_and_reads_as_its_name() {
+        let resolved = parts(&format!("a <:zzz:{ID}> b"));
+        assert_eq!(copy_text(&resolved), "a :party: b");
+        assert_eq!(spoken(&resolved), "a :party: b");
+        let side = f32::from(emoji::INLINE);
+        let mut flow = Flow::new(0);
+        add_inline(&mut flow, &resolved, Style::base(color::FG));
+        let widths = flow.widths();
+        let advance = body_size() * MONO_ADVANCE;
+        assert!(
+            (widths.iter().sum::<f32>() - (4.0 * advance + side)).abs() < 0.01,
+            "`a ` and ` b` and the box"
+        );
+        // Another server's is its `:name:` in FG_3, tooltip and all.
+        let other = parts("<:zzz:6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b>");
+        assert_eq!(copy_text(&other), ":zzz:");
+        let mut flow = Flow::new(0);
+        add_inline(&mut flow, &other, Style::base(color::FG));
+        assert!(
+            flow.styles
+                .iter()
+                .any(|s| s.tip == Some(Fallback::Elsewhere) && s.color == color::FG_3)
+        );
+    }
+
+    #[test]
+    fn a_hidden_link_registers_nothing_and_a_revealed_one_does() {
+        let body = parts("||https://x.example/||");
+        let mut flow = Flow::new(0);
+        add_inline(&mut flow, &body, Style::base(color::FG));
+        assert!(flow.hrefs.is_empty());
+        let shown = with_revealed(Rc::new(HashSet::from([0])), || {
+            let mut flow = Flow::new(0);
+            add_inline(&mut flow, &body, Style::base(color::FG));
+            flow.hrefs.len()
+        });
+        assert_eq!(shown, 1);
+        assert!(links::hrefs(&body, &HashSet::new()).is_empty());
+        assert_eq!(links::hrefs(&body, &HashSet::from([0])).len(), 1);
     }
 }

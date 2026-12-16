@@ -158,7 +158,13 @@ fn a_body_is_drawn_from_its_markdown() {
         user: None,
         channel: None,
     };
-    let body_of = |s: &str| parse_markdown(s, &pill);
+    let body_of = |s: &str| {
+        parse_markdown(
+            s,
+            &pill,
+            &dilla_desktop::screens::messages::markdown::no_emoji,
+        )
+    };
     assert!(matches!(&body_of("**x**")[0], Body::Strong(_)));
     assert!(matches!(&body_of("`<@everyone>`")[0], Body::Code(c) if c == "<@everyone>"));
     assert!(matches!(&body_of("hi <@everyone>")[1], Body::Mention(p) if p.label == "@eve"));
@@ -968,5 +974,80 @@ mod live {
         })
         .await;
         assert_eq!(composing::blocked_at(&s, &ch, expires - 60), None);
+    }
+}
+
+/// Task 5: a hidden spoiler is revealed by a click, and by Enter on its tab stop (`messages/spoilers`: m1 holds one, m2
+/// another server's emoji).
+#[cfg(feature = "automation")]
+mod spoiler_automation {
+    use std::path::Path;
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use dilla_desktop::screens::messages::ui;
+
+    fn app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        use dilla_desktop::app::{AppView, Launch};
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/messages/spoilers.json");
+        let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the fixture loads");
+        cx.update(dilla_desktop::install);
+        let (_app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    #[gpui::test]
+    fn spoiler_reveals_on_click_and_enter(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let hit = vcx
+            .debug_bounds("message-spoiler-m1-0-0")
+            .expect("a hidden spoiler has a press area");
+        vcx.simulate_click(hit.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("message-spoiler-m1-0-0").is_none(),
+            "a click revealed it"
+        );
+    }
+
+    #[gpui::test]
+    fn spoiler_reveals_from_the_keyboard(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let hit = vcx
+            .debug_bounds("message-spoiler-m1-0-0")
+            .expect("a hidden spoiler has a press area");
+        // Take the row, then Tab to the spoiler and press Enter.
+        vcx.simulate_click(
+            gpui::point(hit.origin.x - gpui::px(14.0), hit.center().y),
+            Modifiers::none(),
+        );
+        let focused = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                ui::handle(window, cx)
+                    .and_then(|ui| ui.read(cx).links.spoiler_focused("m1", window))
+            })
+        };
+        let mut presses = 0;
+        while focused(vcx).is_none() && presses < 8 {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            presses += 1;
+        }
+        assert_eq!(focused(vcx), Some(0), "Tab reaches the hidden spoiler");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("message-spoiler-m1-0-0").is_none());
+    }
+
+    #[gpui::test]
+    fn custom_emoji_fallback_has_its_tooltip(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let tip = vcx
+            .debug_bounds("message-emoji-tip")
+            .expect("another server's emoji is `:name:` with a tooltip target");
+        assert!(tip.size.width > gpui::px(0.0));
     }
 }

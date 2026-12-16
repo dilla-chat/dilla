@@ -1530,6 +1530,7 @@ impl Render for ShellView {
         let wid = window.window_handle().window_id();
         if let Some(client) = &self.client {
             super::avatars::serve(client, wid, &state, cx);
+            super::emoji_images::serve(client, wid, cx);
         }
         // An open DM is drawn with the channel's log, header and composer (Task 9's views on the DM's id, 13): a channel
         // record of no server, named as the DM is.

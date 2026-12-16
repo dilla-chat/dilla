@@ -9,7 +9,7 @@
 //! neither the focus nor the press.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -72,6 +72,8 @@ pub struct LinkUi {
     cards: HashMap<String, Vec<FocusHandle>>,
     /// Each row's scrolling tables' focus stop and scroll position, in the body's order, by the row's key.
     tables: HashMap<String, Vec<TableState>>,
+    /// Each row's spoilers' focus handles by their place among the row's spoilers (a hidden one is a tab stop).
+    spoilers: HashMap<String, Vec<FocusHandle>>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -84,6 +86,7 @@ impl LinkUi {
         self.focus.retain(|k, _| order.contains(k));
         self.cards.retain(|k, _| order.contains(k));
         self.tables.retain(|k, _| order.contains(k));
+        self.spoilers.retain(|k, _| order.contains(k));
         if self.menu.as_ref().is_some_and(|m| !order.contains(&m.row)) {
             self.menu = None;
         }
@@ -108,6 +111,24 @@ impl LinkUi {
             .get(row)?
             .iter()
             .position(|h| h.is_focused(window))
+    }
+
+    /// Which of row `row`'s spoilers holds the focus.
+    pub fn spoiler_focused(&self, row: &str, window: &Window) -> Option<usize> {
+        self.spoilers
+            .get(row)?
+            .iter()
+            .position(|h| h.is_focused(window))
+    }
+
+    /// Row `row` draws `n` spoilers: their focus handles (made on first use).
+    fn row_spoilers(&mut self, row: &str, n: usize, cx: &mut App) -> Vec<FocusHandle> {
+        let handles = self.spoilers.entry(row.to_owned()).or_default();
+        while handles.len() < n {
+            handles.push(cx.focus_handle());
+        }
+        handles.truncate(n);
+        handles.clone()
     }
 
     /// Which of row `row`'s tables holds the focus.
@@ -216,11 +237,18 @@ pub(crate) fn open_channel(ui: &Entity<MessageUi>, channel: ChannelId, cx: &mut 
 }
 
 /// The addresses of the links `parts` hold, in reading order (quotes and formatting included). A `<#id>` pill that
-/// opens its channel is one of them ([`channel_href`]): it is pressed and reached by Tab as a link is.
-pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
-    fn walk(parts: &[Body], out: &mut Vec<SharedString>) {
+/// opens its channel is one of them ([`channel_href`]): it is pressed and reached by Tab as a link is. A link in a spoiler
+/// is one only once the spoiler is revealed (`revealed` holds the places of the revealed ones): while it is hidden it
+/// takes no press and no tab stop.
+pub fn hrefs(parts: &[Body], revealed: &HashSet<u16>) -> Vec<SharedString> {
+    fn walk(parts: &[Body], revealed: &HashSet<u16>, out: &mut Vec<SharedString>) {
         for p in parts {
             match p {
+                Body::Spoiler { index, children } => {
+                    if revealed.contains(index) {
+                        walk(children, revealed, out);
+                    }
+                }
                 Body::Link { href } => out.push(href.clone().into()),
                 Body::Mention(pill) => {
                     if let Some(channel) = pill.channel {
@@ -228,20 +256,23 @@ pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
                     }
                 }
                 Body::NamedLink { href, .. } => out.push(href.clone().into()),
-                Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
-                Body::Heading { children, .. } => walk(children, out),
+                Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
+                    walk(c, revealed, out);
+                }
+                Body::Heading { children, .. } => walk(children, revealed, out),
                 Body::List { items, .. } => {
                     for item in items {
-                        walk(&item.children, out);
+                        walk(&item.children, revealed, out);
                         walk(
                             item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                            revealed,
                             out,
                         );
                     }
                 }
                 Body::Table { head, rows } => {
                     for cell in head.iter().chain(rows.iter().flatten()) {
-                        walk(cell, out);
+                        walk(cell, revealed, out);
                     }
                 }
                 _ => {}
@@ -249,8 +280,56 @@ pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
         }
     }
     let mut out = Vec::new();
-    walk(parts, &mut out);
+    walk(parts, revealed, &mut out);
     out
+}
+
+/// How many spoilers `parts` hold (their places are `0..n`).
+fn spoilers(parts: &[Body]) -> usize {
+    fn count(parts: &[Body]) -> usize {
+        parts
+            .iter()
+            .map(|p| match p {
+                Body::Spoiler { children, .. } => 1 + count(children),
+                Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => count(c),
+                Body::Heading { children, .. } => count(children),
+                Body::List { items, .. } => items
+                    .iter()
+                    .map(|i| {
+                        count(&i.children)
+                            + count(i.nested.as_deref().map_or(&[], std::slice::from_ref))
+                    })
+                    .sum(),
+                Body::Table { head, rows } => head
+                    .iter()
+                    .chain(rows.iter().flatten())
+                    .map(|c| count(c))
+                    .sum(),
+                Body::NamedLink { text, .. } => count(text),
+                _ => 0,
+            })
+            .sum()
+    }
+    count(parts)
+}
+
+/// Reveals spoiler `index` of row `row` (a click, or Enter or Space on it) for the session. From the keyboard the focus
+/// moves to the row, since the hidden spoiler's stop goes away with it.
+fn reveal(
+    ui: &Entity<MessageUi>,
+    row: &str,
+    index: u16,
+    keyboard: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    cx.default_global::<super::spoilers::Revealed>()
+        .reveal(row, index);
+    if keyboard && let Some(handle) = ui.read(cx).row_focus.get(row).cloned() {
+        handle.focus(window, cx);
+    }
+    ui.update(cx, |_, cx| cx.notify());
+    window.refresh();
 }
 
 /// How many code cards `parts` hold.
@@ -282,6 +361,10 @@ pub struct Acts {
     /// The focus is in the row: its links and code cards' Copy are tab stops.
     tab: bool,
     focused: Option<usize>,
+    /// The row's spoilers' focus handles, and which of the row's spoilers are revealed.
+    spoiler_handles: Vec<FocusHandle>,
+    focused_spoiler: Option<usize>,
+    revealed: Rc<HashSet<u16>>,
 }
 
 impl Acts {
@@ -294,8 +377,13 @@ impl Acts {
         window: &Window,
         cx: &mut App,
     ) -> Self {
-        let (hrefs, cards) = (hrefs(parts), cards(parts));
+        let revealed = cx
+            .try_global::<super::spoilers::Revealed>()
+            .map(|r| r.of(row))
+            .unwrap_or_default();
+        let (hrefs, cards) = (hrefs(parts, &revealed), cards(parts));
         let (handles, copy_handles) = ui.update(cx, |u, cx| u.links.row(row, &hrefs, cards, cx));
+        let spoiler_handles = ui.update(cx, |u, cx| u.links.row_spoilers(row, spoilers(parts), cx));
         let tables = ui.update(cx, |u, cx| u.links.row_tables(row, tables(parts), cx));
         let focused = handles.iter().position(|h| h.is_focused(window));
         if focused.is_none() {
@@ -311,7 +399,88 @@ impl Acts {
             in_table: Cell::new(None),
             tab,
             focused,
+            focused_spoiler: spoiler_handles.iter().position(|h| h.is_focused(window)),
+            spoiler_handles,
+            revealed,
         }
+    }
+
+    /// The row's key.
+    pub fn row_key(&self) -> &str {
+        &self.row
+    }
+
+    /// The spoilers of the row that are revealed.
+    pub fn revealed(&self) -> Rc<HashSet<u16>> {
+        self.revealed.clone()
+    }
+
+    /// The press area over one line (`frag`) of the hidden spoiler `index`, at (`x`, `top`) in the body, `width` by
+    /// `height`: a click reveals it, and so do Enter and Space once it holds the focus. Its first line is the spoiler's one
+    /// tab stop while the focus is in the row; it is named "spoiler, hidden, press Enter to reveal".
+    pub(super) fn spoiler_hit(
+        &self,
+        index: u16,
+        frag: usize,
+        x: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    ) -> AnyElement {
+        let selector = format!("message-spoiler-{}-{index}-{frag}", self.row);
+        let mut el = div()
+            .id(ElementId::Name(format!("spoiler-{index}-{frag}").into()))
+            .debug_selector(move || selector.clone())
+            .absolute()
+            .left(px(x))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
+            .cursor_pointer()
+            // The press is the spoiler's: the row and the log keep their focus and start no selection.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click({
+                let (ui, row) = (self.ui.clone(), self.row.clone());
+                // The pointer's click; Enter and Space are the key handler's (as a link's Enter is).
+                move |e: &gpui::ClickEvent, window, cx| {
+                    if e.is_keyboard() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    reveal(&ui, &row, index, false, window, cx);
+                }
+            });
+        if self.focused_spoiler == Some(usize::from(index)) {
+            el = el.rounded(radius::SM).shadow(focus_ring());
+        }
+        if frag == 0
+            && let Some(handle) = self.spoiler_handles.get(usize::from(index))
+        {
+            el = el
+                .a11y(Role::Button, t("emoji.spoiler.hidden"))
+                .track_focus(&handle.clone().tab_stop(self.tab))
+                .on_key_down({
+                    let (ui, row) = (self.ui.clone(), self.row.clone());
+                    move |event, window, cx| {
+                        let k = &event.keystroke;
+                        if (k.key == "enter" || k.key == "space") && !k.modifiers.modified() {
+                            cx.stop_propagation();
+                            reveal(&ui, &row, index, true, window, cx);
+                        }
+                    }
+                });
+            #[cfg(feature = "automation")]
+            {
+                el = el.child(crate::automation::focus_probe(
+                    super::id_of(&format!("message-spoiler-{}", self.row), usize::from(index)),
+                    handle,
+                ));
+            }
+        }
+        el.into_any_element()
     }
 
     /// The row's tables' scroll handles, in the body's order: a glyph run's `scroller` indexes them (a table's offset is
@@ -851,9 +1020,10 @@ mod tests {
                 user: None,
                 channel: None,
             },
+            &markdown::no_emoji,
         );
         assert_eq!(
-            hrefs(&parts)
+            hrefs(&parts, &Default::default())
                 .iter()
                 .map(AsRef::as_ref)
                 .collect::<Vec<&str>>(),
@@ -879,9 +1049,10 @@ mod tests {
                 user: None,
                 channel: None,
             },
+            &markdown::no_emoji,
         );
         assert_eq!(
-            hrefs(&parts)
+            hrefs(&parts, &Default::default())
                 .iter()
                 .map(AsRef::as_ref)
                 .collect::<Vec<&str>>(),

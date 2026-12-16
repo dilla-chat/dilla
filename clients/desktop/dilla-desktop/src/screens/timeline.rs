@@ -17,6 +17,7 @@
 //! Each row is a box of its own at its CSS position: it takes the hover fill and bar (`--bg-3`, 2px `--accent`), the
 //! mention tint (`--warn-soft`, 2px `--mention`) and the flash of a jump, and holds the toolbar over its top edge.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::features::utilities::polls;
@@ -47,6 +48,7 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::format;
 use crate::screens::LABEL_TRACKING_WIDE;
 use crate::screens::channel_list::keyboard_menu_at;
+use crate::screens::emoji_images;
 use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
 use crate::screens::messages::markdown::{self, Body, Pill};
@@ -276,7 +278,7 @@ impl Shown<'_> {
 enum Plan {
     Editor(Laid),
     Text {
-        parts: Arc<Vec<Body>>,
+        parts: Rc<Vec<Body>>,
         color: gpui::Hsla,
         height: f32,
     },
@@ -876,8 +878,10 @@ fn body_parts(
     live: bool,
     zone: &jiff::tz::TimeZone,
 ) -> Vec<Body> {
-    special_body(state, members, community, item, live, zone)
-        .unwrap_or_else(|| plain_body(state, members, community, item).0)
+    // No window: the names and fallbacks of the community's emoji, no pictures (a copy, a screen reader's text).
+    let emoji = emoji_images::catalog(state, community);
+    special_body(state, members, community, item, live, zone, &emoji)
+        .unwrap_or_else(|| plain_body(state, members, community, item, &emoji).0)
 }
 
 /// The plain markdown of `item.body` (a message of `community`), and whether a mention or a channel token in it was
@@ -887,12 +891,21 @@ fn plain_body(
     members: &[Member],
     community: CommunityId,
     item: &TimelineItem,
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
 ) -> (Vec<Body>, bool) {
+    // A mention, a channel or an emoji in it reads state besides the body: the row is made again when those change.
     let named = std::cell::Cell::new(false);
-    let parts = markdown::parse_markdown(&item.body, &|target| {
-        named.set(true);
-        pill_of(state, members, community, target, item.mention)
-    });
+    let parts = markdown::parse_markdown(
+        &item.body,
+        &|target| {
+            named.set(true);
+            pill_of(state, members, community, target, item.mention)
+        },
+        &|name, id| {
+            named.set(true);
+            emoji(name, id)
+        },
+    );
     (parts, named.get())
 }
 
@@ -905,6 +918,7 @@ fn special_body(
     item: &TimelineItem,
     live: bool,
     zone: &jiff::tz::TimeZone,
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
 ) -> Option<Vec<Body>> {
     Some(match item.state {
         TimelineItemState::CannotRead => vec![Body::Text(t("shell.message.cannotRead").to_owned())],
@@ -922,9 +936,11 @@ fn special_body(
                 }
                 PollBody::Pending => return Some(Vec::new()),
                 PollBody::Fallback(text) => {
-                    return Some(markdown::parse_markdown(text, &|target| {
-                        pill_of(state, members, community, target, item.mention)
-                    }));
+                    return Some(markdown::parse_markdown(
+                        text,
+                        &|target| pill_of(state, members, community, target, item.mention),
+                        emoji,
+                    ));
                 }
             }
             // The announcement's text is the Bot's line, whoever the marker names (MessageItem.tsx `displayBody`).
@@ -942,9 +958,11 @@ fn special_body(
             }
             // A webhook post's text is before its label line; any other post is plain.
             let webhook = webhook_of(state, community, item)?;
-            markdown::parse_markdown(&webhook.text, &|target| {
-                pill_of(state, members, community, target, item.mention)
-            })
+            markdown::parse_markdown(
+                &webhook.text,
+                &|target| pill_of(state, members, community, target, item.mention),
+                emoji,
+            )
         }
     })
 }
@@ -963,7 +981,8 @@ fn row_text(
     live: bool,
     zone: &jiff::tz::TimeZone,
     width: f32,
-) -> (Arc<Vec<Body>>, f32) {
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
+) -> (Rc<Vec<Body>>, f32) {
     let height_of = |parts: &[Body]| {
         if parts.is_empty() {
             body_line()
@@ -971,13 +990,13 @@ fn row_text(
             body::height_cached(parts, width)
         }
     };
-    if let Some(parts) = special_body(state, members, community, item, live, zone) {
+    if let Some(parts) = special_body(state, members, community, item, live, zone, emoji) {
         let height = height_of(&parts);
-        return (Arc::new(parts), height);
+        return (Rc::new(parts), height);
     }
     let body = ui::RowMemo::body_print(item);
     memo.row(&item.key, body, names, width, || {
-        let (parts, named) = plain_body(state, members, community, item);
+        let (parts, named) = plain_body(state, members, community, item, emoji);
         let height = height_of(&parts);
         (parts, named, height)
     })
@@ -2279,7 +2298,8 @@ pub fn render(
         state.account.user_id,
         &state.account.username,
         &channel_labels(state, channel.community_id),
-    );
+    )
+    .wrapping_add(ui::RowMemo::emoji_print(state, channel.community_id));
     let memo = ui.read(cx).rows.clone();
     memo.begin(channel.id);
     let zone = zone_for(clock);
@@ -2334,7 +2354,7 @@ pub fn render(
                 new_divider: unread == UnreadAt::Row(n),
                 last: false,
                 body: Plan::Text {
-                    parts: Arc::new(Vec::new()),
+                    parts: Rc::new(Vec::new()),
                     color: color::FG_3,
                     height: 0.0,
                 },
@@ -2385,6 +2405,7 @@ pub fn render(
             }
         } else {
             // A plain row's parts and height come from the window's row memo: an unchanged row parses nothing.
+            let emoji = emoji_images::resolver(window_id, state, channel.community_id, cx);
             let (parts, height) = row_text(
                 &memo,
                 names,
@@ -2395,6 +2416,7 @@ pub fn render(
                 live,
                 &zone,
                 body_width,
+                &emoji,
             );
             Plan::Text {
                 parts,
@@ -3791,7 +3813,7 @@ mod tests {
         assert_eq!(pill.channel, Some(id), "the pill opens the channel");
         assert!(!pill.me && !pill.broadcast && pill.user.is_none());
         assert_eq!(
-            crate::screens::messages::links::hrefs(&parts).len(),
+            crate::screens::messages::links::hrefs(&parts, &Default::default()).len(),
             1,
             "it is a press area and a tab stop, as a link is"
         );
@@ -3825,7 +3847,7 @@ mod tests {
             assert_eq!(p.label, "#unknown");
             assert_eq!(p.channel, None, "an unknown pill opens nothing");
         }
-        assert!(crate::screens::messages::links::hrefs(&parts).is_empty());
+        assert!(crate::screens::messages::links::hrefs(&parts, &Default::default()).is_empty());
         let copy = body::copy_text(&parts);
         assert_eq!(copy, "#unknown and #unknown");
         let spoken = spoken_body(&parts);
@@ -4523,7 +4545,7 @@ mod tests {
     }
 
     /// The log's prep of every row's body, as [`render`] does it: (parts, height) per row.
-    fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Arc<Vec<Body>>, f32)> {
+    fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Rc<Vec<Body>>, f32)> {
         let channel = s.channels[0].clone();
         let book = author_book(s, &channel);
         let names = ui::RowMemo::names_print(
@@ -4547,6 +4569,7 @@ mod tests {
                     false,
                     &UTC,
                     width,
+                    &markdown::no_emoji,
                 )
             })
             .collect();
@@ -4891,15 +4914,19 @@ mod tests {
         );
         assert_eq!(selected_in(Some(&sel), "c", &order, fill), None);
         let laid_of = |selected| {
-            let parts = markdown::parse_markdown("hello brave new world", &|t| Pill {
-                label: t.to_owned(),
-                me: false,
-                broadcast: false,
-                user: None,
-                channel: None,
-            });
+            let parts = markdown::parse_markdown(
+                "hello brave new world",
+                &|t| Pill {
+                    label: t.to_owned(),
+                    me: false,
+                    broadcast: false,
+                    user: None,
+                    channel: None,
+                },
+                &markdown::no_emoji,
+            );
             Plan::Text {
-                parts: Arc::new(parts),
+                parts: Rc::new(parts),
                 color: color::FG_BODY,
                 height: body_line(),
             }

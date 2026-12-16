@@ -45,6 +45,7 @@ import { sharedHistory } from './sharedHistory.ts';
 import { archive } from './archive.ts';
 import { avatars } from './avatars.ts';
 import { soundboard } from './soundboard.ts';
+import { emoji } from './emoji.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
   'privateResult.failed': 'That didn’t work. Try again.',
@@ -111,6 +112,7 @@ export const en = {
   ...sharedHistory,
   ...avatars,
   ...soundboard,
+  ...emoji,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',
   'settings.nav.diagnostics': 'Diagnostics',

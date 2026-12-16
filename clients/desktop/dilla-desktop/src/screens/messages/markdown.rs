@@ -1,8 +1,8 @@
 //! Message markdown (port of `packages/web/src/screens/markdown.ts`, the same grammar rule for rule): a small, pure
 //! parser. Its output is a tree, never HTML, and nothing here fetches anything.
 //!
-//! Supported: `**strong**`, `*em*`, `_em_`, `~~strike~~`, `` `code` ``, fenced code, `> quote` lines, and bare http(s)
-//! and mailto links. A link always shows exactly the address it opens (the normalised href, with a non-ASCII host as
+//! Supported: `**strong**`, `*em*`, `_em_`, `~~strike~~`, `||spoiler||`, `` `code` ``, fenced code, `> quote` lines, and
+//! bare http(s) and mailto links, and a custom emoji's `<:name:id>` token. A link always shows exactly the address it opens (the normalised href, with a non-ASCII host as
 //! punycode). Everything else, including `[text](url)` and raw HTML, stays literal text.
 //!
 //! Cost: every scan that could repeat (the closer of an emphasis marker, the closer of a code span, the closing fence)
@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use super::cache::{Lru, Shared};
-use super::mentions::{Part, split_mentions};
+use super::mentions::{Part, split_mentions, unhex16};
+use dilla_desktop_ui::components::avatar::AvatarPicture;
 
 /// A parsed body before mentions are resolved to pills (the web's `Tree`). Its Debug keeps the shape and gives each text
 /// by its length (R21: a decrypted body); a mention's target (an id or `everyone`/`here`) shows.
@@ -23,6 +24,14 @@ pub enum Tree {
     Ref(String),
     /// A `<#id>` token's channel id (32 lowercase hex digits).
     Channel(String),
+    /// A custom emoji token: its name and the 32 lower-case hex digits of its id (the core's grammar, nothing else).
+    Emoji {
+        name: String,
+        id: String,
+    },
+    /// `||text||` on one line, non-empty: inline formatting, mentions, channel links, emoji and links inside; `\|` escapes;
+    /// never inside code.
+    Spoiler(Vec<Tree>),
     Strong(Vec<Tree>),
     Em(Vec<Tree>),
     Strike(Vec<Tree>),
@@ -76,6 +85,9 @@ impl std::fmt::Debug for Tree {
             Self::Ref(r) => f.debug_tuple("Ref").field(r).finish(),
             // Only that it is a channel token: which channel it names stays out of a log.
             Self::Channel(_) => f.write_str("Channel"),
+            // The name is the sender's word and the id names a picture: only that it is an emoji.
+            Self::Emoji { .. } => f.write_str("Emoji"),
+            Self::Spoiler(c) => f.debug_tuple("Spoiler").field(c).finish(),
             Self::Strong(c) => f.debug_tuple("Strong").field(c).finish(),
             Self::Em(c) => f.debug_tuple("Em").field(c).finish(),
             Self::Strike(c) => f.debug_tuple("Strike").field(c).finish(),
@@ -136,13 +148,20 @@ enum Item {
     M(String),
     /// A `<#id>` token's channel id.
     Ch(String),
+    /// A custom emoji token's name and id.
+    E(String, String),
+    /// A character that is only itself: the pipe of a table cell's `\|`, which no spoiler marker is made of.
+    Lit(char),
+    /// The space that joins the lines of a list item: a space, and a line end no spoiler crosses.
+    Join,
 }
 
 impl Item {
     fn ch(&self) -> Option<char> {
         match self {
-            Self::C(c) => Some(*c),
-            Self::M(_) | Self::Ch(_) => None,
+            Self::C(c) | Self::Lit(c) => Some(*c),
+            Self::Join => Some(' '),
+            Self::M(_) | Self::Ch(_) | Self::E(..) => None,
         }
     }
     fn is(&self, c: char) -> bool {
@@ -176,7 +195,7 @@ const LINK_BUDGET: i64 = 100_000;
 const MAX_TABLE_COLUMNS: usize = 32;
 
 fn escapable(c: char) -> bool {
-    "\\`*_~>[]()<#".contains(c)
+    "\\`*_~>[]()<#|".contains(c)
 }
 
 /// JavaScript's `\s`.
@@ -237,6 +256,9 @@ fn raw(item: &Item) -> String {
         Item::C(c) => c.to_string(),
         Item::M(m) => format!("<@{m}>"),
         Item::Ch(c) => format!("<#{c}>"),
+        Item::E(name, id) => format!("<:{name}:{id}>"),
+        Item::Lit(c) => c.to_string(),
+        Item::Join => " ".to_owned(),
     }
 }
 
@@ -247,8 +269,9 @@ fn raw_of(items: &[Item]) -> String {
 fn is_space(item: Option<&Item>) -> bool {
     match item {
         None => true,
-        Some(Item::C(c)) => js_space(*c),
-        Some(Item::M(_) | Item::Ch(_)) => false,
+        Some(Item::C(c) | Item::Lit(c)) => js_space(*c),
+        Some(Item::Join) => true,
+        Some(Item::M(_) | Item::Ch(_) | Item::E(..)) => false,
     }
 }
 
@@ -365,6 +388,8 @@ struct Index {
     brk: Vec<usize>,
     ticks: HashMap<usize, Vec<usize>>,
     closers: HashMap<(char, usize), Vec<usize>>,
+    /// The spoilers: where each opening `||` is, the place of its closing one.
+    spoilers: HashMap<usize, usize>,
     budget: i64,
 }
 
@@ -393,9 +418,9 @@ fn build_index(items: &[Item]) -> Index {
             1
         };
         stop[i] = match it {
-            Item::M(_) | Item::Ch(_) => i,
+            Item::M(_) | Item::Ch(_) | Item::E(..) | Item::Join => i,
             Item::C(c) if js_space(*c) || *c == '<' || *c == '>' => i,
-            Item::C(_) => stop[i + 1],
+            Item::C(_) | Item::Lit(_) => stop[i + 1],
         };
     }
     let mut ticks: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -442,11 +467,19 @@ fn build_index(items: &[Item]) -> Index {
             brk[i + 1]
         };
     }
+    let spoilers = spoiler_spans(items, &skip);
+    // A closer inside a spoiler is the spoiler's: no emphasis reaches across a spoiler's edge.
+    let mut inside = vec![false; n];
+    for (&open, &close) in &spoilers {
+        for flag in &mut inside[open..close + 2] {
+            *flag = true;
+        }
+    }
     let mut closers: HashMap<(char, usize), Vec<usize>> = HashMap::new();
     let mut i = 0;
     while i < n {
         let marker = items[i].ch().filter(|c| matches!(c, '*' | '~' | '_'));
-        let Some(c) = marker.filter(|_| !skip[i]) else {
+        let Some(c) = marker.filter(|_| !skip[i] && !inside[i]) else {
             i += 1;
             continue;
         };
@@ -463,8 +496,49 @@ fn build_index(items: &[Item]) -> Index {
         brk,
         ticks,
         closers,
+        spoilers,
         budget: LINK_BUDGET,
     }
+}
+
+/// The spoilers of `items`: the place of each opening `||` and of the closing one. A pipe counts unless a backslash escapes it
+/// or it sits in a code span (`skip`); two pipes side by side are a `||`. Left to right, the first `||` that has another
+/// `||` after its third item on the same line (a line ends at a break, and at the join of a list item's lines) opens a
+/// spoiler that the first such `||` closes, and the scan goes on after it. The text between is not empty. Emphasis does not
+/// matter here: the spans are found first and nothing else reaches across their edges. (`notify::spoiler_spans` is this rule
+/// on a bare string, for every preview, and answers with a superset where code is in play.)
+fn spoiler_spans(items: &[Item], skip: &[bool]) -> HashMap<usize, usize> {
+    let n = items.len();
+    let mut found = HashMap::new();
+    let pipe = |i: usize| matches!(items.get(i), Some(Item::C('|'))) && !skip[i];
+    let pairs: Vec<usize> = (0..n.saturating_sub(1))
+        .filter(|&i| pipe(i) && pipe(i + 1))
+        .collect();
+    if pairs.is_empty() {
+        return found;
+    }
+    // The next line end at or after each item.
+    let mut end = vec![n; n + 1];
+    for i in (0..n).rev() {
+        end[i] = if matches!(items[i], Item::C('\n') | Item::Join) {
+            i
+        } else {
+            end[i + 1]
+        };
+    }
+    let mut k = 0;
+    while k < pairs.len() {
+        let open = pairs[k];
+        let at = pairs.partition_point(|&p| p < open + 3);
+        match pairs.get(at) {
+            Some(&close) if close + 2 <= end[open] => {
+                found.insert(open, close);
+                k = pairs.partition_point(|&p| p < close + 2);
+            }
+            _ => k += 1,
+        }
+    }
+    found
 }
 
 /// The run of `marker`, exactly `len` long, that closes an opener whose marker ends at `from`.
@@ -572,12 +646,29 @@ fn inline_with(items: &[Item], depth: usize, links: bool) -> Vec<Tree> {
             match it {
                 Item::M(m) => out.push(Tree::Ref(m.clone())),
                 Item::Ch(c) => out.push(Tree::Channel(c.clone())),
+                Item::E(name, id) => out.push(Tree::Emoji {
+                    name: name.clone(),
+                    id: id.clone(),
+                }),
+                Item::Lit(c) => out.text(&c.to_string()),
+                Item::Join => out.text(" "),
                 Item::C(_) => {}
             }
             i += 1;
             continue;
         };
         let c = *c;
+        if c == '|'
+            && let Some(&close) = idx.spoilers.get(&i)
+        {
+            out.push(Tree::Spoiler(inline_with(
+                &items[i + 2..close],
+                depth + 1,
+                links,
+            )));
+            i = close + 2;
+            continue;
+        }
         if c == '\\' {
             match items.get(i + 1).and_then(Item::ch) {
                 Some(next) if escapable(next) => {
@@ -825,7 +916,7 @@ fn list_at(ls: &[Vec<Item>], n: usize) -> Option<(Tree, usize)> {
             let text = trim_items(line);
             bump(text.len() + 1);
             if let Some(last) = entries.last_mut() {
-                last.3.push(Item::C(' '));
+                last.3.push(Item::Join);
                 last.3.extend_from_slice(text);
             }
         } else {
@@ -878,7 +969,7 @@ fn split_cells(line: &[Item]) -> Vec<Vec<Item>> {
     while k < line.len() {
         ended_on_pipe = false;
         if line[k].is('\\') && line.get(k + 1).is_some_and(|i| i.is('|')) {
-            cur.push(Item::C('|'));
+            cur.push(Item::Lit('|'));
             k += 2;
             continue;
         }
@@ -963,6 +1054,7 @@ pub fn parse(body: &str) -> Parsed {
             Part::Text(t) => t.chars().map(Item::C).collect::<Vec<_>>(),
             Part::Mention(m) => vec![Item::M(m)],
             Part::Channel(c) => vec![Item::Ch(c)],
+            Part::Emoji { name, id } => vec![Item::E(name, id)],
         })
         .collect();
     let ls = split_lines(&items);
@@ -1076,7 +1168,9 @@ pub fn parse(body: &str) -> Parsed {
 fn has_link(tree: &[Tree]) -> bool {
     tree.iter().any(|p| match p {
         Tree::Link { .. } | Tree::NamedLink { .. } => true,
-        Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => has_link(c),
+        Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) | Tree::Spoiler(c) => {
+            has_link(c)
+        }
         Tree::Heading { children, .. } => has_link(children),
         Tree::List { items, .. } => items.iter().any(|i| {
             has_link(&i.children)
@@ -1103,6 +1197,7 @@ fn strip(p: Tree) -> Tree {
         Tree::Em(c) => Tree::Em(c.into_iter().map(strip).collect()),
         Tree::Strike(c) => Tree::Strike(c.into_iter().map(strip).collect()),
         Tree::Quote(c) => Tree::Quote(c.into_iter().map(strip).collect()),
+        Tree::Spoiler(c) => Tree::Spoiler(c.into_iter().map(strip).collect()),
         Tree::Heading { level, children } => Tree::Heading {
             level,
             children: strip_all(children),
@@ -1170,6 +1265,13 @@ pub fn cache_size() -> (usize, usize) {
 pub enum Body {
     Text(String),
     Mention(Pill),
+    /// A custom emoji, as it is drawn: its picture, or `:name:` when it cannot be shown.
+    Emoji(EmojiRef),
+    /// `||text||`: `index` is its place among the body's spoilers (reading order), what a reveal is kept by.
+    Spoiler {
+        index: u16,
+        children: Vec<Body>,
+    },
     Strong(Vec<Body>),
     Em(Vec<Body>),
     Strike(Vec<Body>),
@@ -1215,6 +1317,12 @@ impl std::fmt::Debug for Body {
         match self {
             Self::Text(t) => write!(f, "Text({:?})", Redacted(t)),
             Self::Mention(p) => f.debug_tuple("Mention").field(p).finish(),
+            Self::Emoji(e) => f.debug_tuple("Emoji").field(e).finish(),
+            Self::Spoiler { index, children } => f
+                .debug_struct("Spoiler")
+                .field("index", index)
+                .field("children", children)
+                .finish(),
             Self::Strong(c) => f.debug_tuple("Strong").field(c).finish(),
             Self::Em(c) => f.debug_tuple("Em").field(c).finish(),
             Self::Strike(c) => f.debug_tuple("Strike").field(c).finish(),
@@ -1259,6 +1367,60 @@ impl std::fmt::Debug for Body {
     }
 }
 
+/// A custom emoji in a body, as the resolver made it. Its Debug gives the shape only: the name, the id and the picture are
+/// the community's, and a name is the sender's word.
+#[derive(Clone, PartialEq)]
+pub struct EmojiRef {
+    /// The `asset_id` of the token.
+    pub id: [u8; 16],
+    /// What the emoji reads as, between colons: a resolved emoji's is the catalog's `shown` (never the token's name); a
+    /// fallback's is the token's own `:name:`, colons included.
+    pub shown: String,
+    /// The decoded picture, once it is ready (a resolved emoji with none yet draws a placeholder of its size).
+    pub picture: Option<AvatarPicture>,
+    /// Why it is drawn as `:name:`, when it is.
+    pub fallback: Option<Fallback>,
+}
+
+impl EmojiRef {
+    /// What the emoji reads as, as a screen reader says it and as it is copied: `:name:`.
+    pub fn spoken(&self) -> String {
+        if self.fallback.is_some() {
+            self.shown.clone()
+        } else {
+            format!(":{}:", self.shown)
+        }
+    }
+
+    /// An emoji that cannot be shown: the token's `:name:`.
+    pub fn fallback(id: [u8; 16], name: &str, why: Fallback) -> Self {
+        Self {
+            id,
+            shown: format!(":{name}:"),
+            picture: None,
+            fallback: Some(why),
+        }
+    }
+}
+
+impl std::fmt::Debug for EmojiRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmojiRef")
+            .field("picture", &self.picture.is_some())
+            .field("fallback", &self.fallback)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a custom emoji shows as `:name:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// It names no emoji of this conversation's server (another server's, or a DM's): "Custom emoji from another server".
+    Elsewhere,
+    /// Its server no longer has it, or its picture is bad: "This emoji was removed".
+    Removed,
+}
+
 /// A mention pill: `me` is the viewer, `broadcast` is @everyone and @here. Its Debug gives only whether it opens a
 /// channel, never which one.
 #[derive(Clone, PartialEq, Eq)]
@@ -1298,15 +1460,74 @@ pub fn parse_count() -> usize {
 
 /// The tree with each mention token turned into the pill `resolve` names (the web's `parseMarkdown`). A `<#id>` token is
 /// asked for as `#` and its id; a pill that opens no channel ([`Pill::channel`] `None`) reads `#unknown` whatever label
-/// it was given, so no resolver can show a hidden channel's name or its id.
-pub fn parse_markdown(body: &str, resolve: &dyn Fn(&str) -> Pill) -> Vec<Body> {
+/// it was given, so no resolver can show a hidden channel's name or its id. A `<:name:id>` token is asked of `emoji` as its
+/// name and its 32 hex digits ([`EmojiRef`]); a spoiler takes the next index of the body's.
+pub fn parse_markdown(
+    body: &str,
+    resolve: &dyn Fn(&str) -> Pill,
+    emoji: &dyn Fn(&str, &str) -> EmojiRef,
+) -> Vec<Body> {
     #[cfg(any(test, feature = "test-hooks"))]
     PARSES.with(|n| n.set(n.get() + 1));
     let parsed = parse_cached(body);
-    resolve_tree(&parsed.tree, resolve, parsed.links)
+    let ctx = Resolve {
+        pill: resolve,
+        emoji,
+        links: parsed.links,
+        spoilers: std::cell::Cell::new(0),
+    };
+    resolve_tree(&parsed.tree, &ctx)
 }
 
-fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> Vec<Body> {
+/// The emoji resolver of a caller with no catalog (a test, a fixture): every token is a [`Fallback::Elsewhere`].
+pub fn no_emoji(name: &str, id: &str) -> EmojiRef {
+    EmojiRef::fallback(unhex16(id).unwrap_or([0; 16]), name, Fallback::Elsewhere)
+}
+
+/// The addresses of the bare links in `body` that no spoiler holds, in reading order, each once as often as it is written:
+/// what a link preview may be made of (spec § 3: no preview is made for a link inside a spoiler; a link in code is no link
+/// at all, and a `[text](address)` is not a bare link).
+pub fn links_outside_spoilers(body: &str) -> Vec<String> {
+    fn walk(tree: &[Tree], out: &mut Vec<String>) {
+        for part in tree {
+            match part {
+                Tree::Link { href, .. } => out.push(href.clone()),
+                Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => walk(c, out),
+                Tree::Heading { children, .. } => walk(children, out),
+                Tree::List { items, .. } => {
+                    for item in items {
+                        walk(&item.children, out);
+                        walk(
+                            item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                            out,
+                        );
+                    }
+                }
+                Tree::Table { head, rows } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        walk(cell, out);
+                    }
+                }
+                // A spoiler's links are its own, shown or not; a named link's text holds none.
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&parse_cached(body).tree, &mut out);
+    out
+}
+
+/// What turning a tree into parts asks of its caller, and the count of spoilers so far.
+struct Resolve<'a> {
+    pill: &'a dyn Fn(&str) -> Pill,
+    emoji: &'a dyn Fn(&str, &str) -> EmojiRef,
+    links: bool,
+    spoilers: std::cell::Cell<u16>,
+}
+
+fn resolve_tree(tree: &[Tree], ctx: &Resolve<'_>) -> Vec<Body> {
+    let (resolve, links) = (ctx.pill, ctx.links);
     tree.iter()
         .map(|p| match p {
             Tree::Text(t) => Body::Text(t.clone()),
@@ -1336,10 +1557,30 @@ fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> V
                 }
                 Body::Mention(pill)
             }
-            Tree::Strong(c) => Body::Strong(resolve_tree(c, resolve, links)),
-            Tree::Em(c) => Body::Em(resolve_tree(c, resolve, links)),
-            Tree::Strike(c) => Body::Strike(resolve_tree(c, resolve, links)),
-            Tree::Quote(c) => Body::Quote(resolve_tree(c, resolve, links)),
+            Tree::Emoji { name, id } => {
+                let mut shown = (ctx.emoji)(name, id);
+                // A name is one line, and carries no bidi control.
+                shown.shown = unbidi(&shown.shown.replace(['\n', '\r'], " "));
+                match unhex16(id) {
+                    // The token's id is the one that counts, whatever the resolver answered.
+                    Some(raw) => shown.id = raw,
+                    None => shown = EmojiRef::fallback([0; 16], name, Fallback::Elsewhere),
+                }
+                Body::Emoji(shown)
+            }
+            Tree::Spoiler(c) => {
+                // Numbered before its children, so a spoiler is numbered by where it opens.
+                let index = ctx.spoilers.get();
+                ctx.spoilers.set(index.saturating_add(1));
+                Body::Spoiler {
+                    index,
+                    children: resolve_tree(c, ctx),
+                }
+            }
+            Tree::Strong(c) => Body::Strong(resolve_tree(c, ctx)),
+            Tree::Em(c) => Body::Em(resolve_tree(c, ctx)),
+            Tree::Strike(c) => Body::Strike(resolve_tree(c, ctx)),
+            Tree::Quote(c) => Body::Quote(resolve_tree(c, ctx)),
             Tree::Code(t) => Body::Code(t.clone()),
             Tree::CodeBlock { text, lang } => Body::CodeBlock {
                 text: text.clone(),
@@ -1348,7 +1589,7 @@ fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> V
             Tree::Link { href, .. } => Body::Link { href: href.clone() },
             Tree::Heading { level, children } => Body::Heading {
                 level: *level,
-                children: resolve_tree(children, resolve, links),
+                children: resolve_tree(children, ctx),
             },
             Tree::List {
                 ordered,
@@ -1360,27 +1601,24 @@ fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> V
                 items: items
                     .iter()
                     .map(|i| BodyItem {
-                        children: resolve_tree(&i.children, resolve, links),
+                        children: resolve_tree(&i.children, ctx),
                         nested: i.nested.as_deref().map(|n| {
-                            let mut one = resolve_tree(std::slice::from_ref(n), resolve, links);
+                            let mut one = resolve_tree(std::slice::from_ref(n), ctx);
                             Box::new(one.remove(0))
                         }),
                     })
                     .collect(),
             },
             Tree::Table { head, rows } => Body::Table {
-                head: head
-                    .iter()
-                    .map(|c| resolve_tree(c, resolve, links))
-                    .collect(),
+                head: head.iter().map(|c| resolve_tree(c, ctx)).collect(),
                 rows: rows
                     .iter()
-                    .map(|r| r.iter().map(|c| resolve_tree(c, resolve, links)).collect())
+                    .map(|r| r.iter().map(|c| resolve_tree(c, ctx)).collect())
                     .collect(),
             },
             Tree::NamedLink { href, text, host } => Body::NamedLink {
                 href: href.clone(),
-                text: resolve_tree(text, resolve, links),
+                text: resolve_tree(text, ctx),
                 host: host.clone(),
             },
         })
@@ -1418,13 +1656,17 @@ mod tests {
             "the typed language is held"
         );
         let split = super::super::mentions::split_mentions("zebra <@everyone> zebra");
-        let parts = parse_markdown(body, &|_| Pill {
-            label: "everyone".into(),
-            me: false,
-            broadcast: true,
-            user: None,
-            channel: None,
-        });
+        let parts = parse_markdown(
+            body,
+            &|_| Pill {
+                label: "everyone".into(),
+                me: false,
+                broadcast: true,
+                user: None,
+                channel: None,
+            },
+            &no_emoji,
+        );
         let tokens = super::super::highlight::highlight(Some("rust"), "let zebra = 1;");
         for shown in [
             format!("{parsed:?}"),
@@ -1850,7 +2092,7 @@ mod tests {
             user: None,
             channel: (target == format!("#{hex}")).then_some(id),
         };
-        let parts = parse_markdown(&format!("see {tok}, `{tok}`"), &resolve);
+        let parts = parse_markdown(&format!("see {tok}, `{tok}`"), &resolve, &no_emoji);
         assert_eq!(
             parts,
             vec![
@@ -1871,7 +2113,7 @@ mod tests {
         assert!(shown.contains("channel: true"), "{shown}");
         assert!(!shown.contains("abab") && !shown.contains("171"), "{shown}");
         assert_eq!(
-            parse_markdown(&format!("```\n{tok}\n```"), &resolve),
+            parse_markdown(&format!("```\n{tok}\n```"), &resolve, &no_emoji),
             vec![Body::CodeBlock {
                 text: tok.clone(),
                 lang: None
@@ -1886,13 +2128,17 @@ mod tests {
             1
         );
         // A resolver that cannot open it never shows its label, nor any part of the id.
-        let careless = parse_markdown(&tok, &|t| Pill {
-            label: t.to_owned(),
-            me: false,
-            broadcast: false,
-            user: None,
-            channel: None,
-        });
+        let careless = parse_markdown(
+            &tok,
+            &|t| Pill {
+                label: t.to_owned(),
+                me: false,
+                broadcast: false,
+                user: None,
+                channel: None,
+            },
+            &no_emoji,
+        );
         assert!(matches!(&careless[..], [Body::Mention(p)] if p.label == "#unknown"));
         assert!(!format!("{careless:?}").contains("abab"));
     }
@@ -1910,13 +2156,17 @@ mod tests {
             vec![t("abc \u{200f} def \u{61c}")]
         );
         // Pill labels lose them in a body that holds a link.
-        let parts = parse_markdown(&format!("<@{ID}> https://example.com"), &|_| Pill {
-            label: "\u{202e}@bob".into(),
-            me: false,
-            broadcast: false,
-            user: None,
-            channel: None,
-        });
+        let parts = parse_markdown(
+            &format!("<@{ID}> https://example.com"),
+            &|_| Pill {
+                label: "\u{202e}@bob".into(),
+                me: false,
+                broadcast: false,
+                user: None,
+                channel: None,
+            },
+            &no_emoji,
+        );
         assert!(matches!(&parts[0], Body::Mention(p) if p.label == "@bob"));
     }
 
@@ -2139,7 +2389,11 @@ mod tests {
                                 + &visible(i.nested.as_deref().map_or(&[], std::slice::from_ref))
                         })
                         .collect(),
-                    Tree::Heading { .. } | Tree::Table { .. } | Tree::NamedLink { .. } => {
+                    Tree::Heading { .. }
+                    | Tree::Table { .. }
+                    | Tree::NamedLink { .. }
+                    | Tree::Emoji { .. }
+                    | Tree::Spoiler(_) => {
                         unreachable!("not in the alphabet")
                     }
                 })
@@ -2642,7 +2896,7 @@ mod tests {
     fn the_new_blocks_stay_out_of_debug() {
         let body = "# zebra\n- zebra\n  - zebra\n\n| zebra | b |\n|---|---|\n| zebra | [zebra](https://zebra.test) |";
         let parsed = parse(body);
-        let parts = parse_markdown(body, &|_| unreachable!());
+        let parts = parse_markdown(body, &|_| unreachable!(), &no_emoji);
         for shown in [format!("{parsed:?}"), format!("{parts:?}")] {
             assert!(
                 !shown.contains("zebra"),
@@ -2761,5 +3015,217 @@ mod tests {
             assert!(used > 0, "the counter counts: {unit:?}");
             assert!(used <= bound, "{unit:?}: {used} > {bound}");
         }
+    }
+}
+
+/// Spoilers and custom emoji tokens (Task 5).
+#[cfg(test)]
+mod spoiler_tests {
+    use super::*;
+
+    fn t(s: &str) -> Tree {
+        Tree::Text(s.to_owned())
+    }
+    fn spoiler(c: Vec<Tree>) -> Tree {
+        Tree::Spoiler(c)
+    }
+    fn tree(s: &str) -> Vec<Tree> {
+        parse(s).tree
+    }
+    const ID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    #[test]
+    fn spoiler_edges_parse_and_never_leak_into_summaries() {
+        assert_eq!(
+            tree("a ||b|| c"),
+            vec![t("a "), spoiler(vec![t("b")]), t(" c")]
+        );
+        assert_eq!(tree("||b"), vec![t("||b")]);
+        assert_eq!(tree("||||"), vec![t("||||")]);
+        assert_eq!(tree("||a\nb||"), vec![t("||a\nb||")]);
+        assert_eq!(tree("`||a||`"), vec![Tree::Code("||a||".into())]);
+        assert_eq!(tree("\\|\\|a||"), vec![t("||a||")]);
+        assert_eq!(
+            tree("**||a||**"),
+            vec![Tree::Strong(vec![spoiler(vec![t("a")])])]
+        );
+        assert_eq!(
+            tree("||https://x.example||"),
+            vec![spoiler(vec![Tree::Link {
+                href: "https://x.example/".into(),
+                text: "https://x.example/".into()
+            }])]
+        );
+        assert_eq!(
+            tree("||a|| ||b||"),
+            vec![spoiler(vec![t("a")]), t(" "), spoiler(vec![t("b")])]
+        );
+        // Emphasis never reaches across a spoiler's edge.
+        assert_eq!(
+            tree("**a ||b** c||"),
+            vec![t("**a "), spoiler(vec![t("b** c")])]
+        );
+        // A list item's lines are joined by a space no spoiler crosses; a table cell's escaped pipes are no marker.
+        assert_eq!(
+            tree("- ||a\n  b||"),
+            vec![Tree::List {
+                ordered: false,
+                start: 1,
+                items: vec![ListItem {
+                    children: vec![t("||a b||")],
+                    nested: None
+                }]
+            }]
+        );
+        assert!(
+            !format!("{:?}", tree("a | b\n--- | ---\n\\|\\|x\\|\\| | y")).contains("Spoiler"),
+            "an escaped pipe in a cell opens nothing"
+        );
+        // Mentions and emoji are allowed inside.
+        let inner = tree(&format!("||<@everyone> <:a_b:{ID}>||"));
+        assert_eq!(
+            inner,
+            vec![spoiler(vec![
+                Tree::Ref("everyone".into()),
+                t(" "),
+                Tree::Emoji {
+                    name: "a_b".into(),
+                    id: ID.into()
+                }
+            ])]
+        );
+    }
+
+    /// The parser's spoilers are always a part of what a preview hides (`notify::spoiler_spans`): over random bodies of the
+    /// characters that matter, no letter a spoiler holds is left in a preview.
+    #[test]
+    fn a_preview_hides_whatever_the_markdown_does() {
+        fn shown(tree: &[Tree]) -> usize {
+            tree.iter()
+                .map(|p| match p {
+                    Tree::Text(x) | Tree::Code(x) => x.matches('Z').count(),
+                    Tree::CodeBlock { text, .. } => text.matches('Z').count(),
+                    Tree::Link { text, .. } => text.matches('Z').count(),
+                    Tree::Spoiler(_) => 0,
+                    Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => shown(c),
+                    Tree::Heading { children, .. } => shown(children),
+                    Tree::List { items, .. } => items
+                        .iter()
+                        .map(|i| {
+                            shown(&i.children)
+                                + shown(i.nested.as_deref().map_or(&[], std::slice::from_ref))
+                        })
+                        .sum(),
+                    Tree::Table { head, rows } => head
+                        .iter()
+                        .chain(rows.iter().flatten())
+                        .map(|c| shown(c))
+                        .sum(),
+                    Tree::NamedLink { text, .. } => shown(text),
+                    _ => 0,
+                })
+                .sum()
+        }
+        let alphabet: Vec<char> = "|||\\`*_~ZZ \n-> #[]()1.|".chars().collect();
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..30_000 {
+            let len = 1 + (next() % 16) as usize;
+            let body: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let spans = dilla_client::features::notify::spoiler_spans(&body);
+            let mut left = 0;
+            let mut at = 0;
+            for r in &spans {
+                left += body[at..r.start].matches('Z').count();
+                at = r.end;
+            }
+            left += body[at..].matches('Z').count();
+            let seen = shown(&parse(&body).tree);
+            assert!(
+                left <= seen,
+                "a preview shows more than the log: {body:?} ({left} > {seen})"
+            );
+        }
+    }
+
+    #[test]
+    fn tokens_resolve_or_fall_back() {
+        let id = unhex16(ID).unwrap();
+        let catalog = |name: &str, hex: &str| {
+            if hex == ID {
+                EmojiRef {
+                    id,
+                    shown: "party".into(),
+                    picture: None,
+                    fallback: None,
+                }
+            } else {
+                EmojiRef::fallback(id, name, Fallback::Elsewhere)
+            }
+        };
+        let pill = |_: &str| Pill {
+            label: String::new(),
+            me: false,
+            broadcast: false,
+            user: None,
+            channel: None,
+        };
+        let body = |s: &str| parse_markdown(s, &pill, &catalog);
+        match &body(&format!("<:zzz:{ID}>"))[0] {
+            Body::Emoji(e) => {
+                assert_eq!(e.shown, "party", "the catalog's name, not the token's");
+                assert_eq!(e.id, id);
+                assert_eq!(e.fallback, None);
+            }
+            other => panic!("not an emoji: {other:?}"),
+        }
+        let other = "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+        match &body(&format!("<:zzz:{other}>"))[0] {
+            Body::Emoji(e) => {
+                assert_eq!(e.shown, ":zzz:");
+                assert_eq!(e.fallback, Some(Fallback::Elsewhere));
+            }
+            other => panic!("not an emoji: {other:?}"),
+        }
+        let upper = format!("<:zzz:{}>", ID.to_uppercase());
+        assert_eq!(body(&upper), vec![Body::Text(upper.clone())]);
+        for bad in ["<:a:5a>", &format!("<:a b:{ID}>"), &format!("<::{ID}>")] {
+            assert_eq!(body(bad), vec![Body::Text(bad.to_owned())], "{bad}");
+        }
+        // Spoilers are numbered in reading order, and a hidden one's text stays out of Debug.
+        let parts = body("||a|| **||b||** ||c||");
+        let mut found = Vec::new();
+        fn walk(parts: &[Body], found: &mut Vec<u16>) {
+            for p in parts {
+                match p {
+                    Body::Spoiler { index, children } => {
+                        found.push(*index);
+                        walk(children, found);
+                    }
+                    Body::Strong(c) => walk(c, found),
+                    _ => {}
+                }
+            }
+        }
+        walk(&parts, &mut found);
+        assert_eq!(found, vec![0, 1, 2]);
+        assert!(!format!("{:?}", body("||zebra||")).contains("zebra"));
+    }
+
+    #[test]
+    fn links_outside_spoilers_are_the_previewable_ones() {
+        assert_eq!(
+            links_outside_spoilers(
+                "a https://a.example/ ||https://b.example/|| `https://c.example/`"
+            ),
+            vec!["https://a.example/".to_owned()]
+        );
     }
 }

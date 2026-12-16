@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
@@ -332,7 +332,7 @@ struct RowEntry {
     width: u32,
     /// The draw that last used it ([`RowMemo::begin`]).
     used: u64,
-    parts: Arc<Vec<Body>>,
+    parts: Rc<Vec<Body>>,
     height: f32,
 }
 
@@ -408,6 +408,21 @@ impl RowMemo {
         h.finish()
     }
 
+    /// The fingerprint of what a custom emoji in a message of `community` shows: each catalog entry's id, name and whether its
+    /// picture is held or bad, and the count of pictures the runtime has decoded, so a row with an emoji is made again when
+    /// one is added, renamed, removed or its picture lands.
+    pub fn emoji_print(state: &dilla_client::state::AppState, community: CommunityId) -> u64 {
+        let mut h = prints().build_hasher();
+        for e in state.emoji.catalogs.get(&community).into_iter().flatten() {
+            e.id.hash(&mut h);
+            e.shown.hash(&mut h);
+            e.ready.hash(&mut h);
+            e.bad.hash(&mut h);
+        }
+        state.emoji.decoded.hash(&mut h);
+        h.finish()
+    }
+
     /// A draw of `channel`'s log starts: another channel's rows are forgotten.
     pub fn begin(&self, channel: ChannelId) {
         let mut m = self.0.borrow_mut();
@@ -427,7 +442,7 @@ impl RowMemo {
         names: u64,
         width: f32,
         make: impl FnOnce() -> (Vec<Body>, bool, f32),
-    ) -> (Arc<Vec<Body>>, f32) {
+    ) -> (Rc<Vec<Body>>, f32) {
         let width = width.to_bits();
         let mut m = self.0.borrow_mut();
         let frame = m.frame;
@@ -442,7 +457,7 @@ impl RowMemo {
         // `make` runs with the memo let go.
         drop(m);
         let (parts, named, height) = make();
-        let parts = Arc::new(parts);
+        let parts = Rc::new(parts);
         self.0.borrow_mut().rows.insert(
             key.to_owned(),
             RowEntry {
@@ -644,6 +659,10 @@ struct UiHandle(Entity<MessageUi>);
 /// Lets go of `client` (Forget, sign-out: `crate::release::release_client`): the context the dialogs read and an open
 /// editor that holds it go.
 pub fn release(client: &Rc<Client>, cx: &mut App) {
+    // What a signed-out account revealed is not kept for the next.
+    if cx.has_global::<super::spoilers::Revealed>() {
+        cx.global_mut::<super::spoilers::Revealed>().forget();
+    }
     let mut handles = Vec::new();
     crate::per_window::each_mut::<UiHandle>(cx, |_, h| handles.push(h.clone()));
     let holds = |c: &Option<Rc<Client>>| c.as_ref().is_some_and(|c| Rc::ptr_eq(c, client));

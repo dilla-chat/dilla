@@ -14,6 +14,11 @@ pub enum Part {
     Mention(String),
     /// 32 lower-case hex digits of a channel id (`<#id>`).
     Channel(String),
+    /// A custom emoji token (`<:name:id>`, the core's grammar): its name and the 32 lower-case hex digits of its id.
+    Emoji {
+        name: String,
+        id: String,
+    },
 }
 
 impl std::fmt::Debug for Part {
@@ -22,11 +27,14 @@ impl std::fmt::Debug for Part {
             Self::Text(t) => write!(f, "Text({:?})", dilla_client::state::Redacted(t)),
             Self::Mention(m) => f.debug_tuple("Mention").field(m).finish(),
             Self::Channel(_) => f.write_str("Channel"),
+            // The name is the sender's own word and the id names a picture: neither shows.
+            Self::Emoji { .. } => f.write_str("Emoji"),
         }
     }
 }
 
-/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>` (the web's `TOKEN`), and `<#` + 32 hex digits + `>`.
+/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>` (the web's `TOKEN`), `<#` + 32 hex digits + `>`, and a custom
+/// emoji's `<:name:id>` as the core's `parse_token` reads it: any other spelling stays text.
 pub fn split_mentions(body: &str) -> Vec<Part> {
     let mut out = Vec::new();
     let bytes = body.as_bytes();
@@ -72,12 +80,58 @@ pub fn split_mentions(body: &str) -> Vec<Part> {
             start = at;
             continue;
         }
+        if &bytes[at..at + 2] == b"<:"
+            && let Some(end) = bytes[at..bytes.len().min(at + MAX_EMOJI_TOKEN)]
+                .iter()
+                .position(|b| *b == b'>')
+            && let Some(token) = dilla_client::features::emoji::parse_token(&body[at..=at + end])
+        {
+            if at > start {
+                out.push(Part::Text(body[start..at].to_owned()));
+            }
+            out.push(Part::Emoji {
+                name: token.name.to_owned(),
+                id: hex16(&token.id),
+            });
+            at += end + 1;
+            start = at;
+            continue;
+        }
         at += 1;
     }
     if start < body.len() {
         out.push(Part::Text(body[start..].to_owned()));
     }
     out
+}
+
+/// A custom emoji token is at most 68 bytes: `<:`, a 32-byte name, `:`, 32 hex digits and `>`.
+const MAX_EMOJI_TOKEN: usize = 68;
+
+/// The 32 lower-case hex digits of an id.
+pub(crate) fn hex16(id: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    id.iter().fold(String::with_capacity(32), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The id of 32 lower-case hex digits, `None` for any other spelling.
+pub(crate) fn unhex16(hex: &str) -> Option<[u8; 16]> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut id = [0u8; 16];
+    for (n, pair) in hex.as_bytes().chunks(2).enumerate() {
+        id[n] = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Some(id)
 }
 
 /// A member a mention can name.
@@ -592,6 +646,8 @@ pub fn editable_text(
             Part::Channel(id) => {
                 channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}"))
             }
+            // An emoji keeps its token, so a save drops nothing.
+            Part::Emoji { name, id } => format!("<:{name}:{id}>"),
             Part::Mention(target) if target == "everyone" || target == "here" => {
                 format!("@{target}")
             }
@@ -685,8 +741,11 @@ pub fn body_text_links(
     // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
     let visible =
         |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
+    let emoji = |name: &str, id: &str| {
+        dilla_client::features::notify::emoji_text(state, community, name, id)
+    };
     let (out, spans) = dilla_client::features::notify::named_body_links(
-        body, state, community, &text, &role_name, &visible,
+        body, state, community, &text, &role_name, &visible, &emoji,
     );
     let links = spans
         .into_iter()
@@ -721,8 +780,11 @@ fn named(
     let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
     let visible =
         |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
+    let emoji = |name: &str, id: &str| {
+        dilla_client::features::notify::emoji_text(state, community, name, id)
+    };
     dilla_client::features::notify::plain_body_with(
-        body, state, community, &text, &role_name, &visible,
+        body, state, community, &text, &role_name, &visible, &emoji,
     )
 }
 
@@ -1314,5 +1376,40 @@ mod tests {
     #[test]
     fn excerpts_flatten_lines() {
         assert_eq!(excerpt("a\nb\r\nc", 4), "a b ");
+    }
+}
+
+/// Custom emoji tokens in a body (Task 5).
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    const ID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    #[test]
+    fn a_token_is_cut_out_of_the_text_by_the_cores_grammar() {
+        assert_eq!(
+            split_mentions(&format!("a <:party:{ID}> b")),
+            vec![
+                Part::Text("a ".into()),
+                Part::Emoji {
+                    name: "party".into(),
+                    id: ID.into()
+                },
+                Part::Text(" b".into())
+            ]
+        );
+        for text in [
+            format!("<:party:{}>", ID.to_uppercase()),
+            format!("<:p:{ID}>"),
+            format!("<: party:{ID}>"),
+            format!("<:party:{}>", &ID[..30]),
+            format!("<:party:{ID}"),
+            "<:".to_owned(),
+        ] {
+            assert_eq!(split_mentions(&text), vec![Part::Text(text.clone())]);
+        }
+        assert!(!format!("{:?}", split_mentions(&format!("<:party:{ID}>"))).contains("party"));
+        assert_eq!(unhex16(ID).map(|id| hex16(&id)).as_deref(), Some(ID));
     }
 }

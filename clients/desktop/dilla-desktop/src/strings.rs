@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2536] = [
+pub static STRINGS: [(&str, &str); 2540] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -775,6 +775,10 @@ pub static STRINGS: [(&str, &str); 2536] = [
     ("diagnostics.slowRoutes.route", "Request"),
     ("diagnostics.title", "Diagnostics"),
     ("dialog.close", "Close"),
+    ("emoji.fallback.elsewhere", "Custom emoji from another server"),
+    ("emoji.fallback.removed", "This emoji was removed"),
+    ("emoji.spoiler", "spoiler"),
+    ("emoji.spoiler.hidden", "spoiler, hidden, press Enter to reveal"),
     ("enrol.expired", "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again."),
     ("factor.added", "Second factor added."),
     ("factor.back", "Back"),

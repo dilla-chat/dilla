@@ -5,6 +5,7 @@
 pub mod activity;
 pub mod avatars;
 pub mod channel_list;
+pub mod emoji_images;
 pub mod header;
 pub mod rail;
 pub mod shell;

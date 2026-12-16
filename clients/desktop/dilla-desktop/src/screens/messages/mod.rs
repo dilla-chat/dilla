@@ -20,6 +20,7 @@ pub mod row_menu;
 pub mod selection;
 pub mod send_state;
 pub mod slow;
+pub mod spoilers;
 pub mod toolbar;
 pub mod typing;
 pub mod ui;

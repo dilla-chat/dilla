@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
+use dilla_core::envelope::parse_token;
+
 use crate::client::{Client, ClientError, Inner};
 use crate::prefs::{Prefs, PrefsError};
 use crate::state::unread::Permission;
@@ -635,7 +637,41 @@ pub fn plain_body(
     text: &Text,
 ) -> String {
     let channel = |id: &str| visible_channel_name(state, community, id);
-    plain_body_with(body, state, community, text, &|_| None, &channel)
+    let emoji = |name: &str, id: &str| emoji_text(state, community, name, id);
+    plain_body_with(body, state, community, text, &|_| None, &channel, &emoji)
+}
+
+/// What a `<:name:id>` token reads as in a preview: `:shown:` with the name of the community's catalog entry when it has
+/// the id (a resolved emoji always shows the catalog's name, not the token's), else `:name:` as the token spells it.
+/// `id` is the token's 32 hex digits. Never logged.
+pub fn emoji_text(
+    state: &AppState,
+    community: Option<CommunityId>,
+    name: &str,
+    id: &str,
+) -> String {
+    let shown = parse_hex16(id)
+        .and_then(|id| state.emoji.resolve(community, &id))
+        .map_or(name, |e| e.shown.as_str());
+    format!(":{shown}:")
+}
+
+/// The 16 bytes of 32 lower-case hex digits.
+fn parse_hex16(id: &str) -> Option<[u8; 16]> {
+    let bytes = id.as_bytes();
+    if bytes.len() != 32 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut raw = [0u8; 16];
+    for (n, pair) in bytes.chunks(2).enumerate() {
+        raw[n] = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Some(raw)
 }
 
 /// The name of the channel whose id is `id` (32 hex), when the reader may see it: it is listed, it is in `community`
@@ -671,7 +707,8 @@ pub fn visible_channel_name(
 }
 
 /// [`plain_body`] with the names of the roles `role_name` knows (hex id to name, from Task 14's role slice): a known
-/// role reads as `mention.role`, as the web shows it.
+/// role reads as `mention.role`, as the web shows it. `emoji` is asked for each `<:name:id>` token (its name and its 32 hex
+/// digits) and answers the text the token reads as ([`emoji_text`]). A `||spoiler||` reads as `emoji.spoiler`.
 pub fn plain_body_with(
     body: &str,
     state: &AppState,
@@ -679,9 +716,10 @@ pub fn plain_body_with(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
 ) -> String {
     let mut out = named_body_inner(
-        body, state, community, text, role_name, channel, false, None,
+        body, state, community, text, role_name, channel, emoji, false, None,
     );
     out.retain(|c| !preview_hostile(c));
     out
@@ -698,8 +736,11 @@ pub fn named_body_with(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
 ) -> String {
-    named_body_inner(body, state, community, text, role_name, channel, true, None)
+    named_body_inner(
+        body, state, community, text, role_name, channel, emoji, true, None,
+    )
 }
 
 /// [`named_body_with`]'s text, plus where each channel the reader may see sits in it: the byte range of its `#name` and
@@ -711,6 +752,7 @@ pub fn named_body_links(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
 ) -> (String, Vec<(std::ops::Range<usize>, String)>) {
     let mut links = Vec::new();
     let out = named_body_inner(
@@ -720,6 +762,7 @@ pub fn named_body_links(
         text,
         role_name,
         channel,
+        emoji,
         true,
         Some(&mut links),
     );
@@ -736,9 +779,13 @@ fn named_body_inner(
     text: &Text,
     role_name: &dyn Fn(&str) -> Option<String>,
     channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
     names_on_one_line: bool,
     mut links: Option<&mut Vec<(std::ops::Range<usize>, String)>>,
 ) -> String {
+    // A hidden spoiler never reaches a preview: it reads as one word, whatever it holds.
+    let hidden = hide_spoilers(body, text);
+    let body: &str = &hidden;
     let known = |id: &str| {
         let members: Vec<&crate::state::Member> = match community {
             Some(c) => state.members.get(&c).into_iter().flatten().collect(),
@@ -790,6 +837,27 @@ fn named_body_inner(
         |t: &str| t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     while let Some(open) = next_open(rest) {
         out.push_str(&rest[..open]);
+        if rest[open..].starts_with("<:") {
+            // A custom emoji token, or text that only starts like one.
+            let tail = &rest[open..];
+            let end = tail.bytes().take(MAX_EMOJI_TOKEN).position(|b| b == b'>');
+            match end.and_then(|e| Some((e, parse_token(&tail[..=e])?))) {
+                Some((e, token)) => {
+                    let shown = emoji(token.name, &hex(&token.id));
+                    push_name(&mut out, &shown);
+                    rest = &tail[e + 1..];
+                }
+                None if cut_emoji_token(&tail[2..]) => {
+                    rest = "";
+                    break;
+                }
+                None => {
+                    out.push_str("<:");
+                    rest = &tail[2..];
+                }
+            }
+            continue;
+        }
         let is_channel = rest[open..].starts_with("<#");
         let after = &rest[open + 2..];
         let token = after.find('>').map(|close| &after[..close]).filter(|t| {
@@ -834,17 +902,119 @@ fn named_body_inner(
     out
 }
 
-/// The offset of the next `<@` or `<#` in `text`.
+/// The offset of the next `<@`, `<#` or `<:` in `text`.
 fn next_open(text: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(i) = text[from..].find('<') {
         let at = from + i;
-        if text[at..].starts_with("<@") || text[at..].starts_with("<#") {
+        if text[at..].starts_with("<@")
+            || text[at..].starts_with("<#")
+            || text[at..].starts_with("<:")
+        {
             return Some(at);
         }
         from = at + 1;
     }
     None
+}
+
+/// A custom emoji token is at most 68 bytes: `<:`, a 32-byte name, `:`, 32 hex digits and `>`.
+const MAX_EMOJI_TOKEN: usize = 68;
+
+/// What follows a `<:` that ends the text without its `>`: the start of a name and an id an excerpt cut.
+fn cut_emoji_token(after: &str) -> bool {
+    let (name, id) = match after.split_once(':') {
+        Some((name, id)) => (name, Some(id)),
+        None => (after, None),
+    };
+    name.len() <= 32
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && id.is_none_or(|id| {
+            id.len() <= 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// The characters markdown lets a backslash escape (`markdown.rs`'s `escapable`).
+const ESCAPABLE: &[u8] = b"\\`*_~>[]()<#|";
+
+/// The byte ranges of `body` a reader might see as `||spoilers||`: from an opening `||` to its closing one on the same
+/// line, a pipe after a backslash being no pipe. The markdown reads a spoiler as the first `||` after the opener's third
+/// byte, left to right, code spans aside; this answers with every range that parse could make, so no spoiler it makes can
+/// be left out. Without a backtick in the body that is exactly its spoilers. With one, code may take pipes out of the
+/// pairing, and every `||` is taken as an opener (a preview then hides a little more than the log does, never less).
+pub fn spoiler_spans(body: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    if !body.contains("||") {
+        return spans;
+    }
+    let union = body.contains('`');
+    let mut base = 0;
+    for line in body.split('\n') {
+        let b = line.as_bytes();
+        // The unescaped pipes, then the places two of them sit together.
+        let mut pipe = vec![false; b.len()];
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\' && b.get(i + 1).is_some_and(|n| ESCAPABLE.contains(n)) {
+                i += 2;
+                continue;
+            }
+            pipe[i] = b[i] == b'|';
+            i += 1;
+        }
+        let pairs: Vec<usize> = (0..b.len().saturating_sub(1))
+            .filter(|&i| pipe[i] && pipe[i + 1])
+            .collect();
+        let closer = |o: usize| {
+            let at = pairs.partition_point(|&p| p < o + 3);
+            pairs.get(at).copied()
+        };
+        let mut k = 0;
+        while k < pairs.len() {
+            let o = pairs[k];
+            match closer(o) {
+                Some(c) => {
+                    spans.push(base + o..base + c + 2);
+                    // Without code the markdown goes on after the closer; with it every pair is tried.
+                    k = if union {
+                        k + 1
+                    } else {
+                        pairs.partition_point(|&p| p < c + 2)
+                    };
+                }
+                None => k += 1,
+            }
+        }
+        base += line.len() + 1;
+    }
+    // Overlapping ranges are one.
+    spans.sort_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for r in spans {
+        match merged.last_mut() {
+            Some(last) if r.start < last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// `body` with each [`spoiler_spans`] range replaced by the word `emoji.spoiler` says.
+fn hide_spoilers<'a>(body: &'a str, text: &Text) -> std::borrow::Cow<'a, str> {
+    let spans = spoiler_spans(body);
+    if spans.is_empty() {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let word = text("emoji.spoiler", &[]);
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    for r in spans {
+        out.push_str(&body[at..r.start]);
+        out.push_str(&word);
+        at = r.end;
+    }
+    out.push_str(&body[at..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// What follows a `<#` that ends the text without its `>`: the start of an id an excerpt cut.
@@ -1401,6 +1571,10 @@ mod tests {
     const BOB: UserId = UserId([0x28; 16]);
     const ROLE: [u8; 16] = [0xf7; 16];
 
+    fn emoji(name: &str, _id: &str) -> String {
+        format!(":{name}:")
+    }
+
     fn text() -> Text {
         Arc::new(|key, vars| {
             let src = match key {
@@ -1414,6 +1588,7 @@ mod tests {
                 "mention.role" => "@{name}",
                 "mention.unknownUser" => "@unknown user",
                 "channel.unknown" => "#unknown",
+                "emoji.spoiler" => "spoiler",
                 other => panic!("no string {other}"),
             };
             vars.iter().fold(src.to_owned(), |s, (k, v)| {
@@ -2089,12 +2264,13 @@ mod tests {
         let (vis, hid) = ("a".repeat(32), "b".repeat(32));
         let channel = |id: &str| (id == vis).then(|| "general".to_owned());
         let body = format!("see <#{vis}> and <#{hid}>");
-        let (out, links) = named_body_links(&body, &state, Some(COMMUNITY), &t, &none, &channel);
+        let (out, links) =
+            named_body_links(&body, &state, Some(COMMUNITY), &t, &none, &channel, &emoji);
         assert_eq!(out, "see #general and #unknown");
         assert_eq!(links, vec![(4..12, vis.clone())]);
         assert_eq!(
             out,
-            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &channel)
+            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &channel, &emoji)
         );
     }
 
@@ -2106,12 +2282,12 @@ mod tests {
         let body = format!("hi <@{}>\nbye", BOB.hex());
         let none = |_: &str| None;
         assert_eq!(
-            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none),
+            named_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none, &emoji),
             "hi @Ada Love lace\nbye",
             "the pane's row keeps the name on one line and the body's own break"
         );
         assert_eq!(
-            plain_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none),
+            plain_body_with(&body, &state, Some(COMMUNITY), &t, &none, &none, &emoji),
             "hi @Ada\r\nLove\nlace\nbye",
             "a preview is byte for byte what it was"
         );
@@ -2124,9 +2300,79 @@ mod tests {
         let body = format!("<@{}>", hex(&ROLE));
         let names = |id: &str| (id == hex(&ROLE)).then(|| "mods".to_owned());
         assert_eq!(
-            plain_body_with(&body, &state, Some(COMMUNITY), &t, &names, &|_| None),
+            plain_body_with(
+                &body,
+                &state,
+                Some(COMMUNITY),
+                &t,
+                &names,
+                &|_| None,
+                &emoji
+            ),
             "@mods"
         );
+    }
+
+    #[test]
+    fn a_spoiler_reads_as_one_word_and_an_emoji_token_as_its_name() {
+        let mut state = world();
+        let id = [0x5a; 16];
+        state.emoji.catalogs.insert(
+            COMMUNITY,
+            vec![crate::state::emoji::CustomEmoji {
+                id,
+                name: "Party".into(),
+                shown: "Party~2".into(),
+                animated: false,
+                uploader: BOB,
+                ready: None,
+                bad: false,
+            }],
+        );
+        let t = text();
+        let plain = |body: &str, community| plain_body(body, &state, community, &t);
+        assert_eq!(plain("x ||secret|| y", Some(COMMUNITY)), "x spoiler y");
+        assert_eq!(
+            plain("||a|| and ||b||", None),
+            "spoiler and spoiler",
+            "two spoilers on a line are two"
+        );
+        assert_eq!(
+            plain("||<@everyone> two\nlines||", None),
+            "||@everyone two\nlines||",
+            "a spoiler is one line"
+        );
+        assert_eq!(
+            plain("\\|\\|a||", None),
+            "\\|\\|a||",
+            "an escaped pipe opens none"
+        );
+        assert!(
+            !plain("`x` ||secret|| `y`", None).contains("secret"),
+            "code in the body does not let one through"
+        );
+        // A token is its catalog name in its own community, else the name it spells.
+        let token = |name: &str, id: &[u8; 16]| format!("<:{name}:{}>", hex(id));
+        assert_eq!(
+            plain(&format!("a {} b", token("zzz", &id)), Some(COMMUNITY)),
+            "a :Party~2: b"
+        );
+        assert_eq!(
+            plain(&token("zzz", &id), None),
+            ":zzz:",
+            "a DM has no catalog"
+        );
+        assert_eq!(plain(&token("zzz", &[1; 16]), Some(COMMUNITY)), ":zzz:");
+        let upper = token("zzz", &id).to_uppercase();
+        assert_eq!(
+            plain(&upper, Some(COMMUNITY)),
+            upper,
+            "any other spelling is text"
+        );
+        assert_eq!(plain("a <:zzz:5a5a", None), "a ", "a cut token is dropped");
+        assert_eq!(plain("a <:)", None), "a <:)");
+        let spoiled = format!("||{}||", token("zzz", &id));
+        assert_eq!(plain(&spoiled, Some(COMMUNITY)), "spoiler");
     }
 
     #[test]
