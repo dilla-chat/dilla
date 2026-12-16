@@ -671,6 +671,52 @@ fn a_renamed_token_never_splits_or_forges_a_chip() {
     );
 }
 
+/// Security review of d3645e108: a plain body of exactly 32 lower-case hex digits is a valid
+/// reaction (at most 32 bytes) and must never fold into the chip of a custom emoji with that id.
+/// Token keys live in their own namespace (`<:` + id), so the two are separate chips.
+#[test]
+fn a_plain_hex_body_never_joins_a_token_chip() {
+    const HEX: &str = "0123456789abcdef0123456789abcdef";
+    const TOKEN: &str = "<:aa:0123456789abcdef0123456789abcdef>";
+    let (_i, mut relay, mut me, mut peer) = fold_start();
+    let mut carol = join(&mut relay, &mut me, &mut [&mut peer], 0xc3, 0xc4);
+    let target = post(&mut peer, &mut relay, 0x71, Message, None, "the target");
+    post(
+        &mut peer,
+        &mut relay,
+        0xa1,
+        ReactionAdd,
+        Some(TARGET),
+        TOKEN,
+    );
+    post(&mut carol, &mut relay, 0xa2, ReactionAdd, Some(TARGET), HEX);
+    me.sync(&relay);
+    assert_eq!(
+        chips(&me, target),
+        vec![chip(TOKEN, 1, 0), chip(HEX, 1, 0)],
+        "the hex body neither counts toward nor shows on the token's chip"
+    );
+    // Removing under the plain hex body leaves the token reaction alone, and the other way round.
+    post(
+        &mut carol,
+        &mut relay,
+        0xa3,
+        ReactionAdd,
+        Some(TARGET),
+        TOKEN,
+    );
+    post(
+        &mut carol,
+        &mut relay,
+        0xa4,
+        ReactionRemove,
+        Some(TARGET),
+        HEX,
+    );
+    me.sync(&relay);
+    assert_eq!(chips(&me, target), vec![chip(TOKEN, 2, 0)]);
+}
+
 /// Ruling F3: the core's send check is the envelope's reaction rule: a 68-byte token is sent, a
 /// body starting `<:` that is no token, a 69-byte token and an empty body are `E_CORE_INPUT`.
 #[test]

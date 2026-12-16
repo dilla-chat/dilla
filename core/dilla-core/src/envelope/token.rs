@@ -11,9 +11,10 @@ pub const MAX_BODY_REACTION_TOKEN: usize = 68;
 
 /// The fold key of a reaction in SQL, `reaction_key` over a column: a format whose `%c` the caller
 /// replaces with the column's name. A body starting `<:` is a token (the envelope refused every
-/// other), whose last 33 bytes are its 32 hex digits and `>` (ruling R2).
+/// other), whose last 33 bytes are its 32 hex digits and `>` (ruling R2). A token's key is `<:`
+/// and those digits, a namespace no plain body can reach (security review of d3645e108).
 pub const REACTION_KEY_SQL: &str =
-    "CASE WHEN substr(%c,1,2)='<:' THEN substr(%c,-33,32) ELSE %c END";
+    "CASE WHEN substr(%c,1,2)='<:' THEN '<:' || substr(%c,-33,32) ELSE %c END";
 
 /// A `<:name:id>` token: `name` by the emoji name rule, `id` the custom emoji's `asset_id`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,11 +73,13 @@ pub fn reaction_body_ok(body: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-/// What reactions fold by (per user and key): a token's 32 hex digits, so the name a sender wrote
-/// never splits or forges a chip; any other body as it is.
+/// What reactions fold by (per user and key): a token's `<:` and 32 hex digits, so the name a
+/// sender wrote never splits or forges a chip; any other body as it is. The `<:` prefix keeps the
+/// two apart: a plain body of 32 hex digits is a valid reaction, and a plain body starting `<:`
+/// is refused unless it is a token, so no plain body's key is ever a token's.
 pub fn reaction_key(body: &str) -> String {
     match parse_token(body) {
-        Some(_) => body[body.len() - 33..body.len() - 1].to_owned(),
+        Some(_) => format!("<:{}", &body[body.len() - 33..body.len() - 1]),
         None => body.to_owned(),
     }
 }
@@ -157,7 +160,11 @@ mod tests {
         );
         assert_eq!(reaction_body_ok(""), Err(ProtocolError::EnvelopeShape));
         // The fold key: a token's id, else the body.
-        assert_eq!(reaction_key(TOKEN), "0123456789abcdef0123456789abcdef");
+        assert_eq!(reaction_key(TOKEN), "<:0123456789abcdef0123456789abcdef");
+        // A plain body of the same 32 hex digits is a valid reaction with a key of its own.
+        let hex = "0123456789abcdef0123456789abcdef";
+        assert_eq!(reaction_body_ok(hex), Ok(()));
+        assert_ne!(reaction_key(hex), reaction_key(TOKEN));
         assert_eq!(
             reaction_key("<:other_name:0123456789abcdef0123456789abcdef>"),
             reaction_key(TOKEN)
@@ -179,6 +186,7 @@ mod tests {
             "\u{1f44d}",
             "x",
             "\u{1f44d}\u{1f3fd}",
+            "0123456789abcdef0123456789abcdef",
         ] {
             assert_eq!(reaction_body_ok(body), Ok(()), "{body}");
             let got: String = conn.query_row(&sql, [body], |r| r.get(0)).unwrap();
