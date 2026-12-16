@@ -785,6 +785,7 @@ impl PaneView {
                         &links,
                         rows.pills.get(&item.key).map_or(&[][..], Vec::as_slice),
                         stop,
+                        ctx.community,
                     )
                 } else {
                     Vec::new()
@@ -2581,7 +2582,10 @@ mod tests {
         let (_, text, links) = row_text_links(&item, &ctx, None);
         assert_eq!(text, "go to #random");
         assert_eq!(links.len(), 1);
-        assert_eq!(links[0].channel, id);
+        assert_eq!(
+            links[0].target,
+            crate::screens::messages::mentions::PillTarget::Channel(id)
+        );
         assert_eq!(links[0].name, "random");
         assert_eq!(links[0].chars, 6..13);
         let (_, plain) = row_text(&item, &ctx, None);

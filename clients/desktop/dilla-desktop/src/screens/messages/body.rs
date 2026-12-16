@@ -146,6 +146,8 @@ struct Flow {
     names: Vec<gpui::SharedString>,
     /// The links that are `<#id>` pills, by their number, and the channel each opens.
     channels: Vec<(u16, dilla_client::state::ChannelId)>,
+    /// The links that are `@person` pills, by their number, and the person each opens the profile card of.
+    people: Vec<(u16, dilla_client::state::UserId)>,
     /// The custom emoji with a picture slot in this flow, by [`Cell::Emoji`]'s number.
     emojis: Vec<EmojiRef>,
     /// The flow's base font size and the height of its lines (a heading's are its own).
@@ -162,6 +164,7 @@ impl Flow {
             hrefs: Vec::new(),
             names: Vec::new(),
             channels: Vec::new(),
+            people: Vec::new(),
             emojis: Vec::new(),
             size: body_size(),
             lh: body_line(),
@@ -193,6 +196,14 @@ impl Flow {
             .iter()
             .find(|(l, _)| *l == link)
             .map(|(_, c)| *c)
+    }
+
+    /// The person link `link` opens the card of, when it is an `@person` pill.
+    fn person(&self, link: u16) -> Option<dilla_client::state::UserId> {
+        self.people
+            .iter()
+            .find(|(l, _)| *l == link)
+            .map(|(_, u)| *u)
     }
 
     /// The number the next link gets, or `None` past the 16-bit limit: such a link is drawn as plain text, so a click can
@@ -415,14 +426,26 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 // Inside a named link's text it stays part of that link (`hrefs` does not walk into the text).
                 let link = if base.link.is_some() {
                     base.link
+                } else if let Some(channel) = pill.channel {
+                    flow.next_link()
+                        .filter(|_| !base.hidden())
+                        .inspect(|&link| {
+                            flow.hrefs.push(links::channel_href(channel));
+                            flow.names.push(channel_name(pill).into());
+                            flow.channels.push((link, channel));
+                        })
+                } else if let Some(user) = links::person_pill(pill) {
+                    // An `@person` pill of a member opens that person's profile card, as a channel pill opens its
+                    // channel: a press area and a tab stop (not in a hidden spoiler, nor past the index limit).
+                    flow.next_link()
+                        .filter(|_| !base.hidden())
+                        .inspect(|&link| {
+                            flow.hrefs.push(links::person_href(user));
+                            flow.names.push(person_name(pill).into());
+                            flow.people.push((link, user));
+                        })
                 } else {
-                    pill.channel.filter(|_| !base.hidden()).and_then(|channel| {
-                        let link = flow.next_link()?;
-                        flow.hrefs.push(links::channel_href(channel));
-                        flow.names.push(channel_name(pill).into());
-                        flow.channels.push((link, channel));
-                        Some(link)
-                    })
+                    None
                 };
                 let st = flow.style(Style {
                     pill: Some(kind),
@@ -531,6 +554,14 @@ fn add_list(
         }
     }
     flow.cells.push(Cell::Break);
+}
+
+/// What a screen reader says for an `@person` pill that opens a profile card: "{name}, open profile".
+fn person_name(pill: &Pill) -> String {
+    tf(
+        "mention.person.a11y",
+        &[("name", pill.label.strip_prefix('@').unwrap_or(&pill.label))],
+    )
 }
 
 /// What a screen reader says for a pill: "channel {name}" for a `<#id>` pill that opens its channel, else its label
@@ -858,6 +889,7 @@ fn draw_line(
                 flow.href(link),
                 flow.name(link),
                 flow.channel(link),
+                flow.person(link),
                 x,
                 top,
                 width,

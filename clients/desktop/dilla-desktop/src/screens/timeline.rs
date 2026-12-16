@@ -600,8 +600,28 @@ fn pill_of(
 ) -> Pill {
     match target.strip_prefix('#') {
         Some(id) => channel_pill(state, community, id),
-        None => mention_pill(state, members, target, mentions_me),
+        None => {
+            let mut pill = mention_pill(state, members, target, mentions_me);
+            // The pill opens a person's profile card (`members::open_card_for`), which is a member's: a person who is not
+            // one of this community's (a DM's people, one who left) stays plain pill text.
+            if pill
+                .user
+                .as_deref()
+                .is_some_and(|u| !is_member_hex(state, community, u))
+            {
+                pill.user = None;
+            }
+            pill
+        }
     }
+}
+
+/// Whether the person with id `user` (hex) is a member of `community`.
+pub(crate) fn is_member_hex(state: &AppState, community: CommunityId, user: &str) -> bool {
+    state
+        .members
+        .get(&community)
+        .is_some_and(|m| m.iter().any(|m| m.user_id.hex() == user))
 }
 
 /// shell-model.ts `mentionPill`: what a mention token shows as.
@@ -1794,6 +1814,7 @@ fn draw_row(
             ),
         }
         let name_width = name.chars().count() as f32 * f32::from(text::SM) * MONO_ADVANCE;
+        let author_label = gpui::SharedString::from(tf("mention.person.a11y", &[("name", &name)]));
         let name_color = if bot {
             color::ACCENT_2
         } else {
@@ -1810,6 +1831,34 @@ fn draw_row(
             CONTENT_X,
             head,
         );
+        // The author's avatar and name open their profile card (a member's: a webhook post, a person who left or a DM's
+        // sender have none). The name is the head's one tab stop, in reading order before the body's links.
+        if let Some(user) = item.sender_user.filter(|u| {
+            webhook_of(cx_row.state, cx_row.community, item).is_none()
+                && is_member_hex(cx_row.state, cx_row.community, &u.hex())
+        }) {
+            let handle = ui.update(cx, |u, cx| u.links.author_handle(&item.key, cx));
+            placer.out.push(links::author_press(
+                ui,
+                &item.key,
+                "avatar",
+                user,
+                None,
+                (handle.clone(), None),
+                (GUTTER + COLUMN_GAP, row_top, AVATAR, AVATAR),
+                window,
+            ));
+            placer.out.push(links::author_press(
+                ui,
+                &item.key,
+                "name",
+                user,
+                Some(author_label),
+                (handle, Some(focused_in)),
+                (CONTENT_X, head, name_width, head_line(d)),
+                window,
+            ));
+        }
         // The head is a baseline-aligned row of the name, the tag and the marks, 8px apart.
         let baseline = head + chromium_baseline(Face::Mono, f32::from(text::SM), head_line(d));
         let mut x = CONTENT_X + name_width + HEAD_GAP;

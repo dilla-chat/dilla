@@ -754,7 +754,30 @@ pub fn named_body_links(
     channel: &dyn Fn(&str) -> Option<String>,
     emoji: &dyn Fn(&str, &str) -> String,
 ) -> (String, Vec<(std::ops::Range<usize>, String)>) {
-    let mut links = Vec::new();
+    let (out, spans) = named_body_spans(body, state, community, text, role_name, channel, emoji);
+    (out, spans.channels)
+}
+
+/// Where the tokens of a named body sit in its text (byte ranges), with each token's hex id. Never logged.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NamedSpans {
+    /// The `#name` of each channel the reader may see.
+    pub channels: Vec<(std::ops::Range<usize>, String)>,
+    /// The `@name` of each person who is a member of the community (not a role, `@everyone`, `@here` or an unknown id).
+    pub people: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// [`named_body_links`] with the people's places too ([`NamedSpans`]).
+pub fn named_body_spans(
+    body: &str,
+    state: &AppState,
+    community: Option<CommunityId>,
+    text: &Text,
+    role_name: &dyn Fn(&str) -> Option<String>,
+    channel: &dyn Fn(&str) -> Option<String>,
+    emoji: &dyn Fn(&str, &str) -> String,
+) -> (String, NamedSpans) {
+    let mut spans = NamedSpans::default();
     let out = named_body_inner(
         body,
         state,
@@ -764,13 +787,13 @@ pub fn named_body_links(
         channel,
         emoji,
         true,
-        Some(&mut links),
+        Some(&mut spans),
     );
-    (out, links)
+    (out, spans)
 }
 
 /// The body of all three; `names_on_one_line` maps a line break inside an inserted name to a space, and `links` collects
-/// the ranges of the channels `channel` named.
+/// the places of the channels `channel` named and of the members.
 #[allow(clippy::too_many_arguments)]
 fn named_body_inner(
     body: &str,
@@ -781,7 +804,7 @@ fn named_body_inner(
     channel: &dyn Fn(&str) -> Option<String>,
     emoji: &dyn Fn(&str, &str) -> String,
     names_on_one_line: bool,
-    mut links: Option<&mut Vec<(std::ops::Range<usize>, String)>>,
+    mut links: Option<&mut NamedSpans>,
 ) -> String {
     // A hidden spoiler never reaches a preview: it reads as one word, whatever it holds.
     let hidden = hide_spoilers(body, text);
@@ -876,12 +899,28 @@ fn named_body_inner(
                 let from = out.len();
                 push_name(&mut out, &name);
                 if let (Some(links), true) = (links.as_deref_mut(), seen) {
-                    links.push((from..out.len(), id.to_owned()));
+                    links.channels.push((from..out.len(), id.to_owned()));
                 }
             }
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
-            Some(id) => push_name(&mut out, &known(id)),
+            Some(id) => {
+                let from = out.len();
+                push_name(&mut out, &known(id));
+                // A member's name is a place that opens their card; a role, or an id nobody holds, is only text.
+                let member = match community {
+                    Some(c) => state
+                        .members
+                        .get(&c)
+                        .into_iter()
+                        .flatten()
+                        .any(|m| m.user_id.hex() == id),
+                    None => false,
+                };
+                if let (Some(links), true) = (links.as_deref_mut(), member) {
+                    links.people.push((from..out.len(), id.to_owned()));
+                }
+            }
             None if is_channel && cut_channel_token(after) => {
                 rest = "";
                 break;

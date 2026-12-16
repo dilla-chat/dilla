@@ -110,6 +110,10 @@ pub struct MembersUi {
     pub ctx: Option<SlotCx>,
     /// The member whose card is open, and where.
     pub card: Option<(UserId, Point<Pixels>)>,
+    /// The open card was opened from a message (a mention or an author): the community it is for. Such a card is drawn
+    /// over the whole window ([`floating_card`]), so it shows with the member list closed or the thread pane open; the
+    /// member list draws no card of this kind.
+    card_host: Option<CommunityId>,
     /// The card's focus: its own handle and one per button in tab order (Message, the glyph actions, the close ×).
     card_focus: Option<(FocusHandle, Vec<FocusHandle>)>,
     /// What held the focus when the card opened: it gets it back when the card closes with the focus inside
@@ -689,7 +693,7 @@ pub fn card_focus_for_tests(w: WindowId, cx: &mut App) -> Option<(FocusHandle, V
 
 /// Where a card opened from the keyboard is placed for its row laid out at `row`: [`card_overlay`] puts the card
 /// beside an anchor and [`space::POINTER_RISE`] above it, so this anchor puts it level with the row's top, beside it.
-fn key_anchor(row: Bounds<Pixels>) -> Point<Pixels> {
+pub fn key_anchor(row: Bounds<Pixels>) -> Point<Pixels> {
     point(row.left(), row.top() + space::POINTER_RISE)
 }
 
@@ -712,9 +716,51 @@ fn open_card(
     u.menu = None;
     u.menu_opener = None;
     u.card = Some((user, at));
+    u.card_host = None;
     u.card_opener = opener;
     window.focus(if buttons > 0 { &items[0] } else { &root }, cx);
     cx.refresh_windows();
+}
+
+/// Opens the profile card of `user`, a member of `community`, for a message's mention or author, at `at` (the pointer, or
+/// [`key_anchor`] of what was pressed from the keyboard). The card is the member list's own, with its placement, actions
+/// and focus rules, and gives the focus back to `opener` when it closes. It is drawn over the whole window
+/// ([`floating_card`]). Answers whether a card opened: it does not for a person who is not a member of `community`, or
+/// before the shell has handed this area its context.
+pub fn open_card_for(
+    w: WindowId,
+    community: CommunityId,
+    user: UserId,
+    at: Point<Pixels>,
+    opener: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(ctx) = ui(w, cx).ctx.clone() else {
+        return false;
+    };
+    if profile_card(w, &ctx, community, user, cx).is_none() {
+        return false;
+    }
+    open_card(w, &ctx, community, user, at, opener, window, cx);
+    ui(w, cx).card_host = Some(community);
+    true
+}
+
+/// The card [`open_card_for`] opened, over the whole window (it is drawn by `messages::overlays`).
+pub fn floating_card(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let w = window.window_handle().window_id();
+    let u = crate::per_window::get::<MembersUi>(w, cx)?;
+    let (community, ctx) = (u.card_host?, u.ctx.clone()?);
+    u.card?;
+    card_overlay_of(&ctx, community, window, cx)
+}
+
+/// Whether the open card in window `w` is the one [`open_card_for`] opened, for `user`.
+#[doc(hidden)]
+pub fn floating_card_of(w: WindowId, cx: &App) -> Option<UserId> {
+    let u = crate::per_window::get::<MembersUi>(w, cx)?;
+    u.card_host.and(u.card.map(|(user, _)| user))
 }
 
 /// Closes window `w`'s card, if one is open (a press outside, Escape, the ×, an action, the row again); the focus goes
@@ -725,6 +771,7 @@ pub fn close_card(w: WindowId, window: &mut Window, cx: &mut App) -> bool {
     }
     let u = ui(w, cx);
     u.card = None;
+    u.card_host = None;
     u.open_row.set(None);
     let opener = u.card_opener.take();
     let root = u.card_focus.as_ref().map(|(r, _)| r.clone());
@@ -1001,7 +1048,21 @@ pub fn choose(
     cx.refresh_windows();
 }
 
+/// The member list's own card (one opened from a message is [`floating_card`]).
 fn card_overlay(
+    ctx: &SlotCx,
+    community: CommunityId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let w = window.window_handle().window_id();
+    if ui(w, cx).card_host.is_some() {
+        return None;
+    }
+    card_overlay_of(ctx, community, window, cx)
+}
+
+fn card_overlay_of(
     ctx: &SlotCx,
     community: CommunityId,
     window: &mut Window,

@@ -722,14 +722,33 @@ pub fn body_text(
     body_text_links(state, channel, community, body).0
 }
 
-/// A `#channel` in a body's text that opens its channel: where it sits (in chars, as the text map counts), which channel
-/// and its name. `Debug` prints the place only: the name is the community's.
+/// What a pill in a pane's text opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PillTarget {
+    /// A `#channel` the reader may see: the channel.
+    Channel(dilla_client::state::ChannelId),
+    /// An `@person` who is a member: their profile card.
+    Person(dilla_client::state::UserId),
+}
+
+/// `Debug` says which kind, never which channel or person.
+impl std::fmt::Debug for PillTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Channel(_) => "Channel",
+            Self::Person(_) => "Person",
+        })
+    }
+}
+
+/// A `#channel` or `@person` in a body's text that opens something: where it sits (in chars, as the text map counts),
+/// what it opens and its name. `Debug` prints the place only: the name is the community's.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChannelLink {
     pub chars: std::ops::Range<usize>,
-    pub channel: dilla_client::state::ChannelId,
-    /// The label without its `#`, as drawn: `visible_channel_name`'s name after `push_name`. It is what a screen
-    /// reader says after "channel".
+    pub target: PillTarget,
+    /// The label without its `#` or `@`, as drawn: `visible_channel_name`'s name after `push_name`. It is what a screen
+    /// reader says after "channel", or before "open profile".
     pub name: String,
 }
 
@@ -855,7 +874,7 @@ pub fn body_text_spoilers(
     let emoji = |name: &str, id: &str| {
         dilla_client::features::notify::emoji_text(state, community, name, id)
     };
-    let (named, spans) = dilla_client::features::notify::named_body_links(
+    let (named, spans) = dilla_client::features::notify::named_body_spans(
         body, state, community, &text, &role_name, &visible, &emoji,
     );
     // The stand-ins become what they stand for; a place counted in chars of `named` is moved by the words that came before.
@@ -890,25 +909,37 @@ pub fn body_text_spoilers(
         }
     }
     shift.push(at);
-    let links = spans
-        .into_iter()
-        .filter_map(|(bytes, hex)| {
-            let target = state
-                .channels
-                .iter()
-                .find(|c| Some(c.community_id) == community && c.id.hex() == hex)?;
-            let (from, to) = (
-                named[..bytes.start].chars().count(),
-                named[..bytes.end].chars().count(),
-            );
-            let label = &named[bytes];
-            Some(ChannelLink {
-                chars: shift[from]..shift[to],
-                channel: target.id,
-                name: label.strip_prefix('#').unwrap_or(label).to_owned(),
-            })
+    let place = |bytes: &std::ops::Range<usize>| {
+        let (from, to) = (
+            named[..bytes.start].chars().count(),
+            named[..bytes.end].chars().count(),
+        );
+        shift[from]..shift[to]
+    };
+    let channels = spans.channels.iter().filter_map(|(bytes, hex)| {
+        let target = state
+            .channels
+            .iter()
+            .find(|c| Some(c.community_id) == community && c.id.hex() == *hex)?;
+        let label = &named[bytes.clone()];
+        Some(ChannelLink {
+            chars: place(bytes),
+            target: PillTarget::Channel(target.id),
+            name: label.strip_prefix('#').unwrap_or(label).to_owned(),
         })
-        .collect();
+    });
+    let people = spans.people.iter().filter_map(|(bytes, hex)| {
+        let user = dilla_client::state::UserId(unhex16(hex)?);
+        let label = &named[bytes.clone()];
+        (!bytes.is_empty()).then(|| ChannelLink {
+            chars: place(bytes),
+            target: PillTarget::Person(user),
+            name: label.strip_prefix('@').unwrap_or(label).to_owned(),
+        })
+    });
+    let mut links: Vec<ChannelLink> = channels.chain(people).collect();
+    // In reading order: a pane's tab stops follow the text.
+    links.sort_by_key(|l| l.chars.start);
     (out, links, pills)
 }
 
@@ -1021,7 +1052,7 @@ mod tests {
         assert_eq!(text, "🎉 #general");
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].chars, 2..10);
-        assert_eq!(links[0].channel, id);
+        assert_eq!(links[0].target, PillTarget::Channel(id));
         assert_eq!(links[0].name, "general");
         assert_eq!(format!("{:?}", links[0]), "ChannelLink(2..10)");
     }

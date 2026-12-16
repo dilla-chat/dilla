@@ -27,7 +27,7 @@ use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::tokens::radius;
 
 use super::css::len;
-use dilla_client::state::ChannelId;
+use dilla_client::state::{ChannelId, CommunityId, UserId};
 
 use super::markdown::{self, Body};
 use super::ui::MessageUi;
@@ -74,6 +74,8 @@ pub struct LinkUi {
     tables: HashMap<String, Vec<TableState>>,
     /// Each row's spoilers' focus handles by their place among the row's spoilers (a hidden one is a tab stop).
     spoilers: HashMap<String, Vec<FocusHandle>>,
+    /// Each row's author name's focus handle (a message group's header is one tab stop), by the row's key.
+    authors: HashMap<String, FocusHandle>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -87,6 +89,7 @@ impl LinkUi {
         self.cards.retain(|k, _| order.contains(k));
         self.tables.retain(|k, _| order.contains(k));
         self.spoilers.retain(|k, _| order.contains(k));
+        self.authors.retain(|k, _| order.contains(k));
         if self.menu.as_ref().is_some_and(|m| !order.contains(&m.row)) {
             self.menu = None;
         }
@@ -111,6 +114,19 @@ impl LinkUi {
             .get(row)?
             .iter()
             .position(|h| h.is_focused(window))
+    }
+
+    /// Row `row`'s author name's focus handle (made on first use).
+    pub(crate) fn author_handle(&mut self, row: &str, cx: &mut App) -> FocusHandle {
+        self.authors
+            .entry(row.to_owned())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    /// Row `row`'s author name holds the focus.
+    pub fn author_focused(&self, row: &str, window: &Window) -> bool {
+        self.authors.get(row).is_some_and(|h| h.is_focused(window))
     }
 
     /// Which of row `row`'s spoilers holds the focus.
@@ -228,6 +244,129 @@ pub(super) fn channel_href(channel: ChannelId) -> SharedString {
     format!("<#{}>", channel.hex()).into()
 }
 
+/// An `@person` pill's place in the body's links: its token, never shown (the pill shows `@name`, its accessible name is
+/// "name, open profile", and it has no link menu).
+pub(super) fn person_href(user: UserId) -> SharedString {
+    format!("<@{}>", user.hex()).into()
+}
+
+/// The person an `@person` pill (`Pill::user`, a member's id as hex) opens the profile card of.
+pub(super) fn person_of(hex: &str) -> Option<UserId> {
+    super::mentions::unhex16(hex).map(UserId)
+}
+
+/// Opens `user`'s profile card: for a mention or an author name pressed at `at` (a pointer press; a keyboard press is
+/// beside `anchor`, the pill's or the name's laid-out box). `opener` holds the focus again when the card closes. The card
+/// is the member list's, for the community the log shows (the slot context's); it opens nothing for a person who
+/// is not a member of it.
+pub(crate) fn open_person(
+    ui: &Entity<MessageUi>,
+    user: UserId,
+    at: Point<Pixels>,
+    opener: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(community) = ui.read(cx).ctx.as_ref().and_then(|c| c.community) else {
+        return false;
+    };
+    open_person_in(community, user, at, opener, window, cx)
+}
+
+/// [`open_person`] for a pane that knows its community (the thread pane).
+pub(crate) fn open_person_in(
+    community: CommunityId,
+    user: UserId,
+    at: Point<Pixels>,
+    opener: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let w = window.window_handle().window_id();
+    crate::screens::members::open_card_for(w, community, user, at, opener, window, cx)
+}
+
+/// The press areas over a message's author: the avatar and the name. The name is the head's one tab stop while the focus
+/// is in the row (`stop` is `Some(tab)` for it only). A press, or Enter or Space on the name, opens the author's profile
+/// card ([`open_person`]); the card gives the focus back to `handle`, the name's. `part` is `avatar` or `name` in the
+/// selector (`message-author-<part>-<row>`); its box is (`x`, `top`), `width` by `height`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn author_press(
+    ui: &Entity<MessageUi>,
+    row: &str,
+    part: &'static str,
+    user: UserId,
+    label: Option<SharedString>,
+    (handle, stop): (FocusHandle, Option<bool>),
+    (x, top, width, height): (f32, f32, f32, f32),
+    window: &Window,
+) -> AnyElement {
+    let selector = format!("message-author-{part}-{row}");
+    let opener = Some(handle.clone());
+    let mut el = div()
+        .id(ElementId::Name(selector.clone().into()))
+        .debug_selector(move || selector.clone())
+        .absolute()
+        .left(px(x))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .cursor_pointer()
+        // The press is the author's: the row and the log keep their focus and start no selection.
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click({
+            let (ui, opener) = (ui.clone(), opener.clone());
+            move |e: &gpui::ClickEvent, window, cx| {
+                if e.is_keyboard() {
+                    return;
+                }
+                cx.stop_propagation();
+                let at = window.mouse_position();
+                open_person(&ui, user, at, opener.clone(), window, cx);
+            }
+        });
+    if let Some(tab) = stop {
+        if handle.is_focused(window) {
+            el = el.rounded(radius::TAG).shadow(focus_ring());
+        }
+        let laid: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let record = laid.clone();
+        let ui = ui.clone();
+        el = el
+            .a11y(Role::Button, label.unwrap_or_default())
+            .track_focus(&handle.clone().tab_stop(tab))
+            .on_key_down(move |event, window, cx| {
+                let k = &event.keystroke;
+                if (k.key == "enter" || k.key == "space") && !k.modifiers.modified() {
+                    cx.stop_propagation();
+                    let at = laid.get().map_or_else(
+                        || window.mouse_position(),
+                        crate::screens::members::key_anchor,
+                    );
+                    open_person(&ui, user, at, opener.clone(), window, cx);
+                }
+            })
+            .child(
+                canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
+        #[cfg(feature = "automation")]
+        {
+            el = el.child(crate::automation::focus_probe(
+                super::id_of(&format!("message-author-{row}"), 0),
+                &handle,
+            ));
+        }
+    }
+    el.into_any_element()
+}
+
 /// Opens `channel` through the shell (`MessageUi::open_channel`): a `<#id>` pill's click or Enter.
 pub(crate) fn open_channel(ui: &Entity<MessageUi>, channel: ChannelId, cx: &mut App) {
     let open = ui.read(cx).open_channel.clone();
@@ -253,6 +392,8 @@ pub fn hrefs(parts: &[Body], revealed: &HashSet<u16>) -> Vec<SharedString> {
                 Body::Mention(pill) => {
                     if let Some(channel) = pill.channel {
                         out.push(channel_href(channel));
+                    } else if let Some(user) = person_pill(pill) {
+                        out.push(person_href(user));
                     }
                 }
                 Body::NamedLink { href, .. } => out.push(href.clone().into()),
@@ -282,6 +423,15 @@ pub fn hrefs(parts: &[Body], revealed: &HashSet<u16>) -> Vec<SharedString> {
     let mut out = Vec::new();
     walk(parts, revealed, &mut out);
     out
+}
+
+/// The person a mention pill opens the card of: a member's `@name` pill (not `@everyone`, `@here`, a role, or a person who
+/// is unknown or no member: `timeline::pill_of` leaves their `user` empty).
+pub(super) fn person_pill(pill: &markdown::Pill) -> Option<UserId> {
+    if pill.broadcast {
+        return None;
+    }
+    person_of(pill.user.as_deref()?)
 }
 
 /// How many spoilers `parts` hold (their places are `0..n`).
@@ -669,12 +819,15 @@ impl Acts {
         href: &SharedString,
         name: &SharedString,
         channel: Option<ChannelId>,
+        person: Option<UserId>,
         x: f32,
         top: f32,
         width: f32,
         height: f32,
     ) -> AnyElement {
         let selector = format!("message-link-{}-{link}-{frag}", self.row);
+        // The focus the card gives back when it closes: the pill's one stop.
+        let opener = self.handles.get(link).cloned();
         let mut el = div()
             .id(ElementId::Name(format!("link-{link}-{frag}").into()))
             .debug_selector(move || selector.clone())
@@ -690,23 +843,28 @@ impl Acts {
                 cx.stop_propagation();
             })
             .on_click({
-                let (ui, href) = (self.ui.clone(), href.clone());
+                let (ui, href, opener) = (self.ui.clone(), href.clone(), opener.clone());
                 // The pointer's click; the keyboard's Enter is the key handler's (a link takes no Space, as a browser's).
-                move |e: &gpui::ClickEvent, _, cx| {
+                move |e: &gpui::ClickEvent, window, cx| {
                     if e.is_keyboard() {
                         return;
                     }
                     cx.stop_propagation();
-                    match channel {
-                        Some(channel) => open_channel(&ui, channel, cx),
-                        None => {
+                    match (channel, person) {
+                        (Some(channel), _) => open_channel(&ui, channel, cx),
+                        (None, Some(user)) => {
+                            let at = window.mouse_position();
+                            open_person(&ui, user, at, opener.clone(), window, cx);
+                        }
+                        (None, None) => {
                             open(&href, cx);
                         }
                     }
                 }
             });
-        // A channel pill has no link menu (no address to copy or to open in a browser): its right-click is the row's.
-        if channel.is_none() {
+        // A channel or person pill has no link menu (no address to copy or to open in a browser): its right-click is the
+        // row's.
+        if channel.is_none() && person.is_none() {
             el = el.on_mouse_down(MouseButton::Right, {
                 let (ui, row, href) = (self.ui.clone(), self.row.clone(), href.clone());
                 move |e, window, cx| {
@@ -744,11 +902,28 @@ impl Acts {
             let record = laid.clone();
             let (ui, row, href_key) = (self.ui.clone(), self.row.clone(), href.clone());
             el = el
-                .a11y(Role::Link, name.clone())
+                .a11y(
+                    if person.is_some() {
+                        Role::Button
+                    } else {
+                        Role::Link
+                    },
+                    name.clone(),
+                )
                 .track_focus(&handle.clone().tab_stop(self.tab))
                 .on_key_down(move |event, window, cx| {
                     let k = &event.keystroke;
-                    if k.key == "enter" && !k.modifiers.modified() {
+                    if let Some(user) = person {
+                        // A person's pill: Enter or Space opens the card beside the pill.
+                        if (k.key == "enter" || k.key == "space") && !k.modifiers.modified() {
+                            cx.stop_propagation();
+                            let at = laid.get().map_or_else(
+                                || window.mouse_position(),
+                                crate::screens::members::key_anchor,
+                            );
+                            open_person(&ui, user, at, opener.clone(), window, cx);
+                        }
+                    } else if k.key == "enter" && !k.modifiers.modified() {
                         cx.stop_propagation();
                         match channel {
                             Some(channel) => open_channel(&ui, channel, cx),
@@ -1036,6 +1211,55 @@ mod tests {
                 "https://u.example/"
             ]
         );
+    }
+
+    /// An `@person` pill of a member is one of a body's links, in reading order with addresses and `#channel` pills;
+    /// `@everyone`, `@here`, a role, an unknown or removed person (no `user`) and a mention in a hidden spoiler are not.
+    #[test]
+    fn only_a_members_mention_is_a_person_link() {
+        let who = UserId([7; 16]);
+        let pill = |user: Option<String>, broadcast: bool| {
+            Body::Mention(markdown::Pill {
+                label: "@x".into(),
+                me: false,
+                broadcast,
+                user,
+                channel: None,
+            })
+        };
+        let member = pill(Some(who.hex()), false);
+        assert_eq!(
+            hrefs(
+                &[
+                    Body::Link {
+                        href: "https://a.example/".into()
+                    },
+                    member.clone()
+                ],
+                &Default::default()
+            ),
+            [SharedString::from("https://a.example/"), person_href(who)],
+            "after the address, in reading order"
+        );
+        for (name, p) in [
+            ("@everyone", pill(None, true)),
+            ("@everyone with an id", pill(Some(who.hex()), true)),
+            ("a role or an unknown person", pill(None, false)),
+            ("a malformed id", pill(Some("zz".into()), false)),
+        ] {
+            assert!(hrefs(&[p], &Default::default()).is_empty(), "{name}");
+        }
+        let hidden = Body::Spoiler {
+            index: 0,
+            children: vec![member],
+        };
+        assert!(hrefs(std::slice::from_ref(&hidden), &HashSet::new()).is_empty());
+        assert_eq!(
+            hrefs(std::slice::from_ref(&hidden), &HashSet::from([0])).len(),
+            1,
+            "revealed, it is one"
+        );
+        assert_eq!(person_of(&who.hex()), Some(who));
     }
 
     #[test]

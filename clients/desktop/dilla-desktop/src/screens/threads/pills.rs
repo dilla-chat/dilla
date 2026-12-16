@@ -1,26 +1,33 @@
-//! The `#channel` pills of a thread pane's row: a press area over each line a channel's name is drawn on, as the log's
+//! The `#channel` and `@person` pills of a thread pane's row: a press area over each line a channel's name is drawn on, as the log's
 //! `<#id>` pills have (`messages::links`). The pane's text is plain (Ruling R38), so the pill is drawn by the text; this
 //! is the quiet fill under it and the click, the one keyboard stop and Enter. The click re-checks the reader's access in
-//! the shell (`timeline::may_open_channel`), so a pill drawn before the view was lost opens nothing.
+//! the shell (`timeline::may_open_channel`), so a pill drawn before the view was lost opens nothing. A person's pill opens
+//! that person's profile card (`members::open_card_for`), by a click, or Enter or Space on its one stop.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    AnyElement, Bounds, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, canvas, div,
 };
+
+use dilla_client::state::CommunityId;
 
 use dilla_desktop_ui::a11y::{Accessible as _, Role};
 use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::tokens::{color, radius};
 
-use crate::screens::messages::links::open_channel;
-use crate::screens::messages::mentions::{ChannelLink, SpoilerPill};
+use crate::screens::messages::links::{open_channel, open_person_in};
+use crate::screens::messages::mentions::{ChannelLink, PillTarget, SpoilerPill};
 use crate::screens::messages::selection::{TextMap, selection_rects};
 use crate::screens::messages::ui::MessageUi;
 use crate::strings::{t, tf};
 
 /// The press areas of `links` in the row `row_key`, over the lines `map` laid their names on. `handles` holds one focus
 /// handle per link (the first line of each is its tab stop, reached by Tab when `tab`, the row being the pane's roving
-/// stop); a link without a handle is drawn without its keyboard stop.
+/// stop); a link without a handle is drawn without its keyboard stop. A person's pill opens their card in `community`.
 pub(super) fn channel_pills(
     ui: &Entity<MessageUi>,
     row_key: &str,
@@ -28,6 +35,7 @@ pub(super) fn channel_pills(
     links: &[ChannelLink],
     handles: &[FocusHandle],
     tab: bool,
+    community: Option<CommunityId>,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
     for (n, link) in links.iter().enumerate() {
@@ -35,8 +43,12 @@ pub(super) fn channel_pills(
             .into_iter()
             .enumerate()
         {
-            let selector = format!("thread-channel-{row_key}-{n}-{frag}");
-            let channel = link.channel;
+            let selector = match link.target {
+                PillTarget::Channel(_) => format!("thread-channel-{row_key}-{n}-{frag}"),
+                PillTarget::Person(_) => format!("thread-person-{row_key}-{n}-{frag}"),
+            };
+            let target = link.target;
+            let opener = handles.get(n).cloned();
             let mut el = div()
                 .id(ElementId::Name(selector.clone().into()))
                 .debug_selector(move || selector.clone())
@@ -54,34 +66,73 @@ pub(super) fn channel_pills(
                     cx.stop_propagation();
                 })
                 .on_click({
-                    let ui = ui.clone();
-                    move |e: &gpui::ClickEvent, _, cx| {
+                    let (ui, opener) = (ui.clone(), opener.clone());
+                    move |e: &gpui::ClickEvent, window, cx| {
                         // The pointer's click; the keyboard's Enter is the key handler's.
                         if e.is_keyboard() {
                             return;
                         }
                         cx.stop_propagation();
-                        open_channel(&ui, channel, cx);
+                        match target {
+                            PillTarget::Channel(channel) => open_channel(&ui, channel, cx),
+                            PillTarget::Person(user) => {
+                                if let Some(community) = community {
+                                    let at = window.mouse_position();
+                                    open_person_in(community, user, at, opener.clone(), window, cx);
+                                }
+                            }
+                        }
                     }
                 });
             if frag == 0
                 && let Some(handle) = handles.get(n)
             {
                 let ui = ui.clone();
+                let (role, name) = match target {
+                    PillTarget::Channel(_) => {
+                        (Role::Link, tf("channel.pill.a11y", &[("name", &link.name)]))
+                    }
+                    PillTarget::Person(_) => (
+                        Role::Button,
+                        tf("mention.person.a11y", &[("name", &link.name)]),
+                    ),
+                };
+                let laid: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+                let record = laid.clone();
                 el = el
-                    .a11y(
-                        Role::Link,
-                        SharedString::from(tf("channel.pill.a11y", &[("name", &link.name)])),
-                    )
+                    .a11y(role, SharedString::from(name))
                     .track_focus(&handle.clone().tab_stop(tab))
                     .focus_visible(|s| s.shadow(focus_ring()))
-                    .on_key_down(move |event, _, cx| {
+                    .on_key_down(move |event, window, cx| {
                         let k = &event.keystroke;
-                        if k.key == "enter" && !k.modifiers.modified() {
-                            cx.stop_propagation();
-                            open_channel(&ui, channel, cx);
+                        if k.modifiers.modified() {
+                            return;
                         }
-                    });
+                        match target {
+                            PillTarget::Channel(channel) if k.key == "enter" => {
+                                cx.stop_propagation();
+                                open_channel(&ui, channel, cx);
+                            }
+                            PillTarget::Person(user) if k.key == "enter" || k.key == "space" => {
+                                cx.stop_propagation();
+                                if let Some(community) = community {
+                                    let at = laid.get().map_or_else(
+                                        || window.mouse_position(),
+                                        crate::screens::members::key_anchor,
+                                    );
+                                    open_person_in(community, user, at, opener.clone(), window, cx);
+                                }
+                            }
+                            _ => {}
+                        }
+                    })
+                    .child(
+                        canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    );
             }
             out.push(el.into_any_element());
         }
