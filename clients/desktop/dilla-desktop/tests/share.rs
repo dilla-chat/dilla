@@ -2147,6 +2147,48 @@ fn a_refresh_keeps_a_tile_s_last_frame(cx: &mut TestAppContext) {
     assert_eq!(shows_thumb(cx, id, "window:8"), Some(false));
 }
 
+/// A listing that ends without a result (its thread panicked) leaves the tiles and their thumbnails as they were, and
+/// the next refresh lists again.
+#[gpui::test]
+fn a_failed_listing_keeps_the_tiles(cx: &mut TestAppContext) {
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let n = rounds.clone();
+    let (_w, id) = picker_with(
+        cx,
+        Arc::new(move |_: share_picker::Round| {
+            let round = n.fetch_add(1, Ordering::SeqCst);
+            let found = |thumbnail| Found {
+                source: listed_source(SourceKind::Window, 7),
+                thumbnail,
+            };
+            match round {
+                0 => vec![found(thumb())].into(),
+                1 => panic!("a listing that fails (expected by this test)"),
+                _ => vec![found(None)].into(),
+            }
+        }),
+    );
+    wait_listings(cx, id, 1);
+    assert_eq!(shows_thumb(cx, id, "window:7"), Some(true));
+    advance(cx, share_picker::REFRESH);
+    wait_ui(cx, "the failing listing", |_| {
+        rounds.load(Ordering::SeqCst) >= 2
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        shows_thumb(cx, id, "window:7"),
+        Some(true),
+        "the tile stays"
+    );
+    assert_eq!(listings(cx, id), 1, "a failed listing is not a listing");
+    // The next refresh lists again (the failed one no longer counts as running).
+    wait_ui(cx, "the next listing", |cx| {
+        cx.executor().advance_clock(share_picker::REFRESH);
+        listings(cx, id) >= 2
+    });
+    assert_eq!(shows_thumb(cx, id, "window:7"), Some(true));
+}
+
 /// Each thumbnail shows as soon as the listing hands it over, before the listing ends (KDE: one KWin stream at a time,
 /// about 6 s for all of them).
 #[gpui::test]
@@ -2221,10 +2263,13 @@ fn the_open_tab_is_listed_first(cx: &mut TestAppContext) {
     cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
     advance(cx, share_picker::REFRESH);
     wait_listings(cx, id, 2);
+    // The screen's thumbnail was taken as the first listing ended, exactly one REFRESH (the executor's clock) before
+    // this one started: exactly STALE old, so it is taken again.
+    assert_eq!(share_picker::STALE, share_picker::REFRESH);
     assert_eq!(
         asked.lock().unwrap()[1],
         (SourceKind::Screen, true, false),
-        "a refresh takes the open tab's sources only"
+        "a refresh takes the open tab's sources only, a thumbnail exactly STALE old included"
     );
     assert_eq!(
         shows_thumb(cx, id, "window:7"),

@@ -192,7 +192,8 @@ pub struct SharePickers {
 impl Global for SharePickers {}
 
 /// The tests' source list (the real [`enumerate`] otherwise). With one set the picker is used even under a Wayland
-/// session (the tests' list stands in for the portal's choice).
+/// session (the tests' list stands in for the portal's choice). It runs on the executor (deterministic) and hands its
+/// thumbnails over only when it returns; a test of thumbnails landing one by one uses [`set_round_lister`].
 pub fn set_lister(lister: Lister, cx: &mut App) {
     cx.default_global::<SharePickers>().lister = Some(TestLister {
         list: Arc::new(move |round: Round| lister(round.cancel)),
@@ -586,8 +587,24 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                     while let Some(found) = landed.recv().await {
                         cx.update(|cx| land(window, generation, found, cx));
                     }
-                    let listing = finished.await.unwrap_or_default();
-                    cx.update(|cx| merge(window, generation, listing, (round_at, started), cx));
+                    match finished.await {
+                        Ok(listing) => cx.update(|cx| {
+                            merge(window, generation, listing, (round_at, started), cx)
+                        }),
+                        // The listing never finished (its thread did not start, or it panicked): the tiles stay as
+                        // they are, and the next refresh lists again.
+                        Err(_) => cx.update(|cx| {
+                            log::warn!("share picker: a listing ended without a result");
+                            if let Some(p) = cx
+                                .default_global::<SharePickers>()
+                                .open
+                                .get_mut(&window)
+                                .filter(|p| p.generation == generation)
+                            {
+                                p.enumerating = false;
+                            }
+                        }),
+                    }
                 }
                 Some(None) => {}
             }
