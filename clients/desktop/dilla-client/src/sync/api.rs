@@ -817,6 +817,15 @@ impl Api {
             .body)
     }
 
+    /// routes.ts `listEmoji`: the raw reference list of kind 3 (custom emoji, wire 10), for the core's
+    /// `asset_refs_ingest`.
+    pub async fn list_emoji(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
+        Ok(self
+            .socket_call::<r::ListEmoji>(&[&hex(community)], None, None, true)
+            .await?
+            .body)
+    }
+
     /// routes.ts `putIcon`: the sealed server icon under its `blob_id`, as a pending reference of kind 1.
     pub async fn put_icon(
         &self,

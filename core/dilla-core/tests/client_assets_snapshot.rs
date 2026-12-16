@@ -11,8 +11,8 @@ mod client_support;
 
 use client_support::*;
 use dilla_core::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetMeta, AssetOp, AssetRecord, SoundMeta,
-    decode_op, derive_asset_id, encode_op, signing_bytes,
+    AAD_ASSET_MLS, ASSET_KIND_EMOJI, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetMeta, AssetOp,
+    AssetRecord, SoundMeta, decode_op, derive_asset_id, encode_op, signing_bytes,
 };
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::identity::{DeviceEntry, DeviceList, Tier};
@@ -227,10 +227,11 @@ fn refs_body(refs: &[Ref]) -> Vec<u8> {
     e.into_vec()
 }
 
-/// Ingests the sound list with an empty icon list read before it, as the caller reads both
-/// (review I2: one kind's list alone backs no judgment); answers the report's `complete`.
+/// Ingests the sound list with empty icon and emoji lists read before it, as the caller reads all
+/// three (review I2: one kind's list alone backs no judgment); answers the report's `complete`.
 fn ingest_refs(core: &mut Core, refs: &[Ref]) -> bool {
     ingest_kind(core, ASSET_KIND_ICON, &[]);
+    ingest_kind(core, ASSET_KIND_EMOJI, &[]);
     ingest_kind(core, ASSET_KIND_SOUND, refs)
 }
 
@@ -471,14 +472,19 @@ fn empty_list_joiner_is_complete_at_once() {
     );
 }
 
-/// Review I2: one kind's list alone backs no judgment. A joiner that read only the sound list (or
-/// only the icon list) still waits, its join open; reading the other kind settles it. A prune
-/// forgets both reads.
+/// Review I2, wire 10: no two kinds' lists back a judgment. A joiner that read the lists of only
+/// two catalog kinds (sounds, the icon and the emoji, in any order) still waits, its join open;
+/// reading the third settles it. A prune forgets every read.
 #[test]
-fn completeness_needs_both_kinds_lists_read_since_the_join() {
-    for (first, second) in [
-        (ASSET_KIND_SOUND, ASSET_KIND_ICON),
-        (ASSET_KIND_ICON, ASSET_KIND_SOUND),
+fn completeness_needs_all_three_lists() {
+    let (s, i, e) = (ASSET_KIND_SOUND, ASSET_KIND_ICON, ASSET_KIND_EMOJI);
+    for order in [
+        [s, i, e],
+        [i, s, e],
+        [s, e, i],
+        [e, s, i],
+        [i, e, s],
+        [e, i, s],
     ] {
         let instance = Instance::generate();
         let mut relay = Relay::new(ASSETS);
@@ -487,31 +493,37 @@ fn completeness_needs_both_kinds_lists_read_since_the_join() {
         let mut carol = ready_core(0xc1, "carol");
         welcome_join(&mut alice, &mut relay, &instance, &mut [&mut carol]);
         let joined = state_col(&carol, "joined_epoch");
-        assert!(joined.is_some(), "kind {first} first: waiting");
+        assert!(joined.is_some(), "{order:?}: waiting");
 
-        assert!(!ingest_kind(&mut carol, first, &[]), "kind {first} alone");
-        assert!(!carol.core.assets_complete(&COMMUNITY));
-        assert_eq!(state_col(&carol, "complete"), Some(0));
-        assert_eq!(
-            state_col(&carol, "joined_epoch"),
-            joined,
-            "the join stays open"
-        );
-        // Reading the same kind again backs nothing more.
-        assert!(!ingest_kind(&mut carol, first, &[]));
+        for kind in &order[..2] {
+            assert!(!ingest_kind(&mut carol, *kind, &[]), "{order:?}: {kind}");
+            assert!(!carol.core.assets_complete(&COMMUNITY));
+            assert_eq!(state_col(&carol, "complete"), Some(0));
+            assert_eq!(
+                state_col(&carol, "joined_epoch"),
+                joined,
+                "the join stays open"
+            );
+        }
+        // Reading a kind again backs nothing more.
+        assert!(!ingest_kind(&mut carol, order[0], &[]));
         assert_eq!(state_col(&carol, "joined_epoch"), joined);
 
-        assert!(ingest_kind(&mut carol, second, &[]), "kind {second} too");
+        assert!(
+            ingest_kind(&mut carol, order[2], &[]),
+            "{order:?}: all three read"
+        );
         assert!(carol.core.assets_complete(&COMMUNITY));
         assert_eq!(state_col(&carol, "complete"), Some(1));
         assert_eq!(state_col(&carol, "joined_epoch"), None, "settled");
 
         carol.core.asset_mark_pruned(&COMMUNITY).expect("pruned");
         assert!(
-            !ingest_kind(&mut carol, second, &[]),
-            "a prune forgets both reads"
+            !ingest_kind(&mut carol, order[2], &[]),
+            "a prune forgets every read"
         );
-        assert!(ingest_kind(&mut carol, first, &[]));
+        assert!(!ingest_kind(&mut carol, order[1], &[]));
+        assert!(ingest_kind(&mut carol, order[0], &[]));
     }
 }
 
@@ -1599,4 +1611,107 @@ fn a_snapshot_carries_the_icon_and_never_an_avatar() {
         }
         other => panic!("expected a snapshot, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wire 10: custom emoji (kind 3) ride in snapshots beside the sounds and the icon.
+
+/// Bob's kind-3 emoji record number `i`, its blob `i` big-endian then `0x3e`s, signed in the
+/// community scope.
+fn emoji_record(bob: &RawPeer, i: u16) -> AssetRecord {
+    let mut blob_id = [0x3e; 32];
+    blob_id[..2].copy_from_slice(&i.to_be_bytes());
+    let mut record = AssetRecord {
+        asset_id: derive_asset_id(&COMMUNITY, &blob_id),
+        kind: ASSET_KIND_EMOJI,
+        blob_id,
+        key: [0x6c; 32],
+        nonce: [0x6f; 12],
+        size: 1_000,
+        meta: AssetMeta::Emoji(dilla_core::assets::EmojiMeta {
+            name: format!("e{i}"),
+            picture: dilla_core::assets::PictureMeta {
+                width: 128,
+                height: 128,
+                ..still_picture()
+            },
+        }),
+        uploader_device: bob.device,
+        created_ms: NOW * 1_000,
+        sig: [0; 64],
+    };
+    record.sig = bob
+        .signer
+        .sign(&signing_bytes(&COMMUNITY, &record))
+        .expect("sign")
+        .try_into()
+        .expect("64 bytes");
+    record
+}
+
+#[test]
+fn a_snapshot_carries_the_emoji() {
+    let (_, mut relay, mut alice, mut bob, sounds) = complete_alice(&[1]);
+    let count = dilla_core::assets::MAX_EMOJI_PER_COMMUNITY as u16;
+    let emoji: Vec<AssetRecord> = (0..count).map(|i| emoji_record(&bob, i)).collect();
+    let refs: Vec<Ref> = emoji
+        .iter()
+        .map(|r| Ref {
+            blob_id: r.blob_id,
+            user: bob.user,
+            device: bob.device,
+            created_ts: OLD + 1,
+        })
+        .collect();
+    assert!(
+        !ingest_kind(&mut alice, ASSET_KIND_EMOJI, &refs),
+        "250 confirmed references, no entry yet"
+    );
+    for r in &emoji {
+        send_op(&mut bob, &mut relay, &AssetOp::Add(r.clone()));
+    }
+    alice.sync(&relay);
+    assert!(
+        alice.core.assets_complete(&COMMUNITY),
+        "every emoji is held"
+    );
+
+    // A request: Alice's answer carries the sound and all 250 emoji, over several parts.
+    send_op(
+        &mut bob,
+        &mut relay,
+        &AssetOp::Request {
+            for_device: [0x77; 16],
+        },
+    );
+    alice.sync(&relay);
+    let mut out = due(&mut alice, T0);
+    if out.is_empty() {
+        out = due(&mut alice, T0 + 5_000);
+    }
+    assert_eq!(actions(&out), vec![1]);
+    let uploads = out[0].uploads.as_ref().expect("uploads");
+    // 251 records at 48 a part.
+    assert_eq!(uploads.len(), 6, "a 250-emoji catalog spans parts");
+    let mut carried = Vec::new();
+    for (n, (_, body)) in uploads.iter().enumerate() {
+        match read_op(&mut bob, body) {
+            AssetOp::Snapshot {
+                part,
+                parts,
+                records,
+                ..
+            } => {
+                assert_eq!((part, parts), (n as u32, 6));
+                carried.extend(records);
+            }
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+    let mut expected = vec![sounds[0].clone()];
+    expected.extend(emoji);
+    assert_eq!(
+        carried, expected,
+        "the sound, then every emoji, in list order"
+    );
 }

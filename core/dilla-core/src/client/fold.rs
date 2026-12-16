@@ -5,6 +5,7 @@ use super::wire;
 use crate::cbor::{CborError, decode_strict};
 use crate::mls::StorageError;
 use rusqlite::{OptionalExtension, params};
+use std::sync::LazyLock;
 
 pub(super) struct FoldTrigger {
     pub seq: u64,
@@ -149,8 +150,33 @@ pub(super) const AUTHOR_DELETED: &str = "SELECT 1 FROM app_messages INDEXED BY a
 pub(super) const FIRST_UNHELD_DELETE: &str = "SELECT seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND status = 0 AND provenance <= ?4 ORDER BY seq LIMIT 1";
 pub(super) const BLANK_EDITS: &str = "UPDATE app_messages INDEXED BY app_messages_by_reply SET body = '', envelope = NULL WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4";
 pub(super) const LATEST_EDIT: &str = "SELECT body, seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 ORDER BY seq DESC LIMIT 1";
-pub(super) const REACTIONS_FULL: &str = "INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) SELECT ?1, ?2, u, b, s FROM (SELECT sender_user AS u, body AS b, type AS t, MAX(seq) AS s FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND seq > ?3 AND status = 0 AND provenance <= ?4 AND type IN (3, 4) AND sender_user IS NOT NULL GROUP BY sender_user, body) WHERE t = 3";
-pub(super) const REACTION_PAIR: &str = "SELECT type, seq FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND sender_user = ?3 AND body = ?4 AND seq > ?5 AND status = 0 AND provenance <= ?6 AND type IN (3, 4) ORDER BY seq DESC LIMIT 1";
+/// `REACTION_KEY_SQL` over `column`: a reaction's fold key (wire 10, protocol/04 § Custom emoji).
+pub(super) fn reaction_key_of(column: &str) -> String {
+    crate::envelope::REACTION_KEY_SQL.replace("%c", column)
+}
+
+/// Reactions fold per user and key (`reaction_key`, ruling F11): each user's latest type 3 or 4
+/// per key counts, and a type 3 keeps that user's own body.
+pub(super) static REACTIONS_FULL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) SELECT ?1, ?2, u, b, s FROM (SELECT sender_user AS u, body AS b, type AS t, MAX(seq) AS s FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND seq > ?3 AND status = 0 AND provenance <= ?4 AND type IN (3, 4) AND sender_user IS NOT NULL GROUP BY sender_user, {}) WHERE t = 3",
+        reaction_key_of("body")
+    )
+});
+/// The user's latest type 3 or 4 of one key (`?4`, a `reaction_key`): its type, seq and body.
+pub(super) static REACTION_PAIR: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT type, seq, body FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND sender_user = ?3 AND {} = ?4 AND seq > ?5 AND status = 0 AND provenance <= ?6 AND type IN (3, 4) ORDER BY seq DESC LIMIT 1",
+        reaction_key_of("body")
+    )
+});
+/// Drops the user's held reactions of one key (`?4`), whatever body each was written with.
+static REACTION_DROP_KEY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2 AND user_id = ?3 AND {} = ?4",
+        reaction_key_of("emoji")
+    )
+});
 /// The latest pin (type 5) or unpin (6) of a target that counts: from any member while the group
 /// has no known role view, else only from a sender the view allows `pin_messages` (bit 3) now.
 /// An unauthorized 5 is ignored and an unauthorized 6 cannot unpin (protocol/04 § Semantics).
@@ -328,20 +354,23 @@ pub(super) fn refold(
                 "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2",
                 params![g, id],
             )?;
-            c.execute(REACTIONS_FULL, params![g, id, bound, rank])?;
+            c.execute(&REACTIONS_FULL, params![g, id, bound, rank])?;
         }
         FoldScope::Reaction { user, emoji } => {
-            let pair: Option<(i64, i64)> = c
+            // Per user and key: the same id under another name is the same reaction, so the
+            // user's held rows of the key go before the latest one is kept (`app_reactions` is
+            // unique on the body, which would otherwise keep one row per name).
+            let key = crate::envelope::reaction_key(emoji);
+            let pair: Option<(i64, i64, String)> = c
                 .query_row(
-                    REACTION_PAIR,
-                    params![g, id, user.as_slice(), emoji, bound, rank],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    &REACTION_PAIR,
+                    params![g, id, user.as_slice(), key, bound, rank],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((3, seq)) = pair {
-                c.execute("INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (group_id, target, user_id, emoji) DO UPDATE SET seq = excluded.seq", params![g, id, user.as_slice(), emoji, seq])?;
-            } else {
-                c.execute("DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2 AND user_id = ?3 AND emoji = ?4", params![g, id, user.as_slice(), emoji])?;
+            c.execute(&REACTION_DROP_KEY, params![g, id, user.as_slice(), key])?;
+            if let Some((3, seq, body)) = pair {
+                c.execute("INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (group_id, target, user_id, emoji) DO UPDATE SET seq = excluded.seq", params![g, id, user.as_slice(), body, seq])?;
             }
         }
         _ => {}
@@ -448,13 +477,14 @@ mod tests {
             ),
             (
                 "REACTIONS_FULL",
-                REACTIONS_FULL,
+                REACTIONS_FULL.as_str(),
                 "(group_id=? AND reply_to=?",
             ),
+            // Wire 10: a user's reactions of one key are a few rows, found per user (F11).
             (
                 "REACTION_PAIR",
-                REACTION_PAIR,
-                "(group_id=? AND reply_to=? AND sender_user=? AND body=? AND seq>?)",
+                REACTION_PAIR.as_str(),
+                "(group_id=? AND reply_to=? AND sender_user=?)",
             ),
             (
                 "PIN_LATEST",

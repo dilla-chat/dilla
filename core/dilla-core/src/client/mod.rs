@@ -14,6 +14,7 @@ mod bot_intents;
 mod bot_keypackages;
 mod bot_probe;
 mod calls;
+mod emoji;
 mod error;
 mod fold;
 mod groups;

@@ -38,7 +38,7 @@ pub fn parse_token(s: &str) -> Option<EmojiToken<'_>> {
         return None;
     }
     let mut id = [0u8; 16];
-    for (i, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+    for (i, pair) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         id[i] = (lower_hex(pair[0])? << 4) | lower_hex(pair[1])?;
     }
     Some(EmojiToken { name, id })

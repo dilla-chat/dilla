@@ -718,6 +718,68 @@ fn client_errors_render_and_convert_as_the_code_table_says() {
 // ClientCore::open
 // (L-CORE-05)
 
+/// Wire 10 (plan ruling R1): a wire-9 store's `app_asset_list_read` refuses kind 3 by its CHECK.
+/// Opening the store rebuilds it (its rows only record lists read since the join, so the next
+/// list read refills it); a store already rebuilt keeps its rows.
+#[test]
+fn an_old_list_read_table_is_rebuilt() {
+    let community = [0x22u8; 16];
+    let c = conn();
+    drop(ClientCore::open(c.clone()).expect("first open"));
+    {
+        let guard = c.lock().expect("lock");
+        guard
+            .execute_batch(
+                "DROP TABLE app_asset_list_read;
+                 CREATE TABLE app_asset_list_read (
+                   community_id BLOB    NOT NULL CHECK (length(community_id) = 16),
+                   kind         INTEGER NOT NULL CHECK (kind IN (0, 1)),
+                   PRIMARY KEY (community_id, kind)
+                 ) WITHOUT ROWID;",
+            )
+            .expect("the wire-9 table");
+        assert!(
+            guard
+                .execute(
+                    "INSERT INTO app_asset_list_read(community_id,kind) VALUES(?1,3)",
+                    [community.as_slice()],
+                )
+                .is_err(),
+            "the wire-9 CHECK refuses kind 3"
+        );
+    }
+    drop(ClientCore::open(c.clone()).expect("the open migrates"));
+    {
+        let guard = c.lock().expect("lock");
+        guard
+            .execute(
+                "INSERT INTO app_asset_list_read(community_id,kind) VALUES(?1,3)",
+                [community.as_slice()],
+            )
+            .expect("the rebuilt table admits kind 3");
+        assert!(
+            guard
+                .execute(
+                    "INSERT INTO app_asset_list_read(community_id,kind) VALUES(?1,4)",
+                    [community.as_slice()],
+                )
+                .is_err(),
+            "and still refuses kind 4"
+        );
+    }
+    drop(ClientCore::open(c.clone()).expect("a second open"));
+    let held: i64 = c
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_asset_list_read WHERE kind = 3",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(held, 1, "a rebuilt table is not rebuilt again");
+}
+
 #[test]
 fn open_creates_app_schema_v13_and_reopens_idempotently() {
     let c = conn();
@@ -744,7 +806,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_account_kinds",
             // Wire 8: the server assets catalog (additive, no schema bump).
             "app_asset_catalog",
-            // Wire 9: which catalog kinds' lists were read since the join (additive).
+            // Wire 9: which catalog kinds' lists were read since the join (additive); wire 10
+            // rebuilds it to admit kind 3 (`an_old_list_read_table_is_rebuilt`).
             "app_asset_list_read",
             "app_asset_outbox",
             "app_asset_parked",

@@ -587,6 +587,124 @@ fn reactions_are_kept_per_user() {
     );
 }
 
+/// Wire 10: a custom reaction folds per user and the token's id (ruling F11). The name a sender
+/// wrote never splits a chip (two names for one id are one chip, and one user renaming is still
+/// one reaction) nor forges one (the same name for another id is another chip); a removal under
+/// any name removes the user's reaction to that id. The chip shows the group's earliest body.
+#[test]
+fn a_renamed_token_never_splits_or_forges_a_chip() {
+    // Names are 2 to 32 bytes (`emoji_name_ok`).
+    const A: &str = "<:aa:0123456789abcdef0123456789abcdef>";
+    const B: &str = "<:bb:0123456789abcdef0123456789abcdef>";
+    const C: &str = "<:cc:0123456789abcdef0123456789abcdef>";
+    const ZZZ: &str = "<:zzz:0123456789abcdef0123456789abcdef>";
+    const A2: &str = "<:aa:fedcba9876543210fedcba9876543210>";
+    let (_i, mut relay, mut me, mut peer) = fold_start();
+    let mut carol = join(&mut relay, &mut me, &mut [&mut peer], 0xc3, 0xc4);
+    let mut dave = join(
+        &mut relay,
+        &mut me,
+        &mut [&mut peer, &mut carol],
+        0xd7,
+        0xd8,
+    );
+    let target = post(&mut peer, &mut relay, 0x71, Message, None, "the target");
+    me.sync(&relay);
+    // Alice (me) reacts through the core's own send path: a token body passes its check (F3).
+    let msg_id = me.prepare_request(&GROUP, &request(3, Some(&TARGET), A, &[]), NOW);
+    let (_, body) = me.encrypt(&msg_id);
+    relay.post_message(me.device, &body).expect("upload");
+    post(&mut peer, &mut relay, 0xa2, ReactionAdd, Some(TARGET), B);
+    post(
+        &mut carol,
+        &mut relay,
+        0xa3,
+        ReactionAdd,
+        Some(TARGET),
+        "👍",
+    );
+    me.sync(&relay);
+    assert_eq!(
+        chips(&me, target),
+        vec![chip(A, 2, 1), chip("👍", 1, 0)],
+        "two names for one id are one chip, shown with the earliest body"
+    );
+    let rows_of = |me: &Core, user: u8| {
+        count(
+            me,
+            &format!(
+                "SELECT count(*) FROM app_reactions WHERE user_id = x'{}'",
+                format!("{user:02x}").repeat(16)
+            ),
+        )
+    };
+
+    // Bob renames his reaction: still one reaction of his, one chip.
+    post(&mut peer, &mut relay, 0xa4, ReactionAdd, Some(TARGET), C);
+    me.sync(&relay);
+    assert_eq!(chips(&me, target), vec![chip(A, 2, 1), chip("👍", 1, 0)]);
+    assert_eq!(
+        rows_of(&me, 0xe5),
+        1,
+        "a rename never splits a user's reaction"
+    );
+
+    // Bob removes under a third name: his reaction to the id is gone.
+    post(
+        &mut peer,
+        &mut relay,
+        0xa5,
+        ReactionRemove,
+        Some(TARGET),
+        ZZZ,
+    );
+    me.sync(&relay);
+    assert_eq!(chips(&me, target), vec![chip(A, 1, 1), chip("👍", 1, 0)]);
+    assert_eq!(rows_of(&me, 0xe5), 0);
+
+    // Dave writes Alice's name with another id: a third chip, not Alice's.
+    post(&mut dave, &mut relay, 0xa6, ReactionAdd, Some(TARGET), A2);
+    me.sync(&relay);
+    assert_eq!(
+        chips(&me, target),
+        vec![chip(A, 1, 1), chip("👍", 1, 0), chip(A2, 1, 0)]
+    );
+}
+
+/// Ruling F3: the core's send check is the envelope's reaction rule: a 68-byte token is sent, a
+/// body starting `<:` that is no token, a 69-byte token and an empty body are `E_CORE_INPUT`.
+#[test]
+fn a_custom_reaction_is_sent_and_a_malformed_one_refused() {
+    let (_i, mut relay, mut me, mut peer) = fold_start();
+    post(&mut peer, &mut relay, 0x71, Message, None, "the target");
+    me.sync(&relay);
+    let token_68 = format!("<:{}:0123456789abcdef0123456789abcdef>", "n".repeat(32));
+    assert_eq!(token_68.len(), 68);
+    me.core
+        .send_prepare(&GROUP, &request(3, Some(&TARGET), &token_68, &[]), NOW)
+        .expect("a 68-byte token is sent");
+    me.core
+        .send_prepare(&GROUP, &request(4, Some(&TARGET), &token_68, &[]), NOW)
+        .expect("and removed");
+    let token_69 = format!("<:{}:0123456789abcdef0123456789abcdef>", "n".repeat(33));
+    for bad in [
+        "<:x".to_owned(),
+        "<:party:0123456789ABCDEF0123456789abcdef>".to_owned(),
+        token_69,
+        "a".repeat(33),
+        String::new(),
+    ] {
+        assert_eq!(
+            code(
+                me.core
+                    .send_prepare(&GROUP, &request(3, Some(&TARGET), &bad, &[]), NOW)
+            ),
+            "E_CORE_INPUT",
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn a_reply_shows_its_target_held_missing_or_deleted() {
     const DOOMED: [u8; 16] = [0x74; 16];
@@ -1720,12 +1838,12 @@ fn send_prepare_refuses_each_rule_and_writes_nothing() {
         (
             request(3, Some(&theirs), "", &[]),
             "E_CORE_INPUT",
-            "emoji must be 1..=32 bytes",
+            "a reaction is 1..=32 bytes or one custom emoji token",
         ),
         (
             request(4, Some(&theirs), &"a".repeat(33), &[]),
             "E_CORE_INPUT",
-            "emoji must be 1..=32 bytes",
+            "a reaction is 1..=32 bytes or one custom emoji token",
         ),
         (
             request(2, Some(&mine), "x", &[]),

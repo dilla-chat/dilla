@@ -587,6 +587,7 @@ routes! {
     ListBans { "list_bans", GET, "/v1/communities/{community_id}/bans", None, Body, true, [], None, Socket, NoBody => Raw }
     ListBotWebhooks { "list_bot_webhooks", GET, "/v1/communities/{community_id}/bot/webhooks", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
     ListIcons { "list_icons", GET, "/v1/communities/{community_id}/assets?kind=1", None, Body, true, [], None, Socket, NoBody => Raw }
+    ListEmoji { "list_emoji", GET, "/v1/communities/{community_id}/assets?kind=3", None, Body, true, [], None, Socket, NoBody => Raw }
     ListChannels { "list_channels", GET, "/v1/communities/{community_id}/channels", None, Body, true, [], None, Socket, NoBody => Raw }
     ListCommunities { "list_communities", GET, "/v1/communities", None, Body, true, [], None, Socket, NoBody => Raw }
     ListDevices { "list_devices", GET, "/v1/devices", None, Body, true, [], None, Socket, NoBody => Raw }

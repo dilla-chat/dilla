@@ -945,7 +945,9 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // client ignores the tables.
     c.execute_batch(super::assets::ASSETS_SCHEMA)?;
     // Wire 8: each community's snapshot, request and re-announce timers (`assets/snapshot.rs`),
-    // additive the same way.
+    // additive the same way. Wire 10 (ruling R1): a wire-9 `app_asset_list_read`, whose CHECK
+    // refuses kind 3, is dropped first and recreated here.
+    super::assets::snapshot::rebuild_list_read(c)?;
     c.execute_batch(super::assets::snapshot::SNAPSHOT_SCHEMA)?;
     // Wire 9: profile pictures (`avatars.rs`): owners' lists, held and parked records, the own
     // record's outbox and delivery, the changes for the caller. Additive the same way.

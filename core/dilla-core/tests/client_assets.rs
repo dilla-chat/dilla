@@ -220,13 +220,16 @@ fn decode_report(bytes: &[u8]) -> Report {
     .expect("report shape")
 }
 
-/// One read of the sound list, with the community's icon list read (empty) alongside it, as the
-/// caller reads both: completeness is backed only by both kinds' lists (review I2).
+/// One read of the sound list, with the community's icon and emoji lists read (empty) alongside
+/// it, as the caller reads all three: completeness is backed only by all three kinds' lists
+/// (review I2, wire 10).
 fn ingest_refs(alice: &mut Core, refs: &[Ref]) -> Report {
-    alice
-        .core
-        .asset_refs_ingest(&COMMUNITY, ASSET_KIND_ICON, &refs_body(&[]), NOW * 1_000)
-        .expect("asset_refs_ingest kind 1");
+    for kind in [ASSET_KIND_ICON, dilla_core::assets::ASSET_KIND_EMOJI] {
+        alice
+            .core
+            .asset_refs_ingest(&COMMUNITY, kind, &refs_body(&[]), NOW * 1_000)
+            .expect("asset_refs_ingest kinds 1 and 3");
+    }
     decode_report(
         &alice
             .core

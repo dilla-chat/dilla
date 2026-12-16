@@ -875,6 +875,11 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     // Wire 9: the owner's current profile-picture record (`ClientCore::avatar_own_export`), sealed
     // under K_backup with the rest of the section (ruling R2).
     "avatar.record",
+    // Wire 10 (protocol/06 § Section bodies): the default skin tone, "1" to "5" (a tombstone is
+    // no tone), and the recently picked emoji, the unpadded base64url of a CBOR list (rulings R3,
+    // R4). Both are bounded as every value is (1024 bytes).
+    "emoji.tone",
+    "emoji.recent",
 ];
 /// Key prefixes that sync: a key is the prefix and at least one more byte.
 /// Each names a channel (`notify.mute.channel.`, `notify.channel.`) or a community (the others) by

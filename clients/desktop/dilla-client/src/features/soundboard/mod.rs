@@ -1321,8 +1321,9 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
     refresh_list(inner, community).await;
 }
 
-/// The reference lists read again (`asset_refs_ingest`: the icon's, kind 1, then the sounds', kind 0; the core judges
-/// a joiner complete only once it has read both), the histories they need, the entries dropped, the catalog.
+/// The reference lists read again (`asset_refs_ingest`: the icon's, kind 1, the custom emoji's, kind 3, then the
+/// sounds', kind 0; the core judges a joiner complete only once it has read all three), the histories they need, the
+/// entries dropped, the catalog.
 pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
     let c = community.0;
     match inner.api().list_icons(&c).await {
@@ -1338,6 +1339,23 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
         }
         Err(e) => log::info!(
             "soundboard: the icon list was not read: status {} code {}",
+            e.status,
+            e.code
+        ),
+    }
+    match inner.api().list_emoji(&c).await {
+        Ok(emoji) => {
+            let report = core_call(inner, move |core| {
+                core.asset_refs_ingest(&c, dilla_core::assets::ASSET_KIND_EMOJI, &emoji, now_ms())
+            })
+            .await;
+            match report.as_deref().ok().and_then(report_of) {
+                Some((_, users)) => fetch_histories(inner, community, &users).await,
+                None => log::info!("soundboard: the emoji list was not ingested"),
+            }
+        }
+        Err(e) => log::info!(
+            "soundboard: the emoji list was not read: status {} code {}",
             e.status,
             e.code
         ),

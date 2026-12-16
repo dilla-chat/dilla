@@ -1,4 +1,5 @@
-//! Wire 8: how a sound catalog reaches a device (spec § 4 Joiner snapshots, § 1 Restore).
+//! Wire 8: how a sound catalog reaches a device (spec § 4 Joiner snapshots, § 1 Restore). From
+//! wire 9 it carries the server icon, and from wire 10 custom emoji, beside the sounds.
 //!
 //! The core decides which snapshot, request or re-announce is due (plan R1); the caller sends the
 //! uploads it hands out and supplies the time. One row of `app_asset_state` per community holds
@@ -8,10 +9,11 @@
 //!   request went out, or for the device that created the group (nothing is owed to a creator).
 //! - `join_at_ms`: when the join was first seen by `assets_due` (`NULL` until then); `0` for an
 //!   external join, whose request is due at once (spec § 4).
-//! - `complete`: 1 once the reference lists of both catalog kinds (sounds and the icon, wire 9),
-//!   read since the join (or since a prune or gap), back the completeness judgment; a device that
-//!   has not read both lists is never complete. `app_asset_list_read` holds which kinds' lists were
-//!   read since then.
+//! - `complete`: 1 once the reference lists of all three catalog kinds (sounds, the icon from
+//!   wire 9 and custom emoji from wire 10), read since the join (or since a prune or gap), back the
+//!   completeness judgment; a device that has not read all three lists is never complete.
+//!   `app_asset_list_read` holds which kinds' lists were read since then (a wire-9 store's table,
+//!   whose CHECK refuses kind 3, is rebuilt by `rebuild_list_read`).
 //! - `last_request_ms`: this device's last op 3, for the once-a-minute limit.
 //! - `answer_since_seq`, `answer_due_ms`: an unanswered op 3 read at that seq, and the deadline
 //!   drawn for it (0 to 5 s); cleared only by a whole snapshot read after it that covers this
@@ -59,10 +61,29 @@ CREATE TABLE IF NOT EXISTS app_asset_snapshot_rx (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_asset_list_read (
   community_id BLOB    NOT NULL CHECK (length(community_id) = 16),
-  kind         INTEGER NOT NULL CHECK (kind IN (0, 1)),
+  kind         INTEGER NOT NULL CHECK (kind IN (0, 1, 3)),
   PRIMARY KEY (community_id, kind)
 ) WITHOUT ROWID;
 ";
+
+/// Plan ruling R1: a wire-9 store's `app_asset_list_read` CHECK admits kinds 0 and 1 only, so it
+/// is dropped before `SNAPSHOT_SCHEMA` recreates it with kind 3. Its rows only record the lists
+/// read since the join, prune or gap, so the next list read of each kind refills it; a catalog
+/// already judged complete stays so (`app_asset_state.complete`).
+pub(in crate::client) fn rebuild_list_read(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    let sql: Option<String> = c
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='app_asset_list_read'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if sql.is_some_and(|s| !s.contains("3)")) {
+        c.execute_batch("DROP TABLE app_asset_list_read;")?;
+    }
+    Ok(())
+}
+
 /// At most this many snapshots are assembled per community while an answer waits.
 const MAX_ASSEMBLIES: i64 = 16;
 
@@ -176,9 +197,9 @@ pub(super) fn defers(c: &rusqlite::Connection, community: &[u8; 16]) -> Result<b
     Ok(defers.unwrap_or(false))
 }
 
-/// `asset_refs_ingest` read the list of `kind`: once both catalog kinds' lists (sounds and the
-/// icon) are read since the join, prune or gap, the judgment is backed from then on. One kind's
-/// list alone backs nothing: the other kind's references are not known yet.
+/// `asset_refs_ingest` read the list of `kind`: once all three catalog kinds' lists (sounds, the
+/// icon and the emoji) are read since the join, prune or gap, the judgment is backed from then on.
+/// Fewer lists back nothing: the other kinds' references are not known yet.
 pub(super) fn mark_list_read(
     c: &rusqlite::Connection,
     community: &[u8; 16],
@@ -190,7 +211,7 @@ pub(super) fn mark_list_read(
     )?;
     c.execute(
         "UPDATE app_asset_state SET complete=1 WHERE community_id=?1 AND \
-         (SELECT COUNT(*) FROM app_asset_list_read WHERE community_id=?1) = 2",
+         (SELECT COUNT(*) FROM app_asset_list_read WHERE community_id=?1) = 3",
         [community.as_slice()],
     )?;
     Ok(())
@@ -257,13 +278,13 @@ pub(super) fn settle_join(
 }
 
 /// The `blob_id`s this device's answer would have to carry: every live, confirmed reference it
-/// holds a catalog entry for, sounds and the icon alike (wire 9).
+/// holds a catalog entry for, sounds, the icon (wire 9) and the emoji (wire 10) alike.
 fn answer_blobs(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<Vec<[u8; 32]>, StorageError> {
     let mut stmt = c.prepare(
-        "SELECT r.blob_id FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3) \
+        "SELECT r.blob_id FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3,?4) \
          AND r.confirmed<>0 AND EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
     )?;
@@ -271,7 +292,8 @@ fn answer_blobs(
         params![
             community.as_slice(),
             i64::from(crate::assets::ASSET_KIND_SOUND),
-            i64::from(crate::assets::ASSET_KIND_ICON)
+            i64::from(crate::assets::ASSET_KIND_ICON),
+            i64::from(crate::assets::ASSET_KIND_EMOJI)
         ],
         |r| r.get(0),
     )?
@@ -473,22 +495,23 @@ fn anchor(
     Ok(Some(s))
 }
 
-/// Whether a confirmed reference (a sound or the icon) created at or before `ts` (the instance's
-/// seconds) has no entry.
+/// Whether a confirmed reference (a sound, the icon or an emoji) created at or before `ts` (the
+/// instance's seconds) has no entry.
 fn missing_since(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     ts: u64,
 ) -> Result<bool, StorageError> {
     let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?4) \
+        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?4,?5) \
          AND r.confirmed<>0 AND r.created_ts<=?3 AND NOT EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
         params![
             community.as_slice(),
             i64::from(crate::assets::ASSET_KIND_SOUND),
             to_i64(ts),
-            i64::from(crate::assets::ASSET_KIND_ICON)
+            i64::from(crate::assets::ASSET_KIND_ICON),
+            i64::from(crate::assets::ASSET_KIND_EMOJI)
         ],
         |r| r.get(0),
     )?;
@@ -980,8 +1003,8 @@ impl ClientCore {
         })
     }
 
-    /// Whether the community's catalog is complete (spec § 4): both kinds' lists read since the
-    /// join back it and every live, confirmed reference has an accepted entry. A storage failure
+    /// Whether the community's catalog is complete (spec § 4): all three kinds' lists read since
+    /// the join back it and every live, confirmed reference has an accepted entry. A storage failure
     /// answers false (incomplete).
     pub fn assets_complete(&self, community: &[u8; 16]) -> bool {
         self.read(|c| judged_complete(c, community))
