@@ -57,6 +57,9 @@ open = "5.4.5"
 # Task 16: profile text is NFC-normalised before it is checked and sent (already in the lock through url -> idna).
 icu_normalizer = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Link previews (emoji and link-previews plan, ruling R7): a link qualifies only when its host has a public suffix the
+# Public Suffix List knows (features/preview/host.rs). Compiled-in list, no network, no I/O.
+psl = "2"
 
 # Task 5: the testing helpers' own dependencies, behind the features above.
 sha2 = { version = "0.11", optional = true }

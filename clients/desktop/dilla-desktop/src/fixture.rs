@@ -460,6 +460,7 @@ fn items_of(
             };
             TimelineItem {
                 provenance,
+                previews: Vec::new(),
                 key: m.key.clone(),
                 state: if m.gap {
                     TimelineItemState::CannotRead

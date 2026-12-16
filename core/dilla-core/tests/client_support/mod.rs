@@ -314,8 +314,8 @@ pub struct AttachmentSummary {
     pub name: String,
 }
 
-/// The row of L-CORE-34 (web-2b task 2), 21 elements since ruling R56: the 19th is the thread summary (web3.7), the 20th
-/// and 21st the provenance and the sharer.
+/// The row of L-CORE-34 (web-2b task 2), 22 elements since wire 10: the 19th is the thread summary (web3.7), the 20th
+/// and 21st the provenance and the sharer (ruling R56), the 22nd the link previews.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineRow {
     pub seq: u64,
@@ -344,6 +344,8 @@ pub struct TimelineRow {
     pub provenance: u64,
     /// The sharer of a provenance-2 row, else None.
     pub shared_by: Option<[u8; 16]>,
+    /// Wire 10: `(url, title, description, image)` of each link preview of a shown post.
+    pub previews: Vec<(String, String, String, Option<Vec<u8>>)>,
 }
 
 pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
@@ -358,13 +360,14 @@ pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
     .expect("timeline shape")
 }
 
-/// One 21-element timeline row (19 before ruling R56 added the provenance and the sharer).
+/// One 22-element timeline row (19 before ruling R56 added the provenance and the sharer, 21 before wire 10 added the
+/// previews).
 pub fn decode_timeline_row(
     d: &mut dilla_core::cbor::Decoder<'_>,
 ) -> Result<TimelineRow, dilla_core::cbor::CborError> {
     {
         {
-            d.array(21)?;
+            d.array(22)?;
             let seq = d.uint()?;
             let epoch = d.uint()?;
             let recv_ts = d.uint()?;
@@ -444,6 +447,17 @@ pub fn decode_timeline_row(
             };
             let provenance = d.uint()?;
             let shared_by = d.opt_bytes_exact::<16>()?;
+            let k = d.array_len()?;
+            let mut previews = Vec::with_capacity(k);
+            for _ in 0..k {
+                d.array(4)?;
+                previews.push((
+                    d.text()?.to_owned(),
+                    d.text()?.to_owned(),
+                    d.text()?.to_owned(),
+                    d.opt_bytes()?.map(<[u8]>::to_vec),
+                ));
+            }
             Ok(TimelineRow {
                 seq,
                 epoch,
@@ -467,6 +481,7 @@ pub fn decode_timeline_row(
                 thread,
                 provenance,
                 shared_by,
+                previews,
             })
         }
     }

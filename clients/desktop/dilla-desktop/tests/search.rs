@@ -113,6 +113,7 @@ fn id(n: u8) -> [u8; 16] {
 fn item(body: &str, seq: u64) -> TimelineItem {
     TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: format!("s{seq}"),
         state: TimelineItemState::Ok,
         reason: String::new(),

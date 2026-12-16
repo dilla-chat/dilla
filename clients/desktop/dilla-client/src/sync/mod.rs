@@ -2324,8 +2324,40 @@ impl Engine {
     /// ingested fails against the cached list (`E_DEVICE_UNLISTED` and the other leaf verdicts) until a refresh ingests
     /// the newer one, so the group's leaves are read again and the post is queued once more; the core alone decides the
     /// second answer, which is the caller's. A changed key (`E_UMK_CHANGED`) is not retried.
-    pub async fn send_text(self: &Arc<Self>, g: Gid, text: String) -> Result<Gid, SyncError> {
-        self.send_request(g, 0, None, text).await
+    ///
+    /// Wire 10: `previews` are the link previews this device made for the post (at most two; empty when previews are
+    /// off or none was ready), carried as the request's sixth element; the core holds them to the envelope's limits.
+    pub async fn send_text(
+        self: &Arc<Self>,
+        g: Gid,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> Result<Gid, SyncError> {
+        if previews.is_empty() {
+            return self.send_request(g, 0, None, text).await;
+        }
+        let previews = previews
+            .into_iter()
+            .map(|p| {
+                Value::Array(vec![
+                    Value::Text(p.url),
+                    Value::Text(p.title),
+                    Value::Text(p.description),
+                    p.image.map_or(Value::Null, Value::Bytes),
+                ])
+            })
+            .collect();
+        let request = Value::Array(vec![
+            Value::Uint(0),
+            Value::Null,
+            Value::Text(text),
+            Value::Array(Vec::new()),
+            Value::Null,
+            Value::Array(previews),
+        ])
+        .encode();
+        self.send_with_trust_retry(g, zeroize::Zeroizing::new(request))
+            .await
     }
 
     /// send.ts `sendRequest` behind controller.ts `sendWithTrustRetry` (Task 9: edits, deletes and pins go through it too,

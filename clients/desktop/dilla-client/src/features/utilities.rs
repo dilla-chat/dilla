@@ -723,6 +723,7 @@ mod tests {
     fn post(sender: UserId, body: &str) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "m".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),

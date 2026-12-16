@@ -690,6 +690,7 @@ mod tests {
         };
         t.items.push(TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "s7".into(),
             state: panel_state,
             reason: String::new(),

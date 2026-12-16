@@ -289,6 +289,7 @@ mod tests {
     fn item(state: TimelineItemState, reason: &str) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "o1".into(),
             state,
             reason: reason.into(),

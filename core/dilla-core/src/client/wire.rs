@@ -3,7 +3,7 @@
 use super::ClientError;
 use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
-use crate::envelope::Attachment;
+use crate::envelope::{Attachment, Preview};
 use crate::identity::DeviceList;
 use crate::mls::StorageError;
 use openmls::prelude::{MlsMessageIn, ProtocolMessage};
@@ -150,16 +150,20 @@ pub(crate) struct SendRequest {
     pub attachments: Vec<Attachment>,
     /// web3.7: the thread root the message joins; absent (a 4-element request) means none.
     pub thread_id: Option<[u8; 16]>,
+    /// Wire 10 (ruling R10): the sender's link previews, a type 0's only; absent (a 4- or 5-element request) means
+    /// none. `Envelope::validate` holds them to the envelope's limits.
+    pub previews: Vec<Preview>,
 }
 
 /// `[type, reply_to b16|null, body, attachments]`, or since web3.7 the same with a fifth element,
-/// `thread_id b16|null`. Any other length is malformed.
+/// `thread_id b16|null`, or since wire 10 with a sixth, `previews [[url, title, description, image b|null]]`. Any
+/// other length is malformed.
 pub(crate) fn decode_send_request(bytes: &[u8]) -> Result<SendRequest, ClientError> {
     decode_strict(bytes, |d| {
         let len = d.array_len()?;
-        if len != 4 && len != 5 {
+        if !(4..=6).contains(&len) {
             return Err(CborError::WrongArrayLen {
-                expected: 5,
+                expected: 6,
                 actual: len,
             });
         }
@@ -182,17 +186,32 @@ pub(crate) fn decode_send_request(bytes: &[u8]) -> Result<SendRequest, ClientErr
                 name: d.text()?.to_owned(),
             });
         }
-        let thread_id = if len == 5 {
+        let thread_id = if len >= 5 {
             d.opt_bytes_exact::<16>()?
         } else {
             None
         };
+        let mut previews = Vec::new();
+        if len == 6 {
+            let n = d.array_len()?;
+            previews = reserve(n, bytes.len() - d.position());
+            for _ in 0..n {
+                d.array(4)?;
+                previews.push(Preview {
+                    url: d.text()?.to_owned(),
+                    title: d.text()?.to_owned(),
+                    description: d.text()?.to_owned(),
+                    image: d.opt_bytes()?.map(<[u8]>::to_vec),
+                });
+            }
+        }
         Ok(SendRequest {
             ty,
             reply_to,
             body,
             attachments,
             thread_id,
+            previews,
         })
     })
     .map_err(|_| ClientError::new(E_CORE_INPUT, "request is malformed"))
@@ -277,6 +296,8 @@ pub(crate) struct TimelineView {
     pub provenance: u64,
     /// The sharer of a provenance-2 row; `None` otherwise.
     pub shared_by: Option<[u8; 16]>,
+    /// Wire 10: the link previews of a type 0's stored envelope, as its sender made them; empty otherwise.
+    pub previews: Vec<Preview>,
 }
 pub(crate) struct PinView {
     pub target_seq: u64,
@@ -342,11 +363,12 @@ pub(crate) fn encode_threads(rows: &[ThreadView]) -> Vec<u8> {
     e.into_vec()
 }
 
-/// One 21-element timeline row (18 before web3.7, whose 19th is the thread summary; 19 before ruling R56, whose 20th
-/// and 21st are the provenance and the sharer).
+/// One 22-element timeline row (18 before web3.7, whose 19th is the thread summary; 19 before ruling R56, whose 20th
+/// and 21st are the provenance and the sharer; 21 before wire 10, whose 22nd is the previews,
+/// `[[url, title, description, image b|null]]`).
 fn timeline_row(e: &mut Encoder, r: &TimelineView) {
     {
-        e.array(21)
+        e.array(22)
             .uint(r.seq)
             .uint(r.epoch)
             .uint(r.recv_ts)
@@ -401,6 +423,14 @@ fn timeline_row(e: &mut Encoder, r: &TimelineView) {
         }
         e.uint(r.provenance)
             .opt_bytes(r.shared_by.as_ref().map(|u| u.as_slice()));
+        e.array(r.previews.len());
+        for p in &r.previews {
+            e.array(4)
+                .text(&p.url)
+                .text(&p.title)
+                .text(&p.description)
+                .opt_bytes(p.image.as_deref());
+        }
     }
 }
 

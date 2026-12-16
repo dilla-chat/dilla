@@ -38,6 +38,7 @@ fn channel(mode: u8, slowmode: u32) -> Channel {
 fn post(own: bool, state: TimelineItemState, ts: u64) -> TimelineItem {
     TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: format!("s{ts}"),
         state,
         reason: String::new(),

@@ -1133,6 +1133,7 @@ fn a_playing_gif_still_shows_its_label(cx: &mut gpui::TestAppContext) {
     });
     let item = TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: "m1".into(),
         state: TimelineItemState::Ok,
         reason: String::new(),
@@ -1272,6 +1273,7 @@ fn a_gif_card_off_screen_lets_go_of_its_frames(cx: &mut gpui::TestAppContext) {
     });
     let item = TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: "m1".into(),
         state: TimelineItemState::Ok,
         reason: String::new(),

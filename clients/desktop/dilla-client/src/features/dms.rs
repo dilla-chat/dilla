@@ -239,10 +239,20 @@ impl Dms {
         channel: ChannelId,
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        self.send_text_with_previews(channel, text, Vec::new())
+    }
+
+    /// [`Dms::send_text`] with the link previews this device made for the post (wire 10, `features::preview`).
+    pub fn send_text_with_previews(
+        &self,
+        channel: ChannelId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
         self.inner.spawn_send(async move {
             let g = open_group(&inner, channel).await?;
-            let msg = inner.engine().send_text(g, text).await?;
+            let msg = inner.engine().send_text(g, text, previews).await?;
             Ok(MessageId(msg))
         })
     }

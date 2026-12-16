@@ -17,6 +17,7 @@ use gpui::{Context, IntoElement, Render, TestAppContext, Window};
 fn item() -> TimelineItem {
     TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: "s1".into(),
         state: TimelineItemState::Ok,
         reason: String::new(),

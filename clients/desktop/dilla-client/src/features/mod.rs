@@ -25,6 +25,7 @@ pub mod messages;
 pub mod moderation;
 pub mod music;
 pub mod notify;
+pub mod preview;
 pub mod profile;
 pub mod reactions;
 pub mod ring;

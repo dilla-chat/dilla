@@ -6,9 +6,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::gateway::frames::Value;
-use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, opt, text, u53, uint};
+use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, bytes, opt, text, u53, uint};
 
 use super::{ChannelGroupState, ChannelId, DeviceId, MessageId, Redacted, UserId, hex};
+pub use crate::features::preview::LinkPreview;
 
 /// types.ts `TIMELINE_PAGE`: the rows read for an open timeline.
 pub const TIMELINE_PAGE: u32 = 100;
@@ -126,6 +127,9 @@ pub struct TimelineItem {
     pub actions: Vec<PendingAction>,
     /// Ruling R56: where a stored row came from; `Live` for an outbox item.
     pub provenance: Provenance,
+    /// Wire 10: the link previews the sender's app made for a shown post, as they ride in its envelope (at most two);
+    /// empty for any other item. A receiver shows a card only while its url is a bare link of the shown body.
+    pub previews: Vec<LinkPreview>,
 }
 
 impl TimelineItem {
@@ -181,6 +185,8 @@ pub(crate) struct TimelineRow {
     pub mention: bool,
     /// Ruling R56: where the stored row came from (live when the core predates the field).
     pub provenance: Provenance,
+    /// Wire 10: the post's link previews (none when the core predates the field).
+    pub previews: Vec<LinkPreview>,
 }
 
 /// core-port.ts `OutboxRow`: `[msg_id, state, error, created, body, type, reply_to|null, attachments]`.
@@ -259,6 +265,7 @@ impl std::fmt::Debug for TimelineItem {
             .field("mention", &self.mention)
             .field("actions", &self.actions)
             .field("provenance", &self.provenance)
+            .field("previews", &self.previews.len())
             .finish()
     }
 }
@@ -361,14 +368,26 @@ fn attachment_info(v: &Value) -> Result<Attachment, DecodeError> {
     })
 }
 
+/// `[url, title, description, image b|null]`, as the envelope carries it (the core held it to the envelope's limits).
+fn link_preview(v: &Value) -> Result<LinkPreview, DecodeError> {
+    let a = arr(v, 4)?;
+    Ok(LinkPreview {
+        url: text(&a[0])?,
+        title: text(&a[1])?,
+        description: text(&a[2])?,
+        image: opt(&a[3], bytes)?,
+    })
+}
+
 pub(crate) fn decode_timeline(raw: &[u8]) -> Result<Vec<TimelineRow>, DecodeError> {
     Rows::of(raw)?
         .iter()
         .map(|row| {
             let a = row.as_array().ok_or(DecodeError("timeline row"))?;
-            // 19 since web3.7 (thread summary), 21 since ruling R56 (provenance, sharer); 18 before.
-            if !matches!(a.len(), 18 | 19 | 21) {
-                return Err(DecodeError("a timeline row has 18, 19 or 21 elements"));
+            // 19 since web3.7 (thread summary), 21 since ruling R56 (provenance, sharer), 22 since wire 10
+            // (previews); 18 before.
+            if !matches!(a.len(), 18 | 19 | 21 | 22) {
+                return Err(DecodeError("a timeline row has 18, 19, 21 or 22 elements"));
             }
             let provenance = match a.get(19).map(u53).transpose()? {
                 None | Some(0) => Provenance::Live,
@@ -378,7 +397,7 @@ pub(crate) fn decode_timeline(raw: &[u8]) -> Result<Vec<TimelineRow>, DecodeErro
                 },
                 Some(_) => return Err(DecodeError("timeline provenance")),
             };
-            if a.len() == 21
+            if a.len() >= 21
                 && !matches!(provenance, Provenance::Shared { .. })
                 && opt(&a[20], bin16)?.is_some()
             {
@@ -406,6 +425,10 @@ pub(crate) fn decode_timeline(raw: &[u8]) -> Result<Vec<TimelineRow>, DecodeErro
                 attachments: list(&a[16], attachment_info)?,
                 mention: flag(&a[17])?,
                 provenance,
+                previews: match a.get(21) {
+                    Some(v) => list(v, link_preview)?,
+                    None => Vec::new(),
+                },
             })
         })
         .collect()
@@ -517,6 +540,7 @@ pub(crate) fn build_timeline(
             mention: row.mention,
             actions: Vec::new(),
             provenance: row.provenance,
+            previews: row.previews.clone(),
         });
     }
     for row in outbox {
@@ -531,6 +555,7 @@ pub(crate) fn build_timeline(
         let failed = row.state == 2;
         items.push(TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("o{}", hex(&row.msg_id)),
             state: if failed {
                 TimelineItemState::Failed
@@ -595,6 +620,7 @@ mod tests {
     fn stored(seq: u64, device: u8, msg: Option<u8>, body: &str) -> TimelineRow {
         TimelineRow {
             provenance: Default::default(),
+            previews: Vec::new(),
             seq,
             recv_ts: 100 + seq,
             status: 0,

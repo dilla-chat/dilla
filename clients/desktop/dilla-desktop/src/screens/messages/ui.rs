@@ -1485,6 +1485,7 @@ mod trust_tests {
         }
         let item = TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "s1".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -1590,6 +1591,7 @@ mod unread_tests {
     fn row(seq: u64, own: bool) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("m{seq}"),
             state: TimelineItemState::Ok,
             reason: String::new(),

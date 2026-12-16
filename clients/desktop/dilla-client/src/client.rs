@@ -589,6 +589,9 @@ pub(crate) struct Inner {
     avatars: Arc<crate::features::avatars::runtime::Runtime>,
     /// The custom emoji's runtime: wants, downloads, the decoded LRU (`features::emoji::runtime`).
     emoji: Arc<crate::features::emoji::runtime::Runtime>,
+    /// The link previews' runtime: the 10-minute memory cache, the two fetch slots, the outcome counters
+    /// (`features::preview`).
+    previews: Arc<crate::features::preview::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -846,6 +849,7 @@ impl Client {
             pictures: Arc::new(picture_cache),
             avatars: Arc::default(),
             emoji: Arc::default(),
+            previews: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1051,6 +1055,17 @@ impl Client {
         channel: ChannelId,
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        self.send_text_with_previews(channel, text, Vec::new())
+    }
+
+    /// [`Client::send_text`] with the link previews this device made for the post (wire 10; at most two, those ready
+    /// at send: send never waits for one, `features::preview`).
+    pub fn send_text_with_previews(
+        &self,
+        channel: ChannelId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
         let Some(rt) = &self.runtime else {
             let (tx, rx) = oneshot::channel();
@@ -1059,7 +1074,7 @@ impl Client {
         };
         spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
             let g = inner.open(channel).await?;
-            let msg = inner.engine.send_text(g, text).await?;
+            let msg = inner.engine.send_text(g, text, previews).await?;
             Ok(MessageId(msg))
         })
     }
@@ -1509,6 +1524,20 @@ impl Inner {
 
     pub(crate) fn prefs(&self) -> &Prefs {
         &self.prefs
+    }
+
+    pub(crate) fn previews(&self) -> &Arc<crate::features::preview::Runtime> {
+        &self.previews
+    }
+
+    /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
+    pub(crate) fn instance_host(&self) -> &str {
+        self.link.server.host_str().unwrap_or("")
+    }
+
+    /// The client's runtime, for work that answers on a channel of its own.
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.runtime
     }
 
     /// Runs `f` on the client's runtime; its answer comes on the oneshot ([`ClientError::Stopped`] if it unwinds, a

@@ -2099,6 +2099,7 @@ mod tests {
         let ch = ChannelId([1; 16]);
         let item = |msg: u8, state, seq| TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("o{msg}"),
             state,
             reason: String::new(),
@@ -2214,6 +2215,7 @@ mod tests {
         s.roles.overwrites.entry(c).or_default();
         let item = |msg: u8, own: bool, state, seq, pinned| TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("o{msg}"),
             state,
             reason: String::new(),

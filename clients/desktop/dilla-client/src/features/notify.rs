@@ -2616,6 +2616,7 @@ mod tests {
     fn item(seq: u64, sender: UserId, ts: u64, body: &str, mention: bool) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("s{seq}"),
             state: TimelineItemState::Ok,
             reason: String::new(),

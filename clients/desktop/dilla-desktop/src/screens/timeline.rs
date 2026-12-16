@@ -3283,6 +3283,7 @@ mod tests {
     fn item(sender: u8, ts: u64) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("s{ts}"),
             state: TimelineItemState::Ok,
             reason: String::new(),

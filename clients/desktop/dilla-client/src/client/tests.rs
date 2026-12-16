@@ -1389,6 +1389,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
         avatars: Arc::default(),
         emoji: Arc::default(),
+        previews: Arc::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1515,6 +1516,7 @@ fn offline_client_tapped(
             pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
             avatars: Arc::default(),
             emoji: Arc::default(),
+            previews: Arc::default(),
             taps: Taps::default(),
         })
     };
