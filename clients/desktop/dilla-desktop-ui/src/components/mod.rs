@@ -22,12 +22,14 @@ pub mod key_hint;
 pub mod link_banner;
 pub mod pill;
 pub mod qr_code;
+pub mod quality_popover;
 pub mod row;
 pub mod segmented;
 pub mod select;
 pub mod settings;
 // The screen-share picker (GPUI parity plan Package 2).
 pub mod share_picker;
+pub mod sound_pills;
 pub mod state_dot;
 pub mod tag;
 pub mod text_field;

@@ -128,11 +128,13 @@ pub enum IconName {
     Lightbulb,
     Shapes,
     Flag,
+    SlidersHorizontal,
+    CircleCheck,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 122] = [
+    pub const ALL: [IconName; 124] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -255,6 +257,8 @@ impl IconName {
         IconName::Lightbulb,
         IconName::Shapes,
         IconName::Flag,
+        IconName::SlidersHorizontal,
+        IconName::CircleCheck,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -382,6 +386,8 @@ impl IconName {
             IconName::Lightbulb => "lightbulb",
             IconName::Shapes => "shapes",
             IconName::Flag => "flag",
+            IconName::SlidersHorizontal => "sliders-horizontal",
+            IconName::CircleCheck => "circle-check",
         }
     }
 
@@ -510,6 +516,8 @@ impl IconName {
             IconName::Lightbulb => "icons/lightbulb.svg",
             IconName::Shapes => "icons/shapes.svg",
             IconName::Flag => "icons/flag.svg",
+            IconName::SlidersHorizontal => "icons/sliders-horizontal.svg",
+            IconName::CircleCheck => "icons/circle-check.svg",
         }
     }
 
@@ -638,6 +646,8 @@ impl IconName {
             IconName::Lightbulb => include_bytes!("../assets/icons/lightbulb.svg"),
             IconName::Shapes => include_bytes!("../assets/icons/shapes.svg"),
             IconName::Flag => include_bytes!("../assets/icons/flag.svg"),
+            IconName::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
+            IconName::CircleCheck => include_bytes!("../assets/icons/circle-check.svg"),
         }
     }
 }

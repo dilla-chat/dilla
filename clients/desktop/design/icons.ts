@@ -129,6 +129,8 @@
  *   icons/lightbulb.svg  de25e626d4d2ff9718d73442b4afefd0f3d6b06205d5a18e8fb8f772fceb5dc5
  *   icons/shapes.svg  c09175609b689d4c931bb28e8285bfbe3f821e2d2fb779c28c3f4c9b70e92956
  *   icons/flag.svg  9c3311394b68b0cba51c0857fd37f7aa9818ae3d594bc8b8ee5467420bb246d1
+ *   icons/sliders-horizontal.svg  b1c8a0e7450237db9316296ce12307d6ed18070617bd0b94c1149ac5c05cdd84
+ *   icons/circle-check.svg  511cfe28956bc5a9307ba2395dd196d87e770db42b389dd849e8c5d97ffd4109
  *
  * Lucide's licence (LICENSE at 1.57.0):
  *
@@ -822,6 +824,21 @@ export const ICONS = {
   ],
   'flag': [
     ['path', { d: 'M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528' }],
+  ],
+  'sliders-horizontal': [
+    ['path', { d: 'M10 5H3' }],
+    ['path', { d: 'M12 19H3' }],
+    ['path', { d: 'M14 3v4' }],
+    ['path', { d: 'M16 17v4' }],
+    ['path', { d: 'M21 12h-9' }],
+    ['path', { d: 'M21 19h-5' }],
+    ['path', { d: 'M21 5h-7' }],
+    ['path', { d: 'M8 10v4' }],
+    ['path', { d: 'M8 12H3' }],
+  ],
+  'circle-check': [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['path', { d: 'm16 9-5.5 5.5L8 12' }],
   ],
 } as const satisfies Record<string, readonly IconElement[]>;
 

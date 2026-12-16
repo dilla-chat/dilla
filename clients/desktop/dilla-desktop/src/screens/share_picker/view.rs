@@ -1,7 +1,9 @@
 //! The open picker drawn over its window: dilla-desktop-ui's `SharePicker` with the latest enumeration's tiles. It asks
 //! nothing about sound (Jonas 2026-12-16): what is shared brings its own.
 
-use dilla_desktop_ui::components::share_picker::{PickerLabels, PickerTile, SharePicker, TileKind};
+use dilla_desktop_ui::components::share_picker::{
+    PickerLabels, PickerTile, PrimaryLabel, PrimaryTexts, SharePicker, TileKind,
+};
 use dilla_media::app_audio::AppSource;
 use dilla_media::sources::desktop::SourceKind;
 use gpui::{AnyElement, App, IntoElement, SharedString, Window};
@@ -55,7 +57,24 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         title: t("callStage.share.title").into(),
         screens: t("callStage.share.pickerScreens").into(),
         windows: t("callStage.share.pickerWindows").into(),
-        share: t("callStage.share.pickerShare").into(),
+        windows_count: tiles.iter().filter(|t| t.kind == TileKind::Window).count(),
+        screens_count: tiles.iter().filter(|t| t.kind == TileKind::Screen).count(),
+        // Until the share flow is wired (Task 3) the button keeps its one word, disabled while nothing is selected.
+        primary: match picker
+            .selected
+            .as_ref()
+            .and_then(|k| tiles.iter().find(|t| &t.key == k && t.kind == picker.tab))
+        {
+            Some(tile) => PrimaryLabel::Share(tile.name.clone()),
+            None => PrimaryLabel::Choose,
+        },
+        primary_texts: PrimaryTexts {
+            choose: t("callStage.share.pickerShare").into(),
+            share: t("callStage.share.pickerShare").into(),
+            cont: t("callStage.share.pickerShare").into(),
+        },
+        sound: None,
+        quality: None,
         cancel: t("callStage.share.pickerCancel").into(),
         // macOS without Screen Recording (Task 45, D22): the same empty state, saying how to allow it.
         empty: t(if picker.denied {

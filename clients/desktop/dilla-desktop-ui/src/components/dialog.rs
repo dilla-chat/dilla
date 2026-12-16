@@ -271,6 +271,8 @@ pub struct Dialog {
     description: Option<AnyElement>,
     body: Option<AnyElement>,
     footer: Vec<AnyElement>,
+    /// Controls at the footer's left, before the spacer (the share dialog's quality button).
+    footer_lead: Vec<AnyElement>,
     close_label: SharedString,
     show_default_close: bool,
     can_close: bool,
@@ -305,6 +307,7 @@ impl Dialog {
             description: None,
             body: None,
             footer: Vec::new(),
+            footer_lead: Vec::new(),
             close_label: close_label.into(),
             show_default_close: true,
             can_close: true,
@@ -380,6 +383,12 @@ impl Dialog {
     /// Controls after the close button in the footer (the action).
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer.push(footer.into_any_element());
+        self
+    }
+
+    /// A control at the footer's left, before the spacer: it stays left while the close button and the action stay right.
+    pub fn footer_lead(mut self, lead: impl IntoElement) -> Self {
+        self.footer_lead.push(lead.into_any_element());
         self
     }
 
@@ -556,6 +565,11 @@ impl RenderOnce for Dialog {
                 .border_t_1()
                 .border_color(color::HAIRLINE)
         };
+        if !self.footer_lead.is_empty() {
+            footer = footer
+                .children(self.footer_lead)
+                .child(div().flex_1().min_w_0());
+        }
         if self.show_default_close {
             let on_close = on_close.clone();
             footer = footer.child(
@@ -716,6 +730,43 @@ mod tests {
             let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
             assert_eq!(f32::from(panel.origin.y), top_offset(800.0), "{kind:?}");
         }
+    }
+
+    /// A footer's lead sits at its left, before the close button and the action, which stay at the right.
+    #[gpui::test]
+    fn a_footer_lead_sits_left_of_the_buttons(cx: &mut gpui::TestAppContext) {
+        let vcx = shown(cx, || {
+            Dialog::new("d", "Share", "Close")
+                .body(div().h(px(40.0)))
+                .footer_lead(
+                    div()
+                        .id("lead")
+                        .debug_selector(|| "lead".to_owned())
+                        .h(px(32.0))
+                        .w(px(90.0)),
+                )
+                .footer(
+                    div()
+                        .id("act")
+                        .debug_selector(|| "act".to_owned())
+                        .h(px(32.0))
+                        .w(px(60.0)),
+                )
+                .into_any_element()
+        });
+        let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
+        let lead = vcx.debug_bounds("lead").expect("the lead");
+        let close = vcx.debug_bounds("dialog-close-button").expect("close");
+        let act = vcx.debug_bounds("act").expect("the action");
+        assert!(lead.right() <= close.left(), "the lead is left of Close");
+        assert!(
+            f32::from(lead.left() - panel.left()) <= 18.0,
+            "the lead starts at the footer's left padding"
+        );
+        assert!(
+            f32::from(panel.right() - act.right()) <= 18.0,
+            "the action stays at the right"
+        );
     }
 
     /// A body taller than the window scrolls between a fixed head and a fixed footer: the footer's button stays inside the
