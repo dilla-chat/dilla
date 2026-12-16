@@ -236,6 +236,11 @@ pub struct AppView {
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
     _focus_lost: Subscription,
     _subscriptions: Vec<Subscription>,
+    /// The window's video layer (smooth video fix round 2): the call's pictures, drawn over the shell, which this view draws
+    /// cached, so a frame redraws the pictures alone ([`crate::screens::voice::layer`]).
+    video_layer: gpui::Entity<crate::screens::voice::layer::VideoLayer>,
+    /// A notify of this view draws the cached shell again (set up at the first draw, where this view's entity is alive).
+    shell_observed: Option<Subscription>,
     /// Task 26: why the last Forget did not finish, for the forced screen the client comes back to.
     forget_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
@@ -282,6 +287,8 @@ impl AppView {
                 }
             }),
             _subscriptions: Vec::new(),
+            video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
+            shell_observed: None,
             forget_note: None,
             boot_confirming: false,
             #[cfg(feature = "test-hooks")]
@@ -1834,6 +1841,13 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
+        if self.shell_observed.is_none() {
+            self.shell_observed = Some(cx.observe_self(|this, cx| {
+                if let Screen::Shell(shell) = &this.screen {
+                    shell.update(cx, |_, cx| cx.notify());
+                }
+            }));
+        }
         // Any screen but the shell draws no message log: its "started music" cards are off screen (Decision D10).
         if !matches!(self.screen, Screen::Shell(_)) {
             crate::screens::bot_admin::player::cards_off_screen(
@@ -1897,7 +1911,12 @@ impl Render for AppView {
             Screen::SignIn(view) => view.clone().into_any_element(),
             Screen::Signup(view) => view.clone().into_any_element(),
             Screen::Done(view) => view.clone().into_any_element(),
-            Screen::Shell(view) => view.clone().into_any_element(),
+            // Cached: drawn again when it (or a view in it) changes, or this view does; not for a call's frame, which
+            // redraws the video layer alone.
+            Screen::Shell(view) => view
+                .clone()
+                .cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element(),
             Screen::Factor(view) => view.clone().into_any_element(),
             Screen::Settings { host, .. } => host.clone().into_any_element(),
             Screen::ServerSettings { view, .. } => view.clone().into_any_element(),
@@ -1998,6 +2017,8 @@ impl Render for AppView {
                         .children(strips.into_iter().flatten())
                         .children(compact_chrome),
                 ))
+                // The call's pictures, over the shell and under what is drawn deferred (menus, dialogs, a tile's caption).
+                .child(self.video_layer.clone())
                 // The quit question, when this window carries it (Package 7).
                 .children(crate::native::quit::overlay(window, cx))
                 // The window's live region (Package 11): what `a11y::announce` reads out.

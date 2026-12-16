@@ -210,10 +210,16 @@ pub fn sweep(cx: &mut App) {
             *g = held;
             free
         });
+        let any = !free.is_empty();
         for image in free {
             #[cfg(any(test, feature = "probe"))]
             FREED.with(|f| f.borrow_mut().push(image.id));
             cx.drop_image(image, None);
+        }
+        // A view drawn cached replays its last scene, which may still point at a freed image's texture (smooth video
+        // re-review 6: the cached shell panels hold no picture, only the scene does): every window draws afresh.
+        if any {
+            cx.refresh_windows();
         }
     });
 }

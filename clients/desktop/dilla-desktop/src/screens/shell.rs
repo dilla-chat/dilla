@@ -498,6 +498,18 @@ impl ShellView {
         self.parts.renders(cx)
     }
 
+    /// Test hook: how many times this view drew.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn shell_renders(&self) -> u64 {
+        self.parts.shell_renders()
+    }
+
+    /// Test hook: the log's scroll.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn log_scroll(&self) -> ScrollHandle {
+        self.log.clone()
+    }
+
     pub fn client(&self) -> Option<&Rc<Client>> {
         self.client.as_ref()
     }
@@ -1890,6 +1902,8 @@ impl ShellView {
     /// The conversation (the header, the log, the composer and the aside) or what takes its place: a call's stage,
     /// the mentions inbox, an empty view.
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Its tiles leave their pictures to the window's video layer anew.
+        crate::screens::voice::layer::begin(self.window_id, cx);
         let state = self.state.clone();
         let ctx = self.part_ctx(cx);
         let channel_record = self.open_channel_record();
@@ -2214,7 +2228,8 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Every notify of the shell draws its cached parts again (a frame of the call notifies only the stage).
+        self.parts.drew_shell();
+        // Every notify of the shell draws its cached parts again (a call's frame redraws the video layer alone).
         if self.parts_observed.is_none() {
             self.parts_observed = Some(cx.observe_self(|this, cx| this.parts.notify(cx)));
         }

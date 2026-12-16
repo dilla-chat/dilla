@@ -1919,19 +1919,15 @@ async fn in_call(
             sound_lit = lit;
             if !own_sending && own_on {
                 own_on = false;
-                ctx.voice.set_speaking(speaking_with_sounds(
-                    &remote_speaking,
-                    own,
-                    own_on,
-                    &sound_lit,
-                ));
+                publish_speaking(
+                    ctx,
+                    speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit),
+                );
             } else if lit_changed {
-                ctx.voice.set_speaking(speaking_with_sounds(
-                    &remote_speaking,
-                    own,
-                    own_on,
-                    &sound_lit,
-                ));
+                publish_speaking(
+                    ctx,
+                    speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit),
+                );
             }
             // The per-person volumes (the stage's person menu writes them, which wakes this loop as a mode switch does).
             let now = gains(&ctx.values(), &s);
@@ -1973,7 +1969,7 @@ async fn in_call(
                         peers.audio.retain(|d| Some(*d) != own);
                         publish_peers(ctx, peers.due(&ctx.states.borrow().voice));
                         remote_speaking = speaking.update(&heard, Instant::now());
-                        ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
+                        publish_speaking(ctx, speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                     }
                 }
                 // Task 5, 8: this device's own level, one per 20 ms sent, read when it changes (no tick). The set is
@@ -1984,7 +1980,7 @@ async fn in_call(
                         let on = own_speaking.update(rms, own_sending, Instant::now());
                         if on != own_on {
                             own_on = on;
-                            ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
+                            publish_speaking(ctx, speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                         }
                     }
                 }
@@ -2305,6 +2301,26 @@ fn video_peers_of(
 
 /// Tells the state which remote devices are in the call's SFU room, which of them are verified (an authenticated audio or
 /// video stream) and which send a screen: the stage's tiles (`voice::tiles`).
+/// Publishes the speaking set when it changes what the state says (re-review 3: every level, about 100 ms per remote
+/// device, published the same set, and each publish redrew the shell's panels).
+fn publish_speaking(ctx: &Ctx, devices: BTreeSet<DeviceId>) {
+    if speaking_due(&ctx.states.borrow().voice, &devices) {
+        ctx.voice.set_speaking(devices);
+    }
+}
+
+/// Whether publishing `devices` changes the state's speaking set (nobody speaks while the call is paused).
+fn speaking_due(
+    voice: &dilla_client::state::voice::VoiceState,
+    devices: &BTreeSet<DeviceId>,
+) -> bool {
+    if voice.call.paused() {
+        !voice.speaking.is_empty()
+    } else {
+        voice.speaking != *devices
+    }
+}
+
 fn publish_peers(ctx: &Ctx, peers: Option<MediaPeers>) {
     if let Some(peers) = peers {
         ctx.voice
@@ -5359,5 +5375,26 @@ mod soundboard_feed {
         // Outside a call nothing lights.
         s.voice.call.channel = None;
         assert_eq!(sound_ring(&s, t0), (BTreeSet::new(), None));
+    }
+
+    /// Re-review 3: the remote levels arm runs about every 100 ms per device; a tick that leaves the speaking set as it is
+    /// publishes nothing (each publish redraws the shell's panels). 50 ticks of one set publish it once.
+    #[test]
+    fn an_unchanged_speaking_set_is_not_published_again() {
+        let mut voice = dilla_client::state::voice::VoiceState::default();
+        let set: BTreeSet<DeviceId> = [DeviceId([7; 16])].into_iter().collect();
+        let mut published = 0;
+        for _ in 0..50 {
+            if speaking_due(&voice, &set) {
+                published += 1;
+                voice.speaking = set.clone();
+            }
+        }
+        assert_eq!(published, 1, "the set is published once, when it changes");
+        assert!(!speaking_due(&voice, &set));
+        assert!(
+            speaking_due(&voice, &BTreeSet::new()),
+            "a change is published"
+        );
     }
 }

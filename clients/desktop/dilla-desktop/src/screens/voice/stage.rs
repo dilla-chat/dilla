@@ -13,6 +13,7 @@ use dilla_media::StreamKey;
 use gpui::{App, RenderImage, Window, WindowId};
 
 use super::frames::FrameFeed;
+use super::layer;
 use super::{
     Tick, VoiceAreas, afk, afk_speech, measure_rate, stage_videos, ui_mut, ui_of, video_tick, wid,
 };
@@ -78,10 +79,28 @@ pub(super) fn repaint_on_video(window: WindowId, cx: &mut App) {
                 }
                 Tick::Wait => cx.update(|cx| idle(window, cx)),
                 Tick::Repaint(seq) => cx.update(|cx| {
+                    // A window with a video layer that draws the pictures (fix round 2): the frame redraws the layer
+                    // alone; the stage draws again only when what it shows of the streams changed (a stream came or went,
+                    // its height or rate) or a picture is out of the layer's reach.
+                    let layered = layer::drawing(window, cx);
+                    let stale =
+                        layered.is_some() && facts_now(window, cx) != layer::facts(window, cx);
                     let ui = ui_mut(window, cx);
                     ui.video_seq = seq;
                     // The draw sets it again while it still shows video; a window that moved on stops repainting.
                     ui.video_drawn = false;
+                    if let Some((layer, unlayered)) = layered {
+                        let views: Vec<gpui::EntityId> = if unlayered || stale {
+                            ui.video_views.drain().collect()
+                        } else {
+                            Vec::new()
+                        };
+                        cx.notify(layer);
+                        for view in views {
+                            cx.notify(view);
+                        }
+                        return;
+                    }
                     // The draws add their views again while they still show video.
                     let views: Vec<gpui::EntityId> = ui.video_views.drain().collect();
                     if views.is_empty()
@@ -146,6 +165,36 @@ pub(super) fn refresh_images(
     window: &mut Window,
     cx: &mut App,
 ) -> HashMap<StreamKey, Arc<RenderImage>> {
+    refresh(window, cx, false)
+}
+
+/// The newest frames' images for the window's video layer ([`super::layer`]): as [`refresh_images`], but the layer is
+/// what a frame notifies (the window's layer state names it), not the view drawing.
+pub(super) fn layer_images(
+    window: &mut Window,
+    cx: &mut App,
+) -> HashMap<StreamKey, Arc<RenderImage>> {
+    refresh(window, cx, true)
+}
+
+/// The streams a stage shows a picture of: one that comes or goes redraws the stage (its tile gains or loses its
+/// picture). Their stats are drawn by the video layer with the pictures ([`super::layer`]).
+pub(super) fn facts_now(window: WindowId, cx: &App) -> Vec<StreamKey> {
+    let Some(ui) = ui_of(window, cx) else {
+        return Vec::new();
+    };
+    let fed = ui.feed().map(|f| f.images()).unwrap_or_default();
+    let (videos, _) = stage_videos(&ui.state, fed.remote, fed.local);
+    let mut keys: Vec<StreamKey> = videos.into_keys().collect();
+    keys.sort();
+    keys
+}
+
+fn refresh(
+    window: &mut Window,
+    cx: &mut App,
+    for_layer: bool,
+) -> HashMap<StreamKey, Arc<RenderImage>> {
     let w = wid(window);
     let Some(ui) = ui_of(w, cx) else {
         return HashMap::new();
@@ -163,7 +212,9 @@ pub(super) fn refresh_images(
     // Video was drawn: the repaint loop goes on repainting this view for new frames ([`video_tick`]).
     ui.video_drawn = true;
     ui.video_draw_at = Some(now);
-    ui.video_views.insert(view);
+    if !for_layer {
+        ui.video_views.insert(view);
+    }
     #[cfg(feature = "test-hooks")]
     {
         ui.video_draws += 1;
@@ -209,6 +260,10 @@ pub(super) fn refresh_images(
     let out: HashMap<StreamKey, Arc<RenderImage>> = images.collect();
     for image in stale {
         cx.drop_image(image, Some(window));
+    }
+    if !for_layer {
+        let facts = facts_now(w, cx);
+        layer::set_facts(w, facts, cx);
     }
     out
 }

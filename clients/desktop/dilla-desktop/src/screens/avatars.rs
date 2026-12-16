@@ -1028,4 +1028,51 @@ mod tests {
         assert!(person.is_some(), "the same record draws for a person");
         assert_eq!(fake.wants.borrow().len(), 1);
     }
+
+    /// Smooth video re-review 6: a cached view replays its last scene without drawing, so it holds no picture its scene
+    /// points at. When a buried picture is freed from the GPU, every window draws afresh: the cached view draws again and
+    /// takes the picture its cache now has, and no scene keeps the freed texture.
+    #[gpui::test]
+    fn a_freed_picture_redraws_the_cached_views(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, IntoElement, ParentElement, Styled, Window, div};
+        struct Inner(std::rc::Rc<std::cell::Cell<u32>>);
+        impl gpui::Render for Inner {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div().size_full()
+            }
+        }
+        struct Outer(gpui::Entity<Inner>);
+        impl gpui::Render for Outer {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    self.0
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                )
+            }
+        }
+        // A picture only the grave holds once it is buried (an image of the asset cache is held there too).
+        let still = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]));
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = renders.clone();
+        let (outer, vcx) =
+            cx.add_window_view(move |_, cx| Outer(cx.new(|_| Inner(counter.clone()))));
+        vcx.run_until_parked();
+        // The outer view draws again: the cached one is reused.
+        let before = renders.get();
+        outer.update(vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        assert_eq!(renders.get(), before, "a cached view is reused");
+        dilla_desktop_ui::components::avatar::bury(still.clone());
+        drop(still);
+        vcx.update(|_, cx| sweep(cx));
+        vcx.run_until_parked();
+        assert!(
+            renders.get() > before,
+            "a freed picture draws the cached view again"
+        );
+    }
 }

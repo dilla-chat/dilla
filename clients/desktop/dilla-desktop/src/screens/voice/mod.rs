@@ -10,6 +10,7 @@
 pub mod afk;
 pub mod cues;
 pub mod frames;
+pub mod layer;
 mod stage;
 pub mod keys;
 pub mod menu;
@@ -4729,24 +4730,24 @@ fn tile(
     let own = p.is_some_and(|p| p.own);
     // VoiceView.tsx `withTileStats`: a screen says its frames; the own person tile what its microphone sends (this
     // client's capture is always Opus at 48 kHz: `dilla_media`), once the call is up.
+    // VoiceView.tsx: no stats are read while the call is paused (`useTileStats(.., !paused)` gives `null`,
+    // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
+    let codec = (own
+        && !k.screen
+        && !media_hidden(state, channel.id)
+        && state.voice.call.phase == CallPhase::In)
+        .then(|| {
+            tf(
+                "callStage.stat.codec",
+                &[("codec", OWN_CODEC.0), ("khz", OWN_CODEC.1)],
+            )
+        });
     let stat = video
         .is_some()
         .then(|| stats.get(&stream))
         .flatten()
         .map(|(h, fps)| frame_stat(*h, *fps))
-        .or_else(|| {
-            // VoiceView.tsx: no stats are read while the call is paused (`useTileStats(.., !paused)` gives `null`,
-            // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
-            (own && !k.screen
-                && !media_hidden(state, channel.id)
-                && state.voice.call.phase == CallPhase::In)
-                .then(|| {
-                    tf(
-                        "callStage.stat.codec",
-                        &[("codec", OWN_CODEC.0), ("khz", OWN_CODEC.1)],
-                    )
-                })
-        });
+        .or_else(|| codec.clone());
     // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
     let (title, live) = tile_caption(state, channel, k);
     // #37: your own share that sends no sound says so after "Your screen", with Add sound.
@@ -4786,6 +4787,32 @@ fn tile(
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
     let (edge, edge_color) = tile_edge(speaking, selected);
+    // The full-screen view is itself drawn deferred, out of the video layer's reach: its tile draws in place.
+    let layered = layer::active(win, cx) && !full;
+    // `.d-call-stage__tile[data-focused] .d-call-tile__stat`: the focused tile's stat sits 10px over its bottom right in
+    // 10px, under the tools.
+    let stat_chip = move |stat: String| {
+        let at = div().absolute();
+        let at = if is_focused {
+            at.bottom(px(m::TOOLS_INSET - edge))
+                .right(px(m::TOOLS_INSET - edge))
+        } else {
+            at.top(px(m::STAT_TOP - edge))
+                .right(px(m::STAT_RIGHT - edge))
+        };
+        let size = if is_focused { text::MICRO } else { text::CHIP };
+        at.child(line(
+            stat,
+            size,
+            dilla_desktop_ui::text::root_line_height(size),
+            color::FG_3,
+        ))
+        .into_any_element()
+    };
+    // With the window's video layer, a picture's stat (its height and rate, which change as frames come) is drawn with
+    // the picture, by the layer: a frame redraws neither.
+    let layer_stat = layered && video.is_some();
+    let stat = stat.filter(|_| !layer_stat);
     let media = match video {
         Some(image) => {
             let selector = format!(
@@ -4796,7 +4823,28 @@ fn tile(
             div()
                 .debug_selector(move || selector.clone())
                 .size_full()
-                .child(stage_video(image, edge))
+                // The window's video layer draws it (fix round 2: a frame redraws the picture alone).
+                .child(layer::slot(
+                    stream.clone(),
+                    image,
+                    if layer_stat {
+                        let key = stream.clone();
+                        Rc::new(move |i, cx: &App| {
+                            div()
+                                .size_full()
+                                .relative()
+                                .child(stage_video(i, edge))
+                                .children(
+                                    live_stat(win, &key, cx)
+                                        .or_else(|| codec.clone())
+                                        .map(stat_chip),
+                                )
+                                .into_any_element()
+                        })
+                    } else {
+                        Rc::new(move |i, _: &App| stage_video(i, edge).into_any_element())
+                    },
+                ))
                 .into_any_element()
         }
         None if k.screen => div()
@@ -5055,27 +5103,14 @@ fn tile(
             }
         })
         .child(media)
-        .child(caption)
+        // Over the picture, which the window's video layer draws over the shell: drawn after it.
+        .child(layer::overlay(caption, layered))
         .when_some(stat, |d, stat| {
-            // `.d-call-stage__tile[data-focused] .d-call-tile__stat`: the focused tile's stat sits 10px over its bottom
-            // right in 10px, under the tools.
-            let at = div().absolute();
-            let at = if is_focused {
-                at.bottom(px(m::TOOLS_INSET - edge))
-                    .right(px(m::TOOLS_INSET - edge))
-            } else {
-                at.top(px(m::STAT_TOP - edge))
-                    .right(px(m::STAT_RIGHT - edge))
-            };
-            let size = if is_focused { text::MICRO } else { text::CHIP };
-            d.child(at.child(line(
-                stat,
-                size,
-                dilla_desktop_ui::text::root_line_height(size),
-                color::FG_3,
-            )))
+            d.child(layer::overlay(stat_chip(stat), layered))
         })
-        .when(is_focused, |d| d.child(tile_tools(edge, k.clone(), full)))
+        .when(is_focused, |d| {
+            d.child(layer::overlay(tile_tools(edge, k.clone(), full), layered))
+        })
         .children(probe)
         .into_any_element()
 }
@@ -5661,7 +5696,11 @@ fn card(
                 .rounded(radius::MD)
                 .overflow_hidden()
                 .bg(color::BG)
-                .child(dm_video(image))
+                .child(layer::slot(
+                    stream.clone(),
+                    image,
+                    Rc::new(|i, _: &App| dm_video(i).into_any_element()),
+                ))
         }))
         .child(caption)
         .into_any_element()
@@ -5687,6 +5726,15 @@ fn dm_video(image: Arc<RenderImage>) -> dilla_desktop_ui::picture::RoundedPictur
         gpui::Pixels::ZERO,
         gpui::ObjectFit::Contain,
     )
+}
+
+/// The stat of stream `key`'s newest frames as `window` measured them (its height and rate), drawn with the picture by the
+/// window's video layer.
+fn live_stat(window: WindowId, key: &StreamKey, cx: &App) -> Option<String> {
+    let ui = ui_of(window, cx)?;
+    let height = *ui.heights.get(key)?;
+    let fps = ui.rates.get(key)?.2;
+    Some(frame_stat(height, fps))
 }
 
 /// The DM call box's controls (CallControls without the call bar's words): mute, deafen, camera, share, then leave set

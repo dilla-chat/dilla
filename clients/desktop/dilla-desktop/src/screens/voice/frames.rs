@@ -169,23 +169,29 @@ impl FrameFeed {
             }
             s.building = true;
         }
-        let feed = self.clone();
+        // Re-review minor: a build that panics, or a task dropped before it ran, still lets the next build start.
+        let guard = Building {
+            feed: self.clone(),
+            armed: true,
+        };
         match &self.runtime {
             Some(rt) => {
-                drop(rt.spawn_blocking(move || feed.build_newest()));
+                drop(rt.spawn_blocking(move || guard.run()));
             }
-            None => feed.build_newest(),
+            None => guard.run(),
         }
     }
 
-    /// Builds the newest frames' images until none is newer than its image (frames that land meanwhile included).
+    /// Builds the newest frames' images until none is newer than its image (frames that land meanwhile included), or
+    /// until nobody wants them any more. Clears `building` as it stops (under the lock that checks, so a frame landing
+    /// then starts the next build).
     fn build_newest(&self) {
         loop {
             let (remote, local) = {
                 let mut s = self.lock();
                 let remote = due(&s.remote, &s.images.remote);
                 let local = due(&s.local, &s.images.local);
-                if remote.is_empty() && local.is_empty() {
+                if !self.wanted.load(Ordering::Acquire) || (remote.is_empty() && local.is_empty()) {
                     s.building = false;
                     return;
                 }
@@ -220,6 +226,27 @@ impl FrameFeed {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Slots> {
         self.slots.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// A build in flight: it clears the feed's `building` if it ends without doing so itself (a panic, a task dropped unrun).
+struct Building {
+    feed: Arc<FrameFeed>,
+    armed: bool,
+}
+
+impl Building {
+    fn run(mut self) {
+        self.feed.build_newest();
+        self.armed = false;
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        if self.armed {
+            self.feed.lock().building = false;
+        }
     }
 }
 
@@ -305,6 +332,34 @@ mod tests {
         feed.set_wanted(false);
         feed.set_remote(&[(key(), frame(31))].into_iter().collect());
         assert_eq!(feed.built(), 1);
+    }
+
+    /// Re-review minor 4: a build that runs once nobody wants the frames any more stops and builds nothing.
+    #[test]
+    fn a_build_stops_when_nobody_wants_the_frames() {
+        let feed = FrameFeed::inline();
+        feed.set_remote(&[(key(), frame(1))].into_iter().collect());
+        feed.lock().building = true;
+        feed.build_newest();
+        assert_eq!(feed.built(), 0, "nothing built while unwanted");
+        assert!(!feed.lock().building, "the next build may start");
+    }
+
+    /// Re-review minor 5: a build whose task is dropped before it runs (its runtime gone) does not leave `building` set,
+    /// which would freeze the video for the rest of the session.
+    #[test]
+    fn a_dropped_build_lets_the_next_one_start() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let feed = FrameFeed::on(runtime.handle().clone());
+        drop(runtime);
+        feed.set_wanted(true);
+        feed.set_remote(&[(key(), frame(1))].into_iter().collect());
+        assert!(
+            !feed.lock().building,
+            "a build that never ran is not in flight"
+        );
     }
 
     /// While wanted, the same frame again builds nothing; a new frame builds its image once; a stream that went takes

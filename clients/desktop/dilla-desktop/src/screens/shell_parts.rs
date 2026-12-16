@@ -1,15 +1,15 @@
-//! The shell's panels as views of their own (smooth video fix round 1, I1): the sidebar (rail, channel or DM list, voice
-//! panel, user panel), the conversation (header, log, composer, aside) and the call's stage. The sidebar and the
-//! conversation are drawn cached: a frame of the call's video notifies the stage alone ([`super::voice`]'s repaint loop),
-//! and the shell's re-render it causes reuses them as they were. They are drawn again when the shell itself changes (its
-//! state, a selection, a menu: every notify of the shell, [`Parts::notify`]) or when a view inside them changes.
+//! The shell's panels as views of their own (smooth video fix rounds 1 and 2): the sidebar (rail, channel or DM list,
+//! voice panel, user panel) and the conversation (header, log, composer, aside, or a voice channel's stage in its place),
+//! both drawn cached. They are drawn again when the shell itself changes (its state, a selection, a menu: every notify of
+//! the shell, [`Parts::notify`]) or when a view inside them changes. A call's frame changes none of them: the pictures are
+//! the window's video layer's ([`super::voice::layer`]), which the frame redraws alone.
 //!
 //! Each part draws through the shell ([`ShellView::render_part`]): the shell keeps its state and its handlers; a part is
 //! only the boundary gpui caches at.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
-    StyleRefinement, Styled, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement,
+    Styled, WeakEntity, Window, div,
 };
 
 use super::shell::ShellView;
@@ -50,6 +50,8 @@ impl Render for ShellPart {
 pub struct Parts {
     pub sidebar: Entity<ShellPart>,
     pub main: Entity<ShellPart>,
+    /// How many times the shell itself drew (what the tests count).
+    shell: std::rc::Rc<std::cell::Cell<u64>>,
 }
 
 impl Parts {
@@ -65,7 +67,18 @@ impl Parts {
         Parts {
             sidebar: make(Part::Sidebar),
             main: make(Part::Main),
+            shell: Default::default(),
         }
+    }
+
+    /// The shell drew once more.
+    pub fn drew_shell(&self) {
+        self.shell.set(self.shell.get() + 1);
+    }
+
+    /// How many times the shell drew.
+    pub fn shell_renders(&self) -> u64 {
+        self.shell.get()
     }
 
     /// The shell changed: every part draws again at the next frame.
@@ -80,12 +93,9 @@ impl Parts {
         let full = StyleRefinement::default().size_full();
         match part {
             Part::Sidebar => self.sidebar.clone().cached(full).into_any_element(),
-            Part::Main => self.main.clone().cached(full).into_any_element(),
-            // The stage is drawn whenever it is notified (it is the video's own view, notified per frame).
-            Part::Stage => div()
-                .size_full()
-                .child(self.main.clone())
-                .into_any_element(),
+            // The stage is the conversation's view too, cached as well: the call's pictures are the window's video
+            // layer's ([`crate::screens::voice::layer`]), which a frame redraws alone.
+            Part::Main | Part::Stage => self.main.clone().cached(full).into_any_element(),
         }
     }
 
@@ -100,27 +110,81 @@ mod tests {
     use std::sync::Arc;
 
     use dilla_client::calls::CallPhase;
+    use dilla_client::state::dms::{DM_KIND_PAIR, DmSummary};
     use dilla_client::state::voice::{OwnCall, SfuRemote, VoiceParticipant, flags};
     use dilla_client::state::{
         AppState, Channel, ChannelGroupState, ChannelId, Community, CommunityId, DeviceId, Member,
-        UserId,
+        Timeline, TimelineItem, TimelineItemState, UserId,
     };
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement, Render, StyleRefinement,
+        Styled, TestAppContext, VisualTestContext, Window, div,
+    };
 
+    use crate::router::Route;
     use crate::screens::shell::{Clock, ShellView};
     use crate::screens::voice;
+    use crate::screens::voice::layer::{self, VideoLayer};
 
     const COMMUNITY: CommunityId = CommunityId([1; 16]);
     const VOICE: ChannelId = ChannelId([9; 16]);
+    const DM: ChannelId = ChannelId([5; 16]);
+    const ME: UserId = UserId([0; 16]);
+    const BOB: UserId = UserId([1; 16]);
+    const BOB_DEVICE: DeviceId = DeviceId([101; 16]);
 
-    /// A server with a text and a voice channel; the viewer is in the voice channel's call with one other person, who
-    /// sends a camera.
-    fn in_a_call() -> AppState {
+    /// The window's root as the app draws it ([`crate::app::AppView`]): the shell cached, the video layer over it.
+    struct Root {
+        shell: Entity<ShellView>,
+        layer: Entity<VideoLayer>,
+    }
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div().size_full().child(
+                        self.shell
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+                .child(self.layer.clone())
+        }
+    }
+
+    fn item(n: usize) -> TimelineItem {
+        TimelineItem {
+            provenance: Default::default(),
+            previews: Vec::new(),
+            key: format!("s{n}"),
+            state: TimelineItemState::Ok,
+            reason: String::new(),
+            sender_user: Some(BOB),
+            sender_device: Some(BOB_DEVICE),
+            own: false,
+            bot: false,
+            ts: 1_794_481_700 + n as u64,
+            body: format!("message {n}"),
+            msg_id: None,
+            seq: Some(n as u64 + 1),
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+        }
+    }
+
+    fn base() -> AppState {
         let mut s = AppState::default();
         s.communities.push(Community {
             id: COMMUNITY,
             name: "Midgard".into(),
-            owner: UserId([0; 16]),
+            owner: ME,
             policy_version: 0,
         });
         let channel = |id: ChannelId, kind: u8, name: &str, position: u32| Channel {
@@ -141,7 +205,7 @@ mod tests {
             channel(ChannelId([2; 16]), 0, "general", 0),
             channel(VOICE, 1, "Lounge", 1),
         ];
-        s.account.user_id = Some(UserId([0; 16]));
+        s.account.user_id = Some(ME);
         s.account.device_id = Some(DeviceId([100; 16]));
         s.members.insert(
             COMMUNITY,
@@ -157,29 +221,62 @@ mod tests {
                 })
                 .collect(),
         );
+        s
+    }
+
+    /// The viewer and Bob in `call`'s call, Bob sharing his screen.
+    fn calling(mut s: AppState, call: ChannelId, community: Option<CommunityId>) -> AppState {
         s.voice.place(
-            VOICE,
-            Some(VOICE.0),
+            call,
+            Some(call.0),
             (0..2u8)
                 .map(|i| VoiceParticipant {
                     user_id: UserId([i; 16]),
                     device_id: DeviceId([100 + i; 16]),
-                    flags: flags::IN_CALL,
+                    flags: flags::IN_CALL | if i == 1 { flags::SCREEN } else { 0 },
                     own: i == 0,
                 })
                 .collect(),
         );
         s.voice.call = OwnCall {
             phase: CallPhase::In,
-            channel: Some(VOICE),
-            community: Some(COMMUNITY),
-            call_id: Some(VOICE.0),
+            channel: Some(call),
+            community,
+            call_id: Some(call.0),
             ..OwnCall::default()
         };
-        s.voice.call.roster = vec![(UserId([1; 16]), DeviceId([101; 16]), 1)];
-        s.voice.sfu_remotes = vec![SfuRemote::Device(DeviceId([101; 16]))];
-        s.voice.verified_peers = [DeviceId([101; 16])].into_iter().collect();
+        s.voice.call.roster = vec![(BOB, BOB_DEVICE, 1)];
+        s.voice.sfu_remotes = vec![SfuRemote::Device(BOB_DEVICE)];
+        s.voice.verified_peers = [BOB_DEVICE].into_iter().collect();
+        s.voice.screen_streams = [BOB_DEVICE].into_iter().collect();
         s
+    }
+
+    /// A server's voice channel's call.
+    fn in_a_call() -> AppState {
+        calling(base(), VOICE, Some(COMMUNITY))
+    }
+
+    /// A DM with Bob, its log long enough to scroll, and the DM's call.
+    fn in_a_dm_call() -> AppState {
+        let mut s = base();
+        s.dms.list = Some(vec![DmSummary {
+            id: DM,
+            kind: DM_KIND_PAIR,
+            members: vec![ME, BOB],
+            name: "Person 1".into(),
+            group: ChannelGroupState::Active,
+        }]);
+        s.timelines.insert(
+            DM,
+            Timeline {
+                channel_id: DM,
+                group: ChannelGroupState::Active,
+                items: (0..80).map(item).collect(),
+                has_earlier: false,
+            },
+        );
+        calling(s, DM, None)
     }
 
     fn frame(n: u64) -> dilla_media::RemoteFrame {
@@ -192,53 +289,187 @@ mod tests {
         }
     }
 
-    /// Smooth video fix round 1, I1: a call's frames redraw its stage and nothing else. 30 frames on the stage draw the
-    /// stage 30 times and the cached sidebar and conversation not once; a new state still draws the sidebar again.
-    #[gpui::test]
-    fn call_frames_redraw_the_stage_alone(cx: &mut TestAppContext) {
+    fn screen() -> dilla_media::StreamKey {
+        dilla_media::StreamKey {
+            device: BOB_DEVICE.hex(),
+            kind: dilla_media::ShareKind::Screen,
+        }
+    }
+
+    /// A shell on `state` in a window drawn as the app draws it, on the voice channel or at `route`.
+    fn open(
+        cx: &mut TestAppContext,
+        state: AppState,
+        route: Option<Route>,
+    ) -> (Entity<ShellView>, &mut VisualTestContext) {
         cx.update(crate::install);
-        let state = Arc::new(in_a_call());
-        let first = state.clone();
-        let (shell, vcx) = cx.add_window_view(move |window, cx| {
-            ShellView::new(
-                first,
-                None,
-                Some(VOICE),
-                Clock::Fixed { now: 0, utc: true },
-                window,
-                cx,
-            )
+        let state = Arc::new(state);
+        let (root, vcx) = cx.add_window_view(move |window, cx| {
+            let channel = route.is_none().then_some(VOICE);
+            let shell = cx.new(|cx| {
+                ShellView::new(
+                    state,
+                    None,
+                    channel,
+                    Clock::Fixed { now: 0, utc: true },
+                    window,
+                    cx,
+                )
+            });
+            if let Some(route) = route {
+                shell.update(cx, |s, cx| s.navigate(route, cx));
+            }
+            let layer = cx.new(|cx| VideoLayer::new(window, cx));
+            Root { shell, layer }
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
-        let renders =
-            |vcx: &mut VisualTestContext| shell.read_with(vcx, |s, cx| s.part_renders(cx));
-        let key = dilla_media::StreamKey {
-            device: DeviceId([101; 16]).hex(),
-            kind: dilla_media::ShareKind::Camera,
-        };
-        let (sidebar, stage) = renders(vcx);
-        assert!(stage > 0, "the stage is drawn on the voice channel");
-        for n in 1..=30 {
-            vcx.update(|window, cx| {
-                voice::ui_mut(voice::wid(window), cx)
-                    .set_test_videos([(key.clone(), frame(n))].into_iter().collect())
-            });
-            vcx.run_until_parked();
-        }
-        let shown = vcx.update(|window, cx| {
-            voice::ui_mut(voice::wid(window), cx).drawn_frames_for_tests(&key)
-        });
-        assert_eq!(shown, Some(30), "the newest frame is on the stage");
-        let after = renders(vcx);
-        assert_eq!(after.1 - stage, 30, "the stage drew once per frame");
-        assert_eq!(after.0, sidebar, "the sidebar was not drawn for a frame");
+        let shell = root.read_with(vcx, |r, _| r.shell.clone());
+        (shell, vcx)
+    }
 
-        // The state changes (a channel renamed): the sidebar draws again.
-        let mut renamed = in_a_call();
-        renamed.channels[0].name = "lobby".into();
-        shell.update(vcx, |s, cx| s.set_state(Arc::new(renamed), cx));
+    /// Bob's screen's frame `frames` (none: the share stops).
+    fn send(vcx: &mut VisualTestContext, frames: Option<u64>) {
+        vcx.update(|window, cx| {
+            let videos = frames
+                .map(|n| [(screen(), frame(n))].into_iter().collect())
+                .unwrap_or_default();
+            voice::ui_mut(voice::wid(window), cx).set_test_videos(videos)
+        });
         vcx.run_until_parked();
-        assert!(renders(vcx).0 > after.0, "a new state draws the sidebar");
+    }
+
+    /// `[shell, sidebar, main, video layer]` draws so far.
+    fn renders(shell: &Entity<ShellView>, vcx: &mut VisualTestContext) -> [u64; 4] {
+        let (s, (side, main)) =
+            shell.read_with(vcx, |s, cx| (s.shell_renders(), s.part_renders(cx)));
+        let layer = vcx.update(|window, cx| layer::renders(voice::wid(window), cx));
+        [s, side, main, layer]
+    }
+
+    fn sixty_frames_redraw_the_video_alone(
+        label: &str,
+        shell: &Entity<ShellView>,
+        vcx: &mut VisualTestContext,
+    ) {
+        // The share's first frame: the stage takes it in (its tile gains a picture).
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        let before = renders(shell, vcx);
+        for n in 3..63 {
+            send(vcx, Some(n));
+        }
+        let after = renders(shell, vcx);
+        let drawn: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        eprintln!(
+            "MEASURE {label}, 60 frames: shell {} sidebar {} main {} layer {}",
+            drawn[0], drawn[1], drawn[2], drawn[3]
+        );
+        assert_eq!(
+            drawn,
+            vec![0, 0, 0, 60],
+            "{label}: (shell, sidebar, main, layer) draws for 60 frames"
+        );
+        let shown = vcx.update(|window, cx| {
+            voice::ui_mut(voice::wid(window), cx).drawn_frames_for_tests(&screen())
+        });
+        assert_eq!(
+            shown,
+            Some(62),
+            "{label}: the newest frame is the one drawn"
+        );
+    }
+
+    /// Smooth video fix round 2 (Jonas: "only the video redraws"): on a server's stage, 60 frames of a share draw the
+    /// window's video layer 60 times and the shell, its sidebar (with the voice panel) and its conversation (the stage,
+    /// the members) not once.
+    #[gpui::test]
+    fn stage_frames_redraw_the_video_alone(cx: &mut TestAppContext) {
+        let (shell, vcx) = open(cx, in_a_call(), None);
+        sixty_frames_redraw_the_video_alone("stage", &shell, vcx);
+    }
+
+    /// The same in a DM's call box: the DM's log, its composer and the box are not drawn for a frame.
+    #[gpui::test]
+    fn dm_call_frames_redraw_the_video_alone(cx: &mut TestAppContext) {
+        let (shell, vcx) = open(cx, in_a_dm_call(), Some(Route::Dm(DM)));
+        sixty_frames_redraw_the_video_alone("DM call box", &shell, vcx);
+    }
+
+    /// A share starting and stopping beside a DM's log leaves the log as it was: scrolled where it was, not mounted anew,
+    /// and the draft in the composer.
+    #[gpui::test]
+    fn a_share_keeps_the_log_and_the_draft(cx: &mut TestAppContext) {
+        let (shell, vcx) = open(cx, in_a_dm_call(), Some(Route::Dm(DM)));
+        let focus = shell.read_with(vcx, |s, cx| s.composer_focus(cx));
+        vcx.update(|window, cx| window.focus(&focus, cx));
+        vcx.simulate_input("half a thought");
+        let scroll = shell.read_with(vcx, |s, _| s.log_scroll());
+        scroll.set_offset(gpui::Point::new(
+            gpui::Pixels::ZERO,
+            gpui::Pixels::from(-120.0),
+        ));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let at = scroll.offset();
+        assert!(at.y < gpui::Pixels::ZERO, "the log is scrolled: {at:?}");
+        let ui = vcx
+            .update(|window, cx| crate::screens::messages::ui::handle(window, cx))
+            .expect("the messages area");
+        let mounted = |vcx: &mut VisualTestContext| {
+            ui.read_with(vcx, |u, _| {
+                (!u.log.remounts((DM, true)), !u.log.remounts((DM, false)))
+            })
+        };
+        let mount = mounted(vcx);
+        assert!(mount.0 || mount.1, "the log is mounted");
+        // The share's first frame, a few more, then it stops.
+        for n in 1..5 {
+            send(vcx, Some(n));
+        }
+        send(vcx, None);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(scroll.offset(), at, "the log's scroll");
+        assert_eq!(mounted(vcx), mount, "the log was not mounted anew");
+        assert_eq!(
+            shell.read_with(vcx, |s, cx| s.composer_value(cx)),
+            "half a thought",
+            "the draft"
+        );
+    }
+
+    /// What does change still draws the panels it shows in: someone starts speaking (the voice panel and the stage), a
+    /// message comes (the conversation), a member's presence changes (the sidebar and the members).
+    #[gpui::test]
+    fn a_change_still_redraws_its_panels(cx: &mut TestAppContext) {
+        let (shell, vcx) = open(cx, in_a_call(), None);
+        let mut s = in_a_call();
+        let step = |label: &str, s: &AppState, vcx: &mut VisualTestContext| {
+            let before = renders(&shell, vcx);
+            shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s.clone()), cx));
+            vcx.run_until_parked();
+            let after = renders(&shell, vcx);
+            assert!(after[1] > before[1], "{label}: the sidebar draws");
+            assert!(after[2] > before[2], "{label}: the conversation draws");
+        };
+        s.voice.speaking.insert(BOB_DEVICE);
+        step("speaking", &s, vcx);
+        s.timelines.insert(
+            VOICE,
+            Timeline {
+                channel_id: VOICE,
+                group: ChannelGroupState::Active,
+                items: vec![item(1)],
+                has_earlier: false,
+            },
+        );
+        step("a message", &s, vcx);
+        s.people
+            .presence
+            .entry(COMMUNITY)
+            .or_default()
+            .insert(BOB, dilla_client::state::members::Presence::Online);
+        step("presence", &s, vcx);
     }
 }
