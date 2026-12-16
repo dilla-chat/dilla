@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2564] = [
+pub static STRINGS: [(&str, &str); 2565] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1156,6 +1156,7 @@ pub static STRINGS: [(&str, &str); 2564] = [
     ("members.playingIn", "playing in {room}"),
     ("members.region", "members of {server}"),
     ("members.toggle", "Members"),
+    ("mention.person.a11y", "{name}, open profile"),
     ("mention.role", "@{name}"),
     ("mention.role.secondary", "role"),
     ("mention.unknownUser", "@unknown user"),
