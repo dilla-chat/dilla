@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::a11y::{Accessible, Role};
 
-use super::avatar::{Avatar, AvatarSize, Presence};
+use super::avatar::{Avatar, AvatarPicture, AvatarSize, Presence};
 use super::badge::{Badge, BadgeKind, capped};
 use super::button::ClickHandler;
 use crate::icon::Icon;
@@ -35,6 +35,8 @@ pub struct Person {
     /// A group DM: the avatar is the neutral `--line-strong`, with no presence dot.
     pub group: bool,
     pub initials: Option<SharedString>,
+    /// The person's profile picture, once decoded (a group has none).
+    pub picture: Option<AvatarPicture>,
 }
 
 /// The person row's height: 42px (`2.625rem`).
@@ -339,8 +341,9 @@ impl Row {
     fn person_row(self, person: Person, unread: u32) -> gpui::Stateful<gpui::Div> {
         let bright = self.active || unread > 0 || self.mentions > 0;
         let id = self.id.clone();
-        let mut avatar =
-            Avatar::new((id.clone(), "avatar"), self.name.clone()).size(AvatarSize::Member);
+        let mut avatar = Avatar::new((id.clone(), "avatar"), self.name.clone())
+            .size(AvatarSize::Member)
+            .picture(person.picture.clone());
         if let Some(initials) = person.initials.clone() {
             avatar = avatar.initials(initials);
         }

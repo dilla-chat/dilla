@@ -4,28 +4,32 @@ ESC
 How people see you across your servers.
 Profile
 Sign-in
-Display name
-Ada Lindqvist-Bergström of the Northern Release Train
+Profile picture
 Devices
 AL
+Change
+AL
 Sync
-Status message
+Display name
 Ada Lindqvist-Bergström of	the Northern Release Train
 Notifications
-Heads down until the 14th, ping me for anything that
+Ada Lindqvist-Bergström of the Northern Release Train
 @ada · Heads down until the 14th,	ping me for anything that blocks	the release train
 Voice
-Bio
+Status message
 Keyboard
-Maintainer of the release train.
 Maintainer of the release train.	On call every other week, so	expect slow replies on those. Ask	me about voice, the build	pipeline and why the staging box	is called Bifrost.
-On call every other week, so expect slow replies on
+Heads down until the 14th, ping me for anything that
 Appearance
-those. Ask me about voice, the build pipeline and
+Bio
 Privacy
-Name, status and bio are stored readable by the host, unlike	messages.
+Maintainer of the release train.
 Diagnostics
+On call every other week, so expect slow replies on
+those. Ask me about voice, the build pipeline and
+why the staging box is called Bifrost.
 MIDGARD CREW
+Name, status and bio are stored readable by the host, unlike	messages.
 Overview
 Roles
 Invites

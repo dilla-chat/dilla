@@ -227,6 +227,13 @@ fn seed(
                 .filter_map(|k| Some((k.to_owned(), device.get::<String>(k)?))),
         );
     }
+    // Wire 9: the own picture's record, held in the core rather than the prefs (its key never sits in a plain file).
+    if let Ok(Some(record)) = c.avatar_own_export() {
+        local.push((
+            crate::features::avatars::runtime::AVATAR_RECORD.to_owned(),
+            record,
+        ));
+    }
     c.sync_settings_seed(&seeds(&text_rows(&held), &local), once)
         .map(|_| ())
         .map_err(|e| e.code.to_owned())
@@ -309,6 +316,9 @@ pub(crate) enum Change {
         key: String,
         on: bool,
     },
+    /// Wire 9: the own profile picture's record (`avatar.record`, ruling R2), or its tombstone. The core checks it
+    /// when it is restored.
+    AvatarRecord(Option<String>),
 }
 
 /// A synced setting `key` at `value` as this device applies it; `None` when it does not apply here: a key this build
@@ -344,6 +354,10 @@ pub(crate) fn change_of(key: &str, value: Option<&str>) -> Option<Change> {
         voice::PTT_CHORD => Some(Change::PttChord(chord()?)),
         voice::MUTE_CHORD => Some(Change::DeviceKey(VoiceAction::Mute, chord()?)),
         voice::DEAFEN_CHORD => Some(Change::DeviceKey(VoiceAction::Deafen, chord()?)),
+        crate::features::avatars::runtime::AVATAR_RECORD => match value {
+            Some("") => None,
+            v => Some(Change::AvatarRecord(v.map(str::to_owned))),
+        },
         _ if favourite_key_shape(key) => match value {
             None => Some(Change::Favourite {
                 key: key.to_owned(),
@@ -866,6 +880,12 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
             crate::features::soundboard::favourites_changed(inner);
             None
         }
+        Change::AvatarRecord(value) => {
+            drop(core);
+            drop(pending);
+            crate::features::avatars::runtime::on_record_synced(inner, value);
+            None
+        }
         Change::PttChord(chord) => {
             drop(core);
             let _pending = pending;
@@ -966,6 +986,13 @@ mod tests {
                 None,
                 Some(Change::DeviceKey(VoiceAction::Deafen, None)),
             ),
+            (
+                "avatar.record",
+                Some("AAEC"),
+                Some(Change::AvatarRecord(Some("AAEC".into()))),
+            ),
+            ("avatar.record", None, Some(Change::AvatarRecord(None))),
+            ("avatar.record", Some(""), None),
         ];
         for (key, value, want) in cases {
             assert_eq!(change_of(key, value), want, "{key}");

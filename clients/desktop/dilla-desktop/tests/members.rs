@@ -1613,6 +1613,44 @@ mod card {
     }
 }
 
+/// Wire 9, GPUI-only references (`native/members-pictures`, `native/members-profile-card-picture`): the members pane and the
+/// sidebar's voice list over pictures (Ada, the viewer, idle with her dot over her picture, the others offline as in every
+/// parity world, so the pane's online count is the sidebar's one; Lin has no picture and draws her initials; Mira speaks, so
+/// her ring is round her picture), and Björn's profile card with his picture and no `WEB` client tag
+/// (`fixture::devices::DESKTOP_ONLY`). The pictures are generated patterns the fixture names.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_members_pictures() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("members/pictures"),
+        "members-pictures",
+        |app| {
+            for sim in ["media mira", "media bjorn", "speaking mira"] {
+                let reply = app.request(&format!("voice-sim {sim}"));
+                assert_eq!(reply, "ok", "voice-sim {sim}: {reply}");
+            }
+        },
+    )
+    .unwrap_or_else(|e| panic!("members/pictures differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_members_profile_card_picture() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("members/profile-card-picture"),
+        "members-profile-card-picture",
+        |app| app.click("member-Björn"),
+    )
+    .unwrap_or_else(|e| panic!("members/profile-card-picture differs from its golden shot: {e}"));
+}
+
 /// A GPUI-only reference (`native/members-profile-card-native`, the docs' profile card): Björn's card as the native app
 /// draws it, with no `WEB` client tag (the web reference's world names the shooter's browser; `fixture::devices`).
 #[test]

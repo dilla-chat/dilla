@@ -112,7 +112,7 @@ func TestInstanceAdvertisesUploadClassesAndHelloStaysAtNine(t *testing.T) {
 	if len(doc) != 12 || !reflect.DeepEqual(doc[11], want) {
 		t.Fatalf("the instance document (%d elements) ends with %v, want upload_classes %v", len(doc), doc[len(doc)-1], want)
 	}
-	hello, err := gateway.HelloPayload([]uint64{8}, []uint64{1}, []uint64{1}, 30000, 131584, id.ID{1}, 1, 300, 300)
+	hello, err := gateway.HelloPayload([]uint64{9}, []uint64{1}, []uint64{1}, 30000, 131584, id.ID{1}, 1, 300, 300)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -245,12 +245,25 @@ fn body_in(
     gpui::Entity<dilla_desktop::screens::server_settings::Body>,
     &mut gpui::VisualTestContext,
 ) {
+    let community = dilla_client::state::CommunityId([1; 16]);
+    body_with(cx, section, managed_state(community))
+}
+
+/// [`body_in`] over `state` (a managed server: `state` starts from [`managed_state`]).
+fn body_with(
+    cx: &mut gpui::TestAppContext,
+    section: ServerSection,
+    state: dilla_client::state::AppState,
+) -> (
+    gpui::Entity<dilla_desktop::screens::server_settings::Body>,
+    &mut gpui::VisualTestContext,
+) {
     cx.update(dilla_desktop::install);
     let community = dilla_client::state::CommunityId([1; 16]);
     let (body, cx) = cx.add_window_view(|window, cx| {
         dilla_desktop::screens::server_settings::Body::new(
             community,
-            std::sync::Arc::new(managed_state(community)),
+            std::sync::Arc::new(state),
             None,
             dilla_desktop::screens::shell::Clock::Local,
             window,
@@ -910,6 +923,82 @@ fn access_golden(name: &str) {
         },
     )
     .unwrap_or_else(|e| panic!("server-settings/{name} differs from its golden shot: {e}"));
+}
+
+/// Wire 9, GPUI-only references of Server settings › Overview's icon row: `native/server-settings-overview-icon` (an icon set,
+/// Change and Remove), `native/server-settings-overview-icon-error` (a save refused, "not allowed": the icon set, Remove shown
+/// and the danger alert) and `native/user-settings-crop-dialog-server` (the crop dialog on a first icon: the rounded-square
+/// mask).
+fn picture_row_reply(app: &mut dilla_parity::Driver, command: &str) {
+    let reply = app.request(command);
+    assert_eq!(reply, "ok", "{command}: {reply}");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_overview_icon() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("overview-icon"),
+        "server-settings-overview-icon",
+        |app| {
+            app.wait_for("server-icon-remove", std::time::Duration::from_secs(60));
+        },
+    )
+    .unwrap_or_else(|e| panic!("server-settings/overview-icon differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_overview_icon_error() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("overview-icon"),
+        "server-settings-overview-icon-error",
+        |app| {
+            picture_row_reply(app, "picture-sim answer forbidden");
+            picture_row_reply(app, "picture-sim source");
+            app.click("server-icon-change");
+            app.wait_for("crop-save", std::time::Duration::from_secs(30));
+            app.wait_idle();
+            // The simulated save answers at once: the dialog closes and the row's alert is drawn in the same frame.
+            app.click("crop-save");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/overview-icon (error) differs from its golden shot: {e}")
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_crop_dialog_server() {
+    dilla_parity::screen::assert_native_screen_focused(
+        &fixture("overview-no-icon"),
+        "user-settings-crop-dialog-server",
+        |app| {
+            picture_row_reply(app, "picture-sim source");
+            app.click("server-icon-change");
+            app.wait_for("crop-save", std::time::Duration::from_secs(30));
+            app.wait_idle();
+            // From the window's root (the pointer at rest, nothing focused) Tab goes into the dialog: the view's ring.
+            app.rest();
+            app.press("tab");
+            app.wait_idle();
+            assert_eq!(app.focused().as_deref(), Some("crop-view"));
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/overview-no-icon (crop dialog) differs from its golden shot: {e}")
+    });
 }
 
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
@@ -2358,4 +2447,118 @@ fn parity_server_settings_releases_unavailable() {
     .unwrap_or_else(|e| {
         panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
     });
+}
+
+/// Overview's icon row (avatars Task 7): with no icon set Remove is not drawn; Change opens the crop dialog on the picked
+/// file, and Save sets the icon of this server through the client's `set_icon` with the largest centred square, closing the
+/// dialog.
+#[gpui::test]
+fn overview_icon_row_saves_through_set_icon(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
+    use dilla_desktop_ui::components::crop_dialog::CropRect;
+    use std::rc::Rc;
+
+    let dir = std::env::temp_dir().join(format!("dilla-icon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("tall.png");
+    image::RgbaImage::from_pixel(20, 60, image::Rgba([40, 90, 200, 255]))
+        .save(&png)
+        .unwrap();
+    let community = dilla_client::state::CommunityId([1; 16]);
+
+    let (_body, cx) = body_in(cx, ServerSection::Overview);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let wid = cx.update(|window, _| window.window_handle().window_id());
+    let pictures = Rc::new(TestPictures::default());
+    cx.update(|_, cx| picture_flow::set_test_pictures(wid, pictures.clone(), cx));
+    cx.run_until_parked();
+
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let at = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds("server-icon-change").is_some());
+    assert!(
+        cx.debug_bounds("server-icon-remove").is_none(),
+        "no icon is set, so there is nothing to remove"
+    );
+
+    *pictures.picked.borrow_mut() = Some(png.clone());
+    click(cx, "server-icon-change");
+    assert!(
+        cx.debug_bounds("crop-save").is_some(),
+        "the crop dialog opened"
+    );
+    click(cx, "crop-save");
+    assert_eq!(
+        *pictures.ops.borrow(),
+        vec![Op::SetIcon {
+            community,
+            // The largest centred square of 20 x 60: 20 wide, from y = 20.
+            crop: CropRect {
+                x: 0,
+                y: 20,
+                side: 20
+            },
+            bytes: std::fs::metadata(&png).unwrap().len() as usize,
+        }]
+    );
+    assert!(cx.debug_bounds("crop-save").is_none(), "the dialog closed");
+}
+
+/// With an icon set, Remove shows (`server-icon-remove`) and calls `remove_icon` for this server; while the client reports a
+/// save step the row shows it.
+#[gpui::test]
+fn overview_icon_row_removes_through_remove_icon_and_shows_the_step(cx: &mut gpui::TestAppContext) {
+    use dilla_client::state::avatars::PictureRef;
+    use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
+    use std::rc::Rc;
+
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = managed_state(community);
+    state.avatars.icons.insert(
+        community,
+        PictureRef {
+            blob: [9; 32],
+            animated: false,
+            ready: false,
+        },
+    );
+    let (_body, cx) = body_with(cx, ServerSection::Overview, state);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let wid = cx.update(|window, _| window.window_handle().window_id());
+    let pictures = Rc::new(TestPictures::default());
+    cx.update(|_, cx| picture_flow::set_test_pictures(wid, pictures.clone(), cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("picture-progress").is_none(),
+        "no save is running"
+    );
+    let at = cx
+        .debug_bounds("server-icon-remove")
+        .expect("Remove shows with an icon set");
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*pictures.ops.borrow(), vec![Op::RemoveIcon(community)]);
+}
+
+/// A save step the client publishes for this server's icon is drawn on the row.
+#[gpui::test]
+fn overview_icon_row_shows_the_client_s_save_step(cx: &mut gpui::TestAppContext) {
+    use dilla_client::state::avatars::SaveStep;
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = managed_state(community);
+    state
+        .avatars
+        .icon_saving
+        .insert(community, SaveStep::Uploading);
+    let (_body, cx) = body_with(cx, ServerSection::Overview, state);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("picture-progress").is_some(),
+        "the step is on the row"
+    );
 }

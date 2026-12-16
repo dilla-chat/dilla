@@ -1,15 +1,24 @@
 //! Wire 8's server assets (protocol/04 § Asset envelope, § Play payload): the asset envelope and
 //! its signed records, sound meta and its name rules, the sound blob's AES-256-GCM, and the play
-//! payload's codec. Pure codec and cryptography: the catalog and the receiver rules are the
-//! client's (`client::assets`), which has the store and the reference list.
+//! payload's codec. Wire 9 adds pictures (`picture`): server icons (kind 1) and profile pictures
+//! (kind 2), ops 4 and 5, and the rules that pick the current picture. Pure codec and
+//! cryptography: the catalog and the receiver rules are the client's (`client::assets`,
+//! `client::avatars`), which has the store and the reference lists.
 
 mod meta;
+mod picture;
 mod play;
 mod record;
 
 pub use meta::{
     ASSET_KIND_SOUND, AssetMeta, FORMAT_WAV_PCM16_MONO_48K, MAX_DURATION_MS, MAX_ICON_BYTES,
     MAX_NAME_BYTES, MAX_NAME_SCALARS, SoundMeta, name_key, normalise_name,
+};
+pub use picture::{
+    AAD_AVATAR, AAD_ICON, ANIMATED_SIDE, ASSET_KIND_AVATAR, ASSET_KIND_ICON, AssetScope,
+    AvatarMeta, IconRef, MAX_PICTURE_STORED, MAX_RECORDS_REQUEST, OwnerRef, Part, PictureMeta,
+    PictureMime, STILL_SIDE, current_avatar, current_icon, derive_asset_id_in, open_picture,
+    record_counts, record_verifies_in, seal_picture, signing_bytes_in,
 };
 pub use play::{PLAY_V, PlayOp, PlayPayload, decode_play, encode_play};
 pub use record::{
@@ -37,9 +46,9 @@ pub const MAX_SOUND_STORED: usize = 2_097_152;
 pub enum AssetError {
     /// `E_ASSET_STRUCTURE`: not deterministic CBOR, or the wrong shape.
     Structure,
-    /// `E_ASSET_META`: a sound meta outside its limits.
+    /// `E_ASSET_META`: a meta outside its kind's limits.
     Meta,
-    /// `E_ASSET_KIND`: an asset kind other than 0.
+    /// `E_ASSET_KIND`: an asset kind wire 9 does not know (0 to 2), or one an op does not carry.
     Kind,
     /// `E_ASSET_SNAPSHOT`: a snapshot's part bounds.
     Snapshot,
@@ -105,15 +114,9 @@ pub fn open_sound(
 /// A record's `asset_id`: the first 16 bytes of SHA-256("dilla asset id v1" || community_id ||
 /// blob_id) (protocol/04 § Asset envelope). It is never chosen by the uploader: a `blob_id` is bound to
 /// one uploader's confirmed reference, so no member can claim another member's `asset_id`.
+/// The community scope of `derive_asset_id_in`.
 pub fn derive_asset_id(community: &[u8; 16], blob_id: &[u8; 32]) -> [u8; 16] {
-    let mut input = Vec::with_capacity(ASSET_ID_CONTEXT.len() + 48);
-    input.extend_from_slice(ASSET_ID_CONTEXT);
-    input.extend_from_slice(community);
-    input.extend_from_slice(blob_id);
-    let digest = crate::identity::sha256(&input);
-    let mut id = [0; 16];
-    id.copy_from_slice(&digest[..16]);
-    id
+    derive_asset_id_in(&AssetScope::Community(*community), blob_id)
 }
 
 /// The receiver's check that needs the community: a record whose `asset_id` is not
@@ -127,10 +130,9 @@ pub fn check_asset_id(community: &[u8; 16], record: &AssetRecord) -> Result<(), 
 }
 
 /// Whether `sig` over `signing_bytes(community, record)` verifies under `dsk_pub` (strict
-/// Ed25519, as every dilla signature).
+/// Ed25519, as every dilla signature). The community scope of `record_verifies_in`.
 pub fn record_verifies(community: &[u8; 16], record: &AssetRecord, dsk_pub: &[u8; 32]) -> bool {
-    crate::bot::command::verify_ed25519(dsk_pub, &signing_bytes(community, record), &record.sig)
-        .is_ok()
+    record_verifies_in(&AssetScope::Community(*community), record, dsk_pub)
 }
 
 #[cfg(test)]
@@ -220,6 +222,7 @@ mod tests {
             AssetOp::Remove {
                 asset_id: [1; 16],
                 kind: 0,
+                user: None,
             },
             AssetOp::Snapshot {
                 epoch: 7,

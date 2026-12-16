@@ -1290,6 +1290,7 @@ pub fn popup(
     chips: &Chips,
     gifs: bool,
     window: gpui::WindowId,
+    cx: &gpui::App,
 ) -> Option<AnyElement> {
     use dilla_desktop_ui::components::commands::list::{PICKER_GAP, PICKER_INSET_X};
     use dilla_desktop_ui::components::commands::suggestions::{CommandSuggestions, SuggestionItem};
@@ -1305,6 +1306,20 @@ pub fn popup(
             label: s.label.clone().into(),
             sub: s.sub.clone().into(),
             avatar: s.avatar.clone().map(Into::into),
+            // A member suggestion's value is the member's id: their picture draws in the row.
+            picture: s
+                .avatar
+                .as_ref()
+                .and_then(|_| dilla_client::features::server_admin::unhex_id(&s.value))
+                .and_then(|id| {
+                    crate::screens::avatars::person_picture(
+                        window,
+                        dilla_client::state::UserId(id),
+                        false,
+                        dilla_client::features::avatars::FetchPriority::Visible,
+                        cx,
+                    )
+                }),
         })
         .collect();
     let active = chips.sug.min(offer.items.len() - 1);
@@ -2303,6 +2318,7 @@ mod tests {
                     label: label.to_owned().into(),
                     sub: "".into(),
                     avatar: avatar.map(|a| a.to_owned().into()),
+                    picture: None,
                 };
                 CommandSuggestions::new(
                     "sugs",

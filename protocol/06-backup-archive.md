@@ -192,7 +192,13 @@ settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `notify.
 `notify.everyone.community.` (each followed by the lowercase hex of a channel's or community's
 id), and, from wire 8, keys under `soundboard.fav.`: one per starred sound,
 `soundboard.fav.<community id hex>.<asset_id hex>` (80 bytes), value `"1"`, and a `null`
-tombstone when unstarred or when the device drops the sound's catalog entry. Per-device
+tombstone when unstarred or when the device drops the sound's catalog entry; and, from wire 9,
+the key `avatar.record`: the owner's current profile-picture record (`04` § Asset envelope, kind
+2), its deterministic CBOR in unpadded base64url (one record is about 300 bytes encoded), and a
+`null` tombstone when the picture is cleared. A new device restores it, reads the owner's
+reference list (`GET /v1/users/{user_id}/avatar`) and shows the picture only when the record
+names the list's current reference; on start, a device whose newest reference it made itself and
+never sent a record for resends the record. Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 

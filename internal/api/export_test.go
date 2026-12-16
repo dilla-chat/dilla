@@ -183,3 +183,6 @@ func SoundPlayMarks(h *Calls) int {
 func EndCallRow(h *Calls, ctx context.Context, row store.VoiceSessionRow) (bool, error) {
 	return h.endRow(ctx, row)
 }
+
+// MayReadAvatarForTest is the avatar read rule, for a test that counts its reads.
+var MayReadAvatarForTest = mayReadAvatar

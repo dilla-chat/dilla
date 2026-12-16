@@ -87,14 +87,15 @@ pub(super) fn record_accepted(
     reply_to: Option<&[u8; 16]>,
     thread_id: Option<&[u8; 16]>,
 ) -> Result<(), StorageError> {
-    // Part C wave 4: a history envelope (7) or opt-in (8) is no event a Bot acts on.
+    // Part C wave 4: a history envelope (7) or opt-in (8) is no event a Bot acts on; nor is wire
+    // 9's avatar record (9).
     if own.kind != 1
         || own.tier != 0
         || sender.user_id.as_bytes() == &own.user_id
         || sender_sig_key.len() != 32
         || matches!(
             EnvelopeType::from_u64(u64::from(envelope_type)),
-            Ok(EnvelopeType::History | EnvelopeType::HistoryOptIn)
+            Ok(EnvelopeType::History | EnvelopeType::HistoryOptIn | EnvelopeType::AvatarRecord)
         )
     {
         return Ok(());

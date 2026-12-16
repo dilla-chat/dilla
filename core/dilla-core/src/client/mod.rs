@@ -6,6 +6,7 @@ mod account_kind;
 mod account_record;
 mod archive;
 mod assets;
+mod avatars;
 mod bot_command;
 mod bot_events;
 mod bot_identity;
@@ -33,6 +34,7 @@ pub use account_record::{
     SECTION_BUCKETS, SYNCED_SETTING_PREFIXES, SYNCED_SETTINGS, synced_setting,
 };
 pub use archive::CHUNK_BUCKETS;
+pub use avatars::AvatarSend;
 pub use error::ClientError;
 pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};

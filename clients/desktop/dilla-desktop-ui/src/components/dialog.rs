@@ -8,6 +8,12 @@
 //! `open(false)` after rendering it open) focus returns to what had it, if focus was inside the dialog or nowhere; a flow
 //! that already moved focus elsewhere keeps it there.
 //!
+//! **Containment.** The window behind a modal is inert (`showModal`): while a dialog is open and the focus is nowhere or
+//! on something around the dialog (the window's root takes it when a focused control goes away, a screen reader's blur,
+//! a call taking it back), a key would reach only that, never the dialog. So the topmost open dialog takes such keys
+//! first ([`bind_keys`]' interceptor): Tab and Shift+Tab move into it (its first and last control), Escape closes it, and
+//! any other key brings the focus back to its initial control.
+//!
 //! **Placement.** The dialog is modal (`showModal`, the browser's top layer): it covers the window, wherever its element sits
 //! in the tree, and a closed dialog draws nothing. Every dialog sits at Dialog.css's 12vh (desktop polish 1: the web's
 //! settings-section offset is gone), under one anatomy: a fixed head, a body that scrolls when the dialog is taller than
@@ -18,8 +24,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, actions, anchored, deferred, div, point, px,
+    KeystrokeEvent, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowId, actions, anchored, deferred,
+    div, point, px,
 };
 
 use super::button::{Button, ButtonSize, ButtonVariant};
@@ -52,10 +59,87 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", MenuNext, Some(MENU_CONTEXT)),
         KeyBinding::new("shift-tab", MenuPrevious, Some(MENU_CONTEXT)),
     ]);
+    cx.intercept_keystrokes(contain).detach();
 }
 
 struct KeysBound;
 impl Global for KeysBound {}
+
+/// Every dialog's memory, open or not: [`contain`] picks the topmost open one of a window from it.
+#[derive(Default)]
+struct Dialogs(Vec<WeakEntity<DialogMemory>>);
+impl Global for Dialogs {}
+
+/// An open dialog, as [`contain`] needs it.
+struct Open {
+    panel: FocusHandle,
+    target: FocusHandle,
+    close: Option<CloseHandler>,
+}
+
+/// The topmost open dialog of `w`: of the open ones, the one no other open one sits inside (a dialog opened from another's
+/// body is drawn inside it); of two side by side, the last opened.
+fn topmost(w: WindowId, window: &Window, cx: &mut App) -> Option<Open> {
+    let dialogs = cx.default_global::<Dialogs>();
+    dialogs.0.retain(|d| d.upgrade().is_some());
+    let open: Vec<Open> = dialogs
+        .0
+        .clone()
+        .iter()
+        .filter_map(|d| d.upgrade())
+        .filter_map(|d| {
+            let m = d.read(cx);
+            (m.window == Some(w) && m.focus.was_open).then(|| Open {
+                panel: m.panel.clone(),
+                target: m.target.clone().unwrap_or_else(|| m.panel.clone()),
+                close: m.on_escape.clone(),
+            })
+        })
+        .collect();
+    let inner = |o: &Open| {
+        !open
+            .iter()
+            .any(|other| other.panel != o.panel && o.panel.contains(&other.panel, window))
+    };
+    let top = open.iter().rposition(inner)?;
+    open.into_iter().nth(top)
+}
+
+/// The containment ([module docs](self)): a key that would miss the topmost open dialog, because the focus is nowhere or on
+/// something the dialog sits inside, goes to the dialog. A focus elsewhere (an overlay of its own over the dialog, as a menu
+/// or a toast) keeps its keys.
+fn contain(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let w = window.window_handle().window_id();
+    let Some(top) = topmost(w, window, cx) else {
+        return;
+    };
+    if top.panel.contains_focused(window, cx) {
+        return;
+    }
+    if let Some(focused) = window.focused(cx)
+        && !focused.contains(&top.panel, window)
+    {
+        return;
+    }
+    let key = &event.keystroke;
+    let m = &key.modifiers;
+    let plain = !(m.control || m.alt || m.platform || m.function);
+    match key.key.as_str() {
+        "tab" if plain => {
+            cx.stop_propagation();
+            trap_tab(&top.panel, !m.shift, window, cx);
+        }
+        "escape" if plain && !m.shift => {
+            cx.stop_propagation();
+            if let Some(close) = &top.close {
+                close(window, cx);
+            }
+        }
+        // A modifier alone moves nothing.
+        "shift" | "control" | "alt" | "platform" | "function" => {}
+        _ => top.target.focus(window, cx),
+    }
+}
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -105,6 +189,11 @@ pub struct DialogMemory {
     panel: FocusHandle,
     close: FocusHandle,
     focus: OpenFocus,
+    /// For [`contain`]: the window the dialog is drawn in, where focus goes when it opens, and what Escape does (none while
+    /// it cannot close); set at each render.
+    window: Option<WindowId>,
+    target: Option<FocusHandle>,
+    on_escape: Option<CloseHandler>,
 }
 
 /// What an overlay remembers of focus: what had it when the overlay opened, and whether it was open last frame.
@@ -368,11 +457,21 @@ pub fn trap_tab(panel: &FocusHandle, forward: bool, window: &mut Window, cx: &mu
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory =
-            window.use_keyed_state((self.id.clone(), "dialog"), cx, |_, cx| DialogMemory {
+            window.use_keyed_state((self.id.clone(), "dialog"), cx, |window, cx| DialogMemory {
                 panel: cx.focus_handle().tab_stop(true),
                 close: cx.focus_handle().tab_stop(true),
                 focus: OpenFocus::default(),
+                window: Some(window.window_handle().window_id()),
+                target: None,
+                on_escape: None,
             });
+        {
+            let dialogs = cx.default_global::<Dialogs>();
+            let weak = memory.downgrade();
+            if !dialogs.0.iter().any(|d| d.entity_id() == weak.entity_id()) {
+                dialogs.0.push(weak);
+            }
+        }
         let (panel, close) = memory.read_with(cx, |m, _| (m.panel.clone(), m.close.clone()));
         let close = self.close_handle.clone().unwrap_or(close);
         let target = match &self.initial_focus {
@@ -381,6 +480,14 @@ impl RenderOnce for Dialog {
             InitialFocus::Close => panel.clone(),
             InitialFocus::Handle(h) => h.clone(),
         };
+        let escape: Option<CloseHandler> = match (self.can_close, &self.on_close) {
+            (true, Some(h)) => Some(h.clone()),
+            _ => None,
+        };
+        memory.update(cx, |m, _| {
+            m.target = Some(target.clone());
+            m.on_escape = escape;
+        });
         sync_open_focus(&memory, self.open, &panel, target, window, cx);
         let root = div().id(self.id.clone());
         if !self.open {
@@ -638,5 +745,84 @@ mod tests {
             f32::from(panel.bottom()) <= 800.0 - 20.0,
             "the panel keeps its 20px margin"
         );
+    }
+
+    /// The window behind an open dialog is inert: with the focus gone (blurred) or on the window's root around the dialog,
+    /// Tab moves into the dialog, Escape closes it and another key brings the focus back to its first control.
+    #[gpui::test]
+    fn an_open_dialog_takes_the_keys_the_focus_left_outside(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        cx.update(bind_keys);
+        let handles = cx.update(|cx| {
+            [
+                cx.focus_handle(),
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ]
+        });
+        let closed = Rc::new(Cell::new(0));
+        let build = {
+            let [root, behind, first, second] = handles.clone();
+            let closed = closed.clone();
+            move || {
+                let closed = closed.clone();
+                div()
+                    .size_full()
+                    .track_focus(&root)
+                    // Outside the dialog: a stop Tab would reach from the root without the containment.
+                    .child(div().id("behind").track_focus(&behind).size(px(10.0)))
+                    .child(
+                        Dialog::new("d", "Crop", "Close")
+                            .show_default_close(false)
+                            .initial_focus(InitialFocus::Handle(first.clone()))
+                            .on_close(move |_, _| closed.set(closed.get() + 1))
+                            .body(
+                                div()
+                                    .child(div().id("one").track_focus(&first).size(px(10.0)))
+                                    .child(div().id("two").track_focus(&second).size(px(10.0))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        };
+        let vcx = shown(cx, build);
+        let [root, _behind, first, second] = handles;
+        assert!(
+            vcx.update(|window, _| first.is_focused(window)),
+            "opening focuses the first control"
+        );
+
+        // Nowhere: Tab goes to the dialog's first control.
+        vcx.update(|window, cx| window.blur(cx));
+        vcx.simulate_keystrokes("tab");
+        assert!(
+            vcx.update(|window, _| first.is_focused(window)),
+            "Tab from nowhere"
+        );
+        vcx.simulate_keystrokes("tab");
+        assert!(
+            vcx.update(|window, _| second.is_focused(window)),
+            "then on inside"
+        );
+
+        // On the root around it: Shift+Tab goes to the last control, another key back to the first.
+        vcx.update(|window, cx| window.focus(&root, cx));
+        vcx.simulate_keystrokes("shift-tab");
+        assert!(
+            vcx.update(|window, _| second.is_focused(window)),
+            "Shift+Tab from the root"
+        );
+        vcx.update(|window, cx| window.focus(&root, cx));
+        vcx.simulate_keystrokes("a");
+        assert!(
+            vcx.update(|window, _| first.is_focused(window)),
+            "a key brings the focus back"
+        );
+
+        // Escape from outside closes it.
+        vcx.update(|window, cx| window.blur(cx));
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(closed.get(), 1, "Escape from nowhere closes the dialog");
     }
 }

@@ -221,6 +221,8 @@ export const structural = {
     // corner. The row is the voice list's person row (26px, an 8px avatar gap) on a surface of its own, so it pads by 6px.
     // A row's name line is the voice list's 15px.
     overlayRowW: '240px', overlayGap: '4px', overlayPad: '6px', overlayMargin: '16px', overlayLineH: '15px',
+    // The crop dialog (2026-12-15): the square view a picture is moved under, and the gap under it to the zoom row.
+    cropView: '17.5rem', cropGap: '0.75rem',
   },
 
   /**

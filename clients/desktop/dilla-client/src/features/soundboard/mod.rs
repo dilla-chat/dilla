@@ -1075,7 +1075,11 @@ async fn remove_flow(
         });
     }
     // The hint: a lost one changes nothing (op 54 and the list are the authority).
-    match core_call(&inner, move |core| core.asset_send_remove(&c, &asset.0)).await {
+    match core_call(&inner, move |core| {
+        core.asset_send_remove(&c, &asset.0, dilla_core::assets::ASSET_KIND_SOUND)
+    })
+    .await
+    {
         Ok(raw) => {
             if let Some(upload) = Value::decode(&raw).ok().and_then(|v| upload_of(&v).ok()) {
                 let sent = now_ms();
@@ -1251,16 +1255,23 @@ pub(crate) fn on_ready(inner: &Arc<Inner>) {
 
 /// Op 54 for `community` (or a Welcome this device did not expect): it is reconciled again at the next tick.
 pub(crate) fn on_community_changed(inner: &Arc<Inner>, community: Option<CommunityId>) {
-    let mut st = lock(&inner.soundboard().st);
-    match community {
-        Some(c) => {
-            st.reconciled.remove(&c);
-            st.join_retry.remove(&c);
+    {
+        let mut st = lock(&inner.soundboard().st);
+        match community {
+            Some(c) => {
+                st.reconciled.remove(&c);
+                st.join_retry.remove(&c);
+            }
+            None => {
+                st.reconciled.clear();
+                st.join_retry.clear();
+            }
         }
-        None => {
-            st.reconciled.clear();
-            st.join_retry.clear();
-        }
+    }
+    // Wire 9: an owner's picture may have changed (the instance sends op 54 after each avatar confirm and delete); the
+    // icon list is read again by the reconcile.
+    if let Some(c) = community {
+        crate::features::avatars::runtime::on_community_changed(inner, c);
     }
 }
 
@@ -1310,9 +1321,27 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
     refresh_list(inner, community).await;
 }
 
-/// The reference list read again (`asset_refs_ingest`), the histories it needs, the entries it dropped, the catalog.
-async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
+/// The reference lists read again (`asset_refs_ingest`: the icon's, kind 1, then the sounds', kind 0; the core judges
+/// a joiner complete only once it has read both), the histories they need, the entries dropped, the catalog.
+pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
     let c = community.0;
+    match inner.api().list_icons(&c).await {
+        Ok(icons) => {
+            let report = core_call(inner, move |core| {
+                core.asset_refs_ingest(&c, dilla_core::assets::ASSET_KIND_ICON, &icons, now_ms())
+            })
+            .await;
+            match report.as_deref().ok().and_then(report_of) {
+                Some((_, users)) => fetch_histories(inner, community, &users).await,
+                None => log::info!("soundboard: the icon list was not ingested"),
+            }
+        }
+        Err(e) => log::info!(
+            "soundboard: the icon list was not read: status {} code {}",
+            e.status,
+            e.code
+        ),
+    }
     let list = match inner.api().list_assets(&c).await {
         Ok(l) => l,
         Err(e) => {
@@ -1332,7 +1361,7 @@ async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) {
         .live_refs
         .insert(community, live);
     let report = core_call(inner, move |core| {
-        core.asset_refs_ingest(&c, &list, now_ms())
+        core.asset_refs_ingest(&c, dilla_core::assets::ASSET_KIND_SOUND, &list, now_ms())
     })
     .await;
     match report.as_deref().ok().and_then(report_of) {
@@ -1474,6 +1503,8 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
         );
     });
     prefetch(inner);
+    // Wire 9: the same catalog holds the server icon.
+    crate::features::avatars::runtime::icon_changed(inner, community);
 }
 
 /// An assets group's apply changed `assets.community`'s catalog.
@@ -1853,6 +1884,7 @@ fn forget(inner: &Arc<Inner>, community: CommunityId) {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
+    crate::features::avatars::runtime::community_forgotten(inner, community);
     let (gone, tombstones) = inner.soundboard().forget_community(community, &keys);
     for k in tombstones {
         tombstone(inner, &k);

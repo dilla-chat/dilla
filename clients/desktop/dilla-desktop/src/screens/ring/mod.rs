@@ -221,6 +221,12 @@ pub fn ring_banner(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .map(|(r, focus)| RingRow {
             key: ring_key(r),
             name: r.caller_name.clone().into(),
+            picture: crate::screens::avatars::user_picture(
+                id,
+                r.caller,
+                dilla_client::features::avatars::FetchPriority::Call,
+                cx,
+            ),
             text: ring_text(r, ring.in_call.as_deref()).into(),
             busy: r.busy,
             focus,

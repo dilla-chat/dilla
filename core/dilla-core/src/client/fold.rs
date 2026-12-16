@@ -579,11 +579,11 @@ mod tests {
     }
 
     /// Part C wave 4 (Task 22): a history envelope (7) or an opt-in (8) has no target and is no
-    /// target, whatever its msg id: neither ever folds.
+    /// target, whatever its msg id: neither ever folds. Nor does wire 9's avatar record (9).
     #[test]
     fn history_and_opt_in_envelopes_never_fold() {
-        use crate::envelope::EnvelopeType::{History, HistoryOptIn};
-        for ty in [History, HistoryOptIn] {
+        use crate::envelope::EnvelopeType::{AvatarRecord, History, HistoryOptIn};
+        for ty in [History, HistoryOptIn, AvatarRecord] {
             let ty = Some(i64::from(ty.as_u8()));
             assert_eq!(target_of(ty, Some([0x01; 16]), Some([0x02; 16])), None);
             assert_eq!(target_of(ty, Some([0x01; 16]), None), None);

@@ -254,43 +254,53 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let contacts = ctx.state.trust.contacts.clone();
     let n = contacts.len();
     let handles: Vec<gpui::FocusHandle> = (0..n).map(|i| compare_handle(wid, i, cx)).collect();
-    let rows = contacts.into_iter().enumerate().map(|(i, record)| {
-        let text = row_text(&record);
-        let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
-            .position(GroupPosition::of(i, n));
-        if let Some(detail) = text.detail {
-            row = row.detail(detail);
-        }
-        if let Some(label) = text.compare {
-            let (record, client) = (record.clone(), ctx.client.clone());
-            let button = Button::new(("privacy-compare", i), label)
-                .variant(ButtonVariant::Ghost)
-                .focus_handle(&handles[i])
-                .on_click(
-                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        compare::open(
-                            window.window_handle().window_id(),
-                            &record,
-                            client.clone(),
-                            cx,
-                        );
-                    },
-                );
-            // The automation's probe over the button: a column of its own, so the button keeps its width.
-            let wrap = div()
-                .relative()
-                .flex()
-                .flex_col()
-                .debug_selector(move || format!("trust-{i}-compare"))
-                .child(button);
-            #[cfg(feature = "automation")]
-            let wrap = wrap.child(compare_probe(i));
-            row = row.child(wrap);
-        } else if let Some(note) = text.note {
-            row = row.child(trust_note(note));
-        }
-        row
-    });
+    let rows: Vec<_> = contacts
+        .into_iter()
+        .enumerate()
+        .map(|(i, record)| {
+            let text = row_text(&record);
+            let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
+                .position(GroupPosition::of(i, n))
+                .picture(crate::screens::avatars::user_picture(
+                    wid,
+                    record.user_id,
+                    dilla_client::features::avatars::FetchPriority::Visible,
+                    cx,
+                ));
+            if let Some(detail) = text.detail {
+                row = row.detail(detail);
+            }
+            if let Some(label) = text.compare {
+                let (record, client) = (record.clone(), ctx.client.clone());
+                let button = Button::new(("privacy-compare", i), label)
+                    .variant(ButtonVariant::Ghost)
+                    .focus_handle(&handles[i])
+                    .on_click(
+                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                            compare::open(
+                                window.window_handle().window_id(),
+                                &record,
+                                client.clone(),
+                                cx,
+                            );
+                        },
+                    );
+                // The automation's probe over the button: a column of its own, so the button keeps its width.
+                let wrap = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .debug_selector(move || format!("trust-{i}-compare"))
+                    .child(button);
+                #[cfg(feature = "automation")]
+                let wrap = wrap.child(compare_probe(i));
+                row = row.child(wrap);
+            } else if let Some(note) = text.note {
+                row = row.child(trust_note(note));
+            }
+            row
+        })
+        .collect();
     div()
         .id("privacy")
         .flex()

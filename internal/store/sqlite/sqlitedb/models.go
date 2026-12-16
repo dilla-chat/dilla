@@ -807,6 +807,15 @@ type TotpSecrets struct {
 	Created     int64
 }
 
+type UserAvatarRefs struct {
+	BlobID         []byte
+	UserID         id.ID
+	UploaderDevice id.ID
+	Size           int64
+	CreatedAt      int64
+	ConfirmedAt    sql.NullInt64
+}
+
 type UserPresence struct {
 	UserID id.ID
 	Choice int64

@@ -1603,6 +1603,7 @@ fn draw_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let wid = window.window_handle().window_id();
     let item = shown.item;
     let d = cx_row.density;
     let local = top - base;
@@ -1757,6 +1758,15 @@ fn draw_row(
                     name.clone(),
                 )
                 .size(AvatarSize::Msg)
+                .picture(item.sender_user.and_then(|user| {
+                    crate::screens::avatars::person_picture(
+                        wid,
+                        user,
+                        bot,
+                        dilla_client::features::avatars::FetchPriority::Visible,
+                        cx,
+                    )
+                }))
                 .shape(if bot {
                     AvatarShape::Bot
                 } else {

@@ -43,6 +43,8 @@ type Querier interface {
 	ConfirmBlobRef(ctx context.Context, arg ConfirmBlobRefParams) (int64, error)
 	// Idempotent: a confirmed reference keeps its first confirmation time.
 	ConfirmCommunityBlobRef(ctx context.Context, arg ConfirmCommunityBlobRefParams) (int64, error)
+	// Idempotent: a confirmed reference keeps its first confirmation time.
+	ConfirmUserAvatarRef(ctx context.Context, arg ConfirmUserAvatarRefParams) (int64, error)
 	ConsumeRecoveryCode(ctx context.Context, arg ConsumeRecoveryCodeParams) (int64, error)
 	ConsumeTOTPCounter(ctx context.Context, arg ConsumeTOTPCounterParams) (int64, error)
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
@@ -72,6 +74,10 @@ type Querier interface {
 	CountPendingJoins(ctx context.Context, arg CountPendingJoinsParams) (int64, error)
 	CountRecoveryCodes(ctx context.Context, arg CountRecoveryCodesParams) (int64, error)
 	CountSessionsByDevice(ctx context.Context, arg CountSessionsByDeviceParams) (int64, error)
+	// The user's live references, pending and confirmed alike: what the two-reference cap bounds.
+	CountUserAvatarRefs(ctx context.Context, arg CountUserAvatarRefsParams) (int64, error)
+	// How many users' pictures reference the blob; CountBlobRefs adds it to the channel and community references.
+	CountUserAvatarRefsOfBlob(ctx context.Context, arg CountUserAvatarRefsOfBlobParams) (int64, error)
 	CreateBotInstallation(ctx context.Context, arg CreateBotInstallationParams) error
 	CreateBotOperation(ctx context.Context, arg CreateBotOperationParams) error
 	CreateBotRuntime(ctx context.Context, arg CreateBotRuntimeParams) error
@@ -92,6 +98,8 @@ type Querier interface {
 	DeleteAllBlobRefs(ctx context.Context, arg DeleteAllBlobRefsParams) (int64, error)
 	// The admin purge removes every community's reference to the blob too (DeleteAllBlobRefs).
 	DeleteAllCommunityBlobRefs(ctx context.Context, arg DeleteAllCommunityBlobRefsParams) (int64, error)
+	// The admin purge removes every user's reference to the blob too (DeleteAllBlobRefs).
+	DeleteAllUserAvatarRefs(ctx context.Context, arg DeleteAllUserAvatarRefsParams) (int64, error)
 	// Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
 	DeleteBackup(ctx context.Context, arg DeleteBackupParams) (int64, error)
 	DeleteBan(ctx context.Context, arg DeleteBanParams) (int64, error)
@@ -139,6 +147,7 @@ type Querier interface {
 	DeleteSessionsByDevice(ctx context.Context, arg DeleteSessionsByDeviceParams) (int64, error)
 	DeleteSessionsByUser(ctx context.Context, arg DeleteSessionsByUserParams) (int64, error)
 	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) error
+	DeleteUserAvatarRef(ctx context.Context, arg DeleteUserAvatarRefParams) error
 	// Fix wave I2: a kick, ban or leave drops the user's own (kind 1) overwrites in every channel of
 	// the community, in the transaction that removes the membership.
 	DeleteUserOverwrites(ctx context.Context, arg DeleteUserOverwritesParams) (int64, error)
@@ -221,6 +230,7 @@ type Querier interface {
 	GetSetting(ctx context.Context, arg GetSettingParams) ([]byte, error)
 	GetTOTP(ctx context.Context, arg GetTOTPParams) (TotpSecrets, error)
 	GetUser(ctx context.Context, arg GetUserParams) (Users, error)
+	GetUserAvatarRef(ctx context.Context, arg GetUserAvatarRefParams) (UserAvatarRefs, error)
 	GetUserByUsername(ctx context.Context, arg GetUserByUsernameParams) (Users, error)
 	GetUserKind(ctx context.Context, arg GetUserKindParams) (int64, error)
 	GetVoiceSession(ctx context.Context, arg GetVoiceSessionParams) (VoiceSessions, error)
@@ -344,6 +354,8 @@ type Querier interface {
 	ListOpenGroups(ctx context.Context, arg ListOpenGroupsParams) ([]MlsGroups, error)
 	ListOpenHistoryRequests(ctx context.Context, arg ListOpenHistoryRequestsParams) ([]HistoryRequests, error)
 	ListOverwrites(ctx context.Context, arg ListOverwritesParams) ([]ChannelOverwrites, error)
+	// GET /v1/users/{user_id}/avatar for the owner: the pending references too, first (confirmed_at as 0).
+	ListOwnUserAvatarRefs(ctx context.Context, arg ListOwnUserAvatarRefsParams) ([]UserAvatarRefs, error)
 	// dilla-web-2b (L-SQL-31): references their uploader never confirmed, created strictly before the
 	// cutoff, oldest first; the sweeper drops them after blobs.pending_ttl.
 	ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]ListPendingBlobRefsRow, error)
@@ -354,6 +366,9 @@ type Querier interface {
 	ListPendingJoinGroups(ctx context.Context, arg ListPendingJoinGroupsParams) ([]id.ID, error)
 	ListPendingJoins(ctx context.Context, arg ListPendingJoinsParams) ([]id.ID, error)
 	ListPendingReleasePosts(ctx context.Context, arg ListPendingReleasePostsParams) ([]ReleasePosts, error)
+	// References their owner never confirmed, created strictly before the cutoff, oldest first; the sweeper
+	// drops them after blobs.pending_ttl.
+	ListPendingUserAvatarRefs(ctx context.Context, arg ListPendingUserAvatarRefsParams) ([]UserAvatarRefs, error)
 	// Who message.plain reaches: the channel's materialised members (task 7's channel_members, which
 	// holds exactly the users the resolver grants view_channel) who are still members of its
 	// community, so a kicked, banned or departed user drops out before any re-materialisation.
@@ -362,6 +377,11 @@ type Querier interface {
 	// GET /v1/reports (Plan 2 task 17): the queue, newest first, ties broken by id.
 	ListReports(ctx context.Context, arg ListReportsParams) ([]Reports, error)
 	ListRoles(ctx context.Context, arg ListRolesParams) ([]Roles, error)
+	// GET /v1/users/{user_id}/avatar for anyone but the owner: the confirmed references, by confirmed_at, then blob_id.
+	ListUserAvatarRefs(ctx context.Context, arg ListUserAvatarRefsParams) ([]UserAvatarRefs, error)
+	// Accounts are tombstoned or disabled, not removed, and user_id has no foreign key: the sweeper drops the
+	// references of an account that is deleted, disabled or absent itself.
+	ListUserAvatarRefsOfGoneUsers(ctx context.Context, arg ListUserAvatarRefsOfGoneUsersParams) ([]UserAvatarRefs, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]Users, error)
 	ListWebauthnCredentials(ctx context.Context, arg ListWebauthnCredentialsParams) ([]WebauthnCredentials, error)
 	ListWelcomes(ctx context.Context, arg ListWelcomesParams) ([]ListWelcomesRow, error)
@@ -385,6 +405,11 @@ type Querier interface {
 	// writer, so the UPDATE alone is atomic against an operator reset and nothing calls this here; it
 	// exists so the two engines' Querier interfaces stay identical (schema_test.go).
 	LockOwedHumans(ctx context.Context) ([]id.ID, error)
+	// User avatar references (profile pictures, 00069_user_avatar_refs.sql): a user's reference to the blob
+	// that holds their sealed picture. At most two live per user, counted under LockUserAvatars.
+	// SQLite has no row locks and needs none: every write transaction is BEGIN IMMEDIATE on a one-connection
+	// pool. This is the existence read the Postgres form shares; a deleted or disabled account holds no lock.
+	LockUserAvatars(ctx context.Context, arg LockUserAvatarsParams) (id.ID, error)
 	// A write claim inside Tx serializes count and insert on SQLite's writer.
 	LockUserForDeviceRegistration(ctx context.Context, arg LockUserForDeviceRegistrationParams) (id.ID, error)
 	// Invariant 11's first half, as ONE statement rather than a paged loop: a restore runs once and
@@ -516,6 +541,8 @@ type Querier interface {
 	// replaces a newer one.
 	PutSlowmodeMark(ctx context.Context, arg PutSlowmodeMarkParams) error
 	PutTOTP(ctx context.Context, arg PutTOTPParams) error
+	// A pending reference; a repeat keeps the first row, pending or confirmed. One row is a new reference.
+	PutUserAvatarRef(ctx context.Context, arg PutUserAvatarRefParams) (int64, error)
 	// Voice sessions (Plan 2 task 16, P2-D22, 00011_voice.sql).
 	// A call is keyed by its call group's call id (R9), so the next call of the same group reopens
 	// the ended row: the room, the group and the start are rewritten and ended is cleared. A live
@@ -604,12 +631,15 @@ type Querier interface {
 	// (kind 2 chunks of every device, the kind 3 manifest) name, counted once. A range of the
 	// backups primary key (user_id, kind, ...) and a blobs primary-key probe per row: no column.
 	UserArchiveBytes(ctx context.Context, arg UserArchiveBytesParams) (int64, error)
+	// Whether the user's own picture references the blob; UserReferencesBlob adds it to the other references.
+	UserAvatarReferencesBlob(ctx context.Context, arg UserAvatarReferencesBlobParams) (int64, error)
 	// The quota counts each distinct blob a user uploaded once, however many
 	// channels they published it into, and the user's own backup objects with them (dilla-web-2a
 	// boundary ruling 2): a replaced state object leaves the count with its row. The archive
 	// (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's
 	// reference counts like an attachment's, on top of the claim's daily volume (Part C wave 4 final
 	// review I1).
+	// A community asset and a profile picture count too, except for a deleted account.
 	UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error)
 	// Whether the user already references the blob in some community; UserReferencesBlob adds it to the
 	// channel references. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
@@ -618,6 +648,14 @@ type Querier interface {
 	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
 	// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 	UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error)
+	// The avatar read rule: 1 when the requester and the owner share a live community (a members row each),
+	// or a live DM (a channel_members row each in a channel with no community) in which the owner has posted
+	// at least once, else 0. Anyone can open a DM with a known user id, so an open DM alone admits nobody
+	// (Jonas, 2026-12-15). A post is a class-0 upload (or a legacy one with no class) whose fingerprint names
+	// the owner as the uploading session's user; the fingerprint outlives the ciphertext, so retention does not
+	// end the DM's admission. COUNT over a LIMIT 1, so it stops at the first shared place; COUNT, not EXISTS,
+	// for the reason GetBlobTombstone gives.
+	UsersShareCommunityOrDM(ctx context.Context, arg UsersShareCommunityOrDMParams) (int64, error)
 	VoidProposal(ctx context.Context, arg VoidProposalParams) error
 }
 

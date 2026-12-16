@@ -32,6 +32,7 @@ mod activity;
 mod announcements;
 pub mod appearance;
 mod attachments;
+pub mod avatars;
 mod calls;
 mod devices;
 mod diagnostics;
@@ -352,6 +353,7 @@ pub fn build_state(
         ..AppState::default()
     };
     attachments::apply(world, viewer, &mut state);
+    avatars::apply(world, viewer, ids, &mut state);
     devices::apply(&fixture.name, world, viewer, &mut state);
     devices::apply_audio(&fixture.name, &mut state);
     diagnostics::apply(world, viewer, &mut state);

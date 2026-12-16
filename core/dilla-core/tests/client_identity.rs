@@ -744,6 +744,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_account_kinds",
             // Wire 8: the server assets catalog (additive, no schema bump).
             "app_asset_catalog",
+            // Wire 9: which catalog kinds' lists were read since the join (additive).
+            "app_asset_list_read",
             "app_asset_outbox",
             "app_asset_parked",
             "app_asset_parked_unverified",
@@ -753,6 +755,13 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_authority",
             "app_authority_known",
             "app_authority_mentionable",
+            // Wire 9: profile pictures (additive, no schema bump).
+            "app_avatar_changes",
+            "app_avatar_delivered",
+            "app_avatar_outbox",
+            "app_avatar_parked",
+            "app_avatar_records",
+            "app_avatar_refs",
             "app_awaiting_kind",
             "app_awaiting_kind_by_user",
             "app_blocked_users",

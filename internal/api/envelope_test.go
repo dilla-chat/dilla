@@ -98,7 +98,7 @@ func TestEveryTightenedLimitIsEnforced(t *testing.T) {
 		{"body 161 for a history envelope is refused", histEnv(histBody160+"0", []api.Attachment{histPart()}), "E_ENVELOPE_LIMIT"},
 		{"body 3 for an opt-in is allowed", env9(8, "off", nil, nil), ""},
 		{"body 4 for an opt-in is refused", env9(8, "offf", nil, nil), "E_ENVELOPE_LIMIT"},
-		{"an unknown type is refused", env9(9, "", nil, nil), "E_ENVELOPE_TYPE"},
+		{"an unknown type is refused", env9(10, "", nil, nil), "E_ENVELOPE_TYPE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,9 +233,10 @@ func TestTheRejectVectorsAreRefused(t *testing.T) {
 	// protocol/04 § Vectors: the delete tombstone Plan 1 shipped, the eight
 	// interfaces.md §2.8 added, web-2b's four and Part C wave 4's two (a history
 	// envelope with a reply_to, an opt-in neither on nor off) and Task 12's message
-	// body one byte over 16000 — sixteen cases.
-	if len(doc.Rejects) != 16 {
-		t.Fatalf("rejects = %d, want 16 (protocol/04 § Vectors)", len(doc.Rejects))
+	// body one byte over 16000 — sixteen cases — and wire 9's three avatar records (a body over 1024 bytes, a padded
+	// body, a reply_to): nineteen.
+	if len(doc.Rejects) != 19 {
+		t.Fatalf("rejects = %d, want 19 (protocol/04 § Vectors)", len(doc.Rejects))
 	}
 	e, cid, ownerTok := readableEnv(t)
 	ch := readableChannel(t, e, cid, ownerTok)
@@ -595,6 +596,54 @@ func TestHistoryEnvelopesFollowTheirRules(t *testing.T) {
 	}
 }
 
+// Wire 9 (protocol/04 § History envelopes): a type 9 names nothing, carries
+// nothing, and its body is 1 to 1 024 bytes of canonical unpadded base64url,
+// the core's Envelope::validate rule.
+func TestEnvelopeAvatarRecordShape(t *testing.T) {
+	att := api.Attachment{BlobID: make([]byte, 32), Key: make([]byte, 32), Nonce: make([]byte, 12), Size: 1, Mime: "image/png", Name: "a.png"}
+	prev := api.Preview{URL: "https://x", Title: "t", Description: "d"}
+	// encode_op(Remove{asset_id: [1; 16], kind: 2, user: [2; 16]}), in base64url.
+	body := "gwEBg1ABAQEBAQEBAQEBAQEBAQEBAlACAgICAgICAgICAgICAgIC"
+	cases := []struct {
+		name string
+		b    []byte
+		code string
+	}{
+		{"an avatar record", env9(9, body, nil, nil), ""},
+		{"a body of 1 024 bytes", env9(9, strings.Repeat("A", 1024), nil, nil), ""},
+		{"a body over 1 024 bytes", env9(9, strings.Repeat("A", 1028), nil, nil), "E_ENVELOPE_LIMIT"},
+		{"with a reply_to", envWith(9, body, seqRef(1), nil, nil), "E_ENVELOPE_SHAPE"},
+		{"with a thread_id", envThread(9, body, nil), "E_ENVELOPE_SHAPE"},
+		{"with an attachment", env9(9, body, []api.Attachment{att}, nil), "E_ENVELOPE_SHAPE"},
+		{"with a preview", env9(9, body, nil, []api.Preview{prev}), "E_ENVELOPE_SHAPE"},
+		{"an empty body", env9(9, "", nil, nil), "E_ENVELOPE_SHAPE"},
+		{"a padded body", env9(9, "Zg==", nil, nil), "E_ENVELOPE_SHAPE"},
+		{"standard base64", env9(9, "a+b/", nil, nil), "E_ENVELOPE_SHAPE"},
+		{"non-zero unused bits", env9(9, "Zh", nil, nil), "E_ENVELOPE_SHAPE"},
+		{"a line break", env9(9, "Zm9v\nYmFy", nil, nil), "E_ENVELOPE_SHAPE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := api.ParseEnvelope(tc.b)
+			if tc.code == "" {
+				if err != nil {
+					t.Fatalf("ParseEnvelope: %v", err)
+				}
+				if e.Type != api.EnvAvatarRecord || e.MentionCount != 0 {
+					t.Fatalf("type %d, %d mentions", e.Type, e.MentionCount)
+				}
+				return
+			}
+			if got := codeOf(err); got != tc.code {
+				t.Fatalf("code = %s (%v), want %s", got, err, tc.code)
+			}
+		})
+	}
+	if !api.SenderAllows(api.EnvAvatarRecord, 1024, 0) || api.SenderAllows(api.EnvAvatarRecord, 1025, 1) {
+		t.Fatal("SenderAllows does not bound a type 9 at 1 024 bytes")
+	}
+}
+
 // Every case in protocol/vectors/envelope.json, the history envelope and the
 // opt-in among them, parses: the Go receiver and the core accept the same set.
 func TestTheEnvelopeVectorCasesParse(t *testing.T) {
@@ -612,9 +661,9 @@ func TestTheEnvelopeVectorCasesParse(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	// Eight since Releases Task 12 added a type 0 at the Bot's 16 000 bytes.
-	if len(doc.Cases) != 8 {
-		t.Fatalf("cases = %d, want 8 (protocol/04 § Vectors)", len(doc.Cases))
+	// Eight since Releases Task 12 added a type 0 at the Bot's 16 000 bytes; nine since wire 9's avatar record.
+	if len(doc.Cases) != 9 {
+		t.Fatalf("cases = %d, want 9 (protocol/04 § Vectors)", len(doc.Cases))
 	}
 	types := map[uint8]bool{}
 	for _, c := range doc.Cases {
@@ -699,6 +748,7 @@ func TestTheReadablePostRefusesHistoryEnvelopes(t *testing.T) {
 	for name, b := range map[string][]byte{
 		"a history envelope": histEnv(histBody, []api.Attachment{histPart()}),
 		"an opt-in":          env9(8, "on", nil, nil),
+		"an avatar record":   env9(9, "Zg", nil, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/messages", ownerTok, []any{b})

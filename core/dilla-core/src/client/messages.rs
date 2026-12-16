@@ -1871,8 +1871,9 @@ impl ClientCore {
         let own = self.own()?;
         let now = checked("now", now)?;
         let t = wire::decode_send_request(request)?;
-        // Type 7 is queued only by `history_envelope`; type 8 is this device's own DM opt-in.
-        if t.ty == 7 || t.ty > 8 {
+        // Type 7 is queued only by `history_envelope`; type 8 is this device's own DM opt-in, and
+        // type 9 its own profile-picture record in a DM (wire 9, `avatar_dm_request`).
+        if t.ty == 7 || t.ty > 9 {
             return Err(ClientError::new(E_CORE_INPUT, "type is out of range"));
         }
         if t.ty != 0 && !t.attachments.is_empty() {
@@ -1933,6 +1934,27 @@ impl ClientCore {
             }
             if !matches!(t.body.as_str(), "on" | "off") {
                 return input("the body is on or off");
+            }
+        } else if t.ty == 9 {
+            // Wire 9 (protocol/04 § History envelopes): a DM member's own profile-picture record,
+            // like an opt-in only in a DM's group; receivers refuse it anywhere else. It carries
+            // this device's own add or this account's remove, and goes only into a DM where this
+            // account has posted a message: the server shows the picture to a DM member only then
+            // (Jonas, 2026-12-15). `send_encrypt` uploads it as class 1, never as a post.
+            if row.community_id.is_some() {
+                return input("an avatar record is for a DM");
+            }
+            if t.reply_to.is_some() {
+                return input("an avatar record names no message");
+            }
+            if !super::avatars::own_dm_body(&t.body, &own.user_id, &own.device_id) {
+                return input("the body is this device's own avatar record");
+            }
+            if !self.read(|c| super::avatars::posted_in(c, id, &own.user_id))? {
+                return Err(ClientError::new(
+                    E_CORE_STATE,
+                    "no message of this account in the DM yet",
+                ));
             }
         } else if t.ty == 0 {
             if t.body.trim().is_empty() && t.attachments.is_empty() {

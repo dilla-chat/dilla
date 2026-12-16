@@ -17,6 +17,7 @@ pub mod devices;
 pub mod draft;
 pub mod keyboard;
 pub mod keys;
+pub mod picture;
 pub mod profile;
 pub mod section;
 pub mod sync;

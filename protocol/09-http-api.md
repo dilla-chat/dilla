@@ -256,8 +256,8 @@ is at most 64 characters, `status_msg` at most 190 and one line, `bio` at most 5
 checked by the text rule before anything is written, and one `UPDATE` writes only the fields given, so
 two devices that change different fields do not lose each other's edit. The route spends the device session's write bucket
 like the presence writes. The server stores the text **readable**, like the display
-name: it is not end-to-end encrypted, and anyone who shares a community with the account reads it. The account has no
-avatar. `GET /v1/accounts/me` and each row of the member list answer `status_msg` and `bio` as the last two elements (`""`
+name: it is not end-to-end encrypted, and anyone who shares a community with the account reads it. The profile picture
+is not here: it is end-to-end encrypted and travels as user avatar references (below). `GET /v1/accounts/me` and each row of the member list answer `status_msg` and `bio` as the last two elements (`""`
 when unset). A client written for the seven-element `me` row or the seven-element member row reads the extra elements as absent.
 
 One row above describes more than any released instance does. It is recorded here so a client
@@ -272,6 +272,55 @@ plans against what an instance answers, not against what the table would otherwi
 
 `blob` is the full six-element signed list of `03` § Device list. The instance verifies it and acts
 on its revocations (`02` § Device sessions item 6).
+
+### Profile pictures
+
+Wire 9. A user's profile picture is a sealed blob (`04`, asset kind 2) published by a **user avatar
+reference**, which belongs to the user rather than to a channel or a community. The key and the picture
+metadata never reach the instance: they travel in signed records (`04`). Every route is `E`. The body
+routes stay on HTTP, as the asset bodies do; the reference list is a socket route. Bodies are raw octets
+as in § Blobs, which the routes follow (the headers, the hash, `Range`) unless stated here.
+
+| Method and path | Request | Response | Who |
+|---|---|---|---|
+| `PUT /v1/accounts/me/avatar/{blob_id}` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over 3 145 728 bytes; `409 E_ASSET_LIMIT` at two live references; `422 E_INVALID_REQUEST` on a hash mismatch; `403 E_FORBIDDEN` for a Bot account | the caller, for themselves |
+| `POST /v1/accounts/me/avatar/{blob_id}/confirm` | — | `204`; `404` when the caller holds no such reference; `403 E_FORBIDDEN` for a Bot account | the caller |
+| `DELETE /v1/accounts/me/avatar/{blob_id}` | — | `204`, also when already gone; `403 E_FORBIDDEN` for a Bot account | the caller |
+| `GET /v1/users/{user_id}/avatar` | — | `200 [[blob_id(bstr32), confirmed_ts(uint), created_ts(uint)]]`, sorted by `confirmed_ts` then `blob_id` | the read rule |
+| `GET /v1/users/{user_id}/avatar/{blob_id}` | — | `200` the ciphertext, `206` for `Range` | the read rule |
+| `HEAD /v1/users/{user_id}/avatar/{blob_id}` | — | as `GET`, no body | the read rule |
+
+- **Caps.** A ciphertext of at most 3 145 728 bytes, checked on `Content-Length` before the body is
+  read and on the bytes read, and at most **2** live references per user, pending or confirmed (the
+  current picture and the one replacing it): the third `PUT` is `409 E_ASSET_LIMIT`. The count and the
+  insert happen under the user's lock, so two racing uploads cannot both take the last place. The bytes
+  count against `blobs.quota_bytes_per_user` and spend the upload-rate budget, as an attachment does.
+- **Pending and confirmed.** The owner confirms before sending the record; an unconfirmed reference
+  expires after `blobs.pending_ttl`. `confirmed_ts` and `created_ts` are the instance's times of the
+  confirm and the `PUT`.
+- **The read rule**, checked on every read: the owner always reads their own. Anyone else reads when
+  they are not a Bot account, the owner's account is neither deleted nor disabled, and they share with
+  the owner a live community or a live DM **in which the owner has posted at least once**. Anyone can
+  open a DM with a user id they know (`POST /v1/dms`), so an open DM alone admits nobody, and neither
+  does a DM only the requester posted in. A post is an accepted class-0 upload (§ Upload class of `02`)
+  into the DM's text group by one of the owner's sessions, as its message fingerprint records; the
+  fingerprint outlives the ciphertext, so retention does not end the admission. A client therefore sends
+  its own avatar record into a DM as class 1, which does not count. Everything else is
+  `404 E_NOT_FOUND`, the same body as for a user that does not exist, so a refusal does not reveal
+  whether a picture exists. Every refusal of a reader who shares nothing, or of a Bot, makes the same
+  reads whether the owner exists or not.
+- **The list** holds the confirmed references only. The owner's own list holds their pending references
+  too, first, with `confirmed_ts` `0`, so a device can delete one a crashed upload left instead of
+  waiting for the sweeper. A reader the rule admits who would see an empty list gets the same `404`:
+  no picture and no right to see one look alike. `GET …/avatar/{blob_id}` of a pending reference is
+  `404` to everyone but the owner.
+- **Change notice.** After an accepted confirm or delete the instance sends op 54 `community_changed`
+  for every live community the owner is in, to its members, so they re-read the owner's list. The frame
+  names only the community. A DM gets no notice: there the record itself is the prompt.
+- **GC.** Deleting removes the reference, not the bytes; when the last reference to a blob goes, the
+  instance marks it unreferenced and unlinks it after `blobs.gc_grace`. The references of a deleted or
+  disabled account are dropped by the next sweep. A deleted account's references stop counting against
+  any quota at once.
 
 ## Sessions endpoints
 
@@ -1239,22 +1288,24 @@ download carry binary bodies above a frame. The reference list (`GET …/assets?
 assets-group route are socket routes, as every list the app reads with its socket up. Bodies are raw
 octets as in § Blobs.
 
-The **asset kind** is shared with the asset records of `04`: `0` is a sound. Kinds `1` and up are
-reserved for later kinds (server icon, custom emoji, avatar) and are `400 E_INVALID_REQUEST` until a
-later spec defines them, on every route that names a kind. Caps and the add and remove permission
-are per kind, in one table, so a later kind adds a row, not a route:
+The **asset kind** is shared with the asset records of `04`: `0` is a sound and `1` a server icon
+(wire 9). Kind `2`, a profile picture, is user-authored and lives in the user avatar references
+(§ Accounts and devices), not here. Every other kind, `2` included, is `400 E_INVALID_REQUEST` on every
+route that names a kind. Caps and the add and remove permission are per kind, in one table, so a later
+kind adds a row, not a route:
 
 | kind | stored ciphertext | live references per community | add and remove |
 |---|---|---|---|
 | 0 sound | at most 2 097 152 bytes | 48 | `manage_sounds` |
+| 1 server icon | at most 3 145 728 bytes | 2 (the current icon and the one replacing it) | `manage_community` |
 
 | Method and path | Request | Response | Permission |
 |---|---|---|---|
-| `PUT /v1/communities/{id}/assets/{blob_id}?kind=0` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over the kind's cap; `409 E_ASSET_LIMIT` at the kind's count cap; `422 E_INVALID_REQUEST` on a hash mismatch | kind 0: `manage_sounds`, and not under a timeout |
+| `PUT /v1/communities/{id}/assets/{blob_id}?kind=0\|1` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over the kind's cap; `409 E_ASSET_LIMIT` at the kind's count cap; `422 E_INVALID_REQUEST` on a hash mismatch | kind 0: `manage_sounds`, kind 1: `manage_community`; and not under a timeout |
 | `POST /v1/communities/{id}/assets/{blob_id}/confirm` | — | `204` | the uploading user, not under a timeout |
 | `GET /v1/communities/{id}/assets/{blob_id}` | — | `200` the ciphertext, `206` for `Range` | community membership, not a Bot |
 | `HEAD /v1/communities/{id}/assets/{blob_id}` | — | as `GET`, no body | community membership, not a Bot |
-| `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or kind 0: `manage_sounds`; either way not under a timeout |
+| `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or the kind's bit (kind 0: `manage_sounds`, kind 1: `manage_community`); either way not under a timeout |
 | `GET /v1/communities/{id}/assets?kind=0` | — | `200 [[blob_id(bstr32), uploader_user(bstr16), uploader_device(bstr16), created_ts(uint), size(uint), confirmed(uint)]]`, sorted by `created_ts` then `blob_id` | community membership, not a Bot |
 | `GET /v1/communities/{id}/assets-group` | — | `200 [group_id(bstr16)\|null]`: the community's open `assets` group, or `null` when it has none | community membership, not a Bot |
 
@@ -1266,6 +1317,10 @@ unless stated here:
   pending or confirmed, in the community: the 49th `PUT` is `409 E_ASSET_LIMIT` (`02` § Errors). The
   count and the insert happen under the community lock, so two racing uploads cannot both take the
   48th place.
+- **Kind 1, the server icon.** A ciphertext of at most 3 145 728 bytes and at most **2** live
+  references, pending or confirmed, so an icon can be replaced without first removing the old one; the
+  third `PUT` is `409 E_ASSET_LIMIT`. Adding one needs `manage_community`, and every accepted delete
+  writes the audit row `community.icon`. Everything else below holds for icons as for sounds.
 - **Timeouts.** A member under a timeout cannot add or remove sounds: `PUT`, confirm and `DELETE`
   answer `403 E_FORBIDDEN`, as class 5 does (`02` § Upload class). Reading stays open to them.
   Server mute and deafen are voice penalties: they gate plays, not adds or removes.

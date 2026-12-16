@@ -575,7 +575,7 @@ func (g *Gateway) identifyConnection(ctx context.Context, s sink, in Inbound) (*
 		}
 		if !slices.Contains(set, v) {
 			if i == 0 && olderThanAdvertised(v, set) {
-				// The instance speaks wire 8 only (Part C wave 4 made it 7, Bot v2 6). An older client is told to update; the
+				// The instance speaks wire 9 only (the soundboard made it 8, Part C wave 4 7, Bot v2 6). An older client is told to update; the
 				// close reason carries the code so a client can tell it from a plain mismatch.
 				g.refuse(ctx, s, frameErr("E_UPGRADE_REQUIRED",
 					fmt.Sprintf("wire version %d is older than this instance supports (%v); update the app", v, set),

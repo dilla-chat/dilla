@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
-  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, openSound } from './assets.ts';
+import { AAD_ASSET_MLS, AAD_AVATAR, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
+  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, openPicture, openSound, pictureProblem } from './assets.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, verify } from './ed25519.ts';
 import { sha256 } from './hmac.ts';
@@ -18,6 +18,7 @@ const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) 
   binding_kind4: { community_id: string; target_id: string; kind: number; media_version: number; e2ee_version: number; cbor: string };
   records: Rec[]; envelopes: Env[]; plays: Play[];
   sound_blob: { aad: string; clip: string; key: string; nonce: string; stored: string; blob_id: string; size: number };
+  picture_blobs: { name: string; aad: string; plain: string; key: string; nonce: string; stored: string; blob_id: string; size: number }[];
   rejects: Reject[];
 };
 
@@ -47,8 +48,10 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     expect(arr[4]).toBe(4);
   });
 
-  it('a sound record signs the context, the community and the first nine elements', async () => {
-    expect(file.records.length).toBe(3);
+  it('a record signs the context, the community (empty for kind 2) and the first nine elements', async () => {
+    expect(file.records.length).toBe(5);
+    expect(file.records.map((r) => (decode(fromHex(r.record_cbor)) as CborValue[])[1])).toEqual([0, 0, 0, 1, 2]);
+    expect(file.records.map((r) => r.community_id.length)).toEqual([32, 32, 32, 32, 0]);
     for (const r of file.records) {
       const rec = decode(fromHex(r.record_cbor)) as CborValue[];
       expect(rec.length, r.name).toBe(10);
@@ -69,7 +72,7 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('carries one envelope per op, each accepted', () => {
-    expect(file.envelopes.map((e) => e.op)).toEqual([0, 1, 2, 3]);
+    expect(file.envelopes.map((e) => e.op)).toEqual([0, 1, 2, 3, 1, 4, 5]);
     for (const e of file.envelopes) {
       expect(checkEnvelope(fromHex(e.cbor)).op, e.name).toBe(e.op);
       expect(fromHex(e.cbor).length, e.name).toBe(e.length);
@@ -103,6 +106,35 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     // The record that names it carries its blob_id, key, nonce and size.
     const rec = decode(fromHex(file.records[0]!.record_cbor)) as CborValue[];
     expect([hex(rec[2] as Uint8Array), hex(rec[3] as Uint8Array), hex(rec[4] as Uint8Array), rec[5]]).toEqual([s.blob_id, s.key, s.nonce, s.size]);
+  });
+
+  it('a picture blob opens only under its own aad', async () => {
+    expect(file.picture_blobs.map((b) => b.aad)).toEqual([hex(utf8(AAD_ICON)), hex(utf8(AAD_AVATAR))]);
+    const [icon, avatar] = file.picture_blobs;
+    for (const [b, aad, other] of [[icon!, AAD_ICON, AAD_AVATAR], [avatar!, AAD_AVATAR, AAD_ICON]] as const) {
+      expect(hex(await sha256(fromHex(b.stored))), b.name).toBe(b.blob_id);
+      const plain = await openPicture(aad, fromHex(b.key), fromHex(b.nonce), fromHex(b.stored));
+      expect([hex(plain), plain.length], b.name).toEqual([b.plain, b.size]);
+      await expect(openPicture(other, fromHex(b.key), fromHex(b.nonce), fromHex(b.stored)), b.name).rejects.toThrow();
+    }
+    // The kind-1 and kind-2 records name these blobs, and their parts lie inside them.
+    for (const [i, b] of [[3, icon!], [4, avatar!]] as const) {
+      const rec = decode(fromHex(file.records[i].record_cbor)) as CborValue[];
+      expect([hex(rec[2] as Uint8Array), hex(rec[3] as Uint8Array), hex(rec[4] as Uint8Array), rec[5]]).toEqual([b.blob_id, b.key, b.nonce, b.size]);
+    }
+  });
+
+  it('applies the picture meta limits', () => {
+    const still = ['image/png', 0, 256, 256, [0, 64], null];
+    const anim = ['image/gif', 1, 128, 128, [0, 64], [64, 32]];
+    expect([pictureProblem(still, 64), pictureProblem(anim, 96)]).toEqual([null, null]);
+    expect(pictureProblem(['image/png', 0, 257, 256, [0, 64], null], 64)).not.toBe(null);
+    expect(pictureProblem(['image/gif', 1, 129, 128, [0, 64], [64, 32]], 96)).not.toBe(null);
+    expect(pictureProblem(['image/gif', 1, 128, 128, [0, 64], null], 96)).not.toBe(null);
+    expect(pictureProblem(['image/gif', 0, 128, 128, [0, 64], null], 96)).not.toBe(null);
+    expect(pictureProblem(['image/gif', 1, 128, 128, [0, 64], [63, 33]], 96)).not.toBe(null);
+    expect(pictureProblem(anim, 95)).not.toBe(null);
+    expect(pictureProblem(['image/webp', 0, 256, 256, [0, 64], null], 64)).not.toBe(null);
   });
 
   it('applies the name byte limit to the raw string and the scalar limit after NFC (R11)', () => {

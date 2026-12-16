@@ -418,9 +418,9 @@ pub(crate) fn decode_outbox(raw: &[u8]) -> Result<Vec<OutboxRow>, DecodeError> {
             let a = arr(row, 8)?;
             let state = u53(&a[1])?;
             let kind = u53(&a[5])?;
-            // Types 7 and 8 (a history envelope, a DM's opt-in) are queued like any other row; `build_timeline` makes
-            // a bubble of type 0 only.
-            if state > 2 || kind > 8 {
+            // Types 7 and 8 (a history envelope, a DM's opt-in) and 9 (a DM's own picture record, wire 9) are queued
+            // like any other row; `build_timeline` makes a bubble of type 0 only.
+            if state > 2 || kind > 9 {
                 return Err(DecodeError("outbox state or type"));
             }
             Ok(OutboxRow {
@@ -1058,9 +1058,18 @@ mod tests {
                 Value::Array(Vec::new()),
             ])
         };
-        let raw = Value::Array(vec![row(7, 7, "v1"), row(8, 8, "on"), row(9, 0, "after")]).encode();
+        let raw = Value::Array(vec![
+            row(7, 7, "v1"),
+            row(8, 8, "on"),
+            row(5, 9, "record"),
+            row(9, 0, "after"),
+        ])
+        .encode();
         let outbox = decode_outbox(&raw).expect("an outbox with history rows decodes");
-        assert_eq!(outbox.iter().map(|r| r.kind).collect::<Vec<_>>(), [7, 8, 0]);
+        assert_eq!(
+            outbox.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [7, 8, 9, 0]
+        );
         let me = [1; 16];
         let t = build_timeline(
             ChannelId([9; 16]),
@@ -1072,7 +1081,7 @@ mod tests {
             100,
         );
         assert_eq!(t.bodies(), ["after"]);
-        assert!(decode_outbox(&Value::Array(vec![row(1, 9, "x")]).encode()).is_err());
+        assert!(decode_outbox(&Value::Array(vec![row(1, 10, "x")]).encode()).is_err());
     }
 
     #[test]

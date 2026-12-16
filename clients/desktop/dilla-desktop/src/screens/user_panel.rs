@@ -93,6 +93,8 @@ pub struct PanelModel<'a> {
     pub speaking: bool,
     /// Whether the status menu is open (the shell's, as the web keeps `menuOpen`).
     pub status_menu_open: bool,
+    /// This account's own profile picture, once decoded (initials until then).
+    pub picture: Option<dilla_desktop_ui::components::AvatarPicture>,
 }
 
 /// The status menu opens (`true`) or closes.
@@ -249,6 +251,7 @@ fn who(model: &PanelModel<'_>) -> impl IntoElement {
     let avatar = Avatar::new("user-panel-avatar", model.name.to_owned())
         .size(AvatarSize::Panel)
         .speaking(ring_lit(model))
+        .picture(model.picture.clone())
         .presence(dot_of(model.shown));
     // Push to talk held, or this device speaking: the avatar's speaking ring, under its status dot.
     let text_line = status_line(model.shown, model.status_msg, model.in_room);
@@ -429,6 +432,7 @@ mod tests {
             ptt,
             speaking,
             status_menu_open: false,
+            picture: None,
         };
         assert!(!ring_lit(&model(None, false)));
         assert!(!ring_lit(&model(Some(false), false)));
@@ -486,6 +490,7 @@ mod tests {
             ptt: None,
             speaking: false,
             status_menu_open: false,
+            picture: None,
         };
         assert_eq!(trigger_name(&model), "Ada, your status: idle");
         let items = status_items(model.choice);

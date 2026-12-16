@@ -3495,14 +3495,19 @@ func (r *Repo) DeleteBlobRef(ctx context.Context, blobID []byte, channelID id.ID
 	return wrap(r.w.DeleteBlobRef(ctx, sqlitedb.DeleteBlobRefParams{BlobID: blobID, ChannelID: channelID}))
 }
 
-// CountBlobRefs counts the channel references and the community references (the soundboard) alike.
+// CountBlobRefs counts the channel references, the community references (the soundboard) and the user
+// avatar references alike.
 func (r *Repo) CountBlobRefs(ctx context.Context, blobID []byte) (int64, error) {
 	n, err := r.r.CountBlobRefs(ctx, sqlitedb.CountBlobRefsParams{BlobID: blobID})
 	if err != nil {
 		return 0, wrap(err)
 	}
 	c, err := r.r.CountCommunityRefsOfBlob(ctx, sqlitedb.CountCommunityRefsOfBlobParams{BlobID: blobID})
-	return n + c, wrap(err)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	a, err := r.r.CountUserAvatarRefsOfBlob(ctx, sqlitedb.CountUserAvatarRefsOfBlobParams{BlobID: blobID})
+	return n + c + a, wrap(err)
 }
 
 func (r *Repo) MarkBlobUnreferenced(ctx context.Context, blobID []byte, at int64) error {
@@ -3583,7 +3588,8 @@ func (r *Repo) UserArchiveBytes(ctx context.Context, userID id.ID) (int64, error
 	return n, wrap(err)
 }
 
-// UserReferencesBlob reports whether the user references the blob in a channel or a community.
+// UserReferencesBlob reports whether the user references the blob in a channel, a community or their own
+// profile picture.
 func (r *Repo) UserReferencesBlob(ctx context.Context, userID id.ID, blobID []byte) (bool, error) {
 	n, err := r.r.UserReferencesBlob(ctx, sqlitedb.UserReferencesBlobParams{BlobID: blobID, UserID: userID})
 	if err != nil {
@@ -3596,7 +3602,14 @@ func (r *Repo) UserReferencesBlob(ctx context.Context, userID id.ID, blobID []by
 	if err != nil {
 		return false, wrap(err)
 	}
-	return c > 0, nil
+	if c > 0 {
+		return true, nil
+	}
+	a, err := r.r.UserAvatarReferencesBlob(ctx, sqlitedb.UserAvatarReferencesBlobParams{BlobID: blobID, UserID: userID})
+	if err != nil {
+		return false, wrap(err)
+	}
+	return a > 0, nil
 }
 
 func (r *Repo) InstanceBlobBytes(ctx context.Context) (int64, error) {
@@ -3604,14 +3617,18 @@ func (r *Repo) InstanceBlobBytes(ctx context.Context) (int64, error) {
 	return n, wrap(err)
 }
 
-// DeleteAllBlobRefs removes every channel's and every community's reference to the blob.
+// DeleteAllBlobRefs removes every channel's, every community's and every user avatar's reference to the blob.
 func (r *Repo) DeleteAllBlobRefs(ctx context.Context, blobID []byte) (int64, error) {
 	n, err := r.w.DeleteAllBlobRefs(ctx, sqlitedb.DeleteAllBlobRefsParams{BlobID: blobID})
 	if err != nil {
 		return 0, wrap(err)
 	}
 	c, err := r.w.DeleteAllCommunityBlobRefs(ctx, sqlitedb.DeleteAllCommunityBlobRefsParams{BlobID: blobID})
-	return n + c, wrap(err)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	a, err := r.w.DeleteAllUserAvatarRefs(ctx, sqlitedb.DeleteAllUserAvatarRefsParams{BlobID: blobID})
+	return n + c + a, wrap(err)
 }
 
 func (r *Repo) ListBlobRetentionPolicies(ctx context.Context) ([]store.BlobRetentionRow, error) {

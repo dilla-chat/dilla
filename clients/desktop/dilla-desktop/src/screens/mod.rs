@@ -3,6 +3,7 @@
 
 // Task 8 (shell).
 pub mod activity;
+pub mod avatars;
 pub mod channel_list;
 pub mod header;
 pub mod rail;
@@ -27,6 +28,7 @@ pub mod search;
 pub mod server_settings;
 pub mod settings_host;
 // The screen-share picker (GPUI parity plan Package 2).
+pub mod picture_flow;
 pub mod share_picker;
 pub mod soundboard;
 pub mod threads;

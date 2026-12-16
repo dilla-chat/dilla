@@ -132,6 +132,19 @@ pub fn start_sfu_host_logging(tag: &str, level: &str) -> Host {
     )
 }
 
+/// [`start_host`] whose instance logs at `level` (debug, info, warn or error) instead of warn, for a log check that reads
+/// everything the instance says (the pictures' tests). Blocking.
+pub fn start_host_logging(tag: &str, level: &str) -> Host {
+    launch_with_args(
+        tag,
+        "127.0.0.1:0",
+        None,
+        false,
+        Sfu::Off,
+        &["-log-level".to_owned(), level.to_owned()],
+    )
+}
+
 /// The host's in-process LiveKit SFU, if any.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sfu {
@@ -887,6 +900,47 @@ pub async fn asset_blobs(client: &Client, community: crate::state::CommunityId) 
                 .expect("asset references: a 32-byte blob id")
         })
         .collect()
+}
+
+/// `GET /v1/users/{user}/avatar/{blob}` as `client` (an HTTP route the client's own fetch uses): the stored picture, or
+/// `None` on the instance's one `404` (no such picture, or nothing shared with its owner). Any other answer panics.
+pub async fn get_avatar_as(client: &Client, user: [u8; 16], blob: [u8; 32]) -> Option<Vec<u8>> {
+    client
+        .inner()
+        .api()
+        .get_avatar(&user, &blob, crate::features::avatars::MAX_STORED)
+        .await
+        .unwrap_or_else(|e| panic!("GET avatar: status {} code {}", e.status, e.code))
+}
+
+/// `GET /v1/users/{user}/avatar` as `client` (a socket route): `user`'s reference list, CBOR; a `404` is the empty list.
+pub async fn list_avatar_as(client: &Client, user: [u8; 16]) -> Vec<u8> {
+    client
+        .inner()
+        .api()
+        .list_avatar(&user)
+        .await
+        .unwrap_or_else(|e| panic!("GET avatar list: status {} code {}", e.status, e.code))
+}
+
+/// `PUT /v1/channels/{channel}/members/{user}` as `client` (a socket route): adds `user` to a group DM `client` is in.
+pub async fn add_channel_member(client: &Client, channel: crate::state::ChannelId, user: [u8; 16]) {
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "PUT",
+            format!("/v1/channels/{}/members/{}", channel.hex(), hex(&user)),
+            zeroize::Zeroizing::new(Vec::new()),
+            crate::sync::requests::random_idem(),
+        )
+        .await
+        .expect("PUT channel member");
+    assert!(
+        answer.status == 200 || answer.status == 204,
+        "PUT channel member: status {}",
+        answer.status
+    );
 }
 
 /// Waits (at most `within`) until `pred` holds for the client's state, answering that state.

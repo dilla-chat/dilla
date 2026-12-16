@@ -182,6 +182,8 @@
   --overlay-pad: 6px;
   --overlay-margin: 16px;
   --overlay-line-h: 15px;
+  --crop-view: 17.5rem;
+  --crop-gap: 0.75rem;
   --focus-ring: 2px solid var(--accent);
   --duration-toggle: 240ms;
   --duration-track: 200ms;

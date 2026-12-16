@@ -12,6 +12,26 @@ assets	a name of 24 four-byte emoji (96 bytes)	record_cbor
 assets	a name of 24 four-byte emoji (96 bytes)	sig
 assets	a name of 24 four-byte emoji (96 bytes)	signing_bytes
 assets	a name of 24 four-byte emoji (96 bytes)	verify
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	asset_id
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	dsk_pub
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	record_cbor
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	sig
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	signing_bytes
+assets	a profile picture (kind 2, the empty community), the avatar picture blob	verify
+assets	a profile picture, a 64-byte GIF part then a 32-byte PNG still	blob_id
+assets	a profile picture, a 64-byte GIF part then a 32-byte PNG still	open
+assets	a profile picture, a 64-byte GIF part then a 32-byte PNG still	open under the other aad
+assets	a profile picture, a 64-byte GIF part then a 32-byte PNG still	stored
+assets	a server icon (kind 1), the icon picture blob	asset_id
+assets	a server icon (kind 1), the icon picture blob	dsk_pub
+assets	a server icon (kind 1), the icon picture blob	record_cbor
+assets	a server icon (kind 1), the icon picture blob	sig
+assets	a server icon (kind 1), the icon picture blob	signing_bytes
+assets	a server icon (kind 1), the icon picture blob	verify
+assets	a server icon, one 64-byte PNG part	blob_id
+assets	a server icon, one 64-byte PNG part	open
+assets	a server icon, one 64-byte PNG part	open under the other aad
+assets	a server icon, one 64-byte PNG part	stored
 assets	a sound named Tada, the sound blob below	asset_id
 assets	a sound named Tada, the sound blob below	dsk_pub
 assets	a sound named Tada, the sound blob below	record_cbor
@@ -20,18 +40,27 @@ assets	a sound named Tada, the sound blob below	signing_bytes
 assets	a sound named Tada, the sound blob below	verify
 assets	add	cbor
 assets	add	length
+assets	assets reject: a GIF that says it is not animated	error
 assets	assets reject: a name holding a control character	error
 assets	assets reject: a name of 24 scalar values after NFC but 97 raw bytes	error
 assets	assets reject: a name of 25 scalar values	error
 assets	assets reject: a play of v 2	error
 assets	assets reject: a play with a null asset_id	error
-assets	assets reject: a record of asset kind 1	error
+assets	assets reject: a profile-picture remove without a user	error
+assets	assets reject: a record of asset kind 3	error
 assets	assets reject: a record of eleven elements	error
+assets	assets reject: a records answer carrying a sound	error
+assets	assets reject: a records request naming a user twice	error
+assets	assets reject: a records request of 49 users	error
+assets	assets reject: a records request of kind 0	error
+assets	assets reject: a snapshot carrying a profile picture	error
 assets	assets reject: a snapshot of 65 parts	error
 assets	assets reject: a snapshot part 1 of 1	error
 assets	assets reject: a snapshot part of 49 records	error
 assets	assets reject: a snapshot request of two elements	error
+assets	assets reject: a sound remove naming a user	error
 assets	assets reject: a stop with an asset_id	error
+assets	assets reject: an animated picture of 129 x 128	error
 assets	assets reject: an asset_id not derived from its community and blob_id	error
 assets	assets reject: an empty name	error
 assets	assets reject: an envelope of four elements	error
@@ -44,15 +73,21 @@ assets	assets reject: envelope v 2	error
 assets	assets reject: format 1	error
 assets	assets reject: not deterministic CBOR: v in two bytes	error
 assets	assets reject: sig of 63 bytes	error
-assets	assets reject: unknown op 4	error
+assets	assets reject: unknown op 6	error
 assets	binding kind 4	cbor
 assets	binding kind 4	decode
 assets	mls authenticated_data	asset
 assets	mls authenticated_data	play
 assets	play	cbor
 assets	play	class
+assets	records carrying one profile picture	cbor
+assets	records carrying one profile picture	length
+assets	records request for three users	cbor
+assets	records request for three users	length
 assets	remove	cbor
 assets	remove	length
+assets	remove of a profile picture, naming its owner	cbor
+assets	remove of a profile picture, naming its owner	length
 assets	snapshot request	cbor
 assets	snapshot request	length
 assets	sound blob	aad
@@ -78,6 +113,9 @@ attachment	one byte	stored
 envelope	a message body of 16000 bytes	cbor
 envelope	a message body of 16000 bytes	commitment
 envelope	a message body of 16000 bytes	length
+envelope	an avatar record carrying a profile-picture remove	cbor
+envelope	an avatar record carrying a profile-picture remove	commitment
+envelope	an avatar record carrying a profile-picture remove	length
 envelope	delete tombstone	cbor
 envelope	delete tombstone	commitment
 envelope	delete tombstone	length
@@ -184,6 +222,9 @@ rejects	envelope reject: a message body one byte over 16000	decode
 rejects	envelope reject: a reaction carrying an attachment	decode
 rejects	envelope reject: an attachment name one byte over 255	decode
 rejects	envelope reject: an attachment of eight elements	decode
+rejects	envelope reject: an avatar record body one byte over 1024	decode
+rejects	envelope reject: an avatar record whose body is padded	decode
+rejects	envelope reject: an avatar record with a reply_to	decode
 rejects	envelope reject: an edit with no reply_to	decode
 rejects	envelope reject: delete tombstone with a non-empty body	decode
 rejects	envelope reject: eleven attachments	decode

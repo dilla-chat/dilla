@@ -947,6 +947,9 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // Wire 8: each community's snapshot, request and re-announce timers (`assets/snapshot.rs`),
     // additive the same way.
     c.execute_batch(super::assets::snapshot::SNAPSHOT_SCHEMA)?;
+    // Wire 9: profile pictures (`avatars.rs`): owners' lists, held and parked records, the own
+    // record's outbox and delivery, the changes for the caller. Additive the same way.
+    c.execute_batch(super::avatars::AVATARS_SCHEMA)?;
     // The outbox's insertion order (`app_outbox.queue_seq`): additive, no schema bump, no index (a group's outbox
     // is a few rows, found by `app_outbox_by_group`). Older rows keep 0 and sort first.
     if !has_column(c, "app_outbox", "queue_seq")? {

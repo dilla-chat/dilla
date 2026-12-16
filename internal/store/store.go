@@ -82,6 +82,53 @@ type Repository interface {
 	Releases
 	// The soundboard's community blob references — 00065_community_blob_refs.sql
 	CommunityAssets
+	// Profile pictures' user blob references — 00069_user_avatar_refs.sql
+	UserAvatars
+}
+
+// UserAvatarRef is one user's reference to the blob that holds their sealed profile picture, a
+// user_avatar_refs row (00069_user_avatar_refs.sql). ConfirmedAt is nil while it is pending.
+type UserAvatarRef struct {
+	BlobID                 [32]byte
+	UserID, UploaderDevice id.ID
+	Size, CreatedAt        int64
+	ConfirmedAt            *int64
+}
+
+// UserAvatars is the user avatar references (00069_user_avatar_refs.sql). The channel references'
+// queries count them too, as they count CommunityAssets: CountBlobRefs, MarkBlobUnreferenced,
+// ListCollectableBlobs, UserBlobBytes (a deleted account's references excluded), UserReferencesBlob and
+// DeleteAllBlobRefs.
+type UserAvatars interface {
+	// LockUserAvatars holds the user's row until the transaction ends, so an upload's count and insert
+	// cannot interleave with another's: Postgres takes SELECT ... FOR NO KEY UPDATE, and a SQLite write
+	// transaction is exclusive already. It is refused outside a Tx and answers ErrNotFound for an unknown,
+	// deleted or disabled account.
+	LockUserAvatars(ctx context.Context, user id.ID) error
+	// PutUserAvatarRef writes a pending reference inside the caller's transaction and reports whether it
+	// is new; an existing reference, pending or confirmed, is kept as it is.
+	PutUserAvatarRef(ctx context.Context, ref UserAvatarRef) (created bool, err error)
+	// CountUserAvatarRefs counts the user's references, pending and confirmed.
+	CountUserAvatarRefs(ctx context.Context, user id.ID) (int, error)
+	// GetUserAvatarRef answers ErrNotFound when the user holds no reference to the blob.
+	GetUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte) (UserAvatarRef, error)
+	// ConfirmUserAvatarRef is idempotent and answers ErrNotFound when the reference is absent.
+	ConfirmUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte, now int64) error
+	// DeleteUserAvatarRef of an absent reference is not an error.
+	DeleteUserAvatarRef(ctx context.Context, user id.ID, blob [32]byte) error
+	// ListUserAvatarRefs is the user's confirmed references by confirmed_at, then blob_id; withPending
+	// adds the pending ones, first (ordered as if confirmed at 0).
+	ListUserAvatarRefs(ctx context.Context, user id.ID, withPending bool) ([]UserAvatarRef, error)
+	// ListPendingUserAvatarRefs returns at most limit unconfirmed references created strictly before
+	// before, oldest first.
+	ListPendingUserAvatarRefs(ctx context.Context, before int64, limit int32) ([]UserAvatarRef, error)
+	// ListUserAvatarRefsOfGoneUsers returns at most limit references of deleted, disabled or absent
+	// accounts, oldest first.
+	ListUserAvatarRefsOfGoneUsers(ctx context.Context, limit int32) ([]UserAvatarRef, error)
+	// UsersShareCommunityOrDM is the avatar read rule's query: whether requester and owner are both
+	// members of one live community, or both in one live DM in which owner has posted at least once (a
+	// class-0 or legacy upload whose fingerprint names owner). An open DM alone admits nobody.
+	UsersShareCommunityOrDM(ctx context.Context, requester, owner id.ID) (bool, error)
 }
 
 // CommunityBlobRef is one community's reference to a blob of one asset kind (0 sound), the soundboard's

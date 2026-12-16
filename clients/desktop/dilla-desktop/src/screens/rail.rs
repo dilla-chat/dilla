@@ -307,6 +307,7 @@ pub fn render(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let state = model.state;
+    let wid = window.window_handle().window_id();
     // Stops in order: the DMs tile, the `@` tile, then the servers; the "+" tile is the last.
     let count = state.communities.len() + 3;
     let handles = focus_handles("rail-focus", count, window, cx);
@@ -371,8 +372,29 @@ pub fn render(
         let (id, on_pick, on_key) = (c.id, handlers.on_pick.clone(), handlers.on_pick.clone());
         let press: super::shell::Action = Rc::new(move |window, cx| on_key(id, window, cx));
         let (unread, mentions) = counts(state, c.id, model.muted);
+        // Wire 9: the server's icon, once decoded, takes the tile's place of the initials; the fill is only under initials.
+        let icon = crate::screens::avatars::server_icon(wid, c.id, cx);
+        let tile_id = SharedString::from(format!("server-{}", c.id.hex()));
+        // The tile draws its icon by the avatar's rules: the still, and an animated icon's frames while the pointer is over
+        // the tile (never under Reduce Motion).
+        let (drawn, hover) = match &icon {
+            Some(icon) => {
+                let (frames, hover) = dilla_desktop_ui::components::avatar::picture_to_draw(
+                    icon,
+                    &gpui::ElementId::from(tile_id.clone()),
+                    dilla_desktop_ui::components::avatar::Animate::OnHover,
+                    window,
+                    cx,
+                );
+                (Some(frames), hover)
+            }
+            None => (None, None),
+        };
         let tile = div()
-            .id(SharedString::from(format!("server-{}", c.id.hex())))
+            .id(tile_id)
+            .when_some(hover, |tile, hover| {
+                tile.on_hover(dilla_desktop_ui::components::avatar::track_hover(hover))
+            })
             .a11y(Role::Button, item_label(&c.name, unread, mentions))
             .aria_selected(picked)
             .track_focus(&tab_stop(i + 2))
@@ -381,7 +403,9 @@ pub fn render(
             .size(layout::RAIL_TILE)
             // CommunityRail.css: a server is a round tile in `--hover`; the selected one a rounded square in the accent.
             .rounded(if picked { radius::XL } else { radius::PILL })
-            .bg(if picked { color::ACCENT } else { color::HOVER })
+            .when(icon.is_none(), |tile| {
+                tile.bg(if picked { color::ACCENT } else { color::HOVER })
+            })
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
             .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
@@ -390,14 +414,28 @@ pub fn render(
             ))
             .on_click(move |_: &ClickEvent, window, cx| on_pick(id, window, cx))
             .on_key_down(key_handler(stops.clone(), i + 2, press))
-            .child(initials_line(
-                &initials,
-                if picked {
-                    color::ACCENT_INK
-                } else {
-                    color::FG_2
-                },
-            ));
+            .child(match drawn {
+                // A pill's 999px radius is cut to half the tile: the picture's own corners are not clamped.
+                Some(frames) => dilla_desktop_ui::picture::rounded_picture(
+                    gpui::ImageSource::Render(frames),
+                    if picked {
+                        radius::XL
+                    } else {
+                        radius::PILL.min(layout::RAIL_TILE / 2.0)
+                    },
+                    gpui::Pixels::ZERO,
+                    gpui::ObjectFit::Cover,
+                )
+                .into_any_element(),
+                None => initials_line(
+                    &initials,
+                    if picked {
+                        color::ACCENT_INK
+                    } else {
+                        color::FG_2
+                    },
+                ),
+            });
         #[cfg(feature = "automation")]
         let tile = tile.child(crate::automation::focus_probe(
             crate::screens::channel_list::probe_id("rail-server", &c.name),

@@ -872,6 +872,9 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "keys.mute",
     "keys.deafen",
     "voice.pttChord",
+    // Wire 9: the owner's current profile-picture record (`ClientCore::avatar_own_export`), sealed
+    // under K_backup with the rest of the section (ruling R2).
+    "avatar.record",
 ];
 /// Key prefixes that sync: a key is the prefix and at least one more byte.
 /// Each names a channel (`notify.mute.channel.`, `notify.channel.`) or a community (the others) by

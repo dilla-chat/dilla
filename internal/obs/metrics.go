@@ -124,7 +124,7 @@ func NewMetrics(r prometheus.Registerer, g prometheus.Gatherer) *Metrics {
 	m.BlobGCBytes = prometheus.NewCounter(
 		prometheus.CounterOpts{Name: "dilla_blob_gc_bytes_total", Help: "Ciphertext bytes the sweeper reclaimed."})
 	m.BlobRefsExpired = prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: "dilla_blob_refs_expired_total", Help: "Blob references the sweeper dropped, by reason (retention, channel_deleted, pending, history, history_lapsed, community_deleted, community_pending)."},
+		prometheus.CounterOpts{Name: "dilla_blob_refs_expired_total", Help: "Blob references the sweeper dropped, by reason (retention, channel_deleted, pending, history, history_lapsed, community_deleted, community_pending, avatar_pending, avatar_gone)."},
 		[]string{"reason"})
 	m.BlobPurges = prometheus.NewCounter(
 		prometheus.CounterOpts{Name: "dilla_blob_purges_total", Help: "Blobs an instance admin purged."})

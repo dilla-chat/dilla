@@ -807,6 +807,81 @@ impl Api {
             .await
     }
 
+    // ---- wire 9: server icons (kind 1) and profile pictures (protocol/09 § Profile pictures) ----
+
+    /// routes.ts `listIcons`: the raw reference list of kind 1, for the core's `asset_refs_ingest`.
+    pub async fn list_icons(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
+        Ok(self
+            .socket_call::<r::ListIcons>(&[&hex(community)], None, None, true)
+            .await?
+            .body)
+    }
+
+    /// routes.ts `putIcon`: the sealed server icon under its `blob_id`, as a pending reference of kind 1.
+    pub async fn put_icon(
+        &self,
+        community: &[u8; 16],
+        blob: &[u8; 32],
+        stored: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        self.http_call::<r::PutIcon>(&[&hex(community), &hex(blob)], Raw(stored), true)
+            .await
+            .map(|_| ())
+    }
+
+    /// routes.ts `putAvatar`: this account's sealed profile picture under its `blob_id`, as a pending reference.
+    pub async fn put_avatar(&self, blob: &[u8; 32], stored: Vec<u8>) -> Result<(), ApiError> {
+        self.http_call::<r::PutAvatar>(&[&hex(blob)], Raw(stored), true)
+            .await
+            .map(|_| ())
+    }
+
+    /// routes.ts `confirmAvatar`.
+    pub async fn confirm_avatar(&self, blob: &[u8; 32]) -> Result<(), ApiError> {
+        self.http_call::<r::ConfirmAvatar>(&[&hex(blob)], NoBody, true)
+            .await
+    }
+
+    /// routes.ts `deleteAvatar`: `204` also when the reference is already gone.
+    pub async fn delete_avatar(&self, blob: &[u8; 32]) -> Result<(), ApiError> {
+        self.http_call::<r::DeleteAvatar>(&[&hex(blob)], NoBody, true)
+            .await
+    }
+
+    /// routes.ts `listAvatar`: `user`'s raw reference list `[[blob_id, confirmed_ts, created_ts]]`, for the core's
+    /// `avatar_refs_ingest`. A `404` (no picture, not visible to this account, or no such user: one body for all) is
+    /// the empty list.
+    pub async fn list_avatar(&self, user: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
+        let answer = self
+            .socket_call::<r::ListAvatar>(&[&hex(user)], None, None, true)
+            .await?;
+        Ok(if answer.status == 404 {
+            Value::Array(Vec::new()).encode()
+        } else {
+            answer.body
+        })
+    }
+
+    /// routes.ts `getAvatar(.., cap)`: the stored picture of `user`, `None` on 404; a body over `cap` is refused unread.
+    pub async fn get_avatar(
+        &self,
+        user: &[u8; 16],
+        blob: &[u8; 32],
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let reply = self
+            .http_call_bounded::<r::GetAvatar>(
+                &[&hex(user), &hex(blob)],
+                NoBody,
+                true,
+                Some(cap),
+                &[],
+                true,
+            )
+            .await?;
+        Ok((reply.status == 200).then_some(reply.body))
+    }
+
     /// `POST /v1/groups/{id}/message` of an upload the core built outside the outbox (an asset message, a sound play
     /// or stop): the raw answer `[seq, franking_tag, recv_ts]`. Its idempotency key is the body's own (the body names
     /// no message id), and a 429 comes back to the caller (`retry_after_ms`), never waited out here.

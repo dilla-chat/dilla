@@ -32,8 +32,9 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // the reject corpus.
     // Five envelopes, and Part C wave 4's history envelope and opt-in: cbor, length and
     // commitment each; and Task 12's five `sender_limits` rows, `accepted` each, and its type 0
-    // of 16000 bytes (cbor, length and commitment).
-    assert_eq!(run_envelope().cases.len(), 29);
+    // of 16000 bytes (cbor, length and commitment); and wire 9's avatar record (type 9: cbor,
+    // length and commitment).
+    assert_eq!(run_envelope().cases.len(), 32);
     assert_eq!(run_franking().cases.len(), 4);
     assert_eq!(run_sframe().cases.len(), 176);
     assert_eq!(run_identity().cases.len(), 17);
@@ -60,16 +61,20 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // CRYPTO-2's 14 H.264 prefix refusals) and its 7 `sender_rejects`. web-2b task 1 adds
     // envelope.json's four new rejects and attachment.json's six (92 + 4 + 6). Part C wave 4
     // adds envelope.json's history envelope with a `reply_to` and its opt-in that is neither on
-    // nor off (102 + 2). Task 12 adds its message body one byte over 16000 (104 + 1).
+    // nor off (102 + 2). Task 12 adds its message body one byte over 16000 (104 + 1). Wire 9
+    // adds three avatar records: a `reply_to`, a padded body, 1025 bytes (105 + 3).
     // A `>=` here would let a vector-file reject case silently stop being run.
     let rejects = run_rejects();
-    assert_eq!(rejects.cases.len(), 105);
+    assert_eq!(rejects.cases.len(), 108);
     // Wire 8's assets.json (soundboard Task 2): the kind-4 binding (cbor, decode), 3 signed
     // records x 6 fields (record_cbor, asset_id, signing_bytes, dsk_pub, sig, verify), 4 envelopes
     // x 2 (cbor, length), 2 plays x 2 (cbor, class), the sound blob x 4 (stored, blob_id, open,
     // aad), the 2 MLS authenticated_data strings and its 25 rejects, one of them the receiver's
-    // asset_id check (2 + 18 + 8 + 4 + 4 + 2 + 25 = 63).
-    assert_eq!(run_assets().cases.len(), 63);
+    // asset_id check (2 + 18 + 8 + 4 + 4 + 2 + 25 = 63). Wire 9 adds 2 records (a kind-1 icon and
+    // a kind-2 profile picture) x 6, 3 envelopes (a kind-2 remove, op 4, op 5) x 2, 2 picture
+    // blobs x 4 (stored, blob_id, open, open under the other aad) and 9 rejects (63 + 12 + 6 + 8
+    // + 9 = 98).
+    assert_eq!(run_assets().cases.len(), 98);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",
@@ -119,6 +124,18 @@ fn each_suite_reports_the_expected_number_of_cases() {
         ),
         (
             "envelope reject: a message body one byte over 16000",
+            "E_ENVELOPE_LIMIT",
+        ),
+        (
+            "envelope reject: an avatar record with a reply_to",
+            "E_ENVELOPE_SHAPE",
+        ),
+        (
+            "envelope reject: an avatar record whose body is padded",
+            "E_ENVELOPE_SHAPE",
+        ),
+        (
+            "envelope reject: an avatar record body one byte over 1024",
             "E_ENVELOPE_LIMIT",
         ),
         ("attachment reject: blob_id does not match", "E_BLOB_HASH"),

@@ -31,6 +31,7 @@ use dilla_desktop_ui::tokens::{color, font, radius, text};
 
 use super::{Body, Dialogue};
 use crate::router::ServerSection;
+use crate::screens::picture_flow::{self, PictureOwner, Row as PictureRow};
 use crate::screens::server_settings::model;
 use crate::strings::{t, tf};
 
@@ -151,7 +152,7 @@ impl Body {
 
     pub(super) fn overview_section(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let access = self.access();
@@ -161,6 +162,49 @@ impl Body {
             vec![section_header(t("admin.overview.title"), Some(&name)).into_any_element()];
         let mut rows = div().flex().flex_col();
         if access.loaded && access.manage_community {
+            // The icon first: its row, and the crop dialog it opens (spec 2026-12-15; Manage server is what offers Overview).
+            let wid = window.window_handle().window_id();
+            let owner = PictureOwner::Server(self.community);
+            rows = rows.child(
+                SettingsRow::new("server-icon", t("avatar.icon.label"))
+                    .icon(IconName::Image)
+                    .position(GroupPosition::First)
+                    // The picture and its buttons on the label's line, as the sibling rows' controls; a refusal on its
+                    // own line under them, as the name field's (review I2 of avatars Task 8).
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(layout::LABEL_GAP)
+                            .child(
+                                PictureRow {
+                                    drop_id: "server-icon-drop",
+                                    change_id: "server-icon-change",
+                                    remove_id: "server-icon-remove",
+                                    owner,
+                                    name: name.clone(),
+                                    picture: crate::screens::avatars::server_icon(
+                                        wid,
+                                        self.community,
+                                        cx,
+                                    ),
+                                    set: self.state.avatars.icons.contains_key(&self.community),
+                                    step: self
+                                        .state
+                                        .avatars
+                                        .icon_saving
+                                        .get(&self.community)
+                                        .copied(),
+                                }
+                                .controls(wid, cx),
+                            )
+                            .children(
+                                picture_flow::error_of(wid, owner, cx).map(|key| alert(t(key))),
+                            ),
+                    ),
+            );
+            out.extend(picture_flow::dialog(wid, owner, cx));
             let mut field = TextField::new("server-name", t("admin.overview.name"), &self.name)
                 .disabled(draft.busy);
             let refused = !draft.afk_failure && draft.error.is_some();
@@ -181,11 +225,7 @@ impl Body {
                 SettingsRow::new("server-name-row", t("admin.overview.name"))
                     .icon(IconName::Server)
                     .hint(t("admin.overview.hint"))
-                    .position(if access.loaded && access.manage_community {
-                        GroupPosition::First
-                    } else {
-                        GroupPosition::Only
-                    })
+                    .position(GroupPosition::Middle)
                     .child(framed),
             );
         }

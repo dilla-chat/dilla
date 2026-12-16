@@ -206,7 +206,7 @@ pub struct Thumbnail {
 pub const DECODE_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// A GIF's frames and the largest area any of them (or its screen) declares, read from its blocks without decoding.
-fn gif_frames(b: &[u8]) -> Option<(u64, u64)> {
+pub(crate) fn gif_frames(b: &[u8]) -> Option<(u64, u64)> {
     let area = |at: usize| -> Option<u64> {
         let w = u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]);
         let h = u16::from_le_bytes([*b.get(at + 2)?, *b.get(at + 3)?]);
@@ -253,7 +253,7 @@ fn gif_frames(b: &[u8]) -> Option<(u64, u64)> {
 }
 
 /// An animated PNG's frame count (`acTL`), 1 for a still.
-fn png_frames(b: &[u8]) -> u64 {
+pub(crate) fn png_frames(b: &[u8]) -> u64 {
     let mut at = 8;
     while at + 12 <= b.len() {
         let len = u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
@@ -276,7 +276,7 @@ fn png_frames(b: &[u8]) -> u64 {
 }
 
 /// An animated WebP's frame count (`ANMF` chunks), 1 for a still.
-fn webp_frames(b: &[u8]) -> u64 {
+pub(crate) fn webp_frames(b: &[u8]) -> u64 {
     let mut at = 12;
     let mut n = 0u64;
     while at + 8 <= b.len() {

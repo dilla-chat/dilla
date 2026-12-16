@@ -4,6 +4,7 @@
 //! this area's [`super::conversation::banners`] over it.
 
 use dilla_client::Client;
+use dilla_client::features::avatars::FetchPriority;
 use dilla_client::features::dms::home_counts;
 use dilla_client::state::dms::DM_KIND_GROUP;
 use dilla_client::state::dms::{DmSummary, listed_dms};
@@ -131,7 +132,11 @@ pub fn online_count(state: &AppState) -> usize {
 /// The DMs as the list draws them, in the instance's order. Shell.tsx `dmPerson`: a person's row is their avatar with
 /// the online dot over their status message (or "@handle"); a group's the neutral avatar over its members; a person
 /// this account shares no server with has neither a dot nor a sub line.
-pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
+pub fn items(
+    state: &AppState,
+    selected: Option<ChannelId>,
+    picture_of: &mut dyn FnMut(UserId) -> Option<dilla_desktop_ui::components::AvatarPicture>,
+) -> Vec<DmItem> {
     let own = state.account.user_id;
     listed_dms(state)
         .map(|dm| {
@@ -168,6 +173,8 @@ pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
                     presence,
                     group,
                     initials: None,
+                    // A group's avatar is the neutral disc; a person's is their picture.
+                    picture: dm.peer(own).filter(|_| !group).and_then(&mut *picture_of),
                 },
                 active: selected == Some(dm.id),
                 unread: badge.unread,
@@ -319,9 +326,10 @@ pub fn sidebar(
     ctx: &SlotCx,
     selected: Option<ChannelId>,
     menu: DmsMenu,
-    _window: &mut Window,
-    _cx: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let wid = window.window_handle().window_id();
     let online = online_count(&ctx.state);
     let state = ctx.state.clone();
     if let Some(client) = &ctx.client {
@@ -349,7 +357,9 @@ pub fn sidebar(
         ],
         t("shell.dms.empty"),
         t("shell.dms.new"),
-        items(&state, selected),
+        items(&state, selected, &mut |u| {
+            crate::screens::avatars::person_picture(wid, u, false, FetchPriority::Visible, cx)
+        }),
     )
     .live(online > 0)
     .on_select({
@@ -512,7 +522,7 @@ mod tests {
     #[test]
     fn a_dm_row_says_the_handle_and_the_online_count_is_the_peers() {
         let s = world("");
-        let rows = items(&s, Some(ChannelId([5; 16])));
+        let rows = items(&s, Some(ChannelId([5; 16])), &mut |_| None);
         assert_eq!(rows[0].person.sub.as_deref(), Some("@mira"));
         assert!(rows[0].active);
         assert_eq!(online_count(&s), 0);
@@ -520,7 +530,7 @@ mod tests {
         mira_online(&mut online);
         assert_eq!(online_count(&online), 1);
         assert_eq!(
-            items(&online, None)[0].person.presence,
+            items(&online, None, &mut |_| None)[0].person.presence,
             Some(dilla_desktop_ui::components::avatar::Presence::Online)
         );
     }
@@ -531,10 +541,10 @@ mod tests {
     fn a_blocked_pair_dm_leaves_the_list() {
         let mut s = world("");
         mira_online(&mut s);
-        assert_eq!(items(&s, None).len(), 2);
+        assert_eq!(items(&s, None, &mut |_| None).len(), 2);
         assert_eq!(online_count(&s), 1);
         s.blocked.insert(MIRA);
-        let rows = items(&s, None);
+        let rows = items(&s, None, &mut |_| None);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].person.sub.as_deref(),
@@ -544,7 +554,7 @@ mod tests {
         assert_eq!(listed_dms(&s).count(), 1);
         assert_eq!(online_count(&s), 0);
         s.blocked.remove(&MIRA);
-        assert_eq!(items(&s, None).len(), 2);
+        assert_eq!(items(&s, None, &mut |_| None).len(), 2);
     }
 
     /// Part C wave 4 (Task 28): the open DM's switch shows this account's latest opt-in, off without one, and is not

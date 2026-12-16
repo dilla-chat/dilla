@@ -264,10 +264,10 @@ func (h *Readable) post(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, r, "post readable message", server.Errorf(server.CodeForbidden, "missing permission"))
 			return
 		}
-	case EnvHistory, EnvHistoryOptIn:
+	case EnvHistory, EnvHistoryOptIn, EnvAvatarRecord:
 		// protocol/04 § History envelopes: never shown, so never stored in a
 		// readable channel's record; they belong to encrypted groups only.
-		h.fail(w, r, "post readable message", server.Errorf(server.CodeEnvelopeType, "a readable channel stores no history envelope"))
+		h.fail(w, r, "post readable message", server.Errorf(server.CodeEnvelopeType, "a readable channel stores no history envelope or avatar record"))
 		return
 	default:
 		// Fail closed: a type ParseEnvelope learns later is refused here until

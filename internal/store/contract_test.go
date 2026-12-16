@@ -426,6 +426,8 @@ func TestRepositoryEmbedsOnlyThe1aSubInterfaces(t *testing.T) {
 		reflect.TypeOf((*store.Releases)(nil)).Elem(),
 		// The soundboard: 00065_community_blob_refs.sql.
 		reflect.TypeOf((*store.CommunityAssets)(nil)).Elem(),
+		// Profile pictures: 00069_user_avatar_refs.sql.
+		reflect.TypeOf((*store.UserAvatars)(nil)).Elem(),
 	} {
 		for i := range embedded.NumMethod() {
 			want = append(want, embedded.Method(i).Name)

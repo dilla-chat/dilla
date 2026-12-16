@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::a11y::{Accessible, Role};
-use crate::components::avatar::{Avatar, AvatarShape, AvatarSize};
+use crate::components::avatar::{Avatar, AvatarPicture, AvatarShape, AvatarSize};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring, shadow_3};
@@ -68,7 +68,12 @@ pub enum Glyph {
     /// A 24px tile with a 13px icon (a channel, a message, a setting, an action).
     Icon(IconName),
     /// A 24px avatar (a person).
-    Avatar { name: SharedString, bot: bool },
+    Avatar {
+        name: SharedString,
+        bot: bool,
+        /// The person's profile picture, once decoded (a Bot has none).
+        picture: Option<AvatarPicture>,
+    },
 }
 
 /// The item after (`step` 1) or before (`step` -1) the active one in `ids`, wrapping at the ends: the palette's arrows
@@ -302,11 +307,12 @@ impl RenderOnce for ResultRow {
                 .bg(color::HOVER)
                 .child(Icon::new(name).size(px(13.0)).color(color::FG_2))
                 .into_any_element(),
-            Glyph::Avatar { name, bot } => div()
+            Glyph::Avatar { name, bot, picture } => div()
                 .flex_none()
                 .child(
                     Avatar::new((self.id.clone(), "avatar"), name)
                         .size(AvatarSize::Xs)
+                        .picture(picture)
                         .shape(if bot {
                             AvatarShape::Bot
                         } else {

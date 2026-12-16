@@ -29,6 +29,7 @@ export function frameSource(frames, goldens, frame) {
     path.join(frames, frame),
     path.join(frames, `native-${name}-gpui-2x.png`),
     path.join(goldens, `${name}-2x.png`),
+    path.join(goldens, frame),
   ]) {
     if (existsSync(candidate)) return candidate;
   }

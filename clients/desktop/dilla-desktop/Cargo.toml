@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.40"
+version = "0.2.0-alpha.41"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -161,6 +161,7 @@ embed-resource = "3.0.12"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+dilla-desktop-ui = { path = "../dilla-desktop-ui", features = ["probe"] }
 # The slice test and the parity world (tests/support/world.rs) run a real dillad and headless clients, made the way
 # dilla-client's sync tests make them. All already in the lock.
 dilla-core = { path = "../../../core/dilla-core" }

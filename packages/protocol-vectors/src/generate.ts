@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { concat, fromHex, hex } from './bytes.ts';
-import { encodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, HISTORY_MIME, type Envelope, type Attachment, type Preview } from './envelope.ts';
+import { encodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, HISTORY_MIME, base64url, type Envelope, type Attachment, type Preview } from './envelope.ts';
 import { kid, deriveFrameKeys, counter, nonce, encodeSframeHeader, SUITE, encryptFrame, prefixLen, protect, rbspEscape, canonicalizeH264, SframeError, type Codec } from './sframe.ts';
 import { safetyNumber, sas, recoveryKeyBase32, deriveRecoveryKeys, credentialIdentity, sskMessage, dskMessage, sessionPreimage, accountKindMessage, accountKindAttestation } from './identity.ts';
 import { keyFromSeed, sign } from './ed25519.ts';
@@ -10,7 +10,7 @@ import { frameVectors } from './frames.ts';
 import { encode } from './cbor.ts';
 import { attachmentVectors } from './attachment.ts';
 import { botVectors } from './bot.ts';
-import { assetVectors } from './assets.ts';
+import { assetVectors, AssetOp, ASSET_KIND_AVATAR, encodeEnvelope as encodeAssetEnvelope, removeBody } from './assets.ts';
 
 export const VECTORS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'protocol', 'vectors');
 const fill = (n: number, b: number) => new Uint8Array(n).fill(b);
@@ -23,6 +23,15 @@ function historyEnvelope(): Envelope {
     v: 1, msgId: fill(16, 0x51), type: EnvelopeType.History, threadId: null, replyTo: null,
     body: `v1 ${hex(fill(16, 0x52))} ${hex(fill(16, 0x53))} ${hex(fill(16, 0x54))} 2 40 17`,
     attachments: [part(0x55), part(0x58)], previews: [], kf: fill(32, 0x5f),
+  };
+}
+
+/** The type-9 case (wire 9): a DM member's profile-picture remove, `[asset_id, 2, user_id]`, as unpadded base64url. */
+function avatarRecordEnvelope(): Envelope {
+  return {
+    v: 1, msgId: fill(16, 0x81), type: EnvelopeType.AvatarRecord, threadId: null, replyTo: null,
+    body: base64url(encodeAssetEnvelope(AssetOp.Remove, removeBody(fill(16, 0x82), ASSET_KIND_AVATAR, fill(16, 0x83)))),
+    attachments: [], previews: [], kf: fill(32, 0x86),
   };
 }
 
@@ -60,6 +69,8 @@ export async function envelopeVectors() {
     { name: 'a message body of 16000 bytes', envelope: {
       v: 1, msgId: fill(16, 0x71), type: EnvelopeType.Message, threadId: null, replyTo: null,
       body: 'r'.repeat(16000), attachments: [], previews: [], kf: fill(32, 0x76) } },
+    // Wire 9: a DM's avatar record (type 9), an asset envelope op of kind 2 in unpadded base64url.
+    { name: 'an avatar record carrying a profile-picture remove', envelope: avatarRecordEnvelope() },
   ];
   const out = [];
   for (const c of cases) {
@@ -103,6 +114,10 @@ export async function envelopeVectors() {
     rejectCase('a history opt-in that is neither on nor off', { ...rejectBase, type: EnvelopeType.HistoryOptIn, body: 'yes', attachments: [], previews: [] }, 'E_ENVELOPE_SHAPE'),
     // Releases channel (Task 12): a type 0 holds up to the Bot's 16 000 bytes, never more.
     rejectCase('a message body one byte over 16000', { ...rejectBase, body: 'a'.repeat(16001), attachments: [], previews: [] }),
+    // Wire 9: a type 9 names nothing, its body is unpadded base64url of at most 1 024 bytes.
+    rejectCase('an avatar record with a reply_to', { ...avatarRecordEnvelope(), replyTo: fill(16, 0x01) }, 'E_ENVELOPE_SHAPE'),
+    rejectCase('an avatar record whose body is padded', { ...avatarRecordEnvelope(), body: 'Zg==' }, 'E_ENVELOPE_SHAPE'),
+    rejectCase('an avatar record body one byte over 1024', { ...avatarRecordEnvelope(), body: 'A'.repeat(1025) }),
   ];
   // 04 § Envelope limits, the sender rule: [sender_kind, type, body_len, accepted]. A type-0 body
   // over 4000 bytes is accepted only from a Bot (kind 1), up to 16000; an edit stays at 4000.

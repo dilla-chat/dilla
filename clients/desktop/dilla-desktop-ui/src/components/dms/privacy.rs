@@ -90,6 +90,7 @@ pub struct TrustRow {
     tone: TrustTone,
     detail: Option<SharedString>,
     position: GroupPosition,
+    picture: Option<crate::components::avatar::AvatarPicture>,
     control: Vec<AnyElement>,
 }
 
@@ -107,6 +108,7 @@ impl TrustRow {
             tone,
             detail: None,
             position: GroupPosition::Only,
+            picture: None,
             control: Vec::new(),
         }
     }
@@ -120,6 +122,12 @@ impl TrustRow {
 
     pub fn position(mut self, position: GroupPosition) -> Self {
         self.position = position;
+        self
+    }
+
+    /// The contact's profile picture, once decoded.
+    pub fn picture(mut self, picture: Option<crate::components::avatar::AvatarPicture>) -> Self {
+        self.picture = picture;
         self
     }
 }
@@ -157,7 +165,9 @@ impl RenderOnce for TrustRow {
         let avatar = div()
             .flex_none()
             .debug_selector(move || format!("trust-{i}-avatar"))
-            .child(Avatar::new(("trust-avatar", i), self.name.clone()));
+            .child(
+                Avatar::new(("trust-avatar", i), self.name.clone()).picture(self.picture.clone()),
+            );
         // The name and its state: one node, named by the name, described by the state (and its reason, when there is one).
         let description: SharedString = match &self.detail {
             Some(detail) => format!("{}. {detail}", self.state).into(),

@@ -1247,6 +1247,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test voice --locked -- --ignored',
     '    cargo test -p dilla-client --test ring --locked -- --ignored',
     '    cargo test -p dilla-client --test soundboard --locked -- --ignored',
+    '    cargo test -p dilla-client --test avatars --locked -- --ignored',
   ].join('\n'),
   ignoredBot: [
     '- name: Run the ignored tests (Linux, Bot)',

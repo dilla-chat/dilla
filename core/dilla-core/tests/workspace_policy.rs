@@ -32,9 +32,10 @@ fn cargo_config_pins_no_wasip1_runner() {
 fn version_constants_are_the_wire_values() {
     assert_eq!(dilla_core::E2EE_VERSION, 1);
     assert_eq!(dilla_core::MEDIA_VERSION, 1);
-    // 8 since the soundboard (the assets group, kind 4; upload classes 3 to 5); Part C wave 4 made
+    // 9 since profile pictures and server icons (asset kinds 1 and 2); 8 since the soundboard (the
+    // assets group, kind 4; upload classes 3 to 5); Part C wave 4 made
     // it 7 (history envelopes, upload class 2), Bot v2 6.
-    assert_eq!(dilla_core::WIRE_VERSION, 8);
+    assert_eq!(dilla_core::WIRE_VERSION, 9);
     // 2 since 2026-09-24: `public_group_process` grew the applied-proposal list and
     // `committer_updated`, and `validate_key_package` grows `kp_ref`. The wasi ABI is internal to
     // dillad's host, so it moves on a response-shape change while the wire versions stay at 1.

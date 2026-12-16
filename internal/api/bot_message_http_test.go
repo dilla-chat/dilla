@@ -135,13 +135,13 @@ func TestBotSessionNegotiatesWire7(t *testing.T) {
 	if refused := send(); refused.Code != http.StatusUpgradeRequired || errorCode(t, refused) != "E_UPGRADE_REQUIRED" {
 		t.Fatalf("stored wire 5 Bot POST = %d %x, want 426 E_UPGRADE_REQUIRED", refused.Code, refused.Body.Bytes())
 	}
-	current := h.do(t, http.MethodPost, "/v1/sessions/negotiate", token, mustCBOR(t, []any{[]any{uint64(8)}, []any{uint64(1)}, []any{uint64(1)}}))
+	current := h.do(t, http.MethodPost, "/v1/sessions/negotiate", token, mustCBOR(t, []any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}}))
 	if current.Code != http.StatusOK {
-		t.Fatalf("Bot wire 8 negotiation = %d %x, want 200", current.Code, current.Body.Bytes())
+		t.Fatalf("Bot wire 9 negotiation = %d %x, want 200", current.Code, current.Body.Bytes())
 	}
 	var selected []uint64
-	if err := cborx.Unmarshal(current.Body.Bytes(), &selected); err != nil || len(selected) != 3 || selected[0] != 8 {
-		t.Fatalf("Bot negotiated %v (%v), want wire 8", selected, err)
+	if err := cborx.Unmarshal(current.Body.Bytes(), &selected); err != nil || len(selected) != 3 || selected[0] != 9 {
+		t.Fatalf("Bot negotiated %v (%v), want wire 9", selected, err)
 	}
 	if post := send(); post.Code != http.StatusForbidden || errorCode(t, post) != "E_LEAF_NOT_CURRENT" {
 		t.Fatalf("wire 6 Bot POST = %d %x, want the delivery service's current-leaf refusal", post.Code, post.Body.Bytes())

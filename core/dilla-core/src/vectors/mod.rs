@@ -1119,9 +1119,9 @@ pub fn run_attachment() -> SuiteReport {
 /// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check).
 pub fn run_assets() -> SuiteReport {
     use crate::assets::{
-        AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, check_asset_id, decode_op,
-        decode_play, derive_asset_id, encode_op, encode_play, open_sound, record_verifies,
-        seal_sound, signing_bytes,
+        AAD_ASSET_MLS, AAD_AVATAR, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, AssetScope,
+        check_asset_id, decode_op, decode_play, derive_asset_id_in, encode_op, encode_play,
+        open_picture, open_sound, record_verifies_in, seal_picture, seal_sound, signing_bytes_in,
     };
     use crate::mls::{DillaBinding, GroupKind};
     let mut cases = Vec::new();
@@ -1158,7 +1158,11 @@ pub fn run_assets() -> SuiteReport {
 
     for r in doc["records"].as_array().unwrap_or(&Vec::new()) {
         let name = r["name"].as_str().unwrap_or("?");
-        let community = unhex_n::<16>(&text(&r["community_id"]));
+        // Wire 9: a profile picture (kind 2) carries the empty community.
+        let scope = match text(&r["community_id"]).as_str() {
+            "" => AssetScope::User,
+            c => AssetScope::Community(unhex_n::<16>(c)),
+        };
         let decoded = AssetRecord::decode(&unhex(&text(&r["record_cbor"])));
         let seed = unhex_n::<32>(&text(&r["dsk_seed"]));
         let key = ed25519_dalek::SigningKey::from_bytes(&seed);
@@ -1180,7 +1184,7 @@ pub fn run_assets() -> SuiteReport {
             decoded.as_ref().map_or_else(
                 |e| code(*e),
                 |d| {
-                    if derive_asset_id(&community, &d.blob_id) == d.asset_id {
+                    if derive_asset_id_in(&scope, &d.blob_id) == d.asset_id {
                         "derived".to_owned()
                     } else {
                         hex(&d.asset_id)
@@ -1193,7 +1197,7 @@ pub fn run_assets() -> SuiteReport {
             expect_str(&r["signing_bytes"]),
             decoded
                 .as_ref()
-                .map_or_else(|e| code(*e), |d| hex(&signing_bytes(&community, d))),
+                .map_or_else(|e| code(*e), |d| hex(&signing_bytes_in(&scope, d))),
         );
         push(
             "dsk_pub",
@@ -1207,7 +1211,7 @@ pub fn run_assets() -> SuiteReport {
                 |e| code(*e),
                 |d| {
                     use ed25519_dalek::Signer as _;
-                    hex(&key.sign(&signing_bytes(&community, d)).to_bytes())
+                    hex(&key.sign(&signing_bytes_in(&scope, d)).to_bytes())
                 },
             ),
         );
@@ -1215,9 +1219,7 @@ pub fn run_assets() -> SuiteReport {
             "verify",
             "ok",
             match &decoded {
-                Ok(d) if d.sig == sig && record_verifies(&community, d, &dsk_pub) => {
-                    "ok".to_owned()
-                }
+                Ok(d) if d.sig == sig && record_verifies_in(&scope, d, &dsk_pub) => "ok".to_owned(),
                 Ok(_) => code(crate::assets::AssetError::Sig),
                 Err(e) => code(*e),
             },
@@ -1304,6 +1306,51 @@ pub fn run_assets() -> SuiteReport {
         expect_str(&blob["aad"]),
         hex(AAD_SOUND),
     ));
+    // Wire 9: each picture blob seals to its stored bytes and opens under its own aad only.
+    for blob in doc["picture_blobs"].as_array().unwrap_or(&Vec::new()) {
+        let name = blob["name"].as_str().unwrap_or("?");
+        let aad = unhex(&text(&blob["aad"]));
+        let other: &[u8] = if aad == AAD_ICON {
+            AAD_AVATAR
+        } else {
+            AAD_ICON
+        };
+        let key = unhex_n::<32>(&text(&blob["key"]));
+        let nonce = unhex_n::<12>(&text(&blob["nonce"]));
+        let stored = unhex(&text(&blob["stored"]));
+        let blob_id = unhex_n::<32>(&text(&blob["blob_id"]));
+        let size = int(&blob["size"]);
+        let mut push = |field: &'static str, expected: &str, actual: String| {
+            cases.push(CaseReport::compare(name, field, expected, actual));
+        };
+        push(
+            "stored",
+            expect_str(&blob["stored"]),
+            hex(&seal_picture(
+                &aad,
+                &key,
+                &nonce,
+                &unhex(&text(&blob["plain"])),
+            )),
+        );
+        push(
+            "blob_id",
+            expect_str(&blob["blob_id"]),
+            hex(&crate::attachment::blob_id(&stored)),
+        );
+        push(
+            "open",
+            expect_str(&blob["plain"]),
+            open_picture(&aad, &key, &nonce, &blob_id, size, &stored)
+                .map_or_else(code, |p| hex(&p)),
+        );
+        push(
+            "open under the other aad",
+            crate::assets::AssetError::BlobOpen.code(),
+            open_picture(other, &key, &nonce, &blob_id, size, &stored)
+                .map_or_else(code, |p| hex(&p)),
+        );
+    }
     cases.push(CaseReport::compare(
         "mls authenticated_data",
         "asset",

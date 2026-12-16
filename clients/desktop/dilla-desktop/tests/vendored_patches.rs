@@ -371,6 +371,7 @@ impl Render for Members {
                         status: "".into(),
                         color: None,
                         presence: Presence::Online,
+                        picture: None,
                     }],
                 }],
             )

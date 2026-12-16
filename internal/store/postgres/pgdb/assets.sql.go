@@ -31,6 +31,26 @@ func (q *Queries) ConfirmCommunityBlobRef(ctx context.Context, arg ConfirmCommun
 	return result.RowsAffected()
 }
 
+const confirmUserAvatarRef = `-- name: ConfirmUserAvatarRef :execrows
+UPDATE user_avatar_refs SET confirmed_at = COALESCE(user_avatar_refs.confirmed_at, $1::bigint)
+WHERE user_avatar_refs.user_id = $2 AND user_avatar_refs.blob_id = $3
+`
+
+type ConfirmUserAvatarRefParams struct {
+	At     int64
+	UserID id.ID
+	BlobID []byte
+}
+
+// Idempotent: a confirmed reference keeps its first confirmation time.
+func (q *Queries) ConfirmUserAvatarRef(ctx context.Context, arg ConfirmUserAvatarRefParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, confirmUserAvatarRef, arg.At, arg.UserID, arg.BlobID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countCommunityBlobRefs = `-- name: CountCommunityBlobRefs :one
 SELECT COUNT(*) FROM community_blob_refs
 WHERE community_blob_refs.community_id = $1 AND community_blob_refs.kind = $2
@@ -65,6 +85,38 @@ func (q *Queries) CountCommunityRefsOfBlob(ctx context.Context, arg CountCommuni
 	return count, err
 }
 
+const countUserAvatarRefs = `-- name: CountUserAvatarRefs :one
+SELECT COUNT(*) FROM user_avatar_refs WHERE user_avatar_refs.user_id = $1
+`
+
+type CountUserAvatarRefsParams struct {
+	UserID id.ID
+}
+
+// The user's live references, pending and confirmed alike: what the two-reference cap bounds.
+func (q *Queries) CountUserAvatarRefs(ctx context.Context, arg CountUserAvatarRefsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUserAvatarRefs, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countUserAvatarRefsOfBlob = `-- name: CountUserAvatarRefsOfBlob :one
+SELECT COUNT(*) FROM user_avatar_refs WHERE user_avatar_refs.blob_id = $1
+`
+
+type CountUserAvatarRefsOfBlobParams struct {
+	BlobID []byte
+}
+
+// How many users' pictures reference the blob; CountBlobRefs adds it to the channel and community references.
+func (q *Queries) CountUserAvatarRefsOfBlob(ctx context.Context, arg CountUserAvatarRefsOfBlobParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUserAvatarRefsOfBlob, arg.BlobID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAllCommunityBlobRefs = `-- name: DeleteAllCommunityBlobRefs :execrows
 DELETE FROM community_blob_refs WHERE community_blob_refs.blob_id = $1
 `
@@ -76,6 +128,23 @@ type DeleteAllCommunityBlobRefsParams struct {
 // The admin purge removes every community's reference to the blob too (DeleteAllBlobRefs).
 func (q *Queries) DeleteAllCommunityBlobRefs(ctx context.Context, arg DeleteAllCommunityBlobRefsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteAllCommunityBlobRefs, arg.BlobID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteAllUserAvatarRefs = `-- name: DeleteAllUserAvatarRefs :execrows
+DELETE FROM user_avatar_refs WHERE user_avatar_refs.blob_id = $1
+`
+
+type DeleteAllUserAvatarRefsParams struct {
+	BlobID []byte
+}
+
+// The admin purge removes every user's reference to the blob too (DeleteAllBlobRefs).
+func (q *Queries) DeleteAllUserAvatarRefs(ctx context.Context, arg DeleteAllUserAvatarRefsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAllUserAvatarRefs, arg.BlobID)
 	if err != nil {
 		return 0, err
 	}
@@ -94,6 +163,21 @@ type DeleteCommunityBlobRefParams struct {
 
 func (q *Queries) DeleteCommunityBlobRef(ctx context.Context, arg DeleteCommunityBlobRefParams) error {
 	_, err := q.db.ExecContext(ctx, deleteCommunityBlobRef, arg.CommunityID, arg.BlobID)
+	return err
+}
+
+const deleteUserAvatarRef = `-- name: DeleteUserAvatarRef :exec
+DELETE FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = $1 AND user_avatar_refs.blob_id = $2
+`
+
+type DeleteUserAvatarRefParams struct {
+	UserID id.ID
+	BlobID []byte
+}
+
+func (q *Queries) DeleteUserAvatarRef(ctx context.Context, arg DeleteUserAvatarRefParams) error {
+	_, err := q.db.ExecContext(ctx, deleteUserAvatarRef, arg.UserID, arg.BlobID)
 	return err
 }
 
@@ -116,6 +200,31 @@ func (q *Queries) GetCommunityBlobRef(ctx context.Context, arg GetCommunityBlobR
 		&i.CommunityID,
 		&i.Kind,
 		&i.UploaderUser,
+		&i.UploaderDevice,
+		&i.Size,
+		&i.CreatedAt,
+		&i.ConfirmedAt,
+	)
+	return i, err
+}
+
+const getUserAvatarRef = `-- name: GetUserAvatarRef :one
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = $1 AND user_avatar_refs.blob_id = $2
+`
+
+type GetUserAvatarRefParams struct {
+	UserID id.ID
+	BlobID []byte
+}
+
+func (q *Queries) GetUserAvatarRef(ctx context.Context, arg GetUserAvatarRefParams) (UserAvatarRefs, error) {
+	row := q.db.QueryRowContext(ctx, getUserAvatarRef, arg.UserID, arg.BlobID)
+	var i UserAvatarRefs
+	err := row.Scan(
+		&i.BlobID,
+		&i.UserID,
 		&i.UploaderDevice,
 		&i.Size,
 		&i.CreatedAt,
@@ -218,6 +327,48 @@ func (q *Queries) ListCommunityBlobRefsOfDeletedCommunities(ctx context.Context,
 	return items, nil
 }
 
+const listOwnUserAvatarRefs = `-- name: ListOwnUserAvatarRefs :many
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = $1
+ORDER BY COALESCE(user_avatar_refs.confirmed_at, 0), user_avatar_refs.blob_id
+`
+
+type ListOwnUserAvatarRefsParams struct {
+	UserID id.ID
+}
+
+// GET /v1/users/{user_id}/avatar for the owner: the pending references too, first (confirmed_at as 0).
+func (q *Queries) ListOwnUserAvatarRefs(ctx context.Context, arg ListOwnUserAvatarRefsParams) ([]UserAvatarRefs, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnUserAvatarRefs, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserAvatarRefs{}
+	for rows.Next() {
+		var i UserAvatarRefs
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.UserID,
+			&i.UploaderDevice,
+			&i.Size,
+			&i.CreatedAt,
+			&i.ConfirmedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingCommunityBlobRefs = `-- name: ListPendingCommunityBlobRefs :many
 SELECT blob_id, community_id, kind, uploader_user, uploader_device, size, created_at, confirmed_at
 FROM community_blob_refs
@@ -265,6 +416,159 @@ func (q *Queries) ListPendingCommunityBlobRefs(ctx context.Context, arg ListPend
 	return items, nil
 }
 
+const listPendingUserAvatarRefs = `-- name: ListPendingUserAvatarRefs :many
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.confirmed_at IS NULL AND user_avatar_refs.created_at < $1::bigint
+ORDER BY user_avatar_refs.created_at, user_avatar_refs.user_id, user_avatar_refs.blob_id
+LIMIT $2::bigint
+`
+
+type ListPendingUserAvatarRefsParams struct {
+	Before  int64
+	MaxRows int64
+}
+
+// References their owner never confirmed, created strictly before the cutoff, oldest first; the sweeper
+// drops them after blobs.pending_ttl.
+func (q *Queries) ListPendingUserAvatarRefs(ctx context.Context, arg ListPendingUserAvatarRefsParams) ([]UserAvatarRefs, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingUserAvatarRefs, arg.Before, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserAvatarRefs{}
+	for rows.Next() {
+		var i UserAvatarRefs
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.UserID,
+			&i.UploaderDevice,
+			&i.Size,
+			&i.CreatedAt,
+			&i.ConfirmedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserAvatarRefs = `-- name: ListUserAvatarRefs :many
+SELECT blob_id, user_id, uploader_device, size, created_at, confirmed_at
+FROM user_avatar_refs
+WHERE user_avatar_refs.user_id = $1 AND user_avatar_refs.confirmed_at IS NOT NULL
+ORDER BY user_avatar_refs.confirmed_at, user_avatar_refs.blob_id
+`
+
+type ListUserAvatarRefsParams struct {
+	UserID id.ID
+}
+
+// GET /v1/users/{user_id}/avatar for anyone but the owner: the confirmed references, by confirmed_at, then blob_id.
+func (q *Queries) ListUserAvatarRefs(ctx context.Context, arg ListUserAvatarRefsParams) ([]UserAvatarRefs, error) {
+	rows, err := q.db.QueryContext(ctx, listUserAvatarRefs, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserAvatarRefs{}
+	for rows.Next() {
+		var i UserAvatarRefs
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.UserID,
+			&i.UploaderDevice,
+			&i.Size,
+			&i.CreatedAt,
+			&i.ConfirmedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserAvatarRefsOfGoneUsers = `-- name: ListUserAvatarRefsOfGoneUsers :many
+SELECT user_avatar_refs.blob_id, user_avatar_refs.user_id, user_avatar_refs.uploader_device, user_avatar_refs.size,
+       user_avatar_refs.created_at, user_avatar_refs.confirmed_at
+FROM user_avatar_refs
+LEFT JOIN users ON users.id = user_avatar_refs.user_id
+WHERE users.id IS NULL OR users.deleted_at IS NOT NULL OR users.disabled_at IS NOT NULL
+ORDER BY user_avatar_refs.created_at, user_avatar_refs.user_id, user_avatar_refs.blob_id
+LIMIT $1::bigint
+`
+
+type ListUserAvatarRefsOfGoneUsersParams struct {
+	MaxRows int64
+}
+
+// Accounts are tombstoned or disabled, not removed, and user_id has no foreign key: the sweeper drops the
+// references of an account that is deleted, disabled or absent itself.
+func (q *Queries) ListUserAvatarRefsOfGoneUsers(ctx context.Context, arg ListUserAvatarRefsOfGoneUsersParams) ([]UserAvatarRefs, error) {
+	rows, err := q.db.QueryContext(ctx, listUserAvatarRefsOfGoneUsers, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UserAvatarRefs{}
+	for rows.Next() {
+		var i UserAvatarRefs
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.UserID,
+			&i.UploaderDevice,
+			&i.Size,
+			&i.CreatedAt,
+			&i.ConfirmedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockUserAvatars = `-- name: LockUserAvatars :one
+
+SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL AND disabled_at IS NULL FOR NO KEY UPDATE
+`
+
+type LockUserAvatarsParams struct {
+	UserID id.ID
+}
+
+// User avatar references (profile pictures, 00069_user_avatar_refs.sql): a user's reference to the blob
+// that holds their sealed picture. At most two live per user, counted under LockUserAvatars.
+// The user's avatar lock: the upload's count and insert take it first, so two uploads cannot both take the
+// last place. FOR NO KEY UPDATE, as LockCommunity; a deleted or disabled account holds no lock.
+func (q *Queries) LockUserAvatars(ctx context.Context, arg LockUserAvatarsParams) (id.ID, error) {
+	row := q.db.QueryRowContext(ctx, lockUserAvatars, arg.UserID)
+	var id id.ID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const putCommunityBlobRef = `-- name: PutCommunityBlobRef :execrows
 
 INSERT INTO community_blob_refs (blob_id, community_id, kind, uploader_user, uploader_device, size, created_at, confirmed_at)
@@ -303,6 +607,53 @@ func (q *Queries) PutCommunityBlobRef(ctx context.Context, arg PutCommunityBlobR
 	return result.RowsAffected()
 }
 
+const putUserAvatarRef = `-- name: PutUserAvatarRef :execrows
+INSERT INTO user_avatar_refs (blob_id, user_id, uploader_device, size, created_at, confirmed_at)
+VALUES ($1, $2, $3, $4, $5, NULL)
+ON CONFLICT (user_id, blob_id) DO NOTHING
+`
+
+type PutUserAvatarRefParams struct {
+	BlobID         []byte
+	UserID         id.ID
+	UploaderDevice id.ID
+	Size           int64
+	CreatedAt      int64
+}
+
+// A pending reference; a repeat keeps the first row, pending or confirmed. One row is a new reference.
+func (q *Queries) PutUserAvatarRef(ctx context.Context, arg PutUserAvatarRefParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putUserAvatarRef,
+		arg.BlobID,
+		arg.UserID,
+		arg.UploaderDevice,
+		arg.Size,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const userAvatarReferencesBlob = `-- name: UserAvatarReferencesBlob :one
+SELECT COUNT(*) FROM user_avatar_refs
+WHERE user_avatar_refs.blob_id = $1 AND user_avatar_refs.user_id = $2
+`
+
+type UserAvatarReferencesBlobParams struct {
+	BlobID []byte
+	UserID id.ID
+}
+
+// Whether the user's own picture references the blob; UserReferencesBlob adds it to the other references.
+func (q *Queries) UserAvatarReferencesBlob(ctx context.Context, arg UserAvatarReferencesBlobParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, userAvatarReferencesBlob, arg.BlobID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const userCommunityReferencesBlob = `-- name: UserCommunityReferencesBlob :one
 SELECT COUNT(*) FROM community_blob_refs
 WHERE community_blob_refs.blob_id = $1 AND community_blob_refs.uploader_user = $2
@@ -317,6 +668,44 @@ type UserCommunityReferencesBlobParams struct {
 // channel references. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
 func (q *Queries) UserCommunityReferencesBlob(ctx context.Context, arg UserCommunityReferencesBlobParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userCommunityReferencesBlob, arg.BlobID, arg.UserID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const usersShareCommunityOrDM = `-- name: UsersShareCommunityOrDM :one
+SELECT COUNT(*) FROM (
+  SELECT 1 AS shared FROM members mr
+  JOIN members mo ON mo.community_id = mr.community_id
+  JOIN communities c ON c.id = mr.community_id
+  WHERE mr.user_id = $1 AND mo.user_id = $2 AND c.deleted_at IS NULL
+  UNION ALL
+  SELECT 1 AS shared FROM channel_members cr
+  JOIN channel_members co ON co.channel_id = cr.channel_id
+  JOIN channels ch ON ch.id = cr.channel_id
+  WHERE cr.user_id = $1 AND co.user_id = $2
+    AND ch.community_id IS NULL AND ch.deleted_at IS NULL
+    AND EXISTS (SELECT 1 FROM message_fingerprints f
+                WHERE f.channel_id = ch.id AND f.uploader_user = $2
+                  AND (f.class = 0 OR f.class IS NULL))
+  LIMIT 1
+) places
+`
+
+type UsersShareCommunityOrDMParams struct {
+	Requester id.ID
+	Owner     id.ID
+}
+
+// The avatar read rule: 1 when the requester and the owner share a live community (a members row each),
+// or a live DM (a channel_members row each in a channel with no community) in which the owner has posted
+// at least once, else 0. Anyone can open a DM with a known user id, so an open DM alone admits nobody
+// (Jonas, 2026-12-15). A post is a class-0 upload (or a legacy one with no class) whose fingerprint names
+// the owner as the uploading session's user; the fingerprint outlives the ciphertext, so retention does not
+// end the DM's admission. COUNT over a LIMIT 1, so it stops at the first shared place; COUNT, not EXISTS,
+// for the reason GetBlobTombstone gives.
+func (q *Queries) UsersShareCommunityOrDM(ctx context.Context, arg UsersShareCommunityOrDMParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, usersShareCommunityOrDM, arg.Requester, arg.Owner)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

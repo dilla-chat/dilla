@@ -43,6 +43,7 @@ import { sync } from './sync.ts';
 import { restore } from './restore.ts';
 import { sharedHistory } from './sharedHistory.ts';
 import { archive } from './archive.ts';
+import { avatars } from './avatars.ts';
 import { soundboard } from './soundboard.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
@@ -108,6 +109,7 @@ export const en = {
   ...restore,
   ...archive,
   ...sharedHistory,
+  ...avatars,
   ...soundboard,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',

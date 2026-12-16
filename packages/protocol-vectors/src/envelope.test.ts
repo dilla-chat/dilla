@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, senderAllows, EnvelopeType, HISTORY_MIME, type Envelope } from './envelope.ts';
+import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, senderAllows, EnvelopeType, HISTORY_MIME, base64url, isAvatarBody, type Envelope } from './envelope.ts';
 import { encode, decode, type CborValue } from './cbor.ts';
 import { hex, fromHex } from './bytes.ts';
 import { VECTORS_DIR } from './generate.ts';
@@ -165,6 +165,24 @@ describe('envelope', () => {
     expect(() => decodeEnvelope(encodeEnvelope(optIn))).toThrowError(/envelope: shape/);
     expect(() => decodeEnvelope(encodeEnvelope({ ...optIn, body: 'true' }))).toThrowError(/limit exceeded/);
   });
+  it('round trips an avatar record (9) and refuses its wrong shapes (wire 9)', () => {
+    const body = base64url(new Uint8Array([0x83, 0x01, 0x01, 0x83, 0x50, ...new Uint8Array(16).fill(1), 0x02, 0x50, ...new Uint8Array(16).fill(2)]));
+    const avatar: Envelope = { ...sample, type: EnvelopeType.AvatarRecord, replyTo: null, body, attachments: [], previews: [] };
+    expect(decodeEnvelope(encodeEnvelope(avatar))).toEqual(avatar);
+    expect(decodeEnvelope(encodeEnvelope({ ...avatar, body: 'A'.repeat(1024) })).body).toHaveLength(1024);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...avatar, body: 'A'.repeat(1025) }))).toThrowError(/limit exceeded/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...avatar, replyTo: id(2) }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...avatar, threadId: id(2) }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...avatar, attachments: sample.attachments }))).toThrowError(/envelope: shape/);
+    for (const bad of ['', 'Zg==', 'a+b/', 'Zh', 'A', 'Zm9v\nYmFy']) {
+      expect(isAvatarBody(bad), bad).toBe(false);
+      expect(() => decodeEnvelope(encodeEnvelope({ ...avatar, body: bad }))).toThrowError(/envelope: shape/);
+    }
+    // base64url is RFC 4648 § 5 without padding.
+    expect([base64url(new Uint8Array([0x66])), base64url(new Uint8Array([0x66, 0x6f])), base64url(new Uint8Array([0xfb, 0xff, 0xbf]))]).toEqual(['Zg', 'Zm8', '-_-_']);
+    expect(senderAllows(EnvelopeType.AvatarRecord, 1024, 0)).toBe(true);
+    expect(senderAllows(EnvelopeType.AvatarRecord, 1025, 1)).toBe(false);
+  });
   it('refuses an attachment name over 255 bytes and keeps one at 255', () => {
     const at = (name: string): Envelope => ({ ...sample, attachments: [{ ...sample.attachments[0]!, name }] });
     expect(decodeEnvelope(encodeEnvelope(at('n'.repeat(255)))).attachments[0]?.name).toBe('n'.repeat(255));
@@ -198,9 +216,10 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
   };
 
   // Thirteen until Part C wave 4 (Task 22) added a history envelope with a reply_to and an opt-in
-  // that is neither on nor off; sixteen since Task 12 added a message body one byte over 16000.
-  it('drives the sixteen reject cases', () => {
-    expect(file.rejects).toHaveLength(16);
+  // that is neither on nor off; sixteen since Task 12 added a message body one byte over 16000;
+  // nineteen since wire 9 added three avatar records (a reply_to, a padded body, 1025 bytes).
+  it('drives the nineteen reject cases', () => {
+    expect(file.rejects).toHaveLength(19);
   });
 
   for (const c of file.rejects) {

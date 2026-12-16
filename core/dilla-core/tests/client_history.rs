@@ -1462,7 +1462,12 @@ fn send_prepare_refuses_a_malformed_or_misplaced_opt_in() {
             "only a message starts or joins a thread",
         ),
         (request(7, None, "on", &[]), "type is out of range"),
-        (request(9, None, "on", &[]), "type is out of range"),
+        // Wire 9 admits type 9 (a DM's own avatar record) but only with its own body.
+        (
+            request(9, None, "on", &[]),
+            "the body is this device's own avatar record",
+        ),
+        (request(10, None, "on", &[]), "type is out of range"),
     ];
     for (req, detail) in cases {
         let err = me

@@ -18,9 +18,10 @@ use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_NOT_FOUND, E_CORE_STATE, E
 use super::groups::{STATE_ACTIVE, checked};
 use super::{ClientCore, ClientError, schema, wire};
 use crate::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_SOUND, AssetError, AssetMeta, AssetOp, AssetRecord, MAX_DURATION_MS,
-    MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, check_asset_id, decode_op,
-    derive_asset_id, encode_op, name_key, normalise_name, record_verifies, seal_sound,
+    AAD_ASSET_MLS, ASSET_KIND_AVATAR, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetError, AssetMeta,
+    AssetOp, AssetRecord, AssetScope, MAX_DURATION_MS, MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta,
+    UPLOAD_CLASS_ASSET, check_asset_id, decode_op, derive_asset_id, encode_op, name_key,
+    normalise_name, record_verifies, record_verifies_in, seal_sound,
 };
 use crate::cbor::{Encoder, decode_strict};
 use crate::identity::{DeviceList, Kind};
@@ -129,7 +130,7 @@ CREATE TABLE IF NOT EXISTS app_asset_outbox (
 ";
 
 /// One reference of the list: `[blob_id, uploader_user, uploader_device, created_ts, size,
-/// confirmed]` (protocol/09 § Server assets).
+/// confirmed]` (protocol/09 § Server assets), and the kind of the list it came in (`?kind=`).
 struct Reference {
     blob_id: [u8; 32],
     uploader_user: [u8; 16],
@@ -137,9 +138,16 @@ struct Reference {
     created_ts: u64,
     size: u64,
     confirmed: u64,
+    kind: u8,
 }
 
-fn decode_refs(bytes: &[u8]) -> Result<Vec<Reference>, ClientError> {
+/// The community-authored kinds a reference list and the catalog hold: sounds and the icon.
+/// Profile pictures (kind 2) are user-authored and never enter them (`client::avatars`).
+fn catalog_kind(kind: u8) -> bool {
+    kind == ASSET_KIND_SOUND || kind == ASSET_KIND_ICON
+}
+
+fn decode_refs(bytes: &[u8], kind: u8) -> Result<Vec<Reference>, ClientError> {
     decode_strict(bytes, |d| {
         let n = d.array_len()?;
         if n > MAX_REFS {
@@ -155,6 +163,7 @@ fn decode_refs(bytes: &[u8]) -> Result<Vec<Reference>, ClientError> {
                 created_ts: d.uint()?,
                 size: d.uint()?,
                 confirmed: d.uint()?,
+                kind,
             });
         }
         Ok(Some(out))
@@ -222,7 +231,7 @@ enum Outcome {
 /// The key-validity verdict of one list, or of a whole history, for a record (add-time key
 /// validity, protocol/03 § Device list: asset records).
 #[derive(Debug, PartialEq, Eq)]
-enum KeyVerdict {
+pub(super) enum KeyVerdict {
     Valid,
     Invalid,
     /// The list does not name the device: an older version may.
@@ -232,10 +241,11 @@ enum KeyVerdict {
 /// `sig` verifies under the `dsk_pub` some validated version names for `device` with
 /// `added_at <= created_ts`, and no version names it revoked at or before `created_ts`.
 /// Revocation is permanent, so a later version's `revoked_at` decides over an earlier one that had
-/// none: the device's state at `created_ts` is what counts.
-fn key_verdict<'a>(
+/// none: the device's state at `created_ts` is what counts. `scope` is the signature's: a
+/// community's for kinds 0 and 1, the user scope for a profile picture (kind 2).
+pub(super) fn key_verdict<'a>(
     lists: impl IntoIterator<Item = &'a DeviceList>,
-    community: &[u8; 16],
+    scope: &AssetScope,
     record: &AssetRecord,
     created_ts: u64,
 ) -> KeyVerdict {
@@ -247,7 +257,7 @@ fn key_verdict<'a>(
             continue;
         };
         listed = true;
-        if !record_verifies(community, record, &entry.dsk_pub) {
+        if !record_verifies_in(scope, record, &entry.dsk_pub) {
             return KeyVerdict::Invalid;
         }
         if entry.revoked_at.is_some_and(|r| r <= created_ts) {
@@ -283,45 +293,65 @@ fn own_record_refused(
     let Ok(list) = DeviceList::decode(&identity.device_list) else {
         return Ok(false);
     };
-    Ok(key_verdict([&list], community, record, created_ts) == KeyVerdict::Invalid)
+    Ok(key_verdict(
+        [&list],
+        &AssetScope::Community(*community),
+        record,
+        created_ts,
+    ) == KeyVerdict::Invalid)
 }
 
+/// The reference the list holds for `blob_id`, of whichever catalog kind its list was read as.
 fn reference(
     c: &rusqlite::Connection,
     community: &[u8; 16],
     blob_id: &[u8; 32],
 ) -> Result<Option<Reference>, StorageError> {
-    c.query_row(
+    let found = c.query_row(
         "SELECT uploader_user,uploader_device,created_ts,size,confirmed,kind FROM app_asset_refs \
          WHERE community_id=?1 AND blob_id=?2",
         params![community.as_slice(), blob_id.as_slice()],
         |r| {
             Ok((
-                Reference {
-                    blob_id: *blob_id,
-                    uploader_user: r.get(0)?,
-                    uploader_device: r.get(1)?,
-                    created_ts: r.get::<_, i64>(2)? as u64,
-                    size: r.get::<_, i64>(3)? as u64,
-                    confirmed: r.get::<_, i64>(4)? as u64,
-                },
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
             ))
         },
     )
-    .optional()
-    .map(|found| found.and_then(|(r, kind)| (kind == i64::from(ASSET_KIND_SOUND)).then_some(r)))
-    .map_err(Into::into)
+    .optional()?;
+    Ok(
+        found.and_then(|(user, device, created_ts, size, confirmed, kind)| {
+            let kind = u8::try_from(kind).ok().filter(|k| catalog_kind(*k))?;
+            Some(Reference {
+                blob_id: *blob_id,
+                uploader_user: user.try_into().ok()?,
+                uploader_device: device.try_into().ok()?,
+                created_ts: created_ts as u64,
+                size: size as u64,
+                confirmed: confirmed as u64,
+                kind,
+            })
+        }),
+    )
 }
 
-fn count_dropped(c: &rusqlite::Connection) -> Result<(), StorageError> {
+/// Counts one dropped record (or row) in the `asset_dropped` debug counter. Nothing else is
+/// written and nothing is logged.
+pub(super) fn count_dropped(c: &rusqlite::Connection) -> Result<(), StorageError> {
     let held = schema::meta_get(c, ASSET_DROPPED)?
         .and_then(|v| <[u8; 8]>::try_from(v.as_slice()).ok())
         .map_or(0, u64::from_be_bytes);
     schema::meta_put(c, ASSET_DROPPED, &held.saturating_add(1).to_be_bytes())
 }
 
-fn attested_bot(c: &rusqlite::Connection, user: &[u8; 16]) -> Result<bool, StorageError> {
+pub(super) fn attested_bot(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+) -> Result<bool, StorageError> {
     Ok(super::account_kind::attested_kind(c, user)? == Some(Kind::Bot.as_u8()))
 }
 
@@ -376,7 +406,8 @@ fn accept_record(
             Outcome::ParkReference
         });
     };
-    if r.uploader_device != record.uploader_device {
+    // A sound's reference never carries an icon's record, nor the other way round.
+    if r.uploader_device != record.uploader_device || r.kind != record.kind {
         return Ok(Outcome::Dropped);
     }
     if r.confirmed == 0 {
@@ -390,13 +421,14 @@ fn accept_record(
     if attested_bot(c, &r.uploader_user)? {
         return Ok(Outcome::Dropped);
     }
+    let scope = AssetScope::Community(*community);
     let verdict = match history {
-        Some(lists) => match key_verdict(lists, community, record, r.created_ts) {
+        Some(lists) => match key_verdict(lists, &scope, record, r.created_ts) {
             KeyVerdict::Unlisted => KeyVerdict::Invalid,
             v => v,
         },
         None => match super::trust::trusted_list(c, &r.uploader_user)? {
-            Ok(list) => key_verdict([&list], community, record, r.created_ts),
+            Ok(list) => key_verdict([&list], &scope, record, r.created_ts),
             Err(_) => KeyVerdict::Unlisted,
         },
     };
@@ -732,8 +764,40 @@ pub(super) fn apply_row(
             .get(&record.uploader_device)
             .is_some_and(|dsk| record_verifies(community, record, dsk))
     };
+    // Wire 9: the users holding a leaf in this group, for the profile-picture rules
+    // (`client::avatars`): a record arriving here must name one of them as its owner.
+    let member_users: BTreeSet<[u8; 16]> = super::trust::member_devices(group)
+        .into_iter()
+        .map(|(user, _, _)| user)
+        .collect();
+    let via = super::avatars::Via::Assets {
+        members: &member_users,
+        sender_user: *raw.sender.user_id.as_bytes(),
+    };
     u.with_conn(|c| {
         match &op {
+            // Wire 9: a profile picture never enters the catalog (`client::avatars`). An add comes
+            // from its uploader's own device, as every add does.
+            AssetOp::Add(record) if record.kind == ASSET_KIND_AVATAR => {
+                if record.uploader_device == sender_device {
+                    super::avatars::receive(c, record, &via, sender_device, false)?;
+                } else {
+                    count_dropped(c)?;
+                }
+            }
+            AssetOp::Remove {
+                kind: ASSET_KIND_AVATAR,
+                user: Some(user),
+                ..
+            } => super::avatars::remove_hint(c, user, &via)?,
+            AssetOp::RecordsRequest { users, .. } => {
+                super::avatars::on_request(c, community, row.seq, users, &member_users)?;
+            }
+            AssetOp::Records { records } => {
+                for record in records {
+                    super::avatars::receive(c, record, &via, sender_device, true)?;
+                }
+            }
             AssetOp::Add(record) => {
                 // An add comes from its uploader's own device (rule 2).
                 if record.uploader_device != sender_device {
@@ -829,17 +893,22 @@ fn report(
     Ok(e.into_vec())
 }
 
-/// Spec § 4: the catalog holds an accepted entry for every live, confirmed reference of the list
-/// as last read (`snapshot::judged_complete` adds that a list read since the join backs it).
+/// Spec § 4: the catalog holds an accepted entry for every live, confirmed reference of the lists
+/// as last read, sounds and the icon alike (`snapshot::judged_complete` adds that a list read
+/// since the join backs it).
 pub(super) fn complete(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<bool, StorageError> {
     let missing: i64 = c.query_row(
-        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind=?2 \
+        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3) \
          AND r.confirmed<>0 AND NOT EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
-        params![community.as_slice(), i64::from(ASSET_KIND_SOUND)],
+        params![
+            community.as_slice(),
+            i64::from(ASSET_KIND_SOUND),
+            i64::from(ASSET_KIND_ICON)
+        ],
         |r| r.get(0),
     )?;
     Ok(missing == 0)
@@ -904,15 +973,17 @@ fn entry_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<(AssetRecord, [u8; 16
             "asset meta".into(),
         )
     };
-    let meta = decode_meta(&meta).ok_or_else(|| bad(7))?;
+    let kind = r.get::<_, i64>(1)? as u8;
+    let size = r.get::<_, i64>(5)? as u64;
+    let meta = decode_meta(kind, size, &meta).ok_or_else(|| bad(7))?;
     Ok((
         AssetRecord {
             asset_id: r.get(0)?,
-            kind: r.get::<_, i64>(1)? as u8,
+            kind,
             blob_id: r.get(2)?,
             key: r.get(3)?,
             nonce: r.get(4)?,
-            size: r.get::<_, i64>(5)? as u64,
+            size,
             meta,
             uploader_device: r.get(6)?,
             created_ms: r.get::<_, i64>(8)? as u64,
@@ -923,7 +994,15 @@ fn entry_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<(AssetRecord, [u8; 16
     ))
 }
 
-fn decode_meta(bytes: &[u8]) -> Option<AssetMeta> {
+/// A stored entry's meta: a sound's as it always was read, a server icon's with every rule of the
+/// wire (it passed them on the way in). The catalog never holds another kind.
+fn decode_meta(kind: u8, size: u64, bytes: &[u8]) -> Option<AssetMeta> {
+    if kind == ASSET_KIND_ICON {
+        return AssetMeta::decode(kind, size, bytes).ok();
+    }
+    if kind != ASSET_KIND_SOUND {
+        return None;
+    }
     decode_strict(bytes, |d| {
         d.array(4)?;
         Ok(SoundMeta {
@@ -955,8 +1034,51 @@ fn catalog_entries(
     rows.collect::<Result<_, _>>().map_err(Into::into)
 }
 
+/// The catalog entry of the community's current icon: `current_icon` over the kind-1 references
+/// as last read, then the accepted entry naming that blob. `None` while the list names no confirmed
+/// icon, or the catalog holds no entry for the one it names.
+pub(super) fn current_icon_entry(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+) -> Result<Option<AssetRecord>, StorageError> {
+    let refs: Vec<crate::assets::IconRef> = {
+        let mut stmt = c.prepare(
+            "SELECT blob_id,created_ts,confirmed FROM app_asset_refs WHERE community_id=?1 \
+             AND kind=?2",
+        )?;
+        stmt.query_map(
+            params![community.as_slice(), i64::from(ASSET_KIND_ICON)],
+            |r| {
+                Ok(crate::assets::IconRef {
+                    blob_id: r.get(0)?,
+                    created_ts: r.get::<_, i64>(1)?.max(0) as u64,
+                    confirmed: r.get::<_, i64>(2)? != 0,
+                })
+            },
+        )?
+        .collect::<Result<_, _>>()?
+    };
+    let Some(blob_id) = crate::assets::current_icon(&refs) else {
+        return Ok(None);
+    };
+    Ok(c.query_row(
+        &format!(
+            "SELECT {ENTRY_COLUMNS} FROM app_asset_catalog a \
+             WHERE a.community_id=?1 AND a.blob_id=?2 AND a.kind=?3"
+        ),
+        params![
+            community.as_slice(),
+            blob_id.as_slice(),
+            i64::from(ASSET_KIND_ICON)
+        ],
+        entry_record,
+    )
+    .optional()?
+    .map(|(record, _, _)| record))
+}
+
 /// The kind-4 group of `community` this device holds, with its state.
-fn assets_group(
+pub(super) fn assets_group(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<Option<([u8; 16], i64)>, StorageError> {
@@ -971,7 +1093,7 @@ fn assets_group(
 }
 
 impl ClientCore {
-    fn random_asset<const N: usize>(&self) -> Result<[u8; N], ClientError> {
+    pub(super) fn random_asset<const N: usize>(&self) -> Result<[u8; N], ClientError> {
         self.provider
             .rand()
             .random_array::<N>()
@@ -1023,19 +1145,27 @@ impl ClientCore {
         Ok(body)
     }
 
-    /// Stores the community's reference list (`GET …/assets?kind=0`), drops every catalog entry
-    /// whose `blob_id` has no live, confirmed reference in it (spec rule 3), and re-checks the
-    /// parked records against it: one whose reference is still missing or unconfirmed is dropped
-    /// now. Answers `[dropped_asset_ids, needs_history_users, complete]`.
+    /// Stores the community's reference list of `kind` (`GET …/assets?kind=0` for sounds,
+    /// `?kind=1` for the server icon), drops every catalog entry of that kind whose `blob_id` has no
+    /// live, confirmed reference in it (spec rule 3), and re-checks the parked records of that kind
+    /// against it: one whose reference is still missing or unconfirmed is dropped now. The other
+    /// kind's references, entries and parked records are left as they are. Answers
+    /// `[dropped_asset_ids, needs_history_users, complete]`; `complete` needs both kinds' lists read
+    /// since the join, prune or gap. A kind other than 0 or 1 is `E_ASSET_KIND` (profile pictures have
+    /// their own list, `avatar_refs_ingest`).
     pub fn asset_refs_ingest(
         &mut self,
         community: &[u8; 16],
+        kind: u8,
         refs_body: &[u8],
         now_ms: u64,
     ) -> Result<Vec<u8>, ClientError> {
         self.own()?;
         checked("now_ms", now_ms)?;
-        let refs = decode_refs(refs_body)?;
+        if !catalog_kind(kind) {
+            return Err(ClientError::new(AssetError::Kind.code(), ""));
+        }
+        let refs = decode_refs(refs_body, kind)?;
         for r in &refs {
             checked("created_ts", r.created_ts)?;
             checked("size", r.size)?;
@@ -1044,10 +1174,10 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(
-                    "DELETE FROM app_asset_refs WHERE community_id=?1",
-                    [community.as_slice()],
+                    "DELETE FROM app_asset_refs WHERE community_id=?1 AND kind=?2",
+                    params![community.as_slice(), i64::from(kind)],
                 )?;
-                snapshot::mark_list_read(c, community)?;
+                snapshot::mark_list_read(c, community, kind)?;
                 for r in &refs {
                     c.execute(
                         "INSERT OR REPLACE INTO app_asset_refs(community_id,blob_id,kind,uploader_user,\
@@ -1055,7 +1185,7 @@ impl ClientCore {
                         params![
                             community.as_slice(),
                             r.blob_id.as_slice(),
-                            i64::from(ASSET_KIND_SOUND),
+                            i64::from(r.kind),
                             r.uploader_user.as_slice(),
                             r.uploader_device.as_slice(),
                             r.created_ts as i64,
@@ -1066,11 +1196,11 @@ impl ClientCore {
                 }
                 let dropped: Vec<[u8; 16]> = {
                     let mut stmt = c.prepare(
-                        "SELECT a.asset_id FROM app_asset_catalog a WHERE a.community_id=?1 \
+                        "SELECT a.asset_id FROM app_asset_catalog a WHERE a.community_id=?1 AND a.kind=?2 \
                          AND NOT EXISTS (SELECT 1 FROM app_asset_refs r WHERE r.community_id=a.community_id \
                          AND r.blob_id=a.blob_id AND r.kind=a.kind AND r.confirmed<>0) ORDER BY a.accepted_seq",
                     )?;
-                    stmt.query_map([community.as_slice()], |r| r.get(0))?
+                    stmt.query_map(params![community.as_slice(), i64::from(kind)], |r| r.get(0))?
                         .collect::<Result<_, _>>()?
                 };
                 for asset in &dropped {
@@ -1081,7 +1211,9 @@ impl ClientCore {
                 }
                 let mut out = ApplyAssets::default();
                 for (record, arrival) in parked(c, community, None)? {
-                    settle(c, community, &record, arrival, None, true, &mut out)?;
+                    if record.kind == kind {
+                        settle(c, community, &record, arrival, None, true, &mut out)?;
+                    }
                 }
                 report(c, community, &dropped)
             })
@@ -1162,12 +1294,12 @@ impl ClientCore {
             };
             Ok(held
                 .iter()
-                .map(|(r, _, _)| r.meta.sound().name.clone())
+                .filter_map(|(r, _, _)| r.meta.sound().map(|m| m.name.clone()))
                 .chain(
                     unsent
                         .iter()
                         .filter_map(|b| AssetRecord::decode(b).ok())
-                        .map(|r| r.meta.sound().name.clone()),
+                        .filter_map(|r| r.meta.sound().map(|m| m.name.clone())),
                 )
                 .any(|held| name_key(&held) == key))
         })?;
@@ -1336,19 +1468,25 @@ impl ClientCore {
 
     /// Drops this device's catalog entry for `asset_id` and encrypts the remove hint (op 1) into
     /// the community's assets group: `[group_id, upload_body]`. The caller deletes the reference
-    /// first (spec § 3, removing a sound).
+    /// first (spec § 3, removing a sound). `kind` is the entry's, 0 for a sound or 1 for the server
+    /// icon; a profile picture's remove is `avatar_send` (`E_ASSET_KIND` here).
     pub fn asset_send_remove(
         &mut self,
         community: &[u8; 16],
         asset_id: &[u8; 16],
+        kind: u8,
     ) -> Result<Vec<u8>, ClientError> {
         self.own()?;
+        if !catalog_kind(kind) {
+            return Err(ClientError::new(AssetError::Kind.code(), ""));
+        }
         let (community_id, id) = (*community, *asset_id);
         self.assets_upload(
             community,
             &AssetOp::Remove {
                 asset_id: *asset_id,
-                kind: ASSET_KIND_SOUND,
+                kind,
+                user: None,
             },
             move |c| {
                 c.execute(
@@ -1388,11 +1526,15 @@ impl ClientCore {
     /// rule 5).
     pub fn assets_catalog(&self, community: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         let entries = self.read(|c| catalog_entries(c, community))?;
-        let mut seen: Vec<String> = Vec::with_capacity(entries.len());
+        // The sound catalog: a picture's entry (wire 9) is not a sound.
+        let sounds: Vec<_> = entries
+            .iter()
+            .filter_map(|(r, user, ts)| r.meta.sound().map(|m| (r, m, user, ts)))
+            .collect();
+        let mut seen: Vec<String> = Vec::with_capacity(sounds.len());
         let mut e = Encoder::new();
-        e.array(entries.len());
-        for (record, uploader_user, created_ts) in &entries {
-            let meta = record.meta.sound();
+        e.array(sounds.len());
+        for (record, meta, uploader_user, created_ts) in sounds {
             let key = name_key(&meta.name);
             let earlier = seen.iter().filter(|k| **k == key).count() as u64;
             seen.push(key);
@@ -1415,7 +1557,7 @@ impl ClientCore {
     /// Encrypts `op` into the community's assets group as class 5, running `in_unit` in the same
     /// unit: `[group_id, upload_body]`. Refused while the group is not active, while a commit or a
     /// proposal is pending (as a text send is), and by the send gate (`trust::send_block`).
-    fn assets_upload(
+    pub(super) fn assets_upload(
         &mut self,
         community: &[u8; 16],
         op: &AssetOp,

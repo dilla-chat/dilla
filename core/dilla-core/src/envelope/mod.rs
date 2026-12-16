@@ -25,6 +25,9 @@ pub const MAX_BODY_SHORT: usize = 32;
 pub const MAX_BODY_HISTORY: usize = 160;
 /// `body` limit for type 8, the history opt-in: `"on"` or `"off"`.
 pub const MAX_BODY_OPT_IN: usize = 3;
+/// `body` limit for type 9, a DM's avatar record: the unpadded base64url of an asset envelope op 0
+/// or 1 of kind 2 (protocol/04 § History envelopes).
+pub const MAX_BODY_AVATAR: usize = 1_024;
 /// The `mime` of every part a type 7 carries; its `name` is `""` and it has no `w`, `h` or `thumb`.
 pub const HISTORY_MIME: &str = "application/vnd.dilla.history";
 /// interfaces.md §2.8 (R6, R32): the tightened envelope limits. One maximal attachment is
@@ -70,6 +73,10 @@ pub enum EnvelopeType {
     /// Part C wave 4: a DM member's history opt-in, `"on"` or `"off"`. Never shown, counted or
     /// folded; the latest per user counts (`ClientCore::history_opt_ins`).
     HistoryOptIn = 8,
+    /// Wire 9: a DM member's profile-picture record, the asset envelope's op 0 add or op 1 remove
+    /// of kind 2 (`crate::assets`), unpadded base64url in `body`. Never shown, counted or folded;
+    /// uploaded as class 1.
+    AvatarRecord = 9,
 }
 
 impl EnvelopeType {
@@ -88,13 +95,14 @@ impl EnvelopeType {
             6 => Self::Unpin,
             7 => Self::History,
             8 => Self::HistoryOptIn,
+            9 => Self::AvatarRecord,
             _ => return Err(ProtocolError::EnvelopeType),
         })
     }
 
     /// 16 000 bytes for a message (more than 4 000 only from a Bot: `sender_allows`), 4 000 for an
-    /// edit, 32 for a reaction, 0 for a tombstone or a pin, 160 for a history envelope and 3 for an
-    /// opt-in.
+    /// edit, 32 for a reaction, 0 for a tombstone or a pin, 160 for a history envelope, 3 for an
+    /// opt-in and 1 024 for an avatar record.
     pub const fn body_limit(self) -> usize {
         match self {
             Self::Message => MAX_BODY_BOT,
@@ -103,6 +111,7 @@ impl EnvelopeType {
             Self::Delete | Self::Pin | Self::Unpin => 0,
             Self::History => MAX_BODY_HISTORY,
             Self::HistoryOptIn => MAX_BODY_OPT_IN,
+            Self::AvatarRecord => MAX_BODY_AVATAR,
         }
     }
 
@@ -133,6 +142,23 @@ pub fn sender_allows(ty: EnvelopeType, body_len: usize, kind: crate::identity::K
         _ => ty.body_limit(),
     };
     body_len <= limit
+}
+
+/// A type-9 body: non-empty, unpadded base64url (RFC 4648 § 5) whose unused bits are zero, so it
+/// is the one encoding of the bytes it carries.
+fn avatar_body_shaped(body: &str) -> bool {
+    use base64::Engine as _;
+    !body.is_empty()
+        && base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(body)
+            .is_ok_and(|b| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) == body)
+}
+
+/// The body of a type-9 envelope: the unpadded base64url of `encode_op(op)`, `op` an add or a
+/// remove of kind 2.
+pub fn avatar_body(op_cbor: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(op_cbor)
 }
 
 /// The body of a type-7 envelope, protocol/04 § Envelope:
@@ -576,6 +602,15 @@ impl Envelope {
                     })
                     && HistoryBody::parse(&self.body).is_ok()
             }
+            // Wire 9: a type 9 names nothing, carries nothing, and its body is non-empty
+            // canonical unpadded base64url (what it decodes to is the receiver's asset rule).
+            EnvelopeType::AvatarRecord => {
+                self.reply_to.is_none()
+                    && self.thread_id.is_none()
+                    && self.attachments.is_empty()
+                    && self.previews.is_empty()
+                    && avatar_body_shaped(&self.body)
+            }
             _ => {
                 self.reply_to.is_none()
                     && self.thread_id.is_none()
@@ -734,9 +769,9 @@ mod tests {
         let cases = doc["cases"].as_array().expect("cases");
         assert_eq!(
             cases.len(),
-            8,
-            "envelope.json carries five cases, Part C wave 4's history envelope and opt-in, and \
-             the Releases channel's type 0 of 16000 bytes"
+            9,
+            "envelope.json carries five cases, Part C wave 4's history envelope and opt-in, \
+             the Releases channel's type 0 of 16000 bytes and wire 9's avatar record"
         );
         for case in cases {
             let name = case["name"].as_str().expect("name");
@@ -813,7 +848,7 @@ mod tests {
             bytes[19], 0x00,
             "the type element must be where this test expects it"
         );
-        bytes[19] = 0x09;
+        bytes[19] = 0x0a;
         assert_eq!(Envelope::decode(&bytes), Err(ProtocolError::EnvelopeType));
 
         // trailing bytes
@@ -930,7 +965,7 @@ mod tests {
         for t in [EnvelopeType::Delete, EnvelopeType::Pin, EnvelopeType::Unpin] {
             assert_eq!(t.body_limit(), 0);
         }
-        assert_eq!(EnvelopeType::from_u64(9), Err(ProtocolError::EnvelopeType));
+        assert_eq!(EnvelopeType::from_u64(10), Err(ProtocolError::EnvelopeType));
     }
 
     fn sample_attachment() -> Attachment {
@@ -1141,13 +1176,14 @@ mod tests {
 
     /// envelope.json's rejects: interfaces.md §2.8's nine limit cases (with the tombstone),
     /// web-2b task 1's four (L-CORE-30) and Part C wave 4's two (a history envelope with a
-    /// `reply_to`, an opt-in that is neither on nor off) and Task 12's message body one byte over
-    /// 16 000, each refused with the code the file names.
+    /// `reply_to`, an opt-in that is neither on nor off), Task 12's message body one byte over
+    /// 16 000 and wire 9's three avatar records (a body over 1024 bytes, a padded body, a
+    /// `reply_to`), each refused with the code the file names.
     #[test]
     fn every_vector_reject_is_refused_with_its_own_code() {
         let doc: serde_json::Value = serde_json::from_str(ENVELOPE_JSON).expect("envelope.json");
         let rejects = doc["rejects"].as_array().expect("rejects array");
-        assert_eq!(rejects.len(), 16);
+        assert_eq!(rejects.len(), 19);
         let mut by_code = std::collections::BTreeMap::<String, usize>::new();
         for case in rejects {
             let name = case["name"].as_str().expect("name");
@@ -1157,8 +1193,8 @@ mod tests {
             assert_eq!(err.code(), want, "{name}");
             *by_code.entry(want.to_owned()).or_default() += 1;
         }
-        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&11));
-        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&5));
+        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&12));
+        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&7));
     }
 
     /// A derived `Debug` prints `k_f`, the attachment key and nonce, the thumbnail, the preview
@@ -1400,11 +1436,79 @@ mod tests {
         env
     }
 
+    /// Wire 9: a type 9 carries an asset envelope op of kind 2 as unpadded base64url, names
+    /// nothing and carries no files; its body is at most 1 024 bytes.
+    #[test]
+    fn an_avatar_record_envelope_has_its_shape() {
+        use crate::assets::{AssetOp, decode_op, encode_op};
+        assert_eq!(EnvelopeType::from_u64(9), Ok(EnvelopeType::AvatarRecord));
+        assert_eq!(EnvelopeType::AvatarRecord.body_limit(), MAX_BODY_AVATAR);
+        assert_eq!(MAX_BODY_AVATAR, 1_024);
+        assert!(!EnvelopeType::AvatarRecord.folds());
+        let op = AssetOp::Remove {
+            asset_id: [1; 16],
+            kind: 2,
+            user: Some([2; 16]),
+        };
+        let mut env = base();
+        env.kind = EnvelopeType::AvatarRecord;
+        env.body = avatar_body(&encode_op(&op));
+        assert_eq!(env.validate(), Ok(()));
+        let bytes = env.encode().expect("a type 9 encodes");
+        assert_eq!(Envelope::decode(&bytes), Ok(env.clone()));
+        use base64::Engine as _;
+        let carried = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&env.body)
+            .expect("base64url");
+        assert_eq!(decode_op(&carried), Ok(op));
+
+        let refused = |f: &dyn Fn(&mut Envelope)| {
+            let mut e = env.clone();
+            f(&mut e);
+            e.validate()
+        };
+        assert_eq!(
+            refused(&|e| e.reply_to = Some(MsgId::from_bytes([3; 16]))),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(
+            refused(&|e| e.thread_id = Some(MsgId::from_bytes([3; 16]))),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(
+            refused(&|e| e.attachments = vec![history_part()]),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(
+            refused(&|e| e.body = String::new()),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(
+            refused(&|e| e.body.push('=')),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(
+            refused(&|e| e.body = "a+b/".into()),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        // "Zh" carries "f" with non-zero unused bits: not the one encoding.
+        assert_eq!(
+            refused(&|e| e.body = "Zh".into()),
+            Err(ProtocolError::EnvelopeShape)
+        );
+        assert_eq!(refused(&|e| e.body = "Zg".into()), Ok(()));
+        assert_eq!(refused(&|e| e.body = "A".repeat(MAX_BODY_AVATAR)), Ok(()));
+        assert_eq!(
+            refused(&|e| e.body = "A".repeat(MAX_BODY_AVATAR + 4)),
+            Err(ProtocolError::EnvelopeLimit)
+        );
+    }
+
     #[test]
     fn the_history_types_are_seven_and_eight_with_their_limits() {
         assert_eq!(EnvelopeType::from_u64(7), Ok(EnvelopeType::History));
         assert_eq!(EnvelopeType::from_u64(8), Ok(EnvelopeType::HistoryOptIn));
-        assert_eq!(EnvelopeType::from_u64(9), Err(ProtocolError::EnvelopeType));
+        assert_eq!(EnvelopeType::from_u64(10), Err(ProtocolError::EnvelopeType));
         assert_eq!(EnvelopeType::History.body_limit(), MAX_BODY_HISTORY);
         assert_eq!(MAX_BODY_HISTORY, 160);
         assert_eq!(EnvelopeType::HistoryOptIn.body_limit(), MAX_BODY_OPT_IN);
@@ -1423,6 +1527,7 @@ mod tests {
             EnvelopeType::Pin,
             EnvelopeType::Unpin,
             EnvelopeType::HistoryOptIn,
+            EnvelopeType::AvatarRecord,
         ] {
             assert_eq!(kind.upload_class(), 1, "{kind:?}");
         }

@@ -9,6 +9,7 @@ use std::fmt;
 
 pub mod account;
 pub mod attachments;
+pub mod avatars;
 pub mod bot;
 pub mod bot_admin;
 pub mod channels;
@@ -210,6 +211,8 @@ pub struct AppState {
     pub voice_prefs: voice_prefs::VoicePrefsState,
     /// The soundboard plan's slice (Task 8): the catalogs, who is playing, the press notice and the volume.
     pub soundboard: soundboard::SoundboardState,
+    /// Wire 9: profile pictures and server icons (`features::avatars`).
+    pub avatars: avatars::AvatarState,
     /// Task 20 (commands, private results, polls, reminders).
     pub bot: bot::BotState,
     /// Task 21 (Bot admin and music).

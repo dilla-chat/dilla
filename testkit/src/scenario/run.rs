@@ -1569,6 +1569,7 @@ impl Runner {
         let hint = encode_op(&AssetOp::Remove {
             asset_id,
             kind: ASSET_KIND_SOUND,
+            user: None,
         });
         self.with_client(client, |c, ds| {
             c.send_raw(ds, &id, &hint, AAD_ASSET_MLS, 5).map(|_| ())
@@ -1702,6 +1703,8 @@ impl Runner {
                             k.retain(|_, r| refs.iter().any(|x| x.blob_id == r.blob_id));
                         }
                     }
+                    // Profile-picture records (wire 9) are not part of a sound catalog.
+                    AssetOp::RecordsRequest { .. } | AssetOp::Records { .. } => {}
                     AssetOp::Request { for_device } => {
                         let own = *self.device_of(name)?.as_bytes();
                         let records: Vec<AssetRecord> = self
@@ -1764,9 +1767,7 @@ impl Runner {
             .get(&(name.to_owned(), group.to_vec()))
             .map(|k| {
                 k.values()
-                    .map(|r| match &r.meta {
-                        AssetMeta::Sound(m) => m.name.clone(),
-                    })
+                    .filter_map(|r| r.meta.sound().map(|m| m.name.clone()))
                     .collect()
             })
             .unwrap_or_default()

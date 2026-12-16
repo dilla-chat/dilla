@@ -15,7 +15,9 @@ use gpui::{
 };
 
 use crate::a11y::{Accessible, Role};
-use crate::components::avatar::{Avatar, AvatarShape, AvatarSize, Presence, colour_of};
+use crate::components::avatar::{
+    Animate, Avatar, AvatarPicture, AvatarShape, AvatarSize, Presence, colour_of,
+};
 use crate::components::dialog::{TrapNext, TrapPrevious, trap_tab};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -46,6 +48,8 @@ pub struct ListMember {
     /// The top coloured role's 0xRRGGBB, when it has one.
     pub color: Option<u32>,
     pub presence: Presence,
+    /// The member's profile picture, once decoded (a Bot has none).
+    pub picture: Option<AvatarPicture>,
 }
 
 /// One section (MemberList.tsx `MemberListGroup`).
@@ -105,6 +109,15 @@ pub fn grayscale(c: Hsla, amount: f32) -> Hsla {
     let g = (0.2126 - 0.2126 * s) * c.r + (0.7152 + 0.2848 * s) * c.g + (0.0722 - 0.0722 * s) * c.b;
     let b = (0.2126 - 0.2126 * s) * c.r + (0.7152 - 0.7152 * s) * c.g + (0.0722 + 0.9278 * s) * c.b;
     Rgba { r, g, b, a: c.a }.into()
+}
+
+/// The picture a member row draws: an offline row's is desaturated like its fill (`filter: grayscale(0.7)`), an online
+/// row's is as it is.
+pub fn row_picture(
+    picture: Option<&super::avatar::AvatarPicture>,
+    offline: bool,
+) -> Option<super::avatar::AvatarPicture> {
+    picture.map(|p| if offline { p.offline() } else { p.clone() })
 }
 
 type OnId = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -349,7 +362,8 @@ fn row(
                 } else {
                     AvatarShape::Circle
                 })
-                .presence(m.presence);
+                .presence(m.presence)
+                .picture(row_picture(m.picture.as_ref(), dim));
             // MemberList.css: an offline row's avatar is desaturated, `filter: grayscale(0.7)`.
             if dim && !m.is_bot {
                 let (h, s, l) = colour_of(&m.name);
@@ -688,6 +702,7 @@ pub struct ProfileCard {
     on_action: Option<OnId>,
     on_close: Option<(SharedString, OnClose)>,
     focus: Option<(FocusHandle, Vec<FocusHandle>)>,
+    picture: Option<AvatarPicture>,
 }
 
 impl ProfileCard {
@@ -713,7 +728,14 @@ impl ProfileCard {
             on_action: None,
             on_close: None,
             focus: None,
+            picture: None,
         }
+    }
+
+    /// The person's profile picture, once decoded; an animated one plays in the card.
+    pub fn picture(mut self, picture: Option<AvatarPicture>) -> Self {
+        self.picture = picture;
+        self
     }
 
     pub fn bio(mut self, bio: impl Into<SharedString>) -> Self {
@@ -894,6 +916,8 @@ impl RenderOnce for ProfileCard {
                     ring(self.is_bot).child(
                         Avatar::new("profile-avatar", self.name.clone())
                             .size(AvatarSize::Card)
+                            .picture(self.picture.clone())
+                            .animate(Animate::Always)
                             .shape(if self.is_bot {
                                 AvatarShape::Bot
                             } else {
@@ -1127,6 +1151,28 @@ impl RenderOnce for ProfileCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An offline row draws the desaturated still (and no animation); an online row draws the picture as it is; a row with
+    /// no picture draws none.
+    #[gpui::test]
+    fn an_offline_row_draws_the_desaturated_picture(cx: &mut gpui::TestAppContext) {
+        use super::super::avatar::Lazy;
+        use std::sync::Arc;
+        let colour = crate::picture::testing::decoded(cx, 4, 4);
+        let gray = crate::picture::testing::decoded(cx, 5, 5);
+        let (frames, g) = (colour.clone(), gray.clone());
+        let picture = AvatarPicture {
+            animation: Some(Lazy::new(move || Some(frames.clone()))),
+            offline: Some(Lazy::new(move || Some(g.clone()))),
+            ..AvatarPicture::new(colour.clone())
+        };
+        let online = row_picture(Some(&picture), false).expect("picture");
+        assert!(Arc::ptr_eq(&online.still, &colour) && online.animation.is_some());
+        let offline = row_picture(Some(&picture), true).expect("picture");
+        assert!(Arc::ptr_eq(&offline.still, &gray), "the gray still");
+        assert!(offline.animation.is_none(), "an offline row does not play");
+        assert!(row_picture(None, true).is_none());
+    }
 
     #[test]
     fn a_role_colour_is_drawn_only_while_it_keeps_4_5_to_1() {

@@ -9,6 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::components::avatar::AvatarPicture;
 use crate::components::{Avatar, AvatarSize};
 use crate::text::line;
 use crate::tokens::{color, font, text};
@@ -54,6 +55,7 @@ pub struct ReplyLine {
     author: SharedString,
     text: SharedString,
     state: ReplyState,
+    picture: Option<AvatarPicture>,
     on_jump: Option<Jump>,
 }
 
@@ -70,8 +72,15 @@ impl ReplyLine {
             author: author.into(),
             text: text.into(),
             state,
+            picture: None,
             on_jump: None,
         }
+    }
+
+    /// The author's profile picture, once decoded.
+    pub fn picture(mut self, picture: Option<AvatarPicture>) -> Self {
+        self.picture = picture;
+        self
     }
 
     /// The line is a button that jumps to the original (a held or deleted original only).
@@ -102,7 +111,11 @@ impl RenderOnce for ReplyLine {
                 .gap(px(GAP))
                 .min_w_0()
                 .overflow_hidden()
-                .child(Avatar::new("reply-avatar", self.author.clone()).size(AvatarSize::Mini))
+                .child(
+                    Avatar::new("reply-avatar", self.author.clone())
+                        .size(AvatarSize::Mini)
+                        .picture(self.picture.clone()),
+                )
                 .child(
                     line(self.author.clone(), size, lh, color::FG_STRONG)
                         .weight(font::WEIGHT_DISPLAY),
