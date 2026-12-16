@@ -875,6 +875,8 @@ fn the_own_screen_tile_shows_the_local_share(cx: &mut TestAppContext) {
         ..sent_frame(64, 36, 1)
     };
     area(cx, |ui| {
+        // The share runs at the default quality, 1080p.
+        ui.set_test_own_setting(dilla_media::ShareOptions::default());
         ui.set_test_local_videos(
             [(dilla_media::ShareKind::Screen, scaled)]
                 .into_iter()
@@ -894,9 +896,11 @@ fn the_own_screen_tile_shows_the_local_share(cx: &mut TestAppContext) {
         "the image is the self-view frame's size"
     );
     assert_eq!(
-        area(cx, |ui| ui.stat_height_for_tests(&key)),
+        cx.update(|window, cx| voice::share_badge(voice::wid(window), &key, cx))
+            .and_then(|b| b.setting)
+            .map(|q| q.height),
         Some(1080),
-        "the tile's stat says the height that is sent, not the scaled one"
+        "the tile's badge says the height that is sent, not the scaled one"
     );
 
     // The share stops: the state no longer shares and the tap holds nothing.
@@ -2498,7 +2502,11 @@ fn one_press_on_the_bar_label_stops_the_share_in_the_bar(cx: &mut TestAppContext
 fn a_press_let_go_outside_the_bar_label_stops_nothing(cx: &mut TestAppContext) {
     let cx = sharing_host(cx);
     let label = cx.debug_bounds("voice-share").expect("the label part");
-    cx.simulate_mouse_down(label.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(
+        label.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     let away = gpui::point(label.center().x, label.top() - gpui::px(80.0));
     cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
     cx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -2549,13 +2557,21 @@ fn add_sound_keeps_your_share_open_through_its_press(cx: &mut TestAppContext) {
     let add = cx
         .debug_bounds("voice-tile-add-sound")
         .expect("Add sound on the own share tile");
-    cx.simulate_mouse_down(add.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(
+        add.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     assert_eq!(
         area(cx, |ui| ui.your_share),
         Some(voice::YourShareAt::Bar),
         "open through the press"
     );
-    cx.simulate_mouse_up(add.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(
+        add.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     redraw(cx);
     assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
 }
@@ -2798,7 +2814,6 @@ fn the_quality_menu_draws_the_share_options(cx: &mut TestAppContext) {
     for name in ["Your share", "1080p", "30 fps", "Stop sharing", "Change"] {
         assert!(names.iter().any(|(n, _, _)| n == name), "{name}: {names:?}");
     }
-    assert_eq!(voice::frame_stat(1080, 30), "1080p · 30 fps");
 }
 
 /// KDE share picker plan, Task 2 (the old client's VoiceToolbar popover), share flow: "Your share" hangs at the Share
@@ -5363,6 +5378,60 @@ fn native_voice_screen_tile() {
     );
 }
 
+// Share quality badge Task 2: one GPUI-only golden per badge state, over Sam's shared screen in the group call (the
+// setting; the setting with a lower live value; an older sharer's live value only) and over this device's own share (the
+// setting only). Their goldens are made with the share flow's screenshot task (Task 5): `DILLA_PARITY_BLESS=1`, then
+// looked at by eye, and the ignores go.
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_badge_setting() {
+    shoot_group(
+        "share-badge-setting",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam 1080p60"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_badge_lower() {
+    shoot_group(
+        "share-badge-lower",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam 1080p60/720p15"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_badge_live_only() {
+    shoot_group(
+        "share-badge-live-only",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam /720p15"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_badge_own() {
+    shoot_fixture(
+        "share-no-sound",
+        "share-badge-own",
+        &["share ada test-pattern", "quality ada 1080p60"],
+    );
+}
+
 /// RV-3 (CallStage stories `Paused`): the call is paused by Mira's changed identity (`RefusedEpoch::Pause`). The stage
 /// says `voice.paused` with the comparison in CallStage's pause notice (the pause glyph, the `--warn` edge), and no tile
 /// shows media: Sam's screen tile and Mira's camera frame are gone and nobody speaks, while every person tile stays.
@@ -7489,4 +7558,193 @@ mod overlay_window {
         cx.update(windows::release_all);
         drop(media);
     }
+}
+
+// ---- Share quality badge Task 2: the badge on a screen share's tile ------------------------------------------------
+
+fn screen_stream(i: u8) -> dilla_media::StreamKey {
+    dilla_media::StreamKey {
+        device: DeviceId([100 + i; 16]).hex(),
+        kind: dilla_media::ShareKind::Screen,
+    }
+}
+
+fn quality(height: u16, fps: u8) -> voice::frames::ShareQuality {
+    voice::frames::ShareQuality { height, fps }
+}
+
+/// Whether the tile `id` (`voice-tile-{device}-screen`, `dm-tile-{device}-screen`) draws its badge.
+fn badge_drawn(cx: &mut VisualTestContext, id: String) -> bool {
+    cx.debug_bounds(selector(format!("{id}-badge"))).is_some()
+}
+
+fn person_name(cx: &mut VisualTestContext, i: u8) -> String {
+    area(cx, |ui| {
+        voice::name_of(&ui.state, Some(&channel()), UserId([i; 16]))
+    })
+}
+
+fn names(cx: &mut VisualTestContext) -> Vec<String> {
+    a11y_nodes(cx).into_iter().map(|(n, _, _)| n).collect()
+}
+
+/// Share quality badge Task 2: a remote share's tile shows the sharer's setting, and its accessible name says it
+/// ("{name}'s screen, 1080p 60 frames per second"); the badge itself is no node and no Tab stop.
+#[gpui::test]
+fn the_badge_is_in_the_tiles_accessible_name(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(2, &[1]));
+    let tile = format!("voice-tile-{}-screen", DeviceId([101; 16]).hex());
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1080, 60)));
+    });
+    redraw(cx);
+    assert!(badge_drawn(cx, tile), "the share's tile draws its badge");
+    let name = person_name(cx, 1);
+    let names = names(cx);
+    let want = format!("{name}’s screen, 1080p 60 frames per second");
+    assert!(names.contains(&want), "{want:?} in {names:?}");
+    assert!(
+        !names.iter().any(|n| n == "1080p60"),
+        "the badge is not a node of its own"
+    );
+}
+
+/// A camera's tile has no badge, and its name says no quality.
+#[gpui::test]
+fn a_camera_tile_has_no_badge(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(3, &[]));
+    let bob = DeviceId([102; 16]).hex();
+    let camera = dilla_media::StreamKey {
+        device: bob.clone(),
+        kind: dilla_media::ShareKind::Camera,
+    };
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(camera.clone(), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&camera, Some(quality(1080, 60)));
+    });
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-{bob}-media")))
+            .is_some(),
+        "the camera shows"
+    );
+    assert!(!badge_drawn(cx, format!("voice-tile-{bob}")), "no badge");
+    let names = names(cx);
+    assert!(
+        !names.iter().any(|n| n.contains("frames per second")),
+        "{names:?}"
+    );
+}
+
+/// The sharer's own share tile reads the chosen setting only (the height actually sent), never a live value.
+#[gpui::test]
+fn the_own_preview_shows_only_the_setting(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing_state());
+    let own = DeviceId([100; 16]).hex();
+    area(cx, |ui| {
+        ui.set_test_own_setting(dilla_media::ShareOptions {
+            fps: 60,
+            ..dilla_media::ShareOptions::default()
+        });
+        ui.set_test_local_videos(
+            [(
+                dilla_media::ShareKind::Screen,
+                dilla_media::RemoteFrame {
+                    stream_height: 1080,
+                    ..sent_frame(64, 36, 1)
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+    });
+    redraw(cx);
+    assert!(badge_drawn(cx, format!("voice-tile-{own}-screen")));
+    let badge = cx.update(|window, cx| {
+        voice::share_badge(
+            voice::wid(window),
+            &own_stream(dilla_media::ShareKind::Screen),
+            cx,
+        )
+    });
+    assert_eq!(
+        badge,
+        Some(voice::frames::ShareBadge {
+            setting: Some(quality(1080, 60)),
+            live: None,
+            lower: false,
+        })
+    );
+    let names = names(cx);
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "Your screen, 1080p 60 frames per second"),
+        "{names:?}"
+    );
+}
+
+/// Two people share at once: each tile says its own sharer's quality.
+#[gpui::test]
+fn two_sharers_show_their_own_values(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(3, &[1, 2]));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [
+                (screen_stream(1), sent_frame(8, 2, 1)),
+                (screen_stream(2), sent_frame(8, 2, 1)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1080, 60)));
+        ui.set_test_share_setting(&screen_stream(2), Some(quality(720, 30)));
+    });
+    redraw(cx);
+    let (one, two) = (person_name(cx, 1), person_name(cx, 2));
+    let names = names(cx);
+    for want in [
+        format!("{one}’s screen, 1080p 60 frames per second"),
+        format!("{two}’s screen, 720p 30 frames per second"),
+    ] {
+        assert!(names.contains(&want), "{want:?} in {names:?}");
+    }
+}
+
+/// The DM call box's share card shows the badge over its picture, and says it in its name.
+#[gpui::test]
+fn a_dm_share_card_shows_its_badge(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| DmHost);
+    cx.update(|window, cx| voice::sync(voice::wid(window), dm_state(), None, cx));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1440, 60)));
+    });
+    redraw(cx);
+    redraw(cx);
+    assert!(badge_drawn(
+        cx,
+        format!("dm-tile-{}-screen", DeviceId([101; 16]).hex())
+    ));
+    let names = names(cx);
+    assert!(
+        names
+            .iter()
+            .any(|n| n.ends_with("’s screen, 1440p 60 frames per second")),
+        "{names:?}"
+    );
 }

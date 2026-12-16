@@ -244,6 +244,14 @@ pub(super) fn follow(window: WindowId, cx: &mut App) {
     }
 }
 
+/// `window`'s layer draws again (what it draws with a picture changed: a simulated badge).
+#[cfg(feature = "test-hooks")]
+pub(super) fn redraw(window: WindowId, cx: &mut App) {
+    if let Some(layer) = crate::per_window::get::<LayerState>(window, cx).and_then(|s| s.layer) {
+        cx.notify(layer);
+    }
+}
+
 /// The layer as the window's root draws it, told each draw whether the shell is in the tree (`shell`): over the shell
 /// then; with another screen it is not drawn, the pictures it held are gone, and a frame redraws nothing.
 pub fn child(
@@ -315,6 +323,9 @@ fn frame_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<Ren
 /// The window's video layer: the view a frame notifies.
 pub struct VideoLayer {
     window: WindowId,
+    /// While it draws a screen share's picture: the call's feed whose share badges it follows, and the task that redraws
+    /// the layer when they change ([`super::share_badge_changes`]).
+    badges: Option<(std::sync::Weak<super::frames::FrameFeed>, gpui::Task<()>)>,
 }
 
 impl VideoLayer {
@@ -325,12 +336,51 @@ impl VideoLayer {
         let s = state(w, cx);
         s.layer = Some(id);
         s.shown = true;
-        VideoLayer { window: w }
+        VideoLayer {
+            window: w,
+            badges: None,
+        }
+    }
+
+    /// Share quality badge Task 2: a share's badge is drawn with its picture, by this layer, so a badge change (once a
+    /// second at most, never per frame) redraws the layer alone, not the shell. While the layer draws a screen share's
+    /// picture it follows the badges of the call's feed (a new call's feed anew); with none, it lets go, and the feed's
+    /// once-a-second measure stops with nobody observing.
+    fn follow_badges(&mut self, cx: &mut Context<Self>) {
+        let screens = state(self.window, cx).slots.iter().any(|slot| {
+            matches!(&slot.what, What::Picture { key, .. } if key.kind == dilla_media::ShareKind::Screen)
+        });
+        let feed = super::ui_of(self.window, cx)
+            .and_then(|ui| ui.feed())
+            .filter(|_| screens);
+        let Some(feed) = feed else {
+            self.badges = None;
+            return;
+        };
+        let same = self.badges.as_ref().is_some_and(|(followed, _)| {
+            followed
+                .upgrade()
+                .is_some_and(|followed| Arc::ptr_eq(&followed, &feed))
+        });
+        if same {
+            return;
+        }
+        let mut changes = feed.badge_changes();
+        changes.mark_unchanged();
+        let task = cx.spawn(async move |layer, cx| {
+            while changes.changed().await.is_ok() {
+                if layer.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        self.badges = Some((Arc::downgrade(&feed), task));
     }
 }
 
 impl Render for VideoLayer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_badges(cx);
         let s = state(self.window, cx);
         s.renders += 1;
         s.prepainted = false;

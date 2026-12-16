@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2560] = [
+pub static STRINGS: [(&str, &str); 2565] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -502,6 +502,10 @@ pub static STRINGS: [(&str, &str); 2560] = [
     ("call.ring.region", "incoming calls"),
     ("call.start", "call"),
     ("call.where", "the call with {name}"),
+    ("callStage.badge.now", "{setting} · now {live}"),
+    ("callStage.badge.quality", "{height}p{fps}"),
+    ("callStage.badge.spoken", "{height}p {fps} frames per second"),
+    ("callStage.badge.spokenNow", "{setting}, now {height}p {fps}"),
     ("callStage.bar.camera", "Camera"),
     ("callStage.bar.deafen", "Deafen"),
     ("callStage.bar.leave", "Leave"),
@@ -573,6 +577,7 @@ pub static STRINGS: [(&str, &str); 2560] = [
     ("callStage.stat.frameAudio", "{height}p · {fps} fps · audio"),
     ("callStage.stat.ping", "{ms} ms"),
     ("callStage.tile.bot", "{name} · playback only"),
+    ("callStage.tile.screenQuality", "{screen}, {quality}"),
     ("callStage.tile.you", "{name} (you)"),
     ("channel.pill.a11y", "channel {name}"),
     ("channel.unknown", "#unknown"),

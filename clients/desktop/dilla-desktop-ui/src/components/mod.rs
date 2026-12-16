@@ -27,6 +27,7 @@ pub mod row;
 pub mod segmented;
 pub mod select;
 pub mod settings;
+pub mod share_badge;
 // The screen-share picker (GPUI parity plan Package 2).
 pub mod share_picker;
 pub mod sound_pills;

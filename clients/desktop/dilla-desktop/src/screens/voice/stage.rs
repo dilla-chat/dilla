@@ -14,9 +14,7 @@ use gpui::{App, RenderImage, Window, WindowId};
 
 use super::frames::FrameFeed;
 use super::layer;
-use super::{
-    Tick, VoiceAreas, afk, afk_speech, measure_rate, stage_videos, ui_mut, ui_of, video_tick, wid,
-};
+use super::{Tick, VoiceAreas, afk, afk_speech, stage_videos, ui_mut, ui_of, video_tick, wid};
 
 /// How long after a stage last drew video its frames are still built: a window that moved on to a text channel stops
 /// building them (fix round 1, I3). Well over a display frame, so a draw already asked for never misses its frame.
@@ -188,7 +186,7 @@ pub(super) fn facts_now(window: WindowId, cx: &App) -> Vec<StreamKey> {
         return Vec::new();
     };
     let fed = ui.feed().map(|f| f.images()).unwrap_or_default();
-    let (videos, _) = stage_videos(&ui.state, fed.remote, fed.local);
+    let videos = stage_videos(&ui.state, fed.remote, fed.local);
     let mut keys: Vec<StreamKey> = videos.into_keys().collect();
     keys.sort();
     keys
@@ -208,7 +206,7 @@ fn refresh(
         f.set_wanted(true);
     }
     let fed = feed.map(|f| f.images()).unwrap_or_default();
-    let (videos, mirrored) = stage_videos(&ui.state, fed.remote, fed.local);
+    let videos = stage_videos(&ui.state, fed.remote, fed.local);
     let mut stale: Vec<Arc<RenderImage>> = Vec::new();
     let view = window.current_view();
     let ui = ui_mut(w, cx);
@@ -223,17 +221,6 @@ fn refresh(
     {
         ui.video_draws += 1;
     }
-    ui.rates.retain(|k, _| videos.contains_key(k));
-    for (k, f) in &videos {
-        let rate = ui.rates.entry(k.clone()).or_insert((now, f.frames, 0));
-        measure_rate(rate, f.frames, now);
-    }
-    ui.heights = videos
-        .iter()
-        .filter(|(k, _)| Some(*k) != mirrored.as_ref())
-        // The stream's own height, what its stat says (a self-view frame is the sent frame at its own size).
-        .map(|(k, f)| (k.clone(), f.stream_height))
-        .collect();
     ui.images.retain(|k, (_, image)| {
         let keep = videos.contains_key(k);
         if !keep {

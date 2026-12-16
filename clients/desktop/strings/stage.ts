@@ -92,6 +92,13 @@ export const stage = {
   'callStage.stat.ping': '{ms} ms',
   'callStage.stat.frame': '{height}p · {fps} fps',
   'callStage.stat.frameAudio': '{height}p · {fps} fps · audio',
+  // Share quality badge (Jonas 2026-12-16, "Both", "Always on the tile"): a screen share's quality as shared, plus what
+  // this device gets when that is lower; and the same, spoken, in the share tile's accessible name.
+  'callStage.badge.quality': '{height}p{fps}',
+  'callStage.badge.now': '{setting} · now {live}',
+  'callStage.badge.spoken': '{height}p {fps} frames per second',
+  'callStage.badge.spokenNow': '{setting}, now {height}p {fps}',
+  'callStage.tile.screenQuality': '{screen}, {quality}',
   // Task 8b (README §6.6): the music player (NowPlaying), the prototype's copy. 'music.blocked.dj' is today's DJ rule (the
   // "Control music" role permission is wave C), worded like the /play refusal.
   'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",

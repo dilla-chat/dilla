@@ -8,6 +8,7 @@
 //! newest remote frames.
 
 pub mod afk;
+pub mod badge;
 pub mod cues;
 pub mod frames;
 pub mod keys;
@@ -41,6 +42,7 @@ use gpui::{
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
+use dilla_desktop_ui::components::share_badge::{BadgeLook, ShareBadge as ShareBadgePill};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
 use dilla_desktop_ui::metrics::{OPACITY_MUTED, focus_ring};
 use dilla_desktop_ui::text::{Face, chromium_baseline, line, line_height};
@@ -350,11 +352,6 @@ pub struct VoiceUi {
     /// #37: the Tab stop of Add sound on the own share tile's caption.
     add_sound_focus: Option<FocusHandle>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
-    /// Each stream's frame rate, measured over the last second: `(at, frames then, fps)`.
-    rates: HashMap<StreamKey, (std::time::Instant, u64, u32)>,
-    /// The frame height of each stream whose tile says its frames (every one but the own camera, whose tile says its
-    /// codec as the old client's did).
-    heights: HashMap<StreamKey, u32>,
     /// "Your share" (share flow, 2026-12-16): the live share's popover is open, above the call bar's Share control or
     /// the voice panel's share button. It closes when the share ends.
     pub your_share: Option<YourShareAt>,
@@ -485,6 +482,9 @@ struct Sim {
     phase: Option<CallPhase>,
     /// This device's ping in ms, with a loss of 0 and a rate of (2, 56) (`voice-sim link <own person> <ms>`, R12).
     link: Option<u32>,
+    /// A share's quality badge, held still (`voice-sim quality <person> <setting>[/<live>]`, share quality badge Task 2):
+    /// the simulated pictures come from no feed, which would measure them.
+    badges: HashMap<StreamKey, frames::ShareBadge>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1210,6 +1210,23 @@ impl VoiceUi {
         self.test_feed.set_local(&videos);
     }
 
+    /// Test hook: the quality the sharer of `stream` chose, as the call's word on it sets it ([`frames::FrameFeed`]),
+    /// while this window has no media session.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_share_setting(
+        &mut self,
+        stream: &StreamKey,
+        setting: Option<frames::ShareQuality>,
+    ) {
+        self.test_feed.set_share_setting(stream, setting);
+    }
+
+    /// Test hook: the quality this device's own screen share runs at, while this window has no media session.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_own_setting(&mut self, options: ShareOptions) {
+        self.test_feed.set_own_setting(options);
+    }
+
     /// Test hook: the image a stream's tile draws now, if any.
     #[cfg(feature = "test-hooks")]
     pub fn frame_image_for_tests(&self, stream: &StreamKey) -> Option<Arc<RenderImage>> {
@@ -1246,12 +1263,29 @@ impl VoiceUi {
         let images = feed.images();
         images.remote.get(stream).map(|v| v.image.clone())
     }
+}
 
-    /// Test hook: the frame height a stream's tile stat says, if any.
-    #[cfg(feature = "test-hooks")]
-    pub fn stat_height_for_tests(&self, stream: &StreamKey) -> Option<u32> {
-        self.heights.get(stream).copied()
-    }
+/// `voice-sim quality`'s badge: `1080p60` (the setting), `1080p60/720p15` (the setting and a lower live value),
+/// `/720p15` (the live value only).
+#[cfg(feature = "test-hooks")]
+fn sim_badge(spec: &str) -> Option<frames::ShareBadge> {
+    let quality = |q: &str| {
+        let (height, fps) = q.split_once('p')?;
+        Some(frames::ShareQuality {
+            height: height.parse().ok()?,
+            fps: fps.parse().ok()?,
+        })
+    };
+    let (setting, live) = match spec.split_once('/') {
+        Some(("", live)) => (None, Some(quality(live)?)),
+        Some((setting, live)) => (Some(quality(setting)?), Some(quality(live)?)),
+        None => (Some(quality(spec)?), None),
+    };
+    Some(frames::ShareBadge {
+        setting,
+        live,
+        lower: setting.is_some() && live.is_some(),
+    })
 }
 
 /// The colour bars of `voice-sim`'s test pattern: eight vertical bars over a grey ramp, 320x180, as a frame gpui draws.
@@ -1320,6 +1354,25 @@ pub fn simulate(
         .map(|(_, p)| (p.user_id, p.device_id))
         .ok_or_else(|| format!("nobody called `{person}` is in a call"))?;
     let (user, found) = found;
+    if what == "quality" {
+        // A share's badge: `voice-sim quality <person> 1080p60` (the setting), `.. 1080p60/720p15` (the setting and a
+        // lower live value), `.. /720p15` (an older sharer: the live value only).
+        let badge = pattern.and_then(sim_badge).ok_or_else(|| {
+            "`voice-sim quality <person> <setting>[/<live>]`, e.g. 1080p60/720p15".to_owned()
+        })?;
+        ui.sim.badges.insert(
+            StreamKey {
+                device: found.hex(),
+                kind: ShareKind::Screen,
+            },
+            badge,
+        );
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        // The layer draws the badge with the picture.
+        layer::redraw(window, cx);
+        return Ok(());
+    }
     if what == "share" && pattern == Some("test-pattern") {
         // This device shares its screen, a static test pattern on its tile: `voice-sim share <own person> test-pattern`.
         if own_device(&state) != Some(found) {
@@ -4156,14 +4209,6 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     // Add sound notes where it is as it is drawn again.
     ui_mut(w, cx).add_sound_at = None;
     let images = refresh_images(window, cx);
-    let stats: HashMap<StreamKey, (u32, u32)> = ui_of(w, cx)
-        .map(|u| {
-            u.rates
-                .iter()
-                .filter_map(|(k, (_, _, fps))| Some((k.clone(), (*u.heights.get(k)?, *fps))))
-                .collect()
-        })
-        .unwrap_or_default();
     let viewport_w = window.viewport_size().width;
     let anchor = ui_of(w, cx)?.share_anchor.get();
     let menu = your_share::popover(w, YourShareAt::Bar, anchor, viewport_w, cx);
@@ -4247,7 +4292,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     focused.as_ref(),
                     false,
                 ),
-                (&images, &stats),
+                &images,
                 (values.as_ref(), &bounds),
                 (silent(&state, k, &sound), own_hint.clone()),
                 (&fading_meters, wid(window), cx),
@@ -4263,7 +4308,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             channel,
             &k,
             (false, Some(&k), true),
-            (&images, &stats),
+            &images,
             (values.as_ref(), &bounds),
             (silent(&state, &k, &sound), own_hint.clone()),
             (&fading_meters, wid(window), cx),
@@ -4595,15 +4640,14 @@ fn own_device(state: &AppState) -> Option<DeviceId> {
 }
 
 /// The stage's frames: every remote stream's, and what this device sends under its own id, the own tiles' self-view
-/// (session.ts `localCamera` / `localScreen`: a local view, never a received stream). The own camera is the one stream
-/// drawn mirrored (VoiceView.tsx `mirrorCamera: true`); its key is returned with them.
+/// (session.ts `localCamera` / `localScreen`: a local view, never a received stream).
 fn stage_videos(
     state: &AppState,
     remote: HashMap<StreamKey, frames::VideoImage>,
     local: HashMap<ShareKind, frames::VideoImage>,
-) -> (HashMap<StreamKey, frames::VideoImage>, Option<StreamKey>) {
+) -> HashMap<StreamKey, frames::VideoImage> {
     let Some(own) = own_device(state).map(|d| d.hex()) else {
-        return (remote, None);
+        return remote;
     };
     let mut videos = remote;
     for (kind, frame) in local {
@@ -4615,30 +4659,12 @@ fn stage_videos(
             frame,
         );
     }
-    let mirrored = StreamKey {
-        device: own,
-        kind: ShareKind::Camera,
-    };
-    (videos, Some(mirrored))
-}
-
-/// One stream's frame rate `(since, frames then, fps)` at `now`, its counter at `frames`: measured over a second or
-/// more. A counter that went back (a quality change starts the share's sent counter again) is measured afresh from
-/// here, and the last rate is kept until then (self-view review m5).
-fn measure_rate(rate: &mut (std::time::Instant, u64, u32), frames: u64, now: std::time::Instant) {
-    if frames < rate.1 {
-        *rate = (now, frames, rate.2);
-        return;
-    }
-    let dt = now.duration_since(rate.0).as_secs_f32();
-    if dt >= 1.0 {
-        let fps = ((frames - rate.1) as f32 / dt).round() as u32;
-        *rate = (now, frames, fps);
-    }
+    videos
 }
 
 type TileImages = HashMap<StreamKey, Arc<RenderImage>>;
-type TileStats = HashMap<StreamKey, (u32, u32)>;
+/// What a tile draws in its picture's corner (a share's badge, the own tile's codec), drawn with the picture.
+type TileCorner = Rc<dyn Fn(&App) -> Option<AnyElement>>;
 type TileBounds = Rc<std::cell::RefCell<HashMap<TileKey, gpui::Bounds<gpui::Pixels>>>>;
 
 /// CallTile.tsx `voiceStateWords`'s stream state word: "connecting" with the dashed pending dot, "not heard yet" with
@@ -4746,7 +4772,7 @@ fn tile(
     channel: &Channel,
     k: &TileKey,
     (selected, focused, full): (bool, Option<&TileKey>, bool),
-    (images, stats): (&TileImages, &TileStats),
+    images: &TileImages,
     (values, bounds): (
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
         &TileBounds,
@@ -4781,8 +4807,9 @@ fn tile(
         .filter(|_| shows_media(state, channel.id, tile_state));
     let has_media = video.is_some();
     let own = p.is_some_and(|p| p.own);
-    // VoiceView.tsx `withTileStats`: a screen says its frames; the own person tile what its microphone sends (this
-    // client's capture is always Opus at 48 kHz: `dilla_media`), once the call is up.
+    // VoiceView.tsx `withTileStats`: a screen says its frames (here its quality badge, share quality badge Task 2,
+    // drawn with its picture); the own person tile what its microphone sends (this client's capture is always Opus at
+    // 48 kHz: `dilla_media`), once the call is up. Another person's camera says nothing.
     // VoiceView.tsx: no stats are read while the call is paused (`useTileStats(.., !paused)` gives `null`,
     // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
     let codec = (own
@@ -4795,16 +4822,20 @@ fn tile(
                 &[("codec", OWN_CODEC.0), ("khz", OWN_CODEC.1)],
             )
         });
-    let stat = video
-        .is_some()
-        .then(|| stats.get(&stream))
-        .flatten()
-        .map(|(h, fps)| frame_stat(*h, *fps))
-        .or_else(|| codec.clone());
     // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
     let (title, live) = tile_caption(state, channel, k);
     // #37: your own share that sends no sound says so after "Your screen", with Add sound.
     let own_share = k.screen && own_device(state) == Some(k.device);
+    // A share tile's accessible name says its quality badge ("Ada’s screen, 1080p 60 frames per second"), as of this
+    // draw: the badge itself is drawn by the window's video layer and is no node of its own.
+    let screen_name = k.screen.then(|| {
+        let screen = if own_share {
+            t("callStage.screenYours").to_owned()
+        } else {
+            tf("stage.screen", &[("name", &name)])
+        };
+        badge::tile_name(screen, win, &stream, cx)
+    });
     let hint = hint.filter(|_| own_share);
     // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
     let silent = silent && !own_share;
@@ -4865,10 +4896,39 @@ fn tile(
         ))
         .into_any_element()
     };
-    // With the window's video layer, a picture's stat (its height and rate, which change as frames come) is drawn with
-    // the picture, by the layer: a frame redraws neither.
+    // Share quality badge Task 2: a share's badge, in the caption's chip, in the corner the stat had (the top right; the
+    // focused tile's bottom right, under its tools), 8px in as the caption is.
+    let badge_id = format!("voice-tile-{}-screen-badge", k.device.hex());
+    let badge_at = move |text: String| {
+        let at = div().absolute();
+        let (at, look) = if is_focused {
+            (
+                at.bottom(px(m::TOOLS_INSET - edge))
+                    .right(px(m::TOOLS_INSET - edge)),
+                BadgeLook::Focused,
+            )
+        } else {
+            (
+                at.top(px(m::CAPTION_INSET - edge))
+                    .right(px(m::CAPTION_INSET - edge)),
+                BadgeLook::Tile,
+            )
+        };
+        at.child(ShareBadgePill::new(badge_id.clone(), text, look))
+            .into_any_element()
+    };
+    // With the window's video layer, what sits in a picture's corner (a share's badge, which changes once a second at
+    // most, and the own tile's codec) is drawn with the picture, by the layer: neither a frame nor a badge change redraws
+    // the stage. A share's badge is drawn with its picture in place too (no badge without a picture).
     let layer_stat = layered && video.is_some();
-    let stat = stat.filter(|_| !layer_stat);
+    let stat = codec.clone().filter(|_| !layer_stat);
+    let corner: TileCorner = if k.screen {
+        let key = stream.clone();
+        Rc::new(move |cx: &App| badge::of(win, &key, cx).map(&badge_at))
+    } else {
+        let codec = codec.clone().filter(|_| layer_stat);
+        Rc::new(move |_: &App| codec.clone().map(stat_chip))
+    };
     let media = match video {
         Some(image) => {
             let selector = format!(
@@ -4885,23 +4945,14 @@ fn tile(
                         stream.clone(),
                         Some(channel.id),
                         image,
-                        if layer_stat {
-                            let key = stream.clone();
-                            Rc::new(move |i, cx: &App| {
-                                div()
-                                    .size_full()
-                                    .relative()
-                                    .child(stage_video(i, edge))
-                                    .children(
-                                        live_stat(win, &key, cx)
-                                            .or_else(|| codec.clone())
-                                            .map(stat_chip),
-                                    )
-                                    .into_any_element()
-                            })
-                        } else {
-                            Rc::new(move |i, _: &App| stage_video(i, edge).into_any_element())
-                        },
+                        Rc::new(move |i, cx: &App| {
+                            div()
+                                .size_full()
+                                .relative()
+                                .child(stage_video(i, edge))
+                                .children(corner(cx))
+                                .into_any_element()
+                        }),
                     )
                     .late_at(full.then_some(layer::late::FULL_SCREEN)),
                 )
@@ -5081,6 +5132,7 @@ fn tile(
             )
             .into(),
         ))
+        .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
         .relative()
         .size_full()
         .overflow_hidden()
@@ -5383,7 +5435,7 @@ pub fn dm_call_box(channel: &Channel, window: &mut Window, cx: &mut App) -> Opti
     let keys = dm_tiles(&state, channel.id);
     let cards: Vec<AnyElement> = keys
         .iter()
-        .map(|k| card(&state, k, &images, silent(&state, k, &sound)))
+        .map(|k| card(&state, k, &images, silent(&state, k, &sound), (w, cx)))
         .collect();
     let measure = gpui::canvas(
         move |bounds, window, cx| {
@@ -5611,6 +5663,7 @@ fn card(
     k: &TileKey,
     images: &HashMap<StreamKey, Arc<RenderImage>>,
     silent: bool,
+    (win, cx): (WindowId, &App),
 ) -> AnyElement {
     let channel = state.voice.call.channel;
     let p = channel.and_then(|c| {
@@ -5622,7 +5675,7 @@ fn card(
     });
     let own = p.is_some_and(|p| p.own);
     let name = dm_name_of(state, k.user);
-    let title = if k.screen {
+    let title_name = if k.screen {
         tf("stage.screen", &[("name", name.as_str())])
     } else if own {
         tf("callStage.tile.you", &[("name", name.as_str())])
@@ -5695,9 +5748,14 @@ fn card(
         .min_w_0()
         .child(
             div().min_w_0().overflow_hidden().child(
-                line(title, text::XS, line_height(text::XS, 1.3), color::FG)
-                    .weight(font::WEIGHT_LABEL)
-                    .ellipsis(),
+                line(
+                    title_name.clone(),
+                    text::XS,
+                    line_height(text::XS, 1.3),
+                    color::FG,
+                )
+                .weight(font::WEIGHT_LABEL)
+                .ellipsis(),
             ),
         )
         // The mute and deafen glyphs are named images, as on a channel tile and in the sidebar (ruling R37).
@@ -5725,8 +5783,15 @@ fn card(
     );
     let selector = id.clone();
     let media_selector = format!("{id}-media");
+    let badge_id = format!("{id}-badge");
+    let badge_key = k.screen.then(|| stream.clone());
+    // A share card's accessible name says its quality badge, as of this draw (the badge is no node of its own).
+    let screen_name = k
+        .screen
+        .then(|| badge::tile_name(title_name.clone(), win, &stream, cx));
     div()
         .id(ElementId::Name(id.into()))
+        .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
         .debug_selector(move || selector.clone())
         .min_w_0()
         .flex()
@@ -5748,11 +5813,35 @@ fn card(
                 .rounded(radius::MD)
                 .overflow_hidden()
                 .bg(color::BG)
+                // Share quality badge Task 2: a share's badge sits over its picture's top right, 8px in, drawn with the
+                // picture by the window's video layer (a badge change redraws the layer alone).
                 .child(layer::slot(
                     stream.clone(),
                     channel,
                     image,
-                    Rc::new(|i, _: &App| dm_video(i).into_any_element()),
+                    Rc::new(move |i, cx: &App| {
+                        div()
+                            .size_full()
+                            .relative()
+                            .child(dm_video(i))
+                            .children(
+                                badge_key
+                                    .as_ref()
+                                    .and_then(|key| badge::of(win, key, cx))
+                                    .map(|text| {
+                                        div()
+                                            .absolute()
+                                            .top(px(m::CAPTION_INSET))
+                                            .right(px(m::CAPTION_INSET))
+                                            .child(ShareBadgePill::new(
+                                                badge_id.clone(),
+                                                text,
+                                                BadgeLook::Tile,
+                                            ))
+                                    }),
+                            )
+                            .into_any_element()
+                    }),
                 ))
         }))
         .child(caption)
@@ -5781,24 +5870,19 @@ fn dm_video(image: Arc<RenderImage>) -> dilla_desktop_ui::picture::RoundedPictur
     )
 }
 
-/// The stat of stream `key`'s newest frames as `window` measured them (its height and rate), drawn with the picture by the
-/// window's video layer.
-fn live_stat(window: WindowId, key: &StreamKey, cx: &App) -> Option<String> {
-    let ui = ui_of(window, cx)?;
-    let height = *ui.heights.get(key)?;
-    let fps = ui.rates.get(key)?.2;
-    Some(frame_stat(height, fps))
-}
-
 /// The quality badge of the screen share whose tile is `key` in `window` (share quality badge Task 1): the own share's
 /// preview reads its chosen setting only, a remote share what this window receives of it. `None` for a camera, a
 /// stream with no frame yet, or no call.
 pub fn share_badge(window: WindowId, key: &StreamKey, cx: &App) -> Option<frames::ShareBadge> {
     let ui = ui_of(window, cx)?;
-    let feed = ui.feed()?;
     if key.kind != ShareKind::Screen {
         return None;
     }
+    #[cfg(feature = "test-hooks")]
+    if let Some(held) = ui.sim.badges.get(key) {
+        return Some(*held);
+    }
+    let feed = ui.feed()?;
     if own_device(&ui.state).is_some_and(|d| d.hex() == key.device) {
         return feed.own_badge();
     }
@@ -6933,14 +7017,6 @@ pub fn silent(state: &AppState, k: &TileKey, sound: &std::collections::BTreeSet<
     k.screen && Some(k.device) != state.account.device_id && !sound.contains(&k.device.hex())
 }
 
-/// The tile stats (tile-stats.ts `frameStat`): the stream's height and its frame rate over the last second.
-pub fn frame_stat(height: u32, fps: u32) -> String {
-    tf(
-        "callStage.stat.frame",
-        &[("height", &height.to_string()), ("fps", &fps.to_string())],
-    )
-}
-
 #[allow(
     dead_code,
     reason = "the count label the voice row's screen-reader text uses (Task 8 draws the row)"
@@ -7071,27 +7147,6 @@ mod tests {
         };
         assert_eq!(bytes(false), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
         assert_eq!(bytes(true), Some(vec![5, 6, 7, 8, 1, 2, 3, 4]));
-    }
-
-    /// Self-view review m5: a stream's counter that starts again (a quality change gives the share a new sent counter)
-    /// keeps the last measured rate until a new one is measured, never "0 fps" for a second.
-    #[test]
-    fn a_rate_is_kept_while_its_counter_starts_again() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let s = Duration::from_secs(1);
-        let mut rate = (t0, 0, 0);
-        super::measure_rate(&mut rate, 15, t0 + s);
-        assert_eq!(rate.2, 15);
-        // The counter went back (a new share counter): the rate stays, measured afresh from here.
-        super::measure_rate(&mut rate, 2, t0 + s + Duration::from_millis(100));
-        assert_eq!(rate.2, 15, "kept while the new counter is measured");
-        super::measure_rate(&mut rate, 7, t0 + s + Duration::from_millis(600));
-        assert_eq!(rate.2, 15, "less than a second measured");
-        super::measure_rate(&mut rate, 17, t0 + s * 2 + Duration::from_millis(100));
-        assert_eq!(rate.2, 15, "the new counter's own rate");
-        super::measure_rate(&mut rate, 17, t0 + s * 3 + Duration::from_millis(100));
-        assert_eq!(rate.2, 0, "a stream that stopped sending reads 0");
     }
 
     /// Self-view review m1: a new frame repaints the window only while a stage or DM call box drew video since the
@@ -7769,11 +7824,6 @@ mod tests {
             shows_speaking(&s, ch.id, DeviceId([2; 16])),
         );
         assert_eq!(resumed, running);
-    }
-
-    #[test]
-    fn a_tile_stat_names_height_and_rate() {
-        assert_eq!(frame_stat(720, 30), "720p · 30 fps");
     }
 
     #[test]

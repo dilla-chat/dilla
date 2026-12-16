@@ -861,6 +861,84 @@ mod tests {
         assert_eq!(divider, Some(40), "the unread line");
     }
 
+    // ---- Share quality badge Task 2: a badge change redraws the layer alone ----------------------------------------
+
+    /// Bob's share's setting flips between two qualities, once per step: each flip is a badge change.
+    fn badge_change(vcx: &mut VisualTestContext, n: u64) {
+        let setting = if n.is_multiple_of(2) {
+            voice::frames::ShareQuality {
+                height: 1080,
+                fps: 60,
+            }
+        } else {
+            voice::frames::ShareQuality {
+                height: 720,
+                fps: 30,
+            }
+        };
+        vcx.update(|window, cx| {
+            voice::ui_mut(voice::wid(window), cx).set_test_share_setting(&screen(), Some(setting))
+        });
+        vcx.run_until_parked();
+    }
+
+    /// Whether Bob's share's badge is drawn on the stage (`voice-tile-..`) or in the DM call box (`dm-tile-..`).
+    fn badge_shown(vcx: &mut VisualTestContext, tile: &str) -> bool {
+        let id: &'static str =
+            Box::leak(format!("{tile}-{}-screen-badge", BOB_DEVICE.hex()).into_boxed_str());
+        vcx.debug_bounds(id).is_some()
+    }
+
+    /// A badge change (at most once a second) draws the video layer, which draws the badge with the picture, and the
+    /// root; not the shell, its sidebar, its conversation, nor the stage or the DM call box.
+    fn a_badge_change_renders_no_panel_in(
+        label: &str,
+        route: Option<Route>,
+        state: AppState,
+        full: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let dm = route.is_some();
+        let (app, shell, vcx) = open_app(cx, state, route);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        if full {
+            let key = voice::TileKey {
+                user: BOB,
+                device: BOB_DEVICE,
+                screen: true,
+            };
+            vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+            vcx.run_until_parked();
+        }
+        let drawn = per_steps(label, &app, &shell, vcx, 10, &badge_change);
+        only_the_layer(label, &drawn, 10);
+        assert_eq!(drawn[0], 10, "{label}: the root draws with the layer");
+        let tile = if dm { "dm-tile" } else { "voice-tile" };
+        assert!(badge_shown(vcx, tile), "{label}: the badge is drawn");
+    }
+
+    #[gpui::test]
+    fn a_badge_change_renders_no_panel(cx: &mut TestAppContext) {
+        a_badge_change_renders_no_panel_in("stage badge", None, in_a_call(), false, cx);
+    }
+
+    #[gpui::test]
+    fn a_badge_change_renders_no_panel_in_the_dm_call_box(cx: &mut TestAppContext) {
+        a_badge_change_renders_no_panel_in(
+            "DM call box badge",
+            Some(Route::Dm(DM)),
+            in_a_dm_call(),
+            false,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn a_badge_change_renders_no_panel_in_full_screen(cx: &mut TestAppContext) {
+        a_badge_change_renders_no_panel_in("full-screen badge", None, in_a_call(), true, cx);
+    }
+
     // ---- Fix round 4: the full-screen meter over its caption; late slots under the call's check -----------------------
 
     fn same(c: gpui::Hsla, d: gpui::Hsla) -> bool {

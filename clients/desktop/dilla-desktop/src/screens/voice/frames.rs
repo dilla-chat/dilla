@@ -216,7 +216,7 @@ impl FrameFeed {
 
     /// [`Self::set_remote`] at `now`: the screen streams' live quality is measured here, as their frames land (a
     /// counter and a time per frame; the badges move once a second at most).
-    fn set_remote_at(self: &Arc<Self>, next: &RemoteVideos, now: Instant) {
+    pub(super) fn set_remote_at(self: &Arc<Self>, next: &RemoteVideos, now: Instant) {
         let (gone, badges_moved) = {
             let mut s = self.lock();
             s.remote = next.clone();
