@@ -24,6 +24,7 @@ use gpui::{
     AnyElement, App, Context, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled,
     Task, WeakEntity, Window, div, px,
 };
+use sha2::Digest;
 use tokio::sync::watch;
 
 use super::markdown::{self, Parsed};
@@ -74,8 +75,9 @@ thread_local! {
     static TEST_SOURCE: RefCell<Option<Rc<dyn PreviewSource>>> = const { RefCell::new(None) };
     /// The previews the composer made ready at its last send, by window, for the shell's send to take.
     static SENT: RefCell<HashMap<gpui::WindowId, Vec<LinkPreview>>> = RefCell::new(HashMap::new());
-    /// The pictures drawn so far, by the bytes' length and address (a card's picture is decoded once, not per frame).
-    static PICTURES: RefCell<HashMap<(String, usize), Arc<Image>>> = RefCell::new(HashMap::new());
+    /// The pictures drawn so far, by a hash of their bytes (a card's picture is decoded once, not per frame; one
+    /// message's picture is never another's, whatever its address or length).
+    static PICTURES: RefCell<HashMap<[u8; 32], Arc<Image>>> = RefCell::new(HashMap::new());
 }
 
 /// Makes `source` the one every composer and settings page of this thread asks (tests only).
@@ -188,10 +190,21 @@ pub fn clean(text: &str, max: usize) -> String {
     out
 }
 
+/// Whether a received picture may be decoded at all: its headers say it fits the decode budget and is no bigger than
+/// the picture a preview is made from (4096 x 4096), whatever the sender's header claims. Never decode-and-see.
+fn within_budget(bytes: &[u8]) -> bool {
+    use dilla_client::features::attachments::{decoded_size, fits_decode_budget};
+    let own = u64::from(dilla_client::features::preview::MAX_IMAGE_SIDE).pow(2) * 4;
+    fits_decode_budget(bytes) && decoded_size(bytes).is_some_and(|n| n <= own)
+}
+
 /// The picture of a card, decoded once.
 fn picture(p: &LinkPreview) -> Option<Arc<Image>> {
     let bytes = drawn_image(p)?;
-    let key = (p.url.clone(), bytes.len());
+    if !within_budget(bytes) {
+        return None;
+    }
+    let key: [u8; 32] = sha2::Sha256::digest(bytes).into();
     if let Some(hit) = PICTURES.with(|c| c.borrow().get(&key).cloned()) {
         return Some(hit);
     }
@@ -553,6 +566,63 @@ mod tests {
         let cut = clean(&long, 256);
         assert!(cut.len() <= 256 && cut.chars().all(|c| c == 'é'));
         assert_eq!(clean("\u{200B}\u{202E}", 10), "");
+    }
+
+    /// A real `side` x `side` JPEG of one grey `level`.
+    fn jpeg(side: u32, level: u8) -> Vec<u8> {
+        let img = image::GrayImage::from_pixel(side, side, image::Luma([level]));
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut out)
+            .encode_image(&img)
+            .expect("encodes");
+        out
+    }
+
+    /// `jpeg` with its frame header rewritten to claim `w` x `h`.
+    fn jpeg_claiming(w: u16, h: u16) -> Vec<u8> {
+        let mut b = jpeg(8, 100);
+        let sof = b
+            .windows(2)
+            .position(|m| m == [0xff, 0xc0])
+            .expect("a baseline frame header");
+        b[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+        b[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn a_picture_claiming_huge_dimensions_is_not_drawn_and_the_card_still_is() {
+        let mut p = card("https://a.example.com/x");
+        p.image = Some(jpeg(8, 100));
+        assert!(picture(&p).is_some(), "a small picture is drawn");
+        p.image = Some(jpeg_claiming(20_000, 20_000));
+        assert!(picture(&p).is_none(), "refused before any decode");
+        assert!(card_height(&p) > 0.0, "the card still lays out");
+        let (el, h) = card_of("c".into(), &p, None, None);
+        drop(el);
+        assert!(h > 0.0);
+    }
+
+    #[test]
+    fn the_same_address_and_length_with_other_bytes_is_another_picture() {
+        let (a, b) = (jpeg(8, 100), jpeg(8, 101));
+        assert_eq!(a.len(), b.len(), "the same length");
+        assert_ne!(a, b);
+        let (mut pa, mut pb) = (
+            card("https://a.example.com/x"),
+            card("https://a.example.com/x"),
+        );
+        pa.image = Some(a);
+        pb.image = Some(b);
+        let (ia, ib) = (picture(&pa).expect("a"), picture(&pb).expect("b"));
+        assert!(
+            !Arc::ptr_eq(&ia, &ib),
+            "no cache hit across different bytes"
+        );
+        assert!(
+            Arc::ptr_eq(&ia, &picture(&pa).expect("a again")),
+            "the same bytes are decoded once"
+        );
     }
 
     #[test]
