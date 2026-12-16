@@ -2792,6 +2792,8 @@ export const DESKTOP_RELEASE_JOBS = Object.freeze([
   'store-auth-check.yml:check',
   // The Store submission (Task 6): the Entra federated credential matches exactly this environment.
   'desktop-sign.yml:store-submit',
+  // The hand-run Store submission of a published release: the same vars and credential; checkStoreSubmitWorkflow pins it.
+  'store-submit.yml:submit',
 ]);
 const SECRETS_BY_EXPRESSION = [
   { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
@@ -3117,9 +3119,89 @@ export function checkStoreAuthCheckWorkflow(root) {
 }
 
 /**
+ * The hand-run Store submission of a published desktop release. store-submit.yml is a dispatch with one input, tag, that
+ * reaches only the run name and the first step's env (validated there against STORE_SUBMIT_TAG_RE); one job, submit,
+ * in desktop-release (the environment admits only main; the Entra credential matches it) with exactly contents: read,
+ * actions: read (the desktop-sign run and its artifact), attestations: read (gh attestation verify) and id-token: write.
+ * Its steps, in order: the tag, the tag's newest successful desktop-sign run (and its published release), that run's
+ * desktop-gpui-win-msix artifact (digest-mismatch: error), the MSIX checked against that run's build-provenance
+ * attestation, main's credential-free sparse checkout, setup-node, and last "Submit to the Microsoft Store", the one step
+ * with the Store names, running exactly desktop-sign's submission command with STORE_LISTED 'true'.
+ */
+export const STORE_SUBMIT_FILE = 'store-submit.yml';
+export const STORE_SUBMIT_RUN_NAME = 'store submit ${{ inputs.tag }}';
+export const STORE_SUBMIT_INPUTS = { tag: { description: 'A published desktop release tag, e.g. desktop-v0.2.0-alpha.41', type: 'string', required: true } };
+export const STORE_SUBMIT_PERMISSIONS = { contents: 'read', actions: 'read', attestations: 'read', 'id-token': 'write' };
+export const STORE_SUBMIT_TAG_RE = "re='^desktop-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-alpha\\.(0|[1-9][0-9]*)$'";
+export const STORE_SUBMIT_STEPS = ['The tag', "The tag's desktop-sign run", 'Fetch the MSIX', 'The MSIX is the one that run built', 'actions/checkout', 'actions/setup-node', STORE_SUBMIT_STEP];
+export const STORE_SUBMIT_FETCH = {
+  name: 'desktop-gpui-win-msix',
+  path: '${{ runner.temp }}/msix',
+  'run-id': '${{ steps.run.outputs.run }}',
+  'github-token': '${{ github.token }}',
+  'digest-mismatch': 'error',
+};
+export const STORE_SUBMIT_HAND_ENV = { STORE_LISTED: 'true', ...STORE_SUBMIT_ENV };
+
+export function checkStoreSubmitWorkflow(root) {
+  const file = STORE_SUBMIT_FILE;
+  const problems = [];
+  const fail = (message) => problems.push(`${file}: ${message}`);
+  let text, doc;
+  try {
+    text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
+    doc = yaml.load(text);
+  } catch (error) { return [`${file}: ${error.code === 'ENOENT' ? 'missing' : `invalid YAML (${error.message.split('\n')[0]})`}`]; }
+  text.split('\n').forEach((line, i) => checkActionReference(line, file, i + 1, problems));
+  if (!drSame(Object.keys(doc?.on ?? {}), ['workflow_dispatch']) || !drSame(doc?.on?.workflow_dispatch, { inputs: STORE_SUBMIT_INPUTS })) {
+    fail(`must trigger only on workflow_dispatch, with exactly the input ${JSON.stringify(STORE_SUBMIT_INPUTS)}`);
+  }
+  if (doc?.['run-name'] !== STORE_SUBMIT_RUN_NAME) fail(`run-name must be exactly "${STORE_SUBMIT_RUN_NAME}"`);
+  if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (the job names its own)');
+  for (const key of ['env', 'defaults', 'concurrency']) if (doc && Object.hasOwn(doc, key)) fail(`no workflow-level ${key}`);
+  const jobs = doc?.jobs ?? {};
+  if (!drSame(Object.keys(jobs), ['submit'])) fail('must have exactly one job, submit');
+  const job = jobs.submit ?? {};
+  if (job['runs-on'] !== 'ubuntu-latest') fail('job "submit" runs on ubuntu-latest');
+  if (job['timeout-minutes'] !== STORE_SUBMIT_TIMEOUT_MINUTES) fail(`job "submit" must have timeout-minutes: ${STORE_SUBMIT_TIMEOUT_MINUTES} (above msstore-submit.mjs's worst case with margin)`);
+  if (job.environment !== PAGES_ENVIRONMENT) fail(`job "submit" runs in environment: ${PAGES_ENVIRONMENT} (its MS_STORE_* vars and the Entra credential; the environment admits only main)`);
+  if (!drSame(job.permissions, STORE_SUBMIT_PERMISSIONS)) fail(`job "submit" permissions must be exactly ${JSON.stringify(STORE_SUBMIT_PERMISSIONS)}`);
+  for (const key of ['env', 'if', 'needs', 'strategy', 'container', 'services', 'outputs', 'defaults', 'continue-on-error']) if (Object.hasOwn(job, key)) fail(`job "submit" has no ${key}`);
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  const names = steps.map((s) => s?.name ?? String(s?.uses ?? '').split('@')[0]);
+  if (!drSame(names, STORE_SUBMIT_STEPS)) fail(`job "submit" has exactly the steps ${STORE_SUBMIT_STEPS.map((s) => `"${s}"`).join(', ')}, in that order`);
+  // The input reaches only the run name and the first step's env, never a run command or another step.
+  const code = text.split('\n').map((line) => line.replace(/^\s*#.*$/, '')).join('\n');
+  if ((code.match(/\binputs\s*\./g) ?? []).length !== 2) fail('inputs.tag appears exactly twice: in run-name and the first step\'s env TAG');
+  for (const step of steps) if (typeof step?.run === 'string' && step.run.includes('${{')) fail(`step "${step?.name ?? step?.uses}" interpolates an expression inline in its run command; pass it through env`);
+  const [tag, run, fetch, verify, checkout, node, submit] = steps;
+  if (!drSame(tag?.env, { TAG: '${{ inputs.tag }}' }) || !String(tag?.run ?? '').includes(STORE_SUBMIT_TAG_RE) || !String(tag?.run ?? '').includes('[[ "$TAG" =~ $re ]]')) {
+    fail('the first step, "The tag", takes the tag only through env TAG and validates it against the desktop-v<x.y.z>-alpha.<n> pattern');
+  }
+  const runText = String(run?.run ?? '');
+  if (run?.id !== 'run' || !runText.includes('--workflow desktop-sign.yml --branch main') || !runText.includes('select(.conclusion == "success" and .displayTitle == $title)') || !runText.includes('--arg title "desktop sign $TAG"') || !runText.includes('--json isDraft --jq .isDraft)" = false')) {
+    fail('"The tag\'s desktop-sign run" (id: run) picks the newest successful desktop-sign run on main titled with the tag, and checks its release is published');
+  }
+  if (!String(fetch?.uses ?? '').startsWith('actions/download-artifact@') || !drSame(fetch?.with, STORE_SUBMIT_FETCH)) fail(`"Fetch the MSIX" downloads with exactly ${JSON.stringify(STORE_SUBMIT_FETCH)}`);
+  const verifyText = String(verify?.run ?? '');
+  if (!drSame(verify?.env, { GH_TOKEN: '${{ github.token }}', RUN_ID: '${{ steps.run.outputs.run }}' }) || !verifyText.includes('test "$(ls -A | wc -l)" -eq 1') || !verifyText.includes('test -f "dilla-$VERSION-win-x64.msix"')
+    || !verifyText.includes('gh attestation verify "dilla-$VERSION-win-x64.msix"') || !verifyText.includes('--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/desktop-sign.yml" --source-ref refs/heads/main')
+    || !verifyText.includes('--deny-self-hosted-runners') || !verifyText.includes('https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/') || !verifyText.includes('runInvocationURI')) {
+    fail('"The MSIX is the one that run built" checks one file, dilla-$VERSION-win-x64.msix, attested by main\'s desktop-sign.yml in that run');
+  }
+  if (!isCheckout(checkout) || !drSame(checkout.with, STORE_SUBMIT_CHECKOUT) || Object.keys(checkout).some((k) => !['uses', 'with'].includes(k))) fail(`it checks out exactly main's ${STORE_SUBMIT_CHECKOUT['sparse-checkout'].trim().split('\n').join(', ')} (sparse, no cone, persist-credentials: false)`);
+  if (!String(node?.uses ?? '').startsWith('actions/setup-node@') || !drSame(node?.with, { 'node-version-file': '.nvmrc', 'package-manager-cache': false })) fail('actions/setup-node with node-version-file: .nvmrc and package-manager-cache: false');
+  if (submit?.name !== STORE_SUBMIT_STEP || submit?.run !== STORE_SUBMIT_RUN || !drSame(submit?.env, STORE_SUBMIT_HAND_ENV) || Object.keys(submit ?? {}).some((k) => !['name', 'run', 'env'].includes(k))) {
+    fail(`the last step, "${STORE_SUBMIT_STEP}", runs exactly \`${STORE_SUBMIT_RUN}\` with env exactly ${Object.keys(STORE_SUBMIT_HAND_ENV).join(', ')}`);
+  }
+  for (const step of steps.slice(0, -1)) if (/MS_STORE_/.test(JSON.stringify(step ?? {}))) fail(`MS_STORE_* appears only in "${STORE_SUBMIT_STEP}" ("${step?.name ?? step?.uses}" names it)`);
+  return problems;
+}
+
+/**
  * Who can mint a Store credential, across every workflow (Task 5, ruling F1). `id-token: write` (a job-level grant, or
- * write-all) only in the attestation jobs that already hold it and in the two Store jobs (store-auth-check.yml's check
- * and Task 6's desktop-sign.yml store-submit); never at workflow level. MS_STORE_CLIENT_SECRET only in the step of
+ * write-all) only in the attestation jobs that already hold it and in the three Store jobs (store-auth-check.yml's check,
+ * Task 6's desktop-sign.yml store-submit and the hand-run store-submit.yml submit); never at workflow level. MS_STORE_CLIENT_SECRET only in the step of
  * STORE_SECRET_STEPS, never at job or workflow level. Every MS_STORE_* env key is its own name from vars (the secret
  * from secrets), and only the known names exist. The script requests exactly the audience the federated credential
  * names.
@@ -3130,11 +3212,12 @@ export const ID_TOKEN_JOBS = Object.freeze([
   'desktop-sign.yml:build-win',
   'desktop-sign.yml:store-submit',
   'store-auth-check.yml:check',
+  'store-submit.yml:submit',
 ]);
 /** `file:job` -> the one step (by name) whose env may name MS_STORE_CLIENT_SECRET. */
-export const STORE_SECRET_STEPS = Object.freeze({ 'store-auth-check.yml:check': STORE_AUTH_CHECK_STEP, 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store' });
+export const STORE_SECRET_STEPS = Object.freeze({ 'store-auth-check.yml:check': STORE_AUTH_CHECK_STEP, 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store', 'store-submit.yml:submit': 'Submit to the Microsoft Store' });
 /** The Store jobs, which must grant id-token: write (the OIDC token Entra exchanges first): required, not merely allowed. */
-export const ID_TOKEN_REQUIRED_JOBS = Object.freeze(['desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
+export const ID_TOKEN_REQUIRED_JOBS = Object.freeze(['desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
 
 const grantsIdToken = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions['id-token'] === 'write');
 
@@ -3259,7 +3342,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }
