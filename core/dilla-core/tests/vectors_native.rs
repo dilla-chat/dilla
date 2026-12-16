@@ -78,8 +78,10 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // emoji picture blob x 4 and 3 rejects (an emoji named "a", 129 x 128, a JPEG), its kind-4
     // record taking the place of the kind-3 one (98 + 12 + 4 + 3 = 117). Its call state (share
     // quality badge Task 1b fix round 1) adds one call state x 2 (cbor, class), the third MLS
-    // authenticated_data string and 6 call-state rejects (117 + 2 + 1 + 6 = 126).
-    assert_eq!(run_assets().cases.len(), 126);
+    // authenticated_data string and 6 call-state rejects (117 + 2 + 1 + 6 = 126). Its watched set
+    // (Task 3, kind 2) adds one call state x 2 and 6 rejects: 17 streams, a repeat, out of order,
+    // a 15-byte stream, five elements and kind 3 (126 + 2 + 6 = 134).
+    assert_eq!(run_assets().cases.len(), 134);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",

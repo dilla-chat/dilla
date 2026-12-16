@@ -1,18 +1,22 @@
-//! Wire 10's call state (share quality badge Task 1b): a screen share's quality travels to the call's other devices as
-//! an MLS application message in the call's own group, upload class 6 (`ClientCore::call_state_send`, protocol/04 §
+//! Wire 10's call state (share quality badge Tasks 1b and 3): a screen share's quality (kind 1), and the screen shares a
+//! device watches (kind 2, [`crate::features::watching`]), travel to the call's other devices as MLS application
+//! messages in the call's own group, upload class 6 (`ClientCore::call_state_send`, `call_watching_send`, protocol/04 §
 //! Call state payload). Nothing of it goes into LiveKit metadata, attributes or track names.
 //!
 //! - **Receiving** ([`receive`]): a call state the core accepted (well formed, from a validated non-Bot leaf of the call
-//!   group, naming the sender's own stream) lands in [`VoiceState::share_settings`] when it is the own call's group.
-//!   The entry goes when its device stops sharing, leaves the call's roster, or this device leaves the call
-//!   ([`prune_stopped`], [`prune_roster`]). Each stream keeps its newest by the sender's counter. What a joining
-//!   device reads before its call is in is kept ([`MAX_PENDING`] at most) and taken once it is ([`take_pending`]).
+//!   group that uploaded it) is taken when it is the own call's group. A quality must name the sender's own stream and
+//!   lands in [`VoiceState::share_settings`]; the entry goes when its device stops sharing, leaves the call's roster,
+//!   or this device leaves the call ([`prune_stopped`], [`prune_roster`]). Each stream keeps its newest by the sender's
+//!   counter. A watched set goes to [`crate::features::watching::take`]. What a joining device reads before its call
+//!   is in is kept ([`MAX_PENDING`] at most) and taken once it is ([`take_pending`]).
 //! - **Sending** ([`Pacer`]): the device that shares says its published quality when the share starts, when its quality
 //!   changes, and whenever the call group's epoch moves while it shares (anyone who joined can read only the epochs
 //!   from their join on). A repeat follows a start, and each new epoch, by [`CONFIRM_AFTER`]: for a viewer whose stream
-//!   restarted after the first one landed, or whose first read raced its own join. Sends keep under the instance's limit of [`BURST`] per [`WINDOW`] with a bucket of their own.
+//!   restarted after the first one landed, or whose first read raced its own join. Every device says its watched set
+//!   when it changes, and again [`CONFIRM_AFTER`] after each new epoch while it is not empty. Both kinds keep under the
+//!   instance's limit of [`BURST`] per [`WINDOW`] with one bucket of their own.
 //!
-//! Nothing here logs a height, a rate, an id or a name.
+//! Nothing here logs a height, a rate, an id, a name or who watches.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -26,14 +30,14 @@ use crate::gateway::frames::Value;
 use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
 use crate::state::{AppState, DeviceId};
 use crate::sync::assets::upload_of;
-use crate::sync::timeline::CallStateRow;
+use crate::sync::timeline::{CallStateBody, CallStateRow};
 
-/// The call state's only kind: a screen share's quality.
+/// The call state's kind for a screen share's quality.
 pub const KIND_SHARE_QUALITY: u64 = 1;
 /// The instance's limit: this many call states per device ([`WINDOW`]).
 pub const BURST: u32 = 4;
 pub const WINDOW: Duration = Duration::from_secs(10);
-/// A started share says its quality again after this long.
+/// A started share says its quality again after this long; a watched set is said again this long after a new epoch.
 pub const CONFIRM_AFTER: Duration = Duration::from_secs(3);
 /// The highest height and rate a receiver takes (the core refuses more already).
 const MAX_HEIGHT: u64 = 8640;
@@ -41,54 +45,70 @@ const MAX_FPS: u64 = 240;
 /// The most call states kept while the own call joins.
 pub const MAX_PENDING: usize = 16;
 
-/// Takes a call state the core accepted from `group` into `v`, the `n`th taken: only for the own call's group, from the
-/// stream's owner, of the share-quality kind, within the limits, and newer than the stream's newest. Whether it was
-/// taken. One that comes while the own call is joining is kept for it ([`take_pending`]).
+/// Takes a call state the core accepted from `group` into `v`, the `n`th taken: only for the own call's group. A
+/// quality must come from the stream's owner, within the limits, newer than the stream's newest; a watched set goes to
+/// [`crate::features::watching::take`]. Whether it was taken. One that comes while the own call is joining is kept for
+/// it ([`take_pending`]).
 pub fn receive(v: &mut VoiceState, group: [u8; 16], row: &CallStateRow, n: u64) -> bool {
-    if row.kind != KIND_SHARE_QUALITY
-        || row.stream != row.sender_device
-        || !(1..=MAX_HEIGHT).contains(&row.height)
-        || !(1..=MAX_FPS).contains(&row.fps)
+    if let CallStateBody::Quality {
+        stream,
+        height,
+        fps,
+    } = &row.body
+        && (*stream != row.sender_device
+            || !(1..=MAX_HEIGHT).contains(height)
+            || !(1..=MAX_FPS).contains(fps))
     {
         return false;
     }
-    let pending = PendingCallState {
-        group,
-        device: DeviceId(row.sender_device),
-        setting: ShareSetting {
-            height: row.height as u16,
-            fps: row.fps as u8,
-        },
-        seq: row.seq,
-        received: n,
-    };
     let call = &v.call;
     if call.phase == CallPhase::In && call.group_id == Some(group) {
-        return take(v, &pending);
+        return take(v, row, n);
     }
     if matches!(call.phase, CallPhase::Joining | CallPhase::WaitingForRemove) {
         if v.pending_call_states.len() >= MAX_PENDING {
             v.pending_call_states.remove(0);
         }
-        v.pending_call_states.push(pending);
+        v.pending_call_states.push(PendingCallState {
+            group,
+            row: row.clone(),
+            received: n,
+        });
     }
     false
 }
 
-/// Puts one call state of the own call's group in, unless its stream has a newer one.
-fn take(v: &mut VoiceState, p: &PendingCallState) -> bool {
+/// Puts one call state of the own call's group in: a quality unless its stream has a newer one, a watched set as
+/// [`crate::features::watching::take`] rules.
+fn take(v: &mut VoiceState, row: &CallStateRow, received: u64) -> bool {
+    let (height, fps) = match &row.body {
+        CallStateBody::Watching { streams } => {
+            return crate::features::watching::take(
+                v,
+                row.sender_user,
+                row.sender_device,
+                streams,
+                row.seq,
+            );
+        }
+        CallStateBody::Quality { height, fps, .. } => (*height, *fps),
+    };
+    let device = DeviceId(row.sender_device);
     if v.share_settings
-        .get(&p.device)
-        .is_some_and(|had| had.seq >= p.seq)
+        .get(&device)
+        .is_some_and(|had| had.seq >= row.seq)
     {
         return false;
     }
     v.share_settings.insert(
-        p.device,
+        device,
         ReceivedShare {
-            setting: p.setting,
-            received: p.received,
-            seq: p.seq,
+            setting: ShareSetting {
+                height: height as u16,
+                fps: fps as u8,
+            },
+            received,
+            seq: row.seq,
         },
     );
     true
@@ -103,7 +123,7 @@ pub fn take_pending(v: &mut VoiceState) {
     }
     let group = v.call.group_id;
     for p in kept.iter().filter(|p| group == Some(p.group)) {
-        take(v, p);
+        take(v, &p.row, p.received);
     }
 }
 
@@ -115,21 +135,31 @@ pub fn prune_stopped(v: &mut VoiceState, before: &BTreeSet<DeviceId>, now: &BTre
     }
 }
 
-/// Only devices in the call group's roster keep a setting.
+/// Only devices in the call group's roster keep a setting, or a watched set.
 pub fn prune_roster(v: &mut VoiceState) {
     let roster: BTreeSet<DeviceId> = v.call.roster.iter().map(|(_, d, _)| *d).collect();
     v.share_settings.retain(|d, _| roster.contains(d));
+    crate::features::watching::prune_roster(v);
 }
 
-/// A send the pacer asks for: this quality into this call group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one send says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    /// Kind 1: the own share's quality.
+    Quality(ShareSetting),
+    /// Kind 2: the screen streams this device watches, ascending.
+    Watching(Vec<[u8; 16]>),
+}
+
+/// A send the pacer asks for: this into this call group.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Send {
     pub group: [u8; 16],
-    pub setting: ShareSetting,
+    pub what: What,
 }
 
 /// What the pacer wants next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     Send(Send),
     /// Nothing until then (or until something changes).
@@ -138,14 +168,23 @@ pub enum Next {
     Idle,
 }
 
-/// When the own share's quality is sent ([`Pacer::next`]): on a start or a change, on each new epoch of the call group
-/// while sharing, once more [`CONFIRM_AFTER`] a start; never faster than the instance's limit.
+/// When the own share's quality and the own watched set are sent ([`Pacer::next`]). A quality: on a start or a change,
+/// on each new epoch of the call group while sharing, once more [`CONFIRM_AFTER`] a start. A watched set: on a change,
+/// and once more [`CONFIRM_AFTER`] each new epoch while it is not empty. Never faster than the instance's limit, which
+/// both share.
 #[derive(Debug)]
 pub struct Pacer {
     want: Option<ShareSetting>,
     /// What was sent last: the call group, its epoch then, the setting.
     sent: Option<([u8; 16], u64, ShareSetting)>,
     confirm_at: Option<Instant>,
+    /// The watched set to say (ascending, no repeat).
+    watch_want: Vec<[u8; 16]>,
+    /// The watched set said last: the call group, its epoch then, the set.
+    watch_sent: Option<([u8; 16], u64, Vec<[u8; 16]>)>,
+    watch_confirm_at: Option<Instant>,
+    /// Which kind the last send was ([`Pacer::failed`]).
+    last_watching: bool,
     /// The bucket: the milliseconds of credit held (a full bucket is [`WINDOW`]; a send costs `WINDOW / BURST`), as of
     /// `at`.
     level_ms: u64,
@@ -158,6 +197,10 @@ impl Default for Pacer {
             want: None,
             sent: None,
             confirm_at: None,
+            watch_want: Vec::new(),
+            watch_sent: None,
+            watch_confirm_at: None,
+            last_watching: false,
             level_ms: WINDOW.as_millis() as u64,
             at: None,
         }
@@ -192,16 +235,61 @@ impl Pacer {
         self.want = want;
     }
 
+    /// The screen streams this device watches now (any order; a repeat counts once, and past 16 the rest are left out).
+    pub fn set_watching(&mut self, mut streams: Vec<[u8; 16]>) {
+        streams.sort_unstable();
+        streams.dedup();
+        streams.truncate(crate::features::watching::MAX_STREAMS);
+        self.watch_want = streams;
+    }
+
+    /// Whether the quality is due at `now` in the call group `group` at `epoch`.
+    fn quality_due(&self, now: Instant, group: [u8; 16], epoch: u64) -> bool {
+        let Some(setting) = self.want else {
+            return false;
+        };
+        self.confirm_at.is_some_and(|at| now >= at) || self.sent != Some((group, epoch, setting))
+    }
+
+    /// Whether the watched set is due at `now` in the call group `group` at `epoch`. A new epoch of the same call sets
+    /// its repeat while the set last said is not empty.
+    fn watching_due(&mut self, now: Instant, group: [u8; 16], epoch: u64) -> bool {
+        match &mut self.watch_sent {
+            Some((g, e, said)) if *g == group => {
+                if *e != epoch {
+                    *e = epoch;
+                    if !said.is_empty() {
+                        self.watch_confirm_at = Some(now + CONFIRM_AFTER);
+                    }
+                }
+                *said != self.watch_want || self.watch_confirm_at.is_some_and(|at| now >= at)
+            }
+            _ => {
+                self.watch_sent = None;
+                self.watch_confirm_at = None;
+                !self.watch_want.is_empty()
+            }
+        }
+    }
+
     /// What to do at `now` in the call `call` (its group and epoch; `None`: not in a call). A [`Next::Send`] is taken
     /// as sent; [`Pacer::failed`] undoes that.
     pub fn next(&mut self, now: Instant, call: Option<([u8; 16], u64)>) -> Next {
-        let (Some(setting), Some((group, epoch))) = (self.want, call) else {
+        let Some((group, epoch)) = call else {
+            // Leaving says nothing: the others drop this device's set with the roster.
+            self.watch_sent = None;
+            self.watch_confirm_at = None;
             return Next::Idle;
         };
-        let confirm = self.confirm_at.is_some_and(|at| now >= at);
-        let due = confirm || self.sent != Some((group, epoch, setting));
-        if !due {
-            return self.confirm_at.map_or(Next::Idle, Next::Wait);
+        let quality = self.quality_due(now, group, epoch);
+        let watching = self.watching_due(now, group, epoch);
+        if !quality && !watching {
+            let quality_at = self.want.and(self.confirm_at);
+            return match (quality_at, self.watch_confirm_at) {
+                (Some(a), Some(b)) => Next::Wait(a.min(b)),
+                (Some(a), None) | (None, Some(a)) => Next::Wait(a),
+                (None, None) => Next::Idle,
+            };
         }
         self.refill(now);
         let cost = Self::cost_ms();
@@ -209,20 +297,39 @@ impl Pacer {
             return Next::Wait(now + Duration::from_millis(cost - self.level_ms));
         }
         self.level_ms -= cost;
-        // A new epoch of the same call (someone joined): confirmed once more, after the joiner's first read.
-        let joined = self.sent.is_some_and(|(g, e, _)| g == group && e != epoch);
-        self.sent = Some((group, epoch, setting));
-        if joined {
-            self.confirm_at = Some(now + CONFIRM_AFTER);
-        } else if confirm {
-            self.confirm_at = None;
+        self.last_watching = !quality;
+        if quality {
+            let setting = self.want.unwrap_or(ShareSetting { height: 0, fps: 0 });
+            let confirm = self.confirm_at.is_some_and(|at| now >= at);
+            // A new epoch of the same call (someone joined): confirmed once more, after the joiner's first read.
+            let joined = self.sent.is_some_and(|(g, e, _)| g == group && e != epoch);
+            self.sent = Some((group, epoch, setting));
+            if joined {
+                self.confirm_at = Some(now + CONFIRM_AFTER);
+            } else if confirm {
+                self.confirm_at = None;
+            }
+            return Next::Send(Send {
+                group,
+                what: What::Quality(setting),
+            });
         }
-        Next::Send(Send { group, setting })
+        let set = self.watch_want.clone();
+        self.watch_sent = Some((group, epoch, set.clone()));
+        self.watch_confirm_at = None;
+        Next::Send(Send {
+            group,
+            what: What::Watching(set),
+        })
     }
 
     /// The last send did not go out: it is owed again (its credit is spent: the instance may have counted it).
     pub fn failed(&mut self) {
-        self.sent = None;
+        if self.last_watching {
+            self.watch_sent = None;
+        } else {
+            self.sent = None;
+        }
     }
 }
 
@@ -275,10 +382,10 @@ fn own_call(s: &AppState) -> Option<([u8; 16], u64)> {
     Some((c.group_id?, c.epoch?))
 }
 
-/// The own share's published quality changed (`None`: it stopped).
-pub(crate) fn set_own(inner: &Arc<Inner>, want: Option<ShareSetting>) {
+/// Changes `inner`'s pacer, starting its loop the first time, and wakes it.
+fn with_pacer(inner: &Arc<Inner>, change: impl FnOnce(&mut Pacer)) {
     let (s, new) = sender(inner);
-    lock(&s.pacer).set(want, Instant::now());
+    change(&mut lock(&s.pacer));
     if new {
         let weak = Arc::downgrade(inner);
         let states = inner.states();
@@ -286,6 +393,16 @@ pub(crate) fn set_own(inner: &Arc<Inner>, want: Option<ShareSetting>) {
         inner.runtime().spawn(run(weak, states, s2));
     }
     s.wake.notify_one();
+}
+
+/// The own share's published quality changed (`None`: it stopped).
+pub(crate) fn set_own(inner: &Arc<Inner>, want: Option<ShareSetting>) {
+    with_pacer(inner, |p| p.set(want, Instant::now()));
+}
+
+/// The screen streams this device watches now (already steady: the caller waited out its own changes).
+pub(crate) fn set_watching(inner: &Arc<Inner>, streams: Vec<[u8; 16]>) {
+    with_pacer(inner, |p| p.set_watching(streams));
 }
 
 /// The sender's loop: it lives as long as its client.
@@ -331,7 +448,7 @@ async fn run(
 /// Seals and posts one call state; whether the instance took it.
 async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
     use std::sync::atomic::Ordering;
-    let Send { group, setting } = send;
+    let Send { group, what } = send;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -346,13 +463,14 @@ async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
             Err(now) => last = now,
         }
     };
-    let raw = crate::features::soundboard::core_call(inner, move |core| {
-        core.call_state_send(
+    let raw = crate::features::soundboard::core_call(inner, move |core| match what {
+        What::Quality(setting) => core.call_state_send(
             &group,
             u32::from(setting.height),
             u32::from(setting.fps),
             seq,
-        )
+        ),
+        What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
     })
     .await;
     let Some(upload) = raw
@@ -410,10 +528,11 @@ mod tests {
         CallStateRow {
             sender_user: [0xa; 16],
             sender_device: device,
-            kind: 1,
-            stream: device,
-            height,
-            fps,
+            body: CallStateBody::Quality {
+                stream: device,
+                height,
+                fps,
+            },
             seq: 100,
             recv_ts: 1_700_000_000,
         }
@@ -537,15 +656,16 @@ mod tests {
     fn a_non_owner_or_a_bad_value_is_ignored() {
         let mut v = in_call();
         let mut other = row(BOB, 1080, 60);
-        other.stream = ALICE;
+        other.body = CallStateBody::Quality {
+            stream: ALICE,
+            height: 1080,
+            fps: 60,
+        };
         assert!(!receive(&mut v, GROUP, &other, 1));
-        let mut kind = row(ALICE, 1080, 60);
-        kind.kind = 2;
         for bad in [
             row(ALICE, 8641, 60),
             row(ALICE, 1080, 241),
             row(ALICE, 0, 60),
-            kind,
         ] {
             assert!(!receive(&mut v, GROUP, &bad, 2));
         }
@@ -591,9 +711,124 @@ mod tests {
 
     fn sent(n: Next) -> Option<ShareSetting> {
         match n {
-            Next::Send(s) => Some(s.setting),
+            Next::Send(Send {
+                what: What::Quality(q),
+                ..
+            }) => Some(q),
             _ => None,
         }
+    }
+
+    fn watched(n: Next) -> Option<Vec<[u8; 16]>> {
+        match n {
+            Next::Send(Send {
+                what: What::Watching(w),
+                ..
+            }) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// A watched set goes out when it changes; an empty one only once something non-empty was said in this call.
+    #[test]
+    fn a_watched_set_is_sent_when_it_changes() {
+        let t = Instant::now();
+        let call = Some((GROUP, 3));
+        let mut p = Pacer::default();
+        p.set_watching(vec![]);
+        assert_eq!(
+            p.next(t, call),
+            Next::Idle,
+            "nothing said, nothing to unsay"
+        );
+        p.set_watching(vec![ALICE]);
+        assert_eq!(watched(p.next(t, call)), Some(vec![ALICE]));
+        assert_eq!(p.next(t, call), Next::Idle, "no confirm for a set");
+        p.set_watching(vec![ALICE, BOB]);
+        assert_eq!(watched(p.next(t, call)), Some(vec![ALICE, BOB]));
+        p.set_watching(vec![]);
+        assert_eq!(
+            watched(p.next(t, call)),
+            Some(vec![]),
+            "it stopped watching"
+        );
+        assert_eq!(p.next(t, call), Next::Idle);
+    }
+
+    /// A late joiner: [`CONFIRM_AFTER`] after the call group's epoch moved, the set goes out again (not at once: the
+    /// joiner's first read races its own join).
+    #[test]
+    fn a_watched_set_is_sent_again_after_an_epoch_move() {
+        let t = Instant::now();
+        let mut p = Pacer::default();
+        p.set_watching(vec![ALICE]);
+        assert!(watched(p.next(t, Some((GROUP, 3)))).is_some());
+        let later = t + Duration::from_secs(20);
+        assert_eq!(
+            p.next(later, Some((GROUP, 4))),
+            Next::Wait(later + CONFIRM_AFTER)
+        );
+        let confirm = later + CONFIRM_AFTER;
+        assert_eq!(
+            watched(p.next(confirm, Some((GROUP, 4)))),
+            Some(vec![ALICE])
+        );
+        assert_eq!(p.next(confirm, Some((GROUP, 4))), Next::Idle);
+        // An empty set needs no repeat.
+        p.set_watching(vec![]);
+        assert_eq!(watched(p.next(confirm, Some((GROUP, 4)))), Some(vec![]));
+        assert_eq!(p.next(confirm, Some((GROUP, 5))), Next::Idle);
+    }
+
+    /// Leaving the call sends nothing; the next call starts over.
+    #[test]
+    fn leaving_the_call_sends_no_watched_set() {
+        let t = Instant::now();
+        let mut p = Pacer::default();
+        p.set_watching(vec![ALICE]);
+        assert!(watched(p.next(t, Some((GROUP, 3)))).is_some());
+        p.set_watching(vec![]);
+        assert_eq!(p.next(t, None), Next::Idle);
+        assert_eq!(
+            p.next(t, Some(([8; 16], 1))),
+            Next::Idle,
+            "a new call: nothing to unsay"
+        );
+    }
+
+    /// The quality and the watched set share the one bucket (the instance's limit is per device and class).
+    #[test]
+    fn quality_and_watching_share_the_bucket() {
+        let t = Instant::now();
+        let call = Some((GROUP, 3));
+        let mut p = Pacer::default();
+        p.set(Some(q(1080, 60)), t);
+        p.set_watching(vec![BOB]);
+        assert!(sent(p.next(t, call)).is_some(), "the quality first");
+        assert!(watched(p.next(t, call)).is_some());
+        p.set_watching(vec![]);
+        assert!(watched(p.next(t, call)).is_some());
+        p.set_watching(vec![BOB]);
+        assert!(watched(p.next(t, call)).is_some());
+        p.set_watching(vec![]);
+        assert_eq!(
+            p.next(t, call),
+            Next::Wait(t + Duration::from_millis(2500)),
+            "a fifth waits"
+        );
+    }
+
+    /// A failed watched set is owed again.
+    #[test]
+    fn a_failed_watched_set_is_owed() {
+        let t = Instant::now();
+        let call = Some((GROUP, 3));
+        let mut p = Pacer::default();
+        p.set_watching(vec![ALICE]);
+        assert!(watched(p.next(t, call)).is_some());
+        p.failed();
+        assert_eq!(watched(p.next(t, call)), Some(vec![ALICE]));
+        assert_eq!(p.next(t, call), Next::Idle);
     }
 
     /// A start sends at once; a mid-share change too (well within 2 s); nothing else until the confirm.

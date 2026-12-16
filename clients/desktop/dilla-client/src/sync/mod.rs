@@ -1298,7 +1298,7 @@ impl Engine {
                 self.hooks.sound_play(g, *play, source);
             }
             for state in r.call_states.iter().flatten() {
-                self.hooks.call_state(g, *state, source);
+                self.hooks.call_state(g, state.clone(), source);
             }
             if r.own_adopted {
                 let rows = self.outbox(g).await;

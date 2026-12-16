@@ -19,9 +19,9 @@ use super::groups::{
 };
 use super::{ClientCore, ClientError, Own, trust, wire};
 use crate::assets::{
-    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CALL_STATE_SHARE_QUALITY, CallState, MAX_SHARE_FPS,
-    MAX_SHARE_HEIGHT, PlayOp, PlayPayload, UPLOAD_CLASS_CALL_STATE, decode_call_state, decode_play,
-    encode_call_state, encode_play,
+    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CallState, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
+    MAX_WATCHED_STREAMS, PlayOp, PlayPayload, ShareQuality, UPLOAD_CLASS_CALL_STATE, Watching,
+    decode_call_state, decode_play, encode_call_state, encode_play,
 };
 use crate::cbor::Encoder;
 use crate::identity::{CredentialIdentity, DISPLAY_GROUP, Kind, group_digits, sas};
@@ -284,8 +284,11 @@ pub(super) fn apply_call_state_row(
     let Ok(state) = decode_call_state(&raw.plaintext) else {
         return Ok((None, false));
     };
-    // Only the stream's owner speaks for it.
-    if &state.stream != raw.sender.device_id.as_bytes() {
+    // Only the stream's owner speaks for its quality; a watched set speaks for its sender only
+    // (the uploader rule above).
+    if let CallState::Quality(q) = &state
+        && &q.stream != raw.sender.device_id.as_bytes()
+    {
         return Ok((None, false));
     }
     let user = *raw.sender.user_id.as_bytes();
@@ -314,11 +317,7 @@ pub(super) fn apply_call_state_row(
         Some(wire::AcceptedCallState {
             sender_user: user,
             sender_device: *raw.sender.device_id.as_bytes(),
-            kind: state.kind,
-            stream: state.stream,
-            height: state.height,
-            fps: state.fps,
-            seq: state.seq,
+            state,
             recv_ts: row.recv_ts,
         }),
         false,
@@ -627,6 +626,48 @@ impl ClientCore {
         if !(1..=MAX_SHARE_HEIGHT).contains(&height) || !(1..=MAX_SHARE_FPS).contains(&fps) {
             return Err(ClientError::new(E_CORE_INPUT, "share quality out of range"));
         }
+        let plaintext = encode_call_state(&CallState::Quality(ShareQuality {
+            stream: own.device_id,
+            height,
+            fps,
+            seq,
+        }));
+        self.call_state_seal(group_id, &own, plaintext)
+    }
+
+    /// Encrypts the screen streams this device is watching (wire 10, protocol/04 § Call state
+    /// payload, kind 2) into the call group, as [`Self::call_state_send`] does a quality: the
+    /// device's whole watched set, which replaces its last. `streams` are the 16-byte device ids
+    /// of the screen streams drawn on this device, in any order (the payload sorts them and drops
+    /// a repeat); an empty set says it watches none. `seq` is the counter a quality uses too.
+    ///
+    /// `E_CORE_INPUT` for more than 16 streams, a group that is not a call group, and a Bot's core;
+    /// `E_CORE_STATE` as for a quality.
+    pub fn call_watching_send(
+        &mut self,
+        group_id: &[u8; 16],
+        streams: &[[u8; 16]],
+        seq: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let mut streams = streams.to_vec();
+        streams.sort_unstable();
+        streams.dedup();
+        if streams.len() > MAX_WATCHED_STREAMS {
+            return Err(ClientError::new(E_CORE_INPUT, "too many watched streams"));
+        }
+        let plaintext = encode_call_state(&CallState::Watching(Watching { streams, seq }));
+        self.call_state_seal(group_id, &own, plaintext)
+    }
+
+    /// Seals one call-state payload into the call group (class 6, `"dilla call state v1"`):
+    /// `[group_id, upload_body]`.
+    fn call_state_seal(
+        &mut self,
+        group_id: &[u8; 16],
+        own: &Own,
+        plaintext: Vec<u8>,
+    ) -> Result<Vec<u8>, ClientError> {
         if own.kind != Kind::User.as_u8() {
             return Err(ClientError::new(E_CORE_INPUT, "a Bot sends no call state"));
         }
@@ -646,13 +687,6 @@ impl ClientCore {
             return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
         }
         self.signer()?;
-        let plaintext = encode_call_state(&CallState {
-            kind: CALL_STATE_SHARE_QUALITY,
-            stream: own.device_id,
-            height,
-            fps,
-            seq,
-        });
         let id = *group_id;
         self.retry_reload(&id, |this| {
             let mut group = this

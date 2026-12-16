@@ -7,7 +7,8 @@
 mod client_support;
 use client_support::*;
 use dilla_core::assets::{
-    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CallState, decode_call_state, encode_call_state,
+    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CallState, ShareQuality, Watching, decode_call_state,
+    encode_call_state,
 };
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::client::ClientCore;
@@ -25,6 +26,8 @@ struct State {
     fps: u64,
     seq: u64,
     recv_ts: u64,
+    /// Kind 2's watched set (kind 1 has none, and kind 2 no stream, height or fps).
+    streams: Vec<[u8; 16]>,
 }
 
 struct CallApplied {
@@ -51,16 +54,37 @@ fn decode_call_applied(bytes: &[u8]) -> CallApplied {
         let n = d.array_len()?;
         let mut states = Vec::with_capacity(n);
         for _ in 0..n {
-            d.array(8)?;
-            states.push(State {
-                sender_user: d.bytes_exact::<16>()?,
-                sender_device: d.bytes_exact::<16>()?,
-                kind: d.uint()?,
-                stream: d.bytes_exact::<16>()?,
-                height: d.uint()?,
-                fps: d.uint()?,
-                seq: d.uint()?,
-                recv_ts: d.uint()?,
+            let len = d.array_len()?;
+            let (sender_user, sender_device, kind) =
+                (d.bytes_exact::<16>()?, d.bytes_exact::<16>()?, d.uint()?);
+            states.push(if len == 8 {
+                State {
+                    sender_user,
+                    sender_device,
+                    kind,
+                    stream: d.bytes_exact::<16>()?,
+                    height: d.uint()?,
+                    fps: d.uint()?,
+                    seq: d.uint()?,
+                    recv_ts: d.uint()?,
+                    streams: vec![],
+                }
+            } else {
+                assert_eq!((len, kind), (6, 2), "kind 2 is six elements");
+                let streams = (0..d.array_len()?)
+                    .map(|_| d.bytes_exact::<16>())
+                    .collect::<Result<Vec<_>, _>>()?;
+                State {
+                    sender_user,
+                    sender_device,
+                    kind,
+                    stream: [0; 16],
+                    height: 0,
+                    fps: 0,
+                    seq: d.uint()?,
+                    recv_ts: d.uint()?,
+                    streams,
+                }
             });
         }
         Ok(CallApplied {
@@ -114,13 +138,30 @@ fn post_blob(relay: &mut Relay, device: [u8; 16], epoch: u64, blob: &[u8], class
 const SENT: u64 = 1_765_620_003_000;
 
 fn quality(stream: [u8; 16], height: u32, fps: u32) -> Vec<u8> {
-    encode_call_state(&CallState {
-        kind: 1,
+    encode_call_state(&CallState::Quality(ShareQuality {
         stream,
         height,
         fps,
         seq: SENT,
-    })
+    }))
+}
+
+fn watched(streams: &[[u8; 16]]) -> Vec<u8> {
+    encode_call_state(&CallState::Watching(Watching {
+        streams: streams.to_vec(),
+        seq: SENT,
+    }))
+}
+
+/// `[v = 1, 2, streams, seq]` as given, sorted or not.
+fn raw_watched(streams: &[&[u8]]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(4).uint(1).uint(2).array(streams.len());
+    for s in streams {
+        e.bytes(s);
+    }
+    e.uint(SENT);
+    e.into_vec()
 }
 
 /// `peer` sends its own stream's quality, well formed, as class 6.
@@ -154,6 +195,21 @@ fn bob_state(bob: &RawPeer, relay: &Relay, seq: u64, height: u64, fps: u64) -> S
         fps,
         seq: SENT,
         recv_ts: recv_ts_of(relay, seq),
+        streams: vec![],
+    }
+}
+
+fn bob_watching(bob: &RawPeer, relay: &Relay, seq: u64, streams: Vec<[u8; 16]>) -> State {
+    State {
+        sender_user: bob.user,
+        sender_device: bob.device,
+        kind: 2,
+        stream: [0; 16],
+        height: 0,
+        fps: 0,
+        seq: SENT,
+        recv_ts: recv_ts_of(relay, seq),
+        streams,
     }
 }
 
@@ -237,13 +293,12 @@ fn call_state_send_round_trips() {
     assert_eq!(raw.aad, AAD_CALL_STATE_MLS);
     assert_eq!(
         decode_call_state(&raw.plaintext),
-        Ok(CallState {
-            kind: 1,
+        Ok(CallState::Quality(ShareQuality {
             stream: alice.device,
             height: 1080,
             fps: 60,
             seq: 42,
-        })
+        }))
     );
     // Its own upload carries nothing back to Alice.
     let applied = apply(&mut alice, &call);
@@ -319,6 +374,15 @@ fn garbage_is_dropped() {
         .bytes(&stream)
         .uint(1080)
         .uint(60);
+    let mut six_of_kind_2 = Encoder::new();
+    six_of_kind_2
+        .array(6)
+        .uint(1)
+        .uint(2)
+        .bytes(&stream)
+        .uint(1080)
+        .uint(60)
+        .uint(SENT);
     for body in [
         vec![],
         vec![0xa0],
@@ -326,13 +390,7 @@ fn garbage_is_dropped() {
         five.into_vec(),
         quality(stream, 8641, 60),
         quality(stream, 1080, 241),
-        encode_call_state(&CallState {
-            kind: 2,
-            stream,
-            height: 1080,
-            fps: 60,
-            seq: SENT,
-        }),
+        six_of_kind_2.into_vec(),
     ] {
         send_raw(&mut bob, &mut call, &body, AAD_CALL_STATE_MLS, 6);
     }
@@ -446,4 +504,136 @@ fn a_bot_core_keeps_six_elements() {
     })
     .expect("a six-element apply result");
     assert_eq!(next_seq, seq + 1);
+}
+
+/// Kind 2: a member's watched set is read from it, whichever streams it names (a watched set
+/// speaks for its sender only); the very streams, ascending, come back.
+#[test]
+fn a_watched_set_is_read_from_its_sender() {
+    let (mut call, mut alice, mut bob, _) = call_raw_bob();
+    let mut sorted = vec![[0x11; 16], alice.device];
+    sorted.sort_unstable();
+    let seq = send_raw(
+        &mut bob,
+        &mut call,
+        &watched(&sorted),
+        AAD_CALL_STATE_MLS,
+        6,
+    );
+    let empty = send_raw(&mut bob, &mut call, &watched(&[]), AAD_CALL_STATE_MLS, 6);
+    assert_eq!(
+        apply(&mut alice, &call).states,
+        vec![
+            bob_watching(&bob, &call, seq, sorted),
+            bob_watching(&bob, &call, empty, vec![]),
+        ]
+    );
+}
+
+/// `call_watching_send` seals the watched set, sorted and without a repeat, as class 6 with the
+/// call-state `authenticated_data`; a full set of 16 still fits the 1 KiB ceiling.
+#[test]
+fn call_watching_send_round_trips() {
+    let (mut call, mut alice, mut bob, _) = call_raw_bob();
+    let mut streams: Vec<[u8; 16]> = (0..16u8).rev().map(|i| [i; 16]).collect();
+    streams.push([3; 16]);
+    let out = alice
+        .core
+        .call_watching_send(&CALL, &streams, 42)
+        .expect("call_watching_send");
+    let body = decode_strict(&out, |d| {
+        d.array(2)?;
+        assert_eq!(d.bytes_exact::<16>()?, CALL);
+        Ok(d.bytes()?.to_vec())
+    })
+    .expect("[group_id, upload_body]");
+    let (epoch, blob, class) = decode_strict(&body, |d| {
+        d.array(3)?;
+        Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+    })
+    .expect("[epoch, private_message, class]");
+    assert_eq!(class, 6);
+    assert!(
+        blob.len() <= 1024,
+        "a full watched set fits the instance's 1 KiB ceiling: {} bytes",
+        blob.len()
+    );
+    let seq = post_blob(&mut call, alice.device, epoch, &blob, class);
+    let message = openmls::prelude::MlsMessageIn::tls_deserialize_exact(&blob)
+        .expect("mls message")
+        .try_into_protocol_message()
+        .expect("protocol message");
+    let raw = match bob
+        .group
+        .as_mut()
+        .unwrap()
+        .process_raw_message(&bob.provider, message)
+        .expect("bob decrypts")
+    {
+        DillaProcessed::Raw(raw) => raw,
+        other => panic!("not an application message: {other:?}"),
+    };
+    assert_eq!(raw.aad, AAD_CALL_STATE_MLS);
+    assert_eq!(
+        decode_call_state(&raw.plaintext),
+        Ok(CallState::Watching(Watching {
+            streams: (0..16u8).map(|i| [i; 16]).collect(),
+            seq: 42,
+        }))
+    );
+    let applied = apply(&mut alice, &call);
+    assert!(applied.states.is_empty(), "its own upload");
+    assert_eq!(applied.next_seq, seq + 1);
+    // An empty set is sent; 17 streams are not; nor is a set into a group that is no call.
+    alice
+        .core
+        .call_watching_send(&CALL, &[], 43)
+        .expect("an empty set");
+    let seventeen: Vec<[u8; 16]> = (0..17u8).map(|i| [i; 16]).collect();
+    assert_eq!(
+        code(alice.core.call_watching_send(&CALL, &seventeen, 44)),
+        "E_CORE_INPUT"
+    );
+    assert_eq!(
+        code(alice.core.call_watching_send(&GROUP, &[], 44)),
+        "E_CORE_NOT_FOUND"
+    );
+}
+
+/// A malformed watched set is dropped whole: 17 streams, a repeat, an unsorted set, a 15-byte key.
+#[test]
+fn a_bad_watched_set_is_dropped() {
+    let (mut call, mut alice, mut bob, _) = call_raw_bob();
+    let seventeen: Vec<[u8; 16]> = (0..17u8).map(|i| [i; 16]).collect();
+    let seventeen: Vec<&[u8]> = seventeen.iter().map(|s| s.as_slice()).collect();
+    for body in [
+        raw_watched(&seventeen),
+        raw_watched(&[&[1; 16], &[1; 16]]),
+        raw_watched(&[&[2; 16], &[1; 16]]),
+        raw_watched(&[&[1; 15]]),
+    ] {
+        send_raw(&mut bob, &mut call, &body, AAD_CALL_STATE_MLS, 6);
+    }
+    assert!(apply(&mut alice, &call).states.is_empty());
+}
+
+/// A watched set posted under another device than its MLS sender is dropped (the uploader rule
+/// holds for kind 2 as for kind 1).
+#[test]
+fn a_watched_set_from_another_uploader_is_dropped() {
+    let (mut call, mut alice, mut bob, _) = call_raw_bob();
+    let group = bob.group.as_mut().expect("joined");
+    let blob = group
+        .create_raw_message(
+            &bob.provider,
+            &bob.signer,
+            &watched(&[alice.device]),
+            AAD_CALL_STATE_MLS,
+        )
+        .expect("create_raw_message")
+        .tls_serialize_detached()
+        .expect("serialize");
+    let epoch = group.epoch();
+    post_blob(&mut call, [0x22; 16], epoch, &blob, 6);
+    assert!(apply(&mut alice, &call).states.is_empty());
 }

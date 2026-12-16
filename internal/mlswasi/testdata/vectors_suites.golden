@@ -10,6 +10,8 @@ assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	record_cbo
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	sig
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	signing_bytes
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	verify
+assets	a device watching two screen shares	cbor
+assets	a device watching two screen shares	class
 assets	a full snapshot part of 48 records	cbor
 assets	a full snapshot part of 48 records	length
 assets	a name of 24 four-byte emoji (96 bytes)	asset_id
@@ -63,7 +65,8 @@ assets	assets reject: a JPEG emoji	error
 assets	assets reject: a call state 0 high	error
 assets	assets reject: a call state 8641 high	error
 assets	assets reject: a call state at 241 fps	error
-assets	assets reject: a call state of kind 2	error
+assets	assets reject: a call state of kind 2 in six elements	error
+assets	assets reject: a call state of kind 3	error
 assets	assets reject: a call state of v 2	error
 assets	assets reject: a call state with a stream of 15 bytes	error
 assets	assets reject: a name holding a control character	error
@@ -85,6 +88,11 @@ assets	assets reject: a snapshot part of 49 records	error
 assets	assets reject: a snapshot request of two elements	error
 assets	assets reject: a sound remove naming a user	error
 assets	assets reject: a stop with an asset_id	error
+assets	assets reject: a watched set naming a stream twice	error
+assets	assets reject: a watched set of 17 streams	error
+assets	assets reject: a watched set of five elements	error
+assets	assets reject: a watched set out of order	error
+assets	assets reject: a watched set with a stream of 15 bytes	error
 assets	assets reject: an animated picture of 129 x 128	error
 assets	assets reject: an asset_id not derived from its community and blob_id	error
 assets	assets reject: an emoji named a	error

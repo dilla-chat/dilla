@@ -1075,6 +1075,7 @@ impl Voice {
                 s.voice.screen_streams.clear();
                 s.voice.share_settings.clear();
                 s.voice.pending_call_states.clear();
+                s.voice.watching.clear();
                 s.voice.share = LocalShare::default();
                 s.voice.camera_start = CameraStart::Idle;
             });
@@ -1365,6 +1366,14 @@ impl Voice {
     /// ([`crate::features::share_quality`]).
     pub fn set_share_quality(&self, quality: Option<crate::state::voice::ShareSetting>) {
         crate::features::share_quality::set_own(&self.inner, quality);
+    }
+
+    /// Wire 10: the screen streams (their devices) this device is watching now, steady for a while already (the
+    /// desktop waits out its own redraws). The call is told when the set changes, and again after each new epoch while
+    /// it is not empty ([`crate::features::watching`]). The own stream is never counted, so it need not be left out.
+    pub fn set_watching(&self, streams: &std::collections::BTreeSet<DeviceId>) {
+        let streams = streams.iter().map(|d| d.0).collect();
+        crate::features::share_quality::set_watching(&self.inner, streams);
     }
 
     /// The link's ping the media read for the call `call` (`None`: none measured now). A call left meanwhile, or
@@ -1664,6 +1673,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.screen_streams.clear();
     s.voice.share_settings.clear();
     s.voice.pending_call_states.clear();
+    s.voice.watching.clear();
     s.voice.share = LocalShare::default();
     s.voice.camera_start = CameraStart::Idle;
 }

@@ -12,7 +12,7 @@ import { VECTORS_DIR } from './generate.ts';
 type Rec = { name: string; community_id: string; dsk_seed: string; dsk_pub: string; record_cbor: string; signing_bytes: string; sig: string };
 type Env = { name: string; op: number; cbor: string; length: number };
 type Play = { name: string; op: number; class: number; cbor: string };
-type CallState = { name: string; class: number; cbor: string; height: number; fps: number; seq: number };
+type CallState = { name: string; class: number; cbor: string; kind: number; height?: number; fps?: number; streams?: string[]; seq: number };
 type Reject = { name: string; target: 'envelope' | 'play' | 'call_state' | 'record'; community_id?: string; cbor: string; error: string };
 const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) as {
   version: number; aad_asset_mls: string; aad_play_mls: string; aad_call_state_mls: string;
@@ -100,12 +100,25 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('carries a call state of class 6, a versioned array (wire 10)', () => {
-    expect(file.call_states.map((c) => [c.class, c.height, c.fps])).toEqual([[6, 1080, 60]]);
+    expect(file.call_states.map((c) => [c.class, c.kind])).toEqual([[6, 1], [6, 2]]);
     for (const c of file.call_states) {
       const got = checkCallState(fromHex(c.cbor));
-      expect([got.height, got.fps, got.seq], c.name).toEqual([c.height, c.fps, c.seq]);
       const v = decode(fromHex(c.cbor)) as CborValue[];
-      expect([v.length, v[0], v[1]]).toEqual([6, 1, 1]);
+      expect(got.kind, c.name).toBe(c.kind);
+      if (got.kind === 1) {
+        expect([got.height, got.fps, got.seq], c.name).toEqual([c.height, c.fps, c.seq]);
+        expect([v.length, v[0], v[1]]).toEqual([6, 1, 1]);
+      } else {
+        expect([got.streams.map(hex), got.seq], c.name).toEqual([c.streams, c.seq]);
+        expect([v.length, v[0], v[1]]).toEqual([4, 1, 2]);
+      }
+    }
+  });
+
+  it('refuses a bad watched set (wire 10, call-state kind 2)', () => {
+    const names = file.rejects.filter((r) => r.target === 'call_state').map((r) => r.name);
+    for (const n of ['a watched set of 17 streams', 'a watched set naming a stream twice', 'a watched set out of order', 'a watched set with a stream of 15 bytes', 'a watched set of five elements', 'a call state of kind 3']) {
+      expect(names).toContain(n);
     }
   });
 

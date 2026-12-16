@@ -53,16 +53,16 @@ pub(crate) struct ApplyResult {
     pub call_states: Option<Vec<AcceptedCallState>>,
 }
 /// One accepted call state of a call group (protocol/04 § Call state payload), as `group_apply`
-/// returns it: `[sender_user, sender_device, kind, stream, height, fps, seq, recv_ts]`. `stream` is
-/// the sender's own device (the owner rule held); `seq` the sender's counter.
+/// returns it, by its kind:
+/// - kind 1, `[sender_user, sender_device, 1, stream, height, fps, seq, recv_ts]`: `stream` is the
+///   sender's own device (the owner rule held);
+/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the sender's watched set.
+///
+/// `seq` is the sender's counter.
 pub(crate) struct AcceptedCallState {
     pub sender_user: [u8; 16],
     pub sender_device: [u8; 16],
-    pub kind: u64,
-    pub stream: [u8; 16],
-    pub height: u32,
-    pub fps: u32,
-    pub seq: u64,
+    pub state: crate::assets::CallState,
     pub recv_ts: u64,
 }
 /// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
@@ -703,15 +703,31 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     if let Some(states) = &r.call_states {
         e.array(states.len());
         for c in states {
-            e.array(8)
-                .bytes(&c.sender_user)
-                .bytes(&c.sender_device)
-                .uint(c.kind)
-                .bytes(&c.stream)
-                .uint(u64::from(c.height))
-                .uint(u64::from(c.fps))
-                .uint(c.seq)
-                .uint(c.recv_ts);
+            use crate::assets::CallState;
+            match &c.state {
+                CallState::Quality(q) => {
+                    e.array(8)
+                        .bytes(&c.sender_user)
+                        .bytes(&c.sender_device)
+                        .uint(c.state.kind())
+                        .bytes(&q.stream)
+                        .uint(u64::from(q.height))
+                        .uint(u64::from(q.fps))
+                        .uint(q.seq)
+                        .uint(c.recv_ts);
+                }
+                CallState::Watching(w) => {
+                    e.array(6)
+                        .bytes(&c.sender_user)
+                        .bytes(&c.sender_device)
+                        .uint(c.state.kind())
+                        .array(w.streams.len());
+                    for s in &w.streams {
+                        e.bytes(s);
+                    }
+                    e.uint(w.seq).uint(c.recv_ts);
+                }
+            }
         }
     }
     e.into_vec()

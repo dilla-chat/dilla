@@ -15,8 +15,9 @@ mod play;
 mod record;
 
 pub use call_state::{
-    CALL_STATE_SHARE_QUALITY, CALL_STATE_V, CallState, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
-    decode_call_state, encode_call_state,
+    CALL_STATE_SHARE_QUALITY, CALL_STATE_V, CALL_STATE_WATCHING, CallState, MAX_SHARE_FPS,
+    MAX_SHARE_HEIGHT, MAX_WATCHED_STREAMS, ShareQuality, Watching, decode_call_state,
+    encode_call_state, watched_set_ok,
 };
 pub use emoji::{
     AAD_EMOJI, ASSET_KIND_EMOJI, EMOJI_SIDE, EmojiMeta, MAX_EMOJI_PER_COMMUNITY, MAX_EMOJI_STORED,

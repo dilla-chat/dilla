@@ -34,6 +34,7 @@ pub mod roles;
 pub mod search;
 pub mod server_admin;
 pub mod share_quality;
+pub mod watching;
 pub mod signup;
 pub mod soundboard;
 pub mod sync;

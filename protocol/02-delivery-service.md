@@ -852,9 +852,11 @@ current-leaf check, and stores and relays nothing it refuses:
   a live call, of a community voice channel, a DM or a group DM; the uploader is not a Bot (`403
   E_FORBIDDEN`); its ciphertext is at most 1024 bytes (`413 E_TOO_LARGE`, before any other check);
   a per-device limiter of 4 messages per 10 s answers `429 E_RATE_LIMITED` past it, with
-  `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, it
-  is not sound. Whether the sender owns the stream it describes is the receivers' rule; the
-  instance reads no content. Migration 00071 lets the store hold it.
+  `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, or
+  which shares a device watches, it is not sound. A share's quality and a watched set share the
+  one limiter. Whether the sender owns the stream it describes is the receivers' rule; the
+  instance reads no content, so it never learns who watches. Migration 00071 lets the store hold
+  it.
 
 Class-3 and class-4 rows are stored like any call-group message and go with the call group;
 receivers never play a stale one (`04` § Play payload). Receivers drop a play payload whose class

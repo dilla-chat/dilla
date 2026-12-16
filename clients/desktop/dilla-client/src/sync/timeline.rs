@@ -166,41 +166,76 @@ pub struct ApplyResult {
     pub call_states: Option<Vec<CallStateRow>>,
 }
 
-/// One accepted call state of a call group (wire 10): `[sender_user, sender_device, kind, stream, height, fps, seq,
-/// recv_ts]`, `seq` the sender's own counter. The core accepted it only from the stream's owner; what it does is the share quality area's to decide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One accepted call state of a call group (wire 10), by its kind:
+/// - kind 1, `[sender_user, sender_device, 1, stream, height, fps, seq, recv_ts]`: a share's quality, which the core
+///   accepted only from the stream's owner;
+/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the streams the sender watches.
+///
+/// `seq` is the sender's own counter. What it does is the share quality and watching areas' to decide.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallStateRow {
     pub sender_user: [u8; 16],
     pub sender_device: [u8; 16],
-    /// 1: a screen share's quality.
-    pub kind: u64,
-    /// The screen stream's device.
-    pub stream: [u8; 16],
-    pub height: u64,
-    pub fps: u64,
-    /// The sender's counter: it only grows, so a stream's newest call state wins.
+    pub body: CallStateBody,
+    /// The sender's counter: it only grows, so a stream's (or a watcher's) newest call state wins.
     pub seq: u64,
     pub recv_ts: u64,
 }
 
+/// What a call state says ([`CallStateRow`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallStateBody {
+    /// Kind 1: the screen stream's device, and the quality it is published at.
+    Quality {
+        stream: [u8; 16],
+        height: u64,
+        fps: u64,
+    },
+    /// Kind 2: the screen streams (their devices) the sender is watching, at most 16.
+    Watching { streams: Vec<[u8; 16]> },
+}
+
 impl CallStateRow {
     fn read(v: &Value) -> Result<Self, DecodeError> {
-        let a = arr(v, 8)?;
-        let height = uint(&a[4])?;
-        let fps = uint(&a[5])?;
-        if height > 8640 || fps > 240 {
-            return Err(DecodeError("a call state's quality is out of range"));
+        let a = v.as_array().ok_or(DecodeError("a call state"))?;
+        match a.get(2).map(uint).transpose()? {
+            Some(1) => {
+                let a = arr(v, 8)?;
+                let height = uint(&a[4])?;
+                let fps = uint(&a[5])?;
+                if height > 8640 || fps > 240 {
+                    return Err(DecodeError("a call state's quality is out of range"));
+                }
+                Ok(Self {
+                    sender_user: bin16(&a[0])?,
+                    sender_device: bin16(&a[1])?,
+                    body: CallStateBody::Quality {
+                        stream: bin16(&a[3])?,
+                        height,
+                        fps,
+                    },
+                    seq: uint(&a[6])?,
+                    recv_ts: uint(&a[7])?,
+                })
+            }
+            Some(2) => {
+                let a = arr(v, 6)?;
+                let streams = a[3].as_array().ok_or(DecodeError("watched streams"))?;
+                if streams.len() > crate::features::watching::MAX_STREAMS {
+                    return Err(DecodeError("too many watched streams"));
+                }
+                Ok(Self {
+                    sender_user: bin16(&a[0])?,
+                    sender_device: bin16(&a[1])?,
+                    body: CallStateBody::Watching {
+                        streams: streams.iter().map(bin16).collect::<Result<_, _>>()?,
+                    },
+                    seq: uint(&a[4])?,
+                    recv_ts: uint(&a[5])?,
+                })
+            }
+            _ => Err(DecodeError("a call state's kind")),
         }
-        Ok(Self {
-            sender_user: bin16(&a[0])?,
-            sender_device: bin16(&a[1])?,
-            kind: uint(&a[2])?,
-            stream: bin16(&a[3])?,
-            height,
-            fps,
-            seq: uint(&a[6])?,
-            recv_ts: uint(&a[7])?,
-        })
     }
 }
 
@@ -592,14 +627,55 @@ mod tests {
             Some(vec![CallStateRow {
                 sender_user: [1; 16],
                 sender_device: [2; 16],
-                kind: 1,
-                stream: [2; 16],
-                height: 1080,
-                fps: 60,
+                body: CallStateBody::Quality {
+                    stream: [2; 16],
+                    height: 1080,
+                    fps: 60,
+                },
                 seq: 1_765_620_003_000,
                 recv_ts: 1_700_000_000,
             }])
         );
+        // Kind 2, a watched set: `[sender_user, sender_device, 2, streams, seq, recv_ts]`.
+        let watching = |streams: Vec<Value>, len: usize| {
+            let mut w = vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Uint(2),
+                Value::Array(streams),
+                Value::Uint(7),
+                Value::Uint(1_700_000_000),
+            ];
+            w.resize(len, Value::Uint(0));
+            Value::Array(w)
+        };
+        let mut kind2 = base();
+        kind2.push(Value::Array(vec![watching(
+            vec![Value::Bytes(vec![3; 16]), Value::Bytes(vec![4; 16])],
+            6,
+        )]));
+        let r = ApplyResult::decode(&Value::Array(kind2).encode()).unwrap();
+        assert_eq!(
+            r.call_states,
+            Some(vec![CallStateRow {
+                sender_user: [1; 16],
+                sender_device: [2; 16],
+                body: CallStateBody::Watching {
+                    streams: vec![[3; 16], [4; 16]],
+                },
+                seq: 7,
+                recv_ts: 1_700_000_000,
+            }])
+        );
+        for bad in [
+            watching(vec![Value::Bytes(vec![3; 15])], 6),
+            watching(vec![], 8),
+            watching(vec![Value::Bytes(vec![3; 16]); 17], 6),
+        ] {
+            let mut b = base();
+            b.push(Value::Array(vec![bad]));
+            assert!(ApplyResult::decode(&Value::Array(b).encode()).is_err());
+        }
         let mut bad = base();
         bad.push(Value::Array(vec![Value::Array(vec![Value::Uint(1)])]));
         assert!(ApplyResult::decode(&Value::Array(bad).encode()).is_err());

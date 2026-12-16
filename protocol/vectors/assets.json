@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under \"dilla emoji v1\". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256(\"dilla asset id v1\" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad \"dilla icon v1\", \"dilla avatar v1\" or \"dilla emoji v1\", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR([\"dilla asset v1\", community_id, the record's first nine elements in place]); asset_id = the first 16 bytes of SHA-256(\"dilla asset id v1\" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS's); MLS authenticated_data is \"dilla asset v1\" in a kind-4 group, \"dilla play v1\" for a play or stop and \"dilla call state v1\" for a call state (wire 10, class 6: [v, kind, stream, height, fps, seq]). sound_blob: stored = AES-256-GCM(key, nonce, aad \"dilla sound v1\", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver's asset_id check under community_id).",
+  "description": "wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under \"dilla emoji v1\". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256(\"dilla asset id v1\" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad \"dilla icon v1\", \"dilla avatar v1\" or \"dilla emoji v1\", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR([\"dilla asset v1\", community_id, the record's first nine elements in place]); asset_id = the first 16 bytes of SHA-256(\"dilla asset id v1\" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS's); MLS authenticated_data is \"dilla asset v1\" in a kind-4 group, \"dilla play v1\" for a play or stop and \"dilla call state v1\" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending). sound_blob: stored = AES-256-GCM(key, nonce, aad \"dilla sound v1\", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver's asset_id check under community_id).",
   "aad_asset_mls": "64696c6c61206173736574207631",
   "aad_play_mls": "64696c6c6120706c6179207631",
   "aad_call_state_mls": "64696c6c612063616c6c207374617465207631",
@@ -143,9 +143,21 @@
       "name": "a 1080p60 screen share",
       "class": 6,
       "cbor": "860101508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c190438183c1b0000019b172730b8",
+      "kind": 1,
       "height": 1080,
       "fps": 60,
       "seq": 1765620003000
+    },
+    {
+      "name": "a device watching two screen shares",
+      "class": 6,
+      "cbor": "84010282508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c508d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d1b0000019b172730b9",
+      "kind": 2,
+      "streams": [
+        "8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c",
+        "8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d"
+      ],
+      "seq": 1765620003001
     }
   ],
   "sound_blob": {
@@ -413,9 +425,15 @@
       "error": "E_CALL_STATE_STRUCTURE"
     },
     {
-      "name": "a call state of kind 2",
+      "name": "a call state of kind 2 in six elements",
       "target": "call_state",
       "cbor": "860102508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c190438183c1b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a call state of kind 3",
+      "target": "call_state",
+      "cbor": "860103508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c190438183c1b0000019b172730b8",
       "error": "E_CALL_STATE_STRUCTURE"
     },
     {
@@ -440,6 +458,36 @@
       "name": "a call state 0 high",
       "target": "call_state",
       "cbor": "860101508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c00183c1b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a watched set of 17 streams",
+      "target": "call_state",
+      "cbor": "840102915000000000000000000000000000000000500101010101010101010101010101010150020202020202020202020202020202025003030303030303030303030303030303500404040404040404040404040404040450050505050505050505050505050505055006060606060606060606060606060606500707070707070707070707070707070750080808080808080808080808080808085009090909090909090909090909090909500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a500b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b500c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c500d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d500e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e500f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f50101010101010101010101010101010101b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a watched set naming a stream twice",
+      "target": "call_state",
+      "cbor": "84010282508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c1b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a watched set out of order",
+      "target": "call_state",
+      "cbor": "84010282508d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c1b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a watched set with a stream of 15 bytes",
+      "target": "call_state",
+      "cbor": "840102814f8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c1b0000019b172730b8",
+      "error": "E_CALL_STATE_STRUCTURE"
+    },
+    {
+      "name": "a watched set of five elements",
+      "target": "call_state",
+      "cbor": "85010281508c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c1b0000019b172730b800",
       "error": "E_CALL_STATE_STRUCTURE"
     },
     {

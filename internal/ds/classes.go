@@ -10,13 +10,15 @@ const (
 	UploadClassSoundStop uint8 = 4
 	// UploadClassAsset is an asset message, in a community's assets group.
 	UploadClassAsset uint8 = 5
-	// UploadClassCallState is a call-state message (wire 10: a screen share's quality), in the call
-	// group of any call, a DM's and a group DM's included.
+	// UploadClassCallState is a call-state message (wire 10: a screen share's quality, or the screen
+	// shares a device watches), in the call group of any call, a DM's and a group DM's included. The
+	// instance never reads which: the payload is sealed.
 	UploadClassCallState uint8 = 6
 )
 
-// MaxCallStateBytes is the most ciphertext a call state (class 6) may carry: one share's quality
-// sealed in a padded MLS private message is a few hundred bytes (protocol/02 § Upload class).
+// MaxCallStateBytes is the most ciphertext a call state (class 6) may carry: one share's quality,
+// or a full watched set of 16 streams, sealed in a padded MLS private message is a few hundred
+// bytes (protocol/02 § Upload class).
 const MaxCallStateBytes = 1024
 
 // MaxUploadClass is the highest class the route and Upload accept at all; ClassAllowed then decides

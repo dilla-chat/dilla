@@ -203,13 +203,23 @@ pub struct ReceivedShare {
 
 /// A call state read from a call group before this device's call was in (a viewer joining mid-share): taken once the
 /// call is in, for that group only ([`VoiceState::pending_call_states`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingCallState {
     pub group: [u8; 16],
-    pub device: DeviceId,
-    pub setting: ShareSetting,
-    pub seq: u64,
+    pub row: crate::sync::timeline::CallStateRow,
     pub received: u64,
+}
+
+/// Wire 10, call-state kind 2: the screen streams one device of the own call is watching, its newest set
+/// ([`VoiceState::watching`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedSet {
+    /// The device's user, as the call's roster has it.
+    pub user: UserId,
+    /// The screen streams (their devices) it draws now.
+    pub streams: BTreeSet<DeviceId>,
+    /// The sender's counter of it: an older one is dropped.
+    pub seq: u64,
 }
 
 /// The voice slice.
@@ -243,6 +253,10 @@ pub struct VoiceState {
     /// Wire 10: call states read while the own call was joining, at most
     /// [`crate::features::share_quality::MAX_PENDING`]; taken when the call is in, dropped when it ends.
     pub pending_call_states: Vec<PendingCallState>,
+    /// Wire 10: each device's newest watched set, for the own call only, by the watching device
+    /// ([`crate::features::watching`]). A device that leaves the call's roster, or whose call this device leaves, loses
+    /// it.
+    pub watching: BTreeMap<DeviceId, WatchedSet>,
     pub share: LocalShare,
     /// The camera on its way up.
     pub camera_start: CameraStart,

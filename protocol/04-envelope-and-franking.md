@@ -613,13 +613,17 @@ while that play is the one playing.
 
 ## Call state payload
 
-Wire 10. A device that shares its screen tells the call the quality its share is published at with
-a **call-state payload**, an MLS application message in the call's own `call` group (`01`), sealed
+Wire 10. A device that shares its screen tells the call the quality its share is published at, and
+any device tells the call which screen shares it is watching, with a **call-state payload**, an MLS
+application message in the call's own `call` group (`01`), sealed
 at the group's current epoch: in every call, a community voice channel's, a DM's and a group DM's.
 Every call state carries the MLS `authenticated_data` `"dilla call state v1"` (the 19 UTF-8
 bytes) and is **upload class 6** (`02` § Upload class); the strings keep it apart from a play, and
 a receiver drops a call-group message whose class and `authenticated_data` do not both say call
 state. Nothing of it goes into the SFU's metadata, attributes or track names.
+
+The decoder dispatches on `kind`, the second element. Kind 1, a screen share's quality, is six
+elements:
 
 ```
 [
@@ -633,11 +637,25 @@ state. Nothing of it goes into the SFU's metadata, attributes or track names.
 ]
 ```
 
-Padded to 256 bytes. A payload that is not deterministic CBOR, is not a six-element array, has a
-`v` other than 1 or a kind other than 1, a `stream` that is not 16 bytes, or a height or fps
-outside its range is refused with `E_CALL_STATE_STRUCTURE`. A later version adds a kind, or
-fields, under a new `v`. The instance holds a call state to at most 1024 bytes of ciphertext
-(`02` § Upload class).
+Kind 2, the screen shares a device is watching, is four elements:
+
+```
+[
+  v,        ; uint: 1
+  kind,     ; uint: 2, a watched set
+  streams,  ; array of at most 16 bstr 16: the keys of the screen streams this device is
+            ; watching, strictly ascending (bytewise), so none twice; empty when it watches none
+  seq       ; uint: the sender's counter, as kind 1's (one counter serves both kinds)
+]
+```
+
+Padded to 256 bytes. A payload that is not deterministic CBOR, has a `v` other than 1, is kind 1
+and not a six-element array, kind 2 and not a four-element array, or any other kind, a `stream`
+that is not 16 bytes, a height or fps outside its range, more than 16 `streams`, a stream that is
+not 16 bytes, or `streams` that are not strictly ascending is refused with
+`E_CALL_STATE_STRUCTURE`. A later version adds a kind, or fields, under a new `v`. The instance
+holds a call state to at most 1024 bytes of ciphertext (`02` § Upload class); a full watched set
+fits.
 
 The height is the height actually published: the chosen resolution's, capped at the source's, so a
 share of a small window never reads as lower than its setting. The sharer's device sends it when
@@ -649,16 +667,29 @@ It keeps within the instance's limit (4 per 10 s per device).
 A receiver takes a call state only if all of these hold, and drops it silently otherwise:
 
 1. Its sender's leaf validates against the cached signed list the client holds for the call (as a
-   play, rule 6), and its sender is not a Bot.
-2. `stream` is the sending device's own id: only a stream's owner speaks for it.
+   play, rule 6), and its sender is not a Bot; the device that uploaded it is its MLS sender.
+2. Kind 1: `stream` is the sending device's own id: only a stream's owner speaks for it. Kind 2
+   speaks for its sender only, and names any streams.
 3. It is the call this device is in. A call state read from the call group while this device's
    join is still under way is kept (16 at most) and judged once the call is in; it is dropped
    with the call.
-4. Its `seq` is greater than that of the newest call state taken for its stream.
+4. Its `seq` is greater than that of the newest call state of its kind taken for its stream
+   (kind 1) or its sending device (kind 2).
+5. Kind 2: its sending device is in the call group's roster.
 
 The newest call state of a device is its share's quality until that device's screen stream stops
 arriving, it leaves the call, or this device leaves the call. A sharer from which none arrived (an
 older version) shows only what arrives.
+
+**Watching.** A device watches a screen share while it draws that share's video (on the stage, in
+the grid, full screen, in a DM call's box) and its window is neither minimised nor hidden. The set
+it sends is what it drew, unchanged for 2 s, so scrolling or a quick switch sends nothing; it sends
+it when that set changes, and again about 3 s after each move of the call group's epoch, for a
+device that joined. One watched set replaces the sender's last; the sender's own stream is never
+in it. Nothing is sent when the call ends or the device leaves: receivers drop the set of a device
+that leaves the roster. A share's watchers are the distinct users with a device in the roster whose
+newest set names that share's stream, the sharer's own user never among them; every device in the
+call shows the count on the share's tile, while the share runs. Nothing logs who watches.
 
 ## Deterministic CBOR
 
@@ -793,7 +824,10 @@ not open under the icon's `aad`), and three `E_ASSET_META` rejects: an emoji nam
 of 129 × 128 and a JPEG emoji. The `E_ASSET_KIND` reject is a record of asset kind 4. It adds the
 call-state payload: `aad_call_state_mls`, one `call_states` entry (a 1080p60 screen share, class 6),
 which decodes and re-encodes to its `cbor`, and six `E_CALL_STATE_STRUCTURE` rejects of `target`
-`call_state`: a `v` of 2, kind 2, a 15-byte `stream`, a height of 8641 and of 0, and 241 fps.
+`call_state`: a `v` of 2, kind 2 in six elements, a 15-byte `stream`, a height of 8641 and of 0,
+and 241 fps. The watched set (kind 2) adds one `call_states` entry (a device watching two screen
+shares) and six more rejects: kind 3, 17 streams, a stream named twice, streams out of order, a
+15-byte stream and a watched set of five elements.
 
 ## Error codes
 

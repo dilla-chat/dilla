@@ -46,9 +46,11 @@ export const ANIMATED_SIDE = 128;
 export const PICTURE_MIMES = ['image/png', 'image/jpeg', 'image/gif'] as const;
 export const ENVELOPE_V = 1;
 export const PLAY_V = 1;
-/** The call-state payload's `v`, its one kind (a screen share's quality) and its limits (wire 10). */
+/** The call-state payload's `v`, its kinds (a screen share's quality, a watched set) and its limits (wire 10). */
 export const CALL_STATE_V = 1;
 export const CALL_STATE_SHARE_QUALITY = 1;
+export const CALL_STATE_WATCHING = 2;
+export const MAX_WATCHED_STREAMS = 16;
 export const MAX_SHARE_HEIGHT = 8640;
 export const MAX_SHARE_FPS = 240;
 export const UPLOAD_CLASS_CALL_STATE = 6;
@@ -134,6 +136,11 @@ export function encodePlay(op: number, playId: Uint8Array, assetId: Uint8Array |
 /** `[v, kind, stream, height, fps, seq]` (04 § Call state payload). */
 export function encodeCallState(kind: number, stream: Uint8Array, height: number, fps: number, seq: number, v = CALL_STATE_V): Uint8Array {
   return encode([v, kind, stream, height, fps, seq]);
+}
+
+/** Kind 2, `[v, 2, streams, seq]`: the screen streams a device watches (04 § Call state payload). */
+export function encodeWatching(streams: Uint8Array[], seq: number, kind = CALL_STATE_WATCHING): Uint8Array {
+  return encode([CALL_STATE_V, kind, streams, seq]);
 }
 
 /** A dilla_binding (01 § dilla_binding): `[v, instance_id, community_id, target_id, kind, policy_version, e2ee_version, media_version]`. */
@@ -363,20 +370,42 @@ export function checkPlay(bytes: Uint8Array): { op: PlayOp } {
   throw new AssetVectorError(s, `op ${String(op)} with this asset_id`);
 }
 
-/** Decodes and checks a call-state payload; throws AssetVectorError('E_CALL_STATE_STRUCTURE'). */
-export function checkCallState(bytes: Uint8Array): { stream: Uint8Array; height: number; fps: number; seq: number } {
+/** A checked call state: kind 1, a share's quality, or kind 2, a watched set. */
+export type CheckedCallState =
+  | { kind: 1; stream: Uint8Array; height: number; fps: number; seq: number }
+  | { kind: 2; streams: Uint8Array[]; seq: number };
+
+/** Bytewise order: negative, zero or positive as `a` sorts before, with or after `b`. */
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
+  return a.length - b.length;
+}
+
+/** Decodes and checks a call-state payload, dispatching on its kind; throws AssetVectorError('E_CALL_STATE_STRUCTURE'). */
+export function checkCallState(bytes: Uint8Array): CheckedCallState {
   const s = 'E_CALL_STATE_STRUCTURE';
   const v = strictDecode(bytes, s);
-  if (!Array.isArray(v) || v.length !== 6) throw new AssetVectorError(s, 'a call state is [v, kind, stream, height, fps, seq]');
-  const [ver, kind, stream, height, fps, seq] = v as CborValue[];
-  if (ver !== CALL_STATE_V) throw new AssetVectorError(s, `v ${String(ver)}`);
+  if (!Array.isArray(v)) throw new AssetVectorError(s, 'a call state is an array');
+  if (v[0] !== CALL_STATE_V) throw new AssetVectorError(s, `v ${String(v[0])}`);
+  if (v[1] === CALL_STATE_WATCHING) {
+    if (v.length !== 4) throw new AssetVectorError(s, 'a watched set is [v, 2, streams, seq]');
+    const [, , streams, seq] = v as CborValue[];
+    if (!Array.isArray(streams) || streams.length > MAX_WATCHED_STREAMS) throw new AssetVectorError(s, `at most ${MAX_WATCHED_STREAMS} streams`);
+    if (!streams.every((x) => isBstr(x, 16))) throw new AssetVectorError(s, 'each stream is 16 bytes');
+    const keys = streams as Uint8Array[];
+    if (!keys.every((k, i) => i === 0 || compareBytes(keys[i - 1]!, k) < 0)) throw new AssetVectorError(s, 'streams strictly ascending');
+    if (!isUint(seq!)) throw new AssetVectorError(s, 'seq');
+    return { kind: 2, streams: keys, seq: Number(seq) };
+  }
+  if (v.length !== 6) throw new AssetVectorError(s, 'a call state is [v, kind, stream, height, fps, seq]');
+  const [, kind, stream, height, fps, seq] = v as CborValue[];
   if (kind !== CALL_STATE_SHARE_QUALITY) throw new AssetVectorError(s, `kind ${String(kind)}`);
   if (!isBstr(stream!, 16)) throw new AssetVectorError(s, 'stream is 16 bytes');
   const inRange = (x: CborValue, max: number) => isUint(x) && Number(x) >= 1 && Number(x) <= max;
   if (!inRange(height!, MAX_SHARE_HEIGHT)) throw new AssetVectorError(s, 'height');
   if (!inRange(fps!, MAX_SHARE_FPS)) throw new AssetVectorError(s, 'fps');
   if (!isUint(seq!)) throw new AssetVectorError(s, 'seq');
-  return { stream: stream as Uint8Array, height: Number(height), fps: Number(fps), seq: Number(seq) };
+  return { kind: 1, stream: stream as Uint8Array, height: Number(height), fps: Number(fps), seq: Number(seq) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -521,6 +550,8 @@ export async function assetVectors() {
   const callState = (name: string, cbor: Uint8Array) => ({ name, target: 'call_state', cbor, error: 'E_CALL_STATE_STRUCTURE' as AssetCode });
   const STREAM = fill(16, 0x8c);
   const SENT = 1_765_620_003_000;
+  const WATCHED_A = fill(16, 0x8c);
+  const WATCHED_B = fill(16, 0x8d);
   // A receiver rule: the record decodes, but its asset_id is not derived from community_id and blob_id
   // (here another blob's id, as a member claiming someone else's asset_id would sign it).
   const claimed = await withRecord({ assetId: await deriveAssetId(COMMUNITY_ID, seqId(32, 0x41)) });
@@ -565,17 +596,23 @@ export async function assetVectors() {
     play('a play of v 2', encode([2, PlayOp.Play, fill(16, 0x8a), good.assetId, 1_765_620_001_234])),
     // Wire 10: the call-state payload's shape and limits.
     callState('a call state of v 2', encodeCallState(1, STREAM, 1080, 60, SENT, 2)),
-    callState('a call state of kind 2', encodeCallState(2, STREAM, 1080, 60, SENT)),
+    callState('a call state of kind 2 in six elements', encodeCallState(2, STREAM, 1080, 60, SENT)),
+    callState('a call state of kind 3', encodeCallState(3, STREAM, 1080, 60, SENT)),
     callState('a call state with a stream of 15 bytes', encodeCallState(1, fill(15, 0x8c), 1080, 60, SENT)),
     callState('a call state 8641 high', encodeCallState(1, STREAM, 8641, 60, SENT)),
     callState('a call state at 241 fps', encodeCallState(1, STREAM, 1080, 241, SENT)),
     callState('a call state 0 high', encodeCallState(1, STREAM, 0, 60, SENT)),
+    callState('a watched set of 17 streams', encodeWatching(Array.from({ length: 17 }, (_, i) => fill(16, i)), SENT)),
+    callState('a watched set naming a stream twice', encodeWatching([STREAM, STREAM], SENT)),
+    callState('a watched set out of order', encodeWatching([WATCHED_B, WATCHED_A], SENT)),
+    callState('a watched set with a stream of 15 bytes', encodeWatching([fill(15, 0x8c)], SENT)),
+    callState('a watched set of five elements', encode([CALL_STATE_V, CALL_STATE_WATCHING, [WATCHED_A], SENT, 0])),
     record('an asset_id not derived from its community and blob_id', encode(recordValue(claimed))),
   ];
 
   return {
     version: 1,
-    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group, "dilla play v1" for a play or stop and "dilla call state v1" for a call state (wire 10, class 6: [v, kind, stream, height, fps, seq]). sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
+    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group, "dilla play v1" for a play or stop and "dilla call state v1" for a call state (wire 10, class 6: kind 1 [v, 1, stream, height, fps, seq], kind 2 [v, 2, streams, seq] with at most 16 streams strictly ascending). sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
     aad_asset_mls: utf8(AAD_ASSET_MLS),
     aad_play_mls: utf8(AAD_PLAY_MLS),
     aad_call_state_mls: utf8(AAD_CALL_STATE_MLS),
@@ -584,7 +621,8 @@ export async function assetVectors() {
     envelopes,
     plays,
     call_states: [
-      { name: 'a 1080p60 screen share', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeCallState(CALL_STATE_SHARE_QUALITY, STREAM, 1080, 60, SENT), height: 1080, fps: 60, seq: SENT },
+      { name: 'a 1080p60 screen share', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeCallState(CALL_STATE_SHARE_QUALITY, STREAM, 1080, 60, SENT), kind: CALL_STATE_SHARE_QUALITY, height: 1080, fps: 60, seq: SENT },
+      { name: 'a device watching two screen shares', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeWatching([WATCHED_A, WATCHED_B], SENT + 1), kind: CALL_STATE_WATCHING, streams: [WATCHED_A, WATCHED_B], seq: SENT + 1 },
     ],
     sound_blob,
     picture_blobs,
