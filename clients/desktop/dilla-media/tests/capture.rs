@@ -555,7 +555,28 @@ fn kde_picker_lists_captures_and_lets_go() {
         "a capture node of Dilla's was left from before"
     );
 
-    let snapshot = desktop::snapshot(64, 320, 180);
+    // As the picker lists on open (share flow Task 1): the Windows tab's sources first, each thumbnail handed over as
+    // it is taken.
+    let started = Instant::now();
+    let mut landed = 0;
+    let mut first_ms = None;
+    let mut first_kind = None;
+    let snapshot = desktop::snapshot_until(
+        64,
+        320,
+        180,
+        &desktop::Wanted {
+            first: SourceKind::Window,
+            take: &|_| true,
+        },
+        &|| false,
+        &mut |source, _| {
+            landed += 1;
+            first_ms.get_or_insert(started.elapsed().as_millis());
+            first_kind.get_or_insert(source.kind);
+        },
+    );
+    let total_ms = started.elapsed().as_millis();
     assert!(!snapshot.denied);
     let screens = snapshot
         .sources
@@ -577,12 +598,32 @@ fn kde_picker_lists_captures_and_lets_go() {
         }
     }
     eprintln!("listed {screens} screens and {windows} windows, {thumbs} thumbnails");
+    eprintln!("first thumbnail after {first_ms:?} ms, all {landed} after {total_ms} ms");
+    assert_eq!(landed, thumbs, "every thumbnail was handed over as it came");
+    if snapshot
+        .sources
+        .iter()
+        .any(|(s, t)| s.kind == SourceKind::Window && t.is_some())
+    {
+        assert_eq!(
+            first_kind,
+            Some(SourceKind::Window),
+            "the windows come first"
+        );
+    }
     assert!(
         kde_nodes_gone(),
         "a thumbnail's stream outlived the listing"
     );
     // A listing whose picker closed at once opens no stream at all.
-    let cancelled = desktop::snapshot_until(64, 320, 180, &|| true);
+    let cancelled = desktop::snapshot_until(
+        64,
+        320,
+        180,
+        &desktop::Wanted::all(),
+        &|| true,
+        &mut |_, _| panic!("a thumbnail after the cancel"),
+    );
     assert!(cancelled.sources.iter().all(|(_, t)| t.is_none()));
     assert_eq!(cancelled.sources.len(), snapshot.sources.len());
     assert!(

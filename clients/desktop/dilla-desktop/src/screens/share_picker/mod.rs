@@ -20,7 +20,7 @@
 pub mod apps;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -36,6 +36,8 @@ pub use view::overlay;
 
 /// beta.5 `PICKER_REFRESH_MS`.
 pub const REFRESH: Duration = Duration::from_secs(2);
+/// Share flow Task 1: a refresh takes a new thumbnail only of a source whose thumbnail is at least this old.
+pub const STALE: Duration = Duration::from_secs(2);
 /// beta.5 `PICKER_DEADLINE_MS`.
 pub const DEADLINE: Duration = Duration::from_secs(120);
 /// beta.5 `THUMBNAIL`.
@@ -71,15 +73,53 @@ impl From<Vec<Found>> for Listing {
 /// listing then takes no further thumbnail (review I2: no stream outlives the picker but the chosen one).
 pub type Cancel = Arc<AtomicBool>;
 
-/// Lists the sources the picker offers (the real one: [`enumerate`]; the tests' fake), told when to stop.
+/// Lists the sources the picker offers (the tests' fake), told when to stop.
 pub type Lister = Arc<dyn Fn(Cancel) -> Listing + Send + Sync>;
 
-/// Every screen, then every window, each with a 320 x 180 thumbnail; at most [`MAX_SOURCES`]
-/// (`desktop::snapshot_until`), stopping at `cancel`. Blocking: the refresh loop runs it on the background executor.
-pub fn enumerate(cancel: &Cancel) -> Listing {
-    let snapshot = desktop::snapshot_until(MAX_SOURCES, THUMB_W, THUMB_H, &|| {
-        cancel.load(Ordering::Acquire)
-    });
+/// Whether a listing takes a new thumbnail of a source.
+pub type Wants = Arc<dyn Fn(&DesktopSource) -> bool + Send + Sync>;
+
+/// One listing the picker asks for.
+pub struct Round {
+    /// Set when the picker goes: no further thumbnail is taken.
+    pub cancel: Cancel,
+    /// The open tab's kind: its sources' thumbnails are taken first.
+    pub first: SourceKind,
+    /// Whether a source gets a new thumbnail this time.
+    pub wants: Wants,
+    landed: tokio::sync::mpsc::UnboundedSender<Found>,
+}
+
+impl Round {
+    /// Hands one thumbnail to the picker as soon as it is taken.
+    pub fn landed(&self, found: Found) {
+        let _ = self.landed.send(found);
+    }
+}
+
+/// Lists the sources the picker offers, one [`Round`] at a time (the real one: [`enumerate`]; the tests' fakes).
+pub type RoundLister = Arc<dyn Fn(Round) -> Listing + Send + Sync>;
+
+/// Every screen, then every window, with a 320 x 180 thumbnail of each source `round` wants, its open tab's first, each
+/// handed to the picker as it is taken; at most [`MAX_SOURCES`] (`desktop::snapshot_until`), stopping at its cancel.
+/// Blocking: the refresh loop runs it on its own thread.
+pub fn enumerate(round: &Round) -> Listing {
+    let snapshot = desktop::snapshot_until(
+        MAX_SOURCES,
+        THUMB_W,
+        THUMB_H,
+        &desktop::Wanted {
+            first: round.first,
+            take: &*round.wants,
+        },
+        &|| round.cancel.load(Ordering::Acquire),
+        &mut |source, frame| {
+            round.landed(Found {
+                source: source.clone(),
+                thumbnail: Some(frame.clone()),
+            })
+        },
+    );
     listing(snapshot)
 }
 
@@ -100,6 +140,8 @@ pub struct Tile {
     pub key: SharedString,
     pub source: DesktopSource,
     pub image: Option<Arc<RenderImage>>,
+    /// When `image` was taken (the executor's clock); `None` without one.
+    pub taken: Option<Instant>,
 }
 
 pub fn key_of(source: &DesktopSource) -> SharedString {
@@ -121,6 +163,8 @@ pub struct Picker {
     pub denied: bool,
     /// The stream quality the share starts at.
     pub options: ShareOptions,
+    /// How many listings have finished.
+    pub listings: u64,
     opened: Instant,
     generation: u64,
     enumerating: bool,
@@ -139,7 +183,7 @@ impl Drop for Picker {
 pub struct SharePickers {
     open: HashMap<WindowId, Picker>,
     next: u64,
-    lister: Option<Lister>,
+    lister: Option<TestLister>,
     /// Tests: the system portal chooses, as on GNOME ([`set_portal`]).
     #[cfg(feature = "test-hooks")]
     portal: bool,
@@ -150,7 +194,26 @@ impl Global for SharePickers {}
 /// The tests' source list (the real [`enumerate`] otherwise). With one set the picker is used even under a Wayland
 /// session (the tests' list stands in for the portal's choice).
 pub fn set_lister(lister: Lister, cx: &mut App) {
-    cx.default_global::<SharePickers>().lister = Some(lister);
+    cx.default_global::<SharePickers>().lister = Some(TestLister {
+        list: Arc::new(move |round: Round| lister(round.cancel)),
+        threaded: false,
+    });
+}
+
+/// [`set_lister`] with a lister that sees each [`Round`]: what it should take, and where a thumbnail goes as it lands.
+/// It runs on its own thread, as the real listing does (a test with one allows the executor to park).
+pub fn set_round_lister(lister: RoundLister, cx: &mut App) {
+    cx.default_global::<SharePickers>().lister = Some(TestLister {
+        list: lister,
+        threaded: true,
+    });
+}
+
+/// The tests' lister, and whether it runs on its own thread (as the real one does) or on the executor.
+#[derive(Clone)]
+struct TestLister {
+    list: RoundLister,
+    threaded: bool,
 }
 
 /// Whether the system portal chooses the source instead of the picker (Linux on Wayland without KWin's protocols, and
@@ -205,6 +268,7 @@ pub fn open(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
             tiles: None,
             denied: false,
             options,
+            listings: 0,
             opened: Instant::now(),
             generation,
             enumerating: false,
@@ -233,7 +297,14 @@ fn close(window: WindowId, cx: &mut App) -> Option<Picker> {
 }
 
 fn drop_images(window: WindowId, tiles: Vec<Tile>, cx: &mut App) {
-    let images: Vec<Arc<RenderImage>> = tiles.into_iter().filter_map(|t| t.image).collect();
+    drop_image_list(
+        window,
+        tiles.into_iter().filter_map(|t| t.image).collect(),
+        cx,
+    );
+}
+
+fn drop_image_list(window: WindowId, images: Vec<Arc<RenderImage>>, cx: &mut App) {
     if images.is_empty() {
         return;
     }
@@ -368,6 +439,7 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
         key: key_of(&source),
         source,
         image: None,
+        taken: None,
     })
     .collect();
     let pickers = cx.default_global::<SharePickers>();
@@ -381,6 +453,7 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
             tiles: Some(tiles),
             denied: false,
             options: ShareOptions::default(),
+            listings: 0,
             opened: Instant::now(),
             generation,
             enumerating: false,
@@ -409,16 +482,21 @@ pub(crate) fn refresh(window: WindowId, cx: &mut App) {
     }
 }
 
-/// Enumerates on a background thread now and every [`REFRESH`] while this picker (`generation`) is open, one
-/// enumeration at a time; past [`DEADLINE`], or when its window is gone, the picker closes. Before the first real
-/// enumeration (no test list) it asks for what listing needs (macOS: Screen Recording, once per process), on the
-/// background executor too: the open was the person's press on the focused window.
+/// Enumerates on its own thread now and every [`REFRESH`] while this picker (`generation`) is open, one enumeration at
+/// a time; past [`DEADLINE`], or when its window is gone, the picker closes. Before the first real enumeration (no test
+/// list) it asks for what listing needs (macOS: Screen Recording, once per process), off the UI thread too: the open
+/// was the person's press on the focused window.
+///
+/// Share flow Task 1 (KDE: one KWin stream per thumbnail, about 6 s for all): each thumbnail shows as soon as it is
+/// taken ([`Round::landed`]), the open tab's first; a tile keeps its last thumbnail until a newer one comes or its source
+/// goes; and after the first listing a refresh takes only the open tab's sources whose thumbnail is [`STALE`].
 fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut first = true;
         loop {
             let lister = cx.update(|cx| {
                 let alive = cx.windows().iter().any(|w| w.window_id() == window);
+                let now = cx.background_executor().now();
                 let pickers = cx.default_global::<SharePickers>();
                 let current = pickers
                     .open
@@ -445,17 +523,18 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                     return Some(None);
                 }
                 p.enumerating = true;
-                Some(Some((lister, p.cancel.clone())))
+                let (first, wants) = wanted(p, now);
+                Some(Some((lister, p.cancel.clone(), first, wants, now)))
             });
             match lister {
                 None => {
                     cx.update(|cx| refresh(window, cx));
                     return;
                 }
-                Some(Some((lister, cancel))) => {
+                Some(Some((lister, cancel, kind, wants, round_at))) => {
                     let ask = std::mem::take(&mut first);
                     // Review m7: where thumbnails are slow (KDE: one KWin stream each), the first open shows the
-                    // tiles by name at once and their thumbnails when the listing has them.
+                    // tiles by name at once and each thumbnail as it is taken.
                     if ask && lister.is_none() {
                         let quick = cx
                             .background_executor()
@@ -465,47 +544,50 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                             cx.update(|cx| first_names(window, generation, listing(quick), cx));
                         }
                     }
-                    let listing = cx
-                        .background_executor()
-                        .spawn(async move {
-                            match lister {
-                                Some(l) => l(cancel),
-                                None => {
-                                    if ask {
-                                        desktop::request_access();
-                                    }
-                                    enumerate(&cancel)
+                    let started = Instant::now();
+                    let (sink, mut landed) = tokio::sync::mpsc::unbounded_channel();
+                    let (done, finished) = tokio::sync::oneshot::channel();
+                    let round = Round {
+                        cancel,
+                        first: kind,
+                        wants,
+                        landed: sink,
+                    };
+                    // The round (and with it the thumbnails' channel) goes when the listing returns.
+                    let threaded = lister.as_ref().is_none_or(|l| l.threaded);
+                    let run = move || {
+                        let listing = match lister {
+                            Some(l) => (l.list)(round),
+                            None => {
+                                if ask {
+                                    desktop::request_access();
                                 }
+                                let listing = enumerate(&round);
+                                drop(round);
+                                listing
                             }
-                        })
-                        .await;
-                    cx.update(|cx| {
-                        let denied = listing.denied;
-                        let mut tiles: Vec<Tile> = listing.found.into_iter().map(tile).collect();
-                        let pickers = cx.default_global::<SharePickers>();
-                        let mut old = Vec::new();
-                        if let Some(p) = pickers.open.get_mut(&window)
-                            && p.generation == generation
-                        {
-                            p.enumerating = false;
-                            p.denied = denied;
-                            // A refresh that dropped the chosen source (its window closed) drops the selection.
-                            if p.selected
-                                .as_ref()
-                                .is_some_and(|k| !tiles.iter().any(|t| &t.key == k))
-                            {
-                                p.selected = None;
-                            }
-                            old = p
-                                .tiles
-                                .replace(std::mem::take(&mut tiles))
-                                .unwrap_or_default();
+                        };
+                        let _ = done.send(listing);
+                    };
+                    if threaded {
+                        // Its own thread, so each thumbnail reaches the picker while the next one is taken.
+                        let spawned = std::thread::Builder::new()
+                            .name("dilla-share-list".into())
+                            .spawn(run);
+                        if spawned.is_err() {
+                            log::warn!("share picker: no thread for the listing");
                         }
-                        // The previous thumbnails (or this enumeration's, when the picker closed meanwhile) go.
-                        old.extend(tiles);
-                        drop_images(window, old, cx);
-                        refresh(window, cx);
-                    });
+                    } else {
+                        // A plain list (the tests' [`set_lister`]) lands no thumbnail early: the executor runs it.
+                        cx.background_executor()
+                            .spawn(async move { run() })
+                            .detach();
+                    }
+                    while let Some(found) = landed.recv().await {
+                        cx.update(|cx| land(window, generation, found, cx));
+                    }
+                    let listing = finished.await.unwrap_or_default();
+                    cx.update(|cx| merge(window, generation, listing, (round_at, started), cx));
                 }
                 Some(None) => {}
             }
@@ -513,6 +595,136 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// What the next listing of `p` takes, at `now` (the executor's clock): the open tab's sources first; on the first
+/// listing every source, after it only the open tab's sources without a thumbnail or with one [`STALE`].
+fn wanted(p: &Picker, now: Instant) -> (SourceKind, Wants) {
+    let first = match p.tab {
+        TileKind::Screen => SourceKind::Screen,
+        TileKind::Window => SourceKind::Window,
+    };
+    let only = (p.listings > 0).then_some(first);
+    let fresh: HashSet<SharedString> = p
+        .tiles
+        .iter()
+        .flatten()
+        .filter(|t| {
+            t.image.is_some()
+                && t.taken
+                    .is_some_and(|at| now.saturating_duration_since(at) < STALE)
+        })
+        .map(|t| t.key.clone())
+        .collect();
+    (
+        first,
+        Arc::new(move |s: &DesktopSource| {
+            only.is_none_or(|k| s.kind == k) && !fresh.contains(&key_of(s))
+        }),
+    )
+}
+
+/// One thumbnail as it is taken: its tile (a new one when the listing names a source the picker has not shown yet)
+/// shows it at once, and its previous thumbnail goes.
+fn land(window: WindowId, generation: u64, found: Found, cx: &mut App) {
+    if found.thumbnail.is_none() {
+        return;
+    }
+    let now = cx.background_executor().now();
+    let mut new = tile(found);
+    new.taken = Some(now);
+    let pickers = cx.default_global::<SharePickers>();
+    let mut gone = Vec::new();
+    match pickers.open.get_mut(&window) {
+        Some(p) if p.generation == generation => {
+            let tiles = p.tiles.get_or_insert_with(Vec::new);
+            match tiles.iter_mut().find(|t| t.key == new.key) {
+                Some(t) => {
+                    gone.extend(t.image.take());
+                    t.image = new.image;
+                    t.taken = new.taken;
+                }
+                None => tiles.push(new),
+            }
+        }
+        // The picker closed meanwhile: the thumbnail goes.
+        _ => gone.extend(new.image),
+    }
+    drop_image_list(window, gone, cx);
+    refresh(window, cx);
+}
+
+/// The listing is done (`round_at`: when it started, the executor's clock; `started`: the wall clock): its sources are
+/// the picker's tiles from now on, in its order. A tile keeps its thumbnail when the listing has none for it (or only
+/// the one that already landed); the tiles of the sources that went take their thumbnails with them.
+fn merge(
+    window: WindowId,
+    generation: u64,
+    listing: Listing,
+    (round_at, started): (Instant, Instant),
+    cx: &mut App,
+) {
+    let now = cx.background_executor().now();
+    let pickers = cx.default_global::<SharePickers>();
+    let Some(p) = pickers
+        .open
+        .get_mut(&window)
+        .filter(|p| p.generation == generation)
+    else {
+        return;
+    };
+    p.enumerating = false;
+    p.listings += 1;
+    p.denied = listing.denied;
+    let mut before: HashMap<SharedString, Tile> = p
+        .tiles
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| (t.key.clone(), t))
+        .collect();
+    let mut gone = Vec::new();
+    let tiles: Vec<Tile> = listing
+        .found
+        .into_iter()
+        .map(|found| match before.remove(&key_of(&found.source)) {
+            Some(mut t) => {
+                let landed_now = t.taken.is_some_and(|at| at >= round_at);
+                if found.thumbnail.is_some() && !landed_now {
+                    let new = tile(found);
+                    gone.extend(t.image.take());
+                    t.image = new.image;
+                    t.taken = Some(now);
+                    t.source = new.source;
+                } else {
+                    t.source = found.source;
+                }
+                t
+            }
+            None => {
+                let mut t = tile(found);
+                t.taken = t.image.is_some().then_some(now);
+                t
+            }
+        })
+        .collect();
+    gone.extend(before.into_values().filter_map(|t| t.image));
+    // A refresh that dropped the chosen source (its window closed) drops the selection.
+    if p.selected
+        .as_ref()
+        .is_some_and(|k| !tiles.iter().any(|t| &t.key == k))
+    {
+        p.selected = None;
+    }
+    log::info!(
+        "share picker: {} sources, {} thumbnails, {} ms",
+        tiles.len(),
+        tiles.iter().filter(|t| t.image.is_some()).count(),
+        started.elapsed().as_millis()
+    );
+    p.tiles = Some(tiles);
+    drop_image_list(window, gone, cx);
+    refresh(window, cx);
 }
 
 /// The quick listing's tiles (names, no thumbnails), shown only while the picker (`generation`) has no listing yet.
@@ -541,5 +753,6 @@ fn tile(found: Found) -> Tile {
         key: key_of(&found.source),
         source: found.source,
         image,
+        taken: None,
     }
 }

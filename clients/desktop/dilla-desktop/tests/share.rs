@@ -2034,3 +2034,201 @@ fn the_listed_owner_reaches_the_window_sound(cx: &mut TestAppContext) {
     assert_eq!(asked[0].owner, Some(4000));
     assert_eq!(sound(cx, id), voice::ShareSound::Unset);
 }
+
+// ---- Share flow Task 1: thumbnails fill in as they come and stay (KDE) ----------------------------------------------
+
+fn listed_source(kind: SourceKind, id: u64) -> DesktopSource {
+    DesktopSource {
+        kind,
+        id,
+        title: String::new(),
+        owner: None,
+    }
+}
+
+/// A 2 x 2 thumbnail.
+fn thumb() -> Option<dilla_media::Frame> {
+    Some(dilla_media::Frame::rgba(2, 2, vec![200; 16]))
+}
+
+/// A focused window whose picker lists through `lister`, opened.
+fn picker_with(
+    cx: &mut TestAppContext,
+    lister: share_picker::RoundLister,
+) -> (gpui::WindowHandle<Host>, gpui::WindowId) {
+    // The listing runs on its own thread, as the real one does.
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    cx.update(|cx| share_picker::set_round_lister(lister, cx));
+    let w = cx.add_window(|_, _| Host);
+    focus(cx, &w);
+    assert!(
+        w.update(cx, |_, window, cx| {
+            share_picker::open(ShareOptions::default(), window, cx)
+        })
+        .unwrap()
+    );
+    let id = w.window_id();
+    (w, id)
+}
+
+/// Whether `id`'s picker has a tile `key` (`None`: no such tile) and it shows a thumbnail.
+fn shows_thumb(cx: &mut TestAppContext, id: gpui::WindowId, key: &str) -> Option<bool> {
+    cx.read(|cx| {
+        share_picker::picker_of(id, cx)?
+            .tiles
+            .as_ref()?
+            .iter()
+            .find(|t| t.key.as_ref() == key)
+            .map(|t| t.image.is_some())
+    })
+}
+
+/// How many listings `id`'s picker has finished.
+fn listings(cx: &mut TestAppContext, id: gpui::WindowId) -> u64 {
+    cx.read(|cx| share_picker::picker_of(id, cx).map_or(0, |p| p.listings))
+}
+
+/// Runs the UI until `pred` holds of it (the picker's listing runs on its own thread).
+fn wait_ui(cx: &mut TestAppContext, what: &str, pred: impl Fn(&mut TestAppContext) -> bool) {
+    let deadline = Instant::now() + CALL_WAIT;
+    loop {
+        cx.run_until_parked();
+        if pred(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: never");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs the UI until `id`'s picker has finished `n` listings.
+fn wait_listings(cx: &mut TestAppContext, id: gpui::WindowId, n: u64) {
+    wait_ui(cx, "the picker's listings", |cx| listings(cx, id) >= n);
+}
+
+/// A refresh whose listing gives no new thumbnail for a source (KWin's stream missed its second, or the source was not
+/// asked for) keeps the tile's last thumbnail; a source that goes takes its tile with it.
+#[gpui::test]
+fn a_refresh_keeps_a_tile_s_last_frame(cx: &mut TestAppContext) {
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let n = rounds.clone();
+    let (_w, id) = picker_with(
+        cx,
+        Arc::new(move |_: share_picker::Round| {
+            let round = n.fetch_add(1, Ordering::SeqCst);
+            let found = |id, thumbnail| Found {
+                source: listed_source(SourceKind::Window, id),
+                thumbnail,
+            };
+            match round {
+                0 => vec![found(7, thumb()), found(8, None)],
+                1 => vec![found(7, None), found(8, None)],
+                _ => vec![found(8, None)],
+            }
+            .into()
+        }),
+    );
+    wait_listings(cx, id, 1);
+    assert_eq!(shows_thumb(cx, id, "window:7"), Some(true));
+    assert_eq!(shows_thumb(cx, id, "window:8"), Some(false));
+    advance(cx, share_picker::REFRESH);
+    wait_listings(cx, id, 2);
+    assert_eq!(
+        shows_thumb(cx, id, "window:7"),
+        Some(true),
+        "the refresh without a frame keeps the last one"
+    );
+    advance(cx, share_picker::REFRESH);
+    wait_listings(cx, id, 3);
+    assert_eq!(shows_thumb(cx, id, "window:7"), None, "the window went");
+    assert_eq!(shows_thumb(cx, id, "window:8"), Some(false));
+}
+
+/// Each thumbnail shows as soon as the listing hands it over, before the listing ends (KDE: one KWin stream at a time,
+/// about 6 s for all of them).
+#[gpui::test]
+fn tiles_fill_in_as_frames_arrive(cx: &mut TestAppContext) {
+    let (go, wait_go) = std::sync::mpsc::channel::<()>();
+    let wait_go = std::sync::Mutex::new(wait_go);
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (_w, id) = picker_with(
+        cx,
+        Arc::new(move |round: share_picker::Round| {
+            let found = |id| Found {
+                source: listed_source(SourceKind::Window, id),
+                thumbnail: thumb(),
+            };
+            if first.swap(false, Ordering::SeqCst) {
+                round.landed(found(7));
+                // The next stream takes its time.
+                let _ = wait_go
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30));
+                round.landed(found(8));
+            }
+            vec![found(7), found(8)].into()
+        }),
+    );
+    wait_ui(cx, "the first thumbnail", |cx| {
+        shows_thumb(cx, id, "window:7") == Some(true)
+    });
+    assert_ne!(shows_thumb(cx, id, "window:8"), Some(true));
+    assert_eq!(listings(cx, id), 0, "the listing has not ended");
+    go.send(()).unwrap();
+    wait_listings(cx, id, 1);
+    assert_eq!(shows_thumb(cx, id, "window:7"), Some(true));
+    assert_eq!(shows_thumb(cx, id, "window:8"), Some(true));
+}
+
+/// The open tab's sources are taken first; after the first listing, only the open tab's sources are taken again.
+#[gpui::test]
+fn the_open_tab_is_listed_first(cx: &mut TestAppContext) {
+    let asked: Arc<std::sync::Mutex<Vec<(SourceKind, bool, bool)>>> = Arc::default();
+    let seen = asked.clone();
+    let (_w, id) = picker_with(
+        cx,
+        Arc::new(move |round: share_picker::Round| {
+            let screen = listed_source(SourceKind::Screen, 1);
+            let window = listed_source(SourceKind::Window, 7);
+            seen.lock().unwrap().push((
+                round.first,
+                (round.wants)(&screen),
+                (round.wants)(&window),
+            ));
+            vec![
+                Found {
+                    source: screen,
+                    thumbnail: thumb(),
+                },
+                Found {
+                    source: window,
+                    thumbnail: thumb(),
+                },
+            ]
+            .into()
+        }),
+    );
+    wait_listings(cx, id, 1);
+    assert_eq!(
+        asked.lock().unwrap()[0],
+        (SourceKind::Window, true, true),
+        "the picker opens on Windows and the first listing takes every source"
+    );
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    advance(cx, share_picker::REFRESH);
+    wait_listings(cx, id, 2);
+    assert_eq!(
+        asked.lock().unwrap()[1],
+        (SourceKind::Screen, true, false),
+        "a refresh takes the open tab's sources only"
+    );
+    assert_eq!(
+        shows_thumb(cx, id, "window:7"),
+        Some(true),
+        "the other tab keeps its thumbnails"
+    );
+}
