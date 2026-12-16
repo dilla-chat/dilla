@@ -80,6 +80,14 @@ colour_max_pct = 0.64
 # 0.3042 % on macos-15 (run 49345319598, PR #265); the limit is twice that.
 [macos_screens."native/soundboard-long-name"]
 colour_max_pct = 0.61
+# GPUI-only goldens (made on Linux) of Settings › Profile with a profile picture set, at rest and with the upload error
+# (desktop alpha.41): the decoded picture scaled into its circle and the preview card, which Metal samples otherwise
+# than the Linux renderer. Honest colour scores 0.6231 % and 0.6268 % on macos-15 (run 49710968867, PR #268); the
+# limits are twice those.
+[macos_screens."native/user-settings-profile-picture"]
+colour_max_pct = 1.25
+[macos_screens."native/user-settings-profile-picture-error"]
+colour_max_pct = 1.26
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled
