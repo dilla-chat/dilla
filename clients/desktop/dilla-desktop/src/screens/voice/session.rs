@@ -4307,6 +4307,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Records what the loop hands the call's input stage.
+    #[derive(Default)]
+    struct StageMic {
+        inputs: Mutex<Vec<dilla_media::gate::InputConfig>>,
+    }
+
+    impl CallMic for StageMic {
+        fn set_muted(&self, _: bool) {}
+        fn set_deafened(&self, _: bool) {}
+        fn set_apm_flags(&self, _: ApmFlags) {}
+        fn set_input(&self, input: dilla_media::gate::InputConfig) {
+            self.inputs.lock().unwrap().push(input);
+        }
+        fn mic_mode(&self) -> Option<NoiseMode> {
+            Some(NoiseMode::Standard)
+        }
+        fn switch_mic(&self, _: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
+            None
+        }
+        fn switch_speaker(&self, _: Option<String>) -> Option<SpeakerSwitchTask> {
+            None
+        }
+    }
+
+    /// Live bug (alpha.41, Jonas: "it works for testing but it feels it doesnt set the threshold"): a manual line of
+    /// -22 dB written as Settings -> Voice writes it, during a call and before one, reaches the call's input stage, and
+    /// that stage sends a voiced -30 dB frame as silence and a -15 dB one whole.
+    #[tokio::test]
+    async fn a_manual_threshold_keeps_a_quieter_voice_out_of_the_call() {
+        use dilla_client::features::voice_prefs::Setting;
+        use dilla_media::gate::{InputConfig, InputStage};
+        use dilla_media::voice::Voice;
+        let dir = std::env::temp_dir().join(format!("dilla-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dilla_client::prefs::Prefs::instance(&dir);
+        let read = || MicSettings::of(&VoiceValues::read(&prefs));
+        // A sine whose RMS is `db` dBFS, as voiced frames.
+        let tone = |db: f32, frames: usize| -> Vec<Vec<i16>> {
+            let amp = 10f32.powf(db / 20.0) * 2f32.sqrt();
+            (0..frames)
+                .map(|n| {
+                    (0..dilla_media::noise::FRAME_SAMPLES)
+                        .map(|i| {
+                            let t = (n * dilla_media::noise::FRAME_SAMPLES + i) as f32 / 48_000.0;
+                            ((std::f32::consts::TAU * 220.0 * t).sin() * amp * 32767.0) as i16
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let sent = |cfg: InputConfig, db: f32| -> bool {
+            let mut stage = InputStage::new(cfg);
+            tone(db, 60).into_iter().skip(1).any(|mut f| {
+                stage.process_samples(&mut f, Voice::Ahead(1.0));
+                f.iter().any(|s| *s != 0)
+            })
+        };
+
+        // During a call: the person turns automatic off and drags the line to -22 dB.
+        let call = StageMic::default();
+        let (switched_tx, _switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(read());
+        VoiceValues::apply(&prefs, &Setting::SensitivityAuto(false)).unwrap();
+        mic.pass(&call, (false, false), read(), &switched_tx).await;
+        VoiceValues::apply(&prefs, &Setting::Sensitivity(-22)).unwrap();
+        mic.pass(&call, (false, false), read(), &switched_tx).await;
+        let applied = *call
+            .inputs
+            .lock()
+            .unwrap()
+            .last()
+            .expect("the stage was set");
+        assert!(applied.gate.enabled && !applied.gate.auto, "{applied:?}");
+        assert_eq!(applied.gate.threshold_db, -22.0);
+        assert!(
+            !sent(applied, -30.0),
+            "a -30 dB voice under a -22 dB line is not sent"
+        );
+        assert!(sent(applied, -15.0), "a -15 dB voice over it is");
+
+        // The next call joins with it.
+        let joined = call_options(VoiceValues::read(&prefs)).input;
+        assert_eq!(joined, applied);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Package 8b (call/volume.ts `gainOf`): each other device in the call plays at its person's volume times the output
     /// volume, its stream at the person's stream volume; this device's own are not played.
     #[test]
