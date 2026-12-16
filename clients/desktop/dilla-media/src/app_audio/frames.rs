@@ -205,13 +205,16 @@ pub struct ProcFacts {
 ///
 /// The same refusals as [`app_of_window`] hold: nothing for an owner of 0 or 1, Dilla, its tree or its ancestors, and
 /// never a source in Dilla's tree. A native application (a browser, a music player) is never matched by step 2.
+///
+/// The tree walks read only `parent_of` (Linux: `/proc/<pid>/stat`); `facts` is read for the owner and the candidate
+/// sources only.
 pub fn app_of_wine_window(
     owner: u32,
     own: u32,
     sources: &[AppSource],
+    parent_of: impl Fn(u32) -> Option<u32> + Copy,
     facts: impl Fn(u32) -> Option<ProcFacts>,
 ) -> Option<AppSource> {
-    let parent_of = |pid: u32| facts(pid).and_then(|f| f.parent);
     if let Some(found) = app_of_window(owner, own, sources, parent_of) {
         return Some(found);
     }
@@ -358,6 +361,10 @@ mod tests {
         assert_eq!(pick(110, &[(110, 1)]), None);
     }
 
+    fn proton_parent(pid: u32) -> Option<u32> {
+        proton(pid).and_then(|f| f.parent)
+    }
+
     /// A Proton game as Steam starts it (the process table seen on Jonas's machine, 2026-12-16): Steam (40) -> its
     /// `reaper` (50) -> the container (51) -> its launcher (52), whose children are Proton's script (53, which started
     /// `steam.exe` 54), `wineserver` (60) and every Windows process of the prefix, siblings: the game's window process
@@ -402,7 +409,7 @@ mod tests {
             .enumerate()
             .map(|(i, &p)| source(i as u64 + 1, p, "app"))
             .collect();
-        app_of_wine_window(owner, 100, &sources, proton).map(|a| a.pid)
+        app_of_wine_window(owner, 100, &sources, proton_parent, proton).map(|a| a.pid)
     }
 
     /// Jonas 2026-12-16 (Path of Exile 2 under Proton): the game's window and its sound are two sibling Wine processes;

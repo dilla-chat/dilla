@@ -1819,6 +1819,8 @@ fn a_game_that_plays_minutes_later_is_still_found(cx: &mut TestAppContext) {
     let asked = late_sound(cx, fast + 12, music.clone());
     pick(cx, &w, "window:7");
     cx.run_until_parked();
+    // The share is up.
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
     for _ in 0..10 {
         advance(cx, voice::SOUND_RETRY);
     }
@@ -1838,6 +1840,31 @@ fn a_game_that_plays_minutes_later_is_still_found(cx: &mut TestAppContext) {
     // Found: no further lookup.
     advance(cx, voice::SOUND_RETRY_LATE * 6);
     assert_eq!(asked.load(Ordering::SeqCst), fast + 13);
+}
+
+/// Fix round 1, m4: a window share whose start never comes up (it failed, so `share_seq` never moves on) is looked up
+/// only for the fast 20 s, never for ever.
+#[gpui::test]
+fn a_share_that_never_came_up_stops_looking(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    let fast = 1 + (voice::SOUND_RETRY_FOR.as_millis() / voice::SOUND_RETRY.as_millis()) as usize;
+    let asked = late_sound(cx, usize::MAX, music);
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    // The call goes on, the share never shows as up.
+    for _ in 0..10 {
+        advance(cx, voice::SOUND_RETRY);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), fast);
+    for _ in 0..30 {
+        advance(cx, voice::SOUND_RETRY_LATE);
+    }
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        fast,
+        "no lookup past the fast ones"
+    );
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
 }
 
 /// #37: a window whose owner cannot be read brings no sound; when the lookup gives up, the log says `owner_unknown`.

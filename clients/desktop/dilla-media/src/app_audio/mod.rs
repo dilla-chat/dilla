@@ -204,7 +204,7 @@ fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
     let own = std::process::id();
     #[cfg(target_os = "linux")]
     {
-        app_of_wine_window(owner, own, listed, linux::facts)
+        app_of_wine_window(owner, own, listed, linux::parent, linux::facts)
     }
     #[cfg(target_os = "windows")]
     {

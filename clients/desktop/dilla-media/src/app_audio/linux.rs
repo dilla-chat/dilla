@@ -96,6 +96,33 @@ struct Node {
     info_pid: Option<u32>,
     /// The node's info props say it came through pipewire-pulse.
     pulse: bool,
+    /// The node's info props say it re-emits audio rather than being an application's own playback ([`routing_props`]):
+    /// never part of a screen's sound.
+    routing: bool,
+}
+
+/// Whether a playback node's info props mark it as routing or effects rather than an application's own sound: a virtual
+/// node (`node.virtual`), half of a linked pair or group (`node.link-group`, `node.group`: pw-loopback, filter-chain,
+/// pulse `module-loopback` and `module-combine-sink`, EasyEffects), a monitor or sink capture (`stream.monitor`,
+/// `stream.capture.sink`), a smart filter (`filter.smart`), or a filter's media class (`media.class` containing
+/// `Filter`). Seen live on 2026-12-16: pw-loopback's output stream carries `node.virtual = true`, `node.group` and
+/// `node.link-group`; Firefox's and a Proton game's streams carry none of these.
+fn routing_props(get: Get<'_>) -> bool {
+    let truthy = |k: &str| get(k).is_some_and(|v| v == "true" || v == "1");
+    truthy("node.virtual")
+        || truthy("stream.monitor")
+        || truthy("stream.capture.sink")
+        || get("node.link-group").is_some()
+        || get("node.group").is_some()
+        || get("filter.smart").is_some()
+        || get("media.class").is_some_and(|c| c.contains("Filter"))
+}
+
+/// Whether `pid` is one of the audio server's own daemons (`pipewire`, `pipewire-pulse`, `wireplumber`): what such a
+/// process plays (a filter-chain, a loopback module) is routing, never an application's sound.
+fn daemon(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|c| matches!(c.trim_end(), "pipewire" | "pipewire-pulse" | "wireplumber"))
 }
 
 /// What a client's info event said about its process.
@@ -136,6 +163,13 @@ struct Graph {
     nodes: HashMap<u32, Node>,
     ports: HashMap<u32, Port>,
     clients: HashMap<u32, ClientInfo>,
+    /// Every node's client and media class from its registry global (sinks, sources, every stream), to tell a
+    /// re-emitter ([`Graph::reemitting_clients`]).
+    classes: HashMap<u32, (u32, String)>,
+    /// Every link's output and input node (registry globals).
+    links: HashMap<u32, (u32, u32)>,
+    /// Tests: which pids are the audio server's daemons (else [`daemon`], reading `/proc`).
+    daemon_of: Option<fn(u32) -> bool>,
 }
 
 impl Graph {
@@ -144,7 +178,23 @@ impl Graph {
     }
 
     fn global_with(&mut self, id: u32, kind: &ObjectType, get: Get<'_>) {
+        if let ObjectType::Node = kind {
+            self.classes.insert(
+                id,
+                (
+                    num(get, "client.id").unwrap_or(0),
+                    get("media.class").unwrap_or("").to_owned(),
+                ),
+            );
+        }
         match kind {
+            ObjectType::Link => {
+                if let (Some(out), Some(input)) =
+                    (num(get, "link.output.node"), num(get, "link.input.node"))
+                {
+                    self.links.insert(id, (out, input));
+                }
+            }
             ObjectType::Node if get("media.class") == Some("Stream/Output/Audio") => {
                 let label = get("application.name")
                     .or_else(|| get("node.description"))
@@ -183,7 +233,48 @@ impl Graph {
         n.info = true;
         n.info_pid = num(get, "application.process.id").filter(|&p| p != 0);
         n.pulse = get("client.api") == Some(PULSE);
+        n.routing = routing_props(get);
         self.resolve(id);
+    }
+
+    /// Forgets a global that went away (a node, port or link).
+    fn remove(&mut self, id: u32) {
+        self.nodes.remove(&id);
+        self.ports.remove(&id);
+        self.classes.remove(&id);
+        self.links.remove(&id);
+    }
+
+    /// The clients that re-emit audio: they own a capture stream (`Stream/Input/Audio`) fed by a sink's monitor or by
+    /// another stream's playback (an effects app, a recorder that plays back, a loopback). A capture fed by a microphone
+    /// (an `Audio/Source`) is not one.
+    fn reemitting_clients(&self) -> BTreeSet<u32> {
+        self.links
+            .values()
+            .filter_map(|&(out, input)| {
+                let (client, class) = self.classes.get(&input)?;
+                let (_, from) = self.classes.get(&out)?;
+                let fed = from == "Audio/Sink" || from.starts_with("Stream/Output");
+                (class == "Stream/Input/Audio" && fed && *client != 0).then_some(*client)
+            })
+            .collect()
+    }
+
+    /// The processes whose playback is never part of a screen's sound: the audio server's daemons, and every process one
+    /// of whose playback nodes is routing ([`routing_props`]) or belongs to a re-emitting client. When unsure, out:
+    /// missing sound is safer than an echo.
+    fn routing_pids(&self) -> BTreeSet<u32> {
+        let reemitting = self.reemitting_clients();
+        let daemon_of = self.daemon_of.unwrap_or(daemon);
+        let mut out = BTreeSet::new();
+        for n in self.nodes.values() {
+            for pid in self.claimed(n) {
+                if n.routing || reemitting.contains(&n.client) || daemon_of(pid) {
+                    out.insert(pid);
+                }
+            }
+        }
+        out
     }
 
     /// A playback node's client's info event.
@@ -290,6 +381,9 @@ impl Graph {
             .iter()
             .filter(|(_, p)| !p.output && p.node == own)
             .collect();
+        // A screen's sound (no one process chosen) takes applications' own playback only: no routing, effects or
+        // loopback stream, which could carry Dilla's call back out (the alpha.37 echo) or play an application twice.
+        let routing = pid.is_none().then(|| self.routing_pids());
         let mut out = Vec::new();
         for (out_id, port) in &self.ports {
             let Some(node) = self.nodes.get(&port.node) else {
@@ -300,6 +394,9 @@ impl Graph {
                 || pid.is_some_and(|pid| node.pid != pid)
                 || excluded(node.pid, root)
                 || self.own(node, root)
+                || routing
+                    .as_ref()
+                    .is_some_and(|r| node.routing || self.claimed(node).any(|p| r.contains(&p)))
             {
                 continue;
             }
@@ -643,6 +740,9 @@ fn run(
         Rc::new(move || {
             let Some(own) = own.get() else { return };
             let wanted = graph.borrow().wanted_links(chosen, own, root);
+            // A link no longer wanted goes (a stream found later to re-emit, or routing): a non-lingering link goes
+            // with its proxy.
+            links.borrow_mut().retain(|key, _| wanted.contains(key));
             for key in wanted {
                 if links.borrow().contains_key(&key) {
                     continue;
@@ -704,8 +804,7 @@ fn run(
                     if !all && g.nodes.get(&id).is_some_and(|n| n.serial == serial) {
                         mainloop_rm.quit();
                     }
-                    g.nodes.remove(&id);
-                    g.ports.remove(&id);
+                    g.remove(id);
                 }
                 infos_rm.remove(id);
             })
@@ -1093,6 +1192,7 @@ mod tests {
         }
         g.ports.insert(7, port(99, false, "FL"));
         g.ports.insert(8, port(99, false, "FR"));
+        g.daemon_of = Some(|_| false);
         let links = g.wanted_links(None, 99, me);
         assert_eq!(links, vec![(10, 1, 99, 7), (20, 2, 99, 7)]);
         assert!(
@@ -1101,6 +1201,82 @@ mod tests {
         );
         assert!(AppSource::all_but_own().is_all_but_own());
         assert!(!g.sources(me).iter().any(AppSource::is_all_but_own));
+    }
+
+    /// Fix round 1, C1: a screen's sound never takes a routing or effects stream, which could carry Dilla's call back
+    /// out. Not linked: a loopback node of the PipeWire daemon (its info: `node.virtual`, `node.group`,
+    /// `node.link-group`, as pw-loopback's live), a daemon's stream without such props, and an effects app that captures
+    /// a sink's monitor and plays it back. A game's own stream still is.
+    #[test]
+    fn a_screen_s_sound_skips_routing_and_effects_streams() {
+        let me = std::process::id();
+        let mut g = Graph {
+            daemon_of: Some(|pid| pid == 7000),
+            ..Graph::default()
+        };
+        let node_global = |g: &mut Graph, id: u32, client: &str, class: &str| {
+            with(
+                &props(&[("media.class", class), ("client.id", client)]),
+                |get| g.global_with(id, &ObjectType::Node, get),
+            );
+        };
+        // A game (client 20) plays.
+        node_global(&mut g, 10, "20", "Stream/Output/Audio");
+        with(&props(&[("application.process.id", "4000")]), |get| {
+            g.node_info(10, get)
+        });
+        // A loopback of the PipeWire daemon (client 30).
+        node_global(&mut g, 11, "30", "Stream/Output/Audio");
+        with(
+            &props(&[
+                ("application.process.id", "7000"),
+                ("node.virtual", "true"),
+                ("node.group", "pw-loopback-1"),
+                ("node.link-group", "loopback-1-20"),
+            ]),
+            |get| g.node_info(11, get),
+        );
+        // A filter-chain stream of the daemon without any routing prop: its process decides.
+        node_global(&mut g, 12, "31", "Stream/Output/Audio");
+        with(&props(&[("application.process.id", "7000")]), |get| {
+            g.node_info(12, get)
+        });
+        // An effects app (client 40, process 8000): its capture stream (13) is fed by the speakers' monitor (sink 50),
+        // and its playback stream (14) plays the result.
+        node_global(&mut g, 50, "0", "Audio/Sink");
+        node_global(&mut g, 13, "40", "Stream/Input/Audio");
+        node_global(&mut g, 14, "40", "Stream/Output/Audio");
+        with(&props(&[("application.process.id", "8000")]), |get| {
+            g.node_info(14, get)
+        });
+        with(
+            &props(&[("link.output.node", "50"), ("link.input.node", "13")]),
+            |get| g.global_with(60, &ObjectType::Link, get),
+        );
+        // A voice app (client 41) capturing a microphone (source 51) and playing: not a re-emitter.
+        node_global(&mut g, 51, "0", "Audio/Source");
+        node_global(&mut g, 15, "41", "Stream/Input/Audio");
+        node_global(&mut g, 16, "41", "Stream/Output/Audio");
+        with(&props(&[("application.process.id", "8100")]), |get| {
+            g.node_info(16, get)
+        });
+        with(
+            &props(&[("link.output.node", "51"), ("link.input.node", "15")]),
+            |get| g.global_with(61, &ObjectType::Link, get),
+        );
+        for (port_id, node_id) in [(1, 10), (2, 11), (3, 12), (4, 14), (5, 16)] {
+            g.ports.insert(port_id, port(node_id, true, "FL"));
+        }
+        g.ports.insert(7, port(99, false, "FL"));
+        let links = g.wanted_links(None, 99, me);
+        assert_eq!(links, vec![(10, 1, 99, 7), (16, 5, 99, 7)]);
+        // The effects app is a re-emitter; the voice app is not.
+        assert_eq!(g.reemitting_clients(), BTreeSet::from([40]));
+        // A chosen application is linked as before (the person chose it).
+        assert_eq!(g.wanted_links(Some(8000), 99, me), vec![(14, 4, 99, 7)]);
+        // The link that fed the effects app goes away: it plays its own sound again.
+        g.remove(60);
+        assert!(g.wanted_links(None, 99, me).contains(&(14, 4, 99, 7)));
     }
 
     /// `/proc/<pid>/environ`'s `WINEPREFIX`, and Wine's loader by its file name.

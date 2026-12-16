@@ -2979,8 +2979,14 @@ pub fn share_source(
                 };
                 cx.background_executor().timer(wait).await;
             }
-            // Still this share, in the call, with nothing found or chosen: else no lookup runs.
-            let wanted = cx.update(|cx| ui_of(window, cx).is_some_and(|ui| looking(ui, seq)));
+            // Still this share, in the call, with nothing found or chosen: else no lookup runs. Past the fast tries the
+            // share must be live: a start that failed (or never came up) never bumps `share_seq`, and must not be looked
+            // up for ever.
+            let wanted = cx.update(|cx| {
+                ui_of(window, cx).is_some_and(|ui| {
+                    looking(ui, seq) && (attempt <= tries || ui.state.voice.share.screen)
+                })
+            });
             if !wanted {
                 return;
             }
