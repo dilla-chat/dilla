@@ -456,6 +456,22 @@ const RTT_MAX_MS: f64 = 60_000.0;
 /// selected pair, else a nominated pair that succeeded), in whole ms. `None` when no pair is in use or it was never
 /// answered (no round trip measured yet).
 pub fn rtt_ms_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<u32> {
+    let p = &pair_in_use(report)?.candidate_pair;
+    if p.responses_received == 0 && p.current_round_trip_time <= 0.0 {
+        return None;
+    }
+    Some(
+        (p.current_round_trip_time * 1000.0)
+            .round()
+            .clamp(0.0, RTT_MAX_MS) as u32,
+    )
+}
+
+/// The candidate pair one peer connection's report says is in use: the transport's selected pair, else a nominated pair
+/// that succeeded.
+fn pair_in_use(
+    report: &[livekit::webrtc::stats::RtcStats],
+) -> Option<&livekit::webrtc::stats::CandidatePairStats> {
     use livekit::webrtc::stats::{IceCandidatePairState, RtcStats};
     let pairs = || {
         report.iter().filter_map(|s| match s {
@@ -469,24 +485,137 @@ pub fn rtt_ms_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<u32> {
         }
         _ => None,
     });
-    let pair = selected
+    selected
         .and_then(|id| pairs().find(|p| p.rtc.id == id))
         .or_else(|| {
             pairs().find(|p| {
                 p.candidate_pair.nominated
                     && p.candidate_pair.state == Some(IceCandidatePairState::Succeeded)
             })
-        })?;
-    let p = &pair.candidate_pair;
-    if p.responses_received == 0 && p.current_round_trip_time <= 0.0 {
+        })
+}
+
+/// The transport protocol of a local candidate, as the stats spell it (`udp`, `tcp`); anything else is `Other`, so a
+/// stats string is never echoed into a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkProtocol {
+    Udp,
+    Tcp,
+    Other,
+}
+
+impl LinkProtocol {
+    fn of(stats: &str) -> Self {
+        if stats.eq_ignore_ascii_case("udp") {
+            LinkProtocol::Udp
+        } else if stats.eq_ignore_ascii_case("tcp") {
+            LinkProtocol::Tcp
+        } else {
+            LinkProtocol::Other
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            LinkProtocol::Udp => "udp",
+            LinkProtocol::Tcp => "tcp",
+            LinkProtocol::Other => "?",
+        }
+    }
+}
+
+/// How one peer connection's media goes: the local candidate of the pair in use, by its type (host, srflx, prflx,
+/// relay), its transport protocol and, for a relay, the protocol to the relay (udp, tcp, tls). It holds no address, no
+/// port, no URL and no stats id, so it may be logged (the smooth-video plan's "No addresses in logs").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkPath {
+    pub candidate: livekit::webrtc::stats::IceCandidateType,
+    pub protocol: LinkProtocol,
+    pub relay: Option<livekit::webrtc::stats::IceServerTransportProtocol>,
+}
+
+impl LinkPath {
+    fn candidate_str(&self) -> &'static str {
+        use livekit::webrtc::stats::IceCandidateType as T;
+        match self.candidate {
+            T::Host => "host",
+            T::Srflx => "srflx",
+            T::Prflx => "prflx",
+            T::Relay => "relay",
+        }
+    }
+
+    fn relay_str(&self) -> Option<&'static str> {
+        use livekit::webrtc::stats::IceServerTransportProtocol as P;
+        self.relay.map(|r| match r {
+            P::Udp => "udp",
+            P::Tcp => "tcp",
+            P::Tls => "tls",
+        })
+    }
+
+    /// The short form, `relay/tls` or `host/udp`: the candidate type, then the relay protocol for a relay and the
+    /// transport protocol otherwise.
+    pub fn summary(&self) -> String {
+        let protocol = match self.relay_str() {
+            Some(relay) if self.candidate == livekit::webrtc::stats::IceCandidateType::Relay => {
+                relay
+            }
+            _ => self.protocol.as_str(),
+        };
+        format!("{}/{protocol}", self.candidate_str())
+    }
+}
+
+impl std::fmt::Display for LinkPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "candidate={} proto={} relay={}",
+            self.candidate_str(),
+            self.protocol.as_str(),
+            self.relay_str().unwrap_or("-")
+        )
+    }
+}
+
+/// The [`LinkPath`] of one peer connection's report: the local candidate of the pair in use. `None` with no pair in use,
+/// or no local candidate (or candidate type) for it.
+pub fn link_path_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<LinkPath> {
+    use livekit::webrtc::stats::RtcStats;
+    let local_id = pair_in_use(report)?
+        .candidate_pair
+        .local_candidate_id
+        .as_str();
+    let local = report.iter().find_map(|s| match s {
+        RtcStats::LocalCandidate(c) if c.rtc.id == local_id => Some(&c.local_candidate),
+        _ => None,
+    })?;
+    Some(LinkPath {
+        candidate: local.candidate_type?,
+        protocol: LinkProtocol::of(&local.protocol),
+        relay: local.relay_protocol,
+    })
+}
+
+/// The log line of a connection's path: `call link: pc=<publisher|subscriber> candidate=<type> proto=<p> relay=<p|->`.
+fn link_line(pc: &'static str, path: &LinkPath) -> String {
+    format!("call link: pc={pc} {path}")
+}
+
+/// The path to log after a link read: `now` when it differs from the last one logged (which it becomes), else `None`.
+/// A read with no path in use logs nothing and forgets nothing.
+fn path_changed(last: &mut Option<LinkPath>, now: Option<LinkPath>) -> Option<LinkPath> {
+    let now = now?;
+    if *last == Some(now) {
         return None;
     }
-    Some(
-        (p.current_round_trip_time * 1000.0)
-            .round()
-            .clamp(0.0, RTT_MAX_MS) as u32,
-    )
+    *last = Some(now);
+    Some(now)
 }
+
+/// The last [`LinkPath`] logged for the publisher's and the subscriber's peer connection.
+type LoggedPaths = Mutex<[Option<LinkPath>; 2]>;
 
 /// A share's source, kept apart from its feeder so a new stream quality republishes the same source.
 type SharedSource = Arc<Mutex<Option<Box<dyn CaptureSource>>>>;
@@ -1095,6 +1224,8 @@ pub struct Call {
     shares_ended: mpsc::UnboundedSender<ShareKind>,
     shares_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<ShareKind>>>,
     ended: watch::Receiver<Option<RoomEnd>>,
+    /// The connection paths last logged ([`Call::link`]).
+    logged_paths: LoggedPaths,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -1353,6 +1484,7 @@ impl Call {
             shares_ended,
             shares_ended_rx: Mutex::new(Some(shares_ended_rx)),
             ended,
+            logged_paths: LoggedPaths::default(),
             tasks: Vec::new(),
         };
         match call
@@ -1784,12 +1916,31 @@ impl Call {
     /// The link's ping now (session.ts `readLink`: the publisher's connection, else the subscriber's), in ms; `None`
     /// while no round trip is measured or the stats cannot be read. It never goes to the server.
     /// One read of the link ([`LinkRead`]): the ping and the RTP byte counters, `None` when the stats could not be read.
+    /// Each read also logs a peer connection's [`LinkPath`] once it changes (type and protocol only, no address).
     pub async fn link(&self) -> Option<LinkRead> {
         let stats = self.room().get_stats().await.ok()?;
+        self.log_paths(&stats.publisher_stats, &stats.subscriber_stats);
         Some(LinkRead::of(
             &stats.publisher_stats,
             &stats.subscriber_stats,
         ))
+    }
+
+    /// Logs the publisher's and the subscriber's connection path when it changed since the last one logged.
+    fn log_paths(
+        &self,
+        publisher: &[livekit::webrtc::stats::RtcStats],
+        subscriber: &[livekit::webrtc::stats::RtcStats],
+    ) {
+        let mut logged = self.logged_paths.lock().unwrap_or_else(|p| p.into_inner());
+        for (i, (pc, report)) in [("publisher", publisher), ("subscriber", subscriber)]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(path) = path_changed(&mut logged[i], link_path_of(report)) {
+                log::info!("dilla-media: {}", link_line(pc, &path));
+            }
+        }
     }
 
     pub async fn rtt_ms(&self) -> Option<u32> {
@@ -3748,6 +3899,96 @@ mod rtt_tests {
             "no pair in use"
         );
         assert_eq!(rtt_ms_of(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod link_path_tests {
+    use super::*;
+    use livekit::webrtc::stats::{
+        self as st, IceCandidateType as Type, IceServerTransportProtocol as Relay, RtcStats,
+    };
+
+    /// A report whose selected pair's local candidate is `candidate` over `protocol`, with addresses and ports in
+    /// every candidate, so a line that leaked one would show it.
+    fn report(candidate: Type, protocol: &str, relay: Option<Relay>) -> Vec<RtcStats> {
+        let mut pair = st::CandidatePairStats::default();
+        pair.rtc.id = "pair-1".into();
+        pair.candidate_pair.local_candidate_id = "local-7".into();
+        pair.candidate_pair.remote_candidate_id = "remote-9".into();
+        pair.candidate_pair.nominated = true;
+        pair.candidate_pair.state = Some(st::IceCandidatePairState::Succeeded);
+        let mut transport = st::TransportStats::default();
+        transport.transport.selected_candidate_pair_id = "pair-1".into();
+        let mut local = st::LocalCandidateStats::default();
+        local.rtc.id = "local-7".into();
+        local.local_candidate.address = "203.0.113.7".into();
+        local.local_candidate.port = 54_321;
+        local.local_candidate.protocol = protocol.into();
+        local.local_candidate.candidate_type = Some(candidate);
+        local.local_candidate.relay_protocol = relay;
+        local.local_candidate.url = "turns:turn.example:443?transport=tcp".into();
+        local.local_candidate.related_address = "192.168.1.20".into();
+        local.local_candidate.related_port = 50_000;
+        let mut remote = st::RemoteCandidateStats::default();
+        remote.rtc.id = "remote-9".into();
+        remote.remote_candidate.address = "198.51.100.4".into();
+        remote.remote_candidate.port = 7882;
+        remote.remote_candidate.candidate_type = Some(Type::Host);
+        vec![
+            RtcStats::LocalCandidate(local),
+            RtcStats::RemoteCandidate(remote),
+            RtcStats::CandidatePair(pair),
+            RtcStats::Transport(transport),
+        ]
+    }
+
+    /// Task 1 of the smooth-video plan: the call's connection is logged as its local candidate's type, its protocol and
+    /// its relay protocol only. No address, port, URL or stats id reaches the line.
+    #[test]
+    fn the_connection_line_names_type_and_protocol_only() {
+        let relayed = link_path_of(&report(Type::Relay, "tcp", Some(Relay::Tls))).unwrap();
+        assert_eq!(relayed.summary(), "relay/tls");
+        assert_eq!(relayed.to_string(), "candidate=relay proto=tcp relay=tls");
+        let direct = link_path_of(&report(Type::Host, "udp", None)).unwrap();
+        assert_eq!(direct.summary(), "host/udp");
+        assert_eq!(direct.to_string(), "candidate=host proto=udp relay=-");
+        let reflexive = link_path_of(&report(Type::Srflx, "UDP", None)).unwrap();
+        assert_eq!(reflexive.to_string(), "candidate=srflx proto=udp relay=-");
+        // A protocol the stats spell in some other way is never echoed.
+        let odd = link_path_of(&report(Type::Prflx, "203.0.113.7", None)).unwrap();
+        assert_eq!(odd.to_string(), "candidate=prflx proto=? relay=-");
+        for path in [relayed, direct, reflexive, odd] {
+            let line = link_line("publisher", &path);
+            assert!(line.starts_with("call link: "), "{line}");
+            assert!(
+                !line.chars().any(|c| c.is_ascii_digit()),
+                "no address, port or id: {line}"
+            );
+            for leak in [
+                "203.", "198.", "192.", "example", "local-", "remote-", "pair-",
+            ] {
+                assert!(!line.contains(leak), "{leak} in {line}");
+            }
+        }
+        // No pair in use, or no local candidate for it: nothing to log.
+        assert_eq!(link_path_of(&[]), None);
+        let mut no_local = report(Type::Host, "udp", None);
+        no_local.remove(0);
+        assert_eq!(link_path_of(&no_local), None);
+    }
+
+    /// The line is logged only when a connection's path changes, not on every 2 s link read.
+    #[test]
+    fn the_connection_line_is_logged_only_on_change() {
+        let host = link_path_of(&report(Type::Host, "udp", None));
+        let relay = link_path_of(&report(Type::Relay, "tcp", Some(Relay::Tls)));
+        let mut last = None;
+        assert_eq!(path_changed(&mut last, host), host);
+        assert_eq!(path_changed(&mut last, host), None, "the same path again");
+        assert_eq!(path_changed(&mut last, None), None, "a read with no pair");
+        assert_eq!(path_changed(&mut last, host), None, "still the same path");
+        assert_eq!(path_changed(&mut last, relay), relay);
     }
 }
 
