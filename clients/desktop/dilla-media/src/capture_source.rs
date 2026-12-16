@@ -155,6 +155,11 @@ pub trait CaptureSource: Send + 'static {
     }
     /// The newest frame, if any.
     fn pull(&mut self) -> Pull;
+    /// Woken when a frame arrives or the source ends: the share sends on it, so the source's own clock is the only one.
+    /// `None` (the default) for a source that makes its frame when pulled: the share then pulls at its rate.
+    fn arrivals(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+        None
+    }
     /// The person changed the stream quality of the running share (beta.5 `configure-screen-capture`): the source
     /// captures at most `fps` from now on. The frame bound is the encoder side's.
     fn set_fps(&mut self, fps: u32) {

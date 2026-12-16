@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 
 use crate::apm::{Apm, ApmFlags};
 use crate::capture::{self, CaptureConfig};
-use crate::capture_source::{CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions};
+use crate::capture_source::{CaptureSource, Frame, PixelFormat, ShareKind, ShareOptions};
 use crate::devices::{self, AudioHost, DeviceId};
 use crate::gate::{InputConfig, InputStage};
 use crate::noise::{FRAME_SAMPLES, NoiseMode, NoiseProcessor, RATE, embedded_model};
@@ -122,8 +122,9 @@ pub struct CallOptions {
     /// Where the call's room close goes when the call is dropped without `leave` (see [`RoomCloses`]). The runtime the
     /// call joins on awaits it before it shuts down; the default is a registry of this call's own.
     pub room_closes: RoomCloses,
-    /// The instance's share cap in b/s (the calls response's `max_share_bitrate_bps`): no camera or screen share is
-    /// published above it. `None`: the picked quality's own estimate.
+    /// The instance's share cap in b/s (the calls response's `max_share_bitrate_bps`): a camera's or screen share's top
+    /// layer is published at no more than it; a simulcast screen share's lower layer adds at most [`SHARE_LOW_BPS`]
+    /// (1.2 Mb/s) on top. `None`: the picked quality's own estimate.
     pub share_cap_bps: Option<u64>,
 }
 
@@ -792,8 +793,8 @@ impl Drop for Preview {
     }
 }
 
-/// A [`Preview`]'s feeder: the source's newest frame on the own tile, at most [`SELF_VIEW_FPS`] times a second, at the
-/// size it will be sent at. A source that ends takes its picture away.
+/// A [`Preview`]'s feeder: the source's frames on the own tile as they arrive, at most [`SELF_VIEW_FPS`] a second, at
+/// the size they will be sent at. A source that ends takes its picture away.
 async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: SelfView) {
     let fps = source
         .lock()
@@ -801,30 +802,18 @@ async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: Self
         .as_ref()
         .map_or(SELF_VIEW_FPS, |s| s.fps())
         .clamp(1, SELF_VIEW_FPS);
-    let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps)));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut frames = 0u64;
-    loop {
-        tick.tick().await;
-        let pulled = {
-            let mut guard = source.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(s) = guard.as_mut() else { return };
-            s.pull()
-        };
-        match pulled {
-            Pull::Frame(frame) => {
-                let size = fit(frame.width, frame.height, bound);
-                if let Some(i420) = to_i420(&frame, size) {
-                    frames += 1;
-                    view.offer(&i420, frames, std::time::Instant::now());
-                }
-            }
-            Pull::Idle => {}
-            Pull::Ended => {
-                view.tap.stop();
-                return;
-            }
+    let stop = crate::pacing::paced(&source, fps, |out| {
+        if let crate::pacing::Out::Frame(frame) = out
+            && let Some(i420) = to_i420(&frame, fit(frame.width, frame.height, bound))
+        {
+            frames += 1;
+            view.offer(&i420, frames, std::time::Instant::now());
         }
+    })
+    .await;
+    if stop == crate::pacing::Stop::Ended {
+        view.tap.stop();
     }
 }
 
@@ -1090,12 +1079,60 @@ fn first_quality(simulcasted: bool) -> Option<livekit::track::VideoQuality> {
     simulcasted.then_some(livekit::track::VideoQuality::High)
 }
 
-/// Converts one captured frame to I420 at `size` (scaling it when the frame's own size differs); `None` for a frame
-/// whose bytes do not cover what it says.
+/// A 4-byte-per-pixel `frame` at least twice `size` each way, halved (each pixel the mean of a 2 x 2 block) as often as
+/// it stays at least `size`: a 4K screen sent at 1080p is converted at 1080p, not at 4K and scaled after (smooth video
+/// Task 4). `None` when no halving fits, for I420, and for a frame whose bytes do not cover what it says.
+pub(crate) fn shrunk(frame: &Frame, size: (u32, u32)) -> Option<Frame> {
+    let fits = |f: &Frame| f.width / 2 >= size.0.max(16) && f.height / 2 >= size.1.max(16);
+    if frame.format == PixelFormat::I420 || !frame.is_whole() || !fits(frame) {
+        return None;
+    }
+    let mut half = halve(frame);
+    while fits(&half) {
+        half = halve(&half);
+    }
+    Some(half)
+}
+
+/// `frame` (whole, 4 bytes a pixel) at half its width and height, each pixel the rounded mean of its 2 x 2 block.
+fn halve(frame: &Frame) -> Frame {
+    let (w, h) = ((frame.width / 2) as usize, (frame.height / 2) as usize);
+    let stride = frame.stride as usize;
+    let mut data = vec![0u8; w * h * 4];
+    for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
+        let top = &frame.data[2 * y * stride..2 * y * stride + w * 8];
+        let bottom = &frame.data[(2 * y + 1) * stride..(2 * y + 1) * stride + w * 8];
+        for ((px, a), b) in row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(top.as_chunks::<8>().0)
+            .zip(bottom.as_chunks::<8>().0)
+        {
+            for c in 0..4 {
+                let sum =
+                    u16::from(a[c]) + u16::from(a[c + 4]) + u16::from(b[c]) + u16::from(b[c + 4]);
+                px[c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    Frame {
+        width: w as u32,
+        height: h as u32,
+        format: frame.format,
+        stride: w as u32 * 4,
+        data,
+    }
+}
+
+/// Converts one captured frame to I420 at `size` (scaling it when the frame's own size differs: halved before the
+/// conversion as far as [`shrunk`] goes, the rest after); `None` for a frame whose bytes do not cover what it says.
 pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
     if !frame.is_whole() {
         return None;
     }
+    let halved = shrunk(frame, size);
+    let frame = halved.as_ref().unwrap_or(frame);
     let (w, h) = (frame.width, frame.height);
     let mut i420 = I420Buffer::new(w, h);
     let (sy, su, sv) = i420.strides();
@@ -1148,9 +1185,6 @@ pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
     Some(i420.scale(size.0 as i32, size.1 as i32))
 }
 
-/// A share's feeder: pulls the source's newest frame at `fps` and hands it to the encoder, sized under `bound` (a window
-/// that changes its size goes on at its new size). The source's end ends the track: the source is let go at once and
-/// `ended` is told.
 /// The last buffer a feeder sent, kept for a source that sends a frame only when it changes
 /// ([`CaptureSource::repeats_when_idle`]): an idle tick sends it again. It is libwebrtc's reference-counted buffer at the
 /// sent size, so a repeat costs no copy and no conversion, only the encoder's work on an unchanged picture.
@@ -1199,6 +1233,9 @@ fn first_picture(
     true
 }
 
+/// A share's feeder: hands the encoder each of the source's frames as it arrives, at most `fps` a second, sized under
+/// `bound` (a window that changes its size goes on at its new size). The source's end ends the track: the source is let
+/// go at once and `ended` is told.
 async fn feed(
     source: SharedSource,
     rtc: NativeVideoSource,
@@ -1208,73 +1245,57 @@ async fn feed(
     end: EndOfShare,
     (mut self_view, resend): (SelfView, SharedResend),
 ) {
-    let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps.max(1))));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let repeats = source
+    let Some((kind, repeats)) = source
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|s| s.repeats_when_idle());
+        .map(|s| (s.kind(), s.repeats_when_idle()))
+    else {
+        return;
+    };
+    let send = |buffer: &I420Buffer| {
+        rtc.capture_frame(&VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: 0,
+            frame_metadata: None,
+            buffer,
+        });
+        sent.fetch_add(1, Ordering::Relaxed) + 1
+    };
     // After a quality change: the last picture at once, so a still share is not blank on its new track.
-    if first_picture(&resend, bound, repeats, |last| {
-        rtc.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: 0,
-            frame_metadata: None,
-            buffer: last,
-        });
-    }) {
-        sent.fetch_add(1, Ordering::Relaxed);
-    }
-    loop {
-        tick.tick().await;
-        let (kind, pulled, repeats) = {
-            let mut guard = source.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(s) = guard.as_mut() else { return };
-            (s.kind(), s.pull(), s.repeats_when_idle())
-        };
-        let frame = match pulled {
-            Pull::Frame(f) => f,
-            Pull::Idle => {
-                // A source that sends only changes (KWin's) keeps the share's rate with its last picture: at most one
-                // repeat per tick, so never above the share's frame rate.
-                let resend = resend.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(last) = resend.idle(repeats) {
-                    rtc.capture_frame(&VideoFrame {
-                        rotation: VideoRotation::VideoRotation0,
-                        timestamp_us: 0,
-                        frame_metadata: None,
-                        buffer: last,
-                    });
-                    sent.fetch_add(1, Ordering::Relaxed);
-                }
-                continue;
-            }
-            Pull::Ended => {
-                // The screen, window or camera is let go at once, then the track ends.
-                source.lock().unwrap_or_else(|p| p.into_inner()).take();
-                self_view.tap.stop();
-                end.end(kind).await;
+    first_picture(&resend, bound, repeats, |last| {
+        send(last);
+    });
+    // Each frame as it arrives, at most `fps` a second (`crate::pacing`): the source's clock is the share's only one.
+    let stop = crate::pacing::paced(&source, fps, |out| match out {
+        crate::pacing::Out::Frame(frame) => {
+            let size = fit(frame.width, frame.height, bound);
+            let Some(i420) = to_i420(&frame, size) else {
+                log::warn!("dilla-media: a malformed {kind:?} frame dropped");
                 return;
+            };
+            let frames = send(&i420);
+            self_view.offer(&i420, frames, std::time::Instant::now());
+            resend
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .sent(i420, repeats);
+        }
+        // A source that sends only changes (KWin's) keeps the share's rate with its last picture: at most one repeat
+        // per interval, so never above the share's frame rate.
+        crate::pacing::Out::Repeat => {
+            let resend = resend.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(last) = resend.idle(repeats) {
+                send(last);
             }
-        };
-        let size = fit(frame.width, frame.height, bound);
-        let Some(i420) = to_i420(&frame, size) else {
-            log::warn!("dilla-media: a malformed {kind:?} frame dropped");
-            continue;
-        };
-        rtc.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: 0,
-            frame_metadata: None,
-            buffer: &i420,
-        });
-        let frames = sent.fetch_add(1, Ordering::Relaxed) + 1;
-        self_view.offer(&i420, frames, std::time::Instant::now());
-        resend
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .sent(i420, repeats);
+        }
+    })
+    .await;
+    if stop == crate::pacing::Stop::Ended {
+        // The screen, window or camera is let go at once, then the track ends.
+        source.lock().unwrap_or_else(|p| p.into_inner()).take();
+        self_view.tap.stop();
+        end.end(kind).await;
     }
 }
 
