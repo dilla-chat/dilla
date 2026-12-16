@@ -98,9 +98,10 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
         Value::Uint(0),
     ];
     if let Some(class) = p.get(6) {
-        // 3 to 5 (wire 8): sound plays and stops in a call group, asset messages; the core decides them.
-        if !matches!(class, Value::Null | Value::Uint(0..=5)) {
-            return Err(DecodeError("class is 0 to 5 or null"));
+        // 3 to 5 (wire 8): sound plays and stops in a call group, asset messages; 6 (wire 10): a call state; the core
+        // decides them.
+        if !matches!(class, Value::Null | Value::Uint(0..=6)) {
+            return Err(DecodeError("class is 0 to 6 or null"));
         }
         row.push(class.clone());
     }
@@ -161,6 +162,43 @@ pub struct ApplyResult {
     pub assets: Option<AssetsApply>,
     /// Element 7: a call group's accepted plays and stops.
     pub plays: Option<Vec<PlayRow>>,
+    /// Element 8 (wire 10): a call group's accepted call states.
+    pub call_states: Option<Vec<CallStateRow>>,
+}
+
+/// One accepted call state of a call group (wire 10): `[sender_user, sender_device, kind, stream, height, fps,
+/// recv_ts]`. The core accepted it only from the stream's owner; what it does is the share quality area's to decide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallStateRow {
+    pub sender_user: [u8; 16],
+    pub sender_device: [u8; 16],
+    /// 1: a screen share's quality.
+    pub kind: u64,
+    /// The screen stream's device.
+    pub stream: [u8; 16],
+    pub height: u64,
+    pub fps: u64,
+    pub recv_ts: u64,
+}
+
+impl CallStateRow {
+    fn read(v: &Value) -> Result<Self, DecodeError> {
+        let a = arr(v, 7)?;
+        let height = uint(&a[4])?;
+        let fps = uint(&a[5])?;
+        if height > 8640 || fps > 240 {
+            return Err(DecodeError("a call state's quality is out of range"));
+        }
+        Ok(Self {
+            sender_user: bin16(&a[0])?,
+            sender_device: bin16(&a[1])?,
+            kind: uint(&a[2])?,
+            stream: bin16(&a[3])?,
+            height,
+            fps,
+            recv_ts: uint(&a[6])?,
+        })
+    }
 }
 
 /// An assets group's apply element (the core's `ApplyAssets`): `[community, added, hint_remove, requests,
@@ -244,8 +282,8 @@ impl ApplyResult {
     pub fn decode(raw: &[u8]) -> Result<Self, DecodeError> {
         let v = super::value::decode(raw)?;
         let a = at_least(&v, 6)?;
-        if a.len() > 8 {
-            return Err(DecodeError("an apply result has 6 to 8 elements"));
+        if a.len() > 9 {
+            return Err(DecodeError("an apply result has 6 to 9 elements"));
         }
         let state = uint(&a[0])?;
         if state > 4 {
@@ -266,9 +304,20 @@ impl ApplyResult {
                     .collect::<Result<Vec<_>, _>>()?,
             ),
         };
+        let call_states = match a.get(8) {
+            None => None,
+            Some(v) => Some(
+                v.as_array()
+                    .ok_or(DecodeError("call states"))?
+                    .iter()
+                    .map(CallStateRow::read)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        };
         Ok(Self {
             assets,
             plays,
+            call_states,
             state: state as u8,
             epoch: uint(&a[1])?,
             next_seq: uint(&a[2])?,
@@ -367,10 +416,12 @@ mod tests {
         );
         seven[6] = Value::Uint(2);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
-        // Wire 8: 3 to 5 reach the core, which decides them; 6 names no class.
+        // Wire 8: 3 to 5 reach the core, which decides them; wire 10: 6 too; 7 names no class.
         seven[6] = Value::Uint(5);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
         seven[6] = Value::Uint(6);
+        assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
+        seven[6] = Value::Uint(7);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven)).is_err());
         let mut short = base;
         short[4] = Value::Bytes(vec![4; 31]);
@@ -497,5 +548,60 @@ mod tests {
         let mut five = six();
         five.pop();
         assert!(ApplyResult::decode(&Value::Array(five).encode()).is_err());
+    }
+
+    /// Wire 10: a call group's ninth element, its call states, after the null seventh and the plays; a malformed one,
+    /// and a tenth element, are refused.
+    #[test]
+    fn apply_result_reads_call_states() {
+        let base = || {
+            vec![
+                Value::Uint(2),
+                Value::Uint(4),
+                Value::Uint(11),
+                Value::Array(vec![]),
+                Value::Uint(0),
+                Value::Uint(0),
+                Value::Null,
+                Value::Array(vec![]),
+            ]
+        };
+        let state = |height: u64| {
+            Value::Array(vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Uint(1),
+                Value::Bytes(vec![2; 16]),
+                Value::Uint(height),
+                Value::Uint(60),
+                Value::Uint(1_700_000_000),
+            ])
+        };
+        let r = ApplyResult::decode(&Value::Array(base()).encode()).unwrap();
+        assert_eq!(r.call_states, None);
+        let mut nine = base();
+        nine.push(Value::Array(vec![state(1080)]));
+        let r = ApplyResult::decode(&Value::Array(nine.clone()).encode()).unwrap();
+        assert_eq!(r.plays, Some(vec![]));
+        assert_eq!(
+            r.call_states,
+            Some(vec![CallStateRow {
+                sender_user: [1; 16],
+                sender_device: [2; 16],
+                kind: 1,
+                stream: [2; 16],
+                height: 1080,
+                fps: 60,
+                recv_ts: 1_700_000_000,
+            }])
+        );
+        let mut bad = base();
+        bad.push(Value::Array(vec![Value::Array(vec![Value::Uint(1)])]));
+        assert!(ApplyResult::decode(&Value::Array(bad).encode()).is_err());
+        let mut tall = base();
+        tall.push(Value::Array(vec![state(70_000)]));
+        assert!(ApplyResult::decode(&Value::Array(tall).encode()).is_err());
+        nine.push(Value::Null);
+        assert!(ApplyResult::decode(&Value::Array(nine).encode()).is_err());
     }
 }

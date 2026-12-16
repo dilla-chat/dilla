@@ -16,7 +16,7 @@ use dilla_client::features::voice::{CallStatsReport, MediaLink, Voice};
 use dilla_client::features::voice_prefs::speaking::{SPEAK_RMS, SpeakingDetector};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
-use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, VoiceNotice};
+use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, ShareSetting, VoiceNotice};
 use dilla_client::state::{AppState, DeviceId};
 use dilla_media::apm::ApmFlags;
 use dilla_media::devices::AudioHost;
@@ -1876,6 +1876,8 @@ async fn in_call(
     let mut sound = AppSoundSlot::default();
     let (opened_tx, mut opened) = mpsc::unbounded_channel::<Opened>();
     let mut gained = std::collections::BTreeMap::new();
+    // The own screen share's quality the call was last told of (wire 10).
+    let mut published: Option<super::frames::ShareQuality> = None;
     // The soundboard's sounds play into the call's own speaker mix, fed from this loop (plan R10); none without playout.
     let mut sounds = ctx.sound_sink(&call).map(SoundFeeder::new);
     let mut sound_tick = tokio::time::interval(SOUND_TICK);
@@ -1941,6 +1943,17 @@ async fn in_call(
                     }
                 }
                 gained = now;
+            }
+            // Wire 10 (share quality badge Task 1b): each sharer's quality the call said reaches its tile; this device's
+            // own published quality (the chosen one, capped at the height sent) is told to the call when it changes.
+            ctx.feed.follow_settings(&s.voice.share_settings);
+            let own_quality = ctx.feed.own_published();
+            if own_quality != published {
+                published = own_quality;
+                ctx.voice.set_share_quality(published.map(|q| ShareSetting {
+                    height: q.height,
+                    fps: q.fps,
+                }));
             }
             tokio::select! {
                 r = links.changed() => {
@@ -2154,6 +2167,8 @@ async fn in_call(
         .unwrap_or_else(|p| p.into_inner())
         .clear();
     ctx.feed.clear();
+    // No share of this call goes on: the call is told nothing more of it.
+    ctx.voice.set_share_quality(None);
     // The call's end stops every share and the application sound with them (`Call::end_media`): none is published.
     *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
     ctx.voice.set_speaking(BTreeSet::new());

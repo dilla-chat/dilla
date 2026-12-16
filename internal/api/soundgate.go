@@ -5,13 +5,15 @@ import (
 	"sync"
 
 	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
+	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // SoundGate is the host's rule for the wire-8 upload classes (protocol/02 § Upload class; soundboard
-// spec § 5): a sound play (class 3), a sound stop (class 4) and an asset message (class 5). The post
+// spec § 5): a sound play (class 3), a sound stop (class 4) and an asset message (class 5); and wire
+// 10's call-state message (class 6). The post
 // policy calls it under the group's lock, after the current-leaf check, with the upload's transaction
 // as repo. It reads no content. *Calls implements it, since the play's cooldown mark lives beside the
 // calls, in memory.
@@ -24,9 +26,14 @@ type SoundGate interface {
 	CheckStop(ctx context.Context, repo store.Repository, g store.GroupRow, user id.ID) error
 	// CheckAsset decides a class-5 upload by user into the assets group g.
 	CheckAsset(ctx context.Context, repo store.Repository, g store.GroupRow, user id.ID) error
+	// CheckCallState decides a class-6 upload (wire 10, a call-state message) by device of user into
+	// the call group g.
+	CheckCallState(ctx context.Context, repo store.Repository, g store.GroupRow, user, device id.ID) error
 }
 
 var _ SoundGate = (*Calls)(nil)
+
+var _ ds.CallStatePolicy = PostPolicy{}
 
 // The wire-8 timings (spec § 5, global constraints), in milliseconds.
 const (
@@ -38,6 +45,9 @@ const (
 	// soundAssetBurst asset messages per soundAssetWindowMs per user.
 	soundAssetBurst    = 60
 	soundAssetWindowMs = 60_000
+	// callStateBurst call-state messages per callStateWindowMs per device (wire 10).
+	callStateBurst    = 4
+	callStateWindowMs = 10_000
 	// soundBucketSweepAt is the bucket count past which full buckets are dropped.
 	soundBucketSweepAt = 4096
 )
@@ -98,6 +108,8 @@ type soundState struct {
 	lastPlay map[[2]id.ID]int64
 	stops    soundBuckets
 	assets   soundBuckets
+	// states is each device's call-state bucket, keyed by device id.
+	states soundBuckets
 }
 
 func (h *Calls) soundLocked() *soundState {
@@ -106,6 +118,7 @@ func (h *Calls) soundLocked() *soundState {
 			lastPlay: map[[2]id.ID]int64{},
 			stops:    newSoundBuckets(soundStopBurst, soundStopWindowMs),
 			assets:   newSoundBuckets(soundAssetBurst, soundAssetWindowMs),
+			states:   newSoundBuckets(callStateBurst, callStateWindowMs),
 		}
 	}
 	return h.sound
@@ -233,6 +246,30 @@ func (h *Calls) CheckAsset(ctx context.Context, repo store.Repository, g store.G
 	return nil
 }
 
+// CheckCallState is class 6 (wire 10): the group is the call group of a live call, a community voice
+// channel's, a DM's or a group DM's alike; the uploader is not a Bot; and the device's bucket (4 per
+// 10 s). It reads no content: whether the sender owns the stream it describes is the receivers' rule.
+// Mute, deafen and timeout do not apply: the message describes a share, it is not sound.
+func (h *Calls) CheckCallState(ctx context.Context, repo store.Repository, g store.GroupRow, user, device id.ID) error {
+	if g.Kind != GroupCall {
+		return soundForbidden()
+	}
+	if err := soundNotBot(ctx, repo, user); err != nil {
+		return err
+	}
+	call, err := repo.GetVoiceSession(ctx, callIDOfGroup(g))
+	if err != nil || call.Ended != nil {
+		return soundForbidden()
+	}
+	nowMs := h.clk.Now().UnixMilli()
+	h.soundMu.Lock()
+	defer h.soundMu.Unlock()
+	if ok, retry := h.soundLocked().states.take(device, nowMs); !ok {
+		return server.RateLimited(retry)
+	}
+	return nil
+}
+
 // forgetPlays drops an ended call's play marks.
 func (h *Calls) forgetPlays(call id.ID) {
 	h.soundMu.Lock()
@@ -282,6 +319,14 @@ func (l *LateSoundGate) CheckStop(ctx context.Context, repo store.Repository, g 
 		return soundForbidden()
 	}
 	return t.CheckStop(ctx, repo, g, user)
+}
+
+func (l *LateSoundGate) CheckCallState(ctx context.Context, repo store.Repository, g store.GroupRow, user, device id.ID) error {
+	t := l.target()
+	if t == nil {
+		return soundForbidden()
+	}
+	return t.CheckCallState(ctx, repo, g, user, device)
 }
 
 func (l *LateSoundGate) CheckAsset(ctx context.Context, repo store.Repository, g store.GroupRow, user id.ID) error {

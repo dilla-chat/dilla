@@ -540,6 +540,16 @@ impl SyncHooks for Hooks {
             crate::features::soundboard::on_play(&inner, group, play, source);
         }
     }
+    fn call_state(
+        &self,
+        group: [u8; 16],
+        row: crate::sync::timeline::CallStateRow,
+        _source: crate::sync::Source,
+    ) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::share_quality::on_call_state(&inner, group, row);
+        }
+    }
 }
 
 /// The gateway connection's owner: the one place a gateway is started, replaced or stopped.
@@ -1483,6 +1493,11 @@ impl Inner {
     /// The gateway's request transport (op 59/60) for areas that request over the socket.
     pub(crate) fn socket_requests(&self) -> Arc<SocketRequests> {
         self.link.socket.clone()
+    }
+
+    /// A receiver of every published snapshot (coalesced), for an area's own loop.
+    pub(crate) fn states(&self) -> watch::Receiver<Arc<AppState>> {
+        self.state.clone()
     }
 
     /// The latest published snapshot.

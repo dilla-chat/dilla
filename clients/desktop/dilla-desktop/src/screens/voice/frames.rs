@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dilla_client::state::DeviceId;
+use dilla_client::state::voice::ReceivedShare;
 use dilla_media::{LocalVideos, RemoteFrame, RemoteVideos, ShareKind, ShareOptions, StreamKey};
 use gpui::RenderImage;
 use tokio::sync::{Notify, watch};
@@ -141,6 +143,9 @@ struct Slots {
     samplers: HashMap<StreamKey, Sampler>,
     /// The sharers' chosen qualities that arrived before their stream's first frame.
     settings: HashMap<StreamKey, ShareQuality>,
+    /// The receipt of each sharer's setting already applied ([`FrameFeed::follow_settings`]): a new receipt is applied
+    /// even when its value is the same.
+    followed: HashMap<StreamKey, u64>,
     /// When the streams were last measured: every stream is measured on this one clock, so the badges are published
     /// once a second at most however many streams there are.
     sampled_at: Option<Instant>,
@@ -168,6 +173,9 @@ pub struct FrameFeed {
     /// Moves when a badge changes ([`FrameFeed::badge_changes`]): at most once a second for the live values, never per
     /// frame.
     badges: watch::Sender<u64>,
+    /// A ticker runs ([`FrameFeed::badge_changes`]): it measures the streams once a second while a badge is observed,
+    /// so a share that stops sending frames reads lower.
+    ticking: AtomicBool,
 }
 
 /// A feed that builds at once, on the caller ([`FrameFeed::inline`]).
@@ -197,6 +205,7 @@ impl FrameFeed {
             built: AtomicU64::new(0),
             wake: Notify::new(),
             badges: watch::Sender::new(0),
+            ticking: AtomicBool::new(false),
         }
     }
 
@@ -250,6 +259,7 @@ impl FrameFeed {
             s.images = StreamImages::default();
             s.samplers.clear();
             s.settings.clear();
+            s.followed.clear();
             s.sampled_at = None;
             s.own_height = None;
         }
@@ -263,23 +273,114 @@ impl FrameFeed {
         self.lock().samplers.get(key).map(|s| s.badge)
     }
 
-    /// The own screen share's preview badge: the chosen setting only (`None` while no own screen share runs).
+    /// The own screen share's preview badge: the chosen setting only (`None` while no own screen share runs). Its height
+    /// is the height actually sent: the chosen one, capped at the sent frame's (a smaller window sends less), the rule
+    /// the setting the call is told follows ([`Self::own_published`]).
     pub fn own_badge(&self) -> Option<ShareBadge> {
         let s = self.lock();
         let height = s.own_height?;
         Some(ShareBadge {
-            setting: s
-                .own_options
-                .and_then(|o| ShareQuality::of_options(o, Some(height))),
+            setting: s.own_options.and_then(|o| {
+                ShareQuality::of_options(o, Some(height)).map(|q| ShareQuality {
+                    height: q.height.min(u16::try_from(height).unwrap_or(u16::MAX)),
+                    ..q
+                })
+            }),
             live: None,
             lower: false,
         })
     }
 
+    /// The quality the own screen share is published at now, what the call is told (wire 10): the own preview's
+    /// setting. `None` while no own screen share sends.
+    pub fn own_published(&self) -> Option<ShareQuality> {
+        self.own_badge().and_then(|b| b.setting)
+    }
+
     /// A counter that moves whenever a badge changes: a stream's live value (once a second at most), a stream that
-    /// came or went or restarted, a setting, the own share. Never per frame.
-    pub fn badge_changes(&self) -> watch::Receiver<u64> {
-        self.badges.subscribe()
+    /// came or went or restarted, a setting, the own share. Never per frame. While one is held, a ticker on the call's
+    /// runtime measures the streams once a second, so a share that stops sending frames reads lower too.
+    pub fn badge_changes(self: &Arc<Self>) -> watch::Receiver<u64> {
+        let rx = self.badges.subscribe();
+        if let Some(rt) = &self.runtime
+            && !self.ticking.swap(true, Ordering::AcqRel)
+        {
+            let feed = Arc::downgrade(self);
+            rt.spawn(async move {
+                let mut every = tokio::time::interval(SAMPLE_EVERY);
+                every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    every.tick().await;
+                    let Some(feed) = feed.upgrade() else { return };
+                    if feed.badges.receiver_count() == 0 {
+                        feed.ticking.store(false, Ordering::Release);
+                        return;
+                    }
+                    feed.tick_at(Instant::now());
+                }
+            });
+        }
+        rx
+    }
+
+    /// The once-a-second measure at `now`, with no new frame: a stream whose frames stopped reads 0 fps, and lower
+    /// after [`SLOW_SECONDS`] against a setting. Measures nothing within a second of the last measure.
+    pub fn tick_at(&self, now: Instant) {
+        let moved = {
+            let mut s = self.lock();
+            measure_due(&mut s, now)
+        };
+        if moved {
+            self.badges.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Follows the call's word on each sharer's quality (`settings`: the voice state's, by device): a setting with a
+    /// receipt not applied yet is applied (a repeat of the same value too: a restarted stream lost it), and a sharer
+    /// that has none any more (it stopped sharing, it left) loses its setting, kept for a stream or not.
+    pub fn follow_settings(&self, settings: &BTreeMap<DeviceId, ReceivedShare>) {
+        let moved = {
+            let mut s = self.lock();
+            let s = &mut *s;
+            let now: HashMap<StreamKey, &ReceivedShare> = settings
+                .iter()
+                .map(|(d, r)| {
+                    (
+                        StreamKey {
+                            device: d.hex(),
+                            kind: ShareKind::Screen,
+                        },
+                        r,
+                    )
+                })
+                .collect();
+            let gone: Vec<StreamKey> = s
+                .followed
+                .keys()
+                .filter(|k| !now.contains_key(*k))
+                .cloned()
+                .collect();
+            let mut moved = false;
+            for k in gone {
+                s.followed.remove(&k);
+                moved |= put_setting(s, &k, None);
+            }
+            for (k, r) in now {
+                if s.followed.get(&k) == Some(&r.received) {
+                    continue;
+                }
+                s.followed.insert(k.clone(), r.received);
+                let q = ShareQuality {
+                    height: r.setting.height,
+                    fps: r.setting.fps,
+                };
+                moved |= put_setting(s, &k, Some(q));
+            }
+            moved
+        };
+        if moved {
+            self.badges.send_modify(|n| *n += 1);
+        }
     }
 
     /// The quality the own screen share runs at (on its start and on each change in "Your share").
@@ -295,34 +396,11 @@ impl FrameFeed {
         }
     }
 
-    /// The quality the sharer of `key` chose (`None`: it sent none). Nothing feeds it yet: the way the setting reaches
-    /// the call is awaiting a protocol decision, so every remote tile is live only until then. A setting kept for a
-    /// stream goes with the stream, or when its counter starts again (a restarted share).
+    /// The quality the sharer of `key` chose (`None`: it sent none, or it stopped). [`Self::follow_settings`] feeds it
+    /// from the call's call states (wire 10). A setting kept for a stream goes with the stream, or when its counter
+    /// starts again (a restarted share), until the sharer says it again.
     pub fn set_share_setting(&self, key: &StreamKey, setting: Option<ShareQuality>) {
-        let moved = {
-            let mut s = self.lock();
-            let s = &mut *s;
-            match s.samplers.get_mut(key) {
-                Some(sampler) if sampler.badge.setting != setting => {
-                    sampler.badge.setting = setting;
-                    sampler.slow = 0;
-                    sampler.badge.lower = matches!(
-                        (setting, sampler.badge.live),
-                        (Some(q), Some(l)) if l.height < q.height
-                    );
-                    true
-                }
-                Some(_) => false,
-                // Before the stream's first frame: kept for it.
-                None => {
-                    match setting {
-                        Some(q) => s.settings.insert(key.clone(), q),
-                        None => s.settings.remove(key),
-                    };
-                    false
-                }
-            }
-        };
+        let moved = put_setting(&mut self.lock(), key, setting);
         if moved {
             self.badges.send_modify(|n| *n += 1);
         }
@@ -478,21 +556,52 @@ fn sample(s: &mut Slots, next: &RemoteVideos, now: Instant) -> bool {
             Some(sampler) => sampler.height = f.stream_height,
         }
     }
+    moved | measure_due(s, now)
+}
+
+/// Once a second at most, measures every screen stream with a full second behind it, against the newest frames
+/// (`s.remote`): a stream with no frame since reads 0 fps. Whether a badge changed.
+fn measure_due(s: &mut Slots, now: Instant) -> bool {
     if s.sampled_at
-        .is_some_and(|at| now.duration_since(at) < SAMPLE_EVERY)
+        .is_some_and(|at| now.saturating_duration_since(at) < SAMPLE_EVERY)
     {
-        return moved;
+        return false;
     }
     s.sampled_at = Some(now);
+    let mut moved = false;
     for (k, sampler) in &mut s.samplers {
-        let Some(f) = next.get(k) else { continue };
-        if now.duration_since(sampler.since) >= SAMPLE_EVERY {
+        let Some(f) = s.remote.get(k) else { continue };
+        if now.saturating_duration_since(sampler.since) >= SAMPLE_EVERY {
             let was = sampler.badge;
             sampler.measure(f.frames, now);
             moved |= sampler.badge != was;
         }
     }
     moved
+}
+
+/// Puts the setting of the sharer of `key` (`None`: none, or it stopped): on its stream's badge, or kept for its first
+/// frame (and a kept one dropped by `None`). Whether a badge changed.
+fn put_setting(s: &mut Slots, key: &StreamKey, setting: Option<ShareQuality>) -> bool {
+    match s.samplers.get_mut(key) {
+        Some(sampler) if sampler.badge.setting != setting => {
+            sampler.badge.setting = setting;
+            sampler.slow = 0;
+            sampler.badge.lower = matches!(
+                (setting, sampler.badge.live),
+                (Some(q), Some(l)) if l.height < q.height
+            );
+            true
+        }
+        Some(_) => false,
+        None => {
+            match setting {
+                Some(q) => s.settings.insert(key.clone(), q),
+                None => s.settings.remove(key),
+            };
+            false
+        }
+    }
 }
 
 /// The frames of `frames` whose image is missing or older (their buffers shared, not copied).
@@ -543,6 +652,8 @@ pub fn image_of(frame: &RemoteFrame, mirror: bool) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dilla_client::state::voice::ShareSetting;
+    use dilla_media::ShareResolution;
 
     fn frame(frames: u64) -> RemoteFrame {
         RemoteFrame {
@@ -871,6 +982,167 @@ mod tests {
         assert_eq!(feed.own_badge().and_then(|b| b.setting), Some(q(1600, 30)));
         feed.set_local(&LocalVideos::new());
         assert_eq!(feed.own_badge(), None, "the share stopped");
+    }
+
+    /// Review of Task 1, item 1: a share that stops sending frames while it stays published reads lower within about
+    /// 4 s (the feed's tick measures it at 0 fps), and the badge watch moves for it.
+    #[test]
+    fn a_stalled_share_reads_lower() {
+        let feed = FrameFeed::inline();
+        let t0 = Instant::now();
+        feed.set_share_setting(&key(), Some(q(1080, 60)));
+        feed.set_remote_at(&[(key(), sized(0, 1080))].into_iter().collect(), t0);
+        feed_for(&feed, &key(), t0, Duration::ZERO, 2, 60, 1080, 0);
+        assert!(!feed.badge(&key()).expect("badge").lower);
+        let changes = feed.badge_changes();
+        let before = *changes.borrow();
+        // No frame comes after t0 + 2 s: only the tick runs, every tenth of a second here.
+        let mut lower_at = None;
+        for tenth in 21..=70u64 {
+            feed.tick_at(t0 + Duration::from_millis(tenth * 100));
+            if lower_at.is_none() && feed.badge(&key()).expect("badge").lower {
+                lower_at = Some(tenth);
+            }
+        }
+        let lower_at = lower_at.expect("the stalled share reads lower");
+        assert!(
+            lower_at <= 60,
+            "lower {} s after the last frame",
+            (lower_at - 20) as f64 / 10.0
+        );
+        assert_eq!(
+            feed.badge(&key()).expect("badge").live.map(|l| l.fps),
+            Some(0)
+        );
+        assert!(*changes.borrow() > before, "the badge watch moved");
+        // Frames again: it recovers.
+        feed_for(&feed, &key(), t0, Duration::from_secs(8), 2, 60, 1080, 120);
+        assert!(!feed.badge(&key()).expect("badge").lower, "it recovers");
+    }
+
+    /// The tick measures nothing per frame: a tick within the second after the last measure changes nothing.
+    #[test]
+    fn a_tick_measures_once_a_second_at_most() {
+        let feed = FrameFeed::inline();
+        let t0 = Instant::now();
+        feed.set_remote_at(&[(key(), sized(0, 1080))].into_iter().collect(), t0);
+        feed_for(&feed, &key(), t0, Duration::ZERO, 1, 60, 1080, 0);
+        let changes = feed.badge_changes();
+        let before = *changes.borrow();
+        feed.tick_at(t0 + Duration::from_millis(1500));
+        assert_eq!(*changes.borrow(), before);
+    }
+
+    /// Review of Task 1, item 3: the own preview's setting is the height actually sent: the chosen one, capped at the
+    /// sent frame's.
+    #[test]
+    fn the_own_preview_setting_is_capped_at_the_sent_height() {
+        let feed = FrameFeed::inline();
+        feed.set_own_setting(ShareOptions {
+            resolution: ShareResolution::P1080,
+            fps: 60,
+        });
+        feed.set_local(&[(ShareKind::Screen, sized(1, 720))].into_iter().collect());
+        assert_eq!(feed.own_badge().and_then(|b| b.setting), Some(q(720, 60)));
+        feed.set_local(&[(ShareKind::Screen, sized(2, 1440))].into_iter().collect());
+        assert_eq!(feed.own_badge().and_then(|b| b.setting), Some(q(1080, 60)));
+    }
+
+    fn received(height: u16, fps: u8, n: u64) -> ReceivedShare {
+        ReceivedShare {
+            setting: ShareSetting { height, fps },
+            received: n,
+        }
+    }
+
+    fn devices(list: &[([u8; 16], ReceivedShare)]) -> BTreeMap<DeviceId, ReceivedShare> {
+        list.iter().map(|(d, r)| (DeviceId(*d), *r)).collect()
+    }
+
+    fn screen_of_device(d: [u8; 16]) -> StreamKey {
+        StreamKey {
+            device: DeviceId(d).hex(),
+            kind: ShareKind::Screen,
+        }
+    }
+
+    fn setting_of(feed: &FrameFeed, d: [u8; 16]) -> Option<ShareQuality> {
+        feed.badge(&screen_of_device(d)).and_then(|x| x.setting)
+    }
+
+    /// Wire 10: the call's word on each sharer's quality reaches its screen tile, a mid-share change at once; two
+    /// sharers stay apart.
+    #[test]
+    fn the_call_s_settings_reach_the_tiles() {
+        let feed = FrameFeed::inline();
+        let (a, b) = ([0xaa; 16], [0xbb; 16]);
+        feed.set_remote_at(
+            &[
+                (screen_of_device(a), sized(1, 1080)),
+                (screen_of_device(b), sized(1, 720)),
+            ]
+            .into_iter()
+            .collect(),
+            Instant::now(),
+        );
+        feed.follow_settings(&devices(&[
+            (a, received(1080, 60, 1)),
+            (b, received(720, 30, 2)),
+        ]));
+        assert_eq!(setting_of(&feed, a), Some(q(1080, 60)));
+        assert_eq!(setting_of(&feed, b), Some(q(720, 30)));
+        feed.follow_settings(&devices(&[
+            (a, received(1440, 30, 3)),
+            (b, received(720, 30, 2)),
+        ]));
+        assert_eq!(setting_of(&feed, a), Some(q(1440, 30)));
+        assert_eq!(setting_of(&feed, b), Some(q(720, 30)));
+    }
+
+    /// A share whose stream restarted lost its setting; the sharer's repeat (the same value, a new receipt) puts it back.
+    /// A sharer that stops loses its setting, kept or not: none waits for a stream that never comes.
+    #[test]
+    fn a_repeat_restores_a_restarted_share_and_a_stop_prunes_it() {
+        let feed = FrameFeed::inline();
+        let a = [0xaa; 16];
+        let t0 = Instant::now();
+        feed.set_remote_at(
+            &[(screen_of_device(a), sized(100, 1080))]
+                .into_iter()
+                .collect(),
+            t0,
+        );
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 1))]));
+        feed.set_remote_at(
+            &[(screen_of_device(a), sized(1, 1080))]
+                .into_iter()
+                .collect(),
+            t0 + Duration::from_millis(500),
+        );
+        assert_eq!(setting_of(&feed, a), None, "the restart dropped it");
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 1))]));
+        assert_eq!(setting_of(&feed, a), None, "nothing new came");
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 2))]));
+        assert_eq!(setting_of(&feed, a), Some(q(1080, 60)));
+        // A setting for a stream with no frame yet, then its sharer stops: it does not wait in the feed.
+        let b = [0xbb; 16];
+        feed.follow_settings(&devices(&[
+            (a, received(1080, 60, 2)),
+            (b, received(720, 30, 3)),
+        ]));
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 2))]));
+        assert!(feed.lock().settings.is_empty());
+        feed.set_remote_at(
+            &[
+                (screen_of_device(a), sized(2, 1080)),
+                (screen_of_device(b), sized(1, 720)),
+            ]
+            .into_iter()
+            .collect(),
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(setting_of(&feed, b), None);
+        assert_eq!(setting_of(&feed, a), Some(q(1080, 60)));
     }
 
     /// A build on the call's runtime: the frame lands, its image comes from a blocking task and wakes the loop.

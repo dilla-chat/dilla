@@ -41,11 +41,11 @@ type UploadResult struct {
 // the class table (ClassAllowed) and the host's sound rules, and without a policy they are refused.
 // They carry a fixed authenticated_data in place of the franking commitment and store none.
 func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64, pm []byte, class uint8) (UploadResult, error) {
-	// The class set is 0 to 5 (protocol/02 § Upload class; 3 to 5 since wire 8). The route refuses
-	// anything else at decode; this keeps the service from relying on it (S1 fix round 1, m4), with
-	// the route's text.
-	if class > maxUploadClass {
-		return UploadResult{}, errInvalid("class must be 0 to 5")
+	// The class set is 0 to 6 (protocol/02 § Upload class; 3 to 5 since wire 8, 6 since wire 10).
+	// The route refuses anything else at decode; this keeps the service from relying on it (S1 fix
+	// round 1, m4), with the route's text.
+	if class > MaxUploadClass {
+		return UploadResult{}, errInvalid("class must be 0 to 6")
 	}
 	if len(pm) > d.opts.Policy.MaxCiphertextBytes {
 		return UploadResult{}, errTooLarge(len(pm), d.opts.Policy.MaxCiphertextBytes)
@@ -139,6 +139,16 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 			if err := policy.CheckHistoryTx(ctx, tx, row, s.UserID, s.DeviceID, uint64(len(pm)), recvAt); err != nil {
 				return err
 			}
+		} else if class == UploadClassCallState {
+			// A call-state message (wire 10): only the call-state rule decides it, told the device,
+			// since its limit is per device; without one it is refused, fail closed.
+			policy, ok := d.opts.PostPolicy.(CallStatePolicy)
+			if !ok {
+				return errForbidden("this instance takes no call-state message")
+			}
+			if err := policy.CheckCallStateTx(ctx, tx, row, s.UserID, s.DeviceID, recvAt); err != nil {
+				return err
+			}
 		} else if class > 2 && d.opts.PostPolicy == nil {
 			// Classes 3 to 5 (wire 8) are decided only by the host's sound rules; without a policy
 			// they are refused, fail closed.
@@ -161,8 +171,9 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 			return errCommitmentInvalid(0)
 		}
 		// Invariant 8, per class (protocol/02 § Upload class): classes 0 to 2 carry the 32-byte
-		// franking commitment C; a play or a stop carries "dilla play v1" and an asset message
-		// "dilla asset v1" instead, and stores no commitment, since it is never franked for a report.
+		// franking commitment C; a play or a stop carries "dilla play v1", an asset message
+		// "dilla asset v1" and a call-state message "dilla call state v1" instead, and stores no
+		// commitment, since it is never franked for a report.
 		commitment := meta.AuthenticatedData
 		if want := fixedAAD(class); want != nil {
 			if !bytes.Equal(meta.AuthenticatedData, want) {

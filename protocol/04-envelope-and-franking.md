@@ -569,10 +569,10 @@ reaction against their options' Unicode emoji byte for byte, so a custom reactio
 
 Wire 8. A press of a soundboard tile sends a **play payload**, an MLS application message in the
 call's own `call` group (`01`). A core decrypts a `call` group's application message only to read a
-play payload, and still skips any other. Every play and stop carries the MLS
-`authenticated_data` `"dilla play v1"` (the 13 UTF-8 bytes); a receiver refuses a call-group
-application message with any other `authenticated_data`, and the instance holds the upload to the
-same string (`02` § Upload class).
+play payload or (wire 10) a call state (§ Call state payload), and still skips any other. Every
+play and stop carries the MLS `authenticated_data` `"dilla play v1"` (the 13 UTF-8 bytes); a
+receiver refuses a class-3 or class-4 message with any other `authenticated_data`, and the instance
+holds the upload to the same string (`02` § Upload class).
 
 ```
 [
@@ -611,10 +611,51 @@ A receiver surfaces a play only if all of these hold, and drops it silently othe
 `sent_ms` drives no rule. A stop names the `play_id` it stops and clears that sender's sound only
 while that play is the one playing.
 
+## Call state payload
+
+Wire 10. A device that shares its screen tells the call the quality its share is published at with
+a **call-state payload**, an MLS application message in the call's own `call` group (`01`), sealed
+at the group's current epoch: in every call, a community voice channel's, a DM's and a group DM's.
+Every call state carries the MLS `authenticated_data` `"dilla call state v1"` (the 19 UTF-8
+bytes) and is **upload class 6** (`02` § Upload class); the strings keep it apart from a play, and
+a receiver drops a call-group message whose class and `authenticated_data` do not both say call
+state. Nothing of it goes into the SFU's metadata, attributes or track names.
+
+```
+{
+  1: kind,    ; uint: 1, a screen share's quality
+  2: stream,  ; bstr 16: the screen track's key, the device id of the device that publishes it
+  3: height,  ; uint, 1 to 8640: the height the share is published at
+  4: fps      ; uint, 1 to 240: its frame rate
+}
+```
+
+The payload is the one map of this profile: definite length, its keys uints in strictly ascending
+order, each value as the profile encodes it. A receiver skips any other key with its value (a value
+that is itself a map is refused), and refuses a payload that is not such a map, lacks a key 1 to 4,
+has a kind other than 1, a `stream` that is not 16 bytes, or a height or fps outside its range.
+
+The height is the height actually published: the chosen resolution's, capped at the source's, so a
+share of a small window never reads as lower than its setting. The sharer's device sends it when
+the share starts (and once more about 3 s later), when its quality changes, and whenever the call
+group's epoch moves while it shares, since a device that joined reads only the epochs from its join
+on. It keeps within the instance's limit (4 per 10 s per device).
+
+A receiver takes a call state only if all of these hold, and drops it silently otherwise:
+
+1. Its sender's leaf validates against the cached signed list the client holds for the call (as a
+   play, rule 6), and its sender is not a Bot.
+2. `stream` is the sending device's own id: only a stream's owner speaks for it.
+3. It is the call this device is in.
+
+The newest call state of a device is its share's quality until that device's screen stream stops
+arriving, it leaves the call, or this device leaves the call. A sharer from which none arrived (an
+older version) shows only what arrives.
+
 ## Deterministic CBOR
 
-RFC 8949 §4.2.1 core deterministic encoding: shortest integer form, definite lengths, no maps,
-no floats, no tags, no indefinite items. Element order is normative. A receiver rejects
+RFC 8949 §4.2.1 core deterministic encoding: shortest integer form, definite lengths, no maps
+(but the call-state payload's, above), no floats, no tags, no indefinite items. Element order is normative. A receiver rejects
 non-minimal encodings and trailing bytes.
 
 **Padding.** The `PrivateMessage` carrying an envelope is padded (RFC 9420 §6.3.1) so that its

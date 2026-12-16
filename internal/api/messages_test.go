@@ -657,7 +657,7 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}{
 		{"one element", []any{epoch}, ""},
 		{"four elements", []any{epoch, pm, uint64(0), uint64(0)}, ""},
-		{"class 6", []any{epoch, pm, uint64(6)}, "class must be 0 to 5"},
+		{"class 7", []any{epoch, pm, uint64(7)}, "class must be 0 to 6"},
 		{"a text class", []any{epoch, pm, "0"}, ""},
 		// SB1 fix round 1: the wire is uint 0 or 1; a null third element is not a legacy upload.
 		{"a null class", []any{epoch, pm, nil}, ""},

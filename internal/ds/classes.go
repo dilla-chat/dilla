@@ -1,7 +1,7 @@
 package ds
 
-// The upload classes of wire 8 (protocol/02 § Upload class; soundboard spec § 5): what each group kind
-// takes. The instance reads no content of any class; the class is what lets it enforce a rule on an
+// The upload classes of wire 8 (protocol/02 § Upload class; soundboard spec § 5) and wire 10's call
+// state: what each group kind takes. The instance reads no content of any class; the class is what lets it enforce a rule on an
 // end-to-end encrypted message.
 const (
 	// UploadClassSoundPlay is a sound play, in the call group of a community voice call.
@@ -10,11 +10,14 @@ const (
 	UploadClassSoundStop uint8 = 4
 	// UploadClassAsset is an asset message, in a community's assets group.
 	UploadClassAsset uint8 = 5
+	// UploadClassCallState is a call-state message (wire 10: a screen share's quality), in the call
+	// group of any call, a DM's and a group DM's included.
+	UploadClassCallState uint8 = 6
 )
 
-// maxUploadClass is the highest class the route and Upload accept at all; ClassAllowed then decides
+// MaxUploadClass is the highest class the route and Upload accept at all; ClassAllowed then decides
 // it per group kind.
-const maxUploadClass = UploadClassAsset
+const MaxUploadClass = UploadClassCallState
 
 // KindClasses is one row of the class table: the classes a group kind takes.
 type KindClasses struct {
@@ -29,14 +32,14 @@ type KindClasses struct {
 // (UploadClasses), so the rule and the advertisement never drift (pre-flight F23).
 var uploadClasses = []KindClasses{
 	{0, []uint8{0, 1, 2}},
-	{1, []uint8{3, 4}},
+	{1, []uint8{3, 4, 6}},
 	{2, []uint8{0, 1, 2}},
 	{4, []uint8{5}},
 }
 
 // ClassAllowed is whether a group of kind takes an upload of class. Any other pair is 403
 // E_FORBIDDEN at the post policy; a class 3 or 4 in the call of a DM or group DM is refused there too,
-// by the sound gate.
+// by the sound gate. Class 6 is taken in every call.
 func ClassAllowed(kind uint8, class uint8) bool {
 	for _, row := range uploadClasses {
 		if row.Kind != kind {
@@ -77,15 +80,17 @@ func AdvertisedUploadClasses() []any {
 	return out
 }
 
-// fixedAAD is the MLS authenticated_data a class 3 to 5 upload carries in place of a franking
+// fixedAAD is the MLS authenticated_data a class 3 to 6 upload carries in place of a franking
 // commitment (protocol/02 § Upload class, 04): nil for classes 0 to 2, which carry the 32-byte
-// commitment C.
+// commitment C. Each string keeps its classes apart from the others.
 func fixedAAD(class uint8) []byte {
 	switch class {
 	case UploadClassSoundPlay, UploadClassSoundStop:
 		return []byte("dilla play v1")
 	case UploadClassAsset:
 		return []byte("dilla asset v1")
+	case UploadClassCallState:
+		return []byte("dilla call state v1")
 	}
 	return nil
 }

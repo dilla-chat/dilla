@@ -2,16 +2,22 @@
 //! its signed records, sound meta and its name rules, the sound blob's AES-256-GCM, and the play
 //! payload's codec. Wire 9 adds pictures (`picture`): server icons (kind 1) and profile pictures
 //! (kind 2), ops 4 and 5, and the rules that pick the current picture. Wire 10 adds custom emoji
-//! (`emoji`, kind 3), a named picture of the community's. Pure codec and
+//! (`emoji`, kind 3), a named picture of the community's, and the call-state payload (`call_state`)
+//! a screen share's quality travels in. Pure codec and
 //! cryptography: the catalog and the receiver rules are the client's (`client::assets`,
 //! `client::avatars`), which has the store and the reference lists.
 
+mod call_state;
 mod emoji;
 mod meta;
 mod picture;
 mod play;
 mod record;
 
+pub use call_state::{
+    CALL_STATE_SHARE_QUALITY, CallState, CallStateError, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
+    decode_call_state, encode_call_state,
+};
 pub use emoji::{
     AAD_EMOJI, ASSET_KIND_EMOJI, EMOJI_SIDE, EmojiMeta, MAX_EMOJI_PER_COMMUNITY, MAX_EMOJI_STORED,
     emoji_name_ok,
@@ -42,6 +48,10 @@ pub const SIG_CONTEXT: &str = "dilla asset v1";
 pub const AAD_ASSET_MLS: &[u8] = b"dilla asset v1";
 /// The MLS `authenticated_data` of every play and stop in a call group (Task 4).
 pub const AAD_PLAY_MLS: &[u8] = b"dilla play v1";
+/// The MLS `authenticated_data` of every call-state message in a call group (wire 10).
+pub const AAD_CALL_STATE_MLS: &[u8] = b"dilla call state v1";
+/// The upload class of a call-state message (protocol/02 § Upload class).
+pub const UPLOAD_CLASS_CALL_STATE: u64 = 6;
 /// The upload class of every message into an assets group (protocol/02 § Upload class).
 pub const UPLOAD_CLASS_ASSET: u64 = 5;
 /// The most ciphertext a sound reference may hold (protocol/09 § Server assets).
@@ -166,7 +176,9 @@ mod tests {
         assert_eq!(ASSET_ID_CONTEXT, b"dilla asset id v1");
         assert_eq!(AAD_ASSET_MLS, b"dilla asset v1");
         assert_eq!(AAD_PLAY_MLS, b"dilla play v1");
+        assert_eq!(AAD_CALL_STATE_MLS, b"dilla call state v1");
         assert_eq!(UPLOAD_CLASS_ASSET, 5);
+        assert_eq!(UPLOAD_CLASS_CALL_STATE, 6);
         assert_eq!(MAX_RECORDS_PER_PART, 48);
         assert_eq!(MAX_PARTS, 64);
         assert_eq!(MAX_SOUND_STORED, 2 * 1024 * 1024);

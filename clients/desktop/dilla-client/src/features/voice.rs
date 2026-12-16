@@ -896,6 +896,7 @@ impl Voice {
                                 s.voice.call.roster = roster;
                                 s.voice.call.error = None;
                                 s.voice.call.changed_user = None;
+                                crate::features::share_quality::prune_roster(&mut s.voice);
                             }
                         });
                     }
@@ -1070,6 +1071,7 @@ impl Voice {
                 s.voice.sfu_remotes.clear();
                 s.voice.verified_peers.clear();
                 s.voice.screen_streams.clear();
+                s.voice.share_settings.clear();
                 s.voice.share = LocalShare::default();
                 s.voice.camera_start = CameraStart::Idle;
             });
@@ -1348,9 +1350,18 @@ impl Voice {
                 s.voice.verified_peers = verified;
             }
             if s.voice.screen_streams != screens {
-                s.voice.screen_streams = screens;
+                // A sharer whose stream stopped loses its quality (wire 10): a restarted share says it again.
+                let before = std::mem::replace(&mut s.voice.screen_streams, screens.clone());
+                crate::features::share_quality::prune_stopped(&mut s.voice, &before, &screens);
             }
         });
+    }
+
+    /// Wire 10: the quality this device's screen share is published at now (`None`: no screen share runs). The call is
+    /// told on a start and on each change, and again whenever its group's epoch moves while the share runs
+    /// ([`crate::features::share_quality`]).
+    pub fn set_share_quality(&self, quality: Option<crate::state::voice::ShareSetting>) {
+        crate::features::share_quality::set_own(&self.inner, quality);
     }
 
     /// The link's ping the media read for the call `call` (`None`: none measured now). A call left meanwhile, or
@@ -1648,6 +1659,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.sfu_remotes.clear();
     s.voice.verified_peers.clear();
     s.voice.screen_streams.clear();
+    s.voice.share_settings.clear();
     s.voice.share = LocalShare::default();
     s.voice.camera_start = CameraStart::Idle;
 }

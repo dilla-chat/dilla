@@ -523,6 +523,20 @@ type postPolicyCall struct {
 	user  id.ID
 	class uint8
 	now   int64
+	// device is the uploading device, asked only of a class-6 upload (CheckCallStateTx).
+	device id.ID
+}
+
+// CheckCallStateTx is the call-state rule (class 6, wire 10): recorded as a Check of class 6 that names
+// the device.
+func (p *recordingPostPolicy) CheckCallStateTx(ctx context.Context, _ store.Repository, g store.GroupRow, userID, deviceID id.ID, now int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, postPolicyCall{group: g, user: userID, class: ds.UploadClassCallState, now: now, device: deviceID})
+	if p.onCheck != nil {
+		p.onCheck(ctx)
+	}
+	return p.err
 }
 
 func (p *recordingPostPolicy) Check(ctx context.Context, g store.GroupRow, userID id.ID, class uint8, now int64) error {
@@ -619,9 +633,9 @@ func TestUploadAsksThePostPolicyAndItsRefusalIsTheAnswer(t *testing.T) {
 
 // S1 fix round 1 (m4): Upload range-checks the class itself, not only the route: 6 and 255 are
 // 400 E_INVALID_REQUEST before the policy is asked or anything is stored (class 2 is a history
-// envelope since Part C wave 4, Task 21; 3 to 5 the sound classes since wire 8). The control is
-// class 1 into the same group, which is accepted.
-func TestUploadRefusesAClassOutsideZeroToFive(t *testing.T) {
+// envelope since Part C wave 4, Task 21; 3 to 5 the sound classes since wire 8; 6 a call state
+// since wire 10). The control is class 1 into the same group, which is accepted.
+func TestUploadRefusesAClassOutsideZeroToSix(t *testing.T) {
 	h := newDSHarness(t)
 	g := h.group(t)
 	ctx := context.Background()
@@ -629,7 +643,7 @@ func TestUploadRefusesAClassOutsideZeroToFive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetGroup: %v", err)
 	}
-	for _, class := range []uint8{6, 255} {
+	for _, class := range []uint8{7, 255} {
 		_, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), class)
 		var dsErr *ds.Error
 		if !errors.As(err, &dsErr) || dsErr.Code != "E_INVALID_REQUEST" || dsErr.Status != 400 {

@@ -48,6 +48,21 @@ pub(crate) struct ApplyResult {
     /// `None` for every other group and for a Bot's core, whose call-group result keeps the six
     /// elements the Go Bot's `decodeApply` requires.
     pub plays: Option<Vec<AcceptedPlay>>,
+    /// Wire 10: a call group's ninth element, the accepted call states; present exactly when
+    /// `plays` is (a Bot's core reads neither).
+    pub call_states: Option<Vec<AcceptedCallState>>,
+}
+/// One accepted call state of a call group (protocol/04 § Call state payload), as `group_apply`
+/// returns it: `[sender_user, sender_device, kind, stream, height, fps, recv_ts]`. `stream` is the
+/// sender's own device (the owner rule held).
+pub(crate) struct AcceptedCallState {
+    pub sender_user: [u8; 16],
+    pub sender_device: [u8; 16],
+    pub kind: u64,
+    pub stream: [u8; 16],
+    pub height: u32,
+    pub fps: u32,
+    pub recv_ts: u64,
 }
 /// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
 /// returns it: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]`.
@@ -552,8 +567,9 @@ pub(crate) fn decode_message_rows(bytes: &[u8]) -> Result<Vec<MessageRow>, Clien
                     return Err(shape("messages", format!("deleted {deleted} at seq {seq}")));
                 }
                 // Wire 8 adds classes 3 and 4 (a sound play and stop, call groups) and 5 (an
-                // asset message, assets groups); `sync` judges each against its group's kind.
-                if class.is_some_and(|c| c > 5) {
+                // asset message, assets groups), wire 10 adds 6 (a call state, call groups);
+                // `sync` judges each against its group's kind.
+                if class.is_some_and(|c| c > 6) {
                     return Err(shape("messages", format!("class {class:?} at seq {seq}")));
                 }
                 Ok(MessageRow {
@@ -645,7 +661,9 @@ pub(crate) fn decode_send_response(bytes: &[u8]) -> Result<SendResponse, ClientE
 }
 pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     let mut e = Encoder::new();
-    let len = if r.plays.is_some() {
+    let len = if r.call_states.is_some() {
+        9
+    } else if r.plays.is_some() {
         8
     } else if r.assets.is_some() {
         7
@@ -677,6 +695,21 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
                 .opt_bytes(p.asset_id.as_ref().map(|a| a.as_slice()))
                 .uint(p.recv_ts)
                 .bytes(&p.community);
+        }
+    } else if r.call_states.is_some() {
+        e.array(0);
+    }
+    if let Some(states) = &r.call_states {
+        e.array(states.len());
+        for c in states {
+            e.array(7)
+                .bytes(&c.sender_user)
+                .bytes(&c.sender_device)
+                .uint(c.kind)
+                .bytes(&c.stream)
+                .uint(u64::from(c.height))
+                .uint(u64::from(c.fps))
+                .uint(c.recv_ts);
         }
     }
     e.into_vec()
@@ -1012,15 +1045,15 @@ mod message_row_tests {
     }
 
     /// Wire 8: classes 3 and 4 are a sound play's and stop's (call groups), 5 an asset message's
-    /// (assets groups); 6 and up are refused.
+    /// (assets groups); wire 10: 6 a call state's (call groups); 7 and up are refused.
     #[test]
-    fn classes_three_to_five_are_wire_8_rows_and_six_is_a_shape_error() {
-        for class in [3, 4, 5] {
-            let row = &decode_message_rows(&rows(Some(Some(class)), false)).expect("wire 8")[0];
+    fn classes_three_to_six_are_rows_and_seven_is_a_shape_error() {
+        for class in [3, 4, 5, 6] {
+            let row = &decode_message_rows(&rows(Some(Some(class)), false)).expect("a row")[0];
             assert_eq!(row.class, Some(class));
         }
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
-        assert_eq!(code(rows(Some(Some(6)), false)), Some(E_CORE_INPUT));
+        assert_eq!(code(rows(Some(Some(7)), false)), Some(E_CORE_INPUT));
     }
 
     /// Part C wave 4 (wire 7, unchanged at wire 8): class 2 is a history envelope's; `sync` checks

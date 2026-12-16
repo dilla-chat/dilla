@@ -182,6 +182,23 @@ impl SfuRemote {
     }
 }
 
+/// A screen share's quality as its sharer's device said it (wire 10's call state): the height the share is published
+/// at and its frame rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareSetting {
+    pub height: u16,
+    pub fps: u8,
+}
+
+/// The newest share quality a call's sharer sent, and which receipt it was ([`VoiceState::share_settings`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedShare {
+    pub setting: ShareSetting,
+    /// This client's count of call states taken when it came: a repeat of the same setting still moves it, so the view
+    /// applies it again (a share whose stream restarted lost the setting it had).
+    pub received: u64,
+}
+
 /// The voice slice.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VoiceState {
@@ -206,6 +223,10 @@ pub struct VoiceState {
     pub verified_peers: BTreeSet<DeviceId>,
     /// The remote devices a screen stream is arriving from: their screen tile needs it, not the voice list's flag.
     pub screen_streams: BTreeSet<DeviceId>,
+    /// Wire 10: each remote sharer's screen-share quality, by its device, for the own call only. A device that stops
+    /// sharing, leaves the call's roster or whose call this device leaves loses it; a sharer whose device sent none (an
+    /// older version) has no entry, and its tile shows what arrives only.
+    pub share_settings: BTreeMap<DeviceId, ReceivedShare>,
     pub share: LocalShare,
     /// The camera on its way up.
     pub camera_start: CameraStart,

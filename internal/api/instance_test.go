@@ -47,7 +47,7 @@ func TestAdvertisedClassesAreTheClassTable(t *testing.T) {
 	table := ds.UploadClasses()
 	want := []any{
 		[]any{uint64(0), []any{uint64(0), uint64(1), uint64(2)}},
-		[]any{uint64(1), []any{uint64(3), uint64(4)}},
+		[]any{uint64(1), []any{uint64(3), uint64(4), uint64(6)}},
 		[]any{uint64(2), []any{uint64(0), uint64(1), uint64(2)}},
 		[]any{uint64(4), []any{uint64(5)}},
 	}

@@ -43,6 +43,13 @@ impl Encoder {
         }
     }
 
+    /// Writes a map head of `len` pairs, for the one format that carries a map (the call-state
+    /// payload). The keys and values follow as separate calls, the keys in ascending order.
+    pub fn map(&mut self, len: usize) -> &mut Self {
+        self.head(5, len as u64);
+        self
+    }
+
     /// Writes an array head of `len` elements. The elements follow as separate calls.
     pub fn array(&mut self, len: usize) -> &mut Self {
         self.head(4, len as u64);

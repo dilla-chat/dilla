@@ -33,6 +33,7 @@ pub mod role_panels;
 pub mod roles;
 pub mod search;
 pub mod server_admin;
+pub mod share_quality;
 pub mod signup;
 pub mod soundboard;
 pub mod sync;

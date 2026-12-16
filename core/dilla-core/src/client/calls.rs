@@ -1,7 +1,8 @@
 //! Call groups in the browser core (L-CORE-50): create and join a call group, read each epoch's
 //! media key only through the call gate, leave, rotate and forget; and, wire 8, send and read the
-//! soundboard's play payloads (protocol/04 § Play payload), the one application message a call
-//! group carries.
+//! soundboard's play payloads (protocol/04 § Play payload); and, wire 10, the call-state payload
+//! a screen share's quality travels in (protocol/04 § Call state payload). Those two are the only
+//! application messages a call group carries.
 //!
 //! The gate is the core's answer to "may this device's audio reach every leaf of this tree": a
 //! stored failed or changed-key verdict of a leaf (the send block), a leaf that does not validate
@@ -17,7 +18,11 @@ use super::groups::{
     GroupRow, STATE_ACTIVE, STATE_GONE, STATE_JOINING, group_row, holder, row_kind,
 };
 use super::{ClientCore, ClientError, Own, trust, wire};
-use crate::assets::{AAD_PLAY_MLS, PlayOp, PlayPayload, decode_play, encode_play};
+use crate::assets::{
+    AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CALL_STATE_SHARE_QUALITY, CallState, MAX_SHARE_FPS,
+    MAX_SHARE_HEIGHT, PlayOp, PlayPayload, UPLOAD_CLASS_CALL_STATE, decode_call_state,
+    decode_play, encode_call_state, encode_play,
+};
 use crate::cbor::Encoder;
 use crate::identity::{CredentialIdentity, DISPLAY_GROUP, Kind, group_digits, sas};
 use crate::mls::{DillaGroup, DillaProcessed, DillaProvider, GroupKind, StorageError, UnitScope};
@@ -240,6 +245,80 @@ pub(super) fn apply_play_row(
             asset_id: payload.asset_id,
             recv_ts: row.recv_ts,
             community: *community,
+        }),
+        false,
+    ))
+}
+
+/// One class-6 row of a call group, any call's (`group_apply`; protocol/04 § Call state payload).
+/// L-CORE-52 is lifted for this row only, as for a play: it is decrypted raw and accepted only as a
+/// well-formed call-state payload carrying the call-state `authenticated_data`, from its uploading
+/// device, which must own the stream it names (the stream is the sender's own device), whose leaf
+/// validates against its cached signed list, and which is not a Bot. Anything else is dropped
+/// whole, silently. Answers the accepted call state, and whether MLS refused the row.
+pub(super) fn apply_call_state_row(
+    provider: &DillaProvider,
+    u: &UnitScope<'_>,
+    group: &mut DillaGroup,
+    group_id: &[u8; 16],
+    row: &wire::MessageRow,
+) -> Result<(Option<wire::AcceptedCallState>, bool), ClientError> {
+    let processed = wire::protocol_message(row.blob.as_deref().unwrap_or_default()).and_then(|m| {
+        group
+            .process_raw_message(provider, m)
+            .map_err(ClientError::from)
+    });
+    let raw = match processed {
+        Ok(DillaProcessed::Raw(raw)) => raw,
+        Ok(_) => return Ok((None, false)),
+        Err(e) if e.code == E_CORE_STORAGE || e.code == E_CORE_RELOAD => return Err(e),
+        Err(_) => return Ok((None, true)),
+    };
+    if raw.aad.as_slice() != AAD_CALL_STATE_MLS
+        || raw.sender.device_id.as_bytes() != &row.uploader_device
+        || raw.sender.kind == Kind::Bot
+        || row.class != Some(UPLOAD_CLASS_CALL_STATE)
+    {
+        return Ok((None, false));
+    }
+    let Ok(state) = decode_call_state(&raw.plaintext) else {
+        return Ok((None, false));
+    };
+    // Only the stream's owner speaks for it.
+    if &state.stream != raw.sender.device_id.as_bytes() {
+        return Ok((None, false));
+    }
+    let user = *raw.sender.user_id.as_bytes();
+    let refused = u.with_conn(|c| {
+        if super::account_kind::attested_kind(c, &user)? == Some(Kind::Bot.as_u8()) {
+            return Ok(Ok(true));
+        }
+        Ok(
+            match trust::validate_cached_leaf_sender(
+                c,
+                group,
+                group_id,
+                raw.sender_leaf,
+                &raw.sender,
+            ) {
+                Ok(()) => Ok(false),
+                Err(e) if e.code == E_CORE_STORAGE => Err(e),
+                Err(_) => Ok(true),
+            },
+        )
+    })??;
+    if refused {
+        return Ok((None, false));
+    }
+    Ok((
+        Some(wire::AcceptedCallState {
+            sender_user: user,
+            sender_device: *raw.sender.device_id.as_bytes(),
+            kind: state.kind,
+            stream: state.stream,
+            height: state.height,
+            fps: state.fps,
+            recv_ts: row.recv_ts,
         }),
         false,
     ))
@@ -512,6 +591,93 @@ impl ClientCore {
                     .uint(epoch)
                     .bytes(&wire::tls(&message)?)
                     .uint(op.upload_class());
+                Ok(body.into_vec())
+            });
+            if result.is_ok() {
+                this.keep_group(id, group);
+            }
+            let body = result?;
+            let mut e = Encoder::new();
+            e.array(2).bytes(&id).bytes(&body);
+            Ok(e.into_vec())
+        })
+    }
+
+    /// Encrypts this device's screen-share quality (wire 10, protocol/04 § Call state payload) into
+    /// the call group: `[group_id, upload_body]`, the body `[epoch, private_message, 6]` of
+    /// `POST …/message`, sealed at the call group's current epoch with the `authenticated_data`
+    /// `"dilla call state v1"`. The payload names this device's own screen stream; `height` is the
+    /// height the share is published at, `fps` its rate. Any call takes it, a DM's and a group
+    /// DM's included.
+    ///
+    /// `E_CORE_INPUT` for a height outside 1 to 8640 or an fps outside 1 to 240, a group that is
+    /// not a call group, and a Bot's core; `E_CORE_STATE` while the group is not active or a
+    /// commit or a proposal is pending. The send gate is the call's own (`call_gate`), as for a
+    /// play.
+    pub fn call_state_send(
+        &mut self,
+        group_id: &[u8; 16],
+        height: u32,
+        fps: u32,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        if !(1..=MAX_SHARE_HEIGHT).contains(&height) || !(1..=MAX_SHARE_FPS).contains(&fps) {
+            return Err(ClientError::new(E_CORE_INPUT, "share quality out of range"));
+        }
+        if own.kind != Kind::User.as_u8() {
+            return Err(ClientError::new(E_CORE_INPUT, "a Bot sends no call state"));
+        }
+        let row = self.call_row(group_id)?;
+        if row.state != STATE_ACTIVE {
+            return Err(state(row.state));
+        }
+        let proposals: i64 = self.read(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM app_proposals WHERE group_id=?1",
+                [group_id.as_slice()],
+                |r| r.get(0),
+            )
+            .map_err(Into::into)
+        })?;
+        if proposals > 0 {
+            return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
+        }
+        self.signer()?;
+        let plaintext = encode_call_state(&CallState {
+            kind: CALL_STATE_SHARE_QUALITY,
+            stream: own.device_id,
+            height,
+            fps,
+        });
+        let id = *group_id;
+        self.retry_reload(&id, |this| {
+            let mut group = this
+                .take_group(&id)?
+                .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, ""))?;
+            if group.has_pending_commit() {
+                this.keep_group(id, group);
+                return Err(ClientError::new(E_CORE_STATE, "a commit is pending"));
+            }
+            if let Err(e) = this.call_gate(&group, &id) {
+                this.keep_group(id, group);
+                return Err(e);
+            }
+            let result = this.write(|ctx, _| {
+                let signer = ctx
+                    .signer
+                    .ok_or_else(|| ClientError::new(E_CORE_NO_IDENTITY, ""))?;
+                let epoch = group.epoch();
+                let message = group.create_raw_message(
+                    ctx.provider,
+                    signer,
+                    &plaintext,
+                    AAD_CALL_STATE_MLS,
+                )?;
+                let mut body = Encoder::new();
+                body.array(3)
+                    .uint(epoch)
+                    .bytes(&wire::tls(&message)?)
+                    .uint(UPLOAD_CLASS_CALL_STATE);
                 Ok(body.into_vec())
             });
             if result.is_ok() {

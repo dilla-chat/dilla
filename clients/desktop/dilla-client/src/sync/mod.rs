@@ -304,6 +304,9 @@ pub trait SyncHooks: Send + Sync {
     /// Wire 8: a call group's apply accepted a play or a stop, from a live frame or a catch-up page (`source`). The
     /// soundboard area's gate decides whether it plays (spec § 6 rules 1 to 5).
     fn sound_play(&self, _group: Gid, _play: timeline::PlayRow, _source: Source) {}
+    /// Wire 10: a call group's apply accepted a call state (a screen share's quality), from a live frame or a catch-up
+    /// page (`source`); the share quality area takes it ([`crate::features::share_quality`]).
+    fn call_state(&self, _group: Gid, _row: timeline::CallStateRow, _source: Source) {}
 }
 
 /// The gateway's lifecycle as the model sees it.
@@ -1293,6 +1296,9 @@ impl Engine {
             }
             for play in r.plays.iter().flatten() {
                 self.hooks.sound_play(g, *play, source);
+            }
+            for state in r.call_states.iter().flatten() {
+                self.hooks.call_state(g, *state, source);
             }
             if r.own_adopted {
                 let rows = self.outbox(g).await;

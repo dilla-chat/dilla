@@ -2964,3 +2964,126 @@ fn a_60_fps_share_reaches_the_viewer_at_60_fps(cx: &mut TestAppContext) {
 fn a_30_fps_share_reaches_the_viewer_at_30_fps(cx: &mut TestAppContext) {
     a_share_reaches_the_viewer_at(cx, "t-share-30fps", 30);
 }
+
+/// Share quality badge Task 1b (wire 10): alice shares a 1080p screen at 60 fps (in a `call-peer`, as
+/// [`a_share_reaches_the_viewer_at`]) and her client tells the call its published quality, 1080p60, as her desktop's
+/// session does from her own preview (`FrameFeed::own_published`); bob watches in his window's real media session, and
+/// his screen tile's badge reads the setting 1080p60, carried by the call group's class-6 message.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_viewer_s_badge_reads_the_sharer_s_setting(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::ShareSetting;
+    let w = world("t-share-badge");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut alice = w.rt.block_on(async {
+        tokio::task::spawn_blocking(call_world::MediaPeer::build)
+            .await
+            .unwrap();
+        w.alice
+            .voice()
+            .join(w.voice)
+            .await
+            .unwrap()
+            .expect("alice joins");
+        let link = w
+            .alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .expect("a media link");
+        let url = w._host.rtc_url(&link.url);
+        let token = link.token.to_string();
+        let first = link.epochs.borrow().clone().expect("the join epoch");
+        tokio::task::spawn_blocking(move || {
+            let mut m = call_world::MediaPeer::listen(&url, &token);
+            m.epoch(&first);
+            m.next("connected", CALL_WAIT);
+            m
+        })
+        .await
+        .unwrap()
+    });
+    let alice_epoch = |w: &World| {
+        w.alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .and_then(|l| l.epochs.borrow().clone())
+    };
+    let mut keyed = alice_epoch(&w).map(|e| e.epoch);
+    let b = window_for(cx, &w.bob);
+    let wb = b.window_id();
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    cx.run_until_parked();
+    let bob_epoch =
+        w.rt.block_on(until(&w.bob, "bob is in the call", |s| {
+            s.voice.call.phase == CallPhase::In
+        }))
+        .voice
+        .call
+        .epoch
+        .expect("bob's epoch");
+    w.bob.voice().set_muted(true);
+    w.rt.block_on(until(&w.alice, "alice reaches bob's epoch", |s| {
+        s.voice.call.epoch.is_some_and(|e| e >= bob_epoch)
+    }));
+    if let Some(e) = alice_epoch(&w) {
+        keyed = Some(e.epoch);
+        alice.epoch(&e);
+    }
+    w.rt.block_on(
+        w.alice
+            .voice()
+            .set_share(dilla_client::state::voice::LocalShare {
+                camera: false,
+                screen: true,
+                screen_audio: false,
+            }),
+    )
+    .unwrap()
+    .expect("the instance gives alice a sharing slot");
+    alice.send("share counting 60");
+    let shared = alice.next("share", CALL_WAIT);
+    assert!(shared["error"].is_null(), "alice's share: {shared}");
+    w.alice.voice().set_share_quality(Some(ShareSetting {
+        height: 1080,
+        fps: 60,
+    }));
+    let key = dilla_media::StreamKey {
+        device: w.alice.state().borrow().account.device_id.unwrap().hex(),
+        kind: ShareKind::Screen,
+    };
+    let deadline = Instant::now() + CALL_WAIT;
+    let mut moved = Instant::now();
+    let badge = loop {
+        if let Some(e) = alice_epoch(&w).filter(|e| Some(e.epoch) != keyed) {
+            keyed = Some(e.epoch);
+            alice.epoch(&e);
+        }
+        resync(cx, wb, &w.bob);
+        cx.run_until_parked();
+        cx.executor().advance_clock(moved.elapsed());
+        moved = Instant::now();
+        let badge = cx.read(|cx| voice::share_badge(wb, &key, cx));
+        if let Some(b) = badge.filter(|b| b.setting.is_some()) {
+            break b;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bob's badge never read a setting: {badge:?}; bob's settings {:?}",
+            w.bob.state().borrow().voice.share_settings
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert_eq!(
+        badge.setting,
+        Some(voice::frames::ShareQuality {
+            height: 1080,
+            fps: 60
+        })
+    );
+    alice.quit();
+}
