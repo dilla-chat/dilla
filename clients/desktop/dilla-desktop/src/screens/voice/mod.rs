@@ -237,8 +237,9 @@ mod m {
 
 /// What the screen share's sound is, and who chose it (Task 44, D21). It belongs to one share (Jonas 2026-11-25): every
 /// share starts `Unset`, so a window brings its own application's sound, and a choice in the live panel holds until that
-/// share (or the call) ends. #37 (Jonas 2026-12-04): a whole screen, and a portal share, start from the person's choice
-/// made before the share (`Person`); a window may start from one too.
+/// share (or the call) ends. Jonas 2026-12-16: nothing is asked before a share; a whole screen brings every application's
+/// sound but Dilla's own (`Window(AppSource::all_but_own())`). #37: a portal share starts from the person's choice made
+/// in its pre-step (`Person`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ShareSound {
     /// Nothing chosen: a shared window brings its application's sound.
@@ -247,7 +248,8 @@ pub enum ShareSound {
     /// The person's choice in the live panel's sound row for this share: an application, or switched off (`None`). The
     /// window's lookup landing late never replaces it.
     Person(Option<dilla_media::app_audio::AppSource>),
-    /// The shared window's application. It goes when that share ends or another share starts.
+    /// What the shared source brings by itself: the shared window's application, or a whole screen's every application
+    /// but Dilla's (`AppSource::all_but_own`). It goes when that share ends or another share starts.
     Window(dilla_media::app_audio::AppSource),
 }
 
@@ -280,10 +282,12 @@ impl ShareSound {
     }
 }
 
-/// #37: how often a window share whose application was not found is looked up again, and for how long after the share
-/// started (the first lookup, then one every 2 s up to 20 s: eleven in all).
+/// #37: how often a window share whose application was not found is looked up again: the first lookup, then one every
+/// 2 s up to 20 s (eleven in all), then (Jonas 2026-12-16: a game may play only once it has loaded) one every 10 s for
+/// as long as the share runs with nothing found or chosen.
 pub const SOUND_RETRY: Duration = Duration::from_secs(2);
 pub const SOUND_RETRY_FOR: Duration = Duration::from_secs(20);
+pub const SOUND_RETRY_LATE: Duration = Duration::from_secs(10);
 
 /// #37: what your own live share that sends no sound says (on its tile's caption and in the share panel's sound row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2905,9 +2909,10 @@ pub fn set_share_app(
     }
 }
 
-/// The picker's choice: `window`'s call shares `source` at `options` (only that window's media session). `chosen` is
-/// the picker's sound row (#37): `Some` is the person's choice (an application, or `None`: No sound), which the share
-/// carries from its start and no window lookup replaces; `None` (nothing chosen: a window) brings the window's own sound.
+/// The picker's choice: `window`'s call shares `source` at `options` (only that window's media session). `chosen`: `Some`
+/// is a sound the person chose before the start (an application, or `None`: No sound), which the share carries from its
+/// start and nothing replaces; `None` (the picker, which asks nothing since 2026-12-16) lets the source bring its own: a
+/// window its application's, a whole screen every application's but Dilla's.
 pub fn share_source(
     window: WindowId,
     source: dilla_media::sources::desktop::DesktopSource,
@@ -2927,6 +2932,12 @@ pub fn share_source(
     let Some(session) = ui.session.clone() else {
         return;
     };
+    let is_window = source.kind == dilla_media::sources::desktop::SourceKind::Window;
+    // Jonas 2026-12-16: a whole screen brings every application's sound but Dilla's own, nothing asked (where that
+    // capture exists; elsewhere none, and the live share's "Add sound" offers one).
+    let screen_app = (!is_window && chosen.is_none())
+        .then(|| crate::screens::share_picker::apps::screen_sound(cx))
+        .flatten();
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
     let seq = ui.share_seq;
@@ -2937,23 +2948,36 @@ pub fn share_source(
     if ui.share_sound == ShareSound::Person(None) {
         sound_code("no_sound_chosen");
     }
+    if let Some(app) = &screen_app {
+        ui.share_sound = std::mem::take(&mut ui.share_sound).found(Some(app.clone()));
+    }
     let ui_sound = ui.share_sound.clone();
-    let look_up = (source.kind == dilla_media::sources::desktop::SourceKind::Window
-        && ui.share_sound == ShareSound::Unset)
+    let look_up = (is_window && ui.share_sound == ShareSound::Unset)
         .then(|| crate::screens::share_picker::apps::window_sound(cx))
         .flatten();
     // The start carries its sound (the sound section's choice, or none until the window's is found): the session gives
     // the new share exactly that once it is up, and the running share keeps its own until then.
     session.share_screen(Some(source.clone()), options, seq, ui_sound, call);
+    // A whole screen's sound is known at once: it goes to this start as a window's found sound does.
+    if let Some(app) = screen_app {
+        session.window_sound(seq, Some(app));
+        return;
+    }
     // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
-    // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
-    // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
+    // application that starts playing later is found too (Jonas 2026-12-16: a game that plays only once it has loaded):
+    // while nothing is found and nothing chosen, the lookup runs again every `SOUND_RETRY` for `SOUND_RETRY_FOR`, then
+    // every `SOUND_RETRY_LATE` for as long as the share runs, and stops with this share, a choice or the call.
     let Some(find) = look_up else { return };
     cx.spawn(async move |cx| {
         let tries = SOUND_RETRY_FOR.as_millis() / SOUND_RETRY.as_millis();
-        for attempt in 0..=tries {
+        for attempt in 0u128.. {
             if attempt > 0 {
-                cx.background_executor().timer(SOUND_RETRY).await;
+                let wait = if attempt <= tries {
+                    SOUND_RETRY
+                } else {
+                    SOUND_RETRY_LATE
+                };
+                cx.background_executor().timer(wait).await;
             }
             // Still this share, in the call, with nothing found or chosen: else no lookup runs.
             let wanted = cx.update(|cx| ui_of(window, cx).is_some_and(|ui| looking(ui, seq)));
@@ -2968,7 +2992,7 @@ pub fn share_source(
             let app = match found {
                 Ok(app) => app,
                 Err(why) => {
-                    // The last try says why the share goes without sound (its code only).
+                    // The last fast try says why the share goes without sound for now (its code only, once).
                     if attempt == tries {
                         sound_code(why.code());
                     }
@@ -6789,6 +6813,10 @@ fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
     }
     let on = shown.is_some();
     let (note, note_color) = match (&shown, hint) {
+        // A whole screen's sound (every application's but Dilla's): on, and what is left out.
+        (Some(app), _) if app.is_all_but_own() => {
+            (t("callStage.share.audioAppNote").to_owned(), color::FG_3)
+        }
         (Some(app), _) => (
             tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
             color::FG_3,
@@ -7135,6 +7163,12 @@ mod tests {
         assert_eq!(Window(a).ended(), Unset);
         assert_eq!(Person(None).ended(), Unset);
         assert_eq!(Person(Some(m)).ended(), Unset);
+        // Jonas 2026-12-16: a whole screen brings every application's sound but Dilla's, and a choice still wins.
+        let all = AppSource::all_but_own();
+        assert_eq!(Unset.found(Some(all.clone())), Window(all.clone()));
+        assert_eq!(Window(all.clone()).app(), Some(&all));
+        assert_eq!(Person(None).found(Some(all.clone())), Person(None));
+        assert_eq!(Window(all).on_share(), Unset);
     }
 
     /// #37: your own live share that sends no sound says so, with Add sound where application audio exists and the

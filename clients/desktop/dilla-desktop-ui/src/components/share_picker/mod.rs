@@ -10,8 +10,9 @@
 //! `--bg-2` in a `--hairline-2` edge, 6px corners, the image contained (no image: the monitor or app-window glyph in
 //! `--fg-3`); the name 12.5px `--fg-2` (selected `--fg`) on one line with an ellipsis.
 //!
-//! #37 (Jonas 2026-12-04): with a tile selected, a sound row follows the panel ([`SoundRow`]): No sound and each
-//! application that plays. A whole screen's Share waits for a choice there; a window's does not.
+//! Jonas 2026-12-16: the picker asks nothing about sound (#37's sound row is gone): a shared window brings its
+//! application's sound, a whole screen every application's but Dilla's, and Share never waits. [`SoundRow`] and
+//! [`sound_choices`] stay for the portal's sound pre-step, where Dilla never learns what is shared.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -68,9 +69,8 @@ pub struct PickerLabels {
     pub empty: SharedString,
 }
 
-/// #37: the sound row under the tiles (Jonas 2026-12-04): "Sound", then No sound and each application that plays, as
-/// toggles; one is chosen at most. A whole screen shares only once one is chosen (`required`); a window without one
-/// brings its own application's sound.
+/// #37: a sound row (Jonas 2026-12-04): "Sound", then No sound and each application that plays, as toggles; one is
+/// chosen at most. Drawn by [`sound_choices`] in the portal's pre-step (the share picker has none since 2026-12-16).
 #[derive(Clone)]
 pub struct SoundRow {
     pub label: SharedString,
@@ -140,10 +140,8 @@ pub struct SharePicker {
     tab: TileKind,
     selected: Option<SharedString>,
     labels: PickerLabels,
-    sound: Option<SoundRow>,
     on_tab: Option<OnTab>,
     on_select: Option<OnTile>,
-    on_sound: Option<OnTile>,
     on_share: Option<OnTile>,
     on_cancel: Option<OnCancel>,
 }
@@ -156,34 +154,16 @@ impl SharePicker {
             tab: TileKind::Window,
             selected: None,
             labels,
-            sound: None,
             on_tab: None,
             on_select: None,
-            on_sound: None,
             on_share: None,
             on_cancel: None,
         }
     }
 
-    /// The sound row under the tiles (`None`: none, where application audio does not exist or no tile is selected).
-    pub fn sound(mut self, row: Option<SoundRow>) -> Self {
-        self.sound = row;
-        self
-    }
-
-    /// A press on one of the sound row's choices, with its key.
-    pub fn on_sound(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
-        self.on_sound = Some(Rc::new(f));
-        self
-    }
-
-    /// Whether Share starts a share: a tile is selected, and the sound row (if it requires one) has a choice.
+    /// Whether Share starts a share: a tile is selected (Jonas 2026-12-16: it never waits for a sound choice).
     fn shareable(&self, selected: &Option<SharedString>) -> bool {
         selected.is_some()
-            && self
-                .sound
-                .as_ref()
-                .is_none_or(|row| !row.required || row.chosen.is_some())
     }
 
     /// Every source, both kinds.
@@ -450,7 +430,7 @@ impl RenderOnce for SharePicker {
             }
             div().child(grid)
         };
-        let mut body = div().flex().flex_col().gap(px(12.0)).child(tabs).child(
+        let body = div().flex().flex_col().gap(px(12.0)).child(tabs).child(
             div()
                 .id((id.clone(), "panel"))
                 .a11y(Role::TabPanel, tab_name.clone())
@@ -459,9 +439,6 @@ impl RenderOnce for SharePicker {
                 .p(px(2.0))
                 .child(panel),
         );
-        if let Some(row) = self.sound.clone().filter(|_| selected.is_some()) {
-            body = body.child(sound_row(&id, row, self.on_sound.clone()));
-        }
         let shareable = self.shareable(&selected);
         let share_key = selected.clone();
         let share = self.on_share.clone();
@@ -500,9 +477,8 @@ impl RenderOnce for SharePicker {
     }
 }
 
-/// The sound row: its label, the choices as toggles in a wrapping row 6px apart, and its note.
-/// The sound row on its own, for another dialog that asks for the sound (#37: the portal's pre-step): the same label,
-/// toggles and note as the picker's. `on_sound` hears a press on a choice, with its key.
+/// A sound row on its own, for a dialog that asks for the sound (#37: the portal's pre-step): its label, the choices as
+/// toggles in a wrapping row 6px apart, and its note. `on_sound` hears a press on a choice, with its key.
 pub fn sound_choices(
     id: impl Into<ElementId>,
     row: SoundRow,
@@ -616,10 +592,9 @@ mod tests {
         assert_eq!(tab_next("a", 0), None);
     }
 
-    /// #37: Share needs a selected tile, and a choice in a sound row that requires one (a whole screen); a window's row
-    /// does not hold it back.
+    /// Jonas 2026-12-16: Share needs a selected tile and nothing else (no sound choice, for a screen or a window).
     #[test]
-    fn share_waits_for_a_required_sound_choice() {
+    fn share_needs_only_a_selected_tile() {
         let labels = PickerLabels {
             title: "".into(),
             screens: "".into(),
@@ -628,31 +603,10 @@ mod tests {
             cancel: "".into(),
             empty: "".into(),
         };
-        let row = |required: bool, chosen: Option<&str>| SoundRow {
-            label: "Sound".into(),
-            note: None,
-            none: ("none".into(), "No sound".into()),
-            apps: vec![],
-            chosen: chosen.map(|c| SharedString::from(c.to_owned())),
-            required,
-        };
-        let tile = Some(SharedString::from("screen:1"));
-        let picker =
-            |sound: Option<SoundRow>| SharePicker::new("share", labels.clone()).sound(sound);
-        assert!(!picker(None).shareable(&None), "no tile");
-        assert!(picker(None).shareable(&tile), "no row: nothing to choose");
-        assert!(
-            !picker(Some(row(true, None))).shareable(&tile),
-            "a screen waits"
-        );
-        assert!(
-            picker(Some(row(true, Some("none")))).shareable(&tile),
-            "No sound"
-        );
-        assert!(
-            picker(Some(row(false, None))).shareable(&tile),
-            "a window does not wait"
-        );
+        let picker = SharePicker::new("share", labels);
+        assert!(!picker.shareable(&None), "no tile");
+        assert!(picker.shareable(&Some("screen:1".into())), "a screen");
+        assert!(picker.shareable(&Some("window:7".into())), "a window");
     }
 
     #[test]

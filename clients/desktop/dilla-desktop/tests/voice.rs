@@ -5465,8 +5465,8 @@ fn native_voice_share_no_sound() {
     );
 }
 
-/// Live bugs #37 (Jonas 2026-12-04): the share picker's sound row and the portal's sound pre-step over Ada's call
-/// (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
+/// Live bugs #37 (Jonas 2026-12-04): the share picker (no sound row since 2026-12-16) and the portal's sound pre-step
+/// over Ada's call (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
 fn shoot_share(golden: &str, state: &str) {
     dilla_parity::screen::assert_native_screen(
         &parity_fixture("share-no-sound"),
@@ -5493,16 +5493,9 @@ macro_rules! share_shots {
 }
 
 share_shots! {
-    // A whole screen selected, nothing plays: the row offers No sound alone, and Share waits for it.
+    // Jonas 2026-12-16: a whole screen selected, and a window: no sound row, Share is on.
     native_share_sound_screen_quiet => "share-sound-screen-quiet", "screen-quiet";
-    // Three applications play, nothing chosen yet.
-    native_share_sound_screen_apps => "share-sound-screen-apps", "screen-apps";
-    native_share_sound_screen_none => "share-sound-screen-none", "screen-none";
-    native_share_sound_screen_app => "share-sound-screen-app", "screen-app";
-    // A window selected: no choice needed (its own application's sound), the row offers one.
     native_share_sound_window => "share-sound-window", "window";
-    // Many applications with long names: the toggles wrap.
-    native_share_sound_screen_long => "share-sound-screen-long", "screen-long";
     // The portal's pre-step: with applications, with none, and while its list is read (No sound at once).
     native_share_sound_portal_apps => "share-sound-portal-apps", "portal-apps";
     // A choice made in the pre-step: Continue is on.

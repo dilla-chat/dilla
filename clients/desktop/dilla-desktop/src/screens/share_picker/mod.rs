@@ -9,6 +9,10 @@
 //! macOS draws this same picker since GPUI gaps Task 45 (D22), listing through ScreenCaptureKit: the first open in a
 //! process asks for Screen Recording, and without it the picker's empty state says how to allow it.
 //!
+//! Jonas 2026-12-16 ("If the app has sound it should share it"): the picker asks nothing about sound. A shared window
+//! brings its application's sound, a whole screen every application's but Dilla's (`voice::share_source`); the live
+//! share's own menu can still pick another application or No sound.
+//!
 //! Security boundary (beta.5): the picker opens only from a press on the focused window ([`open`] refuses otherwise);
 //! a choice is checked against the sources of the latest enumeration (a window that closed since is refused), and it
 //! goes to the media session of the window that opened the picker, never another's.
@@ -23,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use dilla_desktop_ui::components::share_picker::TileKind;
 use dilla_media::ShareOptions;
+#[cfg(feature = "test-hooks")]
 use dilla_media::app_audio::AppSource;
 use dilla_media::sources::desktop::{self, DesktopSource, SourceKind};
 use gpui::{App, Global, RenderImage, SharedString, Window, WindowId};
@@ -116,13 +121,6 @@ pub struct Picker {
     pub denied: bool,
     /// The stream quality the share starts at.
     pub options: ShareOptions,
-    /// #37: the sound row's choice: `None` while nothing is chosen, `Some(None)` for No sound, `Some(Some(app))` for an
-    /// application that plays. A whole screen shares only once it is chosen ([`sound_required`]); a window without one
-    /// brings its own application's sound.
-    pub sound: Option<Option<AppSource>>,
-    /// The applications that play now, Dilla's own process tree left out (the sound row's choices), as of the latest
-    /// listing; `None` until the first one lands.
-    pub playing: Option<Vec<AppSource>>,
     opened: Instant,
     generation: u64,
     enumerating: bool,
@@ -207,8 +205,6 @@ pub fn open(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
             tiles: None,
             denied: false,
             options,
-            sound: None,
-            playing: None,
             opened: Instant::now(),
             generation,
             enumerating: false,
@@ -251,9 +247,8 @@ fn drop_images(window: WindowId, tiles: Vec<Tile>, cx: &mut App) {
 }
 
 /// The person chose `key`: the picker closes and, when `key` is one of the latest enumeration's sources, that source's
-/// share starts in `window`'s own call with the sound row's choice. A key the latest enumeration does not hold (its
-/// window closed) is refused and the picker stays. #37 (Jonas 2026-12-04, D21 kept): a whole screen whose sound is not
-/// chosen yet is refused too; it becomes the selection, so the sound row asks.
+/// share starts in `window`'s own call, bringing its own sound (Jonas 2026-12-16: nothing is asked). A key the latest
+/// enumeration does not hold (its window closed) is refused and the picker stays.
 pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
     let Some(picker) = picker_of(window, cx) else {
         return false;
@@ -267,21 +262,11 @@ pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
     else {
         return false;
     };
-    let (options, sound) = (picker.options, picker.sound.clone());
-    if asks_sound(source.kind, cx) && sound.is_none() {
-        select(window, key.clone(), cx);
-        return false;
-    }
+    let options = picker.options;
     close(window, cx);
-    crate::screens::voice::share_source(window, source, options, sound, cx);
+    crate::screens::voice::share_source(window, source, options, None, cx);
     refresh(window, cx);
     true
-}
-
-/// Whether a source of `kind` waits for the sound row's choice before it is shared: a whole screen, where application
-/// audio exists (elsewhere there is nothing to choose).
-fn asks_sound(kind: SourceKind, cx: &App) -> bool {
-    kind == SourceKind::Screen && apps::available(cx)
 }
 
 /// The selected tile of `window`'s picker, when the open tab shows it.
@@ -301,29 +286,11 @@ fn tab_of(kind: SourceKind) -> TileKind {
     }
 }
 
-/// Whether the sound row shows in `window`'s picker: a tile is selected and application audio exists here.
-pub fn shows_sound(window: WindowId, cx: &App) -> bool {
-    selected_tile(window, cx).is_some() && apps::available(cx)
-}
-
-/// Whether the selected tile waits for the sound row's choice (a whole screen with nothing chosen yet).
-pub fn sound_required(window: WindowId, cx: &App) -> bool {
-    selected_tile(window, cx).is_some_and(|t| asks_sound(t.source.kind, cx))
-}
-
-/// Whether Share would start the selected tile's share now (what the Share button's state says; tests).
+/// Whether Share would start the selected tile's share now (what the Share button's state says; tests): a tile is
+/// selected, nothing else is asked.
 #[cfg(feature = "test-hooks")]
 pub fn can_share(window: WindowId, cx: &App) -> bool {
     selected_tile(window, cx).is_some()
-        && !(sound_required(window, cx) && picker_of(window, cx).is_some_and(|p| p.sound.is_none()))
-}
-
-/// The sound row's choice: an application that plays, or No sound (`None`).
-pub fn choose_sound(window: WindowId, sound: Option<AppSource>, cx: &mut App) {
-    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
-        p.sound = Some(sound);
-    }
-    refresh(window, cx);
 }
 
 pub fn select(window: WindowId, key: SharedString, cx: &mut App) {
@@ -345,18 +312,14 @@ pub fn set_tab(window: WindowId, tab: TileKind, cx: &mut App) {
     {
         p.tab = tab;
         p.selected = None;
-        // The other kind starts from nothing chosen: a window brings its own sound unless the person picks one there.
-        p.sound = None;
     }
     refresh(window, cx);
 }
 
 /// Automation (`share-sim <state>`, parity shots of #37): `window` shows the picker, or the portal's sound pre-step, in a
 /// fixed state, with made-up screens, windows and playing applications and no listing behind it:
-/// - `screen-quiet`: the Screens tab, the first screen selected, nothing plays.
-/// - `screen-apps`: the same with three applications playing, nothing chosen; `screen-none`: No sound chosen;
-///   `screen-app`: Spotify chosen; `screen-long`: many applications with long names.
-/// - `window`: the Windows tab, Valheim's window selected, three applications playing.
+/// - `screen-quiet`: the Screens tab, the first screen selected (no sound row since 2026-12-16).
+/// - `window`: the Windows tab, Valheim's window selected.
 /// - `portal-apps`, `portal-chosen`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications
 ///   (and Valheim chosen), with none, and while its list is read.
 #[cfg(feature = "test-hooks")]
@@ -371,24 +334,6 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
         app(4102, "Firefox"),
         app(4103, "Spotify"),
     ];
-    let long = vec![
-        app(4201, "Valheim"),
-        app(4202, "Firefox Developer Edition — dilla.chat release notes"),
-        app(4203, "Spotify"),
-        app(4204, "OBS Studio (virtual camera and replay buffer)"),
-        app(4205, "Discord"),
-        app(
-            4206,
-            "mpv — Some Very Long Video File Name 2026-12-04 1080p.mkv",
-        ),
-        app(4207, "Chromium"),
-        app(4208, "Steam"),
-        // A name as long as a list entry may be (512 characters): its toggle cuts it.
-        app(
-            4209,
-            &"An application that names itself at great length ".repeat(10),
-        ),
-    ];
     if let Some((list, chosen)) = match what {
         "portal-apps" => Some((Some(three.clone()), None)),
         "portal-chosen" => Some((Some(three.clone()), Some(Some(three[0].clone())))),
@@ -400,16 +345,9 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
         refresh(window, cx);
         return Ok(());
     }
-    let (tab, selected, playing, sound) = match what {
-        "screen-quiet" => (TileKind::Screen, "screen:1", Vec::new(), None),
-        "screen-apps" => (TileKind::Screen, "screen:1", three, None),
-        "screen-none" => (TileKind::Screen, "screen:1", three, Some(None)),
-        "screen-app" => {
-            let spotify = three[2].clone();
-            (TileKind::Screen, "screen:1", three, Some(Some(spotify)))
-        }
-        "screen-long" => (TileKind::Screen, "screen:1", long, None),
-        "window" => (TileKind::Window, "window:11", three, None),
+    let (tab, selected) = match what {
+        "screen-quiet" => (TileKind::Screen, "screen:1"),
+        "window" => (TileKind::Window, "window:11"),
         other => return Err(format!("unknown share-sim state {other}")),
     };
     let source = |kind, id, title: &str| DesktopSource {
@@ -443,8 +381,6 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
             tiles: Some(tiles),
             denied: false,
             options: ShareOptions::default(),
-            sound,
-            playing: Some(playing),
             opened: Instant::now(),
             generation,
             enumerating: false,
@@ -483,8 +419,6 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
         loop {
             let lister = cx.update(|cx| {
                 let alive = cx.windows().iter().any(|w| w.window_id() == window);
-                // #37: the sound row's applications are listed with the sources, where application audio exists.
-                let playing = apps::available(cx).then(|| apps::lister(cx));
                 let pickers = cx.default_global::<SharePickers>();
                 let current = pickers
                     .open
@@ -511,14 +445,14 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                     return Some(None);
                 }
                 p.enumerating = true;
-                Some(Some((lister, p.cancel.clone(), playing)))
+                Some(Some((lister, p.cancel.clone())))
             });
             match lister {
                 None => {
                     cx.update(|cx| refresh(window, cx));
                     return;
                 }
-                Some(Some((lister, cancel, playing))) => {
+                Some(Some((lister, cancel))) => {
                     let ask = std::mem::take(&mut first);
                     // Review m7: where thumbnails are slow (KDE: one KWin stream each), the first open shows the
                     // tiles by name at once and their thumbnails when the listing has them.
@@ -545,12 +479,6 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                             }
                         })
                         .await;
-                    let playing = match playing {
-                        Some(list) => {
-                            Some(cx.background_executor().spawn(async move { list() }).await)
-                        }
-                        None => None,
-                    };
                     cx.update(|cx| {
                         let denied = listing.denied;
                         let mut tiles: Vec<Tile> = listing.found.into_iter().map(tile).collect();
@@ -567,18 +495,6 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                                 .is_some_and(|k| !tiles.iter().any(|t| &t.key == k))
                             {
                                 p.selected = None;
-                            }
-                            if let Some(playing) = playing {
-                                // The chosen application is the newly listed entry of its process (its first stream,
-                                // and so its key, may have changed); one that stopped playing (or quit) is no longer a
-                                // choice: the row asks again.
-                                if let Some(Some(app)) = &p.sound {
-                                    p.sound = playing
-                                        .iter()
-                                        .find(|a| a.pid == app.pid)
-                                        .map(|a| Some(a.clone()));
-                                }
-                                p.playing = Some(playing);
                             }
                             old = p
                                 .tiles

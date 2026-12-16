@@ -48,6 +48,8 @@ pub struct AppChoosers {
     before_share: HashMap<WindowId, PreStep>,
     lister: Option<AppLister>,
     window_sound: Option<WindowSound>,
+    /// The tests' sound of a whole screen (`Some(None)`: none).
+    screen_sound: Option<Option<AppSource>>,
 }
 
 impl Global for AppChoosers {}
@@ -82,6 +84,24 @@ pub fn window_sound(cx: &App) -> Option<WindowSound> {
         std::sync::Arc::new(|source: &DesktopSource| dilla_media::app_audio::window_sound(source))
             as WindowSound
     })
+}
+
+/// The tests' sound of a whole screen (`None`: the screen brings none).
+pub fn set_screen_sound(sound: Option<AppSource>, cx: &mut App) {
+    cx.default_global::<AppChoosers>().screen_sound = Some(sound);
+}
+
+/// What a whole screen's share brings without asking (Jonas 2026-12-16): every application's sound but Dilla's own
+/// (`AppSource::all_but_own`) where that capture exists (Linux), else none; the tests' when one is set.
+pub fn screen_sound(cx: &App) -> Option<AppSource> {
+    if let Some(sound) = cx
+        .try_global::<AppChoosers>()
+        .and_then(|c| c.screen_sound.clone())
+    {
+        return sound;
+    }
+    (available_now() && dilla_media::app_audio::all_but_own_supported())
+        .then(AppSource::all_but_own)
 }
 
 /// The applications that play now, Dilla's own process tree left out (the tests' list when one is set, else

@@ -23,7 +23,8 @@ use pw::spa;
 use pw::types::ObjectType;
 
 use super::{
-    AppAudioError, AppCapture, AppSource, CHANNELS, PcmFrames, RATE, in_tree, parent_from_stat,
+    AppAudioError, AppCapture, AppSource, CHANNELS, PcmFrames, ProcFacts, RATE, in_tree,
+    parent_from_stat,
 };
 
 const NODE_NAME: &str = "dilla-application-capture";
@@ -32,6 +33,49 @@ pub(crate) fn parent(pid: u32) -> Option<u32> {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|s| parent_from_stat(&s))
+}
+
+/// What [`super::app_of_wine_window`] reads of `pid` from `/proc`: its parent and command name (`stat`), whether its
+/// executable is Wine's loader (`exe`), and its `WINEPREFIX` (`environ`). `None` when it is gone or not readable.
+/// Nothing of it is logged.
+pub(crate) fn facts(pid: u32) -> Option<ProcFacts> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let name = stat
+        .find('(')
+        .zip(stat.rfind(')'))
+        .and_then(|(a, b)| stat.get(a + 1..b))
+        .unwrap_or("")
+        .to_owned();
+    let wine = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|exe| wine_loader(&exe));
+    let prefix = std::fs::read(format!("/proc/{pid}/environ"))
+        .ok()
+        .and_then(|env| wine_prefix(&env));
+    Some(ProcFacts {
+        parent: parent_from_stat(&stat),
+        name,
+        wine,
+        prefix,
+    })
+}
+
+/// Whether an executable's file name is Wine's loader (`wine`, `wine64`, `wine-preloader`, `wine64-preloader`): the
+/// process runs Windows code.
+fn wine_loader(exe: &str) -> bool {
+    matches!(
+        exe,
+        "wine" | "wine64" | "wine-preloader" | "wine64-preloader"
+    )
+}
+
+/// `WINEPREFIX` from a process's `environ` (NUL-separated `KEY=value` entries).
+fn wine_prefix(environ: &[u8]) -> Option<String> {
+    environ
+        .split(|&b| b == 0)
+        .find_map(|e| e.strip_prefix(b"WINEPREFIX="))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
 fn excluded(pid: u32, root: u32) -> bool {
@@ -236,10 +280,11 @@ impl Graph {
         out
     }
 
-    /// The links to make from the chosen process's output ports to our stream's input ports (`own`): same channel, a mono
-    /// or unnamed port to every input. A node whose process is unknown, or which any info claim places in Dilla's tree
-    /// (`root`), is never linked, whatever the caller settled before (defence in depth).
-    fn wanted_links(&self, pid: u32, own: u32, root: u32) -> Vec<(u32, u32, u32, u32)> {
+    /// The links to make from the chosen process's output ports (`pid`; `None`: every process's, a screen's
+    /// [`AppSource::all_but_own`]) to our stream's input ports (`own`): same channel, a mono or unnamed port to every
+    /// input. A node whose process is unknown, or which any info claim places in Dilla's tree (`root`), is never linked,
+    /// whatever the caller settled before (defence in depth; the alpha.37 echo fix: Dilla's own call playback never).
+    fn wanted_links(&self, pid: Option<u32>, own: u32, root: u32) -> Vec<(u32, u32, u32, u32)> {
         let inputs: Vec<(&u32, &Port)> = self
             .ports
             .iter()
@@ -252,7 +297,7 @@ impl Graph {
             };
             if !port.output
                 || node.pid == 0
-                || node.pid != pid
+                || pid.is_some_and(|pid| node.pid != pid)
                 || excluded(node.pid, root)
                 || self.own(node, root)
             {
@@ -581,6 +626,9 @@ fn run(
     let links: Rc<RefCell<HashMap<Key, pw::link::Link>>> = Rc::default();
     let failed = Rc::new(Cell::new(None::<AppAudioError>));
     let (pid, serial) = (source.pid, source.serial);
+    // A screen's sound (every process but Dilla's): no one process is chosen, and no one stream's going ends it.
+    let all = source.is_all_but_own();
+    let chosen = (!all).then_some(pid);
 
     // Links every wanted (output, input) pair not linked yet.
     let link_all = {
@@ -594,7 +642,7 @@ fn run(
         );
         Rc::new(move || {
             let Some(own) = own.get() else { return };
-            let wanted = graph.borrow().wanted_links(pid, own, root);
+            let wanted = graph.borrow().wanted_links(chosen, own, root);
             for key in wanted {
                 if links.borrow().contains_key(&key) {
                     continue;
@@ -653,7 +701,7 @@ fn run(
             .global_remove(move |id| {
                 {
                     let mut g = graph_rm.borrow_mut();
-                    if g.nodes.get(&id).is_some_and(|n| n.serial == serial) {
+                    if !all && g.nodes.get(&id).is_some_and(|n| n.serial == serial) {
                         mainloop_rm.quit();
                     }
                     g.nodes.remove(&id);
@@ -764,7 +812,7 @@ fn run(
         .nodes
         .values()
         .any(|n| n.pid == pid && n.serial == serial);
-    if !present {
+    if !all && !present {
         return Err(AppAudioError::Gone);
     }
     let _ = ready.send(Ok(()));
@@ -909,7 +957,7 @@ mod tests {
         );
         capture_inputs(&mut g);
         assert_eq!(
-            g.wanted_links(GAME, 99, me),
+            g.wanted_links(Some(GAME), 99, me),
             vec![(107, 1070, 99, 7), (107, 1071, 99, 8)]
         );
         assert_eq!(g.drop_own(me), vec![190]);
@@ -926,7 +974,7 @@ mod tests {
         pulse_client_info(&mut g, 104, GAME);
         capture_inputs(&mut g);
         assert!(g.sources(me).is_empty());
-        assert!(g.wanted_links(GAME, 99, me).is_empty());
+        assert!(g.wanted_links(Some(GAME), 99, me).is_empty());
         assert_eq!(g.unresolved(), 1);
         // A pulse client whose info names no application: its daemon pid is not used.
         pulse_node(&mut g, 108, 501, 105, "Other");
@@ -939,11 +987,11 @@ mod tests {
         });
         assert!(g.sources(me).is_empty());
         let daemon: u32 = DAEMON.parse().unwrap();
-        assert!(g.wanted_links(daemon, 99, me).is_empty());
+        assert!(g.wanted_links(Some(daemon), 99, me).is_empty());
         // The first node's info arrives: now it is listed and linked.
         pulse_node_info(&mut g, 107, GAME);
         assert_eq!(g.sources(me).len(), 1);
-        assert_eq!(g.wanted_links(GAME, 99, me).len(), 2);
+        assert_eq!(g.wanted_links(Some(GAME), 99, me).len(), 2);
         // A native client's socket pid still names its process when nothing else does.
         with(
             &props(&[
@@ -980,9 +1028,9 @@ mod tests {
         assert!(g2.sources(me).is_empty());
         capture_inputs(&mut g2);
         // M4: wanted_links refuses it on its own, before any drop_own.
-        assert!(g2.wanted_links(GAME, 99, me).is_empty());
+        assert!(g2.wanted_links(Some(GAME), 99, me).is_empty());
         assert_eq!(g2.drop_own(me), vec![107]);
-        assert!(g2.wanted_links(GAME, 99, me).is_empty());
+        assert!(g2.wanted_links(Some(GAME), 99, me).is_empty());
     }
 
     /// Only the chosen process's output ports are linked, channel to channel (a mono port to both inputs); another
@@ -1000,7 +1048,7 @@ mod tests {
         // Our stream (node 99): two inputs.
         g.ports.insert(7, port(99, false, "FL"));
         g.ports.insert(8, port(99, false, "FR"));
-        let links = g.wanted_links(4000, 99, std::process::id());
+        let links = g.wanted_links(Some(4000), 99, std::process::id());
         assert_eq!(
             links,
             vec![
@@ -1011,9 +1059,64 @@ mod tests {
             ]
         );
         assert!(
-            g.wanted_links(4000, 98, std::process::id()).is_empty(),
+            g.wanted_links(Some(4000), 98, std::process::id())
+                .is_empty(),
             "no inputs, no links"
         );
+    }
+
+    /// A whole screen's sound (Jonas 2026-12-16, `AppSource::all_but_own`): every other process's output ports are
+    /// linked, those of Dilla's own process never (the alpha.37 echo fix: its call playback is not sent back), nor one
+    /// whose process is unknown or whose client's info claims Dilla's process.
+    #[test]
+    fn a_screen_s_sound_links_every_process_but_dilla_s_own() {
+        let me = std::process::id();
+        let mut g = Graph::default();
+        g.nodes.insert(10, node(100, 4000, "Music"));
+        g.nodes.insert(20, node(200, 5000, "Game"));
+        g.nodes.insert(30, node(300, me, "Dilla's call"));
+        g.nodes.insert(40, node(400, 0, "Unknown"));
+        // A pulse node whose own info names another process while its client's claims Dilla's: still Dilla's.
+        let mut claimed = node(500, 6000, "Dilla via pulse");
+        claimed.client = 77;
+        g.nodes.insert(50, claimed);
+        g.clients.insert(
+            77,
+            ClientInfo {
+                app: Some(me),
+                sec: None,
+                pulse: true,
+            },
+        );
+        for (port_id, node_id) in [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)] {
+            g.ports.insert(port_id, port(node_id, true, "FL"));
+        }
+        g.ports.insert(7, port(99, false, "FL"));
+        g.ports.insert(8, port(99, false, "FR"));
+        let links = g.wanted_links(None, 99, me);
+        assert_eq!(links, vec![(10, 1, 99, 7), (20, 2, 99, 7)]);
+        assert!(
+            links.iter().all(|&(node, ..)| node != 30 && node != 50),
+            "never Dilla's own playback"
+        );
+        assert!(AppSource::all_but_own().is_all_but_own());
+        assert!(!g.sources(me).iter().any(AppSource::is_all_but_own));
+    }
+
+    /// `/proc/<pid>/environ`'s `WINEPREFIX`, and Wine's loader by its file name.
+    #[test]
+    fn a_wine_process_is_known_by_its_loader_and_prefix() {
+        assert_eq!(
+            wine_prefix(b"HOME=/home/x\0WINEPREFIX=/pfx/a\0PATH=/bin\0"),
+            Some("/pfx/a".to_owned())
+        );
+        assert_eq!(wine_prefix(b"HOME=/home/x\0NOTWINEPREFIX=/y\0"), None);
+        assert!(wine_loader("wine64-preloader") && wine_loader("wine"));
+        assert!(!wine_loader("firefox") && !wine_loader("winecfg"));
+        // This test's own process runs no Wine code.
+        let me = facts(std::process::id()).expect("our own /proc");
+        assert!(!me.wine);
+        assert_eq!(me.parent, parent(std::process::id()));
     }
 
     /// After the capture started, an invalid sample (or a stream or link error) ends it with `ended`, as the stream going

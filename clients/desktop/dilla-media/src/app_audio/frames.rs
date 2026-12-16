@@ -168,18 +168,7 @@ pub fn app_of_window(
     sources: &[AppSource],
     parent_of: impl Fn(u32) -> Option<u32>,
 ) -> Option<AppSource> {
-    if owner <= 1 || in_tree(owner, own, &parent_of) {
-        return None;
-    }
-    let mut up = HashSet::new();
-    let mut pid = own;
-    for _ in 0..MAX_ANCESTORS {
-        match parent_of(pid) {
-            Some(parent) if parent > 1 && parent != own && up.insert(parent) => pid = parent,
-            _ => break,
-        }
-    }
-    if up.contains(&owner) {
+    if !owner_allowed(owner, own, &parent_of) {
         return None;
     }
     sources
@@ -189,6 +178,89 @@ pub fn app_of_window(
         // The first of the closest: `min_by_key` keeps the earlier element on a tie.
         .min_by_key(|(depth, _)| *depth)
         .map(|(_, s)| s.clone())
+}
+
+/// What [`app_of_wine_window`] reads of one process (Linux: `/proc/<pid>/stat`, `exe` and `environ`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProcFacts {
+    /// Its parent's pid.
+    pub parent: Option<u32>,
+    /// Its command name (`/proc/<pid>/stat`'s, or its executable's file name).
+    pub name: String,
+    /// It runs Windows code: its executable is Wine's loader (`wine`, `wine64`, `wine-preloader`, `wine64-preloader`).
+    pub wine: bool,
+    /// Its `WINEPREFIX` (`None`: not set, Wine's default prefix).
+    pub prefix: Option<String>,
+}
+
+/// Whether a process named `name` (or running Wine's loader, `wine`) belongs to a Wine or Proton session: Wine itself,
+/// its server, Proton's script or Steam's per-game `reaper`.
+fn wineish(facts: &ProcFacts) -> bool {
+    let name = facts.name.to_ascii_lowercase();
+    facts.wine || name.starts_with("wine") || name.contains("proton") || name == "reaper"
+}
+
+/// The playing application a window owned by `owner` brings, Wine and Proton included (Jonas 2026-12-16):
+/// 1. [`app_of_window`]: the owner or its closest playing descendant.
+/// 2. Else, when the window belongs to Wine or Proton (the owner, or one of its ancestors, is Wine's loader, its server,
+///    Proton or Steam's `reaper`): the first source in `sources` that is itself a Wine process of the same prefix
+///    (`WINEPREFIX`). Wine starts each Windows process apart (a Proton game's are siblings under the container's
+///    launcher, not its children), so a game whose window and sound are in two of them is found here.
+///
+/// The same refusals as [`app_of_window`] hold: nothing for an owner of 0 or 1, Dilla, its tree or its ancestors, and
+/// never a source in Dilla's tree. A native application (a browser, a music player) is never matched by step 2.
+pub fn app_of_wine_window(
+    owner: u32,
+    own: u32,
+    sources: &[AppSource],
+    facts: impl Fn(u32) -> Option<ProcFacts>,
+) -> Option<AppSource> {
+    let parent_of = |pid: u32| facts(pid).and_then(|f| f.parent);
+    if let Some(found) = app_of_window(owner, own, sources, parent_of) {
+        return Some(found);
+    }
+    if !owner_allowed(owner, own, &parent_of) {
+        return None;
+    }
+    let owner_facts = facts(owner)?;
+    let mut wine_session = wineish(&owner_facts);
+    let mut pid = owner_facts.parent;
+    let mut seen = HashSet::from([owner]);
+    for _ in 0..MAX_ANCESTORS {
+        if wine_session {
+            break;
+        }
+        let Some(p) = pid.filter(|&p| p > 1 && seen.insert(p)) else {
+            break;
+        };
+        let Some(f) = facts(p) else { break };
+        wine_session = wineish(&f);
+        pid = f.parent;
+    }
+    if !wine_session {
+        return None;
+    }
+    sources
+        .iter()
+        .filter(|s| s.pid > 1 && !in_tree(s.pid, own, parent_of))
+        .find(|s| facts(s.pid).is_some_and(|f| f.wine && f.prefix == owner_facts.prefix))
+        .cloned()
+}
+
+/// [`app_of_window`]'s refusals: an owner of 0 or 1, Dilla, one in Dilla's tree, or one of Dilla's ancestors.
+fn owner_allowed(owner: u32, own: u32, parent_of: &impl Fn(u32) -> Option<u32>) -> bool {
+    if owner <= 1 || in_tree(owner, own, parent_of) {
+        return false;
+    }
+    let mut pid = own;
+    let mut up = HashSet::new();
+    for _ in 0..MAX_ANCESTORS {
+        match parent_of(pid) {
+            Some(parent) if parent > 1 && parent != own && up.insert(parent) => pid = parent,
+            _ => break,
+        }
+    }
+    !up.contains(&owner)
 }
 
 /// How many parents up from `pid` `owner` is (0: `pid` is `owner`); `None` when `owner` is neither.
@@ -304,6 +376,84 @@ mod tests {
         // A source in Dilla's tree is never returned.
         assert_eq!(pick(50, &[(110, 1), (100, 2)]), None);
         assert_eq!(pick(110, &[(110, 1)]), None);
+    }
+
+    /// A Proton game as Steam starts it (the process table seen on Jonas's machine, 2026-12-16): Steam (40) -> its
+    /// `reaper` (50) -> the container (51) -> its launcher (52), whose children are Proton's script (53, which started
+    /// `steam.exe` 54), `wineserver` (60) and every Windows process of the prefix, siblings: the game's window process
+    /// (70) and here its sound in another one (71). Firefox (300) plays natively, a second Wine game (80) in another
+    /// prefix, and Dilla is 100 (its helper 110 runs Wine code of the game's prefix).
+    fn proton(pid: u32) -> Option<ProcFacts> {
+        let p = |parent: u32, name: &str, wine: bool, prefix: Option<&str>| {
+            Some(ProcFacts {
+                parent: Some(parent),
+                name: name.to_owned(),
+                wine,
+                prefix: prefix.map(str::to_owned),
+            })
+        };
+        const GAME: Option<&str> = Some("/steam/compatdata/2694490/pfx");
+        match pid {
+            40 => p(1, "steam", false, None),
+            50 => p(40, "reaper", false, None),
+            51 => p(50, "srt-bwrap", false, None),
+            52 => p(51, "pv-adverb", false, None),
+            53 => p(52, "python3", false, None),
+            54 => p(53, "steam.exe", true, GAME),
+            60 => p(52, "wineserver", false, GAME),
+            70 => p(52, "Main", true, GAME),
+            71 => p(52, "PathOfExileSte", true, GAME),
+            80 => p(1, "Other.exe", true, Some("/home/x/.wine-other")),
+            100 => p(1, "dilla", false, None),
+            110 => p(100, "helper.exe", true, GAME),
+            300 => p(1, "firefox", false, None),
+            _ => None,
+        }
+    }
+
+    fn wine_pick(owner: u32, pids: &[u32]) -> Option<u32> {
+        let sources: Vec<AppSource> = pids
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| source(i as u64 + 1, p, "app"))
+            .collect();
+        app_of_wine_window(owner, 100, &sources, proton).map(|a| a.pid)
+    }
+
+    /// Jonas 2026-12-16 (Path of Exile 2 under Proton): the game's window and its sound are two sibling Wine processes;
+    /// the owner-or-descendant match alone finds nothing, the Wine match finds the game's stream, never Firefox's or
+    /// another prefix's.
+    #[test]
+    fn a_proton_window_brings_its_game_s_sound() {
+        let sources: Vec<AppSource> = [300, 80, 71]
+            .iter()
+            .map(|&p| source(u64::from(p), p, "app"))
+            .collect();
+        assert_eq!(
+            app_of_window(70, 100, &sources, |pid| proton(pid).and_then(|f| f.parent)),
+            None,
+            "siblings: the plain match misses it"
+        );
+        assert_eq!(wine_pick(70, &[300, 80, 71]), Some(71));
+        // The window's own process plays: the plain match, first.
+        assert_eq!(wine_pick(70, &[71, 70]), Some(70));
+        // A window of steam.exe (under Proton's script) finds the game's sound in the same prefix too.
+        assert_eq!(wine_pick(54, &[300, 71]), Some(71));
+    }
+
+    #[test]
+    fn a_proton_window_never_brings_a_native_or_another_prefix_s_sound() {
+        assert_eq!(wine_pick(70, &[300]), None, "Firefox is never matched");
+        assert_eq!(wine_pick(70, &[80]), None, "another prefix");
+        assert_eq!(wine_pick(70, &[300, 80]), None);
+        // A Wine source in Dilla's tree is never matched, even of the same prefix.
+        assert_eq!(wine_pick(70, &[110]), None);
+        // A native window (Firefox's) never takes a Wine stream.
+        assert_eq!(wine_pick(300, &[71]), None);
+        // Dilla's own window, or an unknown owner: nothing.
+        assert_eq!(wine_pick(100, &[71]), None);
+        assert_eq!(wine_pick(999, &[71]), None);
+        assert_eq!(wine_pick(0, &[71]), None);
     }
 
     #[test]
