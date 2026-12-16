@@ -939,6 +939,182 @@ mod tests {
         a_badge_change_renders_no_panel_in("full-screen badge", None, in_a_call(), true, cx);
     }
 
+    /// Task 2 follow-up (Jonas 2026-12-16): the feed's sampler, on a fake clock, measures Bob's share once a second. A
+    /// live value that changes while the share keeps up draws the layer alone; the share starting or stopping to read
+    /// lower (its tile's accessible name says "now …" then) draws the stage once per flip, never once a second.
+    fn a_lower_flip_redraws_the_stage_once_in(
+        label: &str,
+        route: Option<Route>,
+        state: AppState,
+        cx: &mut TestAppContext,
+    ) {
+        let (_app, shell, vcx) = open_app(cx, state, route);
+        let t0 = std::time::Instant::now();
+        let mut frames = 1;
+        let at = |vcx: &mut VisualTestContext, frames: u64, second: u64| {
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx).set_test_videos_at(
+                    [(screen(), frame(frames))].into_iter().collect(),
+                    t0 + std::time::Duration::from_secs(second),
+                )
+            });
+            vcx.run_until_parked();
+        };
+        vcx.update(|window, cx| {
+            voice::ui_mut(voice::wid(window), cx).set_test_share_setting(
+                &screen(),
+                Some(voice::frames::ShareQuality { height: 2, fps: 60 }),
+            )
+        });
+        at(vcx, frames, 0);
+        let main = |vcx: &mut VisualTestContext| renders(&shell, vcx)[2];
+        let layer = |vcx: &mut VisualTestContext| renders(&shell, vcx)[3];
+        // Live values that change (60, 58, 60, 58 fps: all keep up): the layer draws, the stage does not.
+        let (before, layer_before) = (main(vcx), layer(vcx));
+        for (second, fps) in [(1, 60), (2, 58), (3, 60), (4, 58)] {
+            frames += fps;
+            at(vcx, frames, second);
+        }
+        assert_eq!(main(vcx), before, "{label}: live changes draw no stage");
+        assert!(layer(vcx) > layer_before, "{label}: they draw the layer");
+        // Three slow seconds: lower on the third. One stage draw.
+        let before = main(vcx);
+        for second in 5..=7 {
+            frames += 30;
+            at(vcx, frames, second);
+        }
+        assert_eq!(main(vcx), before + 1, "{label}: lower: one stage draw");
+        // Slow still (a live change only), then caught up: lower no more. One stage draw.
+        let before = main(vcx);
+        frames += 31;
+        at(vcx, frames, 8);
+        assert_eq!(main(vcx), before, "{label}: still lower: no stage draw");
+        frames += 60;
+        at(vcx, frames, 9);
+        assert_eq!(main(vcx), before + 1, "{label}: caught up: one stage draw");
+    }
+
+    #[gpui::test]
+    fn a_lower_flip_redraws_the_stage_once(cx: &mut TestAppContext) {
+        a_lower_flip_redraws_the_stage_once_in("stage", None, in_a_call(), cx);
+    }
+
+    #[gpui::test]
+    fn a_lower_flip_redraws_the_dm_call_box_once(cx: &mut TestAppContext) {
+        a_lower_flip_redraws_the_stage_once_in(
+            "DM call box",
+            Some(Route::Dm(DM)),
+            in_a_dm_call(),
+            cx,
+        );
+    }
+
+    // ---- Share quality badge Task 3: what this device watches, read from the layer -----------------------------------
+
+    fn told(vcx: &mut VisualTestContext) -> std::collections::BTreeSet<DeviceId> {
+        vcx.update(|window, cx| voice::watching::told(voice::wid(window), cx))
+    }
+
+    fn wait(vcx: &mut VisualTestContext, ms: u64) {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        vcx.run_until_parked();
+    }
+
+    /// What the layer painted is what this device watches, told once it held 2 s, on the stage, in the DM call box and
+    /// full screen. Reading it draws nothing: 60 frames draw the layer alone (and the root, its frame), and the 2 s and
+    /// the telling draw nothing at all.
+    fn watching_comes_from_the_layer_in(
+        label: &str,
+        route: Option<Route>,
+        state: AppState,
+        full: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let (app, shell, vcx) = open_app(cx, state, route);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        if full {
+            let key = voice::TileKey {
+                user: BOB,
+                device: BOB_DEVICE,
+                screen: true,
+            };
+            vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+            vcx.run_until_parked();
+        }
+        let drawn = per_steps(label, &app, &shell, vcx, 60, &remote_frame);
+        only_the_layer(label, &drawn, 60);
+        assert!(told(vcx).is_empty(), "{label}: not before 2 s");
+        let before = app_renders(&app, &shell, vcx);
+        wait(vcx, 1900);
+        assert!(told(vcx).is_empty(), "{label}: not at 1.9 s");
+        wait(vcx, 200);
+        assert_eq!(told(vcx), [BOB_DEVICE].into(), "{label}: told at 2 s");
+        assert_eq!(
+            app_renders(&app, &shell, vcx),
+            before,
+            "{label}: the reading and the telling draw nothing"
+        );
+    }
+
+    #[gpui::test]
+    fn watching_comes_from_the_layer(cx: &mut TestAppContext) {
+        watching_comes_from_the_layer_in("stage", None, in_a_call(), false, cx);
+    }
+
+    #[gpui::test]
+    fn watching_comes_from_the_layer_in_the_dm_call_box(cx: &mut TestAppContext) {
+        watching_comes_from_the_layer_in(
+            "DM call box",
+            Some(Route::Dm(DM)),
+            in_a_dm_call(),
+            false,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn watching_comes_from_the_layer_in_full_screen(cx: &mut TestAppContext) {
+        watching_comes_from_the_layer_in("full screen", None, in_a_call(), true, cx);
+    }
+
+    /// A minimised (hidden) window watches nothing, 2 s after it was hidden, with no draw; shown again, the next frame's
+    /// picture is watched again.
+    #[gpui::test]
+    fn a_minimised_window_watches_nothing(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [BOB_DEVICE].into());
+        let before = app_renders(&app, &shell, vcx);
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        vcx.run_until_parked();
+        wait(vcx, 2100);
+        assert!(told(vcx).is_empty(), "minimised: watching nothing");
+        assert_eq!(app_renders(&app, &shell, vcx), before, "no draw for it");
+        vcx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        send(vcx, Some(3));
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [BOB_DEVICE].into(), "shown again");
+    }
+
+    /// The share no longer drawn: nothing is watched.
+    #[gpui::test]
+    fn no_picture_watches_nothing(cx: &mut TestAppContext) {
+        let (_app, _shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [BOB_DEVICE].into());
+        send(vcx, None);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        wait(vcx, 2100);
+        assert!(told(vcx).is_empty(), "no picture, no watching");
+    }
+
     // ---- Fix round 4: the full-screen meter over its caption; late slots under the call's check -----------------------
 
     fn same(c: gpui::Hsla, d: gpui::Hsla) -> bool {

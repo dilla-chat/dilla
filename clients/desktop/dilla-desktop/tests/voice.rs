@@ -5432,6 +5432,67 @@ fn native_share_badge_own() {
     );
 }
 
+// Share quality badge Task 3: who watches Sam's share, beside its badge (Mira and Lin: "2"), and the list of them held
+// open; and Task 2's follow-up, a lower badge on a narrow film-strip tile (Mira's share beside Sam's focused one), cut
+// at its end, with its watch count. Made as Task 2's are: `DILLA_PARITY_BLESS=1`, looked at by eye, then the ignores go.
+// The DM card's has no fixture yet: `voice/dm-call` holds Ada alone in the call.
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_watching_count() {
+    shoot_group(
+        "share-watching-count",
+        &[
+            ALL_MEDIA,
+            &[
+                "screen sam test-pattern",
+                "quality sam 1080p60",
+                "watching mira sam",
+                "watching lin sam",
+            ],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_watching_list() {
+    shoot_group(
+        "share-watching-list",
+        &[
+            ALL_MEDIA,
+            &[
+                "screen sam test-pattern",
+                "quality sam 1080p60",
+                "watching mira sam",
+                "watching lin sam",
+                "watching bjorn sam",
+                "watchers-open sam",
+            ],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_badge_strip() {
+    shoot_group(
+        "share-badge-strip",
+        &[
+            ALL_MEDIA,
+            &[
+                "screen sam test-pattern",
+                "screen mira test-pattern",
+                "quality mira 1080p60/720p15",
+                "watching lin mira",
+            ],
+        ]
+        .concat(),
+    );
+}
+
 /// RV-3 (CallStage stories `Paused`): the call is paused by Mira's changed identity (`RefusedEpoch::Pause`). The stage
 /// says `voice.paused` with the comparison in CallStage's pause notice (the pause glyph, the `--warn` edge), and no tile
 /// shows media: Sam's screen tile and Mira's camera frame are gone and nobody speaks, while every person tile stays.
@@ -7747,4 +7808,85 @@ fn a_dm_share_card_shows_its_badge(cx: &mut TestAppContext) {
             .any(|n| n.ends_with("’s screen, 1440p 60 frames per second")),
         "{names:?}"
     );
+}
+
+// ---- Share quality badge Task 3: who is watching a share ------------------------------------------------------------
+
+/// Person 1 shares a screen; the people `watchers` (by their number) watch it, each from their own device.
+fn watched_by(n: u8, watchers: &[u8]) -> Arc<AppState> {
+    let mut s = (*sharing(n, &[1])).clone();
+    for i in watchers {
+        s.voice.watching.insert(
+            DeviceId([100 + i; 16]),
+            dilla_client::state::voice::WatchedSet {
+                user: UserId([*i; 16]),
+                streams: [DeviceId([101; 16])].into_iter().collect(),
+                seq: 1,
+            },
+        );
+    }
+    Arc::new(s)
+}
+
+fn share_tile() -> String {
+    format!("voice-tile-{}-screen", DeviceId([101; 16]).hex())
+}
+
+/// A share's tile shows an eye and how many people watch it (the sharer never counts), and its accessible name says it
+/// ("{name}'s screen, 3 watching"); nobody watching shows nothing.
+#[gpui::test]
+fn the_watch_count_says_how_many_watch(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(5, &[1, 2, 3, 4]));
+    let pill = format!("{}-watching", share_tile());
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(pill.clone())).is_some(),
+        "the count shows"
+    );
+    let name = person_name(cx, 1);
+    let spoken = names(cx);
+    let want = format!("{name}’s screen, 3 watching");
+    assert!(spoken.contains(&want), "{want:?} in {spoken:?}");
+    // Nobody but the sharer: no count, and the name says none, once the count held 2 s (it changes at most once in 2 s).
+    cx.update(|window, cx| voice::sync(voice::wid(window), watched_by(5, &[1]), None, cx));
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(pill.clone())).is_some(),
+        "held inside 2 s"
+    );
+    cx.executor().advance_clock(voice::watching::STEADY);
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds(selector(pill)).is_none(), "hidden at 0");
+    let spoken = names(cx);
+    assert!(!spoken.iter().any(|n| n.contains("watching")), "{spoken:?}");
+}
+
+/// The count is one Tab stop: its keyboard focus lists the watchers, eight of them, then "+N more"; Escape closes it.
+#[gpui::test]
+fn the_watchers_list_shows_eight_then_more(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(12, &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+    redraw(cx);
+    let row = |i: usize| selector(format!("{}-watchers-row-{i}", share_tile()));
+    let more = selector(format!("{}-watchers-more", share_tile()));
+    assert!(cx.debug_bounds(row(0)).is_none(), "closed");
+    let focus = area(cx, |ui| {
+        ui.watch_focus(DeviceId([101; 16]))
+            .expect("the count's focus")
+    });
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(dilla_desktop_ui::components::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    redraw(cx);
+    for i in 0..8 {
+        assert!(cx.debug_bounds(row(i)).is_some(), "row {i}");
+    }
+    assert!(cx.debug_bounds(row(8)).is_none(), "eight rows at most");
+    assert!(cx.debug_bounds(more).is_some(), "+2 more");
+    press(cx, "escape");
+    redraw(cx);
+    assert!(cx.debug_bounds(row(0)).is_none(), "Escape closes it");
 }

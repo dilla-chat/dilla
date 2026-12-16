@@ -86,12 +86,10 @@ export const stage = {
   'callStage.share.yoursQuality': 'Quality',
   'callStage.share.fps': '{fps} fps',
   'callStage.share.estimateAtOnce': '{estimate}. Changes apply at once.',
-  // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
+  // Tile stats (the prototype's): the own microphone's codec and rate (a screen's quality is its badge's, below).
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.
   'callStage.stat.ping': '{ms} ms',
-  'callStage.stat.frame': '{height}p · {fps} fps',
-  'callStage.stat.frameAudio': '{height}p · {fps} fps · audio',
   // Share quality badge (Jonas 2026-12-16, "Both", "Always on the tile"): a screen share's quality as shared, plus what
   // this device gets when that is lower; and the same, spoken, in the share tile's accessible name.
   'callStage.badge.quality': '{height}p{fps}',
@@ -99,6 +97,11 @@ export const stage = {
   'callStage.badge.spoken': '{height}p {fps} frames per second',
   'callStage.badge.spokenNow': '{setting}, now {height}p {fps}',
   'callStage.tile.screenQuality': '{screen}, {quality}',
+  // Share quality badge Task 3 (Jonas 2026-12-16, "show how many is watching the stream like discord"): the count beside
+  // the badge, spoken; the list of watchers past its eighth row; the share tile's accessible name with the count.
+  'callStage.watching.spoken': '{count} watching',
+  'callStage.watching.more': '+{count} more',
+  'callStage.tile.screenWatching': '{screen}, {watching}',
   // Task 8b (README §6.6): the music player (NowPlaying), the prototype's copy. 'music.blocked.dj' is today's DJ rule (the
   // "Control music" role permission is wave C), worded like the /play refusal.
   'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",

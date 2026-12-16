@@ -144,6 +144,9 @@ pub(super) struct LayerState {
     pub(super) unlayered: bool,
     /// The streams the stage last drew a picture of (one that comes or goes redraws the stage once).
     pub(super) facts: Vec<StreamKey>,
+    /// The screen shares (their devices) whose pictures this draw painted, every pass of it: what this device watches
+    /// ([`super::watching`]), handed over at the layer's paint, once all of a frame's prepaints ran.
+    painted: std::collections::BTreeSet<dilla_client::state::DeviceId>,
     /// How many times the layer drew (tests).
     renders: u64,
 }
@@ -309,6 +312,19 @@ pub fn renders(window: WindowId, cx: &App) -> u64 {
     crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| s.renders)
 }
 
+/// `window`'s layer painted these pictures in this draw: the screen shares among them are watched.
+fn note_painted<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
+    let s = state(window, cx);
+    for slot in slots {
+        if let What::Picture { key, .. } = &slot.what
+            && key.kind == dilla_media::ShareKind::Screen
+            && let Some(device) = super::watching::device_of(&key.device)
+        {
+            s.painted.insert(device);
+        }
+    }
+}
+
 /// The streams' images of `window` for this frame (read once per frame).
 fn frame_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<RenderImage>> {
     let w = wid(window);
@@ -325,7 +341,13 @@ pub struct VideoLayer {
     window: WindowId,
     /// While it draws a screen share's picture: the call's feed whose share badges it follows, and the task that redraws
     /// the layer when they change ([`super::share_badge_changes`]).
-    badges: Option<(std::sync::Weak<super::frames::FrameFeed>, gpui::Task<()>)>,
+    badges: Option<(
+        std::sync::Weak<super::frames::FrameFeed>,
+        gpui::Task<()>,
+        gpui::Task<()>,
+    )>,
+    /// Share quality badge Task 3: the window no longer presented (minimised, hidden) watches nothing.
+    _visibility: gpui::Subscription,
 }
 
 impl VideoLayer {
@@ -336,9 +358,15 @@ impl VideoLayer {
         let s = state(w, cx);
         s.layer = Some(id);
         s.shown = true;
+        let visibility = window.observe_window_visibility(move |visibility, _, cx| {
+            if !visibility.is_visible() {
+                super::watching::hidden(w, cx);
+            }
+        });
         VideoLayer {
             window: w,
             badges: None,
+            _visibility: visibility,
         }
     }
 
@@ -357,7 +385,7 @@ impl VideoLayer {
             self.badges = None;
             return;
         };
-        let same = self.badges.as_ref().is_some_and(|(followed, _)| {
+        let same = self.badges.as_ref().is_some_and(|(followed, _, _)| {
             followed
                 .upgrade()
                 .is_some_and(|followed| Arc::ptr_eq(&followed, &feed))
@@ -374,7 +402,34 @@ impl VideoLayer {
                 }
             }
         });
-        self.badges = Some((Arc::downgrade(&feed), task));
+        // Share quality badge Task 2 follow-up (Jonas 2026-12-16): a share that starts or stops reading lower changes its
+        // tile's accessible name ("…, now 720p 30"), which the view that drew the tile says: that view draws again,
+        // once per flip (a live value alone moves only the layer).
+        let mut names = feed.name_changes();
+        names.mark_unchanged();
+        let window = self.window;
+        let named = cx.spawn(async move |layer, cx| {
+            while names.changed().await.is_ok() {
+                let named = layer.update(cx, |_, cx| {
+                    let owners: std::collections::BTreeSet<EntityId> = state(window, cx)
+                        .slots
+                        .iter()
+                        .filter(|slot| {
+                            matches!(&slot.what, What::Picture { key, .. } if key.kind == dilla_media::ShareKind::Screen)
+                        })
+                        .map(|slot| slot.owner)
+                        .collect();
+                    let app: &mut App = cx;
+                    for owner in owners {
+                        app.notify(owner);
+                    }
+                });
+                if named.is_err() {
+                    return;
+                }
+            }
+        });
+        self.badges = Some((Arc::downgrade(&feed), task, named));
     }
 }
 
@@ -387,6 +442,7 @@ impl Render for VideoLayer {
         s.late_drawn.clear();
         s.late_first.clear();
         s.images = None;
+        s.painted.clear();
         LayerElement {
             window: self.window,
         }
@@ -479,10 +535,12 @@ impl Element for LayerElement {
             return Vec::new();
         }
         let images = frame_images(window, cx);
-        slots
+        let built: Vec<_> = slots
             .iter()
-            .filter_map(|slot| slot.build(&images, window, cx))
-            .collect()
+            .filter_map(|slot| Some((slot, slot.build(&images, window, cx)?)))
+            .collect();
+        note_painted(self.window, built.iter().map(|(slot, _)| *slot), cx);
+        built.into_iter().map(|(_, picture)| picture).collect()
     }
 
     fn paint(
@@ -498,6 +556,9 @@ impl Element for LayerElement {
         for (mask, picture) in pictures.iter_mut() {
             window.with_content_mask(Some(*mask), |window| picture.paint(window, cx));
         }
+        // Every prepaint of this draw (the late passes' too) ran before any paint: what was painted is whole now.
+        let painted = state(self.window, cx).painted.clone();
+        super::watching::observe(self.window, painted, window.is_visible(), cx);
     }
 }
 
@@ -588,9 +649,12 @@ impl Element for LatePass {
             return Vec::new();
         }
         let images = frame_images(window, cx);
-        todo.iter()
-            .filter_map(|slot| slot.build(&images, window, cx))
-            .collect()
+        let built: Vec<_> = todo
+            .iter()
+            .filter_map(|slot| Some((slot, slot.build(&images, window, cx)?)))
+            .collect();
+        note_painted(self.window, built.iter().map(|(slot, _)| *slot), cx);
+        built.into_iter().map(|(_, picture)| picture).collect()
     }
 
     fn paint(

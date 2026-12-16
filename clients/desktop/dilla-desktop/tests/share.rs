@@ -3111,3 +3111,157 @@ fn the_viewer_s_badge_reads(cx: &mut TestAppContext, tag: &'static str, late: bo
     );
     alice.quit();
 }
+
+/// Share quality badge Task 3 (wire 10, call state kind 2): alice shares a screen (in a `call-peer`, as
+/// [`a_share_reaches_the_viewer_at`]); bob watches it on his shell's stage, drawn by his window's video layer. Once his
+/// layer painted it for 2 s, his client tells the call (class 6), and alice reads "1 watching" on her share: bob.
+/// Bob's window is minimised: 2 s later he tells the call he watches nothing, and alice's count drops to 0.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_sharer_sees_who_watches_until_the_viewer_minimises(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::shell::{Clock, ShellView};
+    use gpui::AppContext as _;
+    let w = world("t-share-watching");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut alice = w.rt.block_on(async {
+        tokio::task::spawn_blocking(call_world::MediaPeer::build)
+            .await
+            .unwrap();
+        w.alice
+            .voice()
+            .join(w.voice)
+            .await
+            .unwrap()
+            .expect("alice joins");
+        let link = w
+            .alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .expect("a media link");
+        let url = w._host.rtc_url(&link.url);
+        let token = link.token.to_string();
+        let first = link.epochs.borrow().clone().expect("the join epoch");
+        tokio::task::spawn_blocking(move || {
+            let mut m = call_world::MediaPeer::listen(&url, &token);
+            m.epoch(&first);
+            m.next("connected", CALL_WAIT);
+            m
+        })
+        .await
+        .unwrap()
+    });
+    let alice_epoch = |w: &World| {
+        w.alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .and_then(|l| l.epochs.borrow().clone())
+    };
+    let mut keyed = alice_epoch(&w).map(|e| e.epoch);
+
+    // Bob's shell shows the voice channel's stage, under his window's video layer, and joins its call.
+    let bob_state = w.bob.state().borrow().clone();
+    let community = bob_state
+        .channel(w.voice)
+        .expect("the voice channel")
+        .community_id;
+    let (bob, voice_id) = (w.bob.clone(), w.voice);
+    let root = cx.add_window(move |window, cx| {
+        let shell = cx.new(|cx| {
+            ShellView::new(
+                bob_state,
+                Some(bob),
+                Some(voice_id),
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        let layer = cx.new(|cx| voice::layer::VideoLayer::new(window, cx));
+        ViewerRoot { shell, layer }
+    });
+    let wb = root.window_id();
+    let shell = root.update(cx, |r, _, _| r.shell.clone()).unwrap();
+    shell.update(cx, |s, cx| {
+        s.navigate(
+            dilla_desktop::router::Route::Channel {
+                community,
+                channel: Some(voice_id),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    cx.run_until_parked();
+    let bob_epoch =
+        w.rt.block_on(until(&w.bob, "bob is in the call", |s| {
+            s.voice.call.phase == CallPhase::In
+        }))
+        .voice
+        .call
+        .epoch
+        .expect("bob's epoch");
+    w.bob.voice().set_muted(true);
+    w.rt.block_on(until(&w.alice, "alice reaches bob's epoch", |s| {
+        s.voice.call.epoch.is_some_and(|e| e >= bob_epoch)
+    }));
+    if let Some(e) = alice_epoch(&w) {
+        keyed = Some(e.epoch);
+        alice.epoch(&e);
+    }
+    w.rt.block_on(
+        w.alice
+            .voice()
+            .set_share(dilla_client::state::voice::LocalShare {
+                camera: false,
+                screen: true,
+                screen_audio: false,
+            }),
+    )
+    .unwrap()
+    .expect("the instance gives alice a sharing slot");
+    alice.send("share counting 30");
+    let shared = alice.next("share", CALL_WAIT);
+    assert!(shared["error"].is_null(), "alice's share: {shared}");
+
+    let alice_device = w.alice.state().borrow().account.device_id.unwrap();
+    let bob_user = w.bob.state().borrow().account.user_id.unwrap();
+    let watching = |w: &World| {
+        let s = w.alice.state().borrow().clone();
+        voice::watching::watchers(&s, alice_device)
+    };
+    // The app's loop: the shell follows bob's state, the UI runs on real time.
+    let mut moved = Instant::now();
+    let mut run_until = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&World) -> bool| {
+        let deadline = Instant::now() + CALL_WAIT;
+        while !done(&w) {
+            if let Some(e) = alice_epoch(&w).filter(|e| Some(e.epoch) != keyed) {
+                keyed = Some(e.epoch);
+                alice.epoch(&e);
+            }
+            let nb = w.bob.state().borrow().clone();
+            shell.update(cx, |s, cx| s.set_state(nb, cx));
+            cx.run_until_parked();
+            cx.executor().advance_clock(moved.elapsed());
+            moved = Instant::now();
+            assert!(
+                Instant::now() < deadline,
+                "{what}: never; alice reads {:?}",
+                watching(&w).len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    run_until(cx, "alice reads 1 watching", &|w| {
+        watching(w) == vec![bob_user]
+    });
+    // Bob minimises his window: his layer's pictures are no longer on a screen.
+    cx.simulate_window_visibility_change(root.into(), gpui::WindowVisibility::Hidden);
+    run_until(cx, "alice reads 0 watching", &|w| watching(w).is_empty());
+    alice.quit();
+}

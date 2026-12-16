@@ -17,6 +17,7 @@ pub mod menu;
 pub mod panel;
 pub mod session;
 mod stage;
+pub mod watching;
 mod your_share;
 
 use std::collections::HashMap;
@@ -198,6 +199,8 @@ mod m {
     /// apart; each tool 28px; Grid 9px in, its 13px glyph 6px before the word; full screen's glyph 14px.
     pub const TOOLS_INSET: f32 = 10.0;
     pub const TOOLS_GAP: f32 = 4.0;
+    /// Share quality badge Task 3: a row of a share's watchers list, 2px over and under its 20px avatar.
+    pub const WATCHER_ROW_PAD_Y: f32 = 2.0;
     pub const TOOL: f32 = 28.0;
     pub const GRID_TOOL_PAD_X: f32 = 9.0;
     pub const GRID_TOOL_GAP: f32 = 6.0;
@@ -351,6 +354,14 @@ pub struct VoiceUi {
     stage_focus: Option<FocusHandle>,
     /// #37: the Tab stop of Add sound on the own share tile's caption.
     add_sound_focus: Option<FocusHandle>,
+    /// Share quality badge Task 3: each share's watch count's Tab stop (its keyboard focus lists the watchers).
+    watch_focus: HashMap<DeviceId, FocusHandle>,
+    /// The share whose watch count holds the keyboard focus, as of the stage's last draw.
+    watch_focused: Option<DeviceId>,
+    /// The watchers each share shows, and when that last changed ([`watch_focus_handles`]).
+    watch_shown: HashMap<DeviceId, (Vec<UserId>, std::time::Instant)>,
+    /// The redraw that shows a held watchers change.
+    watch_refresh: Option<gpui::Task<()>>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
     /// "Your share" (share flow, 2026-12-16): the live share's popover is open, above the call bar's Share control or
     /// the voice panel's share button. It closes when the share ends.
@@ -485,6 +496,11 @@ struct Sim {
     /// A share's quality badge, held still (`voice-sim quality <person> <setting>[/<live>]`, share quality badge Task 2):
     /// the simulated pictures come from no feed, which would measure them.
     badges: HashMap<StreamKey, frames::ShareBadge>,
+    /// Who watches whose share: (watcher, their device, the sharer's device) (`voice-sim watching <person> <sharer>`,
+    /// share quality badge Task 3).
+    watching: Vec<(UserId, DeviceId, DeviceId)>,
+    /// The share whose watchers list is held open (`voice-sim watchers-open <sharer>`).
+    watchers_open: Option<DeviceId>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -497,6 +513,7 @@ impl Sim {
             && !self.own_share
             && self.phase.is_none()
             && self.link.is_none()
+            && self.watching.is_empty()
     }
 
     /// `state` with the simulated devices in the call's roster, SFU room, verified set and screen streams, and the
@@ -525,6 +542,18 @@ impl Sim {
         }
         s.voice.verified_peers.extend(self.verified.iter().copied());
         s.voice.screen_streams.extend(self.screens.iter().copied());
+        for (user, device, share) in &self.watching {
+            s.voice
+                .watching
+                .entry(*device)
+                .or_insert_with(|| dilla_client::state::voice::WatchedSet {
+                    user: *user,
+                    streams: std::collections::BTreeSet::new(),
+                    seq: 1,
+                })
+                .streams
+                .insert(*share);
+        }
         s.voice.share.screen |= self.own_share;
         if let Some(phase) = self.phase {
             s.voice.call.phase = phase;
@@ -1182,6 +1211,11 @@ impl VoiceUi {
         self.add_sound_focus.clone()
     }
 
+    /// Share quality badge Task 3: the watch count's focus handle on the share of `device`, once the stage drew it.
+    pub fn watch_focus(&self, device: DeviceId) -> Option<FocusHandle> {
+        self.watch_focus.get(&device).cloned()
+    }
+
     /// The call bar's Share label and its arrow, once the stage drew.
     pub fn share_bar_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
         self.share_bar_focus.clone()
@@ -1202,6 +1236,12 @@ impl VoiceUi {
     #[cfg(feature = "test-hooks")]
     pub fn set_test_videos(&mut self, videos: RemoteVideos) {
         self.test_feed.set_remote(&videos);
+    }
+
+    /// Test hook: [`Self::set_test_videos`] as they land at `now` (a fake clock drives the badges' once-a-second measure).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_videos_at(&mut self, videos: RemoteVideos, now: std::time::Instant) {
+        self.test_feed.set_remote_at(&videos, now);
     }
 
     /// Test hook: what this device sends ([`session::MediaSession::local_videos`]), while this window has no media session.
@@ -1288,6 +1328,26 @@ fn sim_badge(spec: &str) -> Option<frames::ShareBadge> {
     })
 }
 
+/// The person in a call named `person` (a name or a username), as `voice-sim` finds them.
+#[cfg(feature = "test-hooks")]
+fn sim_person(state: &AppState, person: &str) -> Option<(UserId, DeviceId)> {
+    state
+        .voice
+        .calls
+        .iter()
+        .flat_map(|(ch, c)| c.participants.iter().map(move |p| (*ch, p)))
+        .find(|(ch, p)| {
+            let name = name_of(state, state.channel(*ch), p.user_id);
+            name.eq_ignore_ascii_case(person)
+                || state
+                    .members
+                    .values()
+                    .flatten()
+                    .any(|m| m.user_id == p.user_id && m.username.eq_ignore_ascii_case(person))
+        })
+        .map(|(_, p)| (p.user_id, p.device_id))
+}
+
 /// The colour bars of `voice-sim`'s test pattern: eight vertical bars over a grey ramp, 320x180, as a frame gpui draws.
 #[cfg(feature = "test-hooks")]
 fn test_pattern_image() -> Arc<RenderImage> {
@@ -1371,6 +1431,21 @@ pub fn simulate(
         ui.take_state(next);
         // The layer draws the badge with the picture.
         layer::redraw(window, cx);
+        return Ok(());
+    }
+    if what == "watching" || what == "watchers-open" {
+        // Who watches a share: `voice-sim watching <person> <sharer>`; its list held open: `voice-sim watchers-open
+        // <sharer>` (share quality badge Task 3).
+        if what == "watchers-open" {
+            ui.sim.watchers_open = Some(found);
+        } else {
+            let sharer = pattern
+                .and_then(|p| sim_person(&state, p))
+                .ok_or_else(|| "`voice-sim watching <person> <sharer>`".to_owned())?;
+            ui.sim.watching.push((user, found, sharer.1));
+        }
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
         return Ok(());
     }
     if what == "share" && pattern == Some("test-pattern") {
@@ -4206,6 +4281,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         let handle = cx.focus_handle().tab_stop(true);
         ui_mut(w, cx).add_sound_focus = Some(handle);
     }
+    watch_focus_handles(window, cx);
     // Add sound notes where it is as it is drawn again.
     ui_mut(w, cx).add_sound_at = None;
     let images = refresh_images(window, cx);
@@ -4828,13 +4904,19 @@ fn tile(
     let own_share = k.screen && own_device(state) == Some(k.device);
     // A share tile's accessible name says its quality badge ("Ada’s screen, 1080p 60 frames per second"), as of this
     // draw: the badge itself is drawn by the window's video layer and is no node of its own.
+    // Share quality badge Task 3: who watches the share (as the stage shows it), counted in its name too.
+    let watchers = if k.screen {
+        shown_watchers(win, k.device, cx)
+    } else {
+        Vec::new()
+    };
     let screen_name = k.screen.then(|| {
         let screen = if own_share {
             t("callStage.screenYours").to_owned()
         } else {
             tf("stage.screen", &[("name", &name)])
         };
-        badge::tile_name(screen, win, &stream, cx)
+        watching_name(badge::tile_name(screen, win, &stream, cx), watchers.len())
     });
     let hint = hint.filter(|_| own_share);
     // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
@@ -4896,27 +4978,59 @@ fn tile(
         ))
         .into_any_element()
     };
-    // Share quality badge Task 2: a share's badge, in the caption's chip, in the corner the stat had (the top right; the
-    // focused tile's bottom right, under its tools), 8px in as the caption is.
+    // Share quality badge Task 2: a share's badge, in the caption's chip, in the corner the stat had: the top right, 8px
+    // in as the caption is; the focused tile's bottom right, under its tools, 10px in as they are. Task 3: the watch
+    // count sits at the row's outer end (drawn over the picture by the shell); the layer leaves its room beside the badge.
     let badge_id = format!("voice-tile-{}-screen-badge", k.device.hex());
+    let watch_room = watchers.len();
     let badge_at = move |text: String| {
-        let at = div().absolute();
+        // The row spans the tile inside its insets, the badge at its right end: in a narrow tile the badge is cut there.
+        let at = div().absolute().flex().justify_end();
         let (at, look) = if is_focused {
             (
                 at.bottom(px(m::TOOLS_INSET - edge))
-                    .right(px(m::TOOLS_INSET - edge)),
+                    .right(px(m::TOOLS_INSET - edge))
+                    .left(px(m::TOOLS_INSET - edge)),
                 BadgeLook::Focused,
             )
         } else {
             (
                 at.top(px(m::CAPTION_INSET - edge))
-                    .right(px(m::CAPTION_INSET - edge)),
+                    .right(px(m::CAPTION_INSET - edge))
+                    .left(px(m::CAPTION_INSET - edge)),
                 BadgeLook::Tile,
             )
         };
-        at.child(ShareBadgePill::new(badge_id.clone(), text, look))
-            .into_any_element()
+        at.child(watch_row(
+            ShareBadgePill::new(badge_id.clone(), text, look),
+            watch_room,
+            look,
+        ))
+        .into_any_element()
     };
+    let (watch_look, watch_top, watch_inset) = if is_focused {
+        (BadgeLook::Focused, false, m::TOOLS_INSET - edge)
+    } else {
+        (BadgeLook::Tile, true, m::CAPTION_INSET - edge)
+    };
+    let watch = watch_pill(
+        state,
+        Some(channel),
+        (k.device, &format!("voice-tile-{}-screen", k.device.hex())),
+        &watchers,
+        (
+            watch_look,
+            watch_top,
+            watch_inset,
+            if full {
+                layer::late::FULL_SCREEN + 1
+            } else {
+                2
+            },
+        ),
+        win,
+        cx,
+    );
     // With the window's video layer, what sits in a picture's corner (a share's badge, which changes once a second at
     // most, and the own tile's codec) is drawn with the picture, by the layer: neither a frame nor a badge change redraws
     // the stage. A share's badge is drawn with its picture in place too (no badge without a picture).
@@ -5215,6 +5329,9 @@ fn tile(
                 over,
             ))
         })
+        .when_some(watch, |d, watch| {
+            d.child(layer::overlay_at(watch, layered, over))
+        })
         .children(probe)
         .into_any_element()
 }
@@ -5423,6 +5540,7 @@ pub fn dm_call_box(channel: &Channel, window: &mut Window, cx: &mut App) -> Opti
     }
     let images = refresh_images(window, cx);
     let sound = screen_sound_of(w, cx);
+    watch_focus_handles(window, cx);
     // Before the grid's first layout its width is not measured yet: the window's width less the rail, the default
     // sidebar and the stage's padding stands in, so the first frame does not draw one tall column (review minor).
     let grid_w = match ui_of(w, cx).map_or(0.0, |u| u.dm_grid_w) {
@@ -5785,10 +5903,30 @@ fn card(
     let media_selector = format!("{id}-media");
     let badge_id = format!("{id}-badge");
     let badge_key = k.screen.then(|| stream.clone());
-    // A share card's accessible name says its quality badge, as of this draw (the badge is no node of its own).
-    let screen_name = k
-        .screen
-        .then(|| badge::tile_name(title_name.clone(), win, &stream, cx));
+    let watchers = if k.screen {
+        shown_watchers(win, k.device, cx)
+    } else {
+        Vec::new()
+    };
+    let watch_room = watchers.len();
+    // A share card's accessible name says its quality badge, as of this draw (the badge is no node of its own), and how
+    // many watch it.
+    let screen_name = k.screen.then(|| {
+        watching_name(
+            badge::tile_name(title_name.clone(), win, &stream, cx),
+            watchers.len(),
+        )
+    });
+    let watch = watch_pill(
+        state,
+        None,
+        (k.device, &id),
+        &watchers,
+        (BadgeLook::Tile, true, m::CAPTION_INSET, 2),
+        win,
+        cx,
+    );
+    let layered = layer::active(win, cx);
     div()
         .id(ElementId::Name(id.into()))
         .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
@@ -5813,6 +5951,7 @@ fn card(
                 .rounded(radius::MD)
                 .overflow_hidden()
                 .bg(color::BG)
+                .relative()
                 // Share quality badge Task 2: a share's badge sits over its picture's top right, 8px in, drawn with the
                 // picture by the window's video layer (a badge change redraws the layer alone).
                 .child(layer::slot(
@@ -5831,11 +5970,18 @@ fn card(
                                     .map(|text| {
                                         div()
                                             .absolute()
+                                            .flex()
+                                            .justify_end()
                                             .top(px(m::CAPTION_INSET))
                                             .right(px(m::CAPTION_INSET))
-                                            .child(ShareBadgePill::new(
-                                                badge_id.clone(),
-                                                text,
+                                            .left(px(m::CAPTION_INSET))
+                                            .child(watch_row(
+                                                ShareBadgePill::new(
+                                                    badge_id.clone(),
+                                                    text,
+                                                    BadgeLook::Tile,
+                                                ),
+                                                watch_room,
                                                 BadgeLook::Tile,
                                             ))
                                     }),
@@ -5843,9 +5989,234 @@ fn card(
                             .into_any_element()
                     }),
                 ))
+                .when_some(watch, |d, watch| d.child(layer::overlay(watch, layered)))
         }))
         .child(caption)
         .into_any_element()
+}
+
+/// A share tile's accessible name with how many watch it ("{screen}, 3 watching"); unchanged while nobody does.
+fn watching_name(screen: String, count: usize) -> String {
+    if count == 0 {
+        return screen;
+    }
+    tf(
+        "callStage.tile.screenWatching",
+        &[
+            ("screen", &screen),
+            (
+                "watching",
+                &tf(
+                    "callStage.watching.spoken",
+                    &[("count", &count.to_string())],
+                ),
+            ),
+        ],
+    )
+}
+
+/// The badge's row as the video layer draws it: the badge, then (while `count` people watch) the room the watch count
+/// takes, which the shell draws over the picture there ([`watch_pill`]).
+fn watch_row(badge: ShareBadgePill, count: usize, look: BadgeLook) -> Div {
+    use dilla_desktop_ui::components::share_badge::{WATCH_GAP, WatchCount};
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap(px(WATCH_GAP))
+        .child(badge)
+        .when(count > 0, |d| {
+            d.child(WatchCount::new("", count, look).ghost())
+        })
+}
+
+/// Share quality badge Task 3: a watch count's Tab stop for each share in the call (one that ended goes with it).
+fn watch_focus_handles(window: &Window, cx: &mut App) {
+    let w = wid(window);
+    let Some(shares) = ui_of(w, cx).map(|u| u.state.voice.screen_streams.clone()) else {
+        return;
+    };
+    let missing: Vec<DeviceId> = {
+        let ui = ui_mut(w, cx);
+        ui.watch_focus.retain(|d, _| shares.contains(d));
+        shares
+            .iter()
+            .filter(|d| !ui.watch_focus.contains_key(d))
+            .copied()
+            .collect()
+    };
+    for d in missing {
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).watch_focus.insert(d, handle);
+    }
+    let ui = ui_mut(w, cx);
+    ui.watch_focused = ui
+        .watch_focus
+        .iter()
+        .find(|(_, h)| h.is_focused(window))
+        .map(|(d, _)| *d);
+    // The watchers each share shows: a change is shown at once after a quiet [`watching::STEADY`], else held until
+    // then (a count, and the tile's accessible name with it, changes at most once every 2 s).
+    let now = cx.background_executor().now();
+    let ui = ui_mut(w, cx);
+    ui.watch_shown.retain(|d, _| shares.contains(d));
+    // `voice-sim watching` (a screenshot's state) is shown at once.
+    #[cfg(feature = "test-hooks")]
+    let sim_unheld = !ui.sim.watching.is_empty();
+    #[cfg(not(feature = "test-hooks"))]
+    let sim_unheld = false;
+    let mut due: Option<std::time::Instant> = None;
+    for d in &shares {
+        let list = watching::watchers(&ui.state, *d);
+        match ui.watch_shown.get_mut(d) {
+            None => {
+                ui.watch_shown.insert(*d, (list, now));
+            }
+            Some((shown, at)) if *shown != list => {
+                let free = *at + watching::STEADY;
+                if now >= free || sim_unheld {
+                    *shown = list;
+                    *at = now;
+                } else {
+                    due = Some(due.map_or(free, |t| t.min(free)));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(due) = due else {
+        ui.watch_refresh = None;
+        return;
+    };
+    let wait = due.saturating_duration_since(now);
+    let handle = window.window_handle();
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        let _ = handle.update(cx, |_, window, _| window.refresh());
+    });
+    ui_mut(w, cx).watch_refresh = Some(task);
+}
+
+/// The watchers the share of `device` shows now (held as [`watch_focus_handles`] holds them).
+fn shown_watchers(win: WindowId, device: DeviceId, cx: &App) -> Vec<UserId> {
+    ui_of(win, cx)
+        .and_then(|u| u.watch_shown.get(&device))
+        .map(|(list, _)| list.clone())
+        .unwrap_or_default()
+}
+
+/// Share quality badge Task 3: the count of people watching the share of `device` (the sharer never counts), an eye and
+/// a number in the badge's chip, at the tile's top right (`top`; else its bottom right) `inset` in: one Tab stop whose
+/// keyboard focus (or the pointer resting on it) lists the watchers, [`watching::MAX_ROWS`] of them, then "+N more".
+/// `None` while nobody watches. Its tooltip is drawn at `priority` (over a full-screen view).
+fn watch_pill(
+    state: &AppState,
+    channel: Option<&Channel>,
+    (device, prefix): (DeviceId, &str),
+    watchers: &[UserId],
+    (look, top, inset, priority): (BadgeLook, bool, f32, usize),
+    win: WindowId,
+    cx: &App,
+) -> Option<AnyElement> {
+    use dilla_desktop_ui::components::share_badge::WatchCount;
+    use dilla_desktop_ui::components::tooltip::WithTooltip;
+    if watchers.is_empty() {
+        return None;
+    }
+    let count = watchers.len();
+    let spoken = tf(
+        "callStage.watching.spoken",
+        &[("count", &count.to_string())],
+    );
+    let handle = ui_of(win, cx).and_then(|u| u.watch_focus(device));
+    let rows =
+        watchers
+            .iter()
+            .take(watching::MAX_ROWS)
+            .enumerate()
+            .map(|(i, user)| {
+                let name = match channel {
+                    Some(c) => name_of(state, Some(c), *user),
+                    None => dm_name_of(state, *user),
+                };
+                let bot = is_bot(state, channel, *user);
+                let row_selector = format!("{prefix}-watchers-row-{i}");
+                div()
+                    .debug_selector(move || row_selector.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(m::CAPTION_GAP))
+                    .py(px(m::WATCHER_ROW_PAD_Y))
+                    .child(
+                        Avatar::new(
+                            ElementId::Name(format!("{prefix}-watcher-{i}").into()),
+                            name.clone(),
+                        )
+                        .size(AvatarSize::Sm)
+                        .picture(crate::screens::avatars::person_picture(
+                            win,
+                            *user,
+                            bot,
+                            FetchPriority::Call,
+                            cx,
+                        ))
+                        .shape(if bot {
+                            AvatarShape::Bot
+                        } else {
+                            AvatarShape::Circle
+                        }),
+                    )
+                    .child(div().min_w_0().overflow_hidden().child(
+                        line(name, text::XS, line_height(text::XS, 1.3), color::FG).ellipsis(),
+                    ))
+            })
+            .collect::<Vec<_>>();
+    let more = (count > watching::MAX_ROWS).then(|| {
+        let more_selector = format!("{prefix}-watchers-more");
+        div()
+            .debug_selector(move || more_selector.clone())
+            .py(px(m::WATCHER_ROW_PAD_Y))
+            .child(line(
+                tf(
+                    "callStage.watching.more",
+                    &[("count", &(count - watching::MAX_ROWS).to_string())],
+                ),
+                text::XS,
+                line_height(text::XS, 1.3),
+                color::FG_2,
+            ))
+    });
+    let list = div().flex().flex_col().children(rows).children(more);
+    let pill_id = format!("{prefix}-watching");
+    let focused = ui_of(win, cx).is_some_and(|u| u.watch_focused == Some(device));
+    #[cfg(feature = "test-hooks")]
+    let held_open = ui_of(win, cx).is_some_and(|u| u.sim.watchers_open == Some(device));
+    #[cfg(not(feature = "test-hooks"))]
+    let held_open = false;
+    let control = div()
+        .id(ElementId::Name(format!("{pill_id}-control").into()))
+        .a11y(Role::Button, spoken)
+        .rounded(radius::ROW)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .when_some(handle, |d, h| d.track_focus(&h))
+        .child(WatchCount::new(pill_id.clone(), count, look));
+    let tip = WithTooltip::new(
+        ElementId::Name(format!("{pill_id}-tip").into()),
+        "",
+        &[],
+        control,
+    )
+    .content(list)
+    .priority(priority)
+    .focus(focused)
+    .open(held_open);
+    let at = div().absolute().right(px(inset));
+    let at = if top {
+        at.top(px(inset))
+    } else {
+        at.bottom(px(inset))
+    };
+    Some(at.child(tip).into_any_element())
 }
 
 /// A stage tile's video, filling the tile inside its `edge` (a border of 1 or 2px). It carries the tile's rounded corners

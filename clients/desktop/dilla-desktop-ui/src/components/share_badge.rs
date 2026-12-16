@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::text::{line, root_line_height};
 use crate::tokens::{color, font, radius, text};
+use crate::{Icon, IconName};
 
 /// The tile a badge sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,9 +71,12 @@ impl RenderOnce for ShareBadge {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let c = chip(self.look);
         let selector = self.id;
+        // In a narrow tile (a film-strip tile, a DM card) the badge shrinks to the room it is given: its words are cut
+        // at their end, so the setting stays and "· now …" goes first.
         div()
             .debug_selector(move || selector.clone())
-            .flex_none()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .h(px(c.h))
@@ -80,16 +84,142 @@ impl RenderOnce for ShareBadge {
             .rounded(c.radius)
             .bg(c.scrim)
             .child(
-                line(self.text, c.size, root_line_height(c.size), color::FG_2)
-                    .weight(font::WEIGHT_BODY),
+                div().min_w_0().overflow_hidden().child(
+                    line(self.text, c.size, root_line_height(c.size), color::FG_2)
+                        .weight(font::WEIGHT_BODY)
+                        .ellipsis(),
+                ),
+            )
+    }
+}
+
+/// The eye's size in a [`WatchCount`]: the caption's glyph (CallTile.css's 12px), 13px on the focused tile's chip.
+fn eye(look: BadgeLook) -> f32 {
+    match look {
+        BadgeLook::Tile => 12.0,
+        BadgeLook::Focused => 13.0,
+    }
+}
+
+/// The gap between the eye and its count, and between a [`WatchCount`] and the badge beside it.
+pub const WATCH_GAP: f32 = 4.0;
+
+/// `WatchCount`: how many people watch a screen share (share quality badge Task 3), an eye and the count in the badge's
+/// chip ([`ShareBadge`]'s, beside it). It has no colour of its own. A ghost ([`WatchCount::ghost`]) is laid out but not
+/// painted: the room the drawn count takes, kept where the count itself is drawn by another layer.
+#[derive(IntoElement)]
+pub struct WatchCount {
+    id: String,
+    count: usize,
+    look: BadgeLook,
+    ghost: bool,
+}
+
+impl WatchCount {
+    pub fn new(id: impl Into<String>, count: usize, look: BadgeLook) -> Self {
+        Self {
+            id: id.into(),
+            count,
+            look,
+            ghost: false,
+        }
+    }
+
+    /// Laid out, never painted.
+    pub fn ghost(mut self) -> Self {
+        self.ghost = true;
+        self
+    }
+}
+
+impl RenderOnce for WatchCount {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let c = chip(self.look);
+        let selector = self.id;
+        let root = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(WATCH_GAP))
+            .h(px(c.h))
+            .px(px(c.pad_x))
+            .rounded(c.radius);
+        if self.ghost {
+            return root.child(div().size(px(eye(self.look)))).child(
+                line(
+                    self.count.to_string(),
+                    c.size,
+                    root_line_height(c.size),
+                    gpui::transparent_black(),
+                )
+                .weight(font::WEIGHT_BODY),
+            );
+        }
+        root.debug_selector(move || selector.clone())
+            .bg(c.scrim)
+            .child(
+                Icon::new(IconName::Eye)
+                    .size(px(eye(self.look)))
+                    .color(color::FG_2),
+            )
+            .child(
+                line(
+                    self.count.to_string(),
+                    c.size,
+                    root_line_height(c.size),
+                    color::FG_2,
+                )
+                .weight(font::WEIGHT_BODY),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BadgeLook, chip};
+    use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
+
+    use super::{BadgeLook, ShareBadge, chip, eye};
     use crate::tokens::color;
+
+    /// Task 2 follow-up: a badge in a narrow row (a film-strip tile, a DM card) keeps inside it, its words cut; in a
+    /// wide one it takes its words' width.
+    #[gpui::test]
+    fn a_badge_keeps_inside_a_narrow_tile(cx: &mut gpui::TestAppContext) {
+        struct Host(f32);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .p(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .w(px(self.0))
+                            .child(ShareBadge::new(
+                                "badge",
+                                "1080p60 · now 720p15",
+                                BadgeLook::Tile,
+                            )),
+                    )
+            }
+        }
+        let width = |cx: &mut gpui::TestAppContext, row: f32| {
+            let (_, vcx) = cx.add_window_view(move |_, _| Host(row));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            f32::from(vcx.debug_bounds("badge").expect("the badge").size.width)
+        };
+        let wide = width(cx, 400.0);
+        assert!(wide > 80.0 && wide < 400.0, "its words' width: {wide}");
+        assert_eq!(width(cx, 80.0), 80.0, "cut to the row");
+    }
+
+    /// The watch count takes the badge's chip, and the caption's glyph size.
+    #[test]
+    fn the_watch_count_is_the_badges_chip() {
+        assert_eq!(eye(BadgeLook::Tile), 12.0);
+        assert_eq!(eye(BadgeLook::Focused), 13.0);
+    }
 
     /// The badge takes the caption's chip: no colour of its own.
     #[test]

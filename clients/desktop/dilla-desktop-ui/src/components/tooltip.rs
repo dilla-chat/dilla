@@ -87,6 +87,26 @@ fn tip_box(label: SharedString, chord: &str) -> Div {
     root
 }
 
+/// The tooltip's own box (fill, edge, radius, shadow, `.d-tooltip`'s 4px 8px) around `content`: a tooltip that lists
+/// (a share's watchers, [`WithTooltip::content`]).
+fn content_box(content: AnyElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(320.0))
+        .px(px(TIP_PAD_X))
+        .py(px(TIP_PAD_Y))
+        .bg(color::SURFACE_2)
+        .border_1()
+        .border_color(color::LINE_STRONG)
+        .rounded(radius::MD)
+        .shadow(shadow_1())
+        .child(content)
+}
+
+/// The draw priority a tooltip's box takes by default: over the stage's tiles and their overlays.
+pub const TIP_PRIORITY: usize = 2;
+
 /// The details tooltip's width (voice panel spec, "Connection details": "the existing `Tooltip`, 200px wide").
 pub const DETAILS_W: f32 = 200.0;
 /// The tooltip box's side and top/bottom padding (`.d-tooltip`: 4px 8px) and its 16px lines.
@@ -197,10 +217,16 @@ pub struct WithTooltip {
     child: AnyElement,
     /// The details rows ([`WithTooltip::rows`]): drawn in place of the label.
     rows: Option<Vec<(SharedString, SharedString)>>,
+    /// What the box holds in place of the label ([`WithTooltip::content`]).
+    content: Option<AnyElement>,
     /// Whether the control holds the focus ([`WithTooltip::focus`]); `None`: the focus shows no tooltip.
     focused: Option<bool>,
     /// The wrapper fills a flex row and may shrink below its content ([`WithTooltip::fill`]).
     fill: bool,
+    /// The box's draw priority ([`TIP_PRIORITY`] unless set).
+    priority: usize,
+    /// Held shown ([`WithTooltip::open`]).
+    open: bool,
 }
 
 impl WithTooltip {
@@ -218,9 +244,31 @@ impl WithTooltip {
             delay: SHOW_DELAY,
             child: child.into_any_element(),
             rows: None,
+            content: None,
             focused: None,
             fill: false,
+            priority: TIP_PRIORITY,
+            open: false,
         }
+    }
+
+    /// The tooltip's box holds `content` in place of the label (a list: a share's watchers), in the tooltip's own fill,
+    /// edge, radius and shadow.
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// The tooltip is held shown (`open`), whatever the pointer and the focus do (a screenshot's state).
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// The box's draw priority: over what the control sits in (a full-screen view draws at its own, higher one).
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
     }
 
     /// A details tooltip: a [`DETAILS_W`]-wide box with one row per `(label, value)` in place of the label (the voice
@@ -269,7 +317,7 @@ impl RenderOnce for WithTooltip {
             (st, shown)
         });
         let focus_shown = focus_tip.as_ref().is_some_and(|(_, shown)| *shown);
-        let shown = state.read(cx).shown || focus_shown;
+        let shown = self.open || state.read(cx).shown || focus_shown;
         let (on_hover, on_press) = (state.clone(), state);
         let delay = self.delay;
         let mut root = div()
@@ -325,13 +373,15 @@ impl RenderOnce for WithTooltip {
             });
         }
         if shown {
-            let tip = match &self.rows {
-                Some(rows) => details_box(rows),
-                None => tip_box(self.label, &self.chord),
+            let tip = match (self.content, &self.rows) {
+                (Some(content), _) => content_box(content),
+                (None, Some(rows)) => details_box(rows),
+                (None, None) => tip_box(self.label, &self.chord),
             };
             root = root.child(TipLayer {
                 tip: Some(fade(tip, fade_id, cx)),
                 placement: self.placement,
+                priority: self.priority,
             });
         }
         root
@@ -343,6 +393,7 @@ impl RenderOnce for WithTooltip {
 struct TipLayer {
     tip: Option<AnyElement>,
     placement: Placement,
+    priority: usize,
 }
 
 /// A layer that draws `tip` above its parent (the parent is positioned), placed as [`place`] places a tooltip: the tooltip
@@ -351,6 +402,7 @@ pub(crate) fn tip_layer(tip: impl IntoElement, placement: Placement) -> impl Int
     TipLayer {
         tip: Some(tip.into_any_element()),
         placement,
+        priority: TIP_PRIORITY,
     }
 }
 
@@ -403,7 +455,7 @@ impl Element for TipLayer {
         };
         let size = tip.layout_as_root(AvailableSpace::min_size(), window, cx);
         let origin = place(bounds, size, window.viewport_size(), self.placement);
-        window.defer_draw(tip, origin, 2, None);
+        window.defer_draw(tip, origin, self.priority, None);
     }
 
     fn paint(

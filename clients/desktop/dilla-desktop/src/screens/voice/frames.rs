@@ -153,6 +153,8 @@ struct Slots {
     /// share runs).
     own_options: Option<ShareOptions>,
     own_height: Option<u32>,
+    /// The remote screen streams whose badge read lower at the last badge change ([`FrameFeed::name_changes`]).
+    lowered: std::collections::HashSet<StreamKey>,
 }
 
 /// The newest frames of a window's call and their images, and the wake its repaint loop waits on. Frames come from the
@@ -173,6 +175,9 @@ pub struct FrameFeed {
     /// Moves when a badge changes ([`FrameFeed::badge_changes`]): at most once a second for the live values, never per
     /// frame.
     badges: watch::Sender<u64>,
+    /// Moves when a remote share's badge starts or stops reading lower ([`FrameFeed::name_changes`]): what its tile's
+    /// accessible name says ("…, now 720p 30") changes then; never for a live value alone.
+    names: watch::Sender<u64>,
     /// A ticker runs ([`FrameFeed::badge_changes`]): it measures the streams once a second while a badge is observed,
     /// so a share that stops sending frames reads lower.
     ticking: AtomicBool,
@@ -205,8 +210,35 @@ impl FrameFeed {
             built: AtomicU64::new(0),
             wake: Notify::new(),
             badges: watch::Sender::new(0),
+            names: watch::Sender::new(0),
             ticking: AtomicBool::new(false),
         }
+    }
+
+    /// A badge changed: [`Self::badge_changes`] moves, and [`Self::name_changes`] too when a share's `lower` flipped.
+    fn badges_moved(&self) {
+        self.badges.send_modify(|n| *n += 1);
+        let flipped = {
+            let mut s = self.lock();
+            let lowered: std::collections::HashSet<StreamKey> = s
+                .samplers
+                .iter()
+                .filter(|(_, x)| x.badge.lower)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let flipped = lowered != s.lowered;
+            s.lowered = lowered;
+            flipped
+        };
+        if flipped {
+            self.names.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// A counter that moves when a remote share's badge starts or stops reading lower: the share tile's accessible name
+    /// changes then, so the stage that names it draws again (never once a second for a live value).
+    pub fn name_changes(&self) -> watch::Receiver<u64> {
+        self.names.subscribe()
     }
 
     /// The remote streams now. A stream that went loses its image at once; a new frame is built while it is wanted.
@@ -216,7 +248,7 @@ impl FrameFeed {
 
     /// [`Self::set_remote`] at `now`: the screen streams' live quality is measured here, as their frames land (a
     /// counter and a time per frame; the badges move once a second at most).
-    pub(super) fn set_remote_at(self: &Arc<Self>, next: &RemoteVideos, now: Instant) {
+    pub(crate) fn set_remote_at(self: &Arc<Self>, next: &RemoteVideos, now: Instant) {
         let (gone, badges_moved) = {
             let mut s = self.lock();
             s.remote = next.clone();
@@ -226,7 +258,7 @@ impl FrameFeed {
             (s.images.remote.len() != before, moved)
         };
         if badges_moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
         self.landed(gone);
     }
@@ -245,7 +277,7 @@ impl FrameFeed {
             (s.images.local.len() != before, moved)
         };
         if own_moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
         self.landed(gone);
     }
@@ -263,7 +295,7 @@ impl FrameFeed {
             s.sampled_at = None;
             s.own_height = None;
         }
-        self.badges.send_modify(|n| *n += 1);
+        self.badges_moved();
         self.bump();
     }
 
@@ -346,7 +378,7 @@ impl FrameFeed {
             measure_due(&mut s, now)
         };
         if moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
     }
 
@@ -394,7 +426,7 @@ impl FrameFeed {
             moved
         };
         if moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
     }
 
@@ -407,7 +439,7 @@ impl FrameFeed {
             moved
         };
         if moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
     }
 
@@ -417,7 +449,7 @@ impl FrameFeed {
     pub fn set_share_setting(&self, key: &StreamKey, setting: Option<ShareQuality>) {
         let moved = put_setting(&mut self.lock(), key, setting);
         if moved {
-            self.badges.send_modify(|n| *n += 1);
+            self.badges_moved();
         }
     }
 

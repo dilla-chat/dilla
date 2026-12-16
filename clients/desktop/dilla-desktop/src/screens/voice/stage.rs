@@ -180,7 +180,8 @@ pub(super) fn layer_images(
 }
 
 /// The streams a stage shows a picture of: one that comes or goes redraws the stage (its tile gains or loses its
-/// picture). Their stats are drawn by the video layer with the pictures ([`super::layer`]).
+/// picture). What sits in a picture's corner (the own tile's codec, a share's quality badge) is drawn by the video layer
+/// with the picture ([`super::layer`]).
 pub(super) fn facts_now(window: WindowId, cx: &App) -> Vec<StreamKey> {
     let Some(ui) = ui_of(window, cx) else {
         return Vec::new();
