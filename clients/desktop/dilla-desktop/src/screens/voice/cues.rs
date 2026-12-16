@@ -10,6 +10,9 @@
 //! - Nothing plays while deafened or with the "Join and leave sounds" switch off; the baseline still moves on, so a
 //!   change made meanwhile does not tick later.
 //! - One change plays at most one join tick and one leave tick, however many devices it moves.
+//! - A device that stays in the call and starts or stops sharing its screen or its camera plays `ShareOn`, `ShareOff`,
+//!   `CameraOn` or `CameraOff` (once per kind per change, the own device's too). What is already on at the baseline
+//!   plays nothing; neither does a device that joins with it on.
 //!
 //! The decision is pure ([`voice_cues`]); `ring::effects::watch_instance` calls it on every state of a running client,
 //! window or not, and plays what it returns (`voice_settings::sounds::play`).
@@ -17,10 +20,18 @@
 use std::collections::BTreeMap;
 
 use dilla_client::calls::CallPhase;
-use dilla_client::state::voice::VoiceState;
+use dilla_client::state::voice::{VoiceState, flags};
 use dilla_client::state::{ChannelId, DeviceId, UserId};
 
 use crate::screens::voice_settings::sounds::SoundKind;
+
+/// What a device showed of itself in the last look: whose it is and whether it shares its screen or its camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    user: UserId,
+    share: bool,
+    camera: bool,
+}
 
 /// What the last change showed of the own call (useSounds.tsx `known`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,7 +39,7 @@ pub struct CueState {
     /// The channel of the call this device is in, `None` outside one.
     call: Option<ChannelId>,
     /// That call's devices and their users; `None` until the first look after joining.
-    devices: Option<BTreeMap<DeviceId, UserId>>,
+    devices: Option<BTreeMap<DeviceId, Seen>>,
     /// The channel this device has joined and not yet left (T16): only the first `In` of a stay sounds, and only an
     /// `Idle` that is not a move ends it.
     joined: Option<ChannelId>,
@@ -49,11 +60,20 @@ pub fn voice_cues(
         .call
         .channel
         .filter(|_| voice.call.phase == CallPhase::In);
-    let devices: Option<BTreeMap<DeviceId, UserId>> =
+    let devices: Option<BTreeMap<DeviceId, Seen>> =
         call.and_then(|c| voice.calls.get(&c)).map(|room| {
             room.participants
                 .iter()
-                .map(|p| (p.device_id, p.user_id))
+                .map(|p| {
+                    (
+                        p.device_id,
+                        Seen {
+                            user: p.user_id,
+                            share: p.flags & flags::SCREEN != 0,
+                            camera: p.flags & flags::VIDEO != 0,
+                        },
+                    )
+                })
                 .collect()
         });
     let same = prev.call == call;
@@ -68,9 +88,19 @@ pub fn voice_cues(
     let (Some(_), true, Some(before), Some(now)) = (call, same, before, devices) else {
         return gated(own, sounds_on, deafened);
     };
-    let other_new = |from: &BTreeMap<DeviceId, UserId>, to: &BTreeMap<DeviceId, UserId>| {
-        to.iter()
-            .any(|(device, user)| !from.contains_key(device) && Some(*user) != me && !is_bot(*user))
+    let other_new = |from: &BTreeMap<DeviceId, Seen>, to: &BTreeMap<DeviceId, Seen>| {
+        to.iter().any(|(device, seen)| {
+            !from.contains_key(device) && Some(seen.user) != me && !is_bot(seen.user)
+        })
+    };
+    // A device that stays and changes: one cue per kind, however many do (the own device's too, as its confirmation).
+    let flipped = |pick: fn(&Seen) -> bool, to: bool| {
+        now.iter().any(|(device, seen)| {
+            !is_bot(seen.user)
+                && before
+                    .get(device)
+                    .is_some_and(|was| pick(was) != to && pick(seen) == to)
+        })
     };
     let joined = other_new(&before, &now);
     let left = other_new(&now, &before);
@@ -83,6 +113,20 @@ pub fn voice_cues(
     }
     if left && !cues.contains(&SoundKind::Leave) {
         cues.push(SoundKind::Leave);
+    }
+    for (kind, pick, to) in [
+        (
+            SoundKind::ShareOn,
+            (|s: &Seen| s.share) as fn(&Seen) -> bool,
+            true,
+        ),
+        (SoundKind::ShareOff, |s| s.share, false),
+        (SoundKind::CameraOn, |s| s.camera, true),
+        (SoundKind::CameraOff, |s| s.camera, false),
+    ] {
+        if flipped(pick, to) {
+            cues.push(kind);
+        }
     }
     cues
 }
@@ -509,6 +553,178 @@ mod tests {
             cues_with(&mut prev, &in_call(&[(1, 10)]), &[], true, false),
             [SoundKind::Join],
             "on and undeafened again"
+        );
+    }
+
+    /// `in_call(rows)` with `(user, device, extra flags)` rows.
+    fn flagged(rows: &[(u8, u8, u8)]) -> VoiceState {
+        let mut v = in_call(&[]);
+        let people = rows
+            .iter()
+            .map(|(u, d, f)| VoiceParticipant {
+                user_id: UserId([*u; 16]),
+                device_id: DeviceId([*d; 16]),
+                flags: flags::IN_CALL | f,
+                own: *d == 10,
+            })
+            .collect();
+        v.place(ROOM, Some(ROOM.0), people);
+        v
+    }
+
+    #[test]
+    fn another_ones_share_starting_and_stopping_sounds() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, 0)]));
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN)])),
+            [SoundKind::ShareOn]
+        );
+        assert!(cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN)])).is_empty());
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, 0)])),
+            [SoundKind::ShareOff]
+        );
+    }
+
+    #[test]
+    fn the_own_share_and_camera_sound_too() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &flagged(&[(1, 10, 0)]));
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, flags::SCREEN)])),
+            [SoundKind::ShareOn]
+        );
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, 0)])),
+            [SoundKind::ShareOff]
+        );
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, flags::VIDEO)])),
+            [SoundKind::CameraOn]
+        );
+    }
+
+    #[test]
+    fn a_camera_turning_on_and_off_sounds() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, 0)]));
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, flags::VIDEO)])),
+            [SoundKind::CameraOn]
+        );
+        assert_eq!(
+            cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, 0)])),
+            [SoundKind::CameraOff]
+        );
+    }
+
+    #[test]
+    fn what_was_on_at_the_first_look_is_silent() {
+        let mut prev = CueState::default();
+        assert_eq!(
+            cues(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN | flags::VIDEO)])
+            ),
+            [SoundKind::Join],
+            "only the own join"
+        );
+        assert!(
+            cues(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN | flags::VIDEO)])
+            )
+            .is_empty()
+        );
+        // Someone who joins with the camera on makes the join sound only.
+        assert_eq!(
+            cues(
+                &mut prev,
+                &flagged(&[
+                    (1, 10, 0),
+                    (2, 20, flags::SCREEN | flags::VIDEO),
+                    (3, 30, flags::VIDEO)
+                ])
+            ),
+            [SoundKind::Join]
+        );
+    }
+
+    #[test]
+    fn deafened_or_switched_off_hears_no_share_or_camera() {
+        for (on, deaf) in [(true, true), (false, false)] {
+            let mut prev = CueState::default();
+            cues_with(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (2, 20, 0)]),
+                &[],
+                on,
+                deaf,
+            );
+            assert!(
+                cues_with(
+                    &mut prev,
+                    &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN | flags::VIDEO)]),
+                    &[],
+                    on,
+                    deaf
+                )
+                .is_empty()
+            );
+            // The baseline moved on: it does not sound late.
+            assert!(
+                cues_with(
+                    &mut prev,
+                    &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN | flags::VIDEO)]),
+                    &[],
+                    true,
+                    false
+                )
+                .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn two_shares_in_one_update_sound_once() {
+        let mut prev = CueState::default();
+        cues(&mut prev, &flagged(&[(1, 10, 0), (2, 20, 0), (3, 30, 0)]));
+        assert_eq!(
+            cues(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (2, 20, flags::SCREEN), (3, 30, flags::SCREEN)])
+            ),
+            [SoundKind::ShareOn]
+        );
+        assert_eq!(
+            cues(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (2, 20, flags::VIDEO), (3, 30, 0)])
+            ),
+            [SoundKind::ShareOff, SoundKind::CameraOn]
+        );
+    }
+
+    #[test]
+    fn a_bots_share_is_silent() {
+        let mut prev = CueState::default();
+        cues_with(
+            &mut prev,
+            &flagged(&[(1, 10, 0), (7, 70, 0)]),
+            &[7],
+            true,
+            false,
+        );
+        assert!(
+            cues_with(
+                &mut prev,
+                &flagged(&[(1, 10, 0), (7, 70, flags::SCREEN)]),
+                &[7],
+                true,
+                false
+            )
+            .is_empty()
         );
     }
 }
