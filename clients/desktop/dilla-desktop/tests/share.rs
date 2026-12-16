@@ -389,6 +389,7 @@ fn pump(
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_share_pressed_before_the_media_takes_the_call_still_starts(cx: &mut TestAppContext) {
     let w = world("t-share-held");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -420,6 +421,7 @@ fn a_share_pressed_while_a_move_closes_the_old_room_starts_in_the_new_call(
     cx: &mut TestAppContext,
 ) {
     let w = world_with_two("t-share-move");
+    cx.executor().allow_parking();
     let upstairs = w.upstairs.expect("a second voice channel");
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
@@ -457,6 +459,7 @@ fn a_share_pressed_while_a_move_closes_the_old_room_starts_in_the_new_call(
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_press_for_an_earlier_call_does_not_carry_over(cx: &mut TestAppContext) {
     let w = world_with_two("t-share-earlier");
+    cx.executor().allow_parking();
     let upstairs = w.upstairs.expect("a second voice channel");
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
@@ -500,6 +503,7 @@ fn a_press_for_an_earlier_call_does_not_carry_over(cx: &mut TestAppContext) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_leave_cancels_a_press_the_media_has_not_run(cx: &mut TestAppContext) {
     let w = world("t-share-leave");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -540,6 +544,7 @@ fn a_leave_cancels_a_press_the_media_has_not_run(cx: &mut TestAppContext) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn closing_the_owner_window_stops_its_capture(cx: &mut TestAppContext) {
     let w = world("t-share-close");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     cx.update(|cx| {
         dilla_desktop::windows::open_manager(cx, &dilla_desktop::Launch::empty(), false)
@@ -574,6 +579,7 @@ fn closing_the_owner_window_stops_its_capture(cx: &mut TestAppContext) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn another_instance_cannot_stop_or_reconfigure_a_capture(cx: &mut TestAppContext) {
     let w = world("t-share-foreign");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -633,6 +639,7 @@ fn another_instance_cannot_stop_or_reconfigure_a_capture(cx: &mut TestAppContext
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn cancel_publishes_nothing_and_the_call_goes_on(cx: &mut TestAppContext) {
     let w = world("t-share-cancel");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -669,6 +676,7 @@ fn cancel_publishes_nothing_and_the_call_goes_on(cx: &mut TestAppContext) {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_own_share_s_sent_frames_reach_its_window_until_it_stops(cx: &mut TestAppContext) {
     let w = world("t-share-self-view");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -719,6 +727,7 @@ fn press_camera(cx: &mut TestAppContext, w: &gpui::WindowHandle<Host>) {
 fn the_camera_shows_on_the_own_tile_then_goes_live(cx: &mut TestAppContext) {
     use dilla_client::state::voice::CameraStart;
     let w = world("t-camera-up");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -847,6 +856,7 @@ fn own_screen_tile_draws(
     source: fn(&voice::session::ShareRequest) -> Box<dyn CaptureSource>,
 ) {
     let w = world(tag);
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -940,6 +950,7 @@ fn own_screen_tile_draws(
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_share_without_sound_says_so_on_both_sides(cx: &mut TestAppContext) {
     let w = world("t-share-silent");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -1001,6 +1012,7 @@ fn the_chosen_app_quitting_keeps_the_share_silent(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(100));
     };
     let w = world("t-share-quit");
+    cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let rec = Arc::new(Recorder::default());
     rec.install(cx);
@@ -2846,7 +2858,6 @@ fn a_share_reaches_the_viewer_at(cx: &mut TestAppContext, tag: &'static str, fps
         .map(|p| p[1].saturating_sub(p[0]).saturating_sub(1))
         .sum();
     let distinct_fps = distinct.len() as f64 / secs;
-    drop(step);
     alice.send("pulls");
     let pulls = alice.next("pulls", CALL_WAIT);
     let ref_us = ref_unix

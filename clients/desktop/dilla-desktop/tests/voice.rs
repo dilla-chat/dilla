@@ -2729,7 +2729,7 @@ fn the_panel_share_button_opens_your_share_and_does_not_stop(cx: &mut TestAppCon
     );
     assert!(cx.debug_bounds("voice-share-stop-all").is_some());
     // A second press closes it (pressed through the button's own handler: here the popover lies over the button).
-    cx.update(|window, cx| voice::press_dock_share(window, cx));
+    cx.update(voice::press_dock_share);
     redraw(cx);
     assert_eq!(area(cx, |ui| ui.your_share), None);
     assert!(!stopped_screen(cx));
@@ -3577,6 +3577,8 @@ fn closing_the_window_leaves_its_call(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn leaving_from_the_dock_releases_the_call_media(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t-dock-leave");
     cx.update(dilla_desktop::install);
     // The test clock stands still, so the panel's grow would hold it at 0px and its leave would be clipped away: the
@@ -4594,6 +4596,8 @@ fn flags_of(client: &dilla_client::Client, voice: ChannelId, device: [u8; 16]) -
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn control_shift_m_and_d_show_muted_and_deafened_to_the_peer(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t28-mute-keys");
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &w.alice);
@@ -4796,6 +4800,8 @@ fn click(vcx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("p8b-menu");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
@@ -4906,6 +4912,8 @@ fn bob_with_media(w: &CallWorld) -> call_world::MediaPeer {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn move_to_moves_the_member(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -6523,6 +6531,8 @@ fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t15-chip");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
