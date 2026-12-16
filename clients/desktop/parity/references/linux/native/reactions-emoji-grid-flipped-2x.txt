@@ -25,6 +25,12 @@ Mira
 MI
 offline
 Search emoji
+👋
+👋🏻
+👋🏼
+👋🏽
+👋🏾
+👋🏿
 SMILEYS AND EMOTION
 😀
 😃
@@ -109,12 +115,6 @@ tforms?
 grinning face
 😀
 MI
-👋
-👋🏻
-👋🏼
-👋🏽
-👋🏾
-👋🏿
 11:08
 :grinning:
 ›

@@ -25,6 +25,12 @@ Mira
 MI
 offline
 Search emoji
+👋
+👋🏻
+👋🏼
+👋🏽
+👋🏾
+👋🏿
 SMILEYS AND EMOTION
 😀
 😃
@@ -104,12 +110,6 @@ three platforms?
 🥸
 grinning face
 😀
-👋
-👋🏻
-👋🏼
-👋🏽
-👋🏾
-👋🏿
 1
 :grinning:
 ll running

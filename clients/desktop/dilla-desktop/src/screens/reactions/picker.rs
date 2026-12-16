@@ -398,6 +398,13 @@ fn record(
     cx.background_spawn(async move { work(emoji) }).detach();
 }
 
+/// Records `entry` as a recent pick of `client`, off the UI thread (the composers' `:code:` completion and shortcode list).
+pub(crate) fn record_recent(client: &Rc<dilla_client::Client>, entry: RecentEntry, cx: &mut App) {
+    let emoji = client.emoji();
+    cx.background_spawn(async move { emoji.picked(entry) })
+        .detach();
+}
+
 /// The default skin tone was chosen in the picker.
 fn chose_tone(ctx: &SlotCx, tone: Option<Tone>, cx: &mut App) {
     record(ctx, cx, move |emoji| emoji.set_tone(tone));
@@ -442,7 +449,7 @@ fn picked(target: &Target, ctx: &SlotCx, item: &PickerItem, window: &mut Window,
             let into = open
                 .as_ref()
                 .and_then(|o| o.insert.clone().or_else(|| o.back.clone()));
-            if let Some(handle) = into {
+            if let Some(handle) = &into {
                 handle.focus(window, cx);
             }
             match item {
@@ -455,12 +462,15 @@ fn picked(target: &Target, ctx: &SlotCx, item: &PickerItem, window: &mut Window,
                         .resolve(ctx.community, id)
                         .map(|e| e.name.clone())
                         .unwrap_or_default();
-                    crate::screens::messages::shortcodes::note_picker_insert(
-                        window.window_handle().window_id(),
-                        &name,
-                        *id,
-                        cx,
-                    );
+                    if let Some(field) = &into {
+                        crate::screens::messages::shortcodes::note_picker_insert(
+                            window.window_handle().window_id(),
+                            field,
+                            &name,
+                            *id,
+                            cx,
+                        );
+                    }
                     type_into_focus(&format!(":{name}:"), window, cx);
                 }
             }

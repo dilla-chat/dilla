@@ -45,6 +45,7 @@ use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
 use crate::tracked_focus;
+use dilla_client::state::emoji::RecentEntry;
 
 /// Composer.css `.d-composer__input`: 20px lines, 5px above and below, at most 13.75rem (220px) high.
 const FIELD_LINE: f32 = 20.0;
@@ -324,6 +325,8 @@ pub(crate) struct MentionPicker {
     pub(crate) picks: EmojiPicks,
     /// The draft's length in characters when it last changed: a `:` that completes a shortcode is one typed character.
     chars: usize,
+    /// The client the list was last offered for: an emoji it inserts is recorded as a recent pick through it.
+    client: std::cell::RefCell<Option<std::rc::Rc<dilla_client::Client>>>,
 }
 
 impl MentionPicker {
@@ -354,6 +357,7 @@ impl MentionPicker {
         slots: &SlotCx,
         cx: &gpui::App,
     ) -> Vec<MentionOption> {
+        *self.client.borrow_mut() = slots.client.clone();
         let state = input.read(cx);
         let value = state.value();
         if !value.contains('@') && !value.contains('#') && !value.contains(':') {
@@ -448,19 +452,33 @@ impl MentionPicker {
         let next = format!("{}{}{}", &value[..a], option.insert, &value[b..]);
         let at = chars_of_byte(&next, a + option.insert.len());
         self.dismissed = Some(start);
-        self.note_custom(option);
+        self.picks.changed(&value);
+        let custom = option
+            .id
+            .strip_prefix(&format!("{EMOJI_ID_PREFIX}c-"))
+            .and_then(crate::screens::messages::mentions::unhex16);
+        let name = option.insert.trim().trim_matches(':').to_owned();
+        let pick = custom.as_ref().map(|id| (name.as_str(), *id));
+        // The `:name:` of a custom emoji is bound to the characters the line inserted; its trailing space is not part of it.
+        self.picks.replaced(start, caret, &option.insert, None);
+        if let Some((name, id)) = pick {
+            self.picks
+                .bind(name, id, (start, start + name.chars().count() + 2));
+        }
+        self.recorded(&option.id, option.insert.trim(), custom, cx);
         self.chars = next.chars().count();
         set_input_text(input, &next, Some(at), window, cx);
     }
 
-    /// Remembers which emoji a custom emoji line's `:name:` stands for.
-    fn note_custom(&mut self, option: &MentionOption) {
-        if let Some(id) = option
-            .id
-            .strip_prefix(&format!("{EMOJI_ID_PREFIX}c-"))
-            .and_then(crate::screens::messages::mentions::unhex16)
-        {
-            self.picks.push(option.insert.trim().trim_matches(':'), id);
+    /// Records an emoji the list inserted as a recent pick (the same off-thread path as the picker's).
+    fn recorded(&self, id: &str, emoji: &str, custom: Option<[u8; 16]>, cx: &mut gpui::App) {
+        let entry = match custom {
+            Some(id) => RecentEntry::Custom(id),
+            None if id.starts_with(EMOJI_ID_PREFIX) => RecentEntry::Unicode(emoji.to_owned()),
+            None => return,
+        };
+        if let Some(client) = self.client.borrow().as_ref() {
+            crate::screens::reactions::picker::record_recent(client, entry, cx);
         }
     }
 
@@ -470,13 +488,20 @@ impl MentionPicker {
         &mut self,
         input: &Entity<TextareaState>,
         slots: &SlotCx,
+        picked: Vec<(String, [u8; 16])>,
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
+        *self.client.borrow_mut() = slots.client.clone();
         let (value, caret) = {
             let s = input.read(cx);
             (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
         };
+        // The edit moves or drops the picks it passed or touched; what the emoji picker typed in is bound to where it landed.
+        let region = self.picks.changed(&value);
+        for (name, id) in picked {
+            self.picks.bind(&name, id, region);
+        }
         let count = value.chars().count();
         let typed_one = count == self.chars + 1;
         self.chars = count;
@@ -496,10 +521,16 @@ impl MentionPicker {
                 );
                 let next = format!("{}{emoji}{}", &value[..a], &value[b..]);
                 let at = chars_of_byte(&next, a + emoji.len());
+                self.picks.replaced(range.start, range.end, emoji, None);
+                self.recorded(&format!("{EMOJI_ID_PREFIX}u"), emoji, None, cx);
                 self.chars = next.chars().count();
                 set_input_text(input, &next, Some(at), window, cx);
             }
-            ShortcodeOption::Custom { id, name } => self.picks.push(&name, id),
+            ShortcodeOption::Custom { id, name } => {
+                // Typed by hand, the colon completed it: its `:name:` stays where it was typed, now bound.
+                self.picks.bind(&name, id, (range.start, range.end));
+                self.recorded(&format!("{EMOJI_ID_PREFIX}c-"), &name, Some(id), cx);
+            }
         }
     }
 }
@@ -696,13 +727,12 @@ impl Composer {
             InputEvent::Change => {
                 self.mentions.typed();
                 // A custom emoji the picker typed in: remembered, so its `:name:` is sent as the right token.
-                for (name, id) in
-                    shortcodes::take_picker_inserts(window.window_handle().window_id(), cx)
-                {
-                    self.mentions.picks.push(&name, id);
-                }
+                let field = input.read(cx).focus_handle(cx);
+                let picked =
+                    shortcodes::take_picker_inserts(window.window_handle().window_id(), &field, cx);
                 let slots = self.slots.clone();
-                self.mentions.after_change(input, &slots, window, cx);
+                self.mentions
+                    .after_change(input, &slots, picked, window, cx);
                 // Task 20's `/` list reads the draft the composer reports.
                 let draft = input.read(cx).value().to_string();
                 let focus = input.read(cx).focus_handle(cx);
@@ -761,6 +791,9 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         set_input_text(&self.input, text, caret, window, cx);
+        // A draft set from outside holds no pick.
+        self.mentions.picks.sync(text);
+        self.mentions.chars = text.chars().count();
     }
 
     /// Why nothing can be sent from here (a channel's or a DM's): Send, Enter, the code tool and the mention list are off
@@ -890,6 +923,7 @@ impl Composer {
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.mentions.dismissed = None;
+        self.mentions.picks.sync("");
         if let (Some(client), Some(channel)) = (&self.slots.client, self.loaded) {
             client.messages().typing(channel, false);
         }
@@ -1089,7 +1123,7 @@ pub(crate) fn mention_list(
                 .justify_center()
                 .child(dilla_desktop_ui::components::reactions::emoji_text(
                     o.insert.trim().to_owned(),
-                    px(17.0),
+                    len(17.),
                 ))
                 .into_any_element()
         } else if o.id.starts_with(CHANNEL_ID_PREFIX) {

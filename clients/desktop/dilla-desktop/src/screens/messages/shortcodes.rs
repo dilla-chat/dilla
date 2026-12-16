@@ -147,68 +147,176 @@ pub fn complete_on_colon(
     Some((colon..caret, hit))
 }
 
-/// The custom emoji one composer has inserted, in order: the `:name:` each stands for and the emoji's id.
+/// One custom emoji a composer inserted, bound to the characters of its `:name:` in the draft.
+#[derive(Clone, PartialEq, Eq)]
+struct Pick {
+    name: String,
+    id: [u8; 16],
+    /// The `:name:`'s first and one-past-last character in the draft.
+    start: usize,
+    end: usize,
+}
+
+/// The custom emoji one composer has inserted, each bound to its range of the draft: only text a pick inserted ever becomes a
+/// token. An edit that touches a pick's range drops it (the text stays as typed), an edit before it moves it, and a send
+/// or a new draft clears them all, so a pasted, typed or retyped `:name:` is never taken for a pick.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct EmojiPicks(Vec<(String, [u8; 16])>);
+pub struct EmojiPicks {
+    /// The draft the ranges are of.
+    text: Vec<char>,
+    picks: Vec<Pick>,
+}
 
 /// Never prints a name or an id.
 impl std::fmt::Debug for EmojiPicks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "EmojiPicks({})", self.0.len())
+        write!(f, "EmojiPicks({})", self.picks.len())
     }
 }
 
 impl EmojiPicks {
-    pub fn new(picks: Vec<(String, [u8; 16])>) -> Self {
-        Self(picks)
+    /// The draft is now `new` with no pick: a send, a restored draft, another conversation.
+    pub fn sync(&mut self, new: &str) {
+        self.picks.clear();
+        self.text = new.chars().collect();
     }
 
-    /// Notes that the composer inserted `:name:` for emoji `id`.
-    pub fn push(&mut self, name: &str, id: [u8; 16]) {
-        self.0.push((name.to_owned(), id));
+    /// Moves or drops the picks for an edit that replaced `old_start..old_end` of the draft by text that now ends at `new_end`.
+    fn shift(&mut self, start: usize, old_end: usize, new_end: usize) {
+        self.picks.retain_mut(|k| {
+            if k.start < old_end && k.end > start {
+                return false;
+            }
+            if k.start >= old_end {
+                // (`new_end` may be less than `old_end`: a deletion moves what follows left.)
+                k.start = k.start + new_end - old_end;
+                k.end = k.end + new_end - old_end;
+            }
+            true
+        });
     }
 
-    pub fn clear(&mut self) {
-        self.0.clear();
+    /// The draft changed to `new` (typed, pasted, deleted): moves the picks the edit passed and drops those it touched. Answers
+    /// the edited region of `new`, in characters.
+    pub fn changed(&mut self, new: &str) -> (usize, usize) {
+        let new: Vec<char> = new.chars().collect();
+        let old = &self.text;
+        let mut start = 0;
+        while start < old.len() && start < new.len() && old[start] == new[start] {
+            start += 1;
+        }
+        let mut tail = 0;
+        while tail < old.len() - start
+            && tail < new.len() - start
+            && old[old.len() - 1 - tail] == new[new.len() - 1 - tail]
+        {
+            tail += 1;
+        }
+        let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+        self.shift(start, old_end, new_end);
+        self.text = new;
+        (start, new_end)
+    }
+
+    /// Binds `:name:` for emoji `id` to `region` of the draft when the draft holds exactly that there; otherwise the pick is
+    /// dropped. For an insertion that arrived as a text change ([`Self::changed`]'s region).
+    pub fn bind(&mut self, name: &str, id: [u8; 16], region: (usize, usize)) {
+        let spelled: Vec<char> = format!(":{name}:").chars().collect();
+        if self.text.get(region.0..region.1) == Some(spelled.as_slice()) {
+            self.picks.push(Pick {
+                name: name.to_owned(),
+                id,
+                start: region.0,
+                end: region.1,
+            });
+        }
+    }
+
+    /// The composer replaced characters `from..to` of the draft by `with` itself (no change event follows), and `pick`, when
+    /// given, is the whole of `with`.
+    pub fn replaced(&mut self, from: usize, to: usize, with: &str, pick: Option<(&str, [u8; 16])>) {
+        let inserted: Vec<char> = with.chars().collect();
+        let mut next = self.text.clone();
+        next.splice(from..to.min(next.len()), inserted.iter().copied());
+        self.shift(from, to, from + inserted.len());
+        self.text = next;
+        if let Some((name, id)) = pick {
+            self.bind(name, id, (from, from + inserted.len()));
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.picks.is_empty()
     }
 }
 
-/// The custom emoji the emoji picker typed into a window's composer that the composer has not yet taken (one per window).
+/// The custom emoji the emoji picker typed into composers that they have not yet taken, with the focus handle of the field
+/// each went to (a window holds a channel composer and a thread's).
 #[derive(Default)]
-struct PickerInserts(Vec<(String, [u8; 16])>);
+struct PickerInserts(Vec<(gpui::FocusHandle, String, [u8; 16])>);
 
-/// The picker typed `:name:` for emoji `id` into `window`'s composer: the composer takes it with the text change.
-pub fn note_picker_insert(window: gpui::WindowId, name: &str, id: [u8; 16], cx: &mut gpui::App) {
+/// The picker typed `:name:` for emoji `id` into the field `into`: that field's composer takes it with the text change.
+pub fn note_picker_insert(
+    window: gpui::WindowId,
+    into: &gpui::FocusHandle,
+    name: &str,
+    id: [u8; 16],
+    cx: &mut gpui::App,
+) {
     crate::per_window::get_mut::<PickerInserts>(window, cx)
         .0
-        .push((name.to_owned(), id));
+        .push((into.clone(), name.to_owned(), id));
 }
 
-/// What [`note_picker_insert`] left for `window`'s composer, oldest first.
-pub fn take_picker_inserts(window: gpui::WindowId, cx: &mut gpui::App) -> Vec<(String, [u8; 16])> {
+/// What [`note_picker_insert`] left for the field `from`, oldest first. What was left for another field is dropped: a pick
+/// made for the thread never reaches the channel's composer.
+pub fn take_picker_inserts(
+    window: gpui::WindowId,
+    from: &gpui::FocusHandle,
+    cx: &mut gpui::App,
+) -> Vec<(String, [u8; 16])> {
     if crate::per_window::get::<PickerInserts>(window, cx).is_none() {
         return Vec::new();
     }
     std::mem::take(&mut crate::per_window::get_mut::<PickerInserts>(window, cx).0)
+        .into_iter()
+        .filter(|(into, _, _)| into == from)
+        .map(|(_, name, id)| (name, id))
+        .collect()
 }
 
-/// Rewrites each `:name:` the composer inserted to `<:name:id>`, in the order they were inserted: the first `:name:` of the
-/// text takes the first unused pick of that name, so two emoji of one name keep their own ids. A `:name:` with no pick left
-/// stays text, and none inside a code span or a fence changes.
+/// Rewrites each `:name:` the composer inserted to `<:name:id>`. When `raw` is the draft the picks are bound to, each pick
+/// is rewritten where it sits; a `:name:` anywhere else stays text, as does any inside a code span or a fence. When `raw` is
+/// not that draft (a command rewrote it), the picks are matched in order by name.
 pub fn encode_emoji(raw: &str, picks: &EmojiPicks) -> String {
-    if picks.0.is_empty() || !raw.contains(':') {
+    if picks.picks.is_empty() || !raw.contains(':') {
         return raw.to_owned();
     }
-    let mut used = vec![false; picks.0.len()];
+    let chars: Vec<char> = raw.chars().collect();
+    if chars == picks.text {
+        let mut ordered: Vec<&Pick> = picks.picks.iter().collect();
+        ordered.sort_by_key(|k| k.start);
+        let mut out = String::with_capacity(raw.len() + 40);
+        let mut at = 0;
+        for k in ordered {
+            let before: String = chars[..k.start].iter().collect();
+            if k.start < at || in_code(&before) {
+                continue;
+            }
+            out.extend(&chars[at..k.start]);
+            out.push_str(&format!("<:{}:{}>", k.name, hex16(&k.id)));
+            at = k.end;
+        }
+        out.extend(&chars[at..]);
+        return out;
+    }
+    let mut used = vec![false; picks.picks.len()];
     let mut out = String::with_capacity(raw.len() + 40);
     let mut at = 0;
     'scan: while at < raw.len() {
         if raw.as_bytes()[at] == b':' && !in_code(&raw[..at]) {
-            for (n, (name, id)) in picks.0.iter().enumerate() {
+            for (n, k) in picks.picks.iter().enumerate() {
+                let (name, id) = (&k.name, &k.id);
                 let spelled_len = name.len() + 2;
                 if used[n]
                     || raw.get(at + 1..at + 1 + name.len()) != Some(name.as_str())
@@ -333,21 +441,35 @@ mod tests {
         );
     }
 
+    /// A draft of `text` whose picks sit where `:name:` first stands, in the order given.
+    fn drafted(text: &str, picks: &[(&str, u8)]) -> EmojiPicks {
+        let mut p = EmojiPicks::default();
+        p.changed(text);
+        let mut from = 0;
+        for (name, id) in picks {
+            let spelled = format!(":{name}:");
+            let at = text[from..].find(&spelled).expect("in the text") + from;
+            let c = text[..at].chars().count();
+            p.bind(name, [*id; 16], (c, c + spelled.chars().count()));
+            from = at + spelled.len();
+        }
+        p
+    }
+
     #[test]
     fn equal_names_keep_their_ids() {
         let (a, b) = ([0xaa; 16], [0xbb; 16]);
-        let mut picks = EmojiPicks::default();
-        picks.push("party", a);
-        picks.push("party", b);
+        let picks = drafted(":party: :party:", &[("party", 0xaa), ("party", 0xbb)]);
         let (ha, hb) = (hex16(&a), hex16(&b));
         assert_eq!(
             encode_emoji(":party: :party:", &picks),
             format!("<:party:{ha}> <:party:{hb}>")
         );
-        // A third `:party:` has no pick left: it stays text. Code is left alone.
+        // A `:party:` with no pick stays text. Code is left alone.
+        let two = drafted("`:party:` :party: :party: :party:", &[]);
         assert_eq!(
-            encode_emoji("`:party:` :party: :party: :party:", &picks),
-            format!("`:party:` <:party:{ha}> <:party:{hb}> :party:")
+            encode_emoji("`:party:` :party: :party: :party:", &two),
+            "`:party:` :party: :party: :party:"
         );
         assert_eq!(encode_emoji("no emoji", &picks), "no emoji");
         assert_eq!(encode_emoji(":party:", &EmojiPicks::default()), ":party:");
@@ -355,13 +477,89 @@ mod tests {
 
     #[test]
     fn a_pick_is_found_among_other_text_and_unicode() {
-        let mut picks = EmojiPicks::default();
-        picks.push("blob", [1; 16]);
-        picks.push("wave_hi", [2; 16]);
+        let text = "ä :wave_hi:x😄:blob:";
+        let picks = drafted(text, &[("wave_hi", 2), ("blob", 1)]);
         let h = |n: u8| hex16(&[n; 16]);
         assert_eq!(
-            encode_emoji("ä :wave_hi:x😄:blob:", &picks),
+            encode_emoji(text, &picks),
             format!("ä <:wave_hi:{}>x😄<:blob:{}>", h(2), h(1))
         );
+    }
+
+    /// Fix round 1, I1: a send clears the picks, so the next message's pick is the one it sends.
+    #[test]
+    fn a_send_then_a_new_pick_sends_the_new_id() {
+        let mut picks = drafted(":blob:", &[("blob", 1)]);
+        picks.sync("");
+        assert!(picks.is_empty());
+        picks.replaced(0, 0, ":blob:", Some(("blob", [2; 16])));
+        assert_eq!(
+            encode_emoji(":blob:", &picks),
+            format!("<:blob:{}>", hex16(&[2; 16]))
+        );
+    }
+
+    /// A `:blob:` pasted or typed after a pick stays text, whether it lands before or after it.
+    #[test]
+    fn a_pasted_name_after_a_pick_stays_text() {
+        let mut picks = drafted(":blob:", &[("blob", 1)]);
+        picks.changed(":blob: :blob:");
+        let tok = format!("<:blob:{}>", hex16(&[1; 16]));
+        assert_eq!(
+            encode_emoji(":blob: :blob:", &picks),
+            format!("{tok} :blob:")
+        );
+        picks.changed(":blob: :blob: :blob:");
+        assert_eq!(
+            encode_emoji(":blob: :blob: :blob:", &picks),
+            format!("{tok} :blob: :blob:")
+        );
+        // Pasted in front: the pick moves, the paste stays text.
+        let mut front = drafted(":blob:", &[("blob", 1)]);
+        front.changed("y :blob:z :blob:");
+        assert_eq!(
+            encode_emoji("y :blob:z :blob:", &front),
+            format!("y :blob:z {tok}")
+        );
+    }
+
+    /// Deleting an inserted `:name:` and typing it again does not bring the pick back; an edit inside it drops it too.
+    #[test]
+    fn a_deleted_then_retyped_name_stays_text() {
+        let mut picks = drafted("hi :blob:", &[("blob", 1)]);
+        picks.changed("hi ");
+        picks.changed("hi :blob:");
+        assert_eq!(encode_emoji("hi :blob:", &picks), "hi :blob:");
+        let mut edited = drafted("hi :blob:", &[("blob", 1)]);
+        edited.changed("hi :bloob:");
+        edited.changed("hi :blob:");
+        assert_eq!(encode_emoji("hi :blob:", &edited), "hi :blob:");
+    }
+
+    /// A pick made for the thread's field is taken by that field alone, and goes out as its token.
+    #[gpui::test]
+    fn a_thread_pick_never_reaches_the_channel_composer(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let (channel, thread) = (cx.focus_handle(), cx.focus_handle());
+            let wid = window.window_handle().window_id();
+            note_picker_insert(wid, &thread, "blob", [3; 16], cx);
+            assert!(take_picker_inserts(wid, &channel, cx).is_empty());
+            // What was for the thread is gone with that look: it is not carried to a later change.
+            assert!(take_picker_inserts(wid, &thread, cx).is_empty());
+            note_picker_insert(wid, &thread, "blob", [3; 16], cx);
+            let got = take_picker_inserts(wid, &thread, cx);
+            assert_eq!(got, vec![("blob".to_owned(), [3; 16])]);
+            let mut picks = EmojiPicks::default();
+            let region = picks.changed(":blob:");
+            for (name, id) in got {
+                picks.bind(&name, id, region);
+            }
+            assert_eq!(
+                encode_emoji(":blob:", &picks),
+                format!("<:blob:{}>", hex16(&[3; 16]))
+            );
+        });
     }
 }

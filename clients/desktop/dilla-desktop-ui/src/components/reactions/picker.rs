@@ -235,7 +235,13 @@ impl PickerModel {
                 "right" => self.tone_cursor = (self.tone_cursor + 1).min(TONES.len() - 1),
                 "home" => self.tone_cursor = 0,
                 "end" => self.tone_cursor = TONES.len() - 1,
-                "up" if !self.flat.is_empty() => self.zone = Zone::Grid,
+                "down" => {
+                    self.zone = if self.flat.is_empty() {
+                        Zone::Categories
+                    } else {
+                        Zone::Grid
+                    }
+                }
                 "enter" | "space" => {
                     let tone = TONES[self.tone_cursor];
                     self.tone = tone;
@@ -284,7 +290,7 @@ impl PickerModel {
 
     /// Tab (`forward`) or Shift-Tab: the next zone, wrapping. The grid is skipped while it has no cell.
     pub fn focus_zone(&mut self, forward: bool) {
-        const ZONES: [Zone; 4] = [Zone::Search, Zone::Categories, Zone::Grid, Zone::Tone];
+        const ZONES: [Zone; 4] = [Zone::Search, Zone::Tone, Zone::Categories, Zone::Grid];
         let at = ZONES.iter().position(|z| *z == self.zone).unwrap_or(0);
         let step = |i: usize| {
             if forward {
@@ -463,7 +469,7 @@ pub const CELL_FONT: f32 = 20.0;
 const CUSTOM_SIZE: f32 = 28.0;
 const FOOT_FONT: f32 = 22.0;
 /// A skin-tone swatch's side.
-const SWATCH: f32 = 24.0;
+const SWATCH: f32 = 22.0;
 
 /// The words the picker shows and says, from the host's strings.
 #[derive(Clone)]
@@ -919,8 +925,7 @@ impl EmojiPicker {
         bar.into_any_element()
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let zone = self.model.zone();
+    fn footer(&self) -> AnyElement {
         let named: Option<AnyElement> = self.model.footer().map(|item| match item {
             PickerItem::Unicode {
                 emoji,
@@ -972,6 +977,21 @@ impl EmojiPicker {
                 )
                 .into_any_element(),
         });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(FOOT_HEIGHT))
+            .px(px(12.0))
+            .border_t_1()
+            .border_color(color::HAIRLINE)
+            .child(div().flex_1().min_w_0().children(named))
+            .into_any_element()
+    }
+
+    /// The default skin tone choice, beside the search field.
+    fn tone_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let zone = self.model.zone();
         let mut tones = div()
             .id(SharedString::from(format!("{}-tones", self.id)))
             .a11y_group(self.labels.tone.clone())
@@ -1012,18 +1032,7 @@ impl EmojiPicker {
             }
             tones = tones.child(button);
         }
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .h(px(FOOT_HEIGHT))
-            .px(px(12.0))
-            .border_t_1()
-            .border_color(color::HAIRLINE)
-            .child(div().flex_1().min_w_0().children(named))
-            .child(tones)
-            .into_any_element()
+        tones.into_any_element()
     }
 }
 
@@ -1110,10 +1119,14 @@ impl Render for EmojiPicker {
             None => field,
         };
         let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
             .p(px(HEAD_PAD))
             .border_b_1()
             .border_color(color::HAIRLINE)
-            .child(field);
+            .child(div().flex_1().min_w_0().child(field))
+            .child(self.tone_row(cx));
 
         let rows = self.model.rows().len();
         let grid: AnyElement = if rows == 0 {
@@ -1176,7 +1189,7 @@ impl Render for EmojiPicker {
             .child(head)
             .child(self.category_bar(cx))
             .child(grid)
-            .child(self.footer(cx))
+            .child(self.footer())
             .into_any_element();
         let panel = match &self.decorate {
             Some(d) => d(Part::Body, Some(&self.body), panel),
@@ -1222,14 +1235,12 @@ mod tests {
     #[test]
     fn picker_keys_and_zones() {
         let mut m = model(30);
-        // The picker opens in the search; Tab walks search -> categories -> grid -> tone and round again.
+        // The picker opens in the search; Tab walks search -> tone -> categories -> grid and round again.
         assert_eq!(m.zone(), Zone::Search);
-        for want in [Zone::Categories, Zone::Grid, Zone::Tone, Zone::Search] {
+        for want in [Zone::Tone, Zone::Categories, Zone::Grid, Zone::Search] {
             m.focus_zone(true);
             assert_eq!(m.zone(), want);
         }
-        m.focus_zone(false);
-        assert_eq!(m.zone(), Zone::Tone);
         m.focus_zone(false);
         assert_eq!(m.zone(), Zone::Grid);
         // Right stops at column 8 (the row's end); Down moves a row of nine; Left and Up stop at the edges.
@@ -1262,7 +1273,7 @@ mod tests {
     #[test]
     fn the_tone_row_picks_none_or_a_tone() {
         let mut m = model(3);
-        m.focus_zone(false);
+        m.focus_zone(true);
         assert_eq!(m.zone(), Zone::Tone);
         m.key("right");
         m.key("right");

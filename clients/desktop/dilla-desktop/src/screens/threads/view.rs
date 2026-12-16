@@ -360,7 +360,10 @@ impl PaneView {
             InputEvent::Change => {
                 self.mentions.typed();
                 let at = at_thread(&ctx, open);
-                self.mentions.after_change(input, &at, window, cx);
+                let field = input.read(cx).focus_handle(cx);
+                let picked =
+                    crate::screens::messages::shortcodes::take_picker_inserts(wid, &field, cx);
+                self.mentions.after_change(input, &at, picked, window, cx);
                 // A thread's draft is its own, apart from the channel's (`threads.draft.<root>`).
                 if !self.in_flight
                     && let Some(client) = &ctx.client
