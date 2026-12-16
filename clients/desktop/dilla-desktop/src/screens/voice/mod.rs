@@ -10,12 +10,12 @@
 pub mod afk;
 pub mod cues;
 pub mod frames;
-pub mod layer;
-mod stage;
 pub mod keys;
+pub mod layer;
 pub mod menu;
 pub mod panel;
 pub mod session;
+mod stage;
 mod your_share;
 
 use std::collections::HashMap;
@@ -54,7 +54,8 @@ use session::MediaSession;
 use stage::{refresh_images, repaint_on_video};
 pub use your_share::{
     YourShareAt, change_share, choose_share_sound, close_your_share, open_your_share,
-    set_share_quality, share_dialog_closed, sound_unsupported, stop_share, toggle_your_share, your_share_sounds,
+    set_share_quality, share_dialog_closed, sound_unsupported, stop_share, toggle_your_share,
+    your_share_sounds,
 };
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
@@ -4702,6 +4703,41 @@ fn meter(device: &DeviceId, cx: &App) -> gpui::Div {
     ))
 }
 
+/// The room a tile's meter takes, drawn nothing: a silent tile's, and a speaking one's in place while the video layer
+/// draws its meter.
+fn meter_room() -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(px(m::METER_GAP))
+        .h(px(m::METER_H))
+        .invisible()
+        .children((0..3).map(|_| div().w(px(m::METER_W)).h(px(m::METER_H)).bg(color::OK)))
+        .into_any_element()
+}
+
+/// A tile's meter while its person speaks (it fades in as the web's meter does, `opacity: 0` to 1 over
+/// `--duration-fast`, while it bounces) or, `fading`, once they went quiet (it fades out while it still bounces, then the
+/// next draw leaves its room empty).
+fn bouncing(device: &DeviceId, fading: bool, cx: &App) -> AnyElement {
+    if fading {
+        dilla_desktop_ui::motion::transition_out(
+            meter(device, cx),
+            format!("voice-tile-meter-out-{}", device.hex()),
+            dilla_desktop_ui::tokens::motion::FAST,
+            cx,
+        )
+    } else {
+        dilla_desktop_ui::motion::transition_in(
+            meter(device, cx),
+            format!("voice-tile-meter-in-{}", device.hex()),
+            dilla_desktop_ui::tokens::motion::FAST,
+            cx,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tile(
     state: &AppState,
@@ -4802,8 +4838,11 @@ fn tile(
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
     let (edge, edge_color) = tile_edge(speaking, selected);
-    // The full-screen view is itself drawn deferred, out of the video layer's reach: its tile draws in place.
-    let layered = layer::active(win, cx) && !full;
+    // With the window's video layer the picture and the meter are the layer's; the full-screen view is itself drawn
+    // deferred (`FULL_SCREEN_VIEW`), so its tile's picture and meter go to the layer's late pass at that priority, and
+    // what sits over them is drawn deferred at it too.
+    let layered = layer::active(win, cx);
+    let over = if full { layer::late::FULL_SCREEN } else { 0 };
     // `.d-call-stage__tile[data-focused] .d-call-tile__stat`: the focused tile's stat sits 10px over its bottom right in
     // 10px, under the tools.
     let stat_chip = move |stat: String| {
@@ -4839,28 +4878,31 @@ fn tile(
                 .debug_selector(move || selector.clone())
                 .size_full()
                 // The window's video layer draws it (fix round 2: a frame redraws the picture alone).
-                .child(layer::slot(
-                    stream.clone(),
-                    Some(channel.id),
-                    image,
-                    if layer_stat {
-                        let key = stream.clone();
-                        Rc::new(move |i, cx: &App| {
-                            div()
-                                .size_full()
-                                .relative()
-                                .child(stage_video(i, edge))
-                                .children(
-                                    live_stat(win, &key, cx)
-                                        .or_else(|| codec.clone())
-                                        .map(stat_chip),
-                                )
-                                .into_any_element()
-                        })
-                    } else {
-                        Rc::new(move |i, _: &App| stage_video(i, edge).into_any_element())
-                    },
-                ))
+                .child(
+                    layer::slot(
+                        stream.clone(),
+                        Some(channel.id),
+                        image,
+                        if layer_stat {
+                            let key = stream.clone();
+                            Rc::new(move |i, cx: &App| {
+                                div()
+                                    .size_full()
+                                    .relative()
+                                    .child(stage_video(i, edge))
+                                    .children(
+                                        live_stat(win, &key, cx)
+                                            .or_else(|| codec.clone())
+                                            .map(stat_chip),
+                                    )
+                                    .into_any_element()
+                            })
+                        } else {
+                            Rc::new(move |i, _: &App| stage_video(i, edge).into_any_element())
+                        },
+                    )
+                    .late_at(full.then_some(layer::late::FULL_SCREEN)),
+                )
                 .into_any_element()
         }
         None if k.screen => div()
@@ -4969,32 +5011,20 @@ fn tile(
         )
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
-        .child(if speaking {
-            // It fades in as the web's meter does (`opacity: 0` to 1 over `--duration-fast`) while it bounces.
-            dilla_desktop_ui::motion::transition_in(
-                meter(&k.device, cx),
-                format!("voice-tile-meter-in-{}", k.device.hex()),
-                dilla_desktop_ui::tokens::motion::FAST,
-                cx,
-            )
-        } else if meters_fading.contains(&k.device) {
-            // Quiet: it fades out while it still bounces, then the next draw leaves its room empty.
-            dilla_desktop_ui::motion::transition_out(
-                meter(&k.device, cx),
-                format!("voice-tile-meter-out-{}", k.device.hex()),
-                dilla_desktop_ui::tokens::motion::FAST,
-                cx,
-            )
+        // With the window's video layer, the layer draws and animates it (fix round 3: its frames redraw the layer alone).
+        .child(if speaking || meters_fading.contains(&k.device) {
+            let device = k.device;
+            let fading = !speaking;
+            let make: layer::MakeElement = Rc::new(move |cx: &App| bouncing(&device, fading, cx));
+            if layered {
+                let hold: layer::MakeElement = Rc::new(|_: &App| meter_room());
+                layer::element(make, hold, if full { over } else { layer::late::METER })
+                    .into_any_element()
+            } else {
+                make(cx)
+            }
         } else {
-            div()
-                .flex_none()
-                .flex()
-                .items_end()
-                .gap(px(m::METER_GAP))
-                .h(px(m::METER_H))
-                .invisible()
-                .children((0..3).map(|_| div().w(px(m::METER_W)).h(px(m::METER_H)).bg(color::OK)))
-                .into_any_element()
+            meter_room()
         })
         .children(state_word(
             format!("voice-tile-state-{}", k.device.hex()),
@@ -5120,12 +5150,16 @@ fn tile(
         })
         .child(media)
         // Over the picture, which the window's video layer draws over the shell: drawn after it.
-        .child(layer::overlay(caption, layered))
+        .child(layer::overlay_at(caption, layered, over))
         .when_some(stat, |d, stat| {
-            d.child(layer::overlay(stat_chip(stat), layered))
+            d.child(layer::overlay_at(stat_chip(stat), layered, over))
         })
         .when(is_focused, |d| {
-            d.child(layer::overlay(tile_tools(edge, k.clone(), full), layered))
+            d.child(layer::overlay_at(
+                tile_tools(edge, k.clone(), full),
+                layered,
+                over,
+            ))
         })
         .children(probe)
         .into_any_element()

@@ -1902,8 +1902,6 @@ impl ShellView {
     /// The conversation (the header, the log, the composer and the aside) or what takes its place: a call's stage,
     /// the mentions inbox, an empty view.
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Its tiles leave their pictures to the window's video layer anew.
-        crate::screens::voice::layer::begin(self.window_id, cx);
         let state = self.state.clone();
         let ctx = self.part_ctx(cx);
         let channel_record = self.open_channel_record();

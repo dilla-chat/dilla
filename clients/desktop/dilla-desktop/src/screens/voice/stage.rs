@@ -80,8 +80,12 @@ pub(super) fn repaint_on_video(window: WindowId, cx: &mut App) {
                 Tick::Wait => cx.update(|cx| idle(window, cx)),
                 Tick::Repaint(seq) => cx.update(|cx| {
                     // A window with a video layer that draws the pictures (fix round 2): the frame redraws the layer
-                    // alone; the stage draws again only when what it shows of the streams changed (a stream came or went,
-                    // its height or rate) or a picture is out of the layer's reach.
+                    // alone; the stage draws again only when a stream came or went (its facts) or a picture is out of the
+                    // layer's reach. A layer that is not drawn (another screen than the shell) is redrawn by nothing.
+                    if layer::hidden(window, cx) {
+                        ui_mut(window, cx).video_drawn = false;
+                        return;
+                    }
                     let layered = layer::drawing(window, cx);
                     let stale =
                         layered.is_some() && facts_now(window, cx) != layer::facts(window, cx);

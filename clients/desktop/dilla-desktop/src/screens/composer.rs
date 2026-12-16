@@ -1731,25 +1731,32 @@ impl Render for Composer {
                     },
                 ))
             }))
-            // The mention list and the command picker (20) open over the composer.
+            // The mention list and the command picker (20) open over the composer, drawn deferred at a menu's priority:
+            // over a DM call box's pictures, which the window's video layer draws over the shell (smooth video round 3).
             .children((!options.is_empty()).then(|| {
-                div()
-                    .absolute()
-                    .left(len(AREA_PAD_X))
-                    .bottom_full()
-                    .mb(len(6.))
-                    .child(mention_list(&options, active, wid, &self.slots, cx))
-                    .child(crate::screens::messages::probe(list_probe(&options)))
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(len(AREA_PAD_X))
+                        .bottom_full()
+                        .mb(len(6.))
+                        .child(mention_list(&options, active, wid, &self.slots, cx))
+                        .child(crate::screens::messages::probe(list_probe(&options))),
+                )
+                .with_priority(crate::screens::voice::menu::layer::MENU)
             }))
             .children(popup.map(|popup| {
                 // Anchored to the composer box's side edges (the area's side padding in). Vertically it sits above the area's
                 // top, so a reply bar, tray or notice showing stays uncovered: intended.
-                div()
-                    .absolute()
-                    .left(len(AREA_PAD_X))
-                    .right(len(AREA_PAD_X))
-                    .bottom_full()
-                    .child(popup)
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(len(AREA_PAD_X))
+                        .right(len(AREA_PAD_X))
+                        .bottom_full()
+                        .child(popup),
+                )
+                .with_priority(crate::screens::voice::menu::layer::MENU)
             }))
     }
 }

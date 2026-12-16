@@ -9,9 +9,13 @@
 //! the shell and all of its panels are reused as they were.
 //!
 //! What sits over a picture in a tile (its caption, stat and tools) is drawn deferred, after the layer
-//! ([`overlay`]). A picture drawn where the layer cannot reach (inside a deferred layer itself: the full-screen view) is
-//! drawn in place, as without a layer, and its stage then redraws per frame ([`LayerState::unlayered`]). A window with no
-//! layer (a test's bare view, a window that is not the app's) draws every picture in place.
+//! ([`overlay`]). A picture or meter that sits in a deferred draw of the shell (the full-screen tile's view, "Your
+//! share"'s thumbnail, a caption's speaking meter) is a late slot: the layer draws it in its late pass at that draw's
+//! priority ([`late`]), a deferred draw it registers after the shell's, so it paints over that draw and under the ones
+//! above it. The meter's animation frames then redraw the layer alone. A picture still out of the layer's reach is
+//! drawn in place, and its stage redraws per frame ([`LayerState::unlayered`]). A window with no layer (a test's bare
+//! view, a window that is not the app's) draws every picture in place. Each view of the shell leaves its slots anew each
+//! time it draws ([`begin`]).
 //!
 //! What may be shown (security review of 5f581b912, the E2EE media gate): the layer is a child of the window only while
 //! it draws the shell ([`child`]); another screen clears its pictures. Each prepaint checks every picture again against
@@ -19,6 +23,7 @@
 //! a verified one in the room), and drops one that fails, with no frame needed. A state that takes a stream or the call
 //! away drops its slots and its images at once ([`follow`]).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,8 +32,8 @@ use dilla_client::state::{AppState, ChannelId};
 use dilla_media::StreamKey;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Element, ElementId, EntityId,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render,
-    RenderImage, Style, Styled, Window, WindowId, div,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Point,
+    Render, RenderImage, Style, Styled, Window, WindowId, div,
 };
 
 use super::wid;
@@ -36,15 +41,82 @@ use super::wid;
 /// Builds a tile's picture from a stream's image (the element the tile itself would draw).
 pub type MakePicture = Rc<dyn Fn(Arc<RenderImage>, &App) -> AnyElement>;
 
-/// One picture a tile left for the layer.
+/// Builds an element the layer draws and animates (a tile's speaking meter).
+pub type MakeElement = Rc<dyn Fn(&App) -> AnyElement>;
+
+/// The late passes' priorities (`deferred`): a slot drawn in one sits over what its own deferred draw painted (a
+/// caption's meter, "Your share"'s thumbnail, the full-screen tile's picture) and under the draws above it.
+pub mod late {
+    /// A tile's caption (drawn over its picture at priority 0): its speaking meter.
+    pub const METER: usize = 0;
+    /// "Your share" (`your_share::popover`, priority 1): its thumbnail.
+    pub const YOUR_SHARE: usize = 1;
+    /// The full-screen tile's view.
+    pub const FULL_SCREEN: usize = super::super::menu::layer::FULL_SCREEN_VIEW;
+    /// Every late pass the layer draws.
+    pub(super) const ALL: [usize; 3] = [METER, YOUR_SHARE, FULL_SCREEN];
+}
+
+/// What a slot draws.
+#[derive(Clone)]
+enum What {
+    /// Stream `key`'s newest picture in `channel`'s call: shown only while it may be ([`may_show`]).
+    Picture {
+        key: StreamKey,
+        channel: Option<ChannelId>,
+        make: MakePicture,
+    },
+    /// An element of the layer's own (a speaking meter).
+    Element(MakeElement),
+}
+
+/// One picture (or meter) a view of the shell left for the layer.
 #[derive(Clone)]
 struct Slot {
-    key: StreamKey,
-    /// The call's channel the tile is of (`None`: none, so nothing is shown).
-    channel: Option<ChannelId>,
+    /// The view that left it (it leaves its slots anew each time it draws, [`begin`]).
+    owner: EntityId,
+    /// Drawn in the late pass of this priority (over that deferred draw), or with the layer's own draw.
+    late: Option<usize>,
+    what: What,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
-    make: MakePicture,
+}
+
+impl Slot {
+    /// Whether it may be drawn with the call's state `voice` now.
+    fn allowed(&self, voice: &AppState) -> bool {
+        match &self.what {
+            What::Picture { key, channel, .. } => may_show(voice, *channel, &key.device),
+            What::Element(_) => true,
+        }
+    }
+
+    /// Its element, laid out in its box and clip (none for a picture with no image).
+    fn build(
+        &self,
+        images: &HashMap<StreamKey, Arc<RenderImage>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(ContentMask<Pixels>, AnyElement)> {
+        let inner = match &self.what {
+            What::Picture { key, make, .. } => make(images.get(key)?.clone(), cx),
+            What::Element(make) => make(cx),
+        };
+        let mut element = div()
+            .w(self.bounds.size.width)
+            .h(self.bounds.size.height)
+            .child(inner)
+            .into_any_element();
+        window.with_content_mask(Some(self.mask), |window| {
+            element.prepaint_as_root(
+                self.bounds.origin,
+                self.bounds.size.map(AvailableSpace::Definite),
+                window,
+                cx,
+            )
+        });
+        Some((self.mask, element))
+    }
 }
 
 /// A window's layer and the pictures it draws.
@@ -52,10 +124,16 @@ struct Slot {
 pub(super) struct LayerState {
     /// The window's layer view, while it has one.
     layer: Option<EntityId>,
+    /// The window draws its layer (the shell is the screen, [`child`]).
+    shown: bool,
     /// The layer prepainted in this frame: a slot laid out after it (in a deferred draw) is out of its reach.
     prepainted: bool,
-    /// The pictures the conversation's last draw left (cleared when it draws again, [`begin`]).
+    /// The pictures the shell's views left at their last draws (a view's go when it draws again, [`begin`]).
     slots: Vec<Slot>,
+    /// The late slots drawn in this frame (a late pass draws, in a second pass, those left after it).
+    late_drawn: Vec<usize>,
+    /// The streams' images of this frame, once read.
+    images: Option<HashMap<StreamKey, Arc<RenderImage>>>,
     /// A picture of the last draw was drawn in place (out of the layer's reach): its stage redraws per frame.
     pub(super) unlayered: bool,
     /// The streams the stage last drew a picture of (one that comes or goes redraws the stage once).
@@ -73,12 +151,17 @@ pub fn active(window: WindowId, cx: &App) -> bool {
     crate::per_window::get::<LayerState>(window, cx).is_some_and(|s| s.layer.is_some())
 }
 
+/// Whether `window` has a video layer that is not drawn now (another screen than the shell): a frame redraws nothing.
+pub(super) fn hidden(window: WindowId, cx: &App) -> bool {
+    crate::per_window::get::<LayerState>(window, cx).is_some_and(|s| s.layer.is_some() && !s.shown)
+}
+
 /// The layer of `window` while it draws a picture (and so is what a frame notifies), with whether the stage must redraw
 /// per frame too.
 pub(super) fn drawing(window: WindowId, cx: &App) -> Option<(EntityId, bool)> {
     let s = crate::per_window::get::<LayerState>(window, cx)?;
     let layer = s.layer?;
-    (!s.slots.is_empty()).then_some((layer, s.unlayered))
+    (s.shown && !s.slots.is_empty()).then_some((layer, s.unlayered))
 }
 
 /// `window`'s stage facts as it last drew them.
@@ -92,13 +175,13 @@ pub(super) fn set_facts(window: WindowId, facts: Vec<StreamKey>, cx: &mut App) {
     state(window, cx).facts = facts;
 }
 
-/// The conversation of `window` draws again: the pictures of its last draw are gone (its tiles leave them anew).
-pub fn begin(window: WindowId, cx: &mut App) {
+/// View `owner` of `window` draws again: the slots of its last draw are gone (it leaves them anew).
+pub fn begin(window: WindowId, owner: EntityId, cx: &mut App) {
     if crate::per_window::get::<LayerState>(window, cx).is_none() {
         return;
     }
     let s = state(window, cx);
-    s.slots.clear();
+    s.slots.retain(|slot| slot.owner != owner);
     s.unlayered = false;
 }
 
@@ -142,8 +225,7 @@ pub(super) fn follow(window: WindowId, cx: &mut App) {
     if crate::per_window::get::<LayerState>(window, cx).is_some() {
         let s = state(window, cx);
         let before = s.slots.len();
-        s.slots
-            .retain(|slot| may_show(&voice, slot.channel, &slot.key.device));
+        s.slots.retain(|slot| slot.allowed(&voice));
         if s.slots.len() != before {
             notify = s.layer;
         }
@@ -156,14 +238,17 @@ pub(super) fn follow(window: WindowId, cx: &mut App) {
     }
 }
 
-/// The layer as the window's root draws it: over the shell while the shell is the screen (`shell`); with another screen
-/// it is not drawn, and the pictures it held are gone.
+/// The layer as the window's root draws it, told each draw whether the shell is in the tree (`shell`): over the shell
+/// then; with another screen it is not drawn, the pictures it held are gone, and a frame redraws nothing.
 pub fn child(
     layer: &gpui::Entity<VideoLayer>,
     shell: bool,
     window: WindowId,
     cx: &mut App,
 ) -> Option<AnyElement> {
+    if crate::per_window::get::<LayerState>(window, cx).is_some() {
+        state(window, cx).shown = shell;
+    }
     if shell {
         return Some(layer.clone().into_any_element());
     }
@@ -181,10 +266,21 @@ pub fn clear(window: WindowId, cx: &mut App) {
     }
 }
 
-/// How many pictures `window`'s layer holds (tests).
+/// How many pictures (and meters) `window`'s layer holds (tests).
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn slots(window: WindowId, cx: &App) -> usize {
     crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| s.slots.len())
+}
+
+/// How many of `window`'s layer's slots are drawn late, at `priority` (tests).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn late_slots(window: WindowId, priority: usize, cx: &App) -> usize {
+    crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| {
+        s.slots
+            .iter()
+            .filter(|slot| slot.late == Some(priority))
+            .count()
+    })
 }
 
 /// How many stream images `window` keeps (tests).
@@ -199,6 +295,17 @@ pub fn renders(window: WindowId, cx: &App) -> u64 {
     crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| s.renders)
 }
 
+/// The streams' images of `window` for this frame (read once per frame).
+fn frame_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<RenderImage>> {
+    let w = wid(window);
+    if let Some(images) = state(w, cx).images.clone() {
+        return images;
+    }
+    let images = super::stage::layer_images(window, cx);
+    state(w, cx).images = Some(images.clone());
+    images
+}
+
 /// The window's video layer: the view a frame notifies.
 pub struct VideoLayer {
     window: WindowId,
@@ -208,7 +315,10 @@ impl VideoLayer {
     /// The layer of `window`: from now on its tiles leave their pictures to it.
     pub fn new(window: &Window, cx: &mut Context<Self>) -> VideoLayer {
         let w = wid(window);
-        state(w, cx).layer = Some(cx.entity_id());
+        let id = cx.entity_id();
+        let s = state(w, cx);
+        s.layer = Some(id);
+        s.shown = true;
         VideoLayer { window: w }
     }
 }
@@ -218,6 +328,8 @@ impl Render for VideoLayer {
         let s = state(self.window, cx);
         s.renders += 1;
         s.prepainted = false;
+        s.late_drawn.clear();
+        s.images = None;
         LayerElement {
             window: self.window,
         }
@@ -225,7 +337,8 @@ impl Render for VideoLayer {
 }
 
 /// The layer's element: nothing of its own in the layout; at prepaint (after the shell's, which left the slots) it lays
-/// each picture out in its slot's box and clip, and paints them over the shell.
+/// each picture out in its slot's box and clip, and paints them over the shell. Its late passes are deferred draws at
+/// [`late::ALL`]'s priorities, registered after the shell's own: each paints over the shell's draw of its priority.
 struct LayerElement {
     window: WindowId,
 }
@@ -278,35 +391,144 @@ impl Element for LayerElement {
         s.prepainted = true;
         // Every picture is checked again against the state now: one that may no longer be shown goes, frame or not.
         match &voice {
-            Some(voice) => s
-                .slots
-                .retain(|slot| may_show(voice, slot.channel, &slot.key.device)),
-            None => s.slots.clear(),
+            Some(voice) if s.shown => s.slots.retain(|slot| slot.allowed(voice)),
+            _ => s.slots.clear(),
         }
-        let slots = s.slots.clone();
+        let shown = s.shown;
+        let slots: Vec<Slot> = s
+            .slots
+            .iter()
+            .filter(|slot| slot.late.is_none())
+            .cloned()
+            .collect();
+        if shown {
+            for priority in late::ALL {
+                let mut pass = LatePass {
+                    window: self.window,
+                    priority,
+                    second: false,
+                }
+                .into_any_element();
+                // Laid out here, as `deferred`'s child is in the tree: it has no box of its own.
+                pass.layout_as_root(
+                    gpui::Size::default().map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                window.defer_draw(pass, Point::default(), priority, None);
+            }
+        }
         if slots.is_empty() {
             return Vec::new();
         }
-        let images = super::stage::layer_images(window, cx);
+        let images = frame_images(window, cx);
         slots
-            .into_iter()
-            .filter_map(|slot| {
-                let image = images.get(&slot.key)?.clone();
-                let mut picture = div()
-                    .w(slot.bounds.size.width)
-                    .h(slot.bounds.size.height)
-                    .child((slot.make)(image, cx))
-                    .into_any_element();
-                window.with_content_mask(Some(slot.mask), |window| {
-                    picture.prepaint_as_root(
-                        slot.bounds.origin,
-                        slot.bounds.size.map(AvailableSpace::Definite),
-                        window,
-                        cx,
-                    )
-                });
-                Some((slot.mask, picture))
-            })
+            .iter()
+            .filter_map(|slot| slot.build(&images, window, cx))
+            .collect()
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        pictures: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for (mask, picture) in pictures.iter_mut() {
+            window.with_content_mask(Some(*mask), |window| picture.paint(window, cx));
+        }
+    }
+}
+
+/// A late pass of the layer (a deferred draw at `priority`): the late slots of that priority, over what the shell drew
+/// deferred at it. Its first pass draws the slots left so far; a slot left by a draw nested in one of them (a caption of
+/// the full-screen view) comes after it, so the first pass asks for a second, nested, which draws those.
+struct LatePass {
+    window: WindowId,
+    priority: usize,
+    second: bool,
+}
+
+impl IntoElement for LatePass {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for LatePass {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<(ContentMask<Pixels>, AnyElement)>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: gpui::Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let voice = super::ui_of(self.window, cx).map(|ui| ui.state.clone());
+        let s = state(self.window, cx);
+        let priority = self.priority;
+        let mut todo = Vec::new();
+        for (i, slot) in s.slots.iter().enumerate() {
+            if slot.late == Some(priority)
+                && !s.late_drawn.contains(&i)
+                && voice.as_ref().is_some_and(|v| slot.allowed(v))
+            {
+                todo.push(slot.clone());
+                s.late_drawn.push(i);
+            }
+        }
+        if !self.second {
+            let mut pass = LatePass {
+                window: self.window,
+                priority,
+                second: true,
+            }
+            .into_any_element();
+            pass.layout_as_root(
+                gpui::Size::default().map(AvailableSpace::Definite),
+                window,
+                cx,
+            );
+            window.defer_draw(pass, Point::default(), priority, None);
+        }
+        if todo.is_empty() {
+            return Vec::new();
+        }
+        let images = frame_images(window, cx);
+        todo.iter()
+            .filter_map(|slot| slot.build(&images, window, cx))
             .collect()
     }
 
@@ -334,23 +556,53 @@ pub fn slot(
     image: Arc<RenderImage>,
     make: MakePicture,
 ) -> VideoSlot {
+    let in_place = {
+        let make = make.clone();
+        Rc::new(move |cx: &App| make(image.clone(), cx)) as MakeElement
+    };
     VideoSlot {
-        key,
-        channel,
-        image,
-        make,
+        what: What::Picture { key, channel, make },
+        in_place,
+        late: None,
+        picture: None,
+    }
+}
+
+/// An element the window's layer draws and animates in its place (a tile's speaking meter, at [`late::METER`] or the
+/// priority it is drawn over): its animation frames redraw the layer alone. `hold` is what its owner lays out and draws
+/// in its place, a still box of its size: laid out there, an animation would ask its owner for frames.
+pub fn element(make: MakeElement, hold: MakeElement, late: usize) -> VideoSlot {
+    VideoSlot {
+        what: What::Element(make),
+        in_place: hold,
+        late: Some(late),
         picture: None,
     }
 }
 
 /// See [`slot`].
 pub struct VideoSlot {
-    key: StreamKey,
-    channel: Option<ChannelId>,
-    image: Arc<RenderImage>,
-    make: MakePicture,
+    what: What,
+    /// What it draws in place (laid out in any case: the slot's box).
+    in_place: MakeElement,
+    late: Option<usize>,
     /// The picture as drawn in place, made at layout.
     picture: Option<AnyElement>,
+}
+
+impl VideoSlot {
+    /// Drawn in the layer's late pass at `priority`: over a deferred draw of that priority it sits in (the full-screen
+    /// tile's view, "Your share").
+    pub fn late(mut self, priority: usize) -> Self {
+        self.late = Some(priority);
+        self
+    }
+
+    /// [`Self::late`] when `priority` is some.
+    pub fn late_at(mut self, priority: Option<usize>) -> Self {
+        self.late = priority.or(self.late);
+        self
+    }
 }
 
 impl IntoElement for VideoSlot {
@@ -381,7 +633,7 @@ impl Element for VideoSlot {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut picture = (self.make)(self.image.clone(), cx);
+        let mut picture = (self.in_place)(cx);
         let id = picture.request_layout(window, cx);
         self.picture = Some(picture);
         (id, ())
@@ -398,16 +650,22 @@ impl Element for VideoSlot {
     ) -> bool {
         let w = wid(window);
         let mask = window.content_mask();
-        let reach = crate::per_window::get::<LayerState>(w, cx)
-            .and_then(|s| s.layer.map(|_| !s.prepainted));
+        let owner = window.current_view();
+        // A late slot is drawn by the late pass of its priority, which comes after this; any other only by the layer's
+        // own draw, if it has not drawn yet.
+        let reach = crate::per_window::get::<LayerState>(w, cx).and_then(|s| {
+            s.layer
+                .filter(|_| s.shown)
+                .map(|_| self.late.is_some() || !s.prepainted)
+        });
         match reach {
             Some(true) => {
                 state(w, cx).slots.push(Slot {
-                    key: self.key.clone(),
-                    channel: self.channel,
+                    owner,
+                    late: self.late,
+                    what: self.what.clone(),
                     bounds,
                     mask,
-                    make: self.make.clone(),
                 });
                 true
             }
@@ -442,9 +700,16 @@ impl Element for VideoSlot {
 /// What sits over a tile's picture (its caption, stat, tools): drawn after the layer's pictures when the window has one
 /// (`layered`), in place otherwise. It keeps the tile's clip (gpui's `deferred` drops it).
 pub fn overlay(element: impl IntoElement, layered: bool) -> AnyElement {
+    overlay_at(element, layered, 0)
+}
+
+/// [`overlay`] at `priority`: over a late slot of that priority (the full-screen tile's tools and caption, "Your
+/// share"'s live tag).
+pub fn overlay_at(element: impl IntoElement, layered: bool, priority: usize) -> AnyElement {
     if layered {
         Overlay {
             child: Some(element.into_any_element()),
+            priority,
         }
         .into_any_element()
     } else {
@@ -455,6 +720,7 @@ pub fn overlay(element: impl IntoElement, layered: bool) -> AnyElement {
 /// See [`overlay`].
 struct Overlay {
     child: Option<AnyElement>,
+    priority: usize,
 }
 
 impl IntoElement for Overlay {
@@ -503,7 +769,7 @@ impl Element for Overlay {
         if let Some(child) = self.child.take() {
             let offset = window.element_offset();
             let mask = window.content_mask();
-            window.defer_draw(child, offset, 0, Some(mask));
+            window.defer_draw(child, offset, self.priority, Some(mask));
         }
     }
 

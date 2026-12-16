@@ -1121,6 +1121,7 @@ impl MediaSession {
             live: live.clone(),
             room_closes: room_closes.clone(),
             closed,
+            speaking_sent: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             held,
             #[cfg(feature = "testing")]
@@ -1431,6 +1432,8 @@ struct Ctx {
     room_closes: dilla_media::RoomCloses,
     /// Changes (closes) when the session is dropped.
     closed: watch::Receiver<()>,
+    /// The speaking set this session last published ([`publish_speaking`]): the state it reads lags behind it.
+    speaking_sent: Mutex<Option<BTreeSet<DeviceId>>>,
     /// Test hook ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     held: watch::Receiver<bool>,
@@ -2304,20 +2307,25 @@ fn video_peers_of(
 /// Publishes the speaking set when it changes what the state says (re-review 3: every level, about 100 ms per remote
 /// device, published the same set, and each publish redrew the shell's panels).
 fn publish_speaking(ctx: &Ctx, devices: BTreeSet<DeviceId>) {
-    if speaking_due(&ctx.states.borrow().voice, &devices) {
+    let mut sent = ctx.speaking_sent.lock().unwrap_or_else(|p| p.into_inner());
+    if speaking_due(&ctx.states.borrow().voice, sent.as_ref(), &devices) {
+        *sent = Some(devices.clone());
         ctx.voice.set_speaking(devices);
     }
 }
 
-/// Whether publishing `devices` changes the state's speaking set (nobody speaks while the call is paused).
+/// Whether publishing `devices` changes the speaking set: what was last sent (`sent`, as the state it is read from may
+/// not have caught up with it yet: a quick on and off publishes both) or the state's (nobody speaks while the call is
+/// paused).
 fn speaking_due(
     voice: &dilla_client::state::voice::VoiceState,
+    sent: Option<&BTreeSet<DeviceId>>,
     devices: &BTreeSet<DeviceId>,
 ) -> bool {
     if voice.call.paused() {
         !voice.speaking.is_empty()
     } else {
-        voice.speaking != *devices
+        sent.is_some_and(|s| s != devices) || voice.speaking != *devices
     }
 }
 
@@ -5384,17 +5392,35 @@ mod soundboard_feed {
         let mut voice = dilla_client::state::voice::VoiceState::default();
         let set: BTreeSet<DeviceId> = [DeviceId([7; 16])].into_iter().collect();
         let mut published = 0;
+        let mut sent = None;
         for _ in 0..50 {
-            if speaking_due(&voice, &set) {
+            if speaking_due(&voice, sent.as_ref(), &set) {
                 published += 1;
+                sent = Some(set.clone());
                 voice.speaking = set.clone();
             }
         }
         assert_eq!(published, 1, "the set is published once, when it changes");
-        assert!(!speaking_due(&voice, &set));
+        assert!(!speaking_due(&voice, sent.as_ref(), &set));
         assert!(
-            speaking_due(&voice, &BTreeSet::new()),
+            speaking_due(&voice, sent.as_ref(), &BTreeSet::new()),
             "a change is published"
+        );
+    }
+
+    /// Re-review of 5f581b912: a quick on and off, before the state caught up with the on, publishes the off too (the
+    /// state still reads off: compared with it alone, the off was skipped and the ring stayed lit).
+    #[test]
+    fn a_quick_on_and_off_publishes_both() {
+        let voice = dilla_client::state::voice::VoiceState::default();
+        let on: BTreeSet<DeviceId> = [DeviceId([7; 16])].into_iter().collect();
+        let off = BTreeSet::new();
+        assert!(speaking_due(&voice, None, &on), "on");
+        // The state has not caught up: it still says nobody speaks.
+        assert!(speaking_due(&voice, Some(&on), &off), "off");
+        assert!(
+            !speaking_due(&voice, Some(&off), &off),
+            "off again: nothing"
         );
     }
 }

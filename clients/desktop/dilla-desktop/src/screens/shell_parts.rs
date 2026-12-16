@@ -22,7 +22,7 @@ pub enum Part {
     /// The conversation: the header, the log, the composer and the aside (or the inbox, or an empty view).
     Main,
     /// A voice channel's stage in place of the conversation: the same view as [`Part::Main`] (so the state it keeps by
-    /// element id stays its own), drawn uncached: it is what the call's frames repaint.
+    /// element id stays its own), cached as well: the call's frames redraw the window's video layer alone.
     Stage,
 }
 
@@ -37,6 +37,8 @@ pub struct ShellPart {
 impl Render for ShellPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // What this part left the window's video layer at its last draw goes: it leaves it anew.
+        super::voice::layer::begin(super::voice::wid(window), cx.entity_id(), cx);
         let part = self.part;
         match self.shell.upgrade() {
             Some(shell) => shell.update(cx, |s, cx| s.render_part(part, window, cx)),
@@ -576,5 +578,279 @@ mod tests {
             (0, 0),
             "no picture and no image after the leave"
         );
+    }
+
+    // ---- Fix round 3: the app's own root (`AppView`), every case a frame or an animation redraws ----------------------
+
+    /// A window drawn by the app's root ([`crate::app::AppView`]) showing a shell on `state`, on the voice channel or at
+    /// `route`.
+    fn open_app(
+        cx: &mut TestAppContext,
+        state: AppState,
+        route: Option<Route>,
+    ) -> (
+        Entity<crate::app::AppView>,
+        Entity<ShellView>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::install);
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            crate::app::AppView::new(crate::app::Launch::empty(), window, cx)
+        });
+        vcx.run_until_parked();
+        let state = Arc::new(state);
+        let shell = vcx.update(|window, cx| {
+            let channel = route.is_none().then_some(VOICE);
+            let shell = cx.new(|cx| {
+                ShellView::new(
+                    state,
+                    None,
+                    channel,
+                    Clock::Fixed { now: 0, utc: true },
+                    window,
+                    cx,
+                )
+            });
+            if let Some(route) = route {
+                shell.update(cx, |s, cx| s.navigate(route, cx));
+            }
+            shell
+        });
+        app.update(vcx, |a, cx| a.show_shell_for_tests(shell.clone(), cx));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        (app, shell, vcx)
+    }
+
+    /// `[root, screen part, top part, shell, sidebar, main, layer]` draws so far.
+    fn app_renders(
+        app: &Entity<crate::app::AppView>,
+        shell: &Entity<ShellView>,
+        vcx: &mut VisualTestContext,
+    ) -> [u64; 7] {
+        let (root, body, top) = app.read_with(vcx, |a, cx| a.render_counts(cx));
+        let [s, side, main, layer] = renders(shell, vcx);
+        [root, body, top, s, side, main, layer]
+    }
+
+    /// The draws of `n` steps (after two to settle), each one `step`.
+    fn per_steps(
+        label: &str,
+        app: &Entity<crate::app::AppView>,
+        shell: &Entity<ShellView>,
+        vcx: &mut VisualTestContext,
+        n: u64,
+        step: &dyn Fn(&mut VisualTestContext, u64),
+    ) -> Vec<u64> {
+        step(vcx, 1);
+        step(vcx, 2);
+        let before = app_renders(app, shell, vcx);
+        for i in 3..3 + n {
+            step(vcx, i);
+        }
+        let after = app_renders(app, shell, vcx);
+        let drawn: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        eprintln!(
+            "MEASURE app {label}, {n} steps: root {} screen {} top {} shell {} sidebar {} main {} layer {}",
+            drawn[0], drawn[1], drawn[2], drawn[3], drawn[4], drawn[5], drawn[6]
+        );
+        drawn
+    }
+
+    /// Bob's screen's frame `n`.
+    fn remote_frame(vcx: &mut VisualTestContext, n: u64) {
+        send(vcx, Some(n));
+    }
+
+    /// An animation frame: what asked for one is drawn again, 40 ms later.
+    fn animation_frame(vcx: &mut VisualTestContext, _: u64) {
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(40));
+        vcx.run_until_parked();
+    }
+
+    /// Nothing but the layer (and the root, whose child it is) draws: `[root, layer]` for each step, 0 elsewhere.
+    fn only_the_layer(label: &str, drawn: &[u64], n: u64) {
+        assert_eq!(
+            drawn[1..6],
+            [0, 0, 0, 0, 0],
+            "{label}: the screen, its top, the shell, the sidebar and the main part draw for no frame"
+        );
+        assert_eq!(drawn[6], n, "{label}: the layer draws each frame");
+    }
+
+    /// Re-review of 5f581b912: on the app's own root, 60 frames on a server's stage and in a DM's call box draw the
+    /// video layer alone (and the root, which is only its frame).
+    #[gpui::test]
+    fn the_apps_frames_redraw_the_video_alone(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        let drawn = per_steps("stage", &app, &shell, vcx, 60, &remote_frame);
+        only_the_layer("stage", &drawn, 60);
+    }
+
+    #[gpui::test]
+    fn the_apps_dm_frames_redraw_the_video_alone(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_dm_call(), Some(Route::Dm(DM)));
+        let drawn = per_steps("DM call box", &app, &shell, vcx, 60, &remote_frame);
+        only_the_layer("DM call box", &drawn, 60);
+    }
+
+    /// Someone speaking: the meter's animation frames draw the layer alone (it draws and animates the meter).
+    #[gpui::test]
+    fn a_speaking_meter_redraws_the_layer_alone(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        // What enters with the call (the stage's tiles, the panel's connected bars) settles first.
+        for _ in 0..100 {
+            animation_frame(vcx, 0);
+        }
+        let mut s = in_a_call();
+        s.voice.speaking.insert(BOB_DEVICE);
+        shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s), cx));
+        vcx.run_until_parked();
+        // What the change itself starts (the panel's and the stage's transitions to the speaking person) ends.
+        for _ in 0..100 {
+            animation_frame(vcx, 0);
+        }
+        let meters =
+            vcx.update(|window, cx| layer::late_slots(voice::wid(window), layer::late::METER, cx));
+        assert_eq!(meters, 1, "the speaking meter is the layer's");
+        let drawn = per_steps("speaking", &app, &shell, vcx, 30, &animation_frame);
+        assert_eq!(
+            drawn[1..6],
+            [0, 0, 0, 0, 0],
+            "speaking: only the layer draws"
+        );
+        assert!(drawn[6] >= 25, "speaking: the meter animates: {drawn:?}");
+    }
+
+    /// A tile full screen: its picture is the layer's late pass over the full-screen view; a frame draws the layer alone.
+    #[gpui::test]
+    fn a_full_screen_tile_redraws_the_video_alone(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        let key = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: true,
+        };
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+        vcx.run_until_parked();
+        let drawn = per_steps("full screen", &app, &shell, vcx, 60, &remote_frame);
+        let late = vcx.update(|window, cx| {
+            layer::late_slots(voice::wid(window), layer::late::FULL_SCREEN, cx)
+        });
+        assert_eq!(late, 1, "the full-screen picture is the layer's late pass");
+        only_the_layer("full screen", &drawn, 60);
+    }
+
+    /// "Your share" open: its thumbnail is the layer's late pass over the popover; the own share's frames draw the layer
+    /// alone.
+    #[gpui::test]
+    fn your_share_redraws_its_thumbnail_alone(cx: &mut TestAppContext) {
+        let mut s = in_a_call();
+        s.voice.share.screen = true;
+        let (app, shell, vcx) = open_app(cx, s, None);
+        let own = |vcx: &mut VisualTestContext, n: u64| {
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx).set_test_local_videos(
+                    [(dilla_media::ShareKind::Screen, frame(n))]
+                        .into_iter()
+                        .collect(),
+                )
+            });
+            vcx.run_until_parked();
+        };
+        own(vcx, 1);
+        vcx.update(|window, cx| voice::open_your_share(voice::YourShareAt::Bar, None, window, cx));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let thumbs = vcx.update(|window, cx| {
+            layer::late_slots(voice::wid(window), layer::late::YOUR_SHARE, cx)
+        });
+        assert_eq!(thumbs, 1, "the thumbnail is the layer's");
+        let drawn = per_steps("Your share", &app, &shell, vcx, 60, &own);
+        only_the_layer("Your share", &drawn, 60);
+    }
+
+    /// The settings over the shell during a video call: no picture is drawn, and a frame draws nothing at all (not the
+    /// root either).
+    #[gpui::test]
+    fn the_settings_draw_no_video_and_nothing_per_frame(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        assert_eq!(held(vcx).0, 1, "the share's picture is in the layer");
+        app.update_in(vcx, |a, window, cx| {
+            a.open_route(&Route::Settings(None), window, cx)
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(
+            app.read_with(vcx, |a, _| a.screen_name()),
+            "settings",
+            "the settings are open"
+        );
+        assert_eq!(held(vcx).0, 0, "no picture over the settings");
+        let drawn = per_steps("settings", &app, &shell, vcx, 60, &remote_frame);
+        assert_eq!(drawn, vec![0; 7], "settings: a frame draws nothing");
+    }
+
+    /// A share starting and stopping beside a DM's log, on the app's root: the log's selection and its unread line stay
+    /// (the log is not mounted anew, which would clear the one and read past the other).
+    #[gpui::test]
+    fn a_share_keeps_the_logs_selection_and_unread_line(cx: &mut TestAppContext) {
+        use crate::screens::messages::selection::{LogSelection, Pane, TextPoint, Unit};
+        let mut s = in_a_dm_call();
+        let marker = dilla_client::state::DividerKey {
+            channel: DM,
+            thread: None,
+        };
+        s.dividers.insert(marker, 40);
+        let (_app, shell, vcx) = open_app(cx, s, Some(Route::Dm(DM)));
+        let ui = vcx
+            .update(|window, cx| crate::screens::messages::ui::handle(window, cx))
+            .expect("the messages area");
+        let point = |key: &str| TextPoint {
+            key: key.into(),
+            offset: 1,
+        };
+        let selection = LogSelection {
+            channel: DM,
+            pane: Pane::Log,
+            anchor: point("s78"),
+            head: point("s79"),
+            unit: Unit::Char,
+            dragging: false,
+            anchor_span: 1..1,
+            anchor_print: crate::screens::messages::ui::RowMemo::body_print(&item(78)),
+            head_print: crate::screens::messages::ui::RowMemo::body_print(&item(79)),
+        };
+        ui.update(vcx, |u, _| u.selection = Some(selection));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let kept = |vcx: &mut VisualTestContext| {
+            ui.read_with(vcx, |u, _| {
+                u.selection
+                    .as_ref()
+                    .map(|s| (s.anchor.key.clone(), s.head.key.clone()))
+            })
+        };
+        assert_eq!(kept(vcx), Some(("s78".into(), "s79".into())));
+        for n in 1..5 {
+            send(vcx, Some(n));
+        }
+        send(vcx, None);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(
+            kept(vcx),
+            Some(("s78".into(), "s79".into())),
+            "the selection"
+        );
+        let divider = shell.read_with(vcx, |sh, _| {
+            sh.slot_cx().state.dividers.get(&marker).copied()
+        });
+        assert_eq!(divider, Some(40), "the unread line");
     }
 }

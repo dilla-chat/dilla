@@ -346,6 +346,31 @@ fn own_screen(ui: &VoiceUi) -> Option<Arc<RenderImage>> {
         .map(|(_, image)| image.clone())
 }
 
+/// The thumbnail's picture of the own screen share: the window's video layer draws it, in its late pass over this
+/// popover (fix round 3: the popover is drawn in a cached panel, and a frame redraws the layer alone), with the call's
+/// check of what may be shown. Without a layer it is drawn in place.
+fn own_thumb(ui: &VoiceUi) -> Option<AnyElement> {
+    let image = own_screen(ui)?;
+    let key = StreamKey {
+        device: own_device(&ui.state)?.hex(),
+        kind: ShareKind::Screen,
+    };
+    let make: super::layer::MakePicture = std::rc::Rc::new(|image, _: &App| {
+        dilla_desktop_ui::picture::rounded_picture(
+            ImageSource::Render(image),
+            radius::MD,
+            px(m::THUMB_EDGE),
+            gpui::ObjectFit::Contain,
+        )
+        .into_any_element()
+    });
+    Some(
+        super::layer::slot(key, ui.state.voice.call.channel, image, make)
+            .late(super::layer::late::YOUR_SHARE)
+            .into_any_element(),
+    )
+}
+
 /// "Your share" of window `w` when it is open at `at`, hung from `anchor` (the control that opened it, as last drawn).
 pub(super) fn popover(
     w: WindowId,
@@ -419,21 +444,17 @@ pub(super) fn popover(
         .rounded(radius::MD)
         .bg(color::BG_2)
         .overflow_hidden()
-        .when_some(own_screen(ui), |d, image| {
-            d.child(dilla_desktop_ui::picture::rounded_picture(
-                ImageSource::Render(image),
-                radius::MD,
-                px(m::THUMB_EDGE),
-                gpui::ObjectFit::Contain,
-            ))
-        })
-        .child(
+        .children(own_thumb(ui))
+        // Over the thumbnail, which the window's video layer draws in its late pass over this popover (fix round 3).
+        .child(super::layer::overlay_at(
             div()
                 .absolute()
                 .left(px(m::TAG_INSET))
                 .top(px(m::TAG_INSET))
                 .child(live_tag()),
-        );
+            super::layer::active(w, cx),
+            super::layer::late::YOUR_SHARE,
+        ));
     let focus = ui.your_share_focus.clone();
     let change = div()
         .id("voice-share-change-b")

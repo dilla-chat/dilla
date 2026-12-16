@@ -18,8 +18,8 @@ use dilla_client::keychain::OsKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::{Client, ClientError};
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div,
 };
 
 use dilla_desktop_ui::tokens::color;
@@ -239,8 +239,17 @@ pub struct AppView {
     /// The window's video layer (smooth video fix round 2): the call's pictures, drawn over the shell, which this view draws
     /// cached, so a frame redraws the pictures alone ([`crate::screens::voice::layer`]).
     video_layer: gpui::Entity<crate::screens::voice::layer::VideoLayer>,
-    /// A notify of this view draws the cached shell again (set up at the first draw, where this view's entity is alive).
+    /// A notify of this view draws the cached shell and its own cached parts again (set up at the first draw, where this
+    /// view's entity is alive).
     shell_observed: Option<Subscription>,
+    /// What this view draws, as two cached views (smooth video fix round 3): the screen with its chrome, under the video
+    /// layer, and the quit question, live region and toasts over it. A call's frame redraws neither: this view's own draw
+    /// is the root's frame alone.
+    body: gpui::Entity<AppPart>,
+    top: gpui::Entity<AppPart>,
+    /// How many times this view drew (tests).
+    #[cfg(any(test, feature = "test-hooks"))]
+    root_renders: u64,
     /// Task 26: why the last Forget did not finish, for the forced screen the client comes back to.
     forget_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
@@ -289,6 +298,10 @@ impl AppView {
             _subscriptions: Vec::new(),
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
+            body: AppPart::new(cx.weak_entity(), false, cx),
+            top: AppPart::new(cx.weak_entity(), true, cx),
+            #[cfg(any(test, feature = "test-hooks"))]
+            root_renders: 0,
             forget_note: None,
             boot_confirming: false,
             #[cfg(feature = "test-hooks")]
@@ -1838,7 +1851,13 @@ pub fn card_window_height(card: f32) -> f32 {
 }
 
 impl Render for AppView {
+    /// The window's root: its frame alone. What it shows is drawn by its two cached parts ([`AppPart`]), the call's pictures
+    /// by the video layer between them; a call's frame redraws the layer and this, and nothing of the screen.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.root_renders += 1;
+        }
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
         if self.shell_observed.is_none() {
@@ -1846,8 +1865,82 @@ impl Render for AppView {
                 if let Screen::Shell(shell) = &this.screen {
                     shell.update(cx, |_, cx| cx.notify());
                 }
+                this.body.update(cx, |_, cx| cx.notify());
+                this.top.update(cx, |_, cx| cx.notify());
             }));
         }
+        // Push to talk is heard at the root, whatever screen shows, and lets go when the screen is not the shell
+        // (review I1: the settings replacing the shell's dock left a held key's microphone open).
+        let w = crate::screens::voice::wid(window);
+        if !matches!(self.screen, Screen::Shell(_)) {
+            crate::screens::voice::release_ptt(w, cx);
+        }
+        // The call's pictures, over the shell alone: another screen (a lock, a gate, signed out) shows none.
+        let video_layer = crate::screens::voice::layer::child(
+            &self.video_layer,
+            matches!(self.screen, Screen::Shell(_)),
+            w,
+            cx,
+        );
+        // The window's outermost element carries push to talk's keys: it is on every key's dispatch path (it takes the
+        // focus itself when nothing holds it).
+        // The focus outside the root (none, or a stale one on a control that went away) lets push to talk go and, while
+        // the call is on, comes back to the root (review B; a stale focus is judged on the next frame, re-review B2).
+        crate::screens::voice::guard_focus(w, &self.root_focus, window, cx);
+        // A screen that holds no focus (a splash; a screen that focuses nothing when it opens, as the second-factor
+        // choice after the sign-up's keys, whose view went away with its focus): the root takes it, so the keyboard's
+        // Tab (bound on the root below) reaches the screen's controls (Package 11). With nothing focused, a key is
+        // dispatched to the window's root view alone, which has no Tab handler: Tab would never move.
+        if window.focused(cx).is_none() {
+            let root = self.root_focus.clone();
+            window.defer(cx, move |window, cx| root.focus(window, cx));
+        }
+        // "Quit Dilla" from a focused window (the menu's key, Package 5) asks the quit guards first (the OS shell).
+        crate::screens::voice::ptt_keys(
+            w,
+            div()
+                .track_focus(&self.root_focus)
+                .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, window, cx| {
+                    this.note_activity(window, cx)
+                }))
+                .capture_any_mouse_down(cx.listener(
+                    |this, _: &gpui::MouseDownEvent, window, cx| this.note_activity(window, cx),
+                ))
+                .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
+                    this.note_activity(window, cx)
+                }))
+                // Tab from nowhere (a splash with no focus yet) walks the screen's controls (Package 11): the screens'
+                // own roots hold these too, for when the focus is inside them.
+                .on_action(|_: &crate::screens::FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &crate::screens::FocusPrevious, window, cx| window.focus_prev(cx))
+                .on_action(|_: &crate::native::Quit, _, cx| {
+                    crate::native::NativeShell::request_quit(cx)
+                })
+                .size_full()
+                .child(
+                    self.body
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                )
+                // The call's pictures, over the shell and under what is drawn deferred (menus, dialogs, a tile's caption).
+                // Only over the shell: another screen (a lock, a gate, signed out) shows no picture of a call.
+                .children(video_layer)
+                .child(
+                    self.top.clone().cached(
+                        gpui::StyleRefinement::default()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    ),
+                ),
+        )
+    }
+}
+
+impl AppView {
+    /// The screen with its chrome ([`AppPart`], under the video layer).
+    fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Any screen but the shell draws no message log: its "started music" cards are off screen (Decision D10).
         if !matches!(self.screen, Screen::Shell(_)) {
             crate::screens::bot_admin::player::cards_off_screen(
@@ -1967,76 +2060,89 @@ impl Render for AppView {
                 ));
             });
         }
-        // Push to talk is heard at the root, whatever screen shows, and lets go when the screen is not the shell
-        // (review I1: the settings replacing the shell's dock left a held key's microphone open).
-        let w = crate::screens::voice::wid(window);
-        if !matches!(self.screen, Screen::Shell(_)) {
-            crate::screens::voice::release_ptt(w, cx);
-        }
-        // The call's pictures, over the shell alone: another screen (a lock, a gate, signed out) shows none.
-        let video_layer = crate::screens::voice::layer::child(
-            &self.video_layer,
-            matches!(self.screen, Screen::Shell(_)),
-            w,
-            cx,
-        );
-        // The window's outermost element carries push to talk's keys: it is on every key's dispatch path (it takes the
-        // focus itself when nothing holds it).
-        // The focus outside the root (none, or a stale one on a control that went away) lets push to talk go and, while
-        // the call is on, comes back to the root (review B; a stale focus is judged on the next frame, re-review B2).
-        crate::screens::voice::guard_focus(w, &self.root_focus, window, cx);
-        // A screen that holds no focus (a splash; a screen that focuses nothing when it opens, as the second-factor
-        // choice after the sign-up's keys, whose view went away with its focus): the root takes it, so the keyboard's
-        // Tab (bound on the root below) reaches the screen's controls (Package 11). With nothing focused, a key is
-        // dispatched to the window's root view alone, which has no Tab handler: Tab would never move.
-        if window.focused(cx).is_none() {
-            let root = self.root_focus.clone();
-            window.defer(cx, move |window, cx| root.focus(window, cx));
-        }
-        // "Quit Dilla" from a focused window (the menu's key, Package 5) asks the quit guards first (the OS shell).
-        crate::screens::voice::ptt_keys(
-            w,
+        tracked(
+            "root",
             div()
-                .track_focus(&self.root_focus)
-                .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, window, cx| {
-                    this.note_activity(window, cx)
-                }))
-                .capture_any_mouse_down(cx.listener(
-                    |this, _: &gpui::MouseDownEvent, window, cx| this.note_activity(window, cx),
-                ))
-                .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
-                    this.note_activity(window, cx)
-                }))
-                // Tab from nowhere (a splash with no focus yet) walks the screen's controls (Package 11): the screens'
-                // own roots hold these too, for when the focus is inside them.
-                .on_action(|_: &crate::screens::FocusNext, window, cx| window.focus_next(cx))
-                .on_action(|_: &crate::screens::FocusPrevious, window, cx| window.focus_prev(cx))
-                .on_action(|_: &crate::native::Quit, _, cx| {
-                    crate::native::NativeShell::request_quit(cx)
-                })
                 .size_full()
-                .child(tracked(
-                    "root",
-                    div()
-                        .size_full()
-                        .bg(color::BG)
-                        .child(body)
-                        .children(strips.into_iter().flatten())
-                        .children(compact_chrome),
-                ))
-                // The call's pictures, over the shell and under what is drawn deferred (menus, dialogs, a tile's caption).
-                // Only over the shell: another screen (a lock, a gate, signed out) shows no picture of a call.
-                .children(video_layer)
-                // The quit question, when this window carries it (Package 7).
-                .children(crate::native::quit::overlay(window, cx))
-                // The window's live region (Package 11): what `a11y::announce` reads out.
-                .child(dilla_desktop_ui::a11y::announcer(window, cx))
-                // The toast (Toast.tsx's `ToastHost`): last in the root, 24px over its bottom edge.
-                .child(dilla_desktop_ui::components::toast::ToastHost::new(
-                    "toast-host",
-                ))
-                .children(root_focus_probe(&self.root_focus)),
+                .bg(color::BG)
+                .child(body)
+                .children(strips.into_iter().flatten())
+                .children(compact_chrome),
         )
+        .into_any_element()
+    }
+
+    /// What sits over the video layer ([`AppPart`]): the quit question, the live region and the toasts.
+    fn render_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            // The quit question, when this window carries it (Package 7).
+            .children(crate::native::quit::overlay(window, cx))
+            // The window's live region (Package 11): what `a11y::announce` reads out.
+            .child(dilla_desktop_ui::a11y::announcer(window, cx))
+            // The toast (Toast.tsx's `ToastHost`): last in the root, 24px over its bottom edge.
+            .child(dilla_desktop_ui::components::toast::ToastHost::new(
+                "toast-host",
+            ))
+            .children(root_focus_probe(&self.root_focus))
+            .into_any_element()
+    }
+
+    /// Tests: how many times the window's root, its screen part and its top part drew.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn render_counts(&self, cx: &gpui::App) -> (u64, u64, u64) {
+        (
+            self.root_renders,
+            self.body.read(cx).renders,
+            self.top.read(cx).renders,
+        )
+    }
+
+    /// Tests: the window shows `shell`, as a started client's shell is shown.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn show_shell_for_tests(&mut self, shell: Entity<ShellView>, cx: &mut Context<Self>) {
+        self.shell = Some(shell.clone());
+        self.screen = Screen::Shell(shell);
+        cx.notify();
+    }
+}
+
+/// A cached part of the window's root ([`AppView`]): its screen with the chrome, or what sits over the video layer. Drawn
+/// again when the root changes (a notify of it), or a view in it does; a call's frame does neither.
+pub struct AppPart {
+    app: gpui::WeakEntity<AppView>,
+    top: bool,
+    renders: u64,
+}
+
+impl AppPart {
+    fn new(
+        app: gpui::WeakEntity<AppView>,
+        top: bool,
+        cx: &mut Context<AppView>,
+    ) -> Entity<AppPart> {
+        cx.new(|_| AppPart {
+            app,
+            top,
+            renders: 0,
+        })
+    }
+}
+
+impl Render for AppPart {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let top = self.top;
+        match self.app.upgrade() {
+            Some(app) => app.update(cx, |app, cx| {
+                if top {
+                    app.render_top(window, cx)
+                } else {
+                    app.render_body(window, cx)
+                }
+            }),
+            None => div().into_any_element(),
+        }
     }
 }
 
