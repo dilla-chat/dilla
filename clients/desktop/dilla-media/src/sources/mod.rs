@@ -10,8 +10,9 @@
 //!   (V4L2 on Linux, DirectShow on Windows) and AVFoundation on macOS.
 //!
 //! Each source runs on its own thread and keeps only its newest frame ([`Latest`]); the share's feeder is woken when one
-//! arrives and sends it, at most at the share's frame rate (`crate::pacing`). Dropping a source stops its capture (the thread ends within one frame interval), so a share that
-//! ends, a call that ends and a window that closes all release the screen or the camera.
+//! arrives and sends it, at most at the share's frame rate (`crate::pacing`). Dropping a source stops its capture (the
+//! thread ends within one frame interval), so a share that ends, a call that ends and a window that closes all release
+//! the screen or the camera.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};

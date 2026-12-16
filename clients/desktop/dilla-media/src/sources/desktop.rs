@@ -603,7 +603,8 @@ fn run(source: Option<DesktopSource>, latest: &Latest, stop: &AtomicBool, fps: &
         Err(CaptureError::Temporary) => {}
     });
     // The share's one clock: each capture is due an interval after the last was due (not after it finished), so the
-    // rate does not sag by the capture's own time or the sleep's lateness; a capture that overran starts the beat again.
+    // rate does not sag by the capture's own time or the sleep's lateness. A capture that overran its interval starts the
+    // beat again from now, a whole interval on: never two captures back to back.
     let mut due = Instant::now();
     while !stop.load(Ordering::Acquire) && !latest.ended() {
         #[cfg(target_os = "linux")]
@@ -613,8 +614,8 @@ fn run(source: Option<DesktopSource>, latest: &Latest, stop: &AtomicBool, fps: &
             Duration::from_micros(1_000_000 / u64::from(fps.load(Ordering::Relaxed).max(1)));
         let now = Instant::now();
         due += interval;
-        if due + interval / 2 < now {
-            due = now;
+        if due <= now {
+            due = now + interval;
         }
         if let Some(rest) = due.checked_duration_since(now) {
             std::thread::sleep(rest);

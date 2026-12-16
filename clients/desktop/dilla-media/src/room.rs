@@ -1131,8 +1131,17 @@ pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
     if !frame.is_whole() {
         return None;
     }
+    use livekit::webrtc::video_frame::VideoBuffer as _;
     let halved = shrunk(frame, size);
-    let frame = halved.as_ref().unwrap_or(frame);
+    let mut i420 = convert(halved.as_ref().unwrap_or(frame));
+    if (i420.width(), i420.height()) == size {
+        return Some(i420);
+    }
+    Some(i420.scale(size.0 as i32, size.1 as i32))
+}
+
+/// One whole captured frame in I420 at its own size.
+fn convert(frame: &Frame) -> I420Buffer {
     let (w, h) = (frame.width, frame.height);
     let mut i420 = I420Buffer::new(w, h);
     let (sy, su, sv) = i420.strides();
@@ -1179,10 +1188,7 @@ pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
             }
         }
     }
-    if (w, h) == size {
-        return Some(i420);
-    }
-    Some(i420.scale(size.0 as i32, size.1 as i32))
+    i420
 }
 
 /// The last buffer a feeder sent, kept for a source that sends a frame only when it changes
@@ -3177,6 +3183,55 @@ fn native_source() -> NativeAudioSource {
         1,
         100,
     )
+}
+
+/// Smooth video Task 4 fix round 1 (I2): halving before the conversion against converting at full size and scaling
+/// after, for a 4K screen sent at 1080p. A timing, so ignored and meaningful only in a release build:
+/// `cargo test --release -p dilla-media --lib -- --ignored --nocapture halving_beside_libyuv`.
+#[cfg(test)]
+mod halving_bench {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "a release-mode timing"]
+    fn halving_beside_libyuv_at_4k() {
+        let (w, h) = (3840u32, 2160u32);
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(2_654_435_761) >> 13) as u8;
+        }
+        let frame = Frame {
+            width: w,
+            height: h,
+            format: PixelFormat::Bgra,
+            stride: w * 4,
+            data,
+        };
+        let size = (1920, 1080);
+        let runs = 60u32;
+        let time = |f: &dyn Fn() -> I420Buffer| {
+            for _ in 0..5 {
+                std::hint::black_box(f());
+            }
+            let start = Instant::now();
+            for _ in 0..runs {
+                std::hint::black_box(f());
+            }
+            start.elapsed() / runs
+        };
+        let halved = time(&|| to_i420(&frame, size).unwrap());
+        let scaled = time(&|| convert(&frame).scale(size.0 as i32, size.1 as i32));
+        let halve_only = time(&|| {
+            let half = shrunk(&frame, size).unwrap();
+            std::hint::black_box(&half);
+            I420Buffer::new(2, 2)
+        });
+        println!(
+            "4K BGRA to 1080p I420, per frame: halve + convert {halved:?} (the halving alone {halve_only:?}); \
+             convert + scale {scaled:?}"
+        );
+    }
 }
 
 #[cfg(test)]

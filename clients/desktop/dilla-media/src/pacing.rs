@@ -1,6 +1,8 @@
 //! A share's one clock (smooth video Task 4): the source's own frames drive the sending. A frame is sent when it
-//! arrives, unless it comes too early for the share's rate, in which case it is dropped. A source that captures at 60 fps
-//! into a 30 fps share sends every other frame, on its own beat, and no second timer drifts against the capture.
+//! arrives, at most at the share's rate. A frame that arrives too early for that rate is left with its source until it
+//! is due (a newer one replaces it meanwhile), so a source that captures at 60 fps into a 30 fps share sends every other
+//! frame on its own beat, and a source that sends only changes never loses one: no second timer drifts against the
+//! capture.
 //!
 //! A source that has no arrival signal ([`crate::CaptureSource::arrivals`]: the test pattern, which makes a frame when
 //! asked) is pulled at the share's rate instead; that timer is then the only one.
@@ -17,8 +19,11 @@ use crate::capture_source::{CaptureSource, Frame, Pull};
 const IDLE_CHECK: Duration = Duration::from_millis(250);
 
 /// Which frames a share at `fps` sends: the first one, then each one that arrives no earlier than a quarter interval
-/// before the next one is due. The due times keep to a grid of the share's interval, so a frame that is a little late
-/// does not push the next one late too; a source slower than the share moves the grid with it.
+/// (the slack) before the next one is due. A frame early within the slack sets the next due time an interval after
+/// itself, so a source whose clock runs a little fast keeps its beat instead of losing a frame now and then; a late one
+/// keeps the grid (moved only as far as it is later than the slack), so one late frame does not make the next ones
+/// late and a slower source loses none either. Two sent frames are never closer than the interval less twice the
+/// slack.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
     every: Duration,
@@ -41,13 +46,22 @@ impl Pace {
         self.due
     }
 
+    /// Whether a frame that arrived `at` may be sent now.
+    pub(crate) fn ready(&self, at: Instant) -> bool {
+        self.due.is_none_or(|due| at + self.slack >= due)
+    }
+
     /// Whether a frame that arrived `at` is sent; a sent frame sets when the next one is due.
     pub(crate) fn take(&mut self, at: Instant) -> bool {
-        if self.due.is_some_and(|due| at + self.slack < due) {
+        if !self.ready(at) {
             return false;
         }
-        let next = self.due.unwrap_or(at) + self.every;
-        self.due = Some(next.max(at + self.every - self.slack));
+        self.due = Some(match self.due {
+            // Early, within the slack: the grid moves to the source's beat.
+            Some(due) if at < due => at + self.every,
+            Some(due) => (due + self.every).max(at + self.every - self.slack),
+            None => at + self.every,
+        });
         true
     }
 }
@@ -86,6 +100,8 @@ pub(crate) async fn paced(
     let mut pace = Pace::new(fps);
     // The first pull is at once: a source that opened has its first frame.
     let mut wake = None::<Instant>;
+    // A frame arrived before it was due and was left with the source.
+    let mut waiting = false;
     loop {
         // Whether the timer, not an arrival, woke this pull (the first pull is neither: nothing was due yet).
         let mut timed = wake.is_some();
@@ -99,6 +115,13 @@ pub(crate) async fn paced(
             }
         }
         let now = Instant::now();
+        // Too early: the frame stays with the source (a newer one replaces it) until the next arrival or its due time.
+        if !timed && wake.is_some() && !pace.ready(now) {
+            waiting = true;
+            wake = pace.due().map(|due| due + pace.slack);
+            continue;
+        }
+        let was_waiting = std::mem::take(&mut waiting);
         let pulled = {
             let mut guard = lock();
             let Some(s) = guard.as_mut() else {
@@ -112,9 +135,9 @@ pub(crate) async fn paced(
                     out(Out::Frame(frame));
                 }
             }
-            // Only the timer repeats: a wake without a frame comes just before or after one, never a whole interval
-            // after the last.
-            Pull::Idle if repeats && timed && pace.take(now) => out(Out::Repeat),
+            // Only the timer repeats, and not the one that came for a waiting frame: a wake without a frame comes just
+            // before or after one, never a whole interval after the last.
+            Pull::Idle if repeats && timed && !was_waiting && pace.take(now) => out(Out::Repeat),
             Pull::Idle => {}
             Pull::Ended => return Stop::Ended,
         }
@@ -185,7 +208,27 @@ mod tests {
         assert_eq!((i420.width(), i420.height()), (320, 180));
     }
 
-    /// A source with its own clock: a thread puts a frame every `every` until stopped, waking the share at each.
+    /// M2: a source at the share's rate whose clock runs a little fast or slow (60.02 or 59.98 Hz into 60 fps, each frame
+    /// up to 1 ms early or late) loses no frame in a minute.
+    #[test]
+    fn a_source_a_little_off_the_share_s_rate_loses_no_frame() {
+        let jitter = [0i64, 700, -400, 1000, -1000, 300, -700, 500];
+        for hz in [60.02f64, 59.98] {
+            let start = Instant::now() + Duration::from_secs(1);
+            let mut pace = Pace::new(60);
+            let frames = (60.0 * hz) as u64;
+            let sent = (0..frames)
+                .filter(|&n| {
+                    let us = (n as f64 * 1e6 / hz) as i64 + jitter[n as usize % jitter.len()];
+                    pace.take(start + Duration::from_micros(us.max(0) as u64))
+                })
+                .count() as u64;
+            assert_eq!(sent, frames, "{hz} Hz");
+        }
+    }
+
+    /// A source with its own clock: a thread puts frame `n + 1` (its bytes all `n + 1`) at each of `at`, from its start,
+    /// waking the share at each.
     struct Ticking {
         latest: crate::sources::Latest,
         stop: Arc<AtomicBool>,
@@ -195,21 +238,24 @@ mod tests {
 
     impl Ticking {
         fn start(every: Duration, frames: usize, repeats: bool) -> Self {
+            Self::at((0..frames as u32).map(|n| every * n).collect(), repeats)
+        }
+
+        fn at(at: Vec<Duration>, repeats: bool) -> Self {
             let latest = crate::sources::Latest::default();
             let stop = Arc::new(AtomicBool::new(false));
             let thread = {
                 let (latest, stop) = (latest.clone(), stop.clone());
                 std::thread::spawn(move || {
                     let begin = std::time::Instant::now();
-                    for n in 1..=frames {
+                    for (n, when) in at.into_iter().enumerate() {
+                        std::thread::sleep(
+                            (begin + when).saturating_duration_since(std::time::Instant::now()),
+                        );
                         if stop.load(Ordering::Acquire) {
                             return;
                         }
-                        latest.put(Frame::rgba(16, 16, vec![n as u8; 16 * 16 * 4]));
-                        let next = begin + every * n as u32;
-                        std::thread::sleep(
-                            next.saturating_duration_since(std::time::Instant::now()),
-                        );
+                        latest.put(Frame::rgba(16, 16, vec![n as u8 + 1; 16 * 16 * 4]));
                     }
                 })
             };
@@ -254,8 +300,11 @@ mod tests {
 
     type Source = Mutex<Option<Box<dyn CaptureSource>>>;
 
-    /// Runs `paced` on `source` at `fps` for `run`, then takes the source away: what went out, and when.
-    fn sent_for(source: Source, fps: u32, run: Duration) -> (Vec<(Instant, bool)>, Stop) {
+    /// What went out, and when: a frame's number, `None` for a repeat.
+    type Sent = Vec<(Instant, Option<u8>)>;
+
+    /// Runs `paced` on `source` at `fps` for `run`, then takes the source away: what went out, and why it stopped.
+    fn sent_for(source: Source, fps: u32, run: Duration) -> (Sent, Stop) {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -270,15 +319,20 @@ mod tests {
             });
             let mut sent = Vec::new();
             let stop = paced(&source, fps, |out| {
-                sent.push((Instant::now(), matches!(out, Out::Frame(_))));
+                let n = match out {
+                    Out::Frame(f) => Some(f.data[0]),
+                    Out::Repeat => None,
+                };
+                sent.push((Instant::now(), n));
             })
             .await;
             (sent, stop)
         })
     }
 
-    /// The real loop on a 60 fps source into a 30 fps share: each frame goes out as it arrives (no second clock), about
-    /// every other one, never two within a frame of each other; the share stops when its source is taken away.
+    /// The real loop on a 60 fps source into a 30 fps share: about every other frame goes out, never two closer than
+    /// what [`Pace`] guarantees (the interval less twice the slack); the share stops when its source is taken away. The
+    /// even beat itself is [`frames_leave_evenly_at_the_target_rate`]'s, on exact instants.
     #[test]
     fn a_share_sends_its_frames_as_they_arrive() {
         let source = Ticking::start(Duration::from_micros(16_667), 60, false);
@@ -288,18 +342,41 @@ mod tests {
             Duration::from_millis(1100),
         );
         assert_eq!(stop, Stop::Gone);
-        assert!(sent.iter().all(|(_, frame)| *frame), "no repeats");
+        assert!(sent.iter().all(|(_, n)| n.is_some()), "no repeats");
         assert!(
-            (27..=31).contains(&sent.len()),
+            (24..=32).contains(&sent.len()),
             "{} frames from 60 at 60 fps into 30 fps",
             sent.len()
         );
+        let every = Duration::from_micros(33_333);
         for pair in sent.windows(2) {
             assert!(
-                pair[1].0 - pair[0].0 >= Duration::from_millis(24),
+                pair[1].0 - pair[0].0 >= every - every / 2,
                 "two frames sent too close together"
             );
         }
+    }
+
+    /// C1 (fix round 1): a source that sends only changes, still but for one change half an interval after its first
+    /// frame. The change is not lost to the pacing: it goes out within an interval of arriving, and the repeats after
+    /// it carry it (they repeat what was sent last).
+    #[test]
+    fn a_change_between_two_due_times_is_sent_and_repeated() {
+        let every = Duration::from_millis(100);
+        let still = Ticking::at(vec![Duration::ZERO, every / 2], true);
+        let (sent, _) = sent_for(Mutex::new(Some(Box::new(still))), 10, every * 6);
+        let frames: Vec<u8> = sent.iter().filter_map(|(_, n)| *n).collect();
+        assert_eq!(frames, [1, 2], "both pictures went out");
+        let at = |n| sent.iter().position(|(_, f)| *f == Some(n)).unwrap();
+        let (first, second) = (at(1), at(2));
+        assert!(
+            sent[second].0 - sent[first].0 <= every / 2 + every,
+            "the change went out within an interval of arriving"
+        );
+        assert!(
+            sent.len() - second > 2,
+            "repeats follow the change, of the change"
+        );
     }
 
     /// A source that sends only changes and went still gets its last picture again at the share's rate; one without the
@@ -313,10 +390,10 @@ mod tests {
             Duration::from_millis(520),
         );
         assert_eq!(stop, Stop::Gone);
-        assert!(sent[0].1, "the frame first");
-        let repeats = sent.iter().filter(|(_, frame)| !frame).count();
+        assert_eq!(sent[0].1, Some(1), "the frame first");
+        let repeats = sent.iter().filter(|(_, n)| n.is_none()).count();
         assert!(
-            (8..=11).contains(&repeats),
+            (7..=11).contains(&repeats),
             "{repeats} repeats in 0.5 s at 20 fps"
         );
 
@@ -348,7 +425,7 @@ mod tests {
             Duration::from_millis(510),
         );
         assert!(
-            (9..=11).contains(&sent.len()),
+            (8..=11).contains(&sent.len()),
             "{} frames in 0.5 s at 20 fps",
             sent.len()
         );
