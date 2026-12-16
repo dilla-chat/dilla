@@ -245,17 +245,19 @@ impl Graph {
         self.links.remove(&id);
     }
 
-    /// The clients that re-emit audio: they own a capture stream (`Stream/Input/Audio`) fed by a sink's monitor or by
-    /// another stream's playback (an effects app, a recorder that plays back, a loopback). A capture fed by a microphone
-    /// (an `Audio/Source`) is not one.
+    /// The clients that re-emit audio: any node they own, of any class, is fed by a sink's monitor or by another
+    /// stream's playback (an effects app's capture, its own virtual `Audio/Sink` or null sink that other streams play
+    /// into, a single duplex node, a recorder that plays back, a loopback). A node fed by a microphone (an
+    /// `Audio/Source`) does not count. Hardware sinks belong to the audio server's daemon or session manager, whose own
+    /// playback is left out anyway ([`Graph::routing_pids`]).
     fn reemitting_clients(&self) -> BTreeSet<u32> {
         self.links
             .values()
             .filter_map(|&(out, input)| {
-                let (client, class) = self.classes.get(&input)?;
+                let (client, _) = self.classes.get(&input)?;
                 let (_, from) = self.classes.get(&out)?;
                 let fed = from == "Audio/Sink" || from.starts_with("Stream/Output");
-                (class == "Stream/Input/Audio" && fed && *client != 0).then_some(*client)
+                (fed && *client != 0).then_some(*client)
             })
             .collect()
     }
@@ -787,7 +789,12 @@ fn run(
 
     let _registry_listener = {
         let (graph, settle, infos) = (graph.clone(), settle.clone(), infos.clone());
-        let (graph_rm, mainloop_rm, infos_rm) = (graph.clone(), mainloop.clone(), infos.clone());
+        let (graph_rm, mainloop_rm, infos_rm, settle_rm) = (
+            graph.clone(),
+            mainloop.clone(),
+            infos.clone(),
+            settle.clone(),
+        );
         registry
             .add_listener_local()
             .global(move |global| {
@@ -807,6 +814,8 @@ fn run(
                     g.remove(id);
                 }
                 infos_rm.remove(id);
+                // What is wanted now (a removed feeding link, a re-emitter gone) is linked or unlinked at once.
+                settle_rm();
             })
             .register()
     };
@@ -1277,6 +1286,59 @@ mod tests {
         // The link that fed the effects app goes away: it plays its own sound again.
         g.remove(60);
         assert!(g.wanted_links(None, 99, me).contains(&(14, 4, 99, 7)));
+    }
+
+    /// Fix round 2, C1: any node a client owns, of any class, fed by a sink's monitor or another stream marks it a
+    /// re-emitter. Not linked: an app whose own virtual `Audio/Sink` a stream plays into, playing the result through a
+    /// plain output; an app with one duplex node fed by a monitor. A game is still linked.
+    #[test]
+    fn an_app_s_own_sink_or_duplex_node_fed_by_a_stream_marks_a_re_emitter() {
+        let me = std::process::id();
+        let mut g = Graph {
+            daemon_of: Some(|_| false),
+            ..Graph::default()
+        };
+        let node_global = |g: &mut Graph, id: u32, client: &str, class: &str| {
+            with(
+                &props(&[("media.class", class), ("client.id", client)]),
+                |get| g.global_with(id, &ObjectType::Node, get),
+            );
+        };
+        let info = |g: &mut Graph, id: u32, pid: &str| {
+            with(&props(&[("application.process.id", pid)]), |get| {
+                g.node_info(id, get)
+            });
+        };
+        let link = |g: &mut Graph, id: u32, out: &str, input: &str| {
+            with(
+                &props(&[("link.output.node", out), ("link.input.node", input)]),
+                |get| g.global_with(id, &ObjectType::Link, get),
+            );
+        };
+        // A game (client 20) plays into the hardware sink 50 (the session manager's, client 1).
+        node_global(&mut g, 10, "20", "Stream/Output/Audio");
+        info(&mut g, 10, "4000");
+        node_global(&mut g, 50, "1", "Audio/Sink");
+        link(&mut g, 60, "10", "50");
+        // A router app (client 40, process 8000): its own virtual sink 41 is fed by the game's stream, and its plain
+        // output 42 plays the result.
+        node_global(&mut g, 41, "40", "Audio/Sink");
+        node_global(&mut g, 42, "40", "Stream/Output/Audio");
+        info(&mut g, 42, "8000");
+        link(&mut g, 61, "10", "41");
+        // A duplex app (client 45, process 8500): one node, fed by the hardware sink's monitor, that also plays.
+        node_global(&mut g, 46, "45", "Stream/Output/Audio");
+        info(&mut g, 46, "8500");
+        link(&mut g, 62, "50", "46");
+        for (port_id, node_id) in [(1, 10), (2, 42), (3, 46)] {
+            g.ports.insert(port_id, port(node_id, true, "FL"));
+        }
+        g.ports.insert(7, port(99, false, "FL"));
+        assert_eq!(g.wanted_links(None, 99, me), vec![(10, 1, 99, 7)]);
+        assert!(
+            g.reemitting_clients()
+                .is_superset(&BTreeSet::from([40, 45]))
+        );
     }
 
     /// `/proc/<pid>/environ`'s `WINEPREFIX`, and Wine's loader by its file name.
