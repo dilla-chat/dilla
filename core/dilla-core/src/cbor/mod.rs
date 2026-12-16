@@ -2,10 +2,8 @@
 //! subset protocol/00-overview.md and protocol/04-envelope-and-franking.md define:
 //! majors 0 (uint), 2 (bstr), 3 (tstr), 4 (array) and the simple value 22 (`null`).
 //!
-//! Every structure is a **fixed-position array**, but one: wire 10's call-state payload
-//! (protocol/04 § Call state payload) is a map with uint keys in strictly ascending order, read
-//! only through `Decoder::map_len`, which no other format calls; every other read still refuses a
-//! map. The decoder rejects non-minimal integer arguments, indefinite lengths,
+//! Every structure is a **fixed-position array**; there are no maps, so there is no map-key
+//! ordering question. The decoder rejects non-minimal integer arguments, indefinite lengths,
 //! reserved additional information, tags, floats, negative integers, every simple value other
 //! than `null`, invalid UTF-8 and trailing bytes.
 //!
@@ -36,8 +34,6 @@ pub enum CborError {
     IndefiniteOrReserved(u8),
     #[error("map not allowed")]
     MapForbidden,
-    #[error("map keys not in strictly ascending order")]
-    MapKeyOrder,
     #[error("tag not allowed")]
     TagForbidden,
     #[error("float not allowed")]

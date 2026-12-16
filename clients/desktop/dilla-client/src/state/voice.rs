@@ -197,6 +197,19 @@ pub struct ReceivedShare {
     /// This client's count of call states taken when it came: a repeat of the same setting still moves it, so the view
     /// applies it again (a share whose stream restarted lost the setting it had).
     pub received: u64,
+    /// The sender's counter of it: an older one is dropped.
+    pub seq: u64,
+}
+
+/// A call state read from a call group before this device's call was in (a viewer joining mid-share): taken once the
+/// call is in, for that group only ([`VoiceState::pending_call_states`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingCallState {
+    pub group: [u8; 16],
+    pub device: DeviceId,
+    pub setting: ShareSetting,
+    pub seq: u64,
+    pub received: u64,
 }
 
 /// The voice slice.
@@ -227,6 +240,9 @@ pub struct VoiceState {
     /// sharing, leaves the call's roster or whose call this device leaves loses it; a sharer whose device sent none (an
     /// older version) has no entry, and its tile shows what arrives only.
     pub share_settings: BTreeMap<DeviceId, ReceivedShare>,
+    /// Wire 10: call states read while the own call was joining, at most
+    /// [`crate::features::share_quality::MAX_PENDING`]; taken when the call is in, dropped when it ends.
+    pub pending_call_states: Vec<PendingCallState>,
     pub share: LocalShare,
     /// The camera on its way up.
     pub camera_start: CameraStart,

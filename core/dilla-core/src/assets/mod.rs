@@ -15,7 +15,7 @@ mod play;
 mod record;
 
 pub use call_state::{
-    CALL_STATE_SHARE_QUALITY, CallState, CallStateError, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
+    CALL_STATE_SHARE_QUALITY, CALL_STATE_V, CallState, MAX_SHARE_FPS, MAX_SHARE_HEIGHT,
     decode_call_state, encode_call_state,
 };
 pub use emoji::{
@@ -57,7 +57,7 @@ pub const UPLOAD_CLASS_ASSET: u64 = 5;
 /// The most ciphertext a sound reference may hold (protocol/09 § Server assets).
 pub const MAX_SOUND_STORED: usize = 2_097_152;
 
-/// Why an asset envelope, a record, a sound blob or a play payload is refused.
+/// Why an asset envelope, a record, a sound blob, a play payload or a call state is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AssetError {
     /// `E_ASSET_STRUCTURE`: not deterministic CBOR, or the wrong shape.
@@ -72,6 +72,8 @@ pub enum AssetError {
     Sig,
     /// `E_PLAY_STRUCTURE`: a play payload of the wrong shape.
     Play,
+    /// `E_CALL_STATE_STRUCTURE` (wire 10): a call-state payload of the wrong shape or out of range.
+    CallState,
     /// `E_BLOB_HASH`: stored bytes whose SHA-256 is not the record's `blob_id`.
     BlobHash,
     /// `E_BLOB_OPEN`: stored bytes that do not open under the record's key, nonce and size.
@@ -87,6 +89,7 @@ impl AssetError {
             Self::Snapshot => "E_ASSET_SNAPSHOT",
             Self::Sig => "E_ASSET_SIG",
             Self::Play => "E_PLAY_STRUCTURE",
+            Self::CallState => "E_CALL_STATE_STRUCTURE",
             Self::BlobHash => "E_BLOB_HASH",
             Self::BlobOpen => "E_BLOB_OPEN",
         }

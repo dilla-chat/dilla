@@ -1,3 +1,5 @@
+assets	a 1080p60 screen share	cbor
+assets	a 1080p60 screen share	class
 assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	blob_id
 assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	open
 assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	open under the other aad
@@ -58,6 +60,12 @@ assets	an animated custom emoji (kind 3) with a still part, the emoji picture bl
 assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	verify
 assets	assets reject: a GIF that says it is not animated	error
 assets	assets reject: a JPEG emoji	error
+assets	assets reject: a call state 0 high	error
+assets	assets reject: a call state 8641 high	error
+assets	assets reject: a call state at 241 fps	error
+assets	assets reject: a call state of kind 2	error
+assets	assets reject: a call state of v 2	error
+assets	assets reject: a call state with a stream of 15 bytes	error
 assets	assets reject: a name holding a control character	error
 assets	assets reject: a name of 24 scalar values after NFC but 97 raw bytes	error
 assets	assets reject: a name of 25 scalar values	error
@@ -96,6 +104,7 @@ assets	assets reject: unknown op 6	error
 assets	binding kind 4	cbor
 assets	binding kind 4	decode
 assets	mls authenticated_data	asset
+assets	mls authenticated_data	call state
 assets	mls authenticated_data	play
 assets	play	cbor
 assets	play	class

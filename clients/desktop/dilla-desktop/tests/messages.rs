@@ -1151,10 +1151,10 @@ mod link_preview_automation {
             .join(format!("{name}.json"))
     }
 
-    fn app<'a>(
-        cx: &'a mut TestAppContext,
+    fn app(
+        cx: &mut TestAppContext,
         edit: impl FnOnce(&mut dilla_client::state::AppState),
-    ) -> &'a mut VisualTestContext {
+    ) -> &mut VisualTestContext {
         use dilla_desktop::app::{AppView, Launch};
         let mut loaded = dilla_desktop::fixture::Fixture::load(&fixture("messages/links"), None)
             .expect("the fixture loads");

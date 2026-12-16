@@ -36,11 +36,6 @@ impl<'a> Decoder<'a> {
     /// additional-information values 28..=31, floats and every simple value but 22, and an
     /// argument encoded in more bytes than it needs.
     fn head(&mut self) -> Result<(u8, u64), CborError> {
-        self.head_of(false)
-    }
-
-    /// [`Self::head`], and a map head too when `allow_map` (only [`Self::map_len`] asks for one).
-    fn head_of(&mut self, allow_map: bool) -> Result<(u8, u64), CborError> {
         let b = *self.input.get(self.pos).ok_or(CborError::Truncated)?;
         self.pos += 1;
         let major = b >> 5;
@@ -60,7 +55,7 @@ impl<'a> Decoder<'a> {
         }
         match major {
             1 => return Err(CborError::NegativeForbidden),
-            5 if !allow_map => return Err(CborError::MapForbidden),
+            5 => return Err(CborError::MapForbidden),
             6 => return Err(CborError::TagForbidden),
             _ => {}
         }
@@ -133,26 +128,6 @@ impl<'a> Decoder<'a> {
             });
         }
         if arg > (self.input.len() - self.pos) as u64 {
-            return Err(CborError::Truncated);
-        }
-        usize::try_from(arg).map_err(|_| CborError::IntegerOverflow)
-    }
-
-    /// Reads a map head and returns its pair count: the one place a map is read, for the one
-    /// format that carries one (the call-state payload, protocol/04 § Call state payload). Its
-    /// keys and values are then read as separate calls; a map nested in a value is still refused.
-    /// The count is bounded by the input as [`Self::array_len`]'s is (every pair costs two bytes).
-    pub fn map_len(&mut self) -> Result<usize, CborError> {
-        let at = self.pos;
-        let (major, arg) = self.head_of(true)?;
-        if major != 5 {
-            self.pos = at;
-            return Err(CborError::TypeMismatch {
-                expected: "map",
-                offset: at,
-            });
-        }
-        if arg.saturating_mul(2) > (self.input.len() - self.pos) as u64 {
             return Err(CborError::Truncated);
         }
         usize::try_from(arg).map_err(|_| CborError::IntegerOverflow)

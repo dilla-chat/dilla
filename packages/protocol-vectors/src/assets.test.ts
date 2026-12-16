@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AAD_ASSET_MLS, AAD_AVATAR, AAD_EMOJI, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
+import { AAD_ASSET_MLS, AAD_AVATAR, AAD_CALL_STATE_MLS, AAD_EMOJI, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkCallState, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
   NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, emojiProblem, openPicture, openSound, pictureProblem } from './assets.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, verify } from './ed25519.ts';
@@ -12,11 +12,12 @@ import { VECTORS_DIR } from './generate.ts';
 type Rec = { name: string; community_id: string; dsk_seed: string; dsk_pub: string; record_cbor: string; signing_bytes: string; sig: string };
 type Env = { name: string; op: number; cbor: string; length: number };
 type Play = { name: string; op: number; class: number; cbor: string };
-type Reject = { name: string; target: 'envelope' | 'play' | 'record'; community_id?: string; cbor: string; error: string };
+type CallState = { name: string; class: number; cbor: string; height: number; fps: number; seq: number };
+type Reject = { name: string; target: 'envelope' | 'play' | 'call_state' | 'record'; community_id?: string; cbor: string; error: string };
 const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'assets.json'), 'utf8')) as {
-  version: number; aad_asset_mls: string; aad_play_mls: string;
+  version: number; aad_asset_mls: string; aad_play_mls: string; aad_call_state_mls: string;
   binding_kind4: { community_id: string; target_id: string; kind: number; media_version: number; e2ee_version: number; cbor: string };
-  records: Rec[]; envelopes: Env[]; plays: Play[];
+  records: Rec[]; envelopes: Env[]; plays: Play[]; call_states: CallState[];
   sound_blob: { aad: string; clip: string; key: string; nonce: string; stored: string; blob_id: string; size: number };
   picture_blobs: { name: string; aad: string; plain: string; key: string; nonce: string; stored: string; blob_id: string; size: number }[];
   rejects: Reject[];
@@ -34,6 +35,8 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     expect([SIG_CONTEXT, AAD_ASSET_MLS, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT]).toEqual(['dilla asset v1', 'dilla asset v1', 'dilla play v1', 'dilla sound v1', 'dilla asset id v1']);
     expect(file.aad_asset_mls).toBe(hex(utf8('dilla asset v1')));
     expect(file.aad_play_mls).toBe(hex(utf8('dilla play v1')));
+    expect(AAD_CALL_STATE_MLS).toBe('dilla call state v1');
+    expect(file.aad_call_state_mls).toBe(hex(utf8('dilla call state v1')));
     expect(file.sound_blob.aad).toBe(hex(utf8('dilla sound v1')));
   });
 
@@ -94,6 +97,16 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     const [play, stop] = file.plays.map((p) => decode(fromHex(p.cbor)) as CborValue[]);
     expect(hex(stop![2] as Uint8Array)).toBe(hex(play![2] as Uint8Array));
     expect(stop![3]).toBe(null);
+  });
+
+  it('carries a call state of class 6, a versioned array (wire 10)', () => {
+    expect(file.call_states.map((c) => [c.class, c.height, c.fps])).toEqual([[6, 1080, 60]]);
+    for (const c of file.call_states) {
+      const got = checkCallState(fromHex(c.cbor));
+      expect([got.height, got.fps, got.seq], c.name).toEqual([c.height, c.fps, c.seq]);
+      const v = decode(fromHex(c.cbor)) as CborValue[];
+      expect([v.length, v[0], v[1]]).toEqual([6, 1, 1]);
+    }
   });
 
   it('the sound blob opens with aad "dilla sound v1" and blob_id is sha256(stored)', async () => {
@@ -165,17 +178,18 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('every reject names its code', async () => {
-    const codes = new Set(['E_ASSET_STRUCTURE', 'E_ASSET_META', 'E_ASSET_KIND', 'E_ASSET_SNAPSHOT', 'E_PLAY_STRUCTURE']);
+    const codes = new Set(['E_ASSET_STRUCTURE', 'E_ASSET_META', 'E_ASSET_KIND', 'E_ASSET_SNAPSHOT', 'E_PLAY_STRUCTURE', 'E_CALL_STATE_STRUCTURE']);
     for (const code of codes) expect(file.rejects.some((r) => r.error === code), code).toBe(true);
     for (const r of file.rejects) {
       expect(codes.has(r.error), r.name).toBe(true);
       const got = r.target === 'record'
         ? await codeOfAsync(() => checkRecordAssetId(fromHex(r.community_id!), fromHex(r.cbor)))
-        : codeOf(() => r.target === 'envelope' ? checkEnvelope(fromHex(r.cbor)) : checkPlay(fromHex(r.cbor)));
+        : codeOf(() => r.target === 'envelope' ? checkEnvelope(fromHex(r.cbor)) : r.target === 'play' ? checkPlay(fromHex(r.cbor)) : checkCallState(fromHex(r.cbor)));
       expect(got, r.name).toBe(r.error);
       // A record reject decodes as an add: only the receiver's asset_id check refuses it.
       if (r.target === 'record') expect(codeOf(() => checkEnvelope(encode([1, 0, decode(fromHex(r.cbor))]))), r.name).toBe('accepted');
       expect(r.target === 'play', r.name).toBe(r.error === 'E_PLAY_STRUCTURE');
+      expect(r.target === 'call_state', r.name).toBe(r.error === 'E_CALL_STATE_STRUCTURE');
     }
   });
 

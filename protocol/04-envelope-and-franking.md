@@ -622,31 +622,39 @@ a receiver drops a call-group message whose class and `authenticated_data` do no
 state. Nothing of it goes into the SFU's metadata, attributes or track names.
 
 ```
-{
-  1: kind,    ; uint: 1, a screen share's quality
-  2: stream,  ; bstr 16: the screen track's key, the device id of the device that publishes it
-  3: height,  ; uint, 1 to 8640: the height the share is published at
-  4: fps      ; uint, 1 to 240: its frame rate
-}
+[
+  v,       ; uint: 1
+  kind,    ; uint: 1, a screen share's quality
+  stream,  ; bstr 16: the screen track's key, the device id of the device that publishes it
+  height,  ; uint, 1 to 8640: the height the share is published at
+  fps,     ; uint, 1 to 240: its frame rate
+  seq      ; uint: the sender's counter, which only grows (its clock's milliseconds, and never
+           ; less than one more than its last)
+]
 ```
 
-The payload is the one map of this profile: definite length, its keys uints in strictly ascending
-order, each value as the profile encodes it. A receiver skips any other key with its value (a value
-that is itself a map is refused), and refuses a payload that is not such a map, lacks a key 1 to 4,
-has a kind other than 1, a `stream` that is not 16 bytes, or a height or fps outside its range.
+Padded to 256 bytes. A payload that is not deterministic CBOR, is not a six-element array, has a
+`v` other than 1 or a kind other than 1, a `stream` that is not 16 bytes, or a height or fps
+outside its range is refused with `E_CALL_STATE_STRUCTURE`. A later version adds a kind, or
+fields, under a new `v`. The instance holds a call state to at most 1024 bytes of ciphertext
+(`02` § Upload class).
 
 The height is the height actually published: the chosen resolution's, capped at the source's, so a
 share of a small window never reads as lower than its setting. The sharer's device sends it when
 the share starts (and once more about 3 s later), when its quality changes, and whenever the call
 group's epoch moves while it shares, since a device that joined reads only the epochs from its join
-on. It keeps within the instance's limit (4 per 10 s per device).
+on, and once more about 3 s after each such move, for a joiner whose first read raced its own join.
+It keeps within the instance's limit (4 per 10 s per device).
 
 A receiver takes a call state only if all of these hold, and drops it silently otherwise:
 
 1. Its sender's leaf validates against the cached signed list the client holds for the call (as a
    play, rule 6), and its sender is not a Bot.
 2. `stream` is the sending device's own id: only a stream's owner speaks for it.
-3. It is the call this device is in.
+3. It is the call this device is in. A call state read from the call group while this device's
+   join is still under way is kept (16 at most) and judged once the call is in; it is dropped
+   with the call.
+4. Its `seq` is greater than that of the newest call state taken for its stream.
 
 The newest call state of a device is its share's quality until that device's screen stream stops
 arriving, it leaves the call, or this device leaves the call. A sharer from which none arrived (an
@@ -654,8 +662,8 @@ older version) shows only what arrives.
 
 ## Deterministic CBOR
 
-RFC 8949 §4.2.1 core deterministic encoding: shortest integer form, definite lengths, no maps
-(but the call-state payload's, above), no floats, no tags, no indefinite items. Element order is normative. A receiver rejects
+RFC 8949 §4.2.1 core deterministic encoding: shortest integer form, definite lengths, no maps,
+no floats, no tags, no indefinite items. Element order is normative. A receiver rejects
 non-minimal encodings and trailing bytes.
 
 **Padding.** The `PrivateMessage` carrying an envelope is padded (RFC 9420 §6.3.1) so that its
@@ -782,11 +790,14 @@ decoder, `envelope` or `play`, or `record` for the receiver's `asset_id` check u
 Wire 10 adds to `vectors/assets.json` two kind-3 records (a still emoji named `party_blob` and an
 animated one with a still part), an emoji picture blob sealed under `"dilla emoji v1"` (which must
 not open under the icon's `aad`), and three `E_ASSET_META` rejects: an emoji named `a`, an emoji
-of 129 × 128 and a JPEG emoji. The `E_ASSET_KIND` reject is a record of asset kind 4.
+of 129 × 128 and a JPEG emoji. The `E_ASSET_KIND` reject is a record of asset kind 4. It adds the
+call-state payload: `aad_call_state_mls`, one `call_states` entry (a 1080p60 screen share, class 6),
+which decodes and re-encodes to its `cbor`, and six `E_CALL_STATE_STRUCTURE` rejects of `target`
+`call_state`: a `v` of 2, kind 2, a 15-byte `stream`, a height of 8641 and of 0, and 241 fps.
 
 ## Error codes
 
 `E_ENVELOPE_SHAPE`, `E_ENVELOPE_TYPE`, `E_ENVELOPE_LIMIT`, `E_FRANK_MISMATCH`, `E_BLOB_HASH`, `E_BLOB_OPEN`,
 and wire 8's receiver codes `E_ASSET_STRUCTURE`, `E_ASSET_META`, `E_ASSET_KIND`, `E_ASSET_SNAPSHOT`
-and `E_PLAY_STRUCTURE`, which name a dropped message in diagnostics and are never sent to the
-instance.
+and `E_PLAY_STRUCTURE`, and wire 10's `E_CALL_STATE_STRUCTURE`, which name a dropped message in
+diagnostics and are never sent to the instance.

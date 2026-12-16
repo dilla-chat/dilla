@@ -23,6 +23,7 @@ struct State {
     stream: [u8; 16],
     height: u64,
     fps: u64,
+    seq: u64,
     recv_ts: u64,
 }
 
@@ -50,7 +51,7 @@ fn decode_call_applied(bytes: &[u8]) -> CallApplied {
         let n = d.array_len()?;
         let mut states = Vec::with_capacity(n);
         for _ in 0..n {
-            d.array(7)?;
+            d.array(8)?;
             states.push(State {
                 sender_user: d.bytes_exact::<16>()?,
                 sender_device: d.bytes_exact::<16>()?,
@@ -58,6 +59,7 @@ fn decode_call_applied(bytes: &[u8]) -> CallApplied {
                 stream: d.bytes_exact::<16>()?,
                 height: d.uint()?,
                 fps: d.uint()?,
+                seq: d.uint()?,
                 recv_ts: d.uint()?,
             });
         }
@@ -108,12 +110,16 @@ fn post_blob(relay: &mut Relay, device: [u8; 16], epoch: u64, blob: &[u8], class
     seq_of_answer(&relay.post_message(device, &e.into_vec()).expect("upload"))
 }
 
+/// The sender's counter every fixture call state carries.
+const SENT: u64 = 1_765_620_003_000;
+
 fn quality(stream: [u8; 16], height: u32, fps: u32) -> Vec<u8> {
     encode_call_state(&CallState {
         kind: 1,
         stream,
         height,
         fps,
+        seq: SENT,
     })
 }
 
@@ -146,6 +152,7 @@ fn bob_state(bob: &RawPeer, relay: &Relay, seq: u64, height: u64, fps: u64) -> S
         stream: bob.device,
         height,
         fps,
+        seq: SENT,
         recv_ts: recv_ts_of(relay, seq),
     }
 }
@@ -180,7 +187,7 @@ fn a_call_state_is_read_and_sent_in_a_dm_call() {
     );
     alice
         .core
-        .call_state_send(&CALL, 1440, 60)
+        .call_state_send(&CALL, 1440, 60, 1)
         .expect("a DM call sends call state");
 }
 
@@ -192,7 +199,7 @@ fn call_state_send_round_trips() {
     let (mut call, mut alice, mut bob, _) = call_raw_bob();
     let out = alice
         .core
-        .call_state_send(&CALL, 1080, 60)
+        .call_state_send(&CALL, 1080, 60, 42)
         .expect("call_state_send");
     let (group, body) = decode_strict(&out, |d| {
         d.array(2)?;
@@ -206,6 +213,11 @@ fn call_state_send_round_trips() {
     })
     .expect("[epoch, private_message, class]");
     assert_eq!(class, 6);
+    assert!(
+        blob.len() <= 1024,
+        "a call state fits the instance's 1 KiB ceiling: {} bytes",
+        blob.len()
+    );
     assert_eq!(epoch, bob.group.as_ref().unwrap().epoch());
     let seq = post_blob(&mut call, alice.device, epoch, &blob, class);
     let message = openmls::prelude::MlsMessageIn::tls_deserialize_exact(&blob)
@@ -230,6 +242,7 @@ fn call_state_send_round_trips() {
             stream: alice.device,
             height: 1080,
             fps: 60,
+            seq: 42,
         })
     );
     // Its own upload carries nothing back to Alice.
@@ -243,13 +256,13 @@ fn call_state_send_refusals() {
     let (_call, mut alice, _bob, _) = call_raw_bob();
     for (h, f) in [(0, 60), (8641, 60), (1080, 0), (1080, 241)] {
         assert_eq!(
-            code(alice.core.call_state_send(&CALL, h, f)),
+            code(alice.core.call_state_send(&CALL, h, f, 1)),
             "E_CORE_INPUT",
             "{h}p{f}"
         );
     }
     assert_eq!(
-        code(alice.core.call_state_send(&GROUP, 1080, 60)),
+        code(alice.core.call_state_send(&GROUP, 1080, 60, 1)),
         "E_CORE_NOT_FOUND"
     );
 }
@@ -297,12 +310,20 @@ fn the_wrong_aad_or_class_is_dropped() {
 fn garbage_is_dropped() {
     let (mut call, mut alice, mut bob, _) = call_raw_bob();
     let stream = bob.device;
-    let mut array = Encoder::new();
-    array.array(4).uint(1).bytes(&stream).uint(1080).uint(60);
+    // The brief's first map shape, and the array without its counter.
+    let map = vec![0xa4, 0x01, 0x01, 0x02, 0x40, 0x03, 0x01, 0x04, 0x01];
+    let mut five = Encoder::new();
+    five.array(5)
+        .uint(1)
+        .uint(1)
+        .bytes(&stream)
+        .uint(1080)
+        .uint(60);
     for body in [
         vec![],
         vec![0xa0],
-        array.into_vec(),
+        map,
+        five.into_vec(),
         quality(stream, 8641, 60),
         quality(stream, 1080, 241),
         encode_call_state(&CallState {
@@ -310,6 +331,7 @@ fn garbage_is_dropped() {
             stream,
             height: 1080,
             fps: 60,
+            seq: SENT,
         }),
     ] {
         send_raw(&mut bob, &mut call, &body, AAD_CALL_STATE_MLS, 6);
@@ -338,6 +360,34 @@ fn a_non_owner_is_dropped() {
         6,
     );
     assert!(apply(&mut alice, &call).states.is_empty());
+}
+
+/// Review M6: a call state whose upload names another device than its MLS sender is dropped: the
+/// instance's uploader and the sealing leaf must be one device.
+#[test]
+fn an_uploader_other_than_the_sender_is_dropped() {
+    let (mut call, mut alice, mut bob, _) = call_raw_bob();
+    let group = bob.group.as_mut().expect("joined");
+    let blob = group
+        .create_raw_message(
+            &bob.provider,
+            &bob.signer,
+            &quality(bob.device, 1080, 60),
+            AAD_CALL_STATE_MLS,
+        )
+        .expect("create_raw_message")
+        .tls_serialize_detached()
+        .expect("serialize");
+    let epoch = group.epoch();
+    post_blob(&mut call, alice.device, epoch, &blob, 6);
+    post_blob(&mut call, [0x22; 16], epoch, &blob, 6);
+    assert!(apply(&mut alice, &call).states.is_empty());
+    // Its own upload is taken.
+    let seq = send_state(&mut bob, &mut call, 720, 30);
+    assert_eq!(
+        apply(&mut alice, &call).states,
+        vec![bob_state(&bob, &call, seq, 720, 30)]
+    );
 }
 
 /// A sender whose leaf this device cannot validate, or a Bot, is dropped.

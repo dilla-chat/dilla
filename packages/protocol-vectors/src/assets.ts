@@ -2,7 +2,8 @@
 // (protocol/01 § Group kinds, protocol/04 § Asset envelope and § Play payload). Wire 9 adds
 // pictures: server icons (kind 1), profile pictures (kind 2, signed with an empty community), the
 // picture meta, ops 4 and 5 and the kind-2 remove. Wire 10 adds custom emoji (kind 3, a named
-// picture of the community's). This file is the reference encoder and checker;
+// picture of the community's) and the call-state payload (04 § Call state payload, upload class 6).
+// This file is the reference encoder and checker;
 // protocol/vectors/assets.json is generated from it.
 import { concat, hex, utf8 } from './bytes.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
@@ -17,6 +18,8 @@ export const SIG_CONTEXT = 'dilla asset v1';
 export const AAD_ASSET_MLS = 'dilla asset v1';
 /** The MLS `authenticated_data` of every play and stop in a call group. */
 export const AAD_PLAY_MLS = 'dilla play v1';
+/** The MLS `authenticated_data` of every call state in a call group (wire 10). */
+export const AAD_CALL_STATE_MLS = 'dilla call state v1';
 /** The AES-256-GCM aad of a sound blob (asset kind 0). */
 export const AAD_SOUND = 'dilla sound v1';
 /** The AES-256-GCM aad of a profile picture's blob (asset kind 2). */
@@ -43,6 +46,12 @@ export const ANIMATED_SIDE = 128;
 export const PICTURE_MIMES = ['image/png', 'image/jpeg', 'image/gif'] as const;
 export const ENVELOPE_V = 1;
 export const PLAY_V = 1;
+/** The call-state payload's `v`, its one kind (a screen share's quality) and its limits (wire 10). */
+export const CALL_STATE_V = 1;
+export const CALL_STATE_SHARE_QUALITY = 1;
+export const MAX_SHARE_HEIGHT = 8640;
+export const MAX_SHARE_FPS = 240;
+export const UPLOAD_CLASS_CALL_STATE = 6;
 export const MAX_RECORDS_PER_PART = 48;
 export const MAX_PARTS = 64;
 export const MAX_NAME_SCALARS = 24;
@@ -55,7 +64,7 @@ export type AssetOp = (typeof AssetOp)[keyof typeof AssetOp];
 export const PlayOp = { Play: 0, Stop: 1 } as const;
 export type PlayOp = (typeof PlayOp)[keyof typeof PlayOp];
 
-export type AssetCode = 'E_ASSET_STRUCTURE' | 'E_ASSET_META' | 'E_ASSET_KIND' | 'E_ASSET_SNAPSHOT' | 'E_PLAY_STRUCTURE';
+export type AssetCode = 'E_ASSET_STRUCTURE' | 'E_ASSET_META' | 'E_ASSET_KIND' | 'E_ASSET_SNAPSHOT' | 'E_PLAY_STRUCTURE' | 'E_CALL_STATE_STRUCTURE';
 
 export class AssetVectorError extends Error {
   readonly code: AssetCode;
@@ -120,6 +129,11 @@ export const requestBody = (forDevice: Uint8Array): CborValue => [forDevice];
 
 export function encodePlay(op: number, playId: Uint8Array, assetId: Uint8Array | null, sentMs: number): Uint8Array {
   return encode([PLAY_V, op, playId, assetId, sentMs]);
+}
+
+/** `[v, kind, stream, height, fps, seq]` (04 § Call state payload). */
+export function encodeCallState(kind: number, stream: Uint8Array, height: number, fps: number, seq: number, v = CALL_STATE_V): Uint8Array {
+  return encode([v, kind, stream, height, fps, seq]);
 }
 
 /** A dilla_binding (01 § dilla_binding): `[v, instance_id, community_id, target_id, kind, policy_version, e2ee_version, media_version]`. */
@@ -349,6 +363,22 @@ export function checkPlay(bytes: Uint8Array): { op: PlayOp } {
   throw new AssetVectorError(s, `op ${String(op)} with this asset_id`);
 }
 
+/** Decodes and checks a call-state payload; throws AssetVectorError('E_CALL_STATE_STRUCTURE'). */
+export function checkCallState(bytes: Uint8Array): { stream: Uint8Array; height: number; fps: number; seq: number } {
+  const s = 'E_CALL_STATE_STRUCTURE';
+  const v = strictDecode(bytes, s);
+  if (!Array.isArray(v) || v.length !== 6) throw new AssetVectorError(s, 'a call state is [v, kind, stream, height, fps, seq]');
+  const [ver, kind, stream, height, fps, seq] = v as CborValue[];
+  if (ver !== CALL_STATE_V) throw new AssetVectorError(s, `v ${String(ver)}`);
+  if (kind !== CALL_STATE_SHARE_QUALITY) throw new AssetVectorError(s, `kind ${String(kind)}`);
+  if (!isBstr(stream!, 16)) throw new AssetVectorError(s, 'stream is 16 bytes');
+  const inRange = (x: CborValue, max: number) => isUint(x) && Number(x) >= 1 && Number(x) <= max;
+  if (!inRange(height!, MAX_SHARE_HEIGHT)) throw new AssetVectorError(s, 'height');
+  if (!inRange(fps!, MAX_SHARE_FPS)) throw new AssetVectorError(s, 'fps');
+  if (!isUint(seq!)) throw new AssetVectorError(s, 'seq');
+  return { stream: stream as Uint8Array, height: Number(height), fps: Number(fps), seq: Number(seq) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // The vectors.
 
@@ -488,6 +518,9 @@ export async function assetVectors() {
   const nonMinimal = concat(new Uint8Array([0x83, 0x18, 0x01]), goodAdd.subarray(2));
   const env = (name: string, cbor: Uint8Array, error: AssetCode) => ({ name, target: 'envelope', cbor, error });
   const play = (name: string, cbor: Uint8Array) => ({ name, target: 'play', cbor, error: 'E_PLAY_STRUCTURE' as AssetCode });
+  const callState = (name: string, cbor: Uint8Array) => ({ name, target: 'call_state', cbor, error: 'E_CALL_STATE_STRUCTURE' as AssetCode });
+  const STREAM = fill(16, 0x8c);
+  const SENT = 1_765_620_003_000;
   // A receiver rule: the record decodes, but its asset_id is not derived from community_id and blob_id
   // (here another blob's id, as a member claiming someone else's asset_id would sign it).
   const claimed = await withRecord({ assetId: await deriveAssetId(COMMUNITY_ID, seqId(32, 0x41)) });
@@ -530,18 +563,29 @@ export async function assetVectors() {
     play('a play with a null asset_id', encodePlay(PlayOp.Play, fill(16, 0x8a), null, 1_765_620_001_234)),
     play('a stop with an asset_id', encodePlay(PlayOp.Stop, fill(16, 0x8a), good.assetId, 1_765_620_002_000)),
     play('a play of v 2', encode([2, PlayOp.Play, fill(16, 0x8a), good.assetId, 1_765_620_001_234])),
+    // Wire 10: the call-state payload's shape and limits.
+    callState('a call state of v 2', encodeCallState(1, STREAM, 1080, 60, SENT, 2)),
+    callState('a call state of kind 2', encodeCallState(2, STREAM, 1080, 60, SENT)),
+    callState('a call state with a stream of 15 bytes', encodeCallState(1, fill(15, 0x8c), 1080, 60, SENT)),
+    callState('a call state 8641 high', encodeCallState(1, STREAM, 8641, 60, SENT)),
+    callState('a call state at 241 fps', encodeCallState(1, STREAM, 1080, 241, SENT)),
+    callState('a call state 0 high', encodeCallState(1, STREAM, 0, 60, SENT)),
     record('an asset_id not derived from its community and blob_id', encode(recordValue(claimed))),
   ];
 
   return {
     version: 1,
-    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group and "dilla play v1" for a play or stop. sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
+    description: 'wire 8 server assets, wire 9 pictures and wire 10 custom emoji (01 § Group kinds, 04 § Asset envelope, § Play payload, § Call state payload). A kind-3 record (a custom emoji) is community-authored, its meta [name, mime, animated, w, h, main, still], its blob sealed under "dilla emoji v1". A kind-2 record (a profile picture) has the empty community_id: its signing_bytes carry the empty bstr and its asset_id is SHA-256("dilla asset id v1" || blob_id)[0..16]. picture_blobs: stored = AES-256-GCM(key, nonce, aad, plain) with its tag, aad "dilla icon v1", "dilla avatar v1" or "dilla emoji v1", blob_id = SHA-256(stored). binding_kind4 = the dilla_binding of a kind-4 group (target_id = community_id, media_version 0). records: sig = Ed25519(dsk, signing_bytes), signing_bytes = CBOR(["dilla asset v1", community_id, the record\'s first nine elements in place]); asset_id = the first 16 bytes of SHA-256("dilla asset id v1" || community_id || blob_id). envelopes and plays = unpadded deterministic CBOR (padding is MLS\'s); MLS authenticated_data is "dilla asset v1" in a kind-4 group, "dilla play v1" for a play or stop and "dilla call state v1" for a call state (wire 10, class 6: [v, kind, stream, height, fps, seq]). sound_blob: stored = AES-256-GCM(key, nonce, aad "dilla sound v1", clip) with its tag, blob_id = SHA-256(stored), clip = canonical WAV (PCM 16-bit LE, mono, 48 kHz). rejects = inputs a decoder refuses with the named code; target names the decoder (record: the receiver\'s asset_id check under community_id).',
     aad_asset_mls: utf8(AAD_ASSET_MLS),
     aad_play_mls: utf8(AAD_PLAY_MLS),
+    aad_call_state_mls: utf8(AAD_CALL_STATE_MLS),
     binding_kind4,
     records,
     envelopes,
     plays,
+    call_states: [
+      { name: 'a 1080p60 screen share', class: UPLOAD_CLASS_CALL_STATE, cbor: encodeCallState(CALL_STATE_SHARE_QUALITY, STREAM, 1080, 60, SENT), height: 1080, fps: 60, seq: SENT },
+    ],
     sound_blob,
     picture_blobs,
     rejects,

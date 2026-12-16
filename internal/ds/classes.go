@@ -15,6 +15,10 @@ const (
 	UploadClassCallState uint8 = 6
 )
 
+// MaxCallStateBytes is the most ciphertext a call state (class 6) may carry: one share's quality
+// sealed in a padded MLS private message is a few hundred bytes (protocol/02 § Upload class).
+const MaxCallStateBytes = 1024
+
 // MaxUploadClass is the highest class the route and Upload accept at all; ClassAllowed then decides
 // it per group kind.
 const MaxUploadClass = UploadClassCallState

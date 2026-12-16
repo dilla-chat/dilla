@@ -2968,12 +2968,26 @@ fn a_30_fps_share_reaches_the_viewer_at_30_fps(cx: &mut TestAppContext) {
 /// Share quality badge Task 1b (wire 10): alice shares a 1080p screen at 60 fps (in a `call-peer`, as
 /// [`a_share_reaches_the_viewer_at`]) and her client tells the call its published quality, 1080p60, as her desktop's
 /// session does from her own preview (`FrameFeed::own_published`); bob watches in his window's real media session, and
-/// his screen tile's badge reads the setting 1080p60, carried by the call group's class-6 message.
+/// his screen tile's badge reads the setting 1080p60, carried by the call group's class-6 message. Bob is in the call
+/// before alice shares.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_viewer_s_badge_reads_the_sharer_s_setting(cx: &mut TestAppContext) {
+    the_viewer_s_badge_reads(cx, "t-share-badge", false);
+}
+
+/// Fix round 1, I2: the same with bob joining once alice's share runs and her quality was said: her client says it
+/// again for the new epoch (and once more after), and what bob reads while his join is under way is kept for it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_viewer_joining_mid_share_reads_the_sharer_s_setting(cx: &mut TestAppContext) {
+    the_viewer_s_badge_reads(cx, "t-share-badge-late", true);
+}
+
+/// [`the_viewer_s_badge_reads_the_sharer_s_setting`]: bob joins before alice shares, or (`late`) after.
+fn the_viewer_s_badge_reads(cx: &mut TestAppContext, tag: &'static str, late: bool) {
     use dilla_client::state::voice::ShareSetting;
-    let w = world("t-share-badge");
+    let w = world(tag);
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let mut alice = w.rt.block_on(async {
@@ -3014,6 +3028,31 @@ fn the_viewer_s_badge_reads_the_sharer_s_setting(cx: &mut TestAppContext) {
             .and_then(|l| l.epochs.borrow().clone())
     };
     let mut keyed = alice_epoch(&w).map(|e| e.epoch);
+    let shares = |alice: &mut call_world::MediaPeer| {
+        w.rt.block_on(
+            w.alice
+                .voice()
+                .set_share(dilla_client::state::voice::LocalShare {
+                    camera: false,
+                    screen: true,
+                    screen_audio: false,
+                }),
+        )
+        .unwrap()
+        .expect("the instance gives alice a sharing slot");
+        alice.send("share counting 60");
+        let shared = alice.next("share", CALL_WAIT);
+        assert!(shared["error"].is_null(), "alice's share: {shared}");
+        w.alice.voice().set_share_quality(Some(ShareSetting {
+            height: 1080,
+            fps: 60,
+        }));
+    };
+    if late {
+        shares(&mut alice);
+        // Her quality was said (and confirmed) in the call before bob's join.
+        std::thread::sleep(Duration::from_secs(4));
+    }
     let b = window_for(cx, &w.bob);
     let wb = b.window_id();
     cx.update(|cx| voice::join(w.voice, wb, cx));
@@ -3034,24 +3073,9 @@ fn the_viewer_s_badge_reads_the_sharer_s_setting(cx: &mut TestAppContext) {
         keyed = Some(e.epoch);
         alice.epoch(&e);
     }
-    w.rt.block_on(
-        w.alice
-            .voice()
-            .set_share(dilla_client::state::voice::LocalShare {
-                camera: false,
-                screen: true,
-                screen_audio: false,
-            }),
-    )
-    .unwrap()
-    .expect("the instance gives alice a sharing slot");
-    alice.send("share counting 60");
-    let shared = alice.next("share", CALL_WAIT);
-    assert!(shared["error"].is_null(), "alice's share: {shared}");
-    w.alice.voice().set_share_quality(Some(ShareSetting {
-        height: 1080,
-        fps: 60,
-    }));
+    if !late {
+        shares(&mut alice);
+    }
     let key = dilla_media::StreamKey {
         device: w.alice.state().borrow().account.device_id.unwrap().hex(),
         kind: ShareKind::Screen,

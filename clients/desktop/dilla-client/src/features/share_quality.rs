@@ -5,11 +5,12 @@
 //! - **Receiving** ([`receive`]): a call state the core accepted (well formed, from a validated non-Bot leaf of the call
 //!   group, naming the sender's own stream) lands in [`VoiceState::share_settings`] when it is the own call's group.
 //!   The entry goes when its device stops sharing, leaves the call's roster, or this device leaves the call
-//!   ([`prune_stopped`], [`prune_roster`]).
+//!   ([`prune_stopped`], [`prune_roster`]). Each stream keeps its newest by the sender's counter. What a joining
+//!   device reads before its call is in is kept ([`MAX_PENDING`] at most) and taken once it is ([`take_pending`]).
 //! - **Sending** ([`Pacer`]): the device that shares says its published quality when the share starts, when its quality
 //!   changes, and whenever the call group's epoch moves while it shares (anyone who joined can read only the epochs
-//!   from their join on). A repeat follows a start by [`CONFIRM_AFTER`], for a viewer whose stream restarted after the
-//!   first one landed. Sends keep under the instance's limit of [`BURST`] per [`WINDOW`] with a bucket of their own.
+//!   from their join on). A repeat follows a start, and each new epoch, by [`CONFIRM_AFTER`]: for a viewer whose stream
+//!   restarted after the first one landed, or whose first read raced its own join. Sends keep under the instance's limit of [`BURST`] per [`WINDOW`] with a bucket of their own.
 //!
 //! Nothing here logs a height, a rate, an id or a name.
 
@@ -22,7 +23,7 @@ use tokio::sync::Notify;
 use crate::calls::CallPhase;
 use crate::client::Inner;
 use crate::gateway::frames::Value;
-use crate::state::voice::{ReceivedShare, ShareSetting, VoiceState};
+use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
 use crate::state::{AppState, DeviceId};
 use crate::sync::assets::upload_of;
 use crate::sync::timeline::CallStateRow;
@@ -37,14 +38,13 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(3);
 /// The highest height and rate a receiver takes (the core refuses more already).
 const MAX_HEIGHT: u64 = 8640;
 const MAX_FPS: u64 = 240;
+/// The most call states kept while the own call joins.
+pub const MAX_PENDING: usize = 16;
 
 /// Takes a call state the core accepted from `group` into `v`, the `n`th taken: only for the own call's group, from the
-/// stream's owner, of the share-quality kind, within the limits. Whether it was taken.
+/// stream's owner, of the share-quality kind, within the limits, and newer than the stream's newest. Whether it was
+/// taken. One that comes while the own call is joining is kept for it ([`take_pending`]).
 pub fn receive(v: &mut VoiceState, group: [u8; 16], row: &CallStateRow, n: u64) -> bool {
-    let call = &v.call;
-    if call.phase != CallPhase::In || call.group_id != Some(group) {
-        return false;
-    }
     if row.kind != KIND_SHARE_QUALITY
         || row.stream != row.sender_device
         || !(1..=MAX_HEIGHT).contains(&row.height)
@@ -52,18 +52,59 @@ pub fn receive(v: &mut VoiceState, group: [u8; 16], row: &CallStateRow, n: u64) 
     {
         return false;
     }
-    let setting = ShareSetting {
-        height: row.height as u16,
-        fps: row.fps as u8,
+    let pending = PendingCallState {
+        group,
+        device: DeviceId(row.sender_device),
+        setting: ShareSetting {
+            height: row.height as u16,
+            fps: row.fps as u8,
+        },
+        seq: row.seq,
+        received: n,
     };
+    let call = &v.call;
+    if call.phase == CallPhase::In && call.group_id == Some(group) {
+        return take(v, &pending);
+    }
+    if matches!(call.phase, CallPhase::Joining | CallPhase::WaitingForRemove) {
+        if v.pending_call_states.len() >= MAX_PENDING {
+            v.pending_call_states.remove(0);
+        }
+        v.pending_call_states.push(pending);
+    }
+    false
+}
+
+/// Puts one call state of the own call's group in, unless its stream has a newer one.
+fn take(v: &mut VoiceState, p: &PendingCallState) -> bool {
+    if v.share_settings
+        .get(&p.device)
+        .is_some_and(|had| had.seq >= p.seq)
+    {
+        return false;
+    }
     v.share_settings.insert(
-        DeviceId(row.sender_device),
+        p.device,
         ReceivedShare {
-            setting,
-            received: n,
+            setting: p.setting,
+            received: p.received,
+            seq: p.seq,
         },
     );
     true
+}
+
+/// The own call is in: what was kept while it joined is taken, its own group's only, in the order it came; the rest is
+/// dropped.
+pub fn take_pending(v: &mut VoiceState) {
+    let kept = std::mem::take(&mut v.pending_call_states);
+    if v.call.phase != CallPhase::In {
+        return;
+    }
+    let group = v.call.group_id;
+    for p in kept.iter().filter(|p| group == Some(p.group)) {
+        take(v, p);
+    }
 }
 
 /// The devices whose screen stream stopped arriving (in `before`, not in `now`) lose their setting: a share that
@@ -168,8 +209,12 @@ impl Pacer {
             return Next::Wait(now + Duration::from_millis(cost - self.level_ms));
         }
         self.level_ms -= cost;
+        // A new epoch of the same call (someone joined): confirmed once more, after the joiner's first read.
+        let joined = self.sent.is_some_and(|(g, e, _)| g == group && e != epoch);
         self.sent = Some((group, epoch, setting));
-        if confirm {
+        if joined {
+            self.confirm_at = Some(now + CONFIRM_AFTER);
+        } else if confirm {
             self.confirm_at = None;
         }
         Next::Send(Send { group, setting })
@@ -181,10 +226,17 @@ impl Pacer {
     }
 }
 
-/// The sender of one client: its pacer, and the wake its loop waits on.
+/// The sender's counter after `last`, at the wall clock `now_ms`: the clock's milliseconds, and never less than one
+/// more than the last (a clock set back, two sends in one millisecond).
+pub fn next_seq(last: u64, now_ms: u64) -> u64 {
+    now_ms.max(last.saturating_add(1))
+}
+
+/// The sender of one client: its pacer, the wake its loop waits on, its counter.
 struct Sender {
     pacer: Mutex<Pacer>,
     wake: Notify,
+    seq: std::sync::atomic::AtomicU64,
 }
 
 type Registry = Mutex<Vec<(Weak<Inner>, Arc<Sender>)>>;
@@ -204,6 +256,7 @@ fn sender(inner: &Arc<Inner>) -> (Arc<Sender>, bool) {
     let s = Arc::new(Sender {
         pacer: Mutex::new(Pacer::default()),
         wake: Notify::new(),
+        seq: std::sync::atomic::AtomicU64::new(0),
     });
     reg.push((me, s.clone()));
     (s, true)
@@ -247,7 +300,7 @@ async fn run(
         match next {
             Next::Send(send) => {
                 let Some(inner) = inner.upgrade() else { return };
-                if !post(&inner, send).await {
+                if !post(&inner, &s, send).await {
                     lock(&s.pacer).failed();
                     // A refused send waits for the next change, or a second.
                     let _ = tokio::time::timeout(Duration::from_secs(1), s.wake.notified()).await;
@@ -276,10 +329,30 @@ async fn run(
 }
 
 /// Seals and posts one call state; whether the instance took it.
-async fn post(inner: &Arc<Inner>, send: Send) -> bool {
+async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
+    use std::sync::atomic::Ordering;
     let Send { group, setting } = send;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut last = s.seq.load(Ordering::Acquire);
+    let seq = loop {
+        let next = next_seq(last, now_ms);
+        match s
+            .seq
+            .compare_exchange(last, next, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => break next,
+            Err(now) => last = now,
+        }
+    };
     let raw = crate::features::soundboard::core_call(inner, move |core| {
-        core.call_state_send(&group, u32::from(setting.height), u32::from(setting.fps))
+        core.call_state_send(
+            &group,
+            u32::from(setting.height),
+            u32::from(setting.fps),
+            seq,
+        )
     })
     .await;
     let Some(upload) = raw
@@ -341,8 +414,14 @@ mod tests {
             stream: device,
             height,
             fps,
+            seq: 100,
             recv_ts: 1_700_000_000,
         }
+    }
+
+    fn with_seq(mut r: CallStateRow, seq: u64) -> CallStateRow {
+        r.seq = seq;
+        r
     }
 
     fn setting_of(v: &VoiceState, d: [u8; 16]) -> Option<ShareSetting> {
@@ -352,18 +431,97 @@ mod tests {
     #[test]
     fn a_call_state_of_the_own_call_is_taken() {
         let mut v = in_call();
-        assert!(receive(&mut v, GROUP, &row(ALICE, 1080, 60), 1));
+        assert!(receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 1080, 60), 1),
+            1
+        ));
         assert_eq!(setting_of(&v, ALICE), Some(q(1080, 60)));
         // A mid-share change replaces it, and a repeat moves the receipt.
-        assert!(receive(&mut v, GROUP, &row(ALICE, 720, 30), 2));
-        assert!(receive(&mut v, GROUP, &row(ALICE, 720, 30), 3));
+        assert!(receive(&mut v, GROUP, &with_seq(row(ALICE, 720, 30), 2), 2));
+        assert!(receive(&mut v, GROUP, &with_seq(row(ALICE, 720, 30), 3), 3));
         assert_eq!(
             v.share_settings.get(&DeviceId(ALICE)),
             Some(&ReceivedShare {
                 setting: q(720, 30),
-                received: 3
+                received: 3,
+                seq: 3
             })
         );
+    }
+
+    /// Review M2: a call state older than (or the same as) the newest taken for its stream is dropped: a late delivery
+    /// never puts an old quality back.
+    #[test]
+    fn an_older_call_state_is_dropped() {
+        let mut v = in_call();
+        assert!(receive(&mut v, GROUP, &with_seq(row(ALICE, 720, 30), 5), 1));
+        assert!(!receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 1080, 60), 4),
+            2
+        ));
+        assert!(!receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 1080, 60), 5),
+            3
+        ));
+        assert_eq!(setting_of(&v, ALICE), Some(q(720, 30)));
+        // Another stream keeps its own newest.
+        assert!(receive(&mut v, GROUP, &with_seq(row(BOB, 1080, 60), 1), 4));
+        // A share that stopped starts over.
+        prune_stopped(&mut v, &[DeviceId(ALICE)].into(), &BTreeSet::new());
+        assert!(receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 1440, 60), 6),
+            5
+        ));
+        assert_eq!(setting_of(&v, ALICE), Some(q(1440, 60)));
+    }
+
+    /// Review I2 (b): a viewer joining mid-share reads the call group before its own phase is `In`. The call states it
+    /// reads then are kept, and taken once the call is in, for that call only; nothing is kept past the call.
+    #[test]
+    fn a_viewer_joining_mid_share_takes_what_came_while_joining() {
+        let mut v = VoiceState::default();
+        v.call.phase = CallPhase::Joining;
+        assert!(!receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 720, 30), 1),
+            1
+        ));
+        assert!(!receive(
+            &mut v,
+            GROUP,
+            &with_seq(row(ALICE, 1080, 60), 2),
+            2
+        ));
+        assert!(
+            !receive(&mut v, [8; 16], &row(BOB, 720, 30), 3),
+            "another group"
+        );
+        assert!(v.share_settings.is_empty());
+        // The join lands.
+        v.call = in_call().call;
+        take_pending(&mut v);
+        assert_eq!(setting_of(&v, ALICE), Some(q(1080, 60)), "the newest");
+        assert_eq!(setting_of(&v, BOB), None, "another group's is not taken");
+        assert!(v.pending_call_states.is_empty());
+        // Idle keeps nothing; the buffer is capped.
+        let mut idle = VoiceState::default();
+        assert!(!receive(&mut idle, GROUP, &row(ALICE, 720, 30), 1));
+        assert!(idle.pending_call_states.is_empty());
+        let mut joining = VoiceState::default();
+        joining.call.phase = CallPhase::Joining;
+        for i in 0..100 {
+            receive(&mut joining, GROUP, &with_seq(row(ALICE, 720, 30), i), i);
+        }
+        assert_eq!(joining.pending_call_states.len(), MAX_PENDING);
     }
 
     #[test]
@@ -474,6 +632,47 @@ mod tests {
         assert_eq!(sent(p.next(later, Some((GROUP, 4)))), Some(q(1080, 60)));
         // Not in a call: nothing.
         assert_eq!(p.next(later, None), Next::Idle);
+    }
+
+    /// Review I2 (a): a join (the epoch moves) sends at once and once more [`CONFIRM_AFTER`] later, for a joiner whose
+    /// first read raced its own join.
+    #[test]
+    fn a_new_epoch_is_confirmed_once() {
+        let t = Instant::now();
+        let mut p = Pacer::default();
+        p.set(Some(q(1080, 60)), t);
+        assert!(sent(p.next(t, Some((GROUP, 3)))).is_some());
+        let later = t + Duration::from_secs(20);
+        assert!(
+            sent(p.next(later, Some((GROUP, 3)))).is_some(),
+            "the start's confirm"
+        );
+        assert_eq!(p.next(later, Some((GROUP, 3))), Next::Idle);
+        assert!(sent(p.next(later, Some((GROUP, 4)))).is_some(), "the join");
+        assert_eq!(
+            p.next(later, Some((GROUP, 4))),
+            Next::Wait(later + CONFIRM_AFTER)
+        );
+        assert!(
+            sent(p.next(later + CONFIRM_AFTER, Some((GROUP, 4)))).is_some(),
+            "its confirm"
+        );
+        assert_eq!(p.next(later + CONFIRM_AFTER, Some((GROUP, 4))), Next::Idle);
+    }
+
+    /// The sender's counter only grows: the next of `last` at `now_ms`.
+    #[test]
+    fn the_sender_s_counter_only_grows() {
+        assert_eq!(next_seq(0, 1_765_620_003_000), 1_765_620_003_000);
+        assert_eq!(
+            next_seq(1_765_620_003_000, 1_765_620_003_000),
+            1_765_620_003_001
+        );
+        assert_eq!(
+            next_seq(1_765_620_009_000, 1_765_620_003_000),
+            1_765_620_009_001,
+            "a clock set back"
+        );
     }
 
     /// Never more than 4 in 10 s: the fifth waits for the bucket (2.5 s a send).

@@ -210,3 +210,38 @@ func TestCallStateAsksTheCallStateRuleWithTheDevice(t *testing.T) {
 		t.Fatalf("a refused call state moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
 	}
 }
+
+// Review M1: a call state is small (one share's quality); the instance refuses one over 1 KiB with
+// 413 E_TOO_LARGE before it looks at the group, whatever the general ciphertext limit allows.
+func TestCallStateHasItsOwnSizeCeiling(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	if ds.MaxCallStateBytes != 1024 {
+		t.Fatalf("MaxCallStateBytes = %d, want 1024", ds.MaxCallStateBytes)
+	}
+	before, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.ds.Upload(ctx, g.session, g.id, g.Epoch(), make([]byte, ds.MaxCallStateBytes+1), ds.UploadClassCallState)
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != "E_TOO_LARGE" || dsErr.Status != 413 {
+		t.Fatalf("a call state of 1025 bytes = %v, want 413 E_TOO_LARGE", err)
+	}
+	if calls := h.postPolicy.take(); len(calls) != 0 {
+		t.Fatalf("the policy was asked %+v for an oversized call state", calls)
+	}
+	after, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil || after.Seq != before.Seq {
+		t.Fatalf("an oversized call state moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
+	}
+	// A real call state is well within it.
+	pm := privateMessageWithAAD(t, callStateAAD, g.Epoch())
+	if len(pm) > ds.MaxCallStateBytes {
+		t.Fatalf("the fixture call state is %d bytes", len(pm))
+	}
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), pm, ds.UploadClassCallState); err != nil {
+		t.Fatalf("a call state within the ceiling: %v", err)
+	}
+}

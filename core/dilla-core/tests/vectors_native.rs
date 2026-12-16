@@ -76,8 +76,10 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // blobs x 4 (stored, blob_id, open, open under the other aad) and 9 rejects (63 + 12 + 6 + 8
     // + 9 = 98). Wire 10 adds 2 kind-3 records (a still and an animated custom emoji) x 6, the
     // emoji picture blob x 4 and 3 rejects (an emoji named "a", 129 x 128, a JPEG), its kind-4
-    // record taking the place of the kind-3 one (98 + 12 + 4 + 3 = 117).
-    assert_eq!(run_assets().cases.len(), 117);
+    // record taking the place of the kind-3 one (98 + 12 + 4 + 3 = 117). Its call state (share
+    // quality badge Task 1b fix round 1) adds one call state x 2 (cbor, class), the third MLS
+    // authenticated_data string and 6 call-state rejects (117 + 2 + 1 + 6 = 126).
+    assert_eq!(run_assets().cases.len(), 126);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",

@@ -850,8 +850,9 @@ current-leaf check, and stores and relays nothing it refuses:
   bind every record to a reference (`04`), so the class needs no permission of its own.
 - **Class 6** (wire 10, a call state, `04` § Call state payload): the group is the `call` group of
   a live call, of a community voice channel, a DM or a group DM; the uploader is not a Bot (`403
-  E_FORBIDDEN`); a per-device limiter of 4 messages per 10 s answers `429 E_RATE_LIMITED` past it,
-  with `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, it
+  E_FORBIDDEN`); its ciphertext is at most 1024 bytes (`413 E_TOO_LARGE`, before any other check);
+  a per-device limiter of 4 messages per 10 s answers `429 E_RATE_LIMITED` past it, with
+  `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, it
   is not sound. Whether the sender owns the stream it describes is the receivers' rule; the
   instance reads no content. Migration 00071 lets the store hold it.
 

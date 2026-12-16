@@ -50,6 +50,9 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 	if len(pm) > d.opts.Policy.MaxCiphertextBytes {
 		return UploadResult{}, errTooLarge(len(pm), d.opts.Policy.MaxCiphertextBytes)
 	}
+	if class == UploadClassCallState && len(pm) > MaxCallStateBytes {
+		return UploadResult{}, errTooLarge(len(pm), MaxCallStateBytes)
+	}
 	unlock := d.lock(groupID)
 	defer unlock()
 	initialGroup, err := d.opts.Store.GetGroup(ctx, groupID)

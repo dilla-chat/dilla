@@ -727,6 +727,28 @@ impl Command {
     }
 }
 
+/// When the call loop's share-quality glue runs (wire 10, review M5): on the first pass, and whenever the client's
+/// state is a new snapshot or a badge moved (the own share's height or setting among them); never per frame.
+#[derive(Default)]
+struct QualityGlue {
+    /// The snapshot and the badge counter the glue last ran at.
+    seen: Option<(Arc<AppState>, u64)>,
+}
+
+impl QualityGlue {
+    fn due(&mut self, state: &Arc<AppState>, badges: u64) -> bool {
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|(s, b)| Arc::ptr_eq(s, state) && *b == badges)
+        {
+            return false;
+        }
+        self.seen = Some((state.clone(), badges));
+        true
+    }
+}
+
 /// The share commands that reached the session while it was not in their call: before it took up the call's media
 /// link (the client reports the call `In` first, and a move's old room may still be closing), or during the call a move
 /// left. Only the newest start of each kind is kept (one screen start, one camera, one quality, one sound choice), in
@@ -1876,8 +1898,9 @@ async fn in_call(
     let mut sound = AppSoundSlot::default();
     let (opened_tx, mut opened) = mpsc::unbounded_channel::<Opened>();
     let mut gained = std::collections::BTreeMap::new();
-    // The own screen share's quality the call was last told of (wire 10).
+    // The own screen share's quality the call was last told of (wire 10), and when the glue last ran.
     let mut published: Option<super::frames::ShareQuality> = None;
+    let mut quality_glue = QualityGlue::default();
     // The soundboard's sounds play into the call's own speaker mix, fed from this loop (plan R10); none without playout.
     let mut sounds = ctx.sound_sink(&call).map(SoundFeeder::new);
     let mut sound_tick = tokio::time::interval(SOUND_TICK);
@@ -1946,14 +1969,17 @@ async fn in_call(
             }
             // Wire 10 (share quality badge Task 1b): each sharer's quality the call said reaches its tile; this device's
             // own published quality (the chosen one, capped at the height sent) is told to the call when it changes.
-            ctx.feed.follow_settings(&s.voice.share_settings);
-            let own_quality = ctx.feed.own_published();
-            if own_quality != published {
-                published = own_quality;
-                ctx.voice.set_share_quality(published.map(|q| ShareSetting {
-                    height: q.height,
-                    fps: q.fps,
-                }));
+            // It runs when the client's state or a badge moved (review M5), not on every wake (a frame, a level).
+            if quality_glue.due(&s, ctx.feed.badge_seq()) {
+                ctx.feed.follow_settings(&s.voice.share_settings);
+                let own_quality = ctx.feed.own_published();
+                if own_quality != published {
+                    published = own_quality;
+                    ctx.voice.set_share_quality(published.map(|q| ShareSetting {
+                        height: q.height,
+                        fps: q.fps,
+                    }));
+                }
             }
             tokio::select! {
                 r = links.changed() => {
@@ -3135,6 +3161,21 @@ fn unhex(h: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review M5: the share-quality glue runs when the client's state moved or a badge did (the own share's height or
+    /// setting among them), not on every wake of the loop (a frame, a level).
+    #[test]
+    fn the_quality_glue_runs_only_on_a_change() {
+        let mut glue = QualityGlue::default();
+        let a = Arc::new(AppState::default());
+        assert!(glue.due(&a, 0), "the first pass");
+        assert!(!glue.due(&a, 0), "a wake with nothing new");
+        assert!(!glue.due(&a.clone(), 0));
+        assert!(glue.due(&a, 1), "a badge moved");
+        let b = Arc::new(AppState::default());
+        assert!(glue.due(&b, 1), "a new state");
+        assert!(!glue.due(&b, 1));
+    }
 
     /// Smooth video Task 3's last hop: the share cap the instance answered (`CallStarted::max_share_bitrate_bps`, on the
     /// call's `MediaLink`) reaches the options the call joins with; a link without one leaves the picked quality's own.

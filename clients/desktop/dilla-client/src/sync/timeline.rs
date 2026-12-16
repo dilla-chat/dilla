@@ -166,8 +166,8 @@ pub struct ApplyResult {
     pub call_states: Option<Vec<CallStateRow>>,
 }
 
-/// One accepted call state of a call group (wire 10): `[sender_user, sender_device, kind, stream, height, fps,
-/// recv_ts]`. The core accepted it only from the stream's owner; what it does is the share quality area's to decide.
+/// One accepted call state of a call group (wire 10): `[sender_user, sender_device, kind, stream, height, fps, seq,
+/// recv_ts]`, `seq` the sender's own counter. The core accepted it only from the stream's owner; what it does is the share quality area's to decide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallStateRow {
     pub sender_user: [u8; 16],
@@ -178,12 +178,14 @@ pub struct CallStateRow {
     pub stream: [u8; 16],
     pub height: u64,
     pub fps: u64,
+    /// The sender's counter: it only grows, so a stream's newest call state wins.
+    pub seq: u64,
     pub recv_ts: u64,
 }
 
 impl CallStateRow {
     fn read(v: &Value) -> Result<Self, DecodeError> {
-        let a = arr(v, 7)?;
+        let a = arr(v, 8)?;
         let height = uint(&a[4])?;
         let fps = uint(&a[5])?;
         if height > 8640 || fps > 240 {
@@ -196,7 +198,8 @@ impl CallStateRow {
             stream: bin16(&a[3])?,
             height,
             fps,
-            recv_ts: uint(&a[6])?,
+            seq: uint(&a[6])?,
+            recv_ts: uint(&a[7])?,
         })
     }
 }
@@ -574,6 +577,7 @@ mod tests {
                 Value::Bytes(vec![2; 16]),
                 Value::Uint(height),
                 Value::Uint(60),
+                Value::Uint(1_765_620_003_000),
                 Value::Uint(1_700_000_000),
             ])
         };
@@ -592,6 +596,7 @@ mod tests {
                 stream: [2; 16],
                 height: 1080,
                 fps: 60,
+                seq: 1_765_620_003_000,
                 recv_ts: 1_700_000_000,
             }])
         );

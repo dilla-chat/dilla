@@ -53,8 +53,8 @@ pub(crate) struct ApplyResult {
     pub call_states: Option<Vec<AcceptedCallState>>,
 }
 /// One accepted call state of a call group (protocol/04 § Call state payload), as `group_apply`
-/// returns it: `[sender_user, sender_device, kind, stream, height, fps, recv_ts]`. `stream` is the
-/// sender's own device (the owner rule held).
+/// returns it: `[sender_user, sender_device, kind, stream, height, fps, seq, recv_ts]`. `stream` is
+/// the sender's own device (the owner rule held); `seq` the sender's counter.
 pub(crate) struct AcceptedCallState {
     pub sender_user: [u8; 16],
     pub sender_device: [u8; 16],
@@ -62,6 +62,7 @@ pub(crate) struct AcceptedCallState {
     pub stream: [u8; 16],
     pub height: u32,
     pub fps: u32,
+    pub seq: u64,
     pub recv_ts: u64,
 }
 /// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
@@ -702,13 +703,14 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     if let Some(states) = &r.call_states {
         e.array(states.len());
         for c in states {
-            e.array(7)
+            e.array(8)
                 .bytes(&c.sender_user)
                 .bytes(&c.sender_device)
                 .uint(c.kind)
                 .bytes(&c.stream)
                 .uint(u64::from(c.height))
                 .uint(u64::from(c.fps))
+                .uint(c.seq)
                 .uint(c.recv_ts);
         }
     }

@@ -20,8 +20,8 @@ use super::groups::{
 use super::{ClientCore, ClientError, Own, trust, wire};
 use crate::assets::{
     AAD_CALL_STATE_MLS, AAD_PLAY_MLS, CALL_STATE_SHARE_QUALITY, CallState, MAX_SHARE_FPS,
-    MAX_SHARE_HEIGHT, PlayOp, PlayPayload, UPLOAD_CLASS_CALL_STATE, decode_call_state,
-    decode_play, encode_call_state, encode_play,
+    MAX_SHARE_HEIGHT, PlayOp, PlayPayload, UPLOAD_CLASS_CALL_STATE, decode_call_state, decode_play,
+    encode_call_state, encode_play,
 };
 use crate::cbor::Encoder;
 use crate::identity::{CredentialIdentity, DISPLAY_GROUP, Kind, group_digits, sas};
@@ -318,6 +318,7 @@ pub(super) fn apply_call_state_row(
             stream: state.stream,
             height: state.height,
             fps: state.fps,
+            seq: state.seq,
             recv_ts: row.recv_ts,
         }),
         false,
@@ -607,8 +608,9 @@ impl ClientCore {
     /// the call group: `[group_id, upload_body]`, the body `[epoch, private_message, 6]` of
     /// `POST …/message`, sealed at the call group's current epoch with the `authenticated_data`
     /// `"dilla call state v1"`. The payload names this device's own screen stream; `height` is the
-    /// height the share is published at, `fps` its rate. Any call takes it, a DM's and a group
-    /// DM's included.
+    /// height the share is published at, `fps` its rate, `seq` the sender's own counter (it must
+    /// grow from one call state to the next: a receiver keeps a stream's newest). Any call takes it,
+    /// a DM's and a group DM's included.
     ///
     /// `E_CORE_INPUT` for a height outside 1 to 8640 or an fps outside 1 to 240, a group that is
     /// not a call group, and a Bot's core; `E_CORE_STATE` while the group is not active or a
@@ -619,6 +621,7 @@ impl ClientCore {
         group_id: &[u8; 16],
         height: u32,
         fps: u32,
+        seq: u64,
     ) -> Result<Vec<u8>, ClientError> {
         let own = self.own()?;
         if !(1..=MAX_SHARE_HEIGHT).contains(&height) || !(1..=MAX_SHARE_FPS).contains(&fps) {
@@ -648,6 +651,7 @@ impl ClientCore {
             stream: own.device_id,
             height,
             fps,
+            seq,
         });
         let id = *group_id;
         self.retry_reload(&id, |this| {

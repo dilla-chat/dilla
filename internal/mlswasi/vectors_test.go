@@ -94,6 +94,8 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Wire 10 (custom server emoji and token reactions) adds envelope.json's custom token reaction (3 fields) and
 // its four reaction rejects, and assets.json's two kind-3 records (6 fields each), the emoji picture blob (4)
 // and three emoji meta rejects: envelope 32 -> 35, rejects 108 -> 112, assets 98 -> 117, total 494 -> 520.
+// Wire 10's call-state payload adds assets.json's call state (2 fields), its MLS authenticated_data string (1)
+// and six call-state rejects: assets 117 -> 126, total 520 -> 529.
 var wantSuiteCases = map[string]int{
 	"envelope":   35,
 	"franking":   4,
@@ -102,12 +104,12 @@ var wantSuiteCases = map[string]int{
 	"frames":     45,
 	"attachment": 14,
 	"rejects":    112,
-	"assets":     117,
+	"assets":     126,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 520
+const wantTotalCases = 529
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

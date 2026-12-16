@@ -817,6 +817,8 @@ impl Voice {
                 rate_kbps: None,
                 loss_pct: None,
             };
+            // Wire 10: a share's quality read while the call joined is taken now.
+            crate::features::share_quality::take_pending(&mut s.voice);
         });
         // Product walk M5: a call started muted or deafened says so to the others at once.
         let flags = self.inner.snapshot().voice.self_flags();
@@ -1072,6 +1074,7 @@ impl Voice {
                 s.voice.verified_peers.clear();
                 s.voice.screen_streams.clear();
                 s.voice.share_settings.clear();
+                s.voice.pending_call_states.clear();
                 s.voice.share = LocalShare::default();
                 s.voice.camera_start = CameraStart::Idle;
             });
@@ -1660,6 +1663,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.verified_peers.clear();
     s.voice.screen_streams.clear();
     s.voice.share_settings.clear();
+    s.voice.pending_call_states.clear();
     s.voice.share = LocalShare::default();
     s.voice.camera_start = CameraStart::Idle;
 }

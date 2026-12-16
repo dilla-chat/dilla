@@ -145,7 +145,7 @@ struct Slots {
     settings: HashMap<StreamKey, ShareQuality>,
     /// The receipt of each sharer's setting already applied ([`FrameFeed::follow_settings`]): a new receipt is applied
     /// even when its value is the same.
-    followed: HashMap<StreamKey, u64>,
+    followed: HashMap<StreamKey, (u64, ShareQuality)>,
     /// When the streams were last measured: every stream is measured on this one clock, so the badges are published
     /// once a second at most however many streams there are.
     sampled_at: Option<Instant>,
@@ -291,6 +291,11 @@ impl FrameFeed {
         })
     }
 
+    /// The badge counter now ([`Self::badge_changes`]'s value), without subscribing.
+    pub fn badge_seq(&self) -> u64 {
+        *self.badges.borrow()
+    }
+
     /// The quality the own screen share is published at now, what the call is told (wire 10): the own preview's
     /// setting. `None` while no own screen share sends.
     pub fn own_published(&self) -> Option<ShareQuality> {
@@ -312,8 +317,7 @@ impl FrameFeed {
                 loop {
                     every.tick().await;
                     let Some(feed) = feed.upgrade() else { return };
-                    if feed.badges.receiver_count() == 0 {
-                        feed.ticking.store(false, Ordering::Release);
+                    if feed.ticker_stops(|| feed.badges.receiver_count()) {
                         return;
                     }
                     feed.tick_at(Instant::now());
@@ -321,6 +325,17 @@ impl FrameFeed {
             });
         }
         rx
+    }
+
+    /// Whether the ticker stops (review M4): only while nobody observes a badge (`observers`, read twice). It lowers
+    /// its flag first, then looks again: a subscriber that came in between found the flag up and started no ticker,
+    /// so this one takes the flag back and goes on, unless another ticker took it meanwhile.
+    fn ticker_stops(&self, mut observers: impl FnMut() -> usize) -> bool {
+        if observers() > 0 {
+            return false;
+        }
+        self.ticking.store(false, Ordering::Release);
+        observers() == 0 || self.ticking.swap(true, Ordering::AcqRel)
     }
 
     /// The once-a-second measure at `now`, with no new frame: a stream whose frames stopped reads 0 fps, and lower
@@ -366,14 +381,14 @@ impl FrameFeed {
                 moved |= put_setting(s, &k, None);
             }
             for (k, r) in now {
-                if s.followed.get(&k) == Some(&r.received) {
-                    continue;
-                }
-                s.followed.insert(k.clone(), r.received);
                 let q = ShareQuality {
                     height: r.setting.height,
                     fps: r.setting.fps,
                 };
+                if s.followed.get(&k).is_some_and(|(n, _)| *n == r.received) {
+                    continue;
+                }
+                s.followed.insert(k.clone(), (r.received, q));
                 moved |= put_setting(s, &k, Some(q));
             }
             moved
@@ -549,8 +564,12 @@ fn sample(s: &mut Slots, next: &RemoteVideos, now: Instant) -> bool {
                 s.samplers.insert(k.clone(), Sampler::new(now, f, setting));
                 moved = true;
             }
+            // The counter went back: nothing of the old measurement stays. The call's word on the sharer's quality
+            // (review M3) still holds while it follows it: a counter that restarts on this side alone (a decoder or
+            // a subscription reset) keeps the setting; a share that really restarted lost it with its stream.
             Some(sampler) if f.frames < sampler.frames => {
-                *sampler = Sampler::new(now, f, None);
+                let followed = s.followed.get(k).map(|(_, q)| *q);
+                *sampler = Sampler::new(now, f, followed);
                 moved = true;
             }
             Some(sampler) => sampler.height = f.stream_height,
@@ -1052,6 +1071,7 @@ mod tests {
         ReceivedShare {
             setting: ShareSetting { height, fps },
             received: n,
+            seq: n,
         }
     }
 
@@ -1119,18 +1139,24 @@ mod tests {
                 .collect(),
             t0 + Duration::from_millis(500),
         );
-        assert_eq!(setting_of(&feed, a), None, "the restart dropped it");
-        feed.follow_settings(&devices(&[(a, received(1080, 60, 1))]));
-        assert_eq!(setting_of(&feed, a), None, "nothing new came");
-        feed.follow_settings(&devices(&[(a, received(1080, 60, 2))]));
+        // Review M3: the counter went back on this side only (the stream is still the sharer's, the call still says
+        // its quality): the followed setting is put back at once.
+        assert_eq!(
+            setting_of(&feed, a),
+            Some(q(1080, 60)),
+            "the followed setting stays"
+        );
+        feed.follow_settings(&devices(&[(a, received(720, 30, 2))]));
+        assert_eq!(setting_of(&feed, a), Some(q(720, 30)));
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 3))]));
         assert_eq!(setting_of(&feed, a), Some(q(1080, 60)));
         // A setting for a stream with no frame yet, then its sharer stops: it does not wait in the feed.
         let b = [0xbb; 16];
         feed.follow_settings(&devices(&[
-            (a, received(1080, 60, 2)),
-            (b, received(720, 30, 3)),
+            (a, received(1080, 60, 3)),
+            (b, received(720, 30, 4)),
         ]));
-        feed.follow_settings(&devices(&[(a, received(1080, 60, 2))]));
+        feed.follow_settings(&devices(&[(a, received(1080, 60, 3))]));
         assert!(feed.lock().settings.is_empty());
         feed.set_remote_at(
             &[
@@ -1143,6 +1169,25 @@ mod tests {
         );
         assert_eq!(setting_of(&feed, b), None);
         assert_eq!(setting_of(&feed, a), Some(q(1080, 60)));
+    }
+
+    /// Review M4: the ticker stops only while nobody observes a badge, and a subscriber that came while it was stopping
+    /// keeps it (no window is left without one).
+    #[test]
+    fn the_ticker_stops_only_when_nobody_observes() {
+        let feed = FrameFeed::inline();
+        feed.ticking.store(true, Ordering::Release);
+        assert!(!feed.ticker_stops(|| 1), "observed: it goes on");
+        assert!(feed.ticking.load(Ordering::Acquire));
+        // Nobody before the flag goes down, someone after: it reclaims the flag and goes on.
+        let mut counts = [0, 1].into_iter();
+        assert!(!feed.ticker_stops(|| counts.next().unwrap_or(1)));
+        assert!(feed.ticking.load(Ordering::Acquire), "still the one ticker");
+        assert!(feed.ticker_stops(|| 0));
+        assert!(
+            !feed.ticking.load(Ordering::Acquire),
+            "a new subscriber starts one"
+        );
     }
 
     /// A build on the call's runtime: the frame lands, its image comes from a blocking task and wakes the loop.
