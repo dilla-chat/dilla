@@ -138,10 +138,17 @@ struct State {
     expected_local: HashMap<String, Slot>,
     bindings: HashMap<u64, Binding>,
     sif: Vec<u8>,
-    layers: HashMap<(u64, u8), HashMap<(u32, i32), u8>>,
+    /// Each sending `(KID, slot)`'s layers: `(ssrc, spatial index)` to its layer and the sender transformer that last
+    /// sent on it. A layer is freed when that sender goes ([`CallMedia::detached`]), so republishes never run out of the
+    /// 16 a scope has (a simulcast share takes two per publish). A freed layer taken again continues its sequence: the
+    /// one `SframeSender`'s counters per `(epoch, slot, layer)` never restart, so no nonce repeats.
+    layers: HashMap<(u64, u8), LayerScope>,
     key_frames: HashMap<u64, KeyFrameWait>,
     stats: Stats,
 }
+
+/// One sending `(KID, slot)`'s layers: `(ssrc, spatial index)` to `(layer, sender transformer handle)`.
+type LayerScope = HashMap<(u32, i32), (u8, u64)>;
 
 /// One device's media keys and transformer bindings for one call.
 pub struct CallMedia {
@@ -359,6 +366,10 @@ impl CallMedia {
         let mut s = self.lock();
         s.bindings.remove(&handle);
         s.key_frames.remove(&handle);
+        s.layers.retain(|_, scope| {
+            scope.retain(|_, (_, sender)| *sender != handle);
+            !scope.is_empty()
+        });
     }
 
     fn fail(s: &mut State, reason: &str) -> Verdict {
@@ -420,12 +431,21 @@ impl CallMedia {
             let kid = Kid::new(leaf, epoch).value();
             let scope = s.layers.entry((kid, slot as u8)).or_default();
             let key = (info.ssrc, info.spatial_index.unwrap_or(-1));
-            let next = u8::try_from(scope.len()).unwrap_or(u8::MAX);
-            let layer = *scope.entry(key).or_insert(next);
-            if layer > 0xf {
-                return Self::fail(&mut s, "E_SFRAME_LAYER_RANGE");
+            match scope.get_mut(&key) {
+                Some((layer, sender)) => {
+                    *sender = info.handle;
+                    *layer
+                }
+                None => {
+                    // The lowest layer no live stream of this scope holds.
+                    let Some(free) = (0..=0xfu8).find(|l| scope.values().all(|(u, _)| u != l))
+                    else {
+                        return Self::fail(&mut s, "E_SFRAME_LAYER_RANGE");
+                    };
+                    scope.insert(key, (free, info.handle));
+                    free
+                }
             }
-            layer
         } else {
             0
         };
@@ -658,5 +678,106 @@ impl FrameTransform for Hook {
             .current()
             .map(|c| c.key_frame_requests())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    //! Smooth-video fix round 1 (review I2): a simulcast screen share takes two sframe layers per publish (one per
+    //! SSRC), and every share start, stop or quality change publishes a new sender. Layers are freed when their sender
+    //! goes, so republishes in one epoch never run out of the 16 a `(KID, slot)` has, and a reused layer continues its
+    //! sequence (one sender's counters per `(epoch, slot, layer)` never restart), so no nonce repeats.
+    use super::*;
+    use dilla_core::sframe::{peek_kid_ctr, prefix_len};
+
+    const EPOCH: u64 = 4;
+    const BASE: [u8; NK] = [7; NK];
+    const ME: [u8; 16] = [0xaa; 16];
+    const PEER: [u8; 16] = [0xbb; 16];
+    const ROSTER: [(u16, [u8; 16]); 2] = [(0, ME), (1, PEER)];
+    const VP8_DELTA: &[u8] = &[0x31, 0x02, 0x00, 0x11, 0x22, 0x33, 0x44];
+
+    fn media() -> Arc<CallMedia> {
+        let media = CallMedia::new();
+        media.install_epoch(EPOCH, &BASE, &ROSTER, 0).unwrap();
+        media
+    }
+
+    /// Seals one VP8 delta frame of sender `handle` from `ssrc`: its `(layer, seq)` once a peer (leaf 1) opened it, or
+    /// the failure.
+    fn seal(media: &CallMedia, handle: u64, ssrc: u32) -> Result<(u8, u64), String> {
+        let info = FrameInfo {
+            handle,
+            send: true,
+            video: true,
+            track_id: "screen",
+            mime_type: "video/VP8",
+            ssrc,
+            spatial_index: None,
+            key_frame: false,
+        };
+        let mut out = Vec::new();
+        match media.encrypt(&info, VP8_DELTA, &mut out) {
+            Verdict::Replace => {
+                let prefix = prefix_len(Codec::Vp8, &out).unwrap();
+                let (_, ctr, _) = peek_kid_ctr(prefix, &out).unwrap();
+                let mut ring = KeyRing::new();
+                ring.install_epoch(EPOCH, &BASE, &ROSTER, Some(1), 0);
+                ring.decrypt(Codec::Vp8, &out, Some(&ME), Slot::ScreenVideo, 0)
+                    .map_err(|e| e.code().to_owned())?;
+                Ok((ctr.layer(), ctr.seq()))
+            }
+            _ => Err(format!("{:?}", media.stats().failed)),
+        }
+    }
+
+    /// One simulcast screen publish: a new sender with two new SSRCs, bound, sending a frame on each.
+    fn publish(media: &CallMedia, n: u32) -> u64 {
+        let handle = 100 + u64::from(n);
+        media.bind_local(handle, Slot::ScreenVideo).unwrap();
+        for ssrc in [1000 + 2 * n, 1001 + 2 * n] {
+            seal(media, handle, ssrc).unwrap_or_else(|e| panic!("publish {n}: {e}"));
+        }
+        handle
+    }
+
+    #[test]
+    fn nine_simulcast_screen_republishes_in_one_epoch_all_encrypt() {
+        let media = media();
+        // Nine republishes, then twenty more, all in one epoch: the share stops or changes quality and libwebrtc
+        // drops the sender's transformer each time.
+        for n in 0..29 {
+            let handle = publish(&media, n);
+            media.detached(handle);
+        }
+        assert_eq!(media.stats().failed.get("E_SFRAME_LAYER_RANGE"), None);
+        // Live senders hold their layers: 8 simulcast senders at once fill the 16.
+        let live: Vec<u64> = (30..38).map(|n| publish(&media, n)).collect();
+        let handle = 200;
+        media.bind_local(handle, Slot::ScreenVideo).unwrap();
+        assert!(seal(&media, handle, 9999).is_err(), "a 17th live layer");
+        media.detached(live[0]);
+        assert!(seal(&media, handle, 9999).is_ok(), "a freed layer is taken");
+    }
+
+    #[test]
+    fn a_reused_layer_id_continues_its_sequence() {
+        let media = media();
+        let first = 1;
+        media.bind_local(first, Slot::ScreenVideo).unwrap();
+        assert_eq!(seal(&media, first, 7), Ok((0, 0)));
+        assert_eq!(seal(&media, first, 7), Ok((0, 1)));
+        assert_eq!(seal(&media, first, 8), Ok((1, 0)));
+        media.detached(first);
+        // A new sender with new SSRCs: layer 0 again, its sequence going on from 2 (never 0 again under this key).
+        let second = 2;
+        media.bind_local(second, Slot::ScreenVideo).unwrap();
+        assert_eq!(seal(&media, second, 17), Ok((0, 2)));
+        assert_eq!(seal(&media, second, 18), Ok((1, 1)));
+        // An SSRC a new sender happens to share with a gone one is still one layer, its sequence going on too.
+        media.detached(second);
+        let third = 3;
+        media.bind_local(third, Slot::ScreenVideo).unwrap();
+        assert_eq!(seal(&media, third, 17), Ok((0, 3)));
     }
 }

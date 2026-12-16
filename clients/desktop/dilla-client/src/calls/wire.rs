@@ -38,9 +38,9 @@ pub struct CallStarted {
     pub token: Zeroizing<String>,
     /// `(urls, username, credential)`.
     pub ice_servers: Vec<(Vec<String>, String, Zeroizing<String>)>,
-    /// The instance's share cap in b/s (the caps' `max_share_bitrate_bps`, DEV-26): no camera or screen share is
-    /// published above it. `None` when the caps give none (0 or another shape): the cap is advisory and never fails a
-    /// join.
+    /// The instance's share cap in b/s (the caps' `max_share_bitrate_bps`, DEV-26): a camera's or screen share's top
+    /// layer is published at no more than it; a simulcast screen share's lower layer adds at most 1.2 Mb/s on top.
+    /// `None` when the caps give none (0 or another shape): the cap is advisory and never fails a join.
     pub max_share_bitrate_bps: Option<u64>,
 }
 
