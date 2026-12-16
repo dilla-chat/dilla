@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::segmented::Segmented;
@@ -32,6 +32,7 @@ pub struct QualityButton {
     /// The control's accessible name ("Stream quality"); the setting is its description.
     name: SharedString,
     expanded: bool,
+    focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
 
@@ -46,6 +47,7 @@ impl QualityButton {
             label: label.into(),
             name: name.into(),
             expanded: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -53,6 +55,12 @@ impl QualityButton {
     /// Whether its popover is open.
     pub fn expanded(mut self, expanded: bool) -> Self {
         self.expanded = expanded;
+        self
+    }
+
+    /// The button's focus, when its owner moves focus back to it (its popover closed).
+    pub fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
         self
     }
 
@@ -73,6 +81,7 @@ impl RenderOnce for QualityButton {
             .a11y(Role::Button, self.name)
             .aria_description(self.label.clone())
             .aria_expanded(self.expanded)
+            .when_some(self.focus, |b, h| b.track_focus(&h.tab_stop(true)))
             .tab_index(0)
             .h(px(32.0))
             .px(px(10.0))

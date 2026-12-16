@@ -49,8 +49,8 @@
 //!                                                                what a save or a removal answers, `crop` -> ok <x> <y> <side>
 //!                                                                <zoom tenths> the open dialog's square:
 //!                                                                `screens::picture_flow::simulate`)
-//! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
-//!                                                                in a fixed state: `screens::share_picker::simulate`)
+//! share-sim <state>       -> ok | err <why>                     (the share dialog, or its system-picks form, in a fixed
+//!                                                                state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`
 //!                                                                its selection: `screens::soundboard::simulate`)

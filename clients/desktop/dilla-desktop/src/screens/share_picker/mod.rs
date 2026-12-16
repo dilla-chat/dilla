@@ -9,9 +9,12 @@
 //! macOS draws this same picker since GPUI gaps Task 45 (D22), listing through ScreenCaptureKit: the first open in a
 //! process asks for Screen Recording, and without it the picker's empty state says how to allow it.
 //!
-//! Jonas 2026-12-16 ("If the app has sound it should share it"): the picker asks nothing about sound. A shared window
-//! brings its application's sound, a whole screen every application's but Dilla's (`voice::share_source`); the live
-//! share's own menu can still pick another application or No sound.
+//! Share flow (2026-12-16): both share buttons open this one dialog. The sound others hear always has one choice
+//! ([`Sound`]): a selected window's own application (found when the share starts, and later while it is silent), a
+//! screen No sound unless "All apps" (where that capture exists) or a playing application is picked; another tile or
+//! tab resets it. Quality is set in the dialog and remembered for the next share. Where the system portal's dialog
+//! picks the source, the dialog opens as its system-picks form ([`Form::SystemPicks`]): no tabs and no grid, the same
+//! sound and quality, and Continue opens the system's dialog (`voice::share_portal`).
 //!
 //! Security boundary (beta.5): the picker opens only from a press on the focused window ([`open`] refuses otherwise);
 //! a choice is checked against the sources of the latest enumeration (a window that closed since is refused), and it
@@ -25,9 +28,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dilla_desktop_ui::components::share_picker::TileKind;
+use dilla_desktop_ui::components::share_picker::{PrimaryLabel, TileKind};
 use dilla_media::ShareOptions;
-#[cfg(feature = "test-hooks")]
 use dilla_media::app_audio::AppSource;
 use dilla_media::sources::desktop::{self, DesktopSource, SourceKind};
 use gpui::{App, Global, RenderImage, SharedString, Window, WindowId};
@@ -152,8 +154,126 @@ pub fn key_of(source: &DesktopSource) -> SharedString {
     format!("{kind}:{}", source.id).into()
 }
 
+/// What the dialog shows: the sources to pick from, or (where the system's own dialog picks) the form that sets the
+/// sound and quality first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Grid,
+    SystemPicks,
+}
+
+/// One sound choice in the dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Sound {
+    /// The selected window's own application ("{name}’s sound"): looked up when the share starts, and again while it
+    /// is silent (`voice::share_source`'s late lookup).
+    Own,
+    /// No sound.
+    #[default]
+    Off,
+    /// Every application's sound but Dilla's own (`AppSource::all_but_own`), where that capture exists.
+    AllApps,
+    /// One application that plays.
+    App(AppSource),
+}
+
+impl Sound {
+    /// What the share is told (`voice::share_source`'s `chosen`): `None` lets the window bring its own.
+    pub fn chosen(&self) -> Option<Option<AppSource>> {
+        match self {
+            Sound::Own => None,
+            Sound::Off => Some(None),
+            Sound::AllApps => Some(Some(AppSource::all_but_own())),
+            Sound::App(app) => Some(Some(app.clone())),
+        }
+    }
+}
+
+/// The dialog's sound: the choice, and the applications that play.
+#[derive(Clone, Debug, Default)]
+pub struct SoundState {
+    pub selected: Sound,
+    /// The applications that play now, Dilla's own left out; `None` while they are read.
+    pub apps: Option<Vec<AppSource>>,
+}
+
+/// What this system's sound can be (read once per use): a window's own application, and every application's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    pub own: bool,
+    pub all: bool,
+}
+
+pub(crate) fn caps(cx: &App) -> Caps {
+    Caps {
+        own: apps::window_sound(cx).is_some(),
+        all: apps::all_apps(cx),
+    }
+}
+
+/// What the sound is for.
+pub(crate) enum Target<'a> {
+    Nothing,
+    Window(&'a Tile),
+    Screen(&'a Tile),
+    System,
+}
+
+pub(crate) fn target(p: &Picker) -> Target<'_> {
+    if p.form == Form::SystemPicks {
+        return Target::System;
+    }
+    match selected_in(p) {
+        Some(t) if t.source.kind == SourceKind::Window => Target::Window(t),
+        Some(t) => Target::Screen(t),
+        None => Target::Nothing,
+    }
+}
+
+/// A tile's default sound: a window its own application's (where that exists), anything else none.
+fn default_for(kind: SourceKind, caps: Caps) -> Sound {
+    if kind == SourceKind::Window && caps.own {
+        Sound::Own
+    } else {
+        Sound::Off
+    }
+}
+
+/// The sound choices the dialog offers now, the default first: No sound alone with nothing selected; a window's own
+/// sound and No sound; for a screen (and where the system picks) No sound, All apps, then each application that plays.
+pub(crate) fn offered(p: &Picker, caps: Caps) -> Vec<Sound> {
+    match target(p) {
+        Target::Nothing => vec![Sound::Off],
+        Target::Window(_) => {
+            let mut out = vec![default_for(SourceKind::Window, caps)];
+            if out[0] != Sound::Off {
+                out.push(Sound::Off);
+            }
+            out
+        }
+        Target::Screen(_) | Target::System => {
+            let mut out = vec![Sound::Off];
+            if caps.all {
+                out.push(Sound::AllApps);
+            }
+            out.extend(p.sound.apps.iter().flatten().cloned().map(Sound::App));
+            out
+        }
+    }
+}
+
+/// What the primary button will do.
+pub(crate) fn primary_of(p: &Picker) -> PrimaryLabel {
+    match target(p) {
+        Target::System => PrimaryLabel::Continue,
+        Target::Window(t) | Target::Screen(t) => PrimaryLabel::Share(t.source.title.clone().into()),
+        Target::Nothing => PrimaryLabel::Choose,
+    }
+}
+
 /// One window's open picker.
 pub struct Picker {
+    pub form: Form,
     pub tab: TileKind,
     pub selected: Option<SharedString>,
     /// The latest enumeration; `None` until the first one lands.
@@ -163,6 +283,10 @@ pub struct Picker {
     pub denied: bool,
     /// The stream quality the share starts at.
     pub options: ShareOptions,
+    /// The sound others hear.
+    pub sound: SoundState,
+    /// The quality popover is open.
+    pub quality_open: bool,
     /// How many listings have finished.
     pub listings: u64,
     opened: Instant,
@@ -170,6 +294,27 @@ pub struct Picker {
     enumerating: bool,
     /// Its listings' stop: set when the picker goes ([`Drop`]), whichever way it goes.
     cancel: Cancel,
+}
+
+impl Picker {
+    fn new(form: Form, options: ShareOptions, generation: u64) -> Self {
+        Picker {
+            form,
+            // Windows first (Jonas 2026-11-29): the picker opens on its first tab.
+            tab: TileKind::Window,
+            selected: None,
+            tiles: None,
+            denied: false,
+            options,
+            sound: SoundState::default(),
+            quality_open: false,
+            listings: 0,
+            opened: Instant::now(),
+            generation,
+            enumerating: false,
+            cancel: Cancel::default(),
+        }
+    }
 }
 
 impl Drop for Picker {
@@ -247,38 +392,61 @@ pub fn is_open(window: WindowId, cx: &App) -> bool {
     picker_of(window, cx).is_some()
 }
 
-/// Opens the picker over `window`, for a share at `options`: only while the window is the focused one (a press on it
-/// came first). False when it did not open.
+/// Opens the share dialog over `window`, for a share at `options`: only while the window is the focused one (a press on
+/// it came first). Where the system's own dialog picks the source ([`portal`]) it opens as the system-picks form and
+/// lists nothing. False when it did not open.
 pub fn open(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
     if !window.is_window_active() {
         return false;
     }
     let id = window.window_handle().window_id();
+    let form = if portal(cx) {
+        Form::SystemPicks
+    } else {
+        Form::Grid
+    };
     let pickers = cx.default_global::<SharePickers>();
     if pickers.open.contains_key(&id) {
         return true;
     }
     pickers.next += 1;
     let generation = pickers.next;
-    pickers.open.insert(
-        id,
-        Picker {
-            // Windows first (Jonas 2026-11-29): the picker opens on its first tab.
-            tab: TileKind::Window,
-            selected: None,
-            tiles: None,
-            denied: false,
-            options,
-            listings: 0,
-            opened: Instant::now(),
-            generation,
-            enumerating: false,
-            cancel: Cancel::default(),
-        },
-    );
-    refresh_loop(id, generation, cx);
+    pickers
+        .open
+        .insert(id, Picker::new(form, options, generation));
+    if form == Form::Grid {
+        refresh_loop(id, generation, cx);
+    }
+    list_apps(id, generation, cx);
     window.refresh();
     true
+}
+
+/// Reads the applications that play (a screen's and the system-picks form's sound choices) off the UI thread, for the
+/// picker `generation` of `window`.
+fn list_apps(window: WindowId, generation: u64, cx: &mut App) {
+    if !apps::available(cx) {
+        if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
+            p.sound.apps = Some(Vec::new());
+        }
+        return;
+    }
+    let list = apps::lister(cx);
+    cx.spawn(async move |cx| {
+        let found = cx.background_executor().spawn(async move { list() }).await;
+        cx.update(|cx| {
+            if let Some(p) = cx
+                .default_global::<SharePickers>()
+                .open
+                .get_mut(&window)
+                .filter(|p| p.generation == generation)
+            {
+                p.sound.apps = Some(found);
+            }
+            refresh(window, cx);
+        });
+    })
+    .detach();
 }
 
 /// Closes `window`'s picker, sharing nothing.
@@ -319,9 +487,11 @@ fn drop_image_list(window: WindowId, images: Vec<Arc<RenderImage>>, cx: &mut App
 }
 
 /// The person chose `key`: the picker closes and, when `key` is one of the latest enumeration's sources, that source's
-/// share starts in `window`'s own call, bringing its own sound (Jonas 2026-12-16: nothing is asked). A key the latest
-/// enumeration does not hold (its window closed) is refused and the picker stays.
+/// share starts in `window`'s own call at the dialog's quality, with the sound chosen for it (the selected tile's
+/// choice; another tile, as a double press on it, its default). A key the latest enumeration does not hold (its window
+/// closed) is refused and the picker stays.
 pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
+    let caps = caps(cx);
     let Some(picker) = picker_of(window, cx) else {
         return false;
     };
@@ -334,16 +504,82 @@ pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
     else {
         return false;
     };
+    let sound = if selected_in(picker).is_some_and(|t| &t.key == key) {
+        picker.sound.selected.clone()
+    } else {
+        default_for(source.kind, caps)
+    };
     let options = picker.options;
     close(window, cx);
-    crate::screens::voice::share_source(window, source, options, None, cx);
+    crate::screens::voice::share_source(window, source, options, sound.chosen(), cx);
     refresh(window, cx);
     true
 }
 
-/// The selected tile of `window`'s picker, when the open tab shows it.
-fn selected_tile(window: WindowId, cx: &App) -> Option<&Tile> {
-    let p = picker_of(window, cx)?;
+/// The system-picks form's Continue: the dialog closes and the share starts with its sound and quality, the source
+/// left to the system's own dialog.
+pub fn continue_system(window: WindowId, cx: &mut App) {
+    let Some((options, sound)) = picker_of(window, cx)
+        .filter(|p| p.form == Form::SystemPicks)
+        .map(|p| (p.options, p.sound.selected.clone()))
+    else {
+        return;
+    };
+    close(window, cx);
+    crate::screens::voice::share_portal(window, options, sound.chosen().flatten(), cx);
+    refresh(window, cx);
+}
+
+/// The sound choices `window`'s dialog offers now, the default first.
+pub fn sound_choices(window: WindowId, cx: &App) -> Vec<Sound> {
+    picker_of(window, cx)
+        .map(|p| offered(p, caps(cx)))
+        .unwrap_or_default()
+}
+
+/// A press on a sound pill: `sound` becomes the choice when the dialog offers it.
+pub fn choose_sound(window: WindowId, sound: Sound, cx: &mut App) {
+    let caps = caps(cx);
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window)
+        && offered(p, caps).contains(&sound)
+    {
+        p.sound.selected = sound;
+    }
+    refresh(window, cx);
+}
+
+/// What `window`'s primary button says now.
+pub fn primary(window: WindowId, cx: &App) -> Option<PrimaryLabel> {
+    picker_of(window, cx).map(primary_of)
+}
+
+/// The quality chosen in the dialog: it applies at once, and the window remembers it for its next share.
+pub fn set_quality(window: WindowId, options: ShareOptions, cx: &mut App) {
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
+        p.options = options;
+    }
+    crate::screens::voice::remember_share_options(window, options, cx);
+    refresh(window, cx);
+}
+
+/// The quality button: its popover opens, or closes.
+pub fn toggle_quality(window: WindowId, cx: &mut App) {
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
+        p.quality_open = !p.quality_open;
+    }
+    refresh(window, cx);
+}
+
+/// The quality popover closes (Escape, a press outside it).
+pub fn close_quality(window: WindowId, cx: &mut App) {
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
+        p.quality_open = false;
+    }
+    refresh(window, cx);
+}
+
+/// The selected tile of `p`, when the open tab shows it.
+fn selected_in(p: &Picker) -> Option<&Tile> {
     let key = p.selected.as_ref()?;
     p.tiles
         .iter()
@@ -362,38 +598,42 @@ fn tab_of(kind: SourceKind) -> TileKind {
 /// selected, nothing else is asked.
 #[cfg(feature = "test-hooks")]
 pub fn can_share(window: WindowId, cx: &App) -> bool {
-    selected_tile(window, cx).is_some()
+    picker_of(window, cx).is_some_and(|p| selected_in(p).is_some())
 }
 
+/// A tile is selected: its sound goes back to its default.
 pub fn select(window: WindowId, key: SharedString, cx: &mut App) {
-    if let Some(p) = cx
-        .try_global::<SharePickers>()
-        .and_then(|p| p.open.get(&window))
+    let caps = caps(cx);
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window)
         && p.selected.as_ref() != Some(&key)
     {
-        if let Some(p) = cx.global_mut::<SharePickers>().open.get_mut(&window) {
-            p.selected = Some(key);
-        }
+        p.selected = Some(key);
+        p.sound.selected = offered(p, caps).swap_remove(0);
         refresh(window, cx);
     }
 }
 
+/// Another tab: the selection goes, and the sound with it.
 pub fn set_tab(window: WindowId, tab: TileKind, cx: &mut App) {
     if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window)
         && p.tab != tab
     {
         p.tab = tab;
         p.selected = None;
+        p.sound.selected = Sound::Off;
     }
     refresh(window, cx);
 }
 
-/// Automation (`share-sim <state>`, parity shots of #37): `window` shows the picker, or the portal's sound pre-step, in a
-/// fixed state, with made-up screens, windows and playing applications and no listing behind it:
-/// - `screen-quiet`: the Screens tab, the first screen selected (no sound row since 2026-12-16).
-/// - `window`: the Windows tab, Valheim's window selected.
-/// - `portal-apps`, `portal-chosen`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications
-///   (and Valheim chosen), with none, and while its list is read.
+/// Automation (`share-sim <state>`, parity shots of the share dialog): `window` shows the dialog in a fixed state, with
+/// made-up screens, windows and playing applications (Valheim, Firefox, Spotify) and no listing behind it:
+/// - `nothing`: the Windows tab, nothing selected.
+/// - `window`: the Windows tab, Valheim's window selected (its own sound).
+/// - `screen` (`screen-quiet`): the Screens tab, the first screen selected (No sound); `screen-all-apps` with All apps
+///   chosen, `screen-app` with Spotify.
+/// - `quality-open`: `window` with the quality popover open.
+/// - `system-picks` (`portal-apps`): the system-picks form; `portal-chosen` with Valheim chosen, `portal-empty` with no
+///   application playing, `portal-loading` while they are read.
 #[cfg(feature = "test-hooks")]
 pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String> {
     let app = |pid: u32, label: &str| AppSource {
@@ -406,20 +646,79 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
         app(4102, "Firefox"),
         app(4103, "Spotify"),
     ];
-    if let Some((list, chosen)) = match what {
-        "portal-apps" => Some((Some(three.clone()), None)),
-        "portal-chosen" => Some((Some(three.clone()), Some(Some(three[0].clone())))),
-        "portal-empty" => Some((Some(Vec::new()), None)),
-        "portal-loading" => Some((None, None)),
-        _ => None,
-    } {
-        apps::show_before_share(window, list, chosen, cx);
-        refresh(window, cx);
-        return Ok(());
-    }
-    let (tab, selected) = match what {
-        "screen-quiet" => (TileKind::Screen, "screen:1"),
-        "window" => (TileKind::Window, "window:11"),
+    let (form, tab, selected, sound, apps, quality_open) = match what {
+        "nothing" => (
+            Form::Grid,
+            TileKind::Window,
+            None,
+            Sound::Off,
+            Some(three),
+            false,
+        ),
+        "window" | "quality-open" => (
+            Form::Grid,
+            TileKind::Window,
+            Some("window:11"),
+            Sound::Own,
+            Some(three),
+            what == "quality-open",
+        ),
+        "screen" | "screen-quiet" => (
+            Form::Grid,
+            TileKind::Screen,
+            Some("screen:1"),
+            Sound::Off,
+            Some(three),
+            false,
+        ),
+        "screen-all-apps" => (
+            Form::Grid,
+            TileKind::Screen,
+            Some("screen:1"),
+            Sound::AllApps,
+            Some(three),
+            false,
+        ),
+        "screen-app" => (
+            Form::Grid,
+            TileKind::Screen,
+            Some("screen:1"),
+            Sound::App(three[2].clone()),
+            Some(three),
+            false,
+        ),
+        "system-picks" | "portal-apps" => (
+            Form::SystemPicks,
+            TileKind::Window,
+            None,
+            Sound::Off,
+            Some(three),
+            false,
+        ),
+        "portal-chosen" => (
+            Form::SystemPicks,
+            TileKind::Window,
+            None,
+            Sound::App(three[0].clone()),
+            Some(three),
+            false,
+        ),
+        "portal-empty" => (
+            Form::SystemPicks,
+            TileKind::Window,
+            None,
+            Sound::Off,
+            Some(Vec::new()),
+            false,
+        ),
+        "portal-loading" => (
+            Form::SystemPicks,
+            TileKind::Window,
+            None,
+            Sound::Off,
+            None,
+            false,
+        ),
         other => return Err(format!("unknown share-sim state {other}")),
     };
     let source = |kind, id, title: &str| DesktopSource {
@@ -446,21 +745,16 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
     let pickers = cx.default_global::<SharePickers>();
     pickers.next += 1;
     let generation = pickers.next;
-    pickers.open.insert(
-        window,
-        Picker {
-            tab,
-            selected: Some(selected.into()),
-            tiles: Some(tiles),
-            denied: false,
-            options: ShareOptions::default(),
-            listings: 0,
-            opened: Instant::now(),
-            generation,
-            enumerating: false,
-            cancel: Cancel::default(),
-        },
-    );
+    let mut picker = Picker::new(form, ShareOptions::default(), generation);
+    picker.tab = tab;
+    picker.selected = selected.map(SharedString::from);
+    picker.tiles = (form == Form::Grid).then_some(tiles);
+    picker.sound = SoundState {
+        selected: sound,
+        apps,
+    };
+    picker.quality_open = quality_open;
+    pickers.open.insert(window, picker);
     refresh(window, cx);
     Ok(())
 }
@@ -726,12 +1020,13 @@ fn merge(
         })
         .collect();
     gone.extend(before.into_values().filter_map(|t| t.image));
-    // A refresh that dropped the chosen source (its window closed) drops the selection.
+    // A refresh that dropped the chosen source (its window closed) drops the selection, and its sound.
     if p.selected
         .as_ref()
         .is_some_and(|k| !tiles.iter().any(|t| &t.key == k))
     {
         p.selected = None;
+        p.sound.selected = Sound::Off;
     }
     log::info!(
         "share picker: {} sources, {} thumbnails, {} ms",

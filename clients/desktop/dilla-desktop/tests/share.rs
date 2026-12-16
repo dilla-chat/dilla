@@ -14,7 +14,7 @@ use dilla_client::state::{AppState, ChannelId};
 use dilla_desktop::screens::share_picker::{self, Found, Listing, apps};
 use dilla_desktop::screens::voice::session::MediaSession;
 use dilla_desktop::screens::voice::{self, ShareSources, TileKey};
-use dilla_desktop_ui::components::share_picker::TileKind;
+use dilla_desktop_ui::components::share_picker::{PrimaryLabel, TileKind};
 use dilla_media::app_audio::{AppSource, NoWindowSound};
 use dilla_media::sources::desktop::{DesktopSource, SourceKind};
 use dilla_media::{CaptureSource, Pull, ShareKind, ShareOptions, ShareResolution, TestPattern};
@@ -296,7 +296,7 @@ fn focus(cx: &mut TestAppContext, w: &gpui::WindowHandle<Host>) {
     cx.run_until_parked();
 }
 
-/// A press on the window's Share (the call bar's Go live, the DM box's Share).
+/// A press on the window's Share (the voice panel's, the DM box's): the share dialog opens.
 fn press_share(cx: &mut TestAppContext, w: &gpui::WindowHandle<Host>) {
     focus(cx, w);
     w.update(cx, |_, window, cx| {
@@ -346,10 +346,9 @@ fn press_and_pick(cx: &mut TestAppContext, a: &gpui::WindowHandle<Host>) {
     cx.run_until_parked();
 }
 
-/// Shares the first screen without any sound (as where no every-application capture exists: the picker asks nothing
-/// since 2026-12-16); whether it started.
+/// Shares the first screen as the dialog offers it, untouched: without sound (share flow, 2026-12-16); whether it
+/// started.
 fn share_screen_silently(cx: &mut TestAppContext, window: gpui::WindowId) -> bool {
-    cx.update(|cx| apps::set_screen_sound(None, cx));
     cx.update(|cx| share_picker::share(window, &"screen:1".into(), cx))
 }
 
@@ -1233,10 +1232,10 @@ fn sound_world(
             }),
             cx,
         );
-        // Music plays (the live share's chooser and the portal's pre-step list it).
+        // Music plays (the dialog lists it for a screen, and the live share's chooser).
         apps::set_lister(Arc::new(move || Ok(vec![playing.clone()])), cx);
-        // A whole screen brings every application's sound but Dilla's (Linux's capture; here on every system).
-        apps::set_screen_sound(Some(AppSource::all_but_own()), cx);
+        // A screen may carry every application's sound but Dilla's ("All apps": Linux's capture; here on every system).
+        apps::set_all_apps(true, cx);
     });
     let w = cx.add_window(|_, _| Host);
     let id = w.window_id();
@@ -1344,37 +1343,143 @@ fn logged(code: &str) -> bool {
     codes.iter().any(|c| c == code)
 }
 
-// ---- Jonas 2026-12-16: the picker asks nothing about sound --------------------------------------------------------
+// ---- Share flow (2026-12-16): one dialog, its sound defaults and quality --------------------------------------------
 
-/// A whole screen needs no choice: Share is on as soon as it is selected, and the share starts bringing every
-/// application's sound but Dilla's own; no window is looked up.
+/// The share dialog's sound choices for `id`, in order.
+fn choices(cx: &mut TestAppContext, id: gpui::WindowId) -> Vec<share_picker::Sound> {
+    cx.read(|cx| share_picker::sound_choices(id, cx))
+}
+
+/// The dialog's selected sound.
+fn chosen(cx: &mut TestAppContext, id: gpui::WindowId) -> Option<share_picker::Sound> {
+    cx.read(|cx| share_picker::picker_of(id, cx).map(|p| p.sound.selected.clone()))
+}
+
+fn primary(cx: &mut TestAppContext, id: gpui::WindowId) -> Option<PrimaryLabel> {
+    cx.read(|cx| share_picker::primary(id, cx))
+}
+
+/// Both share buttons open the same dialog: the voice panel's (`toggle_share`) and the call bar's, and neither opens
+/// the old quality menu first; on a portal desktop both open its system-picks form.
 #[gpui::test]
-fn a_screen_share_brings_every_app_s_sound_without_asking(cx: &mut TestAppContext) {
+fn both_entry_points_open_the_same_dialog(cx: &mut TestAppContext) {
+    let (w, id, _, _) = sound_world(cx);
+    let menu = |cx: &mut TestAppContext| cx.read(|cx| voice::ui_of(id, cx).unwrap().share_menu);
+    for portal in [false, true] {
+        cx.update(|cx| share_picker::set_portal(portal, cx));
+        for bar in [false, true] {
+            w.update(cx, |_, window, cx| {
+                if bar {
+                    voice::press_bar_share(window, cx);
+                } else {
+                    voice::toggle_share(ShareKind::Screen, window, cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let form = cx.read(|cx| share_picker::picker_of(id, cx).map(|p| p.form));
+            let want = if portal {
+                share_picker::Form::SystemPicks
+            } else {
+                share_picker::Form::Grid
+            };
+            assert_eq!(form, Some(want), "portal {portal}, bar {bar}: the dialog");
+            assert!(!menu(cx), "portal {portal}, bar {bar}: no menu first");
+            assert!(
+                !cx.read(|cx| apps::is_open(id, cx)),
+                "portal {portal}, bar {bar}: no sound step"
+            );
+            draw_picker(cx, &w);
+            cx.update(|cx| share_picker::cancel(id, cx));
+        }
+    }
+    assert_eq!(starts(cx, id), vec![], "a dialog starts nothing");
+}
+
+/// The primary button says what it will do: "Choose what to share" (disabled) with nothing selected, "Share {name}"
+/// with a window or a screen, "Continue" where the system picks; a tab change goes back to Choose.
+#[gpui::test]
+fn the_primary_label_for_each_state(cx: &mut TestAppContext) {
+    let (w, id, _, _) = sound_world(cx);
+    open_picker(cx, &w);
+    assert_eq!(primary(cx, id), Some(PrimaryLabel::Choose));
+    assert!(!cx.read(|cx| share_picker::can_share(id, cx)));
+    cx.update(|cx| share_picker::select(id, "window:7".into(), cx));
+    assert_eq!(primary(cx, id), Some(PrimaryLabel::Share("Notes".into())));
+    draw_picker(cx, &w);
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    assert_eq!(primary(cx, id), Some(PrimaryLabel::Choose), "a tab change");
+    cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
+    assert_eq!(
+        primary(cx, id),
+        Some(PrimaryLabel::Share("Display 1".into()))
+    );
+    assert!(cx.read(|cx| share_picker::can_share(id, cx)));
+    cx.update(|cx| share_picker::cancel(id, cx));
+    cx.update(|cx| share_picker::set_portal(true, cx));
+    w.update(cx, |_, window, cx| {
+        voice::toggle_share(ShareKind::Screen, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(primary(cx, id), Some(PrimaryLabel::Continue));
+    draw_picker(cx, &w);
+}
+
+/// The sound always has one choice: No sound with nothing selected; a window's own sound (selected) and No sound; for a
+/// screen No sound (selected), All apps, then each app that plays. Another tile, or another tab, resets it.
+#[gpui::test]
+fn each_tile_s_sound_default_and_a_tab_change_resets_it(cx: &mut TestAppContext) {
+    use share_picker::Sound;
+    let (w, id, music, _) = sound_world(cx);
+    open_picker(cx, &w);
+    assert_eq!(choices(cx, id), vec![Sound::Off]);
+    assert_eq!(chosen(cx, id), Some(Sound::Off));
+    cx.update(|cx| share_picker::select(id, "window:7".into(), cx));
+    assert_eq!(choices(cx, id), vec![Sound::Own, Sound::Off]);
+    assert_eq!(chosen(cx, id), Some(Sound::Own));
+    cx.update(|cx| share_picker::choose_sound(id, Sound::Off, cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Off));
+    draw_picker(cx, &w);
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Off), "the tab change resets it");
+    assert_eq!(choices(cx, id), vec![Sound::Off]);
+    cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
+    assert_eq!(
+        choices(cx, id),
+        vec![Sound::Off, Sound::AllApps, Sound::App(music.clone())]
+    );
+    assert_eq!(chosen(cx, id), Some(Sound::Off));
+    cx.update(|cx| share_picker::choose_sound(id, Sound::App(music), cx));
+    draw_picker(cx, &w);
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Window, cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Off));
+    cx.update(|cx| share_picker::select(id, "window:7".into(), cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Own), "the window's own again");
+    // A choice that is not offered is refused.
+    cx.update(|cx| share_picker::choose_sound(id, Sound::AllApps, cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Own));
+}
+
+/// A screen is shared without sound when nothing in the sound row is touched (this reverses #37's "a whole screen
+/// waits for a choice" and 2026-12-16's "a screen brings every app's sound"); no window is looked up.
+#[gpui::test]
+fn a_screen_is_shared_without_sound_untouched(cx: &mut TestAppContext) {
     let (w, id, _, asked) = sound_world(cx);
     open_picker(cx, &w);
     cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
-    assert!(
-        !cx.read(|cx| share_picker::can_share(id, cx)),
-        "no tile, no Share"
-    );
     cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
-    assert!(
-        cx.read(|cx| share_picker::can_share(id, cx)),
-        "Share waits for nothing"
-    );
+    assert!(cx.read(|cx| share_picker::can_share(id, cx)));
     draw_picker(cx, &w);
     assert!(cx.update(|cx| share_picker::share(id, &"screen:1".into(), cx)));
     cx.run_until_parked();
     assert!(!cx.read(|cx| share_picker::is_open(id, cx)));
-    let all = voice::ShareSound::Window(AppSource::all_but_own());
-    assert_eq!(sound(cx, id), all);
-    assert_eq!(starts(cx, id), vec![(true, all)]);
+    let none = voice::ShareSound::Person(None);
+    assert_eq!(sound(cx, id), none);
+    assert_eq!(starts(cx, id), vec![(true, none)]);
     advance(cx, voice::SOUND_RETRY_FOR);
     assert_eq!(asked.load(Ordering::SeqCst), 0, "no window, no lookup");
-    // The live share's own sound row can still switch it off.
     cx.update(|cx| voice::sync(id, call_state(true), None, cx));
-    cx.update(|cx| voice::set_share_app(id, None, cx));
-    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
     assert_eq!(
         cx.read(|cx| voice::own_share_hint(id, cx)),
         Some(voice::SoundHint::AddSound),
@@ -1382,27 +1487,242 @@ fn a_screen_share_brings_every_app_s_sound_without_asking(cx: &mut TestAppContex
     );
 }
 
-/// Where a whole screen's sound cannot be captured, the screen shares at once without it, and the live share's own tile
-/// says so with Add sound.
+/// "All apps" (every app's sound but Dilla's own) is offered for a screen only where that capture exists, after No
+/// sound; chosen, the share carries it from its start.
 #[gpui::test]
-fn a_screen_without_its_sound_says_so_on_its_tile(cx: &mut TestAppContext) {
-    let (w, id, _, asked) = sound_world(cx);
+fn all_apps_is_offered_for_a_screen_only_where_supported(cx: &mut TestAppContext) {
+    use share_picker::Sound;
+    let (w, id, music, _) = sound_world(cx);
+    cx.update(|cx| apps::set_all_apps(false, cx));
     open_picker(cx, &w);
-    assert!(share_screen_silently(cx, id));
-    cx.run_until_parked();
-    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
-    assert_eq!(starts(cx, id), vec![(true, voice::ShareSound::Unset)]);
-    advance(cx, voice::SOUND_RETRY_FOR);
-    assert_eq!(asked.load(Ordering::SeqCst), 0, "no lookup");
-    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
+    assert_eq!(choices(cx, id), vec![Sound::Off, Sound::App(music.clone())]);
+    cx.update(|cx| share_picker::cancel(id, cx));
+    cx.update(|cx| apps::set_all_apps(true, cx));
+    open_picker(cx, &w);
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
     assert_eq!(
-        cx.read(|cx| voice::own_share_hint(id, cx)),
-        Some(voice::SoundHint::AddSound)
+        choices(cx, id),
+        vec![Sound::Off, Sound::AllApps, Sound::App(music)]
+    );
+    cx.update(|cx| share_picker::choose_sound(id, Sound::AllApps, cx));
+    draw_picker(cx, &w);
+    assert!(cx.update(|cx| share_picker::share(id, &"screen:1".into(), cx)));
+    let all = voice::ShareSound::Person(Some(AppSource::all_but_own()));
+    assert_eq!(sound(cx, id), all);
+    assert_eq!(starts(cx, id), vec![(true, all)]);
+}
+
+/// A window whose app is silent when the share starts (a game loading): its own sound is the default, the share starts
+/// silent, and the late lookup adds the app's sound once it plays; no other app is captured meanwhile.
+#[gpui::test]
+fn a_silent_window_shares_and_gains_its_sound_later(cx: &mut TestAppContext) {
+    use share_picker::Sound;
+    let (w, id, music, _) = sound_world(cx);
+    let asked = late_sound(cx, 2, music.clone());
+    open_picker(cx, &w);
+    cx.update(|cx| share_picker::select(id, "window:7".into(), cx));
+    assert_eq!(chosen(cx, id), Some(Sound::Own));
+    draw_picker(cx, &w);
+    assert!(cx.update(|cx| share_picker::share(id, &"window:7".into(), cx)));
+    cx.run_until_parked();
+    assert_eq!(starts(cx, id), vec![(true, voice::ShareSound::Unset)]);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset, "silent at first");
+    advance(cx, voice::SOUND_RETRY);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+    advance(cx, voice::SOUND_RETRY);
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(sound(cx, id), voice::ShareSound::Window(music));
+}
+
+/// Quality is set in the dialog: a change applies to the dialog at once (no Apply), is remembered for the window's next
+/// share, and the share starts at it.
+#[gpui::test]
+fn quality_chosen_in_the_dialog_reaches_the_share_and_is_remembered(cx: &mut TestAppContext) {
+    let (w, id, _, _) = sound_world(cx);
+    let chosen = ShareOptions {
+        resolution: ShareResolution::P720,
+        fps: 60,
+    };
+    open_picker(cx, &w);
+    cx.update(|cx| share_picker::toggle_quality(id, cx));
+    assert!(cx.read(|cx| share_picker::picker_of(id, cx).unwrap().quality_open));
+    draw_picker(cx, &w);
+    cx.update(|cx| share_picker::set_quality(id, chosen, cx));
+    assert_eq!(
+        cx.read(|cx| share_picker::picker_of(id, cx).unwrap().options),
+        chosen
+    );
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().share_options),
+        chosen,
+        "remembered at once"
+    );
+    draw_picker(cx, &w);
+    cx.update(|cx| share_picker::toggle_quality(id, cx));
+    assert!(!cx.read(|cx| share_picker::picker_of(id, cx).unwrap().quality_open));
+    assert!(share_screen_silently(cx, id));
+    assert_eq!(starts(cx, id).len(), 1);
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().share_options),
+        chosen,
+        "the share's quality"
+    );
+    // The next dialog opens at it.
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    w.update(cx, |_, window, cx| {
+        voice::toggle_share(ShareKind::Screen, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| share_picker::picker_of(id, cx).unwrap().options),
+        chosen
     );
 }
 
-/// A window needs no choice either: it brings its own application's sound (D21, unchanged); the live share's sound row
-/// can still choose another application, and that choice wins.
+/// Where the system's own dialog picks the source (GNOME and the other portal desktops), the same dialog opens without
+/// tabs or grid and lists nothing to share: No sound (selected) and All apps at once, each playing app once read. Continue starts the share with the chosen sound and leaves the source to the system's dialog; Cancel
+/// and Escape start nothing.
+#[gpui::test]
+fn the_system_picks_form_sets_sound_then_continues(cx: &mut TestAppContext) {
+    use share_picker::Sound;
+    let (w, id, music, asked) = sound_world(cx);
+    cx.update(|cx| share_picker::set_portal(true, cx));
+    let press = |cx: &mut TestAppContext| {
+        w.update(cx, |_, window, cx| {
+            voice::toggle_share(ShareKind::Screen, window, cx)
+        })
+        .unwrap();
+    };
+    press(cx);
+    assert_eq!(
+        cx.read(|cx| share_picker::picker_of(id, cx).map(|p| p.form)),
+        Some(share_picker::Form::SystemPicks)
+    );
+    // The apps are read off the UI thread: No sound (and All apps) are there at once.
+    assert_eq!(choices(cx, id), vec![Sound::Off, Sound::AllApps]);
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| share_picker::enumerated(id, cx)),
+        "nothing to list"
+    );
+    assert_eq!(
+        choices(cx, id),
+        vec![Sound::Off, Sound::AllApps, Sound::App(music.clone())]
+    );
+    assert_eq!(chosen(cx, id), Some(Sound::Off));
+    draw_picker(cx, &w);
+    // Cancel: nothing starts.
+    cx.update(|cx| share_picker::choose_sound(id, Sound::App(music.clone()), cx));
+    cx.update(|cx| share_picker::cancel(id, cx));
+    assert_eq!(starts(cx, id), vec![]);
+    // Music, then Continue: the share starts with it, its source left to the system's dialog.
+    press(cx);
+    cx.run_until_parked();
+    cx.update(|cx| share_picker::choose_sound(id, Sound::App(music.clone()), cx));
+    cx.update(|cx| share_picker::continue_system(id, cx));
+    assert!(!cx.read(|cx| share_picker::is_open(id, cx)));
+    let person = voice::ShareSound::Person(Some(music));
+    assert_eq!(sound(cx, id), person);
+    assert_eq!(starts(cx, id), vec![(false, person)]);
+    assert!(logged("portal"));
+    // Untouched, the next one goes without sound.
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    press(cx);
+    cx.run_until_parked();
+    cx.update(|cx| share_picker::continue_system(id, cx));
+    assert_eq!(
+        starts(cx, id),
+        vec![(false, voice::ShareSound::Person(None))]
+    );
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "the portal looks nothing up"
+    );
+}
+
+/// The system-picks form drawn over its window: Escape closes it and starts nothing.
+#[gpui::test]
+fn escape_in_the_system_picks_form_starts_nothing(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    cx.update(|cx| share_picker::set_portal(true, cx));
+    let (_, vcx) = cx.add_window_view(|_, _| PickerHost);
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    vcx.update(|_, cx| {
+        voice::sync(id, call_state(false), None, cx);
+        voice::set_test_session(id, Rc::new(MediaSession::recording()), cx);
+    });
+    vcx.update(|window, cx| voice::toggle_share(ShareKind::Screen, window, cx));
+    vcx.run_until_parked();
+    assert!(vcx.read(|cx| share_picker::is_open(id, cx)));
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(
+        !vcx.read(|cx| share_picker::is_open(id, cx)),
+        "Escape closes it"
+    );
+    assert_eq!(
+        vcx.read(|cx| voice::session_of(id, cx).unwrap().screen_starts()),
+        vec![]
+    );
+    assert_eq!(
+        vcx.read(|cx| voice::ui_of(id, cx).unwrap().share_sound.clone()),
+        voice::ShareSound::Unset
+    );
+}
+
+/// Fix round 1 (important 1): a window without a media session (it could not start, and none comes later) opens no
+/// dialog on Share, in either form, and a choice that still reaches the share entry points records nothing.
+#[gpui::test]
+fn a_share_press_without_media_opens_nothing(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let w = cx.add_window(|_, _| Host);
+    let id = w.window_id();
+    focus(cx, &w);
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    let press = |cx: &mut TestAppContext| {
+        w.update(cx, |_, window, cx| {
+            voice::toggle_share(ShareKind::Screen, window, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    press(cx);
+    assert!(!cx.read(|cx| share_picker::is_open(id, cx)), "no dialog");
+    cx.update(|cx| share_picker::set_portal(true, cx));
+    press(cx);
+    assert!(
+        !cx.read(|cx| share_picker::is_open(id, cx)),
+        "no system-picks form"
+    );
+    // Neither entry point records a share.
+    cx.update(|cx| voice::share_portal(id, ShareOptions::default(), None, cx));
+    let screen = DesktopSource {
+        kind: SourceKind::Screen,
+        id: 1,
+        title: "Display 1".to_owned(),
+        owner: None,
+    };
+    cx.update(|cx| voice::share_source(id, screen, ShareOptions::default(), Some(None), cx));
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+    assert_eq!(rec.opened(), 0);
+}
+
+/// A window's default brings its own application's sound (D21, unchanged); the live share's sound row can still choose
+/// another application, and that choice wins.
 #[gpui::test]
 fn a_window_share_still_picks_its_own_sound(cx: &mut TestAppContext) {
     let (w, id, music, asked) = sound_world(cx);
@@ -1424,226 +1744,6 @@ fn a_window_share_still_picks_its_own_sound(cx: &mut TestAppContext) {
     advance(cx, voice::SOUND_RETRY_FOR);
     assert_eq!(sound(cx, id), voice::ShareSound::Person(Some(radio)));
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the person's choice wins");
-}
-
-/// Fix round 2 (Jonas 2026-12-04): the portal pre-step is the picker's toggle row with Continue: a toggle only chooses
-/// (nothing starts), Continue waits for a choice and then starts the share with it; No sound is there at once.
-#[gpui::test]
-fn the_portal_pre_step_continues_only_after_a_choice(cx: &mut TestAppContext) {
-    let (w, id, music, _) = sound_world(cx);
-    cx.update(|cx| share_picker::set_portal(true, cx));
-    w.update(cx, |_, window, cx| {
-        voice::toggle_share(ShareKind::Screen, window, cx)
-    })
-    .unwrap();
-    cx.run_until_parked();
-    assert_eq!(cx.read(|cx| apps::pre_step_choice(id, cx)), None);
-    // Continue with nothing chosen: nothing.
-    cx.update(|cx| apps::continue_pre_step(id, cx));
-    assert!(cx.read(|cx| apps::before_share(id, cx)), "still asking");
-    assert_eq!(starts(cx, id), vec![]);
-    // Toggles choose, and the last one pressed is the choice; nothing starts yet.
-    cx.update(|cx| apps::choose_in_pre_step(id, None, cx));
-    cx.update(|cx| apps::choose_in_pre_step(id, Some(music.clone()), cx));
-    assert_eq!(
-        cx.read(|cx| apps::pre_step_choice(id, cx)),
-        Some(Some(music.clone()))
-    );
-    assert_eq!(starts(cx, id), vec![], "a toggle starts nothing");
-    w.update(cx, |_, window, cx| {
-        assert!(apps::overlay(window, cx).is_some(), "the pre-step draws");
-    })
-    .unwrap();
-    cx.update(|cx| apps::continue_pre_step(id, cx));
-    assert!(!cx.read(|cx| apps::is_open(id, cx)));
-    assert_eq!(
-        starts(cx, id),
-        vec![(false, voice::ShareSound::Person(Some(music)))]
-    );
-}
-
-/// Fix round 3: a choice made in the portal pre-step, then Cancel, starts nothing; the same with Escape (the dialog's own
-/// close, drawn over its window).
-#[gpui::test]
-fn a_pre_step_choice_then_cancel_or_escape_starts_nothing(cx: &mut TestAppContext) {
-    cx.update(dilla_desktop::install);
-    let rec = Arc::new(Recorder::default());
-    rec.install(cx);
-    let music = AppSource {
-        serial: 40,
-        pid: 4000,
-        label: "Music".to_owned(),
-    };
-    let listed = music.clone();
-    cx.update(|cx| {
-        apps::set_lister(Arc::new(move || Ok(vec![listed.clone()])), cx);
-        share_picker::set_portal(true, cx);
-    });
-    let (_, vcx) = cx.add_window_view(|_, _| PickerHost);
-    vcx.update(|window, _| window.activate_window());
-    vcx.run_until_parked();
-    let id = vcx.update(|window, _| window.window_handle().window_id());
-    vcx.update(|_, cx| {
-        voice::sync(id, call_state(false), None, cx);
-        voice::set_test_session(id, Rc::new(MediaSession::recording()), cx);
-    });
-    let starts = |vcx: &mut gpui::VisualTestContext| {
-        vcx.read(|cx| voice::session_of(id, cx).unwrap().screen_starts())
-    };
-    for how in ["cancel", "escape"] {
-        vcx.update(|window, cx| voice::toggle_share(ShareKind::Screen, window, cx));
-        vcx.run_until_parked();
-        assert!(
-            vcx.read(|cx| apps::before_share(id, cx)),
-            "{how}: the pre-step opens"
-        );
-        vcx.update(|_, cx| apps::choose_in_pre_step(id, Some(music.clone()), cx));
-        vcx.update(|window, _| window.refresh());
-        vcx.run_until_parked();
-        match how {
-            "cancel" => vcx.update(|_, cx| apps::close(id, None, cx)),
-            _ => vcx.simulate_keystrokes("escape"),
-        }
-        vcx.run_until_parked();
-        assert!(!vcx.read(|cx| apps::is_open(id, cx)), "{how} closes it");
-        assert_eq!(starts(vcx), vec![], "{how}: nothing starts");
-        assert_eq!(
-            vcx.read(|cx| voice::ui_of(id, cx).unwrap().share_sound.clone()),
-            voice::ShareSound::Unset,
-            "{how}: no sound is kept"
-        );
-    }
-}
-
-/// Fix round 1 (important 1): a window without a media session (it could not start, and none comes later) opens no
-/// picker and no sound pre-step on Share, and a choice that still reaches the share entry points records nothing.
-#[gpui::test]
-fn a_share_press_without_media_opens_nothing(cx: &mut TestAppContext) {
-    cx.update(dilla_desktop::install);
-    let rec = Arc::new(Recorder::default());
-    rec.install(cx);
-    let w = cx.add_window(|_, _| Host);
-    let id = w.window_id();
-    focus(cx, &w);
-    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
-    let press = |cx: &mut TestAppContext| {
-        w.update(cx, |_, window, cx| {
-            voice::toggle_share(ShareKind::Screen, window, cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-    };
-    press(cx);
-    assert!(!cx.read(|cx| share_picker::is_open(id, cx)), "no picker");
-    cx.update(|cx| share_picker::set_portal(true, cx));
-    press(cx);
-    assert!(!cx.read(|cx| apps::is_open(id, cx)), "no sound pre-step");
-    // Neither entry point records a share.
-    cx.update(|cx| voice::share_portal(id, ShareOptions::default(), None, cx));
-    let screen = DesktopSource {
-        kind: SourceKind::Screen,
-        id: 1,
-        title: "Display 1".to_owned(),
-        owner: None,
-    };
-    cx.update(|cx| voice::share_source(id, screen, ShareOptions::default(), Some(None), cx));
-    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
-    assert!(!cx.read(|cx| voice::ui_of(id, cx).unwrap().awaits_portal_pick()));
-    assert_eq!(rec.opened(), 0);
-}
-
-/// Jonas 2026-12-04: on a portal desktop (GNOME and the other non-KDE Wayland desktops) the sound is chosen first, in a
-/// pre-step before the system's share dialog: Share opens only the pre-step; its choice starts the share (the system's
-/// dialog chooses the source), carrying that sound from the start. Cancel shares nothing. The log says `portal`: the
-/// window's own sound cannot be known there.
-#[gpui::test]
-fn the_portal_share_asks_for_sound_before_the_system_dialog(cx: &mut TestAppContext) {
-    let (w, id, music, asked) = sound_world(cx);
-    cx.update(|cx| share_picker::set_portal(true, cx));
-    let press = |cx: &mut TestAppContext| {
-        w.update(cx, |_, window, cx| {
-            voice::toggle_share(ShareKind::Screen, window, cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-    };
-    press(cx);
-    assert!(
-        !cx.read(|cx| share_picker::is_open(id, cx)),
-        "no picker on the portal"
-    );
-    assert!(
-        cx.read(|cx| apps::before_share(id, cx)),
-        "the sound pre-step opens"
-    );
-    assert!(
-        !cx.read(|cx| voice::ui_of(id, cx).unwrap().awaits_portal_pick()),
-        "the system dialog waits for the sound"
-    );
-    assert_eq!(starts(cx, id), vec![], "nothing was asked of the media");
-    assert_eq!(
-        cx.read(|cx| apps::offered(id, cx)),
-        Some(vec![None, Some(music.clone())]),
-        "No sound, then Music"
-    );
-    w.update(cx, |_, window, cx| {
-        assert!(apps::overlay(window, cx).is_some(), "the pre-step draws");
-    })
-    .unwrap();
-    // Cancel: nothing starts.
-    cx.update(|cx| apps::close(id, None, cx));
-    assert!(!cx.read(|cx| apps::is_open(id, cx)));
-    assert!(!cx.read(|cx| voice::ui_of(id, cx).unwrap().awaits_portal_pick()));
-    assert_eq!(starts(cx, id), vec![]);
-    // Music: the share starts with it, its source left to the system's dialog.
-    press(cx);
-    cx.update(|cx| apps::close(id, Some(music.clone()), cx));
-    assert!(!cx.read(|cx| apps::is_open(id, cx)));
-    assert!(cx.read(|cx| voice::ui_of(id, cx).unwrap().awaits_portal_pick()));
-    let person = voice::ShareSound::Person(Some(music));
-    assert_eq!(sound(cx, id), person);
-    assert_eq!(starts(cx, id), vec![(false, person)]);
-    assert!(logged("portal"));
-    // No sound, for the next share.
-    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
-    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
-    press(cx);
-    assert!(cx.read(|cx| apps::before_share(id, cx)));
-    cx.update(|cx| apps::choose_before_share(id, None, cx));
-    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
-    assert_eq!(
-        starts(cx, id),
-        vec![(false, voice::ShareSound::Person(None))]
-    );
-    advance(cx, voice::SOUND_RETRY_FOR);
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        0,
-        "the portal looks nothing up"
-    );
-}
-
-/// Fix round 1 (minor 3): the portal pre-step offers No sound at once, while its application list is still read.
-#[gpui::test]
-fn the_portal_pre_step_offers_no_sound_while_it_lists(cx: &mut TestAppContext) {
-    let (w, id, music, _) = sound_world(cx);
-    cx.update(|cx| share_picker::set_portal(true, cx));
-    w.update(cx, |_, window, cx| {
-        voice::toggle_share(ShareKind::Screen, window, cx)
-    })
-    .unwrap();
-    // The list is read off the UI thread: nothing has run yet.
-    assert_eq!(cx.read(|cx| apps::listed(id, cx)), None, "still listing");
-    assert_eq!(cx.read(|cx| apps::offered(id, cx)), Some(vec![None]));
-    w.update(cx, |_, window, cx| {
-        assert!(apps::overlay(window, cx).is_some(), "the pre-step draws");
-    })
-    .unwrap();
-    cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| apps::offered(id, cx)),
-        Some(vec![None, Some(music)])
-    );
 }
 
 #[gpui::test]
@@ -1699,16 +1799,13 @@ fn each_share_starts_from_its_own_sound(cx: &mut TestAppContext) {
     cx.update(|cx| voice::set_share_app(id, Some(other.clone()), cx));
     cx.update(|cx| voice::sync(id, Arc::new(AppState::default()), None, cx));
     assert_eq!(sound(cx, id), voice::ShareSound::Unset, "the call ended");
-    // A screen share after a choice brings its own sound: every application's but Dilla's.
+    // A screen share after a choice starts from the dialog's default: no sound.
     cx.update(|cx| voice::sync(id, call_state(true), None, cx));
     cx.update(|cx| voice::set_share_app(id, Some(other), cx));
     cx.update(|cx| voice::sync(id, call_state(false), None, cx));
     pick(cx, &w, "screen:1");
     cx.run_until_parked();
-    assert_eq!(
-        sound(cx, id),
-        voice::ShareSound::Window(AppSource::all_but_own())
-    );
+    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
 }
 
 /// A choice made in the live panel before the window's own sound was found is kept for that share: the late lookup
@@ -1746,10 +1843,7 @@ fn a_late_window_sound_is_dropped(cx: &mut TestAppContext) {
     pick(cx, &w, "window:7");
     pick(cx, &w, "screen:1");
     cx.run_until_parked();
-    assert_eq!(
-        sound(cx, id),
-        voice::ShareSound::Window(AppSource::all_but_own())
-    );
+    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
     // A lookup that lands after its share ended is dropped too.
     pick(cx, &w, "window:7");
     cx.update(|cx| voice::sync(id, call_state(true), None, cx));
@@ -1909,10 +2003,7 @@ fn re_resolve_stops_on_choice_end_or_next_share(cx: &mut TestAppContext) {
     pick(cx, &w, "screen:1");
     advance(cx, voice::SOUND_RETRY_FOR);
     assert_eq!(asked.load(Ordering::SeqCst), 3, "after the next share");
-    assert_eq!(
-        sound(cx, id),
-        voice::ShareSound::Window(AppSource::all_but_own())
-    );
+    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
 }
 
 #[gpui::test]
@@ -1923,10 +2014,7 @@ fn no_lookup_for_a_screen_share(cx: &mut TestAppContext) {
     cx.run_until_parked();
     advance(cx, voice::SOUND_RETRY_FOR);
     assert_eq!(asked.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        sound(cx, id),
-        voice::ShareSound::Window(AppSource::all_but_own())
-    );
+    assert_eq!(sound(cx, id), voice::ShareSound::Person(None));
 }
 
 // ---- Dilla's own share picker on macOS (Task 45, D22) ---------------------------------------------------------------
