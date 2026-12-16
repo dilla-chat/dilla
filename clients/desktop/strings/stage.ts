@@ -38,7 +38,6 @@ export const stage = {
   'callStage.menu.moved': 'You moved to {room}',
   // Task 8c (README §5.6): the share dialog and the live share's quality menu.
   'callStage.share.title': 'Share your screen',
-  'callStage.share.titleSharing': 'Stream quality',
   'callStage.share.quality': 'Stream quality',
   // The share dialog's quality button: the setting it holds.
   'callStage.share.qualityLabel': '{res} · {fps} fps',
@@ -55,9 +54,7 @@ export const stage = {
   'callStage.share.pickerEmpty': 'Nothing to share here',
   // The desktop's sound section (the picker's "Also share system audio" row): one application's sound, chosen in a
   // dialog (beta.5 main.ts `dilla:app-audio` copy).
-  'callStage.share.audioApp': 'Also share an application’s sound',
   'callStage.share.audioAppNote': 'Dilla’s own call audio is excluded.',
-  'callStage.share.audioAppOf': 'Sound from {app}',
   'callStage.share.appTitle': 'Share application sound',
   'callStage.share.appChoose': 'Choose the application others will hear',
   'callStage.share.appNone': 'No playback applications are available. Start audio in the application, then try again.',

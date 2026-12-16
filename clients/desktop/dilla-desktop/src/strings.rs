@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2566] = [
+pub static STRINGS: [(&str, &str); 2563] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -535,9 +535,7 @@ pub static STRINGS: [(&str, &str); 2566] = [
     ("callStage.share.appNone", "No playback applications are available. Start audio in the application, then try again."),
     ("callStage.share.appTitle", "Share application sound"),
     ("callStage.share.atOnce", "Changes apply at once."),
-    ("callStage.share.audioApp", "Also share an application’s sound"),
     ("callStage.share.audioAppNote", "Dilla’s own call audio is excluded."),
-    ("callStage.share.audioAppOf", "Sound from {app}"),
     ("callStage.share.change", "Change"),
     ("callStage.share.choose", "Choose what to share"),
     ("callStage.share.continue", "Continue"),
@@ -571,7 +569,6 @@ pub static STRINGS: [(&str, &str); 2566] = [
     ("callStage.share.systemSound", "The system does not tell Dilla which window you pick, so choose the app whose sound others hear."),
     ("callStage.share.systemTitle", "Your system picks the window or screen"),
     ("callStage.share.title", "Share your screen"),
-    ("callStage.share.titleSharing", "Stream quality"),
     ("callStage.share.yourScreen", "your screen"),
     ("callStage.share.yours", "Your share"),
     ("callStage.stat.codec", "{codec} {khz}k"),
