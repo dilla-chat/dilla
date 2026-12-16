@@ -12,10 +12,18 @@
 //! ([`overlay`]). A picture drawn where the layer cannot reach (inside a deferred layer itself: the full-screen view) is
 //! drawn in place, as without a layer, and its stage then redraws per frame ([`LayerState::unlayered`]). A window with no
 //! layer (a test's bare view, a window that is not the app's) draws every picture in place.
+//!
+//! What may be shown (security review of 5f581b912, the E2EE media gate): the layer is a child of the window only while
+//! it draws the shell ([`child`]); another screen clears its pictures. Each prepaint checks every picture again against
+//! the call's state ([`may_show`]: the call is up in that channel, its media are not hidden, and the device is this one or
+//! a verified one in the room), and drops one that fails, with no frame needed. A state that takes a stream or the call
+//! away drops its slots and its images at once ([`follow`]).
 
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dilla_client::calls::CallPhase;
+use dilla_client::state::{AppState, ChannelId};
 use dilla_media::StreamKey;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Element, ElementId, EntityId,
@@ -32,6 +40,8 @@ pub type MakePicture = Rc<dyn Fn(Arc<RenderImage>, &App) -> AnyElement>;
 #[derive(Clone)]
 struct Slot {
     key: StreamKey,
+    /// The call's channel the tile is of (`None`: none, so nothing is shown).
+    channel: Option<ChannelId>,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
     make: MakePicture,
@@ -90,6 +100,97 @@ pub fn begin(window: WindowId, cx: &mut App) {
     let s = state(window, cx);
     s.slots.clear();
     s.unlayered = false;
+}
+
+/// Whether the picture of stream device `device` (hex) may be shown in `channel` now: the call is up there, its media
+/// are not hidden (a pause or a block), and the device is this one or a remote one whose tile is `ok` (in the room, on
+/// the roster and verified). Unverified frames are never shown (session.ts `show`).
+pub(super) fn may_show(state: &AppState, channel: Option<ChannelId>, device: &str) -> bool {
+    let Some(channel) = channel else {
+        return false;
+    };
+    if state.voice.call.phase == CallPhase::Idle
+        || state.voice.call.channel != Some(channel)
+        || super::media_hidden(state, channel)
+    {
+        return false;
+    }
+    super::own_device(state).is_some_and(|d| d.hex() == device)
+        || super::remote_tiles(state, channel)
+            .iter()
+            .any(|(_, d, s)| *s == super::TileState::Ok && d.hex() == device)
+}
+
+/// `window`'s voice state changed ([`super::sync`]): a picture that may no longer be shown goes now, its slot and its
+/// image (the layer draws again without it).
+pub(super) fn follow(window: WindowId, cx: &mut App) {
+    let Some(ui) = super::ui_of(window, cx) else {
+        return;
+    };
+    let voice = ui.state.clone();
+    let call = voice.voice.call.channel;
+    let mut gone = Vec::new();
+    let ui = super::ui_mut(window, cx);
+    ui.images.retain(|k, (_, image)| {
+        let keep = may_show(&voice, call, &k.device);
+        if !keep {
+            gone.push(image.clone());
+        }
+        keep
+    });
+    let mut notify = None;
+    if crate::per_window::get::<LayerState>(window, cx).is_some() {
+        let s = state(window, cx);
+        let before = s.slots.len();
+        s.slots
+            .retain(|slot| may_show(&voice, slot.channel, &slot.key.device));
+        if s.slots.len() != before {
+            notify = s.layer;
+        }
+    }
+    for image in gone {
+        cx.drop_image(image, None);
+    }
+    if let Some(layer) = notify {
+        cx.notify(layer);
+    }
+}
+
+/// The layer as the window's root draws it: over the shell while the shell is the screen (`shell`); with another screen
+/// it is not drawn, and the pictures it held are gone.
+pub fn child(
+    layer: &gpui::Entity<VideoLayer>,
+    shell: bool,
+    window: WindowId,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    if shell {
+        return Some(layer.clone().into_any_element());
+    }
+    clear(window, cx);
+    None
+}
+
+/// `window` draws no conversation: its layer holds no picture.
+pub fn clear(window: WindowId, cx: &mut App) {
+    if crate::per_window::get::<LayerState>(window, cx).is_some() {
+        let s = state(window, cx);
+        s.slots.clear();
+        s.unlayered = false;
+        s.facts.clear();
+    }
+}
+
+/// How many pictures `window`'s layer holds (tests).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn slots(window: WindowId, cx: &App) -> usize {
+    crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| s.slots.len())
+}
+
+/// How many stream images `window` keeps (tests).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn images(window: WindowId, cx: &App) -> usize {
+    super::ui_of(window, cx).map_or(0, |ui| ui.images.len())
 }
 
 /// How many times `window`'s layer drew (tests).
@@ -172,8 +273,16 @@ impl Element for LayerElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let voice = super::ui_of(self.window, cx).map(|ui| ui.state.clone());
         let s = state(self.window, cx);
         s.prepainted = true;
+        // Every picture is checked again against the state now: one that may no longer be shown goes, frame or not.
+        match &voice {
+            Some(voice) => s
+                .slots
+                .retain(|slot| may_show(voice, slot.channel, &slot.key.device)),
+            None => s.slots.clear(),
+        }
         let slots = s.slots.clone();
         if slots.is_empty() {
             return Vec::new();
@@ -219,9 +328,15 @@ impl Element for LayerElement {
 
 /// A tile's picture of stream `key` (`image`, drawn by `make`): left to the window's layer when it has one and can reach
 /// it, drawn in place otherwise.
-pub fn slot(key: StreamKey, image: Arc<RenderImage>, make: MakePicture) -> VideoSlot {
+pub fn slot(
+    key: StreamKey,
+    channel: Option<ChannelId>,
+    image: Arc<RenderImage>,
+    make: MakePicture,
+) -> VideoSlot {
     VideoSlot {
         key,
+        channel,
         image,
         make,
         picture: None,
@@ -231,6 +346,7 @@ pub fn slot(key: StreamKey, image: Arc<RenderImage>, make: MakePicture) -> Video
 /// See [`slot`].
 pub struct VideoSlot {
     key: StreamKey,
+    channel: Option<ChannelId>,
     image: Arc<RenderImage>,
     make: MakePicture,
     /// The picture as drawn in place, made at layout.
@@ -288,6 +404,7 @@ impl Element for VideoSlot {
             Some(true) => {
                 state(w, cx).slots.push(Slot {
                     key: self.key.clone(),
+                    channel: self.channel,
                     bounds,
                     mask,
                     make: self.make.clone(),

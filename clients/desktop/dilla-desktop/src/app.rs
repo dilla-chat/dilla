@@ -1973,6 +1973,13 @@ impl Render for AppView {
         if !matches!(self.screen, Screen::Shell(_)) {
             crate::screens::voice::release_ptt(w, cx);
         }
+        // The call's pictures, over the shell alone: another screen (a lock, a gate, signed out) shows none.
+        let video_layer = crate::screens::voice::layer::child(
+            &self.video_layer,
+            matches!(self.screen, Screen::Shell(_)),
+            w,
+            cx,
+        );
         // The window's outermost element carries push to talk's keys: it is on every key's dispatch path (it takes the
         // focus itself when nothing holds it).
         // The focus outside the root (none, or a stale one on a control that went away) lets push to talk go and, while
@@ -2018,7 +2025,8 @@ impl Render for AppView {
                         .children(compact_chrome),
                 ))
                 // The call's pictures, over the shell and under what is drawn deferred (menus, dialogs, a tile's caption).
-                .child(self.video_layer.clone())
+                // Only over the shell: another screen (a lock, a gate, signed out) shows no picture of a call.
+                .children(video_layer)
                 // The quit question, when this window carries it (Package 7).
                 .children(crate::native::quit::overlay(window, cx))
                 // The window's live region (Package 11): what `a11y::announce` reads out.

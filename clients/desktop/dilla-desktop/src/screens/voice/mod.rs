@@ -1621,6 +1621,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         ui.repainting = true;
         repaint_on_video(window, cx);
     }
+    // A picture that may no longer be shown (the call left or paused, a device unverified) goes at once.
+    layer::follow(window, cx);
     follow_afk(window, cx);
     follow_notice(window, cx);
     if let Some(focus) = refocus {
@@ -4839,6 +4841,7 @@ fn tile(
                 // The window's video layer draws it (fix round 2: a frame redraws the picture alone).
                 .child(layer::slot(
                     stream.clone(),
+                    Some(channel.id),
                     image,
                     if layer_stat {
                         let key = stream.clone();
@@ -5711,6 +5714,7 @@ fn card(
                 .bg(color::BG)
                 .child(layer::slot(
                     stream.clone(),
+                    channel,
                     image,
                     Rc::new(|i, _: &App| dm_video(i).into_any_element()),
                 ))

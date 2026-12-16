@@ -137,10 +137,16 @@ mod tests {
     struct Root {
         shell: Entity<ShellView>,
         layer: Entity<VideoLayer>,
+        /// The shell is the screen (another screen draws nothing here).
+        shown: bool,
     }
 
     impl Render for Root {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let layer = layer::child(&self.layer, self.shown, voice::wid(window), cx);
+            if !self.shown {
+                return div().size_full();
+            }
             div()
                 .size_full()
                 .child(
@@ -150,7 +156,7 @@ mod tests {
                             .cached(StyleRefinement::default().size_full()),
                     ),
                 )
-                .child(self.layer.clone())
+                .children(layer)
         }
     }
 
@@ -302,6 +308,16 @@ mod tests {
         state: AppState,
         route: Option<Route>,
     ) -> (Entity<ShellView>, &mut VisualTestContext) {
+        let (_, shell, vcx) = open_root(cx, state, route);
+        (shell, vcx)
+    }
+
+    /// [`open`], with the window's root.
+    fn open_root(
+        cx: &mut TestAppContext,
+        state: AppState,
+        route: Option<Route>,
+    ) -> (Entity<Root>, Entity<ShellView>, &mut VisualTestContext) {
         cx.update(crate::install);
         let state = Arc::new(state);
         let (root, vcx) = cx.add_window_view(move |window, cx| {
@@ -320,12 +336,28 @@ mod tests {
                 shell.update(cx, |s, cx| s.navigate(route, cx));
             }
             let layer = cx.new(|cx| VideoLayer::new(window, cx));
-            Root { shell, layer }
+            Root {
+                shell,
+                layer,
+                shown: true,
+            }
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
         let shell = root.read_with(vcx, |r, _| r.shell.clone());
-        (shell, vcx)
+        (root, shell, vcx)
+    }
+
+    /// `(pictures the layer holds, images the window keeps, layer draws)`.
+    fn held(vcx: &mut VisualTestContext) -> (usize, usize, u64) {
+        vcx.update(|window, cx| {
+            let w = voice::wid(window);
+            (
+                layer::slots(w, cx),
+                layer::images(w, cx),
+                layer::renders(w, cx),
+            )
+        })
     }
 
     /// Bob's screen's frame `frames` (none: the share stops).
@@ -471,5 +503,78 @@ mod tests {
             .or_default()
             .insert(BOB, dilla_client::state::members::Presence::Online);
         step("presence", &s, vcx);
+    }
+
+    /// Security review of 5f581b912: another screen than the shell (a lock, a gate, signed out) shows no picture of the
+    /// call, not even the last one, and a frame does not bring one back.
+    #[gpui::test]
+    fn the_layer_paints_nothing_off_the_shell(cx: &mut TestAppContext) {
+        let (root, _shell, vcx) = open_root(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        assert_eq!(held(vcx).0, 1, "the share's picture is in the layer");
+        root.update(vcx, |r, cx| {
+            r.shown = false;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let (slots, _, drawn) = held(vcx);
+        assert_eq!(slots, 0, "off the shell, the layer holds no picture");
+        send(vcx, Some(3));
+        send(vcx, Some(4));
+        let (slots, _, now) = held(vcx);
+        assert_eq!((slots, now), (0, drawn), "a frame draws no picture");
+    }
+
+    /// A device no longer verified, or gone from the room: its picture leaves the layer at its next draw, with no frame
+    /// and no draw of the shell.
+    #[gpui::test]
+    fn a_picture_that_may_not_be_shown_goes_at_the_next_draw(cx: &mut TestAppContext) {
+        for (label, change) in [
+            (
+                "unverified",
+                (|s: &mut AppState| s.voice.verified_peers.clear()) as fn(&mut AppState),
+            ),
+            ("gone from the room", |s: &mut AppState| {
+                s.voice.sfu_remotes.clear()
+            }),
+            ("the call left", |s: &mut AppState| {
+                s.voice.call = OwnCall::default()
+            }),
+        ] {
+            let (root, _shell, vcx) = open_root(cx, in_a_call(), None);
+            send(vcx, Some(1));
+            send(vcx, Some(2));
+            assert_eq!(held(vcx).0, 1, "{label}: the picture is in the layer");
+            let mut s = in_a_call();
+            change(&mut s);
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx).state = Arc::new(s);
+            });
+            let layer = root.read_with(vcx, |r, _| r.layer.clone());
+            layer.update(vcx, |_, cx| cx.notify());
+            vcx.run_until_parked();
+            assert_eq!(held(vcx).0, 0, "{label}: the picture went");
+        }
+    }
+
+    /// Leaving the call: the layer holds no picture and the window keeps no image of it.
+    #[gpui::test]
+    fn leaving_the_call_drops_its_pictures(cx: &mut TestAppContext) {
+        let (shell, vcx) = open(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        let (slots, images, _) = held(vcx);
+        assert_eq!((slots, images), (1, 1), "the share is shown");
+        let mut s = in_a_call();
+        s.voice.call = OwnCall::default();
+        shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s), cx));
+        vcx.run_until_parked();
+        let (slots, images, _) = held(vcx);
+        assert_eq!(
+            (slots, images),
+            (0, 0),
+            "no picture and no image after the leave"
+        );
     }
 }
