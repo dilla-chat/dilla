@@ -581,6 +581,11 @@ pub(super) fn draw(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    #[cfg(feature = "test-hooks")]
+    crate::screens::redraws::drew(
+        window.window_handle().window_id(),
+        crate::screens::redraws::Panel::VoicePanel,
+    );
     let call = &state.voice.call;
     let status = panel_status(call, &place_of(state));
     let reduced = cx.reduce_motion();

@@ -1596,6 +1596,14 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(feature = "test-hooks")]
+        super::redraws::drew(
+            self.window_id,
+            match part {
+                Part::Sidebar => super::redraws::Panel::Sidebar,
+                Part::Main | Part::Stage => super::redraws::Panel::Main,
+            },
+        );
         match part {
             Part::Sidebar => self.render_sidebar(window, cx),
             Part::Main | Part::Stage => self.render_main(window, cx),
@@ -2226,6 +2234,8 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "test-hooks")]
+        super::redraws::drew(self.window_id, super::redraws::Panel::Shell);
         self.parts.drew_shell();
         // Every notify of the shell draws its cached parts again (a call's frame redraws the video layer alone).
         if self.parts_observed.is_none() {

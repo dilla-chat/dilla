@@ -2318,6 +2318,11 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    #[cfg(feature = "test-hooks")]
+    super::redraws::drew(
+        window.window_handle().window_id(),
+        super::redraws::Panel::Timeline,
+    );
     let ui = ui::ui(window, cx);
     let density = Density::of(window, cx);
     ui.update(cx, |u, _| u.ctx = Some(ctx.clone()));

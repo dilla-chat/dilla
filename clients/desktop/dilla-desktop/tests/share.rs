@@ -2543,3 +2543,413 @@ fn the_open_tab_is_listed_first(cx: &mut TestAppContext) {
         "the other tab keeps its thumbnails"
     );
 }
+
+/// The counting screen of dilla-media's `call-peer` (`share counting <fps>`, examples/call-peer.rs `Counting`): 1920x1080,
+/// its frame's number in [`BITS`] blocks of [`BLOCK`] px along its top edge, lowest bit left.
+const RATE_W: u32 = 1920;
+const RATE_H: u32 = 1080;
+const BITS: u32 = 16;
+const BLOCK: u32 = 64;
+
+/// The frame number the counting screen wrote into a decoded frame (at whatever size it arrived).
+fn number_of(f: &dilla_media::RemoteFrame) -> u64 {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let y = (BLOCK / 2) as usize * h / RATE_H as usize;
+    (0..BITS).fold(0, |n, bit| {
+        let x = (bit * BLOCK + BLOCK / 2) as usize * w / RATE_W as usize;
+        let green = f.bgra.get((y * w + x) * 4 + 1).copied().unwrap_or(0);
+        if green > 128 { n | (1 << bit) } else { n }
+    })
+}
+
+/// A window's root as the app draws it (`AppView`): the shell cached, the call's video layer over it.
+struct ViewerRoot {
+    shell: gpui::Entity<dilla_desktop::screens::shell::ShellView>,
+    layer: gpui::Entity<voice::layer::VideoLayer>,
+}
+
+impl Render for ViewerRoot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layer = voice::layer::child(&self.layer, true, voice::wid(window), cx);
+        div()
+            .size_full()
+            .child(
+                div().size_full().child(
+                    self.shell
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                ),
+            )
+            .children(layer)
+    }
+}
+
+/// Removes the decode probe when the test ends, however it ends.
+struct ProbeOff;
+
+impl Drop for ProbeOff {
+    fn drop(&mut self) {
+        dilla_media::probe::set_decoded(None);
+    }
+}
+
+/// The gaps between `times` (sorted) in ms: `(events per second over secs, p50, p95, max)`.
+fn gap_stats(times: &[Instant], secs: f64) -> (f64, f64, f64, f64) {
+    let mut gaps: Vec<f64> = times
+        .windows(2)
+        .map(|p| (p[1] - p[0]).as_secs_f64() * 1000.0)
+        .collect();
+    gaps.sort_by(f64::total_cmp);
+    let at = |q: f64| {
+        gaps.get(((gaps.len().max(1) - 1) as f64 * q).round() as usize)
+            .copied()
+            .unwrap_or(f64::INFINITY)
+    };
+    (times.len() as f64 / secs, at(0.5), at(0.95), at(1.0))
+}
+
+/// Smooth video (Jonas 2026-12-16, "You need to test 60 fps"): alice shares a 1080p screen at `fps` (the quality menu's
+/// 1080p/`fps`) through dilla-media's pacing, VP8 encoder and sframe under her call group's keys, and dilla-testhost's
+/// SFU; bob watches it on his shell's stage through his window's real media session. Alice's media runs in a `call-peer`
+/// process (the counting screen, `share counting`): the frame hook routes one call per process, and bob's is this one.
+/// Over 10 s (after 2 s from bob's first frame, for the link's bandwidth estimate to ramp up):
+/// - bob decodes at least 55/60 of `fps` frames a second, each a new frame (the number the sender wrote in its pixels
+///   moves on: no repeat of a frame fakes the rate), at the top layer (1920x1080);
+/// - the gaps between decoded frames are at most 1.5 intervals at p95 and 100 ms at most;
+/// - the video's own view (the window's video layer, under a root drawn as the app's) draws at least 55/60 of `fps`
+///   times a second;
+/// - the frames redraw nothing but the video: the shell, its sidebar and main parts, the log, the voice panel and the
+///   members list draw 0 times (bob's state is not synced in the window, so only frames could draw them);
+/// - alice's pacing sends at gaps of at most 1.2 intervals at p95.
+fn a_share_reaches_the_viewer_at(cx: &mut TestAppContext, tag: &'static str, fps: u32) {
+    use dilla_desktop::screens::redraws::{self, Panel};
+    use dilla_desktop::screens::shell::{Clock, ShellView};
+    use gpui::AppContext as _;
+    // The decode probe is process-wide: the world holds the process's one media slot, so no other test decodes.
+    let w = world(tag);
+    // The call's frames wake the window's repaint loop from the call's threads (real time, not the test scheduler's).
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let decoded = Arc::new(std::sync::Mutex::new(Vec::<(Instant, u64, u32, u32)>::new()));
+    let d = decoded.clone();
+    dilla_media::probe::set_decoded(Some(Arc::new(move |f: &dilla_media::RemoteFrame| {
+        let at = Instant::now();
+        let n = number_of(f);
+        d.lock().unwrap().push((at, n, f.width, f.height));
+    })));
+    let _probe = ProbeOff;
+
+    // Alice joins with her media in a `call-peer` of its own: the frame hook routes one call per process, and bob's
+    // window holds this one's.
+    let mut alice = w.rt.block_on(async {
+        tokio::task::spawn_blocking(call_world::MediaPeer::build)
+            .await
+            .unwrap();
+        w.alice
+            .voice()
+            .join(w.voice)
+            .await
+            .unwrap()
+            .expect("alice joins");
+        let link = w
+            .alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .expect("a media link");
+        let url = w._host.rtc_url(&link.url);
+        let token = link.token.to_string();
+        let first = link.epochs.borrow().clone().expect("the join epoch");
+        tokio::task::spawn_blocking(move || {
+            // No microphone: no audio level or speaking ring moves on bob's screen, only the video.
+            let mut m = call_world::MediaPeer::listen(&url, &token);
+            m.epoch(&first);
+            m.next("connected", CALL_WAIT);
+            m
+        })
+        .await
+        .unwrap()
+    });
+    // Alice's media follows her call group's keys (bob's join moves them), as her desktop's session would.
+    let alice_epoch = |w: &World| {
+        w.alice
+            .voice()
+            .media()
+            .borrow()
+            .clone()
+            .and_then(|l| l.epochs.borrow().clone())
+    };
+    let mut keyed = alice_epoch(&w).map(|e| e.epoch);
+
+    // Bob's shell shows the voice channel's stage and joins its call.
+    let bob_state = w.bob.state().borrow().clone();
+    let community = bob_state
+        .channel(w.voice)
+        .expect("the voice channel")
+        .community_id;
+    let (bob, voice_id) = (w.bob.clone(), w.voice);
+    let root = cx.add_window(move |window, cx| {
+        let shell = cx.new(|cx| {
+            ShellView::new(
+                bob_state,
+                Some(bob),
+                Some(voice_id),
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        let layer = cx.new(|cx| voice::layer::VideoLayer::new(window, cx));
+        ViewerRoot { shell, layer }
+    });
+    let wb = root.window_id();
+    let shell = root.update(cx, |r, _, _| r.shell.clone()).unwrap();
+    shell.update(cx, |s, cx| {
+        s.navigate(
+            dilla_desktop::router::Route::Channel {
+                community,
+                channel: Some(voice_id),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.update(|cx| voice::join(w.voice, wb, cx));
+    cx.run_until_parked();
+    let bob_epoch =
+        w.rt.block_on(until(&w.bob, "bob is in the call", |s| {
+            s.voice.call.phase == CallPhase::In
+        }))
+        .voice
+        .call
+        .epoch
+        .expect("bob's epoch");
+    // Bob is muted: this machine's microphone must not make him speak (a speaking change redraws the sidebar).
+    w.bob.voice().set_muted(true);
+    w.rt.block_on(until(&w.bob, "bob mutes", |s| s.voice.self_mute));
+    w.rt.block_on(until(&w.alice, "alice reaches bob's epoch", |s| {
+        s.voice.call.epoch.is_some_and(|e| e >= bob_epoch)
+    }));
+    if let Some(e) = alice_epoch(&w) {
+        keyed = Some(e.epoch);
+        alice.epoch(&e);
+    }
+    // The instance grants alice a sharing slot, as her desktop's share asks before it publishes.
+    w.rt.block_on(
+        w.alice
+            .voice()
+            .set_share(dilla_client::state::voice::LocalShare {
+                camera: false,
+                screen: true,
+                screen_audio: false,
+            }),
+    )
+    .unwrap()
+    .expect("the instance gives alice a sharing slot");
+    alice.send(&format!("share counting {fps}"));
+    let shared = alice.next("share", CALL_WAIT);
+    assert!(shared["error"].is_null(), "alice's share: {shared}");
+    // The pull times come in Unix µs from the peer: this pair places them on this process's clock.
+    let (ref_instant, ref_unix) = (Instant::now(), std::time::SystemTime::now());
+
+    // The app's own loop: the shell follows bob's state (not inside the window), the UI runs as frames wake it.
+    let mut seen = w.bob.state().borrow().clone();
+    let mut moved = Instant::now();
+    let mut step = |cx: &mut TestAppContext, sync_bob: bool| -> bool {
+        if let Some(e) = alice_epoch(&w).filter(|e| Some(e.epoch) != keyed) {
+            keyed = Some(e.epoch);
+            alice.epoch(&e);
+        }
+        let nb = w.bob.state().borrow().clone();
+        let bob_moved = !Arc::ptr_eq(&nb, &seen);
+        if bob_moved && sync_bob {
+            shell.update(cx, |s, cx| s.set_state(nb.clone(), cx));
+        }
+        seen = nb;
+        cx.run_until_parked();
+        cx.executor().advance_clock(moved.elapsed());
+        moved = Instant::now();
+        std::thread::sleep(Duration::from_micros(500));
+        bob_moved
+    };
+    let deadline = Instant::now() + CALL_WAIT;
+    let first = loop {
+        step(cx, true);
+        let top = decoded
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|f| (f.2, f.3) == (RATE_W, RATE_H))
+            .map(|f| f.0);
+        if let Some(t) = top {
+            break t;
+        }
+        assert!(Instant::now() < deadline, "bob never decoded a 1080p frame");
+    };
+    let panels = [
+        Panel::Shell,
+        Panel::Sidebar,
+        Panel::Main,
+        Panel::Timeline,
+        Panel::VoicePanel,
+        Panel::Members,
+    ];
+    let snap = |cx: &mut TestAppContext| {
+        cx.update(|cx: &mut App| {
+            (
+                Instant::now(),
+                voice::layer::renders(wb, cx),
+                panels.map(|p| redraws::draws(wb, p)),
+                voice::ui_of(wb, cx).map_or(0, |u| u.video_draws_for_tests()),
+            )
+        })
+    };
+    while Instant::now() < first + Duration::from_secs(2) {
+        step(cx, true);
+    }
+    let start = snap(cx);
+    let mut bob_states = 0u32;
+    while Instant::now() < start.0 + Duration::from_secs(10) {
+        bob_states += u32::from(step(cx, false));
+    }
+    let end = snap(cx);
+    let (t0, t1) = (start.0, end.0);
+    let secs = (t1 - t0).as_secs_f64();
+
+    let inside = |t: &Instant| *t >= t0 && *t <= t1;
+    let frames: Vec<(Instant, u64, u32, u32)> = decoded
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|f| inside(&f.0))
+        .copied()
+        .collect();
+    let times: Vec<Instant> = frames.iter().map(|f| f.0).collect();
+    let (dec_fps, p50, p95, max) = gap_stats(&times, secs);
+    let low_layer = frames
+        .iter()
+        .filter(|f| (f.2, f.3) != (RATE_W, RATE_H))
+        .count();
+    let numbers: Vec<u64> = frames.iter().map(|f| f.1).collect();
+    let mut distinct = numbers.clone();
+    distinct.dedup();
+    let backwards = numbers.windows(2).filter(|p| p[1] < p[0]).count();
+    let repeats = numbers.len() - distinct.len();
+    let longest_run = numbers
+        .chunk_by(|a, b| a == b)
+        .map(<[u64]>::len)
+        .max()
+        .unwrap_or(0);
+    let skipped: u64 = distinct
+        .windows(2)
+        .map(|p| p[1].saturating_sub(p[0]).saturating_sub(1))
+        .sum();
+    let distinct_fps = distinct.len() as f64 / secs;
+    drop(step);
+    alice.send("pulls");
+    let pulls = alice.next("pulls", CALL_WAIT);
+    let ref_us = ref_unix
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros() as i128;
+    let sent: Vec<Instant> = pulls["us"]
+        .as_array()
+        .expect("the pull times")
+        .iter()
+        .filter_map(serde_json::Value::as_u64)
+        .filter_map(|us| {
+            let off = i128::from(us) - ref_us;
+            let d = Duration::from_micros(off.unsigned_abs() as u64);
+            if off >= 0 {
+                ref_instant.checked_add(d)
+            } else {
+                ref_instant.checked_sub(d)
+            }
+        })
+        .filter(inside)
+        .collect();
+    let (sent_fps, s50, s95, smax) = gap_stats(&sent, secs);
+    // The video's own view (the window's video layer) draws the stage's pictures; `video_draws` counts its reads of
+    // the newest images.
+    let draws = end.1 - start.1;
+    let draw_fps = draws as f64 / secs;
+    let image_reads = end.3 - start.3;
+    let redrawn: Vec<u64> = (0..panels.len()).map(|i| end.2[i] - start.2[i]).collect();
+
+    eprintln!("fps {fps} window_s {secs:.2}");
+    eprintln!(
+        "decoded fps {dec_fps:.1} distinct_fps {distinct_fps:.1} gap_ms p50 {p50:.1} p95 {p95:.1} max {max:.1} low_layer {low_layer}"
+    );
+    eprintln!(
+        "numbers backwards {backwards} repeats {repeats} longest_run {longest_run} skipped {skipped}"
+    );
+    eprintln!("sent fps {sent_fps:.1} gap_ms p50 {s50:.1} p95 {s95:.1} max {smax:.1}");
+    eprintln!("layer_draws {draws} per_s {draw_fps:.1} image_reads {image_reads}");
+    eprintln!(
+        "redraws shell {} sidebar {} main {} timeline {} voice_panel {} members {} bob_states {bob_states}",
+        redrawn[0], redrawn[1], redrawn[2], redrawn[3], redrawn[4], redrawn[5]
+    );
+
+    let interval = 1000.0 / f64::from(fps);
+    let least = f64::from(fps) * 55.0 / 60.0;
+    let mut fails = Vec::new();
+    let mut check = |ok: bool, what: String| {
+        if !ok {
+            fails.push(what);
+        }
+    };
+    check(
+        dec_fps >= least,
+        format!("decoded {dec_fps:.1}/s < {least:.1}"),
+    );
+    check(
+        distinct_fps >= least,
+        format!("new frames {distinct_fps:.1}/s < {least:.1}"),
+    );
+    check(low_layer == 0, format!("{low_layer} frames below 1080p"));
+    check(
+        p95 <= interval * 1.5,
+        format!("decode gap p95 {p95:.1} ms > {:.1}", interval * 1.5),
+    );
+    check(max <= 100.0, format!("decode gap max {max:.1} ms > 100"));
+    check(
+        backwards == 0,
+        format!("{backwards} frame numbers went back"),
+    );
+    check(
+        longest_run <= 2,
+        format!("a frame repeated {longest_run} times in a row"),
+    );
+    check(
+        repeats * 50 <= numbers.len(),
+        format!("{repeats} of {} decoded frames were repeats", numbers.len()),
+    );
+    check(
+        draw_fps >= least,
+        format!("the video layer drew {draw_fps:.1}/s < {least:.1}"),
+    );
+    check(
+        s95 <= interval * 1.2,
+        format!("send gap p95 {s95:.1} ms > {:.1}", interval * 1.2),
+    );
+    for (p, n) in panels.iter().zip(&redrawn) {
+        check(*n == 0, format!("{p:?} drew {n} times for frames"));
+    }
+    alice.quit();
+    assert!(fails.is_empty(), "{}", fails.join("; "));
+}
+
+/// [`a_share_reaches_the_viewer_at`] at 60 fps.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_60_fps_share_reaches_the_viewer_at_60_fps(cx: &mut TestAppContext) {
+    a_share_reaches_the_viewer_at(cx, "t-share-60fps", 60);
+}
+
+/// The control: the same at 30 fps.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_30_fps_share_reaches_the_viewer_at_30_fps(cx: &mut TestAppContext) {
+    a_share_reaches_the_viewer_at(cx, "t-share-30fps", 30);
+}

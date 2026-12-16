@@ -3164,6 +3164,8 @@ async fn read_video(
             frames,
             stream_height: h,
         };
+        #[cfg(feature = "testing")]
+        crate::probe::decoded(&next);
         let k = key.clone();
         videos.send_modify(move |v| {
             v.insert(k, next);

@@ -1617,6 +1617,8 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
 /// This area's aside (`slots::aside`): `None` while it is closed.
 pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let w = window.window_handle().window_id();
+    #[cfg(feature = "test-hooks")]
+    crate::screens::redraws::drew(w, crate::screens::redraws::Panel::Members);
     let Route::Channel { community, channel } = route else {
         return None;
     };
