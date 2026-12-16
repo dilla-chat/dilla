@@ -128,6 +128,9 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
     if cx.has_global::<EmojiImages>() {
         cx.global_mut::<EmojiImages>().sides.remove(&serial);
     }
+    if cx.has_global::<RowHover>() {
+        *cx.global_mut::<RowHover>() = RowHover::default();
+    }
     crate::per_window::retain::<Scope>(cx, |_, s| s.0 != serial);
     sweep(cx);
 }
@@ -190,18 +193,66 @@ pub fn resolver<'a>(
     }
 }
 
+/// The message row the pointer is over, and the rows that draw an animated emoji (spec: an animated emoji plays while its
+/// row is hovered). A row's pointer change redraws the log only when one of those rows is the one entered or left.
+#[derive(Default)]
+struct RowHover {
+    over: Option<String>,
+    animated: std::collections::HashSet<String>,
+}
+
+impl Global for RowHover {}
+
+/// The most rows remembered as drawing an animated emoji (they are drawn again, and so remembered again, when they show).
+const ANIMATED_ROWS: usize = 512;
+
+/// The hover handler of message row `key`: it notes the row under the pointer and redraws when that changes what an
+/// animated emoji in this row shows.
+pub fn track_row(key: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |&over, window, cx| {
+        let hover = cx.default_global::<RowHover>();
+        let was = hover.over.as_deref() == Some(key.as_str());
+        if was == over {
+            return;
+        }
+        if over {
+            hover.over = Some(key.clone());
+        } else {
+            hover.over = None;
+        }
+        if hover.animated.contains(&key) {
+            window.refresh();
+        }
+    }
+}
+
 /// A decoded emoji's picture in its inline box: the still, and the animation while it plays (the avatars' one path,
-/// [`picture_to_draw`]: never under Reduce Motion).
+/// [`picture_to_draw`]: never under Reduce Motion), in a row the pointer is over or while the pointer is over it.
 #[derive(IntoElement)]
 struct EmojiImage {
     id: ElementId,
+    row: String,
     picture: AvatarPicture,
 }
 
 impl RenderOnce for EmojiImage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (frames, hover) =
-            picture_to_draw(&self.picture, &self.id, Animate::OnHover, window, cx);
+        let row_over = {
+            let hover = cx.default_global::<RowHover>();
+            if self.picture.animation.is_some() {
+                if hover.animated.len() >= ANIMATED_ROWS {
+                    hover.animated.clear();
+                }
+                hover.animated.insert(self.row.clone());
+            }
+            hover.over.as_deref() == Some(self.row.as_str())
+        };
+        let animate = if row_over {
+            Animate::Always
+        } else {
+            Animate::OnHover
+        };
+        let (frames, hover) = picture_to_draw(&self.picture, &self.id, animate, window, cx);
         let mut root = div().id(self.id.clone()).size_full();
         if let Some(hover) = hover {
             root = root.on_hover(track_hover(hover));
@@ -234,6 +285,7 @@ pub fn inline(emoji: &EmojiRef, x: f32, top: f32, side: f32, row: Option<&str>) 
                     format!("emoji-{}", row.unwrap_or_default()).into(),
                     u64::from(x.to_bits()) << 32 | u64::from(top.to_bits()),
                 ),
+                row: row.unwrap_or_default().to_owned(),
                 picture: picture.clone(),
             })
             .into_any_element(),
@@ -241,5 +293,26 @@ pub fn inline(emoji: &EmojiRef, x: f32, top: f32, side: f32, row: Option<&str>) 
             .rounded(radius::SM)
             .bg(color::SURFACE_HI)
             .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fix round 1: the row under the pointer is the one a hover handler notes, and leaving another row changes nothing.
+    #[gpui::test]
+    fn the_row_under_the_pointer_is_noted(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            cx.default_global::<RowHover>().animated.insert("a".into());
+            let (a, b) = (track_row("a".into()), track_row("b".into()));
+            a(&true, window, cx);
+            assert_eq!(cx.global::<RowHover>().over.as_deref(), Some("a"));
+            b(&false, window, cx);
+            assert_eq!(cx.global::<RowHover>().over.as_deref(), Some("a"));
+            a(&false, window, cx);
+            assert_eq!(cx.global::<RowHover>().over, None);
+        });
     }
 }

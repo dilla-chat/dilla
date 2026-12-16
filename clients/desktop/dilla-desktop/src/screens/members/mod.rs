@@ -2012,13 +2012,9 @@ pub(crate) fn moderation_log_section(
                 ("date", log_date(&row.received_at).as_str()),
             ],
         );
-        root = root.child(
-            div()
-                .flex()
-                .flex_col()
-                .child(note(meta))
-                .child(note(row.excerpt.clone())),
-        );
+        root = root.child(div().flex().flex_col().child(note(meta)).child(note(
+            crate::screens::messages::mentions::hide_spoilers_plain(&row.excerpt, true),
+        )));
     }
     if let Some(cursor) = log.more() {
         let (cursor, source) = (cursor.to_owned(), log.source);

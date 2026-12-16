@@ -977,7 +977,11 @@ impl MessageUi {
             community,
             msg,
             seq,
-            excerpt: Zeroizing::new(super::mentions::excerpt(plain, REMOVAL_EXCERPT_CHARS)),
+            // A spoiler stays hidden in the evidence (privacy over evidence): it reads as one word.
+            excerpt: Zeroizing::new(super::mentions::excerpt(
+                &super::mentions::hide_spoilers_plain(plain, false),
+                REMOVAL_EXCERPT_CHARS,
+            )),
             sent_reason: Zeroizing::new(String::new()),
             reason,
             phase: ModPhase::Confirm,

@@ -2072,6 +2072,8 @@ fn draw_row(
         RowFill::Focused => row.bg(color::BG_3),
         RowFill::Hover => row.hover(|s| s.bg(color::BG_3)),
     };
+    // An animated emoji in the row plays while the row is hovered.
+    row = row.on_hover(emoji_images::track_row(item.key.clone()));
     let bar = row_bar(replying, item.mention);
     row = match bar {
         Some(c) => row.child(

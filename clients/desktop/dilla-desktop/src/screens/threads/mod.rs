@@ -80,6 +80,22 @@ fn reply_quote(
     ))
 }
 
+/// [`reply_quote`] of an excerpt the sender's client already cut (a reply's, a thread root's): a spoiler the cut left open
+/// is closed first, so none of its text shows.
+pub(super) fn cut_reply_quote(
+    state: &AppState,
+    channel: Option<ChannelId>,
+    community: Option<CommunityId>,
+    excerpt_text: &str,
+) -> String {
+    excerpt(&super::messages::mentions::cut_preview_text(
+        state,
+        channel,
+        community,
+        excerpt_text,
+    ))
+}
+
 /// One window's part of the area: its shell's view, its thread pane and the original a reply line in it asked for.
 /// Keyed by window, so with two instances open a thread reply typed in one window is never sent through the other's
 /// client or into its thread.
@@ -541,7 +557,7 @@ pub fn reply_chip(
     };
     let author = name_of(&ctx.state, ctx.community, reply.sender_user);
     let text = match state {
-        ReplyState::Ok => reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
+        ReplyState::Ok => cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
         ReplyState::Missing => t("shell.message.replyMissing").to_owned(),
         ReplyState::Deleted => t("shell.message.replyDeleted").to_owned(),
     };
@@ -832,6 +848,23 @@ mod tests {
     use dilla_client::state::{Channel, ChannelGroupState, DeviceId, Member};
     use gpui::TestAppContext;
     use std::sync::Arc;
+
+    /// Fix round 1 (I1): a reply's or a thread root's excerpt cut inside a spoiler, and the search snippet the same, show none
+    /// of it; the sender's own cut (names first, then the excerpt) hides it before it is cut.
+    #[test]
+    fn a_cut_excerpt_hides_the_spoilers_start() {
+        use crate::screens::messages::mentions::cut_preview_text;
+        let s = AppState::default();
+        let body = "x".repeat(110) + "||secret||";
+        let cut = excerpt(&body);
+        assert!(cut.contains("sec"));
+        assert!(!cut_reply_quote(&s, None, None, &cut).contains("sec"));
+        assert!(!cut_preview_text(&s, None, None, &cut).contains("sec"));
+        let snippet: String = body.chars().take(160).collect();
+        assert!(!cut_preview_text(&s, None, None, &snippet).contains("sec"));
+        assert!(!reply_quote(&s, None, None, &body).contains("sec"));
+        assert_eq!(cut_preview_text(&s, None, None, "a ||b|| c"), "a spoiler c");
+    }
 
     /// The reply quote and the reply bar show a mention as a name, an unknown one as "@unknown user".
     #[test]

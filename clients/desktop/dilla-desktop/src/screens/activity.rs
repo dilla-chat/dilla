@@ -92,7 +92,7 @@ pub fn row_text(state: &AppState, row: &MentionRow) -> RowText {
         }
         None => t("activity.dm").to_owned(),
     };
-    let preview = crate::screens::messages::mentions::preview_text(
+    let preview = crate::screens::messages::mentions::cut_preview_text(
         state,
         Some(row.channel),
         row.community,

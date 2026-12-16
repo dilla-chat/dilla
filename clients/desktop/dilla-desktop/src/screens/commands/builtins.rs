@@ -115,7 +115,9 @@ pub fn prepared_in(
         } => {
             let body =
                 bot::exact_message_in(state, conversation, &msg.hex()).map_or("", |i| &i.body);
-            let mut excerpt = crate::screens::threads::excerpt(body);
+            let mut excerpt = crate::screens::threads::excerpt(
+                &crate::screens::messages::mentions::hide_spoilers_plain(body, false),
+            );
             let mut cut = excerpt.len().min(EXCERPT_MAX_BYTES);
             while !excerpt.is_char_boundary(cut) {
                 cut -= 1;

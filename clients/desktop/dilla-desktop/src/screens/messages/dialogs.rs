@@ -346,7 +346,12 @@ fn pin_excerpt_lines(
     width: f32,
 ) -> Vec<String> {
     pin_preview(
-        &super::mentions::body_text(state, Some(channel), None, excerpt),
+        &super::mentions::body_text(
+            state,
+            Some(channel),
+            None,
+            &dilla_client::features::notify::seal_cut_spoiler(excerpt),
+        ),
         size,
         width,
     )
@@ -487,6 +492,25 @@ mod tests {
         state.communities[0].owner = UserId([9; 16]);
         let lines = pin_excerpt_lines(&state, here, &body, size, 1000.0);
         assert_eq!(lines, ["see #general and #staff"]);
+    }
+
+    /// Fix round 1 (I1): a pin's excerpt the core cut inside a spoiler shows none of the spoiler's text.
+    #[test]
+    fn a_cut_pin_excerpt_hides_the_spoilers_start() {
+        let body = "x".repeat(110) + "||secret||";
+        let excerpt: String = body.chars().take(120).collect();
+        assert!(excerpt.contains("sec"), "the cut keeps the spoiler's start");
+        let state = AppState::default();
+        let lines = pin_excerpt_lines(
+            &state,
+            ChannelId([2; 16]),
+            &excerpt,
+            gpui::px(PREVIEW_PX),
+            2000.0,
+        );
+        let shown = lines.join("\n");
+        assert!(!shown.contains("sec"), "{shown}");
+        assert!(shown.ends_with("spoiler"));
     }
 
     /// A pin keeps a joined emoji's ZWJ (body naming), and a hidden channel there still reads `#unknown`.

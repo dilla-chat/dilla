@@ -2310,7 +2310,7 @@ fn list_row(
     let excerpt = if missing {
         t("thread.rootMissing").to_owned()
     } else {
-        super::reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
+        super::cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
     };
     let author = ctx
         .state

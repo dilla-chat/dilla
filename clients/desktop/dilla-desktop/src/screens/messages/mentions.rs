@@ -685,6 +685,33 @@ pub fn preview_text(
     named(state, channel, community, body)
 }
 
+/// [`preview_text`] of a text a core excerpt cut (a search snippet, a pin's, a reply's or a removal's excerpt): a spoiler
+/// the cut left open is closed first, so none of its text shows.
+pub fn cut_preview_text(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+) -> String {
+    named(
+        state,
+        channel,
+        community,
+        &dilla_client::features::notify::seal_cut_spoiler(body),
+    )
+}
+
+/// `body` with each spoiler read as the one word the previews show, for a text with no state to name its tokens from.
+/// `cut`: the text is an excerpt a core cut, so a spoiler it left open counts too.
+pub fn hide_spoilers_plain(body: &str, cut: bool) -> String {
+    let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
+    if cut {
+        dilla_client::features::notify::hide_spoilers_in_cut(body, &text)
+    } else {
+        dilla_client::features::notify::hide_spoilers(body, &text).into_owned()
+    }
+}
+
 /// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,
 /// and the rest of the text stays as written, as the log's body keeps it (a joined emoji's ZWJ included).
 pub fn body_text(

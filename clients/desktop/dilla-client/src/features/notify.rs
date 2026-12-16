@@ -999,8 +999,67 @@ pub fn spoiler_spans(body: &str) -> Vec<std::ops::Range<usize>> {
     merged
 }
 
+/// Where an unpaired, unescaped `||` opens on the last line of `body` (a text a core excerpt cut: the cut may have taken a
+/// spoiler's closer), as a byte offset; the text from there to its end is a spoiler's start. With a backtick on that line
+/// code may have taken pipes out of the pairing, so the first `||` after the first backtick counts too (a preview then
+/// hides a little more than the log does, never less).
+fn cut_spoiler_start(body: &str) -> Option<usize> {
+    let line_at = body.rfind('\n').map_or(0, |n| n + 1);
+    let b = &body.as_bytes()[line_at..];
+    let mut pipe = vec![false; b.len()];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && b.get(i + 1).is_some_and(|n| ESCAPABLE.contains(n)) {
+            i += 2;
+            continue;
+        }
+        pipe[i] = b[i] == b'|';
+        i += 1;
+    }
+    let pairs: Vec<usize> = (0..b.len().saturating_sub(1))
+        .filter(|&i| pipe[i] && pipe[i + 1])
+        .collect();
+    let mut k = 0;
+    let mut open = None;
+    while k < pairs.len() {
+        let o = pairs[k];
+        let at = pairs.partition_point(|&p| p < o + 3);
+        match pairs.get(at) {
+            Some(&c) => k = pairs.partition_point(|&p| p < c + 2),
+            None => {
+                open = Some(o);
+                break;
+            }
+        }
+    }
+    if let Some(tick) = b.iter().position(|&c| c == b'`') {
+        let after = pairs.iter().copied().find(|&p| p >= tick);
+        open = match (open, after) {
+            (Some(a), Some(c)) => Some(a.min(c)),
+            (a, c) => a.or(c),
+        };
+    }
+    open.map(|o| line_at + o)
+}
+
+/// `body`, a text a core excerpt may have cut (a search snippet, a pin's or a reply's excerpt), closed: a trailing `||`
+/// the cut left unpaired gets its closer, so every reader of the text hides what follows it. A body that is not cut keeps
+/// its literal `||` (do not call this on one).
+pub fn seal_cut_spoiler(body: &str) -> std::borrow::Cow<'_, str> {
+    match cut_spoiler_start(body) {
+        // A space first: a trailing backslash must not escape the closer.
+        Some(_) => std::borrow::Cow::Owned(format!("{body} ||")),
+        None => std::borrow::Cow::Borrowed(body),
+    }
+}
+
+/// `body` read as a preview does ([`hide_spoilers`]), for a text a core excerpt cut ([`seal_cut_spoiler`] first).
+pub fn hide_spoilers_in_cut(body: &str, text: &Text) -> String {
+    hide_spoilers(&seal_cut_spoiler(body), text).into_owned()
+}
+
 /// `body` with each [`spoiler_spans`] range replaced by the word `emoji.spoiler` says.
-fn hide_spoilers<'a>(body: &'a str, text: &Text) -> std::borrow::Cow<'a, str> {
+pub fn hide_spoilers<'a>(body: &'a str, text: &Text) -> std::borrow::Cow<'a, str> {
     let spans = spoiler_spans(body);
     if spans.is_empty() {
         return std::borrow::Cow::Borrowed(body);
@@ -2311,6 +2370,23 @@ mod tests {
             ),
             "@mods"
         );
+    }
+
+    #[test]
+    fn a_cut_spoiler_is_closed_and_hidden() {
+        let t = text();
+        let hid = |b: &str| hide_spoilers_in_cut(b, &t);
+        assert_eq!(hid("a ||sec"), "a spoiler");
+        assert_eq!(hid("a ||b|| c ||se"), "a spoiler c spoiler");
+        assert_eq!(hid("a ||b|| c"), "a spoiler c");
+        assert_eq!(hid("a ||sec\\"), "a spoiler");
+        assert_eq!(hid("a ||sec|"), "a spoiler");
+        assert_eq!(hid("a \\||sec"), "a \\||sec", "an escaped pipe opens none");
+        assert_eq!(hid("line ||b\nnext ||se"), "line ||b\nnext spoiler");
+        assert!(!hid("`x` ||secret").contains("sec"));
+        assert!(!hid("`||` ||secret").contains("sec"));
+        assert!(!hid(&format!("{}||sec", "x".repeat(110))).contains("sec"));
+        assert_eq!(seal_cut_spoiler("plain"), "plain");
     }
 
     #[test]
