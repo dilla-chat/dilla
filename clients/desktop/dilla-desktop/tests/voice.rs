@@ -2475,15 +2475,188 @@ fn the_bar_label_reads_stop_under_the_pointer_and_with_focus_and_keeps_its_width
     );
 }
 
-/// One press on the label stops the share, and opens nothing.
+/// One press on the label stops the share, opens nothing and says "Stopped sharing {name}".
 #[gpui::test]
 fn one_press_on_the_bar_label_stops_the_share_in_the_bar(cx: &mut TestAppContext) {
     let cx = sharing_host(cx);
+    area(cx, |ui| ui.share_name = Some("Firefox".into()));
+    redraw(cx);
+    let id = cx.update(|window, _| voice::wid(window));
     let label = cx.debug_bounds("voice-share").expect("the label part");
     cx.simulate_click(label.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(stopped_screen(cx));
     assert_eq!(area(cx, |ui| ui.your_share), None, "no popover");
+    assert_eq!(
+        toast_in_vcx(cx, id).as_deref(),
+        Some("Stopped sharing Firefox")
+    );
+}
+
+/// Fix round 1 (M6): a press that starts on the label and is let go outside it stops nothing.
+#[gpui::test]
+fn a_press_let_go_outside_the_bar_label_stops_nothing(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    cx.simulate_mouse_down(label.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    let away = gpui::point(label.center().x, label.top() - gpui::px(80.0));
+    cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!stopped_screen(cx), "nothing stopped");
+}
+
+/// Fix round 1 (I1): the arrow sits 1px after the label and overlaps none of it: a press 1-2px inside its left edge
+/// opens "Your share", stops nothing, and the label does not turn red under the pointer there.
+#[gpui::test]
+fn a_press_on_the_arrows_left_edge_never_stops_the_share(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    // The arrow's box holds its 1px margin: the arrow itself starts 1px after the label, 30px wide.
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    assert_eq!(arrow.left(), label.right(), "{label:?} {arrow:?}");
+    assert_eq!(arrow.size.width, gpui::px(31.0), "1px and 30px: {arrow:?}");
+    let edge = arrow.left() + gpui::px(1.0);
+    for inset in [1.0, 2.0] {
+        let at = gpui::point(edge + gpui::px(inset), arrow.center().y);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("voice-share-stop").is_none(),
+            "{inset}px in: the label is not red"
+        );
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(!stopped_screen(cx), "{inset}px in: nothing stopped");
+        assert_eq!(
+            area(cx, |ui| ui.your_share),
+            Some(voice::YourShareAt::Bar),
+            "{inset}px in: Your share opens"
+        );
+        area(cx, |ui| ui.your_share = None);
+        redraw(cx);
+    }
+}
+
+/// Fix round 1 (M4): with "Your share" open, a press on the tile's Add sound is no press outside: it stays open
+/// through the press (no close and open again).
+#[gpui::test]
+fn add_sound_keeps_your_share_open_through_its_press(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let add = cx
+        .debug_bounds("voice-tile-add-sound")
+        .expect("Add sound on the own share tile");
+    cx.simulate_mouse_down(add.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "open through the press"
+    );
+    cx.simulate_mouse_up(add.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+}
+
+/// Fix round 1 (M6): a click on "Your share"'s Stop sharing stops the share and closes it.
+#[gpui::test]
+fn a_click_on_your_shares_stop_button_stops(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let stop = cx
+        .debug_bounds("voice-share-stop-all")
+        .expect("Stop sharing");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert!(stopped_screen(cx));
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+}
+
+/// Fix round 1 (I2): the share ends (here the system stopped it) while the focus is inside "Your share": the focus goes
+/// to the bar's label, which reads Share again, not nowhere.
+#[gpui::test]
+fn focus_in_your_share_goes_to_the_label_when_the_share_ends(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let (label, _) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_deref(), Some("Change"), "inside");
+    cx.update(|window, cx| voice::sync(voice::wid(window), state(2), None, cx));
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| label.is_focused(window)),
+        "the focus is on the label"
+    );
+}
+
+/// The bar's Share control with the share dialog drawn over it, as the shell draws its overlays.
+struct PickerOverHost;
+
+impl Render for PickerOverHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ch = channel();
+        div()
+            .size_full()
+            .flex()
+            .children(voice::stage(&ch, window, cx))
+            .children(dilla_desktop::screens::share_picker::overlay(window, cx))
+    }
+}
+
+/// Fix round 1 (review ⚠ a): Change gives the share dialog the focus (not the arrow, which "Your share" would give it
+/// back to), and the dialog's Cancel gives it back to the arrow.
+#[gpui::test]
+fn change_gives_the_dialog_the_focus_and_cancel_returns_it_to_the_arrow(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::share_picker;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(dilla_desktop::install);
+    // Nothing of this machine is read: the system-picks form lists no sources, and no application plays.
+    cx.update(|cx| {
+        share_picker::set_portal(true, cx);
+        share_picker::apps::set_lister(Arc::new(|| Ok(Vec::new())), cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| PickerOverHost);
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let id = voice::wid(window);
+        voice::sync(id, sharing_state(), None, cx);
+        voice::set_test_session(id, Rc::new(voice::session::MediaSession::recording()), cx);
+    });
+    redraw(cx);
+    redraw(cx);
+    let id = cx.update(|window, _| voice::wid(window));
+    let (_, arrow) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    let at = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let change = cx.debug_bounds("voice-share-change").expect("Change");
+    cx.simulate_click(change.center(), gpui::Modifiers::none());
+    redraw(cx);
+    redraw(cx);
+    assert!(cx.read(|cx| share_picker::is_open(id, cx)), "the dialog");
+    assert!(
+        !cx.update(|window, _| arrow.is_focused(window)),
+        "the dialog has the focus, not the arrow"
+    );
+    assert!(
+        cx.update(|window, cx| window.focused(cx).is_some()),
+        "somewhere in the dialog"
+    );
+    cx.update(|_, cx| share_picker::cancel(id, cx));
+    redraw(cx);
+    redraw(cx);
+    assert!(
+        cx.update(|window, _| arrow.is_focused(window)),
+        "Cancel gives it back to the arrow"
+    );
+    assert!(!stopped_screen(cx), "the share goes on");
 }
 
 /// The arrow opens "Your share" (320px, above the control with its right edge on the control's) and reports pressed
@@ -2622,7 +2795,7 @@ fn the_quality_menu_draws_the_share_options(cx: &mut TestAppContext) {
     redraw(cx);
     assert!(cx.debug_bounds("voice-share-menu").is_some());
     let names = a11y_nodes(cx);
-    for name in ["Your share", "1080p", "30", "Stop sharing", "Change"] {
+    for name in ["Your share", "1080p", "30 fps", "Stop sharing", "Change"] {
         assert!(names.iter().any(|(n, _, _)| n == name), "{name}: {names:?}");
     }
     assert_eq!(voice::frame_stat(1080, 30), "1080p · 30 fps");

@@ -101,8 +101,10 @@ pub fn open_your_share(
     }
     let list = ui.share_window.is_none() && ui.your_share.is_none();
     if ui.your_share_focus.is_none() {
-        let handle = cx.focus_handle().tab_stop(true);
-        ui_mut(w, cx).your_share_focus = Some(handle);
+        let (change, panel) = (cx.focus_handle().tab_stop(true), cx.focus_handle());
+        let ui = ui_mut(w, cx);
+        ui.your_share_focus = Some(change);
+        ui.your_share_panel = Some(panel);
     }
     let ui = ui_mut(w, cx);
     ui.your_share = Some(at);
@@ -150,12 +152,37 @@ pub fn close_your_share(w: WindowId, window: &mut Window, cx: &mut App) {
     window.refresh();
 }
 
-/// The share ended (or the call did): "Your share" goes, with what it read for this share.
-pub(super) fn ended(ui: &mut VoiceUi) {
-    ui.your_share = None;
-    ui.your_share_back = None;
+/// The share ended (or the call did): "Your share" goes, with what it read for this share. When it was open, the focus
+/// it may hold is to go back: to the bar's label (Share again) where the arrow opened it, else to what opened it.
+pub(super) fn ended(ui: &mut VoiceUi) -> Option<FocusHandle> {
+    let back = ui.your_share_back.take();
+    let refocus = match ui.your_share.take() {
+        // The arrow and the tile's Add sound go with the share: the label, now Share, stays.
+        Some(YourShareAt::Bar) => ui.share_bar_focus.as_ref().map(|(label, _)| label.clone()),
+        Some(YourShareAt::Panel) => back,
+        None => None,
+    };
     ui.your_share_apps = None;
     ui.share_hover = false;
+    ui.share_was_red = false;
+    refocus
+}
+
+/// Moves the focus of window `w` to `focus` once the current update is over (the window may be the one updating).
+pub(super) fn focus_later(w: WindowId, focus: FocusHandle, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == w) {
+            let _ = handle.update(cx, |_, window, cx| {
+                // Only focus that was inside "Your share" (as last drawn), or nowhere, moves: focus elsewhere stays.
+                let inside = ui_of(w, cx)
+                    .and_then(|u| u.your_share_panel.clone())
+                    .is_some_and(|p| p.contains_focused(window, cx));
+                if inside || window.focused(cx).is_none() {
+                    focus.focus(window, cx);
+                }
+            });
+        }
+    });
 }
 
 /// Stop sharing (the call bar's label, "Your share"'s button): the screen share stops at once, "Your share" closes,
@@ -197,8 +224,27 @@ pub fn change_share(window: &mut Window, cx: &mut App) {
     let Some(options) = ui_of(w, cx).map(|u| u.share_options) else {
         return;
     };
+    // The focus is the dialog's as it opens (not the opener's, which a later move would give it back to), and goes back
+    // to the opener when the dialog closes ([`share_dialog_closed`]).
+    let back = ui_mut(w, cx).your_share_back.take();
     close_your_share(w, window, cx);
-    share_picker::open(options, window, cx);
+    if share_picker::open(options, window, cx) {
+        ui_mut(w, cx).share_dialog_back = back;
+    }
+}
+
+/// The share dialog of window `w` closed (Cancel, or a share): when "Your share"'s Change opened it, the focus goes
+/// back to the control that opened "Your share".
+pub fn share_dialog_closed(w: WindowId, cx: &mut App) {
+    let Some(back) = ui_of(w, cx).and_then(|u| u.share_dialog_back.clone()) else {
+        return;
+    };
+    ui_mut(w, cx).share_dialog_back = None;
+    cx.defer(move |cx| {
+        if let Some(handle) = cx.windows().into_iter().find(|h| h.window_id() == w) {
+            let _ = handle.update(cx, |_, window, cx| back.focus(window, cx));
+        }
+    });
 }
 
 /// A quality change in "Your share": the running share goes on at it at once (the same source), and it is remembered.
@@ -254,6 +300,12 @@ pub fn your_share_sounds(w: WindowId, cx: &App) -> (Vec<Sound>, usize) {
     };
     let at = offered.iter().position(|s| *s == current).unwrap_or(0);
     (offered, at)
+}
+
+/// A shared window whose sound this system cannot share: "Your share" says so under its one pill, No sound (the share
+/// dialog's note, "This system can't share an app's sound").
+pub fn sound_unsupported(w: WindowId, cx: &App) -> bool {
+    ui_of(w, cx).is_some_and(|u| u.share_window.is_some()) && !share_picker::caps(cx).own
 }
 
 /// A press on one of "Your share"'s pills: the running share carries that sound at once. The window's own sound, after
@@ -323,6 +375,9 @@ pub(super) fn popover(
         },
         &[("mbps", &mbps)],
     );
+    // share-stop.html: "About 4 Mb/s up. Changes apply at once." on one line.
+    let estimate = tf("callStage.share.estimateAtOnce", &[("estimate", &estimate)]);
+    let unsupported = sound_unsupported(w, cx);
     let (sounds, chosen) = your_share_sounds(w, cx);
     let pills: Vec<_> = sounds
         .iter()
@@ -341,7 +396,16 @@ pub(super) fn popover(
             )
         })
         .collect();
-    let rates: Vec<(&str, &str)> = FRAME_RATES.iter().map(|r| (*r, *r)).collect();
+    // "15 fps", "30 fps", "60 fps".
+    let rate_names: Vec<String> = FRAME_RATES
+        .iter()
+        .map(|r| tf("callStage.share.fps", &[("fps", r)]))
+        .collect();
+    let rates: Vec<(&str, &str)> = FRAME_RATES
+        .iter()
+        .zip(&rate_names)
+        .map(|(r, name)| (*r, name.as_str()))
+        .collect();
     let heading = |key: &'static str| {
         line(t(key).to_uppercase(), text::MICRO, 14.0, color::FG_3).weight(font::WEIGHT_LABEL)
     };
@@ -416,6 +480,9 @@ pub(super) fn popover(
         .child(change);
     let sound = div()
         .debug_selector(|| "voice-share-sound".to_owned())
+        .flex()
+        .flex_col()
+        .gap(px(m::SECTION_GAP))
         .child(
             SoundPills::new("voice-share-sound-pills", pills, chosen)
                 .label(t("callStage.share.soundLabel"))
@@ -424,12 +491,24 @@ pub(super) fn popover(
                         choose_share_sound(w, s.clone(), cx);
                     }
                 }),
-        );
+        )
+        .when(unsupported, |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "voice-share-sound-unsupported".to_owned())
+                    .child(line(
+                        t("callStage.share.soundUnsupported"),
+                        text::META,
+                        line_height(text::META, 1.4),
+                        color::FG_3,
+                    )),
+            )
+        });
     let quality = div()
         .flex()
         .flex_col()
         .gap(px(m::SECTION_GAP))
-        .child(heading("callStage.share.quality"))
+        .child(heading("callStage.share.yoursQuality"))
         .child(
             div()
                 .debug_selector(|| "voice-share-resolution".to_owned())
@@ -454,18 +533,16 @@ pub(super) fn popover(
                     }),
             ),
         )
-        .child(line(
-            estimate,
-            text::META,
-            line_height(text::META, 1.4),
-            if heavy { color::WARN } else { color::FG_3 },
-        ))
-        .child(line(
-            t("callStage.share.atOnce"),
-            text::META,
-            line_height(text::META, 1.4),
-            color::FG_3,
-        ));
+        .child(
+            div()
+                .debug_selector(|| "voice-share-estimate".to_owned())
+                .child(line(
+                    estimate,
+                    text::META,
+                    line_height(text::META, 1.4),
+                    if heavy { color::WARN } else { color::FG_3 },
+                )),
+        );
     let stop = div()
         .id("voice-share-stop-all-b")
         .debug_selector(|| "voice-share-stop-all".to_owned())
@@ -499,6 +576,7 @@ pub(super) fn popover(
         .id("voice-share-menu")
         .debug_selector(|| "voice-share-menu".to_owned())
         .modal_dialog(t("callStage.share.yours"))
+        .when_some(ui.your_share_panel.clone(), |d, p| d.track_focus(&p))
         .occlude()
         .w(px(m::W))
         .p(px(m::PAD))
@@ -520,9 +598,12 @@ pub(super) fn popover(
                 close_your_share(w, window, cx);
             }
         })
-        // A press outside closes it; one on the control that opened it is that control's own toggle.
+        // A press outside closes it; one on the control that opened it is that control's own toggle, and one on the tile's
+        // Add sound opens it where it is (no close and open again).
         .on_mouse_down_out(move |e, window, cx| {
-            if !anchor.contains(&e.position) {
+            let add_sound = ui_of(w, cx).and_then(|u| u.add_sound_at);
+            if !anchor.contains(&e.position) && !add_sound.is_some_and(|b| b.contains(&e.position))
+            {
                 close_your_share(w, window, cx);
             }
         })

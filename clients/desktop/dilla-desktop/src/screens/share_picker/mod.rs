@@ -462,6 +462,8 @@ fn close(window: WindowId, cx: &mut App) -> Option<Picker> {
     }
     let mut picker = cx.global_mut::<SharePickers>().open.remove(&window)?;
     drop_images(window, picker.tiles.take().unwrap_or_default(), cx);
+    // Opened by "Your share"'s Change: the focus goes back to the control that opened "Your share".
+    crate::screens::voice::share_dialog_closed(window, cx);
     Some(picker)
 }
 
