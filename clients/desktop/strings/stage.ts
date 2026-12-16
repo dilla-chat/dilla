@@ -36,38 +36,19 @@ export const stage = {
   'callStage.menu.moveTo': 'Move to',
   'callStage.menu.leave': 'Leave voice',
   'callStage.menu.moved': 'You moved to {room}',
-  // Task 8c (README §5.6): the share picker, the prototype's copy. The preview's line names what the browser will offer: this
-  // display's size, or the window or tab the person picks in the browser's own picker next (the prototype's sample names).
+  // Task 8c (README §5.6): the share dialog and the live share's quality menu.
   'callStage.share.title': 'Share your screen',
   'callStage.share.titleSharing': 'Stream quality',
   'callStage.share.quality': 'Stream quality',
-  'callStage.share.close': 'Close',
   'callStage.share.source': 'Source',
   'callStage.share.resolution': 'Resolution',
   'callStage.share.frameRate': 'Frame rate',
-  'callStage.share.screen': 'Screen',
-  'callStage.share.window': 'Window',
-  'callStage.share.tab': 'Tab',
-  'callStage.share.native': 'Source',
-  'callStage.share.previewScreen': 'Display · {w}×{h}',
-  'callStage.share.previewWindow': 'Window · you pick it next',
-  'callStage.share.previewTab': 'Tab · you pick it next',
-  'callStage.share.audio': 'Also share system audio',
-  'callStage.share.audioScreen': 'Sound from the whole system',
-  'callStage.share.audioTab': 'Sound from this tab',
-  'callStage.share.audioTabOnly': 'Chrome on Linux can share sound only from a tab',
-  'callStage.share.estimate': '≈ {mbps} Mb/s up',
-  'callStage.share.estimateHeavy': '≈ {mbps} Mb/s up · may drop frames on your link',
-  'callStage.share.go': 'Go live',
-  'callStage.share.apply': 'Apply',
-  // Fix round 2 (Ruling AV): the prototype's toasts.
-  'callStage.share.live': 'You’re live',
-  'callStage.share.applied': 'Stream set to {res} · {fps} fps',
+  'callStage.share.estimate': 'About {mbps} Mb/s up',
+  'callStage.share.estimateHeavy': 'About {mbps} Mb/s up · may drop frames on your link',
   // The desktop's screen-share picker (ScreenSourcePicker; beta.5's screen-picker-page.tsx copy). Its title is
   // callStage.share.title.
   'callStage.share.pickerScreens': 'Screens',
   'callStage.share.pickerWindows': 'Windows',
-  'callStage.share.pickerShare': 'Share',
   'callStage.share.pickerCancel': 'Cancel',
   'callStage.share.pickerEmpty': 'Nothing to share here',
   // The desktop's sound section (the picker's "Also share system audio" row): one application's sound, chosen in a
@@ -84,17 +65,32 @@ export const stage = {
   'callStage.share.noSound': 'Sharing without sound',
   'callStage.share.addSound': 'Add sound',
   'callStage.share.soundUnsupported': 'This system can’t share an app’s sound',
-  // Live bugs #37 (Jonas 2026-12-04): the desktop picker's sound row, chosen before a share starts. A whole screen asks
-  // for an app that plays or No sound; a window brings its own app's sound unless one is chosen. On GNOME and the other
-  // portal desktops the same choice comes first, before the system's share dialog.
-  'callStage.share.sound': 'Sound',
+  // Share flow (docs/superpowers/specs/2026-12-16-share-flow-design.md): one dialog for both share buttons. The sound
+  // others hear is always chosen: a window brings its own (selected), a screen none unless an app is picked.
+  'callStage.share.soundLabel': 'Sound others hear',
   'callStage.share.soundNone': 'No sound',
-  'callStage.share.soundChoose': 'Choose what others hear before you share.',
-  'callStage.share.soundWindow': 'Others hear this window’s app, if it plays.',
-  'callStage.share.soundNoApps': 'No app is playing sound right now.',
-  'callStage.share.soundStepTitle': 'Sound for your share',
-  'callStage.share.soundStepNote': 'Choose what others hear. Then pick what to share.',
-  'callStage.share.soundContinue': 'Continue',
+  'callStage.share.soundAll': 'All apps',
+  'callStage.share.soundOf': '{name}’s sound',
+  'callStage.share.soundNothing': 'Pick a window or a screen first. Dilla’s own call audio is never shared.',
+  'callStage.share.soundOfWindow': 'Others hear what {app} plays. Dilla’s own call audio is never shared.',
+  'callStage.share.soundOfScreen': 'A screen is shared without sound unless you pick an app. Dilla’s own call audio is never shared.',
+  'callStage.share.choose': 'Choose what to share',
+  'callStage.share.shareName': 'Share {name}',
+  'callStage.share.continue': 'Continue',
+  'callStage.share.sharingName': 'Sharing {name}',
+  'callStage.share.stopName': 'Stop sharing {name}',
+  'callStage.share.stoppedName': 'Stopped sharing {name}',
+  // Where the system's own dialog picks the source (the portal): Dilla never learns its name.
+  'callStage.share.yourScreen': 'your screen',
+  'callStage.share.systemTitle': 'Your system picks the window or screen',
+  'callStage.share.systemBody': 'On this desktop the choice is made in the system’s own dialog, which opens next. Set the sound and quality here first.',
+  'callStage.share.systemSound': 'The system does not tell Dilla which window you pick, so choose the app whose sound others hear.',
+  // macOS without Screen Recording: the grid's place says so, with a way there.
+  'callStage.share.openSettings': 'Open System Settings',
+  // The live share's own popover.
+  'callStage.share.yours': 'Your share',
+  'callStage.share.change': 'Change',
+  'callStage.share.atOnce': 'Changes apply at once.',
   // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.
