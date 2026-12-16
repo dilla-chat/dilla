@@ -1177,8 +1177,8 @@ fn add_sound_stays_on_a_narrow_own_share_tile(cx: &mut TestAppContext) {
     );
 }
 
-/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens the application chooser
-/// without choosing the tile.
+/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens "Your share" (share
+/// flow: its sound pills) without choosing the tile.
 #[gpui::test]
 fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
     let mut s = (*state(2)).clone();
@@ -1186,7 +1186,7 @@ fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
     let cx = host(cx, Arc::new(s));
     cx.update(|window, _| window.activate_window());
     redraw(cx);
-    let (tile_add, _) = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
+    let tile_add = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
     let stage = stage_focus(cx);
     cx.update(|window, cx| stage.focus(window, cx));
     let mut reached = false;
@@ -1209,10 +1209,10 @@ fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
         keystroke: gpui::Keystroke::parse("enter").expect("a key"),
     });
     cx.run_until_parked();
-    let id = cx.update(|window, _| voice::wid(window));
-    assert!(
-        cx.update(|_, cx| dilla_desktop::screens::share_picker::apps::is_open(id, cx)),
-        "Enter opens the application chooser"
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "Enter opens Your share, where the sound is chosen"
     );
     assert_eq!(
         area(cx, |ui| ui.focused.clone()),
@@ -2355,79 +2355,326 @@ fn leaving_resets_the_stage(cx: &mut TestAppContext) {
     assert!(!voice::joined(&area(cx, |ui| ui.state.clone()), VOICE));
 }
 
-/// The stream-quality menu opens over the controls with the share options (1080p at 30 by default) and draws.
+// ---- Share flow Task 4: the call bar's share control and "Your share" -------------------------------------------------
+
+/// `state(2)` with this device sharing its screen.
+fn sharing_state() -> Arc<AppState> {
+    let mut s = (*state(2)).clone();
+    s.voice.share.screen = true;
+    Arc::new(s)
+}
+
+/// A wide window (the bar's words show) in a call that shares its screen, with a recording media session.
+fn sharing_host(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    // The panel's grow runs at once (its buttons take presses only once it is open).
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let cx = host(cx, sharing_state());
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        voice::set_test_session(
+            voice::wid(window),
+            Rc::new(voice::session::MediaSession::recording()),
+            cx,
+        );
+    });
+    redraw(cx);
+    redraw(cx);
+    cx
+}
+
+/// The name of the focused node of a fresh frame.
+fn a11y_focused(cx: &mut VisualTestContext) -> Option<String> {
+    a11y_nodes(cx)
+        .into_iter()
+        .find(|(_, _, focused)| *focused)
+        .map(|(n, _, _)| n)
+}
+
+/// Whether the recording session was sent the screen share's stop since the last look.
+fn stopped_screen(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        voice::session_of(voice::wid(window), cx)
+            .expect("a media session")
+            .sent()
+            .iter()
+            .any(|c| {
+                matches!(
+                    c,
+                    voice::session::Command::Share(dilla_media::ShareKind::Screen, false, ..)
+                )
+            })
+    })
+}
+
+/// A key that changes nothing, so the last input was the keyboard (focus is then visible).
+fn keyboard_input(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("f24").expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+}
+
+/// Share flow (While sharing): the label part reads "Sharing {name}"; under the pointer, and with keyboard focus, it
+/// turns red and reads "Stop sharing" without changing its width. Its name is always "Stop sharing {name}".
+#[gpui::test]
+fn the_bar_label_reads_stop_under_the_pointer_and_with_focus_and_keeps_its_width(
+    cx: &mut TestAppContext,
+) {
+    let cx = sharing_host(cx);
+    area(cx, |ui| ui.share_name = Some("Firefox".into()));
+    redraw(cx);
+    let at_rest = cx.debug_bounds("voice-share").expect("the label part");
+    assert!(cx.debug_bounds("voice-share-sharing").is_some());
+    assert!(cx.debug_bounds("voice-share-stop").is_none());
+    assert!(
+        at_rest.size.width >= gpui::px(164.0),
+        "at least 164px wide: {at_rest:?}"
+    );
+    // Under the pointer.
+    cx.simulate_mouse_move(at_rest.center(), None, gpui::Modifiers::none());
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("voice-share-stop").is_some(),
+        "red under the pointer"
+    );
+    assert_eq!(
+        cx.debug_bounds("voice-share"),
+        Some(at_rest),
+        "the same width"
+    );
+    assert!(!stopped_screen(cx), "pointing stops nothing");
+    // Away.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(5.0), gpui::px(5.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    redraw(cx);
+    assert!(cx.debug_bounds("voice-share-stop").is_none());
+    // With keyboard focus.
+    let (label, _) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    cx.update(|window, cx| label.focus(window, cx));
+    keyboard_input(cx);
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("voice-share-stop").is_some(),
+        "red with focus"
+    );
+    assert_eq!(
+        cx.debug_bounds("voice-share"),
+        Some(at_rest),
+        "the same width"
+    );
+    let names = a11y_nodes(cx);
+    assert!(
+        names.iter().any(|(n, _, _)| n == "Stop sharing Firefox"),
+        "its name: {names:?}"
+    );
+}
+
+/// One press on the label stops the share, and opens nothing.
+#[gpui::test]
+fn one_press_on_the_bar_label_stops_the_share_in_the_bar(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    cx.simulate_click(label.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(stopped_screen(cx));
+    assert_eq!(area(cx, |ui| ui.your_share), None, "no popover");
+}
+
+/// The arrow opens "Your share" (320px, above the control with its right edge on the control's) and reports pressed
+/// while it is open; a second press closes it.
+#[gpui::test]
+fn the_arrow_opens_your_share_and_is_pressed_while_open(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+    let panel = cx.debug_bounds("voice-share-menu").expect("Your share");
+    let control = cx.debug_bounds("voice-share-anchor").expect("the control");
+    assert_eq!(panel.size.width, gpui::px(320.0));
+    assert!(
+        (panel.right() - control.right()).abs() < gpui::px(1.0),
+        "right edges: {panel:?} {control:?}"
+    );
+    assert!(panel.bottom() <= control.top(), "above the control");
+    for part in [
+        "voice-share-thumb",
+        "voice-share-change",
+        "voice-share-sound",
+        "voice-share-resolution",
+        "voice-share-fps",
+        "voice-share-stop-all",
+    ] {
+        assert!(cx.debug_bounds(part).is_some(), "{part}");
+    }
+    assert_eq!(
+        toggled_of(cx, "Your share"),
+        Some(gpui::accesskit::Toggled::True),
+        "the arrow is pressed"
+    );
+    assert!(!stopped_screen(cx));
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        None,
+        "a second press closes it"
+    );
+    assert!(cx.debug_bounds("voice-share-menu").is_none());
+}
+
+/// The voice panel's share button, while sharing, opens "Your share" above the panel and never stops the share (an icon
+/// alone cannot say "stop"); a second press closes it.
+#[gpui::test]
+fn the_panel_share_button_opens_your_share_and_does_not_stop(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let button = cx
+        .debug_bounds("voice-dock-share")
+        .expect("the panel's button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert!(!stopped_screen(cx), "the share goes on");
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Panel)
+    );
+    let panel = cx.debug_bounds("voice-share-menu").expect("Your share");
+    // It hangs from the panel's button: its right edge on the button's, kept 12px inside the window's left edge. (Above
+    // it in the shell, where the panel is the sidebar's foot; this host's panel is at the window's top, so it is kept
+    // inside the window under it.)
+    let right = button.right().max(gpui::px(12.0 + 320.0));
+    assert!(
+        (panel.right() - right).abs() < gpui::px(1.0),
+        "hung from the button: {panel:?} {button:?}"
+    );
+    assert!(cx.debug_bounds("voice-share-stop-all").is_some());
+    // A second press closes it (pressed through the button's own handler: here the popover lies over the button).
+    cx.update(|window, cx| voice::press_dock_share(window, cx));
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(!stopped_screen(cx));
+}
+
+/// "Your share" is a dialog: it takes the focus as it opens, Escape closes it, and the focus goes back to the control
+/// that opened it (the bar's arrow, the panel's button).
+#[gpui::test]
+fn your_share_returns_focus_to_its_opener(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    // From the bar's arrow, by the keyboard.
+    let (_, arrow) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    cx.update(|window, cx| arrow.focus(window, cx));
+    redraw(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+    });
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+    assert!(
+        !cx.update(|window, _| arrow.is_focused(window)),
+        "the focus went into Your share"
+    );
+    assert_eq!(a11y_focused(cx).as_deref(), Some("Change"));
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| arrow.is_focused(window)),
+        "back on the arrow"
+    );
+    // From the panel's button.
+    let dock = area(cx, |ui| ui.dock_share_focus().expect("the panel drew"));
+    let button = cx
+        .debug_bounds("voice-dock-share")
+        .expect("the panel's button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Panel)
+    );
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| dock.is_focused(window)),
+        "back on the panel's button"
+    );
+}
+
+/// "Your share" draws the share options (1080p at 30 by default) with the share's sound, its quality, Change and Stop
+/// sharing.
 #[gpui::test]
 fn the_quality_menu_draws_the_share_options(cx: &mut TestAppContext) {
-    let cx = host(cx, state(2));
+    let cx = sharing_host(cx);
     area(cx, |ui| {
         assert_eq!(ui.share_options, dilla_media::ShareOptions::default());
-        ui.share_menu = true;
+        ui.your_share = Some(voice::YourShareAt::Bar);
     });
-    cx.update(|_, cx| cx.refresh_windows());
-    cx.run_until_parked();
+    redraw(cx);
+    redraw(cx);
+    assert!(cx.debug_bounds("voice-share-menu").is_some());
+    let names = a11y_nodes(cx);
+    for name in ["Your share", "1080p", "30", "Stop sharing", "Change"] {
+        assert!(names.iter().any(|(n, _, _)| n == name), "{name}: {names:?}");
+    }
     assert_eq!(voice::frame_stat(1080, 30), "1080p · 30 fps");
 }
 
-/// KDE share picker plan, Task 2 (the old client's VoiceToolbar popover): the share panel opens at the Share button, its
-/// right edge on the button's and its foot 10px over it, not centred on the stage. Before a share it asks no sound
-/// question (the picker's window brings its sound, D21; the portal's pick reopens the panel with the row); while sharing,
-/// the sound row is there wherever application audio is.
+/// KDE share picker plan, Task 2 (the old client's VoiceToolbar popover), share flow: "Your share" hangs at the Share
+/// control, its right edge on the control's and its foot 10px over it. Before a share there is none: Share opens the
+/// dialog, and nothing asks about sound first.
 #[gpui::test]
 fn the_share_panel_opens_at_its_button_without_a_sound_question_first(cx: &mut TestAppContext) {
     let cx = host(cx, state(2));
-    area(cx, |ui| ui.share_menu = true);
-    // The first draw finds the button, the second hangs the panel on it.
+    area(cx, |ui| ui.your_share = Some(voice::YourShareAt::Bar));
     redraw(cx);
     redraw(cx);
-    let panel = cx.debug_bounds("voice-share-menu").expect("the panel");
-    let button = cx
-        .debug_bounds("voice-share-anchor")
-        .expect("the Share control");
     assert!(
-        (panel.right() - button.right()).abs() < gpui::px(1.0),
-        "right edges: panel {:?}, button {:?}",
-        panel.right(),
-        button.right()
-    );
-    assert!(
-        (button.top() - panel.bottom() - gpui::px(10.0)).abs() < gpui::px(1.0),
-        "10px over the button: panel foot {:?}, button top {:?}",
-        panel.bottom(),
-        button.top()
+        cx.debug_bounds("voice-share-menu").is_none(),
+        "no Your share before a share"
     );
     assert!(
         cx.debug_bounds("voice-share-sound").is_none(),
-        "a sound question before the pick"
+        "no sound question"
     );
-
-    let sharing = {
-        let mut s = (*state(2)).clone();
-        s.voice.share.screen = true;
-        Arc::new(s)
-    };
-    // Review m2: the share goes live and the panel opens in the same frame (the portal's pick): the quality chevron
-    // widens the Share control then, and the panel hangs from the new edge after one draw, not one frame late.
+    // The share goes live and the popover opens in the same frame: it hangs from the control's new edge (with its
+    // arrow) after one draw, not one frame late (review m2).
     cx.update(|window, cx| {
         let w = voice::wid(window);
-        voice::sync(w, sharing, None, cx);
-        voice::ui_mut(w, cx).share_menu = true;
+        voice::sync(w, sharing_state(), None, cx);
+        voice::ui_mut(w, cx).your_share = Some(voice::YourShareAt::Bar);
         window.refresh();
     });
     cx.run_until_parked();
-    let panel = cx.debug_bounds("voice-share-menu").expect("the live panel");
+    let panel = cx
+        .debug_bounds("voice-share-menu")
+        .expect("the live popover");
     let button = cx
         .debug_bounds("voice-share-anchor")
-        .expect("the Share control with its chevron");
+        .expect("the Share control with its arrow");
     assert!(
         (panel.right() - button.right()).abs() < gpui::px(1.0),
         "after one draw: panel {:?}, control {:?}",
         panel.right(),
         button.right()
     );
-    assert_eq!(
+    assert!(
+        (button.top() - panel.bottom() - gpui::px(10.0)).abs() < gpui::px(1.0),
+        "10px over the control: panel foot {:?}, control top {:?}",
+        panel.bottom(),
+        button.top()
+    );
+    assert!(
         cx.debug_bounds("voice-share-sound").is_some(),
-        dilla_media::app_audio::supported(),
-        "the live panel's sound row"
+        "its sound pills"
     );
 }
 

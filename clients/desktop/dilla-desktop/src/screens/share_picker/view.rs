@@ -86,7 +86,7 @@ pub fn quality_options(o: ShareOptions, cap: Option<u64>) -> QualityOptions {
 }
 
 /// A sound choice's pill. `own` names the window whose sound [`Sound::Own`] is.
-fn pill(sound: &Sound, own: &str) -> SoundChoice {
+pub(super) fn pill(sound: &Sound, own: &str) -> SoundChoice {
     match sound {
         Sound::Own => SoundChoice::new(
             tf("callStage.share.soundOf", &[("name", &short_label(own))]),

@@ -1364,7 +1364,8 @@ fn primary(cx: &mut TestAppContext, id: gpui::WindowId) -> Option<PrimaryLabel> 
 #[gpui::test]
 fn both_entry_points_open_the_same_dialog(cx: &mut TestAppContext) {
     let (w, id, _, _) = sound_world(cx);
-    let menu = |cx: &mut TestAppContext| cx.read(|cx| voice::ui_of(id, cx).unwrap().share_menu);
+    let menu =
+        |cx: &mut TestAppContext| cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share.is_some());
     for portal in [false, true] {
         cx.update(|cx| share_picker::set_portal(portal, cx));
         for bar in [false, true] {
@@ -1582,6 +1583,226 @@ fn quality_chosen_in_the_dialog_reaches_the_share_and_is_remembered(cx: &mut Tes
         cx.read(|cx| share_picker::picker_of(id, cx).unwrap().options),
         chosen
     );
+}
+
+// ---- Share flow Task 4: stop in one press, change it in "Your share" ---------------------------------------------------
+
+/// Everything `id`'s recording media session was sent since the last look.
+fn sent(cx: &mut TestAppContext, id: gpui::WindowId) -> Vec<voice::session::Command> {
+    cx.read(|cx| voice::session_of(id, cx).expect("a media session").sent())
+}
+
+/// Whether `commands` hold the screen share's stop.
+fn stops_screen(commands: &[voice::session::Command]) -> bool {
+    commands.iter().any(|c| {
+        matches!(
+            c,
+            voice::session::Command::Share(ShareKind::Screen, false, ..)
+        )
+    })
+}
+
+/// `id` shares the window Notes from the dialog, live (the client said so).
+fn share_notes_live(cx: &mut TestAppContext, w: &gpui::WindowHandle<Host>, id: gpui::WindowId) {
+    pick(cx, w, "window:7");
+    cx.run_until_parked();
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    sent(cx, id);
+}
+
+/// The call bar's label while sharing is "Stop sharing": one press stops the share (no dialog, no menu), and a toast says
+/// "Stopped sharing {name}" with the shared source's name; where the system's dialog chose, "your screen".
+#[gpui::test]
+fn one_press_on_the_bar_label_stops_and_toasts(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::toast;
+    let (w, id, _, _) = sound_world(cx);
+    share_notes_live(cx, &w, id);
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().share_name.clone()),
+        Some("Notes".into())
+    );
+    w.update(cx, |_, window, cx| voice::press_bar_share(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(stops_screen(&sent(cx, id)), "one press stops the share");
+    assert!(!cx.read(|cx| share_picker::is_open(id, cx)), "no dialog");
+    assert_eq!(cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share), None);
+    assert_eq!(
+        cx.read(|cx| toast::current_in(id, cx)).as_deref(),
+        Some("Stopped sharing Notes")
+    );
+    assert_eq!(
+        cx.read(|cx| toast::kind_in(id, cx)),
+        Some(toast::ToastKind::Success)
+    );
+    // The system's dialog chose: Dilla never learned the name.
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    cx.update(|cx| voice::share_portal(id, ShareOptions::default(), None, cx));
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().share_name.clone()),
+        None
+    );
+    w.update(cx, |_, window, cx| voice::press_bar_share(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(stops_screen(&sent(cx, id)));
+    assert_eq!(
+        cx.read(|cx| toast::current_in(id, cx)).as_deref(),
+        Some("Stopped sharing your screen")
+    );
+}
+
+/// "Your share"'s Stop sharing stops the share, closes the popover and says so.
+#[gpui::test]
+fn your_share_stop_sharing_stops(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::toast;
+    let (w, id, _, _) = sound_world(cx);
+    share_notes_live(cx, &w, id);
+    w.update(cx, |_, window, cx| {
+        voice::toggle_your_share(voice::YourShareAt::Bar, window, cx)
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share),
+        Some(voice::YourShareAt::Bar)
+    );
+    w.update(cx, |_, window, cx| voice::stop_share(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(stops_screen(&sent(cx, id)));
+    assert_eq!(cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share), None);
+    assert_eq!(
+        cx.read(|cx| toast::current_in(id, cx)).as_deref(),
+        Some("Stopped sharing Notes")
+    );
+}
+
+/// Review focus 1 (and Task 3's M4): "Change" opens the share dialog over a running share; a quality changed there and
+/// then Cancel leave the running share as it was: its quality, its sound, nothing sent to the media.
+#[gpui::test]
+fn change_then_cancel_keeps_the_share_running(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    share_notes_live(cx, &w, id);
+    let ui = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let u = voice::ui_of(id, cx).unwrap();
+            (u.share_options, u.share_sound.clone(), u.share_name.clone())
+        })
+    };
+    let before = ui(cx);
+    w.update(cx, |_, window, cx| {
+        voice::toggle_your_share(voice::YourShareAt::Bar, window, cx)
+    })
+    .unwrap();
+    w.update(cx, |_, window, cx| voice::change_share(window, cx))
+        .unwrap();
+    wait_listed(cx, id);
+    assert!(
+        cx.read(|cx| share_picker::is_open(id, cx)),
+        "Change opens the dialog"
+    );
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share),
+        None,
+        "and Your share closes"
+    );
+    let other = ShareOptions {
+        resolution: ShareResolution::P720,
+        fps: 60,
+    };
+    cx.update(|cx| share_picker::set_quality(id, other, cx));
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    cx.update(|cx| share_picker::select(id, "screen:1".into(), cx));
+    cx.update(|cx| share_picker::choose_sound(id, share_picker::Sound::App(music), cx));
+    cx.update(|cx| share_picker::cancel(id, cx));
+    cx.run_until_parked();
+    assert_eq!(ui(cx), before, "the running share is as it was");
+    assert_eq!(sent(cx, id).len(), 0, "nothing was sent to the media");
+}
+
+/// While sharing, "Your share"'s quality and sound apply at once: the running share goes on at the new quality, and
+/// carries the chosen sound, with no Apply.
+#[gpui::test]
+fn quality_and_sound_changes_apply_at_once_while_live(cx: &mut TestAppContext) {
+    use share_picker::Sound;
+    use voice::session::Command;
+    let (w, id, music, _) = sound_world(cx);
+    open_picker(cx, &w);
+    cx.update(|cx| share_picker::set_tab(id, TileKind::Screen, cx));
+    assert!(share_screen_silently(cx, id));
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    sent(cx, id);
+    w.update(cx, |_, window, cx| {
+        voice::toggle_your_share(voice::YourShareAt::Bar, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| voice::your_share_sounds(id, cx)),
+        (
+            vec![Sound::Off, Sound::AllApps, Sound::App(music.clone())],
+            0
+        ),
+        "a screen's pills, No sound chosen"
+    );
+    let next = ShareOptions {
+        resolution: ShareResolution::P1440,
+        fps: 15,
+    };
+    cx.update(|cx| voice::set_share_quality(id, next, cx));
+    assert_eq!(
+        cx.read(|cx| voice::ui_of(id, cx).unwrap().share_options),
+        next
+    );
+    cx.update(|cx| voice::choose_share_sound(id, Sound::App(music.clone()), cx));
+    let commands = sent(cx, id);
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Command::Quality(o, _) if *o == next)),
+        "the quality reaches the running share"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Command::AppAudio(Some(a), _) if *a == music)),
+        "the sound reaches the running share"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, Command::ShareScreen { .. })),
+        "nothing is started again"
+    );
+    assert_eq!(
+        cx.read(|cx| voice::your_share_sounds(id, cx)).1,
+        2,
+        "the pill shows the choice"
+    );
+    assert!(cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share.is_some()));
+}
+
+/// Task 3's M5: "Your share" closes when the share ends, whoever ended it (here the system: the client says it stopped).
+#[gpui::test]
+fn your_share_closes_when_the_share_ends(cx: &mut TestAppContext) {
+    let (w, id, _, _) = sound_world(cx);
+    share_notes_live(cx, &w, id);
+    for at in [voice::YourShareAt::Bar, voice::YourShareAt::Panel] {
+        w.update(cx, |_, window, cx| voice::toggle_your_share(at, window, cx))
+            .unwrap();
+        assert_eq!(
+            cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share),
+            Some(at)
+        );
+        cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+        assert_eq!(cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share), None);
+        // Not sharing: it does not open.
+        w.update(cx, |_, window, cx| voice::toggle_your_share(at, window, cx))
+            .unwrap();
+        assert_eq!(cx.read(|cx| voice::ui_of(id, cx).unwrap().your_share), None);
+        cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    }
 }
 
 /// Where the system's own dialog picks the source (GNOME and the other portal desktops), the same dialog opens without

@@ -548,17 +548,30 @@ pub fn choose_sound(window: WindowId, sound: Sound, cx: &mut App) {
     refresh(window, cx);
 }
 
+/// A sound choice's pill, as the dialog draws it; `own` names the window whose sound [`Sound::Own`] is ("Your share"
+/// draws the running share's the same way).
+pub fn sound_pill(
+    sound: &Sound,
+    own: &str,
+) -> dilla_desktop_ui::components::sound_pills::SoundChoice {
+    view::pill(sound, own)
+}
+
 /// What `window`'s primary button says now.
 pub fn primary(window: WindowId, cx: &App) -> Option<PrimaryLabel> {
     picker_of(window, cx).map(primary_of)
 }
 
-/// The quality chosen in the dialog: it applies at once, and the window remembers it for its next share.
+/// The quality chosen in the dialog: it applies to the dialog at once, and the window remembers it for its next share.
+/// Opened over a running share ("Your share"'s Change), the running share's quality stays until the dialog shares:
+/// a Cancel leaves it as it was (review focus 1).
 pub fn set_quality(window: WindowId, options: ShareOptions, cx: &mut App) {
     if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
         p.options = options;
     }
-    crate::screens::voice::remember_share_options(window, options, cx);
+    if !crate::screens::voice::sharing_screen(window, cx) {
+        crate::screens::voice::remember_share_options(window, options, cx);
+    }
     refresh(window, cx);
 }
 

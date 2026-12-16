@@ -602,6 +602,7 @@ pub(super) fn draw(
         .child(status_block(state, &status, swap, live, w, window, cx))
         .child(controls(state, live));
     let sound = crate::screens::soundboard::picker::button_info(w, state, cx);
+    let (share_focus, share_bounds) = super::dock_share(w, cx);
     let actions = div()
         .id("voice-dock-actions")
         .debug_selector(|| "voice-dock-actions".to_owned())
@@ -631,9 +632,12 @@ pub(super) fn draw(
                 label: t("voice.shareOn"),
                 on: state.voice.share.screen,
                 live,
+                focus: Some(share_focus),
+                bounds: Some(share_bounds),
                 ..Action::default()
             },
-            |window, cx| super::toggle_share(ShareKind::Screen, window, cx),
+            // Share flow: before a share it opens the share dialog; while sharing it opens "Your share" (it never stops).
+            super::press_dock_share,
         ))
         // The soundboard (soundboard spec, The button): pressed while its picker is open, disabled while deafened, and
         // only in a community call.

@@ -15,6 +15,7 @@ pub mod keys;
 pub mod menu;
 pub mod panel;
 pub mod session;
+mod your_share;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -30,7 +31,7 @@ use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, DeviceId, UserId};
 #[cfg(feature = "test-hooks")]
 use dilla_media::{LocalVideos, RemoteVideos};
-use dilla_media::{ShareKind, ShareOptions, ShareResolution, StreamKey};
+use dilla_media::{ShareKind, ShareOptions, StreamKey};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, Global, ImageSource, InteractiveElement,
     IntoElement, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, WindowId,
@@ -50,6 +51,10 @@ use crate::{tracked, tracked_box};
 
 use session::MediaSession;
 use stage::{refresh_images, repaint_on_video};
+pub use your_share::{
+    YourShareAt, change_share, choose_share_sound, close_your_share, open_your_share,
+    set_share_quality, stop_share, toggle_your_share, your_share_sounds,
+};
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
 const OWN_CODEC: (&str, &str) = ("opus", "48");
@@ -150,6 +155,10 @@ mod m {
     pub const BAR_GLYPH: f32 = 16.0;
     pub const KEYCAP_OPACITY: f32 = 0.6;
     pub const BAR_WORDS_MIN_W: f32 = 1240.0;
+    /// share-stop.html: the live share's label part is at least 164px wide (its "Stop sharing" fits in it), and a long
+    /// name gives way with an ellipsis past 240px.
+    pub const SHARE_LABEL_MIN_W: f32 = 164.0;
+    pub const SHARE_LABEL_MAX_W: f32 = 240.0;
     /// The live share's Stream quality chevron: 30 x 40, 2px after Share (`margin-left: calc(2px - 0.375rem)`), a 14px
     /// glyph, its left edge the 1px ink seam.
     pub const QUALITY_W: f32 = 30.0;
@@ -192,11 +201,6 @@ mod m {
     pub const GRID_GLYPH: f32 = 13.0;
     pub const FULLSCREEN_GLYPH: f32 = 14.0;
     pub const STAT_TOP: f32 = 7.0;
-    /// The stream-quality menu: 320px wide, 72px over the stage's foot (the bar and its gap), 12px in, 8px gaps.
-    pub const MENU_BOTTOM: f32 = 72.0;
-    pub const MENU_W: f32 = 320.0;
-    pub const MENU_PAD: f32 = 12.0;
-    pub const MENU_GAP: f32 = 8.0;
     /// ChannelHeader.css: the bar 20px in on the left and 10px on the right, 10px between title and topic, the 14px
     /// glyph 6px before the name.
     pub const HEADER_LEFT: f32 = 20.0;
@@ -342,16 +346,35 @@ pub struct VoiceUi {
     /// its ring only on `:focus-visible`).
     pub pointer: bool,
     stage_focus: Option<FocusHandle>,
-    /// #37: the Tab stops of Add sound, on the own share tile's caption and in the share panel's sound row.
-    add_sound_focus: Option<(FocusHandle, FocusHandle)>,
+    /// #37: the Tab stop of Add sound on the own share tile's caption.
+    add_sound_focus: Option<FocusHandle>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
     /// Each stream's frame rate, measured over the last second: `(at, frames then, fps)`.
     rates: HashMap<StreamKey, (std::time::Instant, u64, u32)>,
     /// The frame height of each stream whose tile says its frames (every one but the own camera, whose tile says its
     /// codec as the old client's did).
     heights: HashMap<StreamKey, u32>,
-    /// The stream-quality menu (the share button's split half, or the picker before a share) is open.
-    pub share_menu: bool,
+    /// "Your share" (share flow, 2026-12-16): the live share's popover is open, above the call bar's Share control or
+    /// the voice panel's share button. It closes when the share ends.
+    pub your_share: Option<YourShareAt>,
+    /// The control that opened "Your share": the focus goes back to it when it closes.
+    your_share_back: Option<FocusHandle>,
+    /// "Your share"'s first Tab stop (Change): the focus goes there as it opens.
+    your_share_focus: Option<FocusHandle>,
+    /// The applications that play, for a screen share's pills in "Your share"; `None` while they are read.
+    your_share_apps: Option<Vec<dilla_media::app_audio::AppSource>>,
+    /// What the running screen share shows, as the share dialog named it ("Sharing {name}"); `None` where the system's
+    /// own dialog chose ("your screen").
+    pub share_name: Option<gpui::SharedString>,
+    /// The shared window, for a window share: its application's sound can be looked up again from "Your share".
+    share_window: Option<dilla_media::sources::desktop::DesktopSource>,
+    /// The call bar's Share label is under the pointer: it reads "Stop sharing".
+    share_hover: bool,
+    /// The call bar's Share label and its arrow (while sharing): Tab stops "Your share" gives the focus back to.
+    share_bar_focus: Option<(FocusHandle, FocusHandle)>,
+    /// The voice panel's share button: its focus, and its bounds as last drawn ("Your share" hangs above it).
+    dock_share_focus: Option<FocusHandle>,
+    dock_share_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The stream quality the next (or the running) screen share uses.
     pub share_options: ShareOptions,
     /// What the screen share's sound is, and who chose it: the sound section's choice, or the shared window's own.
@@ -1145,9 +1168,19 @@ impl VoiceUi {
         self.stage_focus.clone()
     }
 
-    /// #37: Add sound's focus handles (the own share tile's, the sound row's), once the stage drew.
-    pub fn add_sound_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+    /// #37: Add sound's focus handle (the own share tile's), once the stage drew.
+    pub fn add_sound_focus(&self) -> Option<FocusHandle> {
         self.add_sound_focus.clone()
+    }
+
+    /// The call bar's Share label and its arrow, once the stage drew.
+    pub fn share_bar_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+        self.share_bar_focus.clone()
+    }
+
+    /// The voice panel's share button, once the panel drew.
+    pub fn dock_share_focus(&self) -> Option<FocusHandle> {
+        self.dock_share_focus.clone()
     }
 
     /// Test hook: `image` is the newest frame of `stream`, drawn while this window has no media session.
@@ -1562,6 +1595,10 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         // The share ended: a window's sound goes with it, and a lookup still running is dropped.
         ui.share_sound = std::mem::take(&mut ui.share_sound).ended();
         ui.share_seq += 1;
+    }
+    if !state.voice.share.screen || state.voice.call.phase != CallPhase::In {
+        // However it ended (stopped here, by the system, a portal revoke, the call): "Your share" goes with it.
+        your_share::ended(ui);
     }
     #[cfg(feature = "test-hooks")]
     let state = ui.sim.over(state);
@@ -2796,11 +2833,48 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
 }
 
 /// The call bar's Share: before a share it opens the share dialog, as the voice panel's share button does; while sharing
-/// it stops the share.
+/// (its label reads "Stop sharing" under the pointer and with focus) one press stops the share, with a toast.
 pub fn press_bar_share(window: &mut Window, cx: &mut App) {
-    if ui_of(wid(window), cx).is_some() {
+    if sharing_screen(wid(window), cx) {
+        stop_share(window, cx);
+    } else if ui_of(wid(window), cx).is_some() {
         toggle_share(ShareKind::Screen, window, cx);
     }
+}
+
+/// The voice panel's share button: before a share it opens the share dialog; while sharing it opens "Your share" above
+/// the panel (an icon alone cannot say "stop"), and never stops the share.
+pub fn press_dock_share(window: &mut Window, cx: &mut App) {
+    if sharing_screen(wid(window), cx) {
+        toggle_your_share(YourShareAt::Panel, window, cx);
+    } else {
+        toggle_share(ShareKind::Screen, window, cx);
+    }
+}
+
+/// The voice panel's share button's focus and where its bounds go as it is drawn, made on the first draw.
+fn dock_share(
+    w: WindowId,
+    cx: &mut App,
+) -> (
+    FocusHandle,
+    Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+) {
+    let made = ui_of(w, cx).and_then(|u| u.dock_share_focus.clone());
+    let focus = match made {
+        Some(f) => f,
+        None => {
+            let f = cx.focus_handle().tab_stop(true);
+            ui_mut(w, cx).dock_share_focus = Some(f.clone());
+            f
+        }
+    };
+    (focus, ui_mut(w, cx).dock_share_bounds.clone())
+}
+
+/// Whether `window` shares its screen now.
+pub fn sharing_screen(window: WindowId, cx: &App) -> bool {
+    ui_of(window, cx).is_some_and(|ui| ui.state.voice.share.screen)
 }
 
 /// The quality chosen in the share dialog: `window` remembers it for its next share (in memory, as before).
@@ -2860,6 +2934,9 @@ pub fn share_portal(
     ui.share_seq += 1;
     ui.share_options = options;
     ui.share_sound = sound;
+    // Dilla never learns what the system's dialog shares: it is "your screen".
+    ui.share_name = None;
+    ui.share_window = None;
     session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
 }
 
@@ -2931,6 +3008,8 @@ pub fn share_source(
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
     ui.share_options = options;
+    ui.share_name = Some(source.title.clone().into());
+    ui.share_window = is_window.then(|| source.clone());
     let seq = ui.share_seq;
     ui.share_sound = match chosen {
         Some(chosen) => ShareSound::Person(chosen),
@@ -2951,6 +3030,20 @@ pub fn share_source(
     // while nothing is found and nothing chosen, the lookup runs again every `SOUND_RETRY` for `SOUND_RETRY_FOR`, then
     // every `SOUND_RETRY_LATE` for as long as the share runs, and stops with this share, a choice or the call.
     let Some(find) = look_up else { return };
+    look_up_window_sound(window, seq, source, find, false, cx);
+}
+
+/// Looks up the application the shared window `source` of share `seq` plays, off the UI thread, while nothing is found or
+/// chosen (see [`share_source`]); found, it becomes the share's sound. `again`: "Your share" asked for the window's own
+/// sound after it was switched off, so the session hears it as the person's choice.
+fn look_up_window_sound(
+    window: WindowId,
+    seq: u64,
+    source: dilla_media::sources::desktop::DesktopSource,
+    find: crate::screens::share_picker::apps::WindowSound,
+    again: bool,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let tries = SOUND_RETRY_FOR.as_millis() / SOUND_RETRY.as_millis();
         for attempt in 0u128.. {
@@ -2996,11 +3089,13 @@ pub fn share_source(
                 if attempt > 0 {
                     log::info!("app audio: window sound found after retry");
                 }
-                let session = ui.session.clone();
+                let (session, call) = (ui.session.clone(), ui.state.voice.call.call_id);
                 let ui = ui_mut(window, cx);
                 ui.share_sound = std::mem::take(&mut ui.share_sound).found(Some(app.clone()));
-                if let Some(s) = session {
-                    s.window_sound(seq, Some(app));
+                match session {
+                    Some(s) if again => s.app_audio(Some(app), call),
+                    Some(s) => s.window_sound(seq, Some(app)),
+                    None => {}
                 }
                 crate::screens::share_picker::refresh(window, cx);
             });
@@ -3355,9 +3450,6 @@ fn live_tag() -> Div {
 
 use gpui::prelude::FluentBuilder as _;
 
-/// The gap in a shared screen's application-audio row.
-const AUDIO_APP_GAP: f32 = 10.0;
-
 // ---- the dock -----------------------------------------------------------------------------------------------------
 
 /// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping once one is read, then what this device
@@ -3482,12 +3574,26 @@ pub fn dock(
     } else {
         Vec::new()
     };
+    // "Your share", when the panel's share button opened it, hangs above that button.
+    let yours = live
+        .then(|| {
+            let anchor = ui_of(w, cx)?.dock_share_bounds.get();
+            your_share::popover(
+                w,
+                YourShareAt::Panel,
+                anchor,
+                window.viewport_size().width,
+                cx,
+            )
+        })
+        .flatten();
     Some(
         div()
             .relative()
             .flex()
             .flex_col()
             .children(sounds)
+            .children(yours)
             .child(tracked_box(
                 "voice-dock",
                 dilla_desktop_ui::motion::clipped_height(region, frame.height).w_full(),
@@ -4027,11 +4133,8 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         ui_mut(w, cx).stage_focus = Some(handle);
     }
     if ui_of(w, cx)?.add_sound_focus.is_none() {
-        let handles = (
-            cx.focus_handle().tab_stop(true),
-            cx.focus_handle().tab_stop(true),
-        );
-        ui_mut(w, cx).add_sound_focus = Some(handles);
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).add_sound_focus = Some(handle);
     }
     let images = refresh_images(window, cx);
     let stats: HashMap<StreamKey, (u32, u32)> = ui_of(w, cx)
@@ -4043,14 +4146,10 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         })
         .unwrap_or_default();
     let viewport_w = window.viewport_size().width;
-    let menu = ui_of(w, cx).and_then(|ui| share_menu(ui, viewport_w));
-    let share_anchor = ui_of(w, cx)?.share_anchor.clone();
+    let anchor = ui_of(w, cx)?.share_anchor.get();
+    let menu = your_share::popover(w, YourShareAt::Bar, anchor, viewport_w, cx);
     let sound = screen_sound_of(w, cx);
-    let own_hint = own_sound_hint(w, cx).zip(
-        ui_of(w, cx)
-            .and_then(|u| u.add_sound_focus.as_ref())
-            .map(|(tile, _)| tile.clone()),
-    );
+    let own_hint = own_sound_hint(w, cx).zip(ui_of(w, cx).and_then(|u| u.add_sound_focus.clone()));
     let person_menu = menu::person_menu(w, channel, menu::Origin::Stage, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
@@ -4311,6 +4410,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let title = stage_title(channel, IconName::Volume2, topic);
     let n = keys.len();
     let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
+    let share_control = share_control(w, wide, window, cx);
     let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
@@ -4369,7 +4469,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 .child(body),
         )
         .when(in_call, |d| {
-            d.child(call_bar(&state, channel, wide, share_anchor.clone()))
+            d.child(call_bar(&state, channel, wide, share_control))
         })
         .children(menu)
         .children(person_menu)
@@ -4449,9 +4549,9 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
             }
         }
         "escape" => {
-            // Back to the grid is the person's choice too; an Escape that only closes the share menu is none.
+            // Back to the grid is the person's choice too; an Escape that only closes "Your share" is none.
             ui.user_focused |= ui.focused.take().is_some();
-            ui.share_menu = false;
+            ui.your_share = None;
         }
         _ => {}
     }
@@ -6062,6 +6162,24 @@ fn bar_control(
     wide: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    tracked_box(
+        id,
+        bar_button(id, glyph, word, keycap, tint, toggle, wide)
+            .tab_index(0)
+            .on_click(on_click),
+    )
+}
+
+/// [`bar_control`]'s button, without its Tab stop and its press.
+fn bar_button(
+    id: &'static str,
+    glyph: IconName,
+    word: &str,
+    keycap: Option<&'static str>,
+    tint: Tint,
+    toggle: Option<(bool, bool)>,
+    wide: bool,
+) -> gpui::Stateful<Div> {
     let (fg, bg, edge) = match tint {
         Tint::Idle => (color::FG, color::SURFACE_TILE, Some(color::HAIRLINE_2)),
         Tint::Danger => (
@@ -6075,10 +6193,9 @@ fn bar_control(
     let leave = tint == Tint::Leave;
     let words = wide || leave;
     let opening = toggle.is_some_and(|(_, opening)| opening);
-    let button = div()
+    div()
         .id(id)
         .a11y(Role::Button, word.to_owned())
-        .tab_index(0)
         .flex_none()
         .h(px(m::BAR_BUTTON_H))
         .min_w(px(m::BAR_BUTTON_MIN_W))
@@ -6135,20 +6252,13 @@ fn bar_control(
                 },
             )))
         })
-        .on_click(on_click);
-    tracked_box(id, button)
 }
 
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
 /// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
-/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). The share
-/// control's bounds go to `share_anchor` as it is drawn: the share panel hangs from them ([`share_menu`]).
-fn call_bar(
-    state: &AppState,
-    channel: &Channel,
-    wide: bool,
-    share_anchor: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-) -> AnyElement {
+/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). `share` is the Share
+/// control ([`share_control`]).
+fn call_bar(state: &AppState, channel: &Channel, wide: bool, share: AnyElement) -> AnyElement {
     let v = &state.voice;
     let muted = v.self_mute || v.self_deaf;
     // Task 14: a moderator's server mute or deafen locks the microphone or the speaker: the button says so, in place of
@@ -6195,88 +6305,6 @@ fn call_bar(
             )
             .ellipsis(),
         );
-    let sharing = v.share.screen;
-    let share = div()
-        .debug_selector(|| "voice-share-anchor".to_owned())
-        .relative()
-        .flex()
-        .items_center()
-        .child(
-            gpui::canvas(
-                move |b, window, _| {
-                    // Review m2: the control changed (the chevron came with a share going live in the same frame as the
-                    // panel opening): the next frame hangs the panel from where the control is now.
-                    if share_anchor.replace(Some(b)) != Some(b) {
-                        window.request_animation_frame();
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child(bar_control(
-            "voice-share",
-            IconName::MonitorUp,
-            t(if sharing {
-                "callStage.bar.stopShare"
-            } else {
-                "callStage.bar.share"
-            }),
-            None,
-            if sharing { Tint::Accent } else { Tint::Idle },
-            None,
-            wide,
-            // CallControls.tsx: before a share Share opens the share dialog; while sharing it stops the share.
-            |_, window, cx| press_bar_share(window, cx),
-        ))
-        .when(sharing, |d| {
-            d.child(tracked_box(
-                "voice-share-quality",
-                div()
-                    .id("voice-share-quality-b")
-                    .a11y(Role::Button, t("callStage.share.quality"))
-                    .tab_index(0)
-                    .w(px(m::QUALITY_W))
-                    .h(px(m::BAR_BUTTON_H))
-                    .ml(px(m::QUALITY_SEAM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(color::ACCENT)
-                    .border_1()
-                    .border_color(color::ACCENT)
-                    .rounded_r(radius::SEG)
-                    .relative()
-                    // The left edge is the 0.25 ink seam (`border-left-color: var(--accent-split)`).
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(m::SEAM))
-                            .bg(color::ACCENT_SPLIT),
-                    )
-                    .cursor_pointer()
-                    .focus_visible(|s| s.shadow(focus_ring()))
-                    .child(
-                        Icon::new(IconName::ChevronUp)
-                            .size(px(m::QUALITY_GLYPH))
-                            .color(color::ACCENT_INK),
-                    )
-                    .on_click(|_, window, cx| {
-                        let w = wid(window);
-                        if ui_of(w, cx).is_some() {
-                            let ui = ui_mut(w, cx);
-                            ui.share_menu = !ui.share_menu;
-                            window.refresh();
-                        }
-                    }),
-            ))
-        });
     div()
         .id("voice-call-bar")
         .landmark(Role::Region, t("voice.controls.region"))
@@ -6360,149 +6388,229 @@ fn call_bar(
         .into_any_element()
 }
 
+/// The call bar's Share control (share flow, 2026-12-16; share-stop.html). Before a share: Share, which opens the share
+/// dialog. While sharing, two parts on `--accent`: the label "Sharing {name}", which under the pointer or with keyboard
+/// focus turns `--danger` and reads "Stop sharing" (over [`motion::PRESS`], keeping its width so nothing in the bar
+/// moves) and stops the share in one press, its name and tooltip always "Stop sharing {name}"; and the arrow, which
+/// opens "Your share" and reports pressed while it is open. The control's bounds go to `share_anchor` as it is drawn:
+/// "Your share" hangs from them.
+///
+/// [`motion::PRESS`]: dilla_desktop_ui::tokens::motion::PRESS
+fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    if ui_of(w, cx).is_some_and(|u| u.share_bar_focus.is_none()) {
+        let handles = (
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        );
+        ui_mut(w, cx).share_bar_focus = Some(handles);
+    }
+    let Some(ui) = ui_of(w, cx) else {
+        return div().into_any_element();
+    };
+    let Some((label_focus, arrow_focus)) = ui.share_bar_focus.clone() else {
+        return div().into_any_element();
+    };
+    let sharing = ui.state.voice.share.screen;
+    let share_anchor = ui.share_anchor.clone();
+    let open = ui.your_share == Some(YourShareAt::Bar);
+    // `:hover` or `:focus-visible`: the pointer, or the keyboard's focus (a press's focus is not a keyboard's).
+    let stop = sharing
+        && (ui.share_hover || (label_focus.is_focused(window) && window.last_input_was_keyboard()));
+    let name = your_share::share_name_of(ui);
+    let label = if sharing {
+        share_label(&name, stop, wide, &label_focus, cx)
+    } else {
+        tracked_box(
+            "voice-share",
+            bar_button(
+                "voice-share",
+                IconName::MonitorUp,
+                t("callStage.bar.share"),
+                None,
+                Tint::Idle,
+                None,
+                wide,
+            )
+            .track_focus(&label_focus)
+            .on_click(|_, window, cx| press_bar_share(window, cx)),
+        )
+        .into_any_element()
+    };
+    div()
+        .debug_selector(|| "voice-share-anchor".to_owned())
+        .relative()
+        .flex()
+        .items_center()
+        .child(
+            gpui::canvas(
+                move |b, window, _| {
+                    // Review m2: the control changed (the arrow came with a share going live in the same frame as the
+                    // popover opening): the next frame hangs the popover from where the control is now.
+                    if share_anchor.replace(Some(b)) != Some(b) {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .child(label)
+        .when(sharing, |d| {
+            d.child(tracked_box(
+                "voice-share-quality",
+                div()
+                    .id("voice-share-quality-b")
+                    .a11y(Role::Button, t("callStage.share.yours"))
+                    .toggled(open)
+                    .track_focus(&arrow_focus)
+                    .w(px(m::QUALITY_W))
+                    .h(px(m::BAR_BUTTON_H))
+                    .ml(px(m::QUALITY_SEAM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(color::ACCENT)
+                    .border_1()
+                    .border_color(color::ACCENT)
+                    .rounded_r(radius::SEG)
+                    .relative()
+                    // The left edge is the 0.25 ink seam (`border-left-color: var(--accent-split)`).
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(m::SEAM))
+                            .bg(color::ACCENT_SPLIT),
+                    )
+                    .cursor_pointer()
+                    .focus_visible(|s| s.shadow(focus_ring()))
+                    // Pressed while "Your share" is open (share-stop.html's ring).
+                    .when(open, |d| d.shadow(focus_ring()))
+                    .child(
+                        Icon::new(IconName::ChevronUp)
+                            .size(px(m::QUALITY_GLYPH))
+                            .color(color::ACCENT_INK),
+                    )
+                    .on_click(|_, window, cx| toggle_your_share(YourShareAt::Bar, window, cx)),
+            ))
+        })
+        .into_any_element()
+}
+
+/// The live share's label part: "Sharing {name}" on `--accent`, or "Stop sharing" on `--danger` while `stop`. Both are
+/// laid out, so the part keeps the width of the wider; the one showing fades in over `motion::PRESS`.
+fn share_label(name: &str, stop: bool, wide: bool, focus: &FocusHandle, cx: &App) -> AnyElement {
+    use dilla_desktop_ui::motion::transition_in;
+    use dilla_desktop_ui::tokens::motion;
+    let stop_name = tf("callStage.share.stopName", &[("name", name)]);
+    let words = |glyph: IconName, word: String, fg: gpui::Hsla| {
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap(px(m::BAR_BUTTON_GAP))
+            .child(
+                div()
+                    .flex_none()
+                    .child(Icon::new(glyph).size(px(m::BAR_GLYPH)).color(fg)),
+            )
+            .when(wide, |d| {
+                d.child(
+                    line(
+                        word,
+                        text::BTN,
+                        dilla_desktop_ui::text::root_line_height(text::BTN),
+                        fg,
+                    )
+                    .weight(font::WEIGHT_LABEL)
+                    .ellipsis(),
+                )
+            })
+    };
+    let sharing = words(
+        IconName::MonitorUp,
+        tf("callStage.share.sharingName", &[("name", name)]),
+        color::ACCENT_INK,
+    )
+    .debug_selector(|| "voice-share-sharing".to_owned());
+    let sharing = if stop {
+        sharing.opacity(0.0).into_any_element()
+    } else {
+        transition_in(sharing, "voice-share-sharing-in", motion::PRESS, cx)
+    };
+    let (bg, w_min) = (
+        if stop { color::DANGER } else { color::ACCENT },
+        if wide {
+            m::SHARE_LABEL_MIN_W
+        } else {
+            m::BAR_BUTTON_MIN_W
+        },
+    );
+    let part = div()
+        .id("voice-share")
+        .a11y(Role::Button, stop_name.clone())
+        .track_focus(focus)
+        .relative()
+        .flex_none()
+        .h(px(m::BAR_BUTTON_H))
+        .min_w(px(w_min))
+        .max_w(px(m::SHARE_LABEL_MAX_W))
+        .px(px(m::BAR_BUTTON_PAD_X))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::SEG)
+        .bg(bg)
+        .border_1()
+        .border_color(bg)
+        .cursor_pointer()
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
+            stop_name,
+            &[],
+        ))
+        .on_hover(move |on, window, cx| {
+            let id = wid(window);
+            if ui_of(id, cx).is_some_and(|u| u.share_hover != *on) {
+                ui_mut(id, cx).share_hover = *on;
+                window.refresh();
+            }
+        })
+        .on_click(|_, window, cx| press_bar_share(window, cx))
+        .child(sharing)
+        .when(stop, |d| {
+            d.child(transition_in(
+                div()
+                    .debug_selector(|| "voice-share-stop".to_owned())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(words(
+                        IconName::X,
+                        t("callStage.bar.stopShare").to_owned(),
+                        color::DANGER_INK,
+                    )),
+                "voice-share-stop-in",
+                motion::PRESS,
+                cx,
+            ))
+        });
+    tracked_box("voice-share", part).into_any_element()
+}
+
 use dilla_desktop_ui::popover::{
     POPOVER_EDGE as SHARE_PANEL_EDGE, corner_above_right as share_panel_corner,
 };
-
-/// The live share's stream-quality menu (resolution and frame rate, with the upload estimate, and the sound row): a
-/// change applies to the running share at once, with no Apply (share flow, 2026-12-16; before a share, quality is set
-/// in the share dialog). It hangs from the Share control ([`share_panel_corner`]).
-fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
-    if !ui.share_menu {
-        return None;
-    }
-    let o = ui.share_options;
-    let sharing = ui.state.voice.share.screen;
-    // The instance's share cap (the call's `CallStarted::max_share_bitrate_bps`): what is sent stays under it.
-    let (mbps, heavy) = o.estimate(share_cap_of(ui));
-    let estimate = tf(
-        if heavy {
-            "callStage.share.estimateHeavy"
-        } else {
-            "callStage.share.estimate"
-        },
-        &[("mbps", &mbps)],
-    );
-    let resolutions: Vec<(&str, &str)> = ShareResolution::ALL
-        .iter()
-        .map(|r| {
-            (
-                r.name(),
-                if *r == ShareResolution::Source {
-                    t("callStage.share.source")
-                } else {
-                    r.name()
-                },
-            )
-        })
-        .collect();
-    let pick = move |next: ShareOptions, window: &mut Window, cx: &mut App| {
-        let w = wid(window);
-        if ui_of(w, cx).is_none() {
-            return;
-        }
-        // Share flow (2026-12-16): a change applies at once; a running share goes on at it, from the same source.
-        let Some(ui) = ui_of(w, cx) else { return };
-        let (session, call, sharing) = (
-            ui.session.clone(),
-            ui.state.voice.call.call_id,
-            ui.state.voice.share.screen,
-        );
-        ui_mut(w, cx).share_options = next;
-        if sharing && let (Some(s), Some(call)) = (session, call) {
-            s.quality(next, call);
-        }
-        window.refresh();
-    };
-    let label = |key: &'static str| line(t(key), text::XS, 14.0, color::FG_2);
-    let panel = div()
-        .id("voice-share-menu")
-        .debug_selector(|| "voice-share-menu".to_owned())
-        .occlude()
-        .w(px(m::MENU_W))
-        .p(px(m::MENU_PAD))
-        .flex()
-        .flex_col()
-        .gap(px(m::MENU_GAP))
-        .bg(color::SURFACE_2)
-        .border_1()
-        .border_color(color::LINE_STRONG)
-        .rounded(radius::MENU)
-        .child(
-            line(
-                t(if sharing {
-                    "callStage.share.titleSharing"
-                } else {
-                    "callStage.share.title"
-                }),
-                text::UI,
-                line_height(text::UI, 1.3),
-                color::FG,
-            )
-            .weight(font::WEIGHT_LABEL),
-        )
-        .child(label("callStage.share.resolution"))
-        .child(
-            dilla_desktop_ui::components::segmented::Segmented::new(
-                "voice-share-resolution",
-                &resolutions,
-                o.resolution.name(),
-            )
-            .on_change(move |v, window, cx| {
-                if let Some(resolution) = ShareResolution::from_name(v) {
-                    pick(ShareOptions { resolution, ..o }, window, cx);
-                }
-            }),
-        )
-        .child(label("callStage.share.frameRate"))
-        .child(
-            dilla_desktop_ui::components::segmented::Segmented::new(
-                "voice-share-fps",
-                &[("15", "15"), ("30", "30"), ("60", "60")],
-                o.fps.to_string(),
-            )
-            .on_change(move |v, window, cx| {
-                if let Ok(fps) = v.parse() {
-                    pick(ShareOptions { fps, ..o }, window, cx);
-                }
-            }),
-        )
-        .when(sharing, |d| {
-            d.when_some(sound_row(ui), |d, row| d.child(row))
-        })
-        .child(line(
-            estimate,
-            text::XS,
-            14.0,
-            if heavy { color::WARN } else { color::FG_3 },
-        ));
-    let Some(control) = ui.share_anchor.get() else {
-        // The Share control was not drawn yet: over the controls' middle until the next draw finds it.
-        return Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(m::MENU_BOTTOM))
-                .flex()
-                .justify_center()
-                .child(panel)
-                .into_any_element(),
-        );
-    };
-    let corner = share_panel_corner(control, viewport_w, px(m::MENU_W));
-    Some(
-        deferred(
-            anchored()
-                .anchor(gpui::Anchor::BottomRight)
-                .position(corner)
-                .snap_to_window_with_margin(px(SHARE_PANEL_EDGE))
-                .child(panel),
-        )
-        .with_priority(1)
-        .into_any_element(),
-    )
-}
 
 /// Tests: [`own_sound_hint`], what `window`'s own share tile says of its sound.
 #[cfg(feature = "test-hooks")]
@@ -6623,8 +6731,9 @@ fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement>
 /// first (to their ellipsis) and "Your screen" gives way only after them.
 const HINT_WORDS_SHRINK: f32 = 1000.0;
 
-/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens the application
-/// chooser (and nothing under it: the tile's own press focuses it).
+/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens "Your share" (share
+/// flow: its sound pills), which gives the focus back here when it closes (and nothing under it: the tile's own press
+/// focuses it).
 fn add_sound_button(
     id: &'static str,
     focus: &FocusHandle,
@@ -6641,116 +6750,17 @@ fn add_sound_button(
             .rounded(radius::SM)
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
-            .on_click(|_, window, cx| {
-                cx.stop_propagation();
-                crate::screens::share_picker::apps::open(window, cx);
-                window.refresh();
+            .on_click({
+                let back = focus.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    open_your_share(YourShareAt::Bar, Some(back.clone()), window, cx);
+                }
             })
             .child(
                 line(t("callStage.share.addSound"), size, line_h, color::ACCENT)
                     .weight(font::WEIGHT_LABEL),
             ),
-    )
-}
-
-/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
-/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
-/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+); #37:
-/// a live share without sound says "Sharing without sound" with Add sound there, and elsewhere only the "can't" line.
-fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
-    let supported = crate::screens::share_picker::apps::available_now();
-    let sharing = ui.state.voice.share.screen;
-    let shown = shown_sound(ui);
-    // #37: a live share that sends no sound says so here too.
-    let hint = sound_hint(supported, sharing, shown.as_ref());
-    if !supported {
-        // No application audio here: only the line, with no action.
-        return hint.map(|_| {
-            div()
-                .debug_selector(|| "voice-share-sound".to_owned())
-                .child(line(
-                    t("callStage.share.soundUnsupported"),
-                    text::META,
-                    line_height(text::META, 1.35),
-                    color::WARN,
-                ))
-                .into_any_element()
-        });
-    }
-    let on = shown.is_some();
-    let (note, note_color) = match (&shown, hint) {
-        // A whole screen's sound (every application's but Dilla's): on, and what is left out.
-        (Some(app), _) if app.is_all_but_own() => {
-            (t("callStage.share.audioAppNote").to_owned(), color::FG_3)
-        }
-        (Some(app), _) => (
-            tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
-            color::FG_3,
-        ),
-        (None, Some(_)) => (t("callStage.share.noSound").to_owned(), color::WARN),
-        (None, None) => (t("callStage.share.audioAppNote").to_owned(), color::FG_3),
-    };
-    let note = div()
-        .flex()
-        .items_center()
-        .gap(px(AUDIO_APP_GAP))
-        .child(line(
-            note,
-            text::META,
-            line_height(text::META, 1.35),
-            note_color,
-        ))
-        .when_some(
-            ui.add_sound_focus
-                .as_ref()
-                .filter(|_| hint == Some(SoundHint::AddSound)),
-            |d, (_, focus)| {
-                d.child(add_sound_button(
-                    "voice-share-add-sound",
-                    focus,
-                    text::META,
-                    line_height(text::META, 1.35),
-                ))
-            },
-        );
-    Some(
-        div()
-            .debug_selector(|| "voice-share-sound".to_owned())
-            .flex()
-            .items_center()
-            .gap(px(AUDIO_APP_GAP))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(line(
-                        t("callStage.share.audioApp"),
-                        text::UI,
-                        line_height(text::UI, 1.35),
-                        color::FG,
-                    ))
-                    .child(note),
-            )
-            .child(
-                dilla_desktop_ui::components::toggle::Toggle::new(
-                    "voice-share-audio",
-                    t("callStage.share.audioApp"),
-                    on,
-                )
-                .show_label(false)
-                .on_change(|next, window, cx| {
-                    let w = wid(window);
-                    if next {
-                        crate::screens::share_picker::apps::open(window, cx);
-                    } else {
-                        set_share_app(w, None, cx);
-                    }
-                    window.refresh();
-                }),
-            )
-            .into_any_element(),
     )
 }
 

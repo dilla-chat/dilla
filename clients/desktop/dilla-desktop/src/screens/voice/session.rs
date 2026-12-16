@@ -1186,6 +1186,17 @@ impl MediaSession {
         starts
     }
 
+    /// Test hook: every command a recording session was sent since the last look (or [`MediaSession::screen_starts`]),
+    /// in order.
+    #[cfg(feature = "test-hooks")]
+    pub fn sent(&self) -> Vec<Command> {
+        let Some(rx) = &self.recorded else {
+            return Vec::new();
+        };
+        let mut rx = rx.lock().unwrap_or_else(|p| p.into_inner());
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
     /// The window's call ended: no share start kept from before runs any more ([`Command::Forget`]).
     pub fn forget_kept(&self) {
         self.send(Command::Forget);

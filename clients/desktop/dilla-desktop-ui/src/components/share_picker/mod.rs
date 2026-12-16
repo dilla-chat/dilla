@@ -1111,6 +1111,114 @@ mod tests {
         assert_eq!(grid_next("down", 0, 0, 3), None);
     }
 
+    /// Share flow Task 3's M2: Escape (from the quality button or inside the popover) and a press outside the popover
+    /// close it, keep the dialog open, and give the focus back to "Stream quality".
+    #[gpui::test]
+    fn the_quality_popover_closes_by_escape_or_an_outside_press(cx: &mut gpui::TestAppContext) {
+        use super::super::quality_popover::{QualityOptions, quality_popover};
+        use std::cell::{Cell, RefCell};
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(id, _)| *id == u.focus)
+                    .and_then(|(_, n)| n.label().map(str::to_owned))
+            })
+        };
+        let options = || QualityOptions {
+            name: "Stream quality".into(),
+            resolution_label: "Resolution".into(),
+            frame_rate_label: "Frame rate".into(),
+            resolutions: ["720p", "1080p"].map(|r| (r.into(), r.into())).to_vec(),
+            resolution: "1080p".into(),
+            frame_rates: vec![15, 30],
+            frame_rate: 30,
+            estimate: "About 4 Mb/s up".into(),
+            heavy: false,
+        };
+        // (how it is dismissed)
+        for how in ["escape on the button", "escape inside", "outside press"] {
+            let open = Rc::new(Cell::new(true));
+            let cancelled = Rc::new(RefCell::new(0));
+            let (shown, cancels) = (open.clone(), cancelled.clone());
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let (shown, cancels) = (shown.clone(), cancels.clone());
+                Host(Box::new(move || {
+                    let (toggle, dismiss, cancels) =
+                        (shown.clone(), shown.clone(), cancels.clone());
+                    let mut l = labels();
+                    l.title = "Share your screen".into();
+                    l.quality = Some(
+                        QualityButton::new("quality", "1080p · 30 fps", "Stream quality")
+                            .expanded(shown.get())
+                            .on_click(move |_, _, _| toggle.set(!toggle.get())),
+                    );
+                    SharePicker::new("share", l)
+                        .quality_popover(shown.get().then(|| {
+                            div()
+                                .debug_selector(|| "popover".to_owned())
+                                .child(quality_popover("q", options(), |_, _, _| {}))
+                                .into_any_element()
+                        }))
+                        .on_quality_dismiss(move |_, _| dismiss.set(false))
+                        .on_cancel(move |_, _| *cancels.borrow_mut() += 1)
+                        .into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            match how {
+                "outside press" => {
+                    // Inside the dialog, outside the popover and its button: the dialog's top-left corner.
+                    let panel = vcx.debug_bounds("dialog-panel").expect("the dialog");
+                    let at = panel.origin + gpui::point(px(8.0), px(8.0));
+                    vcx.simulate_click(at, gpui::Modifiers::none());
+                }
+                "escape inside" => {
+                    // A press on the first resolution segment (14px in, under the 14px heading and its 10px gap)
+                    // focuses it.
+                    let pop = vcx.debug_bounds("popover").expect("the popover");
+                    let at = pop.origin + gpui::point(px(30.0), px(52.0));
+                    vcx.simulate_click(at, gpui::Modifiers::none());
+                    assert!(open.get(), "a press inside keeps it open");
+                    assert_ne!(focused(vcx).as_deref(), Some("Stream quality"));
+                    vcx.simulate_keystrokes("escape");
+                }
+                _ => {
+                    for _ in 0..30 {
+                        if focused(vcx).as_deref() == Some("Stream quality") {
+                            break;
+                        }
+                        vcx.update(|window, cx| window.focus_next(cx));
+                    }
+                    assert_eq!(focused(vcx).as_deref(), Some("Stream quality"), "{how}");
+                    vcx.simulate_keystrokes("escape");
+                }
+            }
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            assert!(!open.get(), "{how}: the popover closed");
+            assert_eq!(*cancelled.borrow(), 0, "{how}: the dialog stays");
+            assert_eq!(
+                focused(vcx).as_deref(),
+                Some("Stream quality"),
+                "{how}: focus back"
+            );
+        }
+    }
+
     /// A thumbnail follows its box's rounded corners (radius `md` inside its 1px border).
     #[gpui::test]
     fn a_thumbnail_follows_its_rounded_corners(cx: &mut gpui::TestAppContext) {
