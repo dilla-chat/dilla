@@ -1288,24 +1288,25 @@ download carry binary bodies above a frame. The reference list (`GET …/assets?
 assets-group route are socket routes, as every list the app reads with its socket up. Bodies are raw
 octets as in § Blobs.
 
-The **asset kind** is shared with the asset records of `04`: `0` is a sound and `1` a server icon
-(wire 9). Kind `2`, a profile picture, is user-authored and lives in the user avatar references
-(§ Accounts and devices), not here. Every other kind, `2` included, is `400 E_INVALID_REQUEST` on every
-route that names a kind. Caps and the add and remove permission are per kind, in one table, so a later
+The **asset kind** is shared with the asset records of `04`: `0` is a sound, `1` a server icon
+(wire 9) and `3` a custom emoji (wire 10). Kind `2`, a profile picture, is user-authored and lives
+in the user avatar references (§ Accounts and devices), not here. Every other kind, `2` included,
+is `400 E_INVALID_REQUEST` on every route that names a kind. Caps and the add and remove permission are per kind, in one table, so a later
 kind adds a row, not a route:
 
 | kind | stored ciphertext | live references per community | add and remove |
 |---|---|---|---|
 | 0 sound | at most 2 097 152 bytes | 48 | `manage_sounds` |
 | 1 server icon | at most 3 145 728 bytes | 2 (the current icon and the one replacing it) | `manage_community` |
+| 3 custom emoji | at most 262 144 bytes | 250 | `manage_community` (add; remove: only `manage_community`, not the uploader) |
 
 | Method and path | Request | Response | Permission |
 |---|---|---|---|
-| `PUT /v1/communities/{id}/assets/{blob_id}?kind=0\|1` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over the kind's cap; `409 E_ASSET_LIMIT` at the kind's count cap; `422 E_INVALID_REQUEST` on a hash mismatch | kind 0: `manage_sounds`, kind 1: `manage_community`; and not under a timeout |
+| `PUT /v1/communities/{id}/assets/{blob_id}?kind=0\|1\|3` | the ciphertext | `201 [blob_id(bstr32), size(uint)]` new, `200` already present; `413 E_TOO_LARGE` over the kind's cap; `409 E_ASSET_LIMIT` at the kind's count cap; `422 E_INVALID_REQUEST` on a hash mismatch | kind 0: `manage_sounds`, kinds 1 and 3: `manage_community`; and not under a timeout |
 | `POST /v1/communities/{id}/assets/{blob_id}/confirm` | — | `204` | the uploading user, not under a timeout |
 | `GET /v1/communities/{id}/assets/{blob_id}` | — | `200` the ciphertext, `206` for `Range` | community membership, not a Bot |
 | `HEAD /v1/communities/{id}/assets/{blob_id}` | — | as `GET`, no body | community membership, not a Bot |
-| `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or the kind's bit (kind 0: `manage_sounds`, kind 1: `manage_community`); either way not under a timeout |
+| `DELETE /v1/communities/{id}/assets/{blob_id}` | — | `204`, also when already gone | the uploading user, or the kind's bit (kind 0: `manage_sounds`, kind 1: `manage_community`); kind 3: `manage_community` only; either way not under a timeout |
 | `GET /v1/communities/{id}/assets?kind=0` | — | `200 [[blob_id(bstr32), uploader_user(bstr16), uploader_device(bstr16), created_ts(uint), size(uint), confirmed(uint)]]`, sorted by `created_ts` then `blob_id` | community membership, not a Bot |
 | `GET /v1/communities/{id}/assets-group` | — | `200 [group_id(bstr16)\|null]`: the community's open `assets` group, or `null` when it has none | community membership, not a Bot |
 
@@ -1321,6 +1322,12 @@ unless stated here:
   references, pending or confirmed, so an icon can be replaced without first removing the old one; the
   third `PUT` is `409 E_ASSET_LIMIT`. Adding one needs `manage_community`, and every accepted delete
   writes the audit row `community.icon`. Everything else below holds for icons as for sounds.
+- **Kind 3, custom emoji** (wire 10). A ciphertext of at most 262 144 bytes and at most **250** live
+  references, pending or confirmed (at most 64 MB per community); the 251st `PUT` is
+  `409 E_ASSET_LIMIT`. Adding one needs `manage_community`, and **only `manage_community` removes
+  one**: an uploader who has lost the bit cannot delete their own (`403 E_FORBIDDEN`). Every
+  accepted delete writes the audit row `community.emoji`. The list is `GET …/assets?kind=3`.
+  Everything else below holds for emoji as for sounds.
 - **Timeouts.** A member under a timeout cannot add or remove sounds: `PUT`, confirm and `DELETE`
   answer `403 E_FORBIDDEN`, as class 5 does (`02` § Upload class). Reading stays open to them.
   Server mute and deafen are voice penalties: they gate plays, not adds or removes.

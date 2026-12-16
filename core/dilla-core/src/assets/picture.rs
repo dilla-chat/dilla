@@ -107,11 +107,22 @@ impl PictureMeta {
         } else {
             STILL_SIDE
         };
+        self.check_within(size, side, MAX_PICTURE_STORED)
+    }
+
+    /// The picture rules under a kind's own bounds: both sides in `1..=side`, and the stored bytes
+    /// (`size` and the 16-byte tag) at most `max_stored`. A custom emoji (kind 3) uses 128 and
+    /// 262 144 for stills and animations alike.
+    pub(super) fn check_within(
+        &self,
+        size: u64,
+        side: u16,
+        max_stored: usize,
+    ) -> Result<(), AssetError> {
         let parts_ok = |p: Part| p.len > 0 && p.end() <= size;
         // The record's `size` is its owner's word: past the cap every picture is prepared under, no client would ever
         // fetch it, so the record is refused where it arrives.
-        let fits =
-            size.saturating_add(crate::attachment::TAG_LEN as u64) <= MAX_PICTURE_STORED as u64;
+        let fits = size.saturating_add(crate::attachment::TAG_LEN as u64) <= max_stored as u64;
         let ok = fits
             && self.animated == (self.mime == PictureMime::Gif)
             && self.still.is_some() == self.animated
@@ -214,7 +225,7 @@ pub fn record_verifies_in(scope: &AssetScope, r: &AssetRecord, dsk_pub: &[u8; 32
 }
 
 /// `AES-256-GCM(key, nonce, aad)` over a picture's plaintext (its parts back to back): the
-/// ciphertext followed by its 16-byte tag. `aad` is `AAD_AVATAR` or `AAD_ICON`.
+/// ciphertext followed by its 16-byte tag. `aad` is `AAD_AVATAR`, `AAD_ICON` or `AAD_EMOJI`.
 pub fn seal_picture(aad: &[u8], key: &[u8; 32], nonce: &[u8; 12], plain: &[u8]) -> Vec<u8> {
     crate::attachment::seal(key, nonce, aad, plain)
 }
@@ -701,7 +712,8 @@ mod tests {
             decode_op(&remove(0, Some([7; 16]))),
             Err(AssetError::Structure)
         );
-        for kind in [0, 1] {
+        // Wire 10: a custom emoji's (kind 3) remove names no user either.
+        for kind in [0, 1, 3] {
             let op = AssetOp::Remove {
                 asset_id: [1; 16],
                 kind,
@@ -711,7 +723,7 @@ mod tests {
         }
         let unknown = AssetOp::Remove {
             asset_id: [1; 16],
-            kind: 3,
+            kind: 4,
             user: None,
         };
         assert_eq!(decode_op(&encode_op(&unknown)), Err(AssetError::Kind));

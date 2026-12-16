@@ -16,7 +16,7 @@ func TestSessionNegotiationSelectsHighestCommonVersionsPerLayer(t *testing.T) {
 	h, deps := newTestAPI(t)
 	_, _, token := seedAPISession(t, deps)
 	body, err := cborx.Marshal([]any{
-		[]any{uint64(9), uint64(8)},
+		[]any{uint64(10), uint64(9)},
 		[]any{uint64(2), uint64(1)},
 		[]any{uint64(1)},
 	})
@@ -31,14 +31,14 @@ func TestSessionNegotiationSelectsHighestCommonVersionsPerLayer(t *testing.T) {
 	if err := cborx.Unmarshal(rec.Body.Bytes(), &selected); err != nil {
 		t.Fatal(err)
 	}
-	if len(selected) != 3 || selected[0] != 9 || selected[1] != 1 || selected[2] != 1 {
-		t.Fatalf("selected versions = %v, want [9 1 1]", selected)
+	if len(selected) != 3 || selected[0] != 10 || selected[1] != 1 || selected[2] != 1 {
+		t.Fatalf("selected versions = %v, want [10 1 1]", selected)
 	}
 }
 
-// Wire 9 is the only wire (profile pictures and server icons; before it, wire 8's group kind 4).
+// Wire 10 is the only wire (custom server emoji and token reactions; before it, wire 9's asset kinds 1 and 2).
 // A client still offering wire 6 is told to update (426 E_UPGRADE_REQUIRED), its stored selection is
-// left alone, and wire 9 is then selected.
+// left alone, and wire 10 is then selected.
 func TestAWireSixClientIsAskedToUpgrade(t *testing.T) {
 	h, deps := newTestAPI(t)
 	_, _, token := seedAPISession(t, deps)
@@ -54,17 +54,17 @@ func TestAWireSixClientIsAskedToUpgrade(t *testing.T) {
 	if s.WireVersion != 0 {
 		t.Fatalf("refused negotiation stored wire %d, want 0", s.WireVersion)
 	}
-	current, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	current, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	rec = postCBORAuth(h, "/v1/sessions/negotiate", current, token)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("wire 9 negotiation = %d %q, want 200", rec.Code, rec.Body.Bytes())
+		t.Fatalf("wire 10 negotiation = %d %q, want 200", rec.Code, rec.Body.Bytes())
 	}
 	var selected []uint64
 	if err := cborx.Unmarshal(rec.Body.Bytes(), &selected); err != nil {
 		t.Fatal(err)
 	}
-	if len(selected) != 3 || selected[0] != 9 || selected[1] != 1 || selected[2] != 1 {
-		t.Fatalf("selected versions = %v, want [9 1 1]", selected)
+	if len(selected) != 3 || selected[0] != 10 || selected[1] != 1 || selected[2] != 1 {
+		t.Fatalf("selected versions = %v, want [10 1 1]", selected)
 	}
 }
 
@@ -85,24 +85,24 @@ func TestNegotiateRefusesWire5WithUpgradeRequired(t *testing.T) {
 	if s.WireVersion != 0 {
 		t.Fatalf("refused negotiation stored wire %d, want 0", s.WireVersion)
 	}
-	current, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	current, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	rec = postCBORAuth(h, "/v1/sessions/negotiate", current, token)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("wire 9 negotiation = %d %q, want 200", rec.Code, rec.Body.Bytes())
+		t.Fatalf("wire 10 negotiation = %d %q, want 200", rec.Code, rec.Body.Bytes())
 	}
 	var selected []uint64
 	if err := cborx.Unmarshal(rec.Body.Bytes(), &selected); err != nil {
 		t.Fatal(err)
 	}
-	if len(selected) != 3 || selected[0] != 9 || selected[1] != 1 || selected[2] != 1 {
-		t.Fatalf("selected versions = %v, want [9 1 1]", selected)
+	if len(selected) != 3 || selected[0] != 10 || selected[1] != 1 || selected[2] != 1 {
+		t.Fatalf("selected versions = %v, want [10 1 1]", selected)
 	}
 }
 
 func TestSessionNegotiationRejectsDuplicateVersionAndLeavesPriorSelectionUntouched(t *testing.T) {
 	h, deps := newTestAPI(t)
 	_, _, token := seedAPISession(t, deps)
-	valid, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	valid, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", valid, token); rec.Code != http.StatusOK {
 		t.Fatalf("initial negotiation = %d, want 200", rec.Code)
 	}
@@ -114,8 +114,8 @@ func TestSessionNegotiationRejectsDuplicateVersionAndLeavesPriorSelectionUntouch
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.WireVersion != 9 || s.E2EEVersion != 1 || s.MediaVersion != 1 {
-		t.Fatalf("stored versions after invalid request = [%d %d %d], want [9 1 1]", s.WireVersion, s.E2EEVersion, s.MediaVersion)
+	if s.WireVersion != 10 || s.E2EEVersion != 1 || s.MediaVersion != 1 {
+		t.Fatalf("stored versions after invalid request = [%d %d %d], want [10 1 1]", s.WireVersion, s.E2EEVersion, s.MediaVersion)
 	}
 }
 
@@ -123,7 +123,7 @@ func TestSessionNegotiationIsBearerScoped(t *testing.T) {
 	h, deps := newTestAPI(t)
 	user, _, tokenA := seedAPISession(t, deps)
 	tokenB := secondSession(t, deps, user)
-	encoded, err := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	encoded, err := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestSessionNegotiationIsBearerScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.WireVersion != 9 || b.WireVersion != 0 {
+	if a.WireVersion != 10 || b.WireVersion != 0 {
 		t.Fatalf("same-device bearer selections = %d and %d, want 8 and 0", a.WireVersion, b.WireVersion)
 	}
 }
@@ -146,7 +146,7 @@ func TestSessionNegotiationIsBearerScoped(t *testing.T) {
 func TestSessionNegotiationRejectsUnsupportedWithoutReplacingSelection(t *testing.T) {
 	h, deps := newTestAPI(t)
 	_, _, token := seedAPISession(t, deps)
-	valid, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	valid, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", valid, token); rec.Code != http.StatusOK {
 		t.Fatalf("initial negotiation = %d, want 200", rec.Code)
 	}
@@ -156,34 +156,34 @@ func TestSessionNegotiationRejectsUnsupportedWithoutReplacingSelection(t *testin
 		t.Fatalf("wire 1 negotiation = %d %q, want 426 E_UPGRADE_REQUIRED", rec.Code, refusalCode(t, rec))
 	}
 	// A wire this instance does not know yet is a plain mismatch: E_VERSION lists what it speaks.
-	newer, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
+	newer, _ := cborx.Marshal([]any{[]any{uint64(11)}, []any{uint64(1)}, []any{uint64(1)}})
 	rec = postCBORAuth(h, "/v1/sessions/negotiate", newer, token)
 	if rec.Code != http.StatusBadRequest || refusalCode(t, rec) != "E_VERSION" {
-		t.Fatalf("wire 10 negotiation = %d %q, want 400 E_VERSION", rec.Code, refusalCode(t, rec))
+		t.Fatalf("wire 11 negotiation = %d %q, want 400 E_VERSION", rec.Code, refusalCode(t, rec))
 	}
-	assertNegotiationVersionError(t, rec, [][]uint64{{9}, {1}, {1}})
+	assertNegotiationVersionError(t, rec, [][]uint64{{10}, {1}, {1}})
 	s, err := deps.Sessions.Resolve(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.WireVersion != 9 {
+	if s.WireVersion != 10 {
 		t.Fatalf("failed negotiation changed selected wire to %d, want 8", s.WireVersion)
 	}
 }
 
 func TestSessionNegotiationUsesTheConfiguredWireOffer(t *testing.T) {
-	h, deps := newTestAPIWired(t, func(d *api.Deps) { d.WireVersions = []uint64{10} })
+	h, deps := newTestAPIWired(t, func(d *api.Deps) { d.WireVersions = []uint64{11} })
 	_, _, token := seedAPISession(t, deps)
-	older, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	older, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", older, token); rec.Code != http.StatusUpgradeRequired {
-		t.Fatalf("wire 9 against a configured wire 10 offer = %d, want 426", rec.Code)
+		t.Fatalf("wire 10 against a configured wire 11 offer = %d, want 426", rec.Code)
 	}
-	unsupported, _ := cborx.Marshal([]any{[]uint64{11}, []uint64{1}, []uint64{1}})
+	unsupported, _ := cborx.Marshal([]any{[]uint64{12}, []uint64{1}, []uint64{1}})
 	refused := postCBORAuth(h, "/v1/sessions/negotiate", unsupported, token)
 	if refused.Code != http.StatusBadRequest {
 		t.Fatalf("unsupported configured offer = %d, want 400", refused.Code)
 	}
-	assertNegotiationVersionError(t, refused, [][]uint64{{10}, {1}, {1}})
+	assertNegotiationVersionError(t, refused, [][]uint64{{11}, {1}, {1}})
 }
 
 func TestSessionNegotiationRequiresThreeNonemptyLists(t *testing.T) {
@@ -208,7 +208,7 @@ func TestSessionNegotiationRequiresThreeNonemptyLists(t *testing.T) {
 func TestDeletingTheBearerSessionDeletesItsNegotiatedSelection(t *testing.T) {
 	h, deps := newTestAPI(t)
 	_, device, token := seedAPISession(t, deps)
-	body, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	body, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", body, token); rec.Code != http.StatusOK {
 		t.Fatalf("negotiate = %d, want 200", rec.Code)
 	}
@@ -269,9 +269,9 @@ func TestBotSessionRoutePreservesEnrollmentAuthAndDefersResourceWireGate(t *test
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("bot route wrapper blocked handler before resource authorization: %d", rec.Code)
 	}
-	body, _ := cborx.Marshal([]any{[]any{uint64(9)}, []any{uint64(1)}, []any{uint64(1)}})
+	body, _ := cborx.Marshal([]any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", body, token); rec.Code != http.StatusOK {
-		t.Fatalf("negotiate wire 9 = %d, want 200", rec.Code)
+		t.Fatalf("negotiate wire 10 = %d, want 200", rec.Code)
 	}
 	if rec := call(); rec.Code != http.StatusNoContent {
 		t.Fatalf("negotiated bot guard = %d, want 204", rec.Code)

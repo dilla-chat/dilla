@@ -483,7 +483,7 @@ func dialGatewayAs(t *testing.T, h *testkit.Harness, name string, user, device i
 		t.Fatalf("%s's first gateway frame is op %d, want hello", name, op)
 	}
 	// Wire version 6, the one the instance offers (Bot v2, dillad.WireVersion).
-	g.write(dialCtx, t, []any{uint64(1), uint64(1), nil, []any{"", uint64(9), uint64(1), uint64(1), uint64(0)}})
+	g.write(dialCtx, t, []any{uint64(1), uint64(1), nil, []any{"", uint64(10), uint64(1), uint64(1), uint64(0)}})
 	for {
 		op, _ := g.read(dialCtx, t)
 		if op == 3 {

@@ -1,3 +1,7 @@
+assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	blob_id
+assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	open
+assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	open under the other aad
+assets	a custom emoji, a 64-byte GIF part then a 32-byte PNG still	stored
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	asset_id
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	dsk_pub
 assets	a decomposed name of 96 raw bytes (23 scalar values after NFC)	record_cbor
@@ -38,16 +42,29 @@ assets	a sound named Tada, the sound blob below	record_cbor
 assets	a sound named Tada, the sound blob below	sig
 assets	a sound named Tada, the sound blob below	signing_bytes
 assets	a sound named Tada, the sound blob below	verify
+assets	a still custom emoji (kind 3) named party_blob	asset_id
+assets	a still custom emoji (kind 3) named party_blob	dsk_pub
+assets	a still custom emoji (kind 3) named party_blob	record_cbor
+assets	a still custom emoji (kind 3) named party_blob	sig
+assets	a still custom emoji (kind 3) named party_blob	signing_bytes
+assets	a still custom emoji (kind 3) named party_blob	verify
 assets	add	cbor
 assets	add	length
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	asset_id
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	dsk_pub
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	record_cbor
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	sig
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	signing_bytes
+assets	an animated custom emoji (kind 3) with a still part, the emoji picture blob	verify
 assets	assets reject: a GIF that says it is not animated	error
+assets	assets reject: a JPEG emoji	error
 assets	assets reject: a name holding a control character	error
 assets	assets reject: a name of 24 scalar values after NFC but 97 raw bytes	error
 assets	assets reject: a name of 25 scalar values	error
 assets	assets reject: a play of v 2	error
 assets	assets reject: a play with a null asset_id	error
 assets	assets reject: a profile-picture remove without a user	error
-assets	assets reject: a record of asset kind 3	error
+assets	assets reject: a record of asset kind 4	error
 assets	assets reject: a record of eleven elements	error
 assets	assets reject: a records answer carrying a sound	error
 assets	assets reject: a records request naming a user twice	error
@@ -62,6 +79,8 @@ assets	assets reject: a sound remove naming a user	error
 assets	assets reject: a stop with an asset_id	error
 assets	assets reject: an animated picture of 129 x 128	error
 assets	assets reject: an asset_id not derived from its community and blob_id	error
+assets	assets reject: an emoji named a	error
+assets	assets reject: an emoji of 129 x 128	error
 assets	assets reject: an empty name	error
 assets	assets reject: an envelope of four elements	error
 assets	assets reject: an icon of 33 bytes	error
@@ -113,6 +132,9 @@ attachment	one byte	stored
 envelope	a message body of 16000 bytes	cbor
 envelope	a message body of 16000 bytes	commitment
 envelope	a message body of 16000 bytes	length
+envelope	a reaction add of a custom emoji token	cbor
+envelope	a reaction add of a custom emoji token	commitment
+envelope	a reaction add of a custom emoji token	length
 envelope	an avatar record carrying a profile-picture remove	cbor
 envelope	an avatar record carrying a profile-picture remove	commitment
 envelope	an avatar record carrying a profile-picture remove	length
@@ -219,7 +241,11 @@ rejects	envelope body over 16000 bytes	validate
 rejects	envelope reject: a history envelope with a reply_to	decode
 rejects	envelope reject: a history opt-in that is neither on nor off	decode
 rejects	envelope reject: a message body one byte over 16000	decode
+rejects	envelope reject: a reaction body of 69 bytes	decode
 rejects	envelope reject: a reaction carrying an attachment	decode
+rejects	envelope reject: a reaction token with a one-byte name	decode
+rejects	envelope reject: a reaction token with upper-case hex	decode
+rejects	envelope reject: a reaction with an empty body	decode
 rejects	envelope reject: an attachment name one byte over 255	decode
 rejects	envelope reject: an attachment of eight elements	decode
 rejects	envelope reject: an avatar record body one byte over 1024	decode

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AAD_ASSET_MLS, AAD_AVATAR, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
-  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, openPicture, openSound, pictureProblem } from './assets.ts';
+import { AAD_ASSET_MLS, AAD_AVATAR, AAD_EMOJI, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, ASSET_ID_CONTEXT, AssetVectorError, SIG_CONTEXT, assetVectors, checkEnvelope, checkPlay, checkRecordAssetId, deriveAssetId, nameProblem,
+  NAME_24_EMOJI, NAME_96_RAW_BYTES, NAME_97_RAW_BYTES, emojiProblem, openPicture, openSound, pictureProblem } from './assets.ts';
 import { decode, encode, type CborValue } from './cbor.ts';
 import { keyFromSeed, verify } from './ed25519.ts';
 import { sha256 } from './hmac.ts';
@@ -49,9 +49,9 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('a record signs the context, the community (empty for kind 2) and the first nine elements', async () => {
-    expect(file.records.length).toBe(5);
-    expect(file.records.map((r) => (decode(fromHex(r.record_cbor)) as CborValue[])[1])).toEqual([0, 0, 0, 1, 2]);
-    expect(file.records.map((r) => r.community_id.length)).toEqual([32, 32, 32, 32, 0]);
+    expect(file.records.length).toBe(7);
+    expect(file.records.map((r) => (decode(fromHex(r.record_cbor)) as CborValue[])[1])).toEqual([0, 0, 0, 1, 2, 3, 3]);
+    expect(file.records.map((r) => r.community_id.length)).toEqual([32, 32, 32, 32, 0, 32, 32]);
     for (const r of file.records) {
       const rec = decode(fromHex(r.record_cbor)) as CborValue[];
       expect(rec.length, r.name).toBe(10);
@@ -109,16 +109,16 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   });
 
   it('a picture blob opens only under its own aad', async () => {
-    expect(file.picture_blobs.map((b) => b.aad)).toEqual([hex(utf8(AAD_ICON)), hex(utf8(AAD_AVATAR))]);
-    const [icon, avatar] = file.picture_blobs;
-    for (const [b, aad, other] of [[icon!, AAD_ICON, AAD_AVATAR], [avatar!, AAD_AVATAR, AAD_ICON]] as const) {
+    expect(file.picture_blobs.map((b) => b.aad)).toEqual([hex(utf8(AAD_ICON)), hex(utf8(AAD_AVATAR)), hex(utf8(AAD_EMOJI))]);
+    const [icon, avatar, emoji] = file.picture_blobs;
+    for (const [b, aad, other] of [[icon!, AAD_ICON, AAD_AVATAR], [avatar!, AAD_AVATAR, AAD_ICON], [emoji!, AAD_EMOJI, AAD_ICON]] as const) {
       expect(hex(await sha256(fromHex(b.stored))), b.name).toBe(b.blob_id);
       const plain = await openPicture(aad, fromHex(b.key), fromHex(b.nonce), fromHex(b.stored));
       expect([hex(plain), plain.length], b.name).toEqual([b.plain, b.size]);
       await expect(openPicture(other, fromHex(b.key), fromHex(b.nonce), fromHex(b.stored)), b.name).rejects.toThrow();
     }
-    // The kind-1 and kind-2 records name these blobs, and their parts lie inside them.
-    for (const [i, b] of [[3, icon!], [4, avatar!]] as const) {
+    // The kind-1, kind-2 and animated kind-3 records name these blobs, and their parts lie inside them.
+    for (const [i, b] of [[3, icon!], [4, avatar!], [6, emoji!]] as const) {
       const rec = decode(fromHex(file.records[i].record_cbor)) as CborValue[];
       expect([hex(rec[2] as Uint8Array), hex(rec[3] as Uint8Array), hex(rec[4] as Uint8Array), rec[5]]).toEqual([b.blob_id, b.key, b.nonce, b.size]);
     }
@@ -135,6 +135,24 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     expect(pictureProblem(['image/gif', 1, 128, 128, [0, 64], [63, 33]], 96)).not.toBe(null);
     expect(pictureProblem(anim, 95)).not.toBe(null);
     expect(pictureProblem(['image/webp', 0, 256, 256, [0, 64], null], 64)).not.toBe(null);
+  });
+
+  it('applies the emoji meta limits (wire 10)', () => {
+    const still = ['party_blob', 'image/png', 0, 128, 128, [0, 64], null];
+    const anim = ['Dance_2', 'image/gif', 1, 128, 96, [0, 64], [64, 32]];
+    expect([emojiProblem(still, 64), emojiProblem(anim, 96)]).toEqual([null, null]);
+    expect(emojiProblem(['ab', ...still.slice(1)], 64)).toBe(null);
+    expect(emojiProblem(['n'.repeat(32), ...still.slice(1)], 64)).toBe(null);
+    for (const name of ['a', 'n'.repeat(33), 'smile-1', 'p\u00e4rty', 'a b']) expect(emojiProblem([name, ...still.slice(1)], 64), name).not.toBe(null);
+    // Sides 1 to 128 for stills and animations alike.
+    expect(emojiProblem(['party', 'image/png', 0, 129, 128, [0, 64], null], 64)).not.toBe(null);
+    expect(emojiProblem(['party', 'image/gif', 1, 128, 129, [0, 64], [64, 32]], 96)).not.toBe(null);
+    // PNG or GIF only (ruling R5); a GIF is animated and carries a still.
+    expect(emojiProblem(['party', 'image/jpeg', 0, 128, 128, [0, 64], null], 64)).not.toBe(null);
+    expect(emojiProblem(['party', 'image/gif', 1, 128, 128, [0, 64], null], 96)).not.toBe(null);
+    // The stored bytes, plaintext and tag, are at most 262 144.
+    const big = ['party', 'image/png', 0, 128, 128, [0, 262_128], null];
+    expect([emojiProblem(big, 262_128), emojiProblem(big, 262_129)].map((p) => p === null)).toEqual([true, false]);
   });
 
   it('applies the name byte limit to the raw string and the scalar limit after NFC (R11)', () => {

@@ -2,11 +2,11 @@ package client
 
 import "github.com/dilla-chat/dilla/internal/id"
 
-// WireVersion is the one wire version the Bot negotiates and identifies with (wire 9, the same wire
+// WireVersion is the one wire version the Bot negotiates and identifies with (wire 10, the same wire
 // as every current client; dillad refuses older ones with E_UPGRADE_REQUIRED). The Bot is never in
 // an assets group and sends no class 3 to 5. It is not auth.WireVersion because the Bot's client
 // does not import dillad's auth package; TestBotWireVersionIsDillads pins the two equal.
-const WireVersion = 9
+const WireVersion = 10
 
 type Discovery struct {
 	WireVersions, E2EEVersions, MediaVersions []uint64

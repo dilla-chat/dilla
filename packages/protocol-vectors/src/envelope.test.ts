@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, senderAllows, EnvelopeType, HISTORY_MIME, base64url, isAvatarBody, type Envelope } from './envelope.ts';
+import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, senderAllows, EnvelopeType, HISTORY_MIME, base64url, isAvatarBody, isEmojiToken, reactionBodyProblem, MAX_BODY_REACTION_TOKEN, type Envelope } from './envelope.ts';
 import { encode, decode, type CborValue } from './cbor.ts';
 import { hex, fromHex } from './bytes.ts';
 import { VECTORS_DIR } from './generate.ts';
@@ -183,6 +183,29 @@ describe('envelope', () => {
     expect(senderAllows(EnvelopeType.AvatarRecord, 1024, 0)).toBe(true);
     expect(senderAllows(EnvelopeType.AvatarRecord, 1025, 1)).toBe(false);
   });
+  it('takes a reaction body of one custom token up to 68 bytes, and refuses its wrong forms (wire 10)', () => {
+    const hexId = '0123456789abcdef0123456789abcdef';
+    const reaction: Envelope = { ...sample, type: EnvelopeType.ReactionAdd, replyTo: id(2), attachments: [], previews: [], body: '\u{1f44d}' };
+    const at = (body: string) => decodeEnvelope(encodeEnvelope({ ...reaction, body }));
+    const token68 = `<:${'n'.repeat(32)}:${hexId}>`;
+    expect(new TextEncoder().encode(token68).length).toBe(MAX_BODY_REACTION_TOKEN);
+    expect(at(token68).body).toBe(token68);
+    expect(decodeEnvelope(encodeEnvelope({ ...reaction, type: EnvelopeType.ReactionRemove, body: token68 })).body).toBe(token68);
+    expect(at('\u{1f44d}'.repeat(8)).body).toHaveLength(16);
+    expect(() => at(`<:${'n'.repeat(33)}:${hexId}>`)).toThrowError(/limit exceeded/);
+    expect(() => at('a'.repeat(69))).toThrowError(/limit exceeded/);
+    expect(() => at('\u{1f44d}'.repeat(8) + 'a')).toThrowError(/limit exceeded/);
+    expect(() => at('a'.repeat(40))).toThrowError(/limit exceeded/);
+    for (const bad of ['<:x', `<:party:${hexId.toUpperCase()}>`, `<:p:${hexId}>`, `<:p\u00e4rty:${hexId}>`, `<: party:${hexId}>`, '']) {
+      expect(() => at(bad), bad).toThrowError(/envelope: shape/);
+    }
+    expect([isEmojiToken(`<:party_blob:${hexId}>`), isEmojiToken(`<:party_blob:${hexId}> `), isEmojiToken(`<:party:0123>`)]).toEqual([true, false, false]);
+    expect([reactionBodyProblem(token68), reactionBodyProblem('<:x'), reactionBodyProblem('a'.repeat(33))]).toEqual([null, 'shape', 'limit']);
+    // A message carries a token inside its body freely: the rule is the reaction's.
+    expect(decodeEnvelope(encodeEnvelope({ ...sample, body: '<:x' })).body).toBe('<:x');
+    expect(senderAllows(EnvelopeType.ReactionAdd, 68, 0)).toBe(true);
+    expect(senderAllows(EnvelopeType.ReactionRemove, 69, 1)).toBe(false);
+  });
   it('refuses an attachment name over 255 bytes and keeps one at 255', () => {
     const at = (name: string): Envelope => ({ ...sample, attachments: [{ ...sample.attachments[0]!, name }] });
     expect(decodeEnvelope(encodeEnvelope(at('n'.repeat(255)))).attachments[0]?.name).toBe('n'.repeat(255));
@@ -217,9 +240,11 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
 
   // Thirteen until Part C wave 4 (Task 22) added a history envelope with a reply_to and an opt-in
   // that is neither on nor off; sixteen since Task 12 added a message body one byte over 16000;
-  // nineteen since wire 9 added three avatar records (a reply_to, a padded body, 1025 bytes).
-  it('drives the nineteen reject cases', () => {
-    expect(file.rejects).toHaveLength(19);
+  // nineteen since wire 9 added three avatar records (a reply_to, a padded body, 1025 bytes);
+  // twenty-three since wire 10 added four reaction bodies (69 bytes, upper-case hex, a one-byte
+  // name, empty).
+  it('drives the twenty-three reject cases', () => {
+    expect(file.rejects).toHaveLength(23);
   });
 
   for (const c of file.rejects) {

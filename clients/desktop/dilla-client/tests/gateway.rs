@@ -147,7 +147,7 @@ fn negotiation_preferences_are_gateway_ts() {
     )
     .unwrap();
     assert!(
-        ts.contains("const WIRE_PREFERENCE = [9n] as const;"),
+        ts.contains("const WIRE_PREFERENCE = [10n] as const;"),
         "gateway.ts's wire preference moved"
     );
     assert!(ts.contains("const e2ee = highestCommon(versions[1], [1n]);"));
@@ -155,7 +155,7 @@ fn negotiation_preferences_are_gateway_ts() {
     assert!(
         ts.contains("this.send(encodeFrame(Op.identify, 1, null, ['', wire, e2ee, media, 0]));")
     );
-    assert_eq!(dilla_client::gateway::WIRE_PREFERENCE, &[9]);
+    assert_eq!(dilla_client::gateway::WIRE_PREFERENCE, &[10]);
     assert_eq!(dilla_client::gateway::E2EE_PREFERENCE, &[1]);
     assert_eq!(dilla_client::gateway::MEDIA_PREFERENCE, &[1]);
     for line in [
@@ -221,7 +221,7 @@ fn hello_frame(s: Script) -> Vec<u8> {
         n: 0,
         group_id: None,
         payload: vec![
-            Value::Array(vec![Value::Uint(9)]),
+            Value::Array(vec![Value::Uint(10)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Uint(s.heartbeat_ms),
@@ -245,7 +245,7 @@ fn ready_frame(n: u64) -> Vec<u8> {
             Value::Bytes(vec![9; 16]),
             Value::Uint(1),
             Value::Bytes(vec![11; 32]),
-            Value::Uint(9),
+            Value::Uint(10),
             Value::Uint(1),
             Value::Uint(1),
             Value::Uint(40),
@@ -380,7 +380,7 @@ async fn heartbeat_timeout_reconnects() {
         panic!("expected Connected first");
     };
     let ready = ReadyInfo::from_frame(&session).unwrap();
-    assert_eq!((ready.wire, ready.e2ee, ready.media), (9, 1, 1));
+    assert_eq!((ready.wire, ready.e2ee, ready.media), (10, 1, 1));
 
     // The upgrade offered dilla.v1 with the bearer, and identify came first with the negotiated versions.
     let Some(Seen::Upgrade {
@@ -397,8 +397,8 @@ async fn heartbeat_timeout_reconnects() {
     };
     assert_eq!(
         hex(&identify),
-        "840101f6856009010100",
-        "identify ['', 9, 1, 1, 0], n = 1"
+        "840101f685600a010100",
+        "identify ['', 10, 1, 1, 0], n = 1"
     );
 
     let t0 = Instant::now();
@@ -876,7 +876,7 @@ async fn wss_connects_with_the_explicit_provider() {
     let GatewayEvent::Connected { session } = event else {
         panic!("expected Connected over wss, got {event:?}");
     };
-    assert_eq!(ReadyInfo::from_frame(&session).unwrap().wire, 9);
+    assert_eq!(ReadyInfo::from_frame(&session).unwrap().wire, 10);
     let Some(Seen::Upgrade { authorization, .. }) = seen.recv().await else {
         panic!("upgrade")
     };
@@ -1144,12 +1144,12 @@ async fn hello_negotiates_same_versions_as_ts() {
         );
     };
     let ready = ReadyInfo::from_frame(&session).unwrap();
-    // gateway.ts: wire = highestCommon(hello wires, [9]), e2ee and media = highestCommon(…, [1]); the ready echoes them.
-    assert_eq!((ready.wire, ready.e2ee, ready.media), (9, 1, 1));
+    // gateway.ts: wire = highestCommon(hello wires, [10]), e2ee and media = highestCommon(…, [1]); the ready echoes them.
+    assert_eq!((ready.wire, ready.e2ee, ready.media), (10, 1, 1));
     let hello = gw.hello().expect("the hello of the ready connection");
     assert!(
-        hello.wire_versions.contains(&9),
-        "dillad offers wire 9: {:?}",
+        hello.wire_versions.contains(&10),
+        "dillad offers wire 10: {:?}",
         hello.wire_versions
     );
     assert!(hello.heartbeat_ms > 0 && hello.max_frame_bytes > 0);

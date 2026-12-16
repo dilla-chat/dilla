@@ -234,9 +234,10 @@ func TestTheRejectVectorsAreRefused(t *testing.T) {
 	// interfaces.md §2.8 added, web-2b's four and Part C wave 4's two (a history
 	// envelope with a reply_to, an opt-in neither on nor off) and Task 12's message
 	// body one byte over 16000 — sixteen cases — and wire 9's three avatar records (a body over 1024 bytes, a padded
-	// body, a reply_to): nineteen.
-	if len(doc.Rejects) != 19 {
-		t.Fatalf("rejects = %d, want 19 (protocol/04 § Vectors)", len(doc.Rejects))
+	// body, a reply_to): nineteen; and wire 10's four reaction bodies (69 bytes, upper-case hex, a one-byte name,
+	// empty): twenty-three.
+	if len(doc.Rejects) != 23 {
+		t.Fatalf("rejects = %d, want 23 (protocol/04 § Vectors)", len(doc.Rejects))
 	}
 	e, cid, ownerTok := readableEnv(t)
 	ch := readableChannel(t, e, cid, ownerTok)
@@ -644,6 +645,64 @@ func TestEnvelopeAvatarRecordShape(t *testing.T) {
 	}
 }
 
+// Wire 10 (protocol/04 § Custom emoji): a reaction body is a Unicode emoji of 1
+// to 32 bytes or exactly one <:name:id> token of at most 68, the core's
+// reaction_body_ok, case for case.
+func TestEnvelopeReactionToken(t *testing.T) {
+	const hexID = "0123456789abcdef0123456789abcdef"
+	unicode32 := strings.Repeat("\U0001f44d", 8)
+	token68 := "<:" + strings.Repeat("n", 32) + ":" + hexID + ">"
+	token69 := "<:" + strings.Repeat("n", 33) + ":" + hexID + ">"
+	if len(unicode32) != 32 || len(token68) != 68 || len(token69) != 69 {
+		t.Fatalf("lengths %d %d %d", len(unicode32), len(token68), len(token69))
+	}
+	cases := []struct {
+		name, body, code string
+	}{
+		{"a 32-byte Unicode emoji", unicode32, ""},
+		{"a 33-byte Unicode body", unicode32 + "a", "E_ENVELOPE_LIMIT"},
+		{"a 68-byte token (32-byte name)", token68, ""},
+		{"a token", "<:party_blob:" + hexID + ">", ""},
+		{"a 69-byte token", token69, "E_ENVELOPE_LIMIT"},
+		{"a 69-byte plain body", strings.Repeat("a", 69), "E_ENVELOPE_LIMIT"},
+		{"a 40-byte plain body", strings.Repeat("a", 40), "E_ENVELOPE_LIMIT"},
+		{"<:x", "<:x", "E_ENVELOPE_SHAPE"},
+		{"an upper-case hex token", "<:party:0123456789ABCDEF0123456789abcdef>", "E_ENVELOPE_SHAPE"},
+		{"a one-byte name", "<:p:" + hexID + ">", "E_ENVELOPE_SHAPE"},
+		{"a non-ASCII name", "<:pärty:" + hexID + ">", "E_ENVELOPE_SHAPE"},
+		{"a space in the token", "<: party:" + hexID + ">", "E_ENVELOPE_SHAPE"},
+		{"a short id", "<:party:0123>", "E_ENVELOPE_SHAPE"},
+		{"an empty body", "", "E_ENVELOPE_SHAPE"},
+	}
+	for _, typ := range []uint8{api.EnvReactionAdd, api.EnvReactionRemove} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("type %d %s", typ, tc.name), func(t *testing.T) {
+				e, err := api.ParseEnvelope(envWith(typ, tc.body, seqRef(1), nil, nil))
+				if tc.code == "" {
+					if err != nil {
+						t.Fatalf("ParseEnvelope: %v", err)
+					}
+					if e.Body != tc.body || e.MentionCount != 0 {
+						t.Fatalf("body %q, %d mentions", e.Body, e.MentionCount)
+					}
+					return
+				}
+				if got := codeOf(err); got != tc.code {
+					t.Fatalf("code = %s (%v), want %s", got, err, tc.code)
+				}
+			})
+		}
+	}
+	// A message carries a token, or text that only looks like one, in its body freely.
+	if _, err := api.ParseEnvelope(env9(api.EnvMessage, "<:x", nil, nil)); err != nil {
+		t.Fatalf("a message body <:x: %v", err)
+	}
+	// The sender rule follows: 68 bytes from anyone, never 69.
+	if !api.SenderAllows(api.EnvReactionAdd, 68, 0) || api.SenderAllows(api.EnvReactionRemove, 69, 1) {
+		t.Fatal("SenderAllows does not bound a reaction at 68 bytes")
+	}
+}
+
 // Every case in protocol/vectors/envelope.json, the history envelope and the
 // opt-in among them, parses: the Go receiver and the core accept the same set.
 func TestTheEnvelopeVectorCasesParse(t *testing.T) {
@@ -661,9 +720,10 @@ func TestTheEnvelopeVectorCasesParse(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	// Eight since Releases Task 12 added a type 0 at the Bot's 16 000 bytes; nine since wire 9's avatar record.
-	if len(doc.Cases) != 9 {
-		t.Fatalf("cases = %d, want 9 (protocol/04 § Vectors)", len(doc.Cases))
+	// Eight since Releases Task 12 added a type 0 at the Bot's 16 000 bytes; nine since wire 9's avatar record; ten
+	// since wire 10's reaction of one custom emoji token.
+	if len(doc.Cases) != 10 {
+		t.Fatalf("cases = %d, want 10 (protocol/04 § Vectors)", len(doc.Cases))
 	}
 	types := map[uint8]bool{}
 	for _, c := range doc.Cases {

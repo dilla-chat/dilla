@@ -58,6 +58,10 @@ const (
 	attachmentNonce    = 12
 )
 
+// maxBodyReactionToken is a reaction body of exactly one custom emoji token (wire
+// 10, protocol/04 § Custom emoji): `<:`, a 32-byte name, `:`, 32 hex digits and `>`.
+const maxBodyReactionToken = 68
+
 // cborNull is the one-byte CBOR null (major 7, simple value 22).
 const cborNull = 0xf6
 
@@ -122,7 +126,7 @@ func SenderAllows(typ uint8, n int, kind uint8) bool {
 	case EnvDelete, EnvPin, EnvUnpin:
 		limit = 0
 	case EnvReactionAdd, EnvReactionRemove:
-		limit = maxBodyReaction
+		limit = maxBodyReactionToken
 	case EnvHistory:
 		limit = maxBodyHistory
 	case EnvHistoryOptIn:
@@ -202,8 +206,8 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 			return Envelope{}, limitErr("body is %d bytes, at most %d", len(e.Body), maxBodyMessage)
 		}
 	case EnvReactionAdd, EnvReactionRemove:
-		if len(e.Body) > maxBodyReaction {
-			return Envelope{}, limitErr("a reaction body is %d bytes, at most %d", len(e.Body), maxBodyReaction)
+		if len(e.Body) > maxBodyReactionToken {
+			return Envelope{}, limitErr("a reaction body is %d bytes, at most %d", len(e.Body), maxBodyReactionToken)
 		}
 	case EnvHistory:
 		if len(e.Body) > maxBodyHistory {
@@ -253,6 +257,14 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 			return Envelope{}, shapeErr("an avatar record breaks its rule")
 		}
 	default:
+		// Wire 10: a reaction body is a Unicode emoji or one custom token. Which
+		// limit applies depends on its form, so this runs after every other
+		// limit and before the fold's shape, as the core's Envelope::validate.
+		if e.Type == EnvReactionAdd || e.Type == EnvReactionRemove {
+			if err := reactionBodyOK(e.Body); err != nil {
+				return Envelope{}, err
+			}
+		}
 		// protocol/04 § Envelope (web-2b task 1): a fold names its target and carries no files.
 		if e.ReplyTo == nil {
 			return Envelope{}, shapeErr("type %d names its target in reply_to", e.Type)
@@ -267,6 +279,31 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		e.MentionCount = countMentions(e.Body)
 	}
 	return e, nil
+}
+
+// emojiToken matches a custom emoji token literally (protocol/04 § Custom
+// emoji): `<:`, a name of 2 to 32 of [A-Za-z0-9_], `:`, the 32 lower-case hex
+// digits of its asset_id and `>`. Any other spelling is text.
+var emojiToken = regexp.MustCompile(`^<:[A-Za-z0-9_]{2,32}:[0-9a-f]{32}>$`)
+
+// reactionBodyOK is the core's reaction_body_ok, in its order: over 68 bytes is
+// a limit; a body starting `<:` that is no token is a shape; any other body
+// over 32 bytes is a limit; an empty body is a shape.
+func reactionBodyOK(body string) error {
+	if len(body) > maxBodyReactionToken {
+		return limitErr("a reaction body is %d bytes, at most %d", len(body), maxBodyReactionToken)
+	}
+	token := emojiToken.MatchString(body)
+	if strings.HasPrefix(body, "<:") && !token {
+		return shapeErr("a reaction body starting <: is one custom emoji token")
+	}
+	if len(body) > maxBodyReaction && !token {
+		return limitErr("a reaction body is %d bytes, at most %d unless it is one custom emoji token", len(body), maxBodyReaction)
+	}
+	if body == "" {
+		return shapeErr("a reaction body is not empty")
+	}
+	return nil
 }
 
 // avatarBodyShaped is the core's type-9 body rule (avatar_body_shaped):

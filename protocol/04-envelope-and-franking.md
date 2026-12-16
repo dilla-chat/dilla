@@ -24,8 +24,8 @@ Every application message in a `text` or `interaction` group is one **envelope**
 ```
 
 Limits: `body` ≤ **16 000** UTF-8 bytes for type 0 (more than 4 000 only from a Bot: the sender
-rule below); ≤ 4 000 bytes for type 1; ≤ 32 bytes for type 3/4; **0 bytes for type
-2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8; ≤ **1 024** bytes for type 9. At most **10** attachments; at most
+rule below); ≤ 4 000 bytes for type 1; ≤ 32 bytes for type 3/4, or ≤ **68** when the whole body is one
+custom emoji token (wire 10, § Custom emoji); **0 bytes for type 2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8; ≤ **1 024** bytes for type 9. At most **10** attachments; at most
 **2** previews. In an attachment: `mime` ≤ **255**
 bytes, `name` ≤ **255** bytes, `thumb` ≤ **8 192** bytes. In a preview: `url` ≤ **2 048** bytes,
 `title` ≤ **256** bytes, `description` ≤ **1 024** bytes, `image` ≤ **16 384** bytes. An envelope of
@@ -35,6 +35,14 @@ empty. Types 7, 8 and 9 follow § History envelopes. A receiver rejects an envel
 (`E_ENVELOPE_SHAPE`), or with an unknown `type` (`E_ENVELOPE_TYPE`); it MUST NOT render a partially
 valid envelope. The limits are checked before the shape, so a type-7 body over 160 bytes is
 `E_ENVELOPE_LIMIT` and a shorter one of the wrong form `E_ENVELOPE_SHAPE`.
+
+**Reaction bodies** (wire 10). A type-3 or type-4 `body` is either a Unicode emoji of 1 to 32
+bytes or exactly one custom emoji token `<:name:id>` (§ Custom emoji) of at most 68 bytes. A
+receiver checks it after every other limit, in this order: a body over 68 bytes is
+`E_ENVELOPE_LIMIT`; a body that starts `<:` but is not one well-formed token is
+`E_ENVELOPE_SHAPE`; any other body over 32 bytes is `E_ENVELOPE_LIMIT`; an empty body is
+`E_ENVELOPE_SHAPE`. Type 0 and type 1 bodies may carry tokens anywhere in their text; there a
+malformed one is plain text, never an error.
 
 **Sender rule** (the releases channel: a release's notes). A type-0 `body` over 4 000 bytes is
 accepted only from the community's Bot; from anyone else the limit stays 4 000. An edit (type 1)
@@ -172,8 +180,17 @@ on the order in which rows reach it.
 - **Edit.** Of the type-1 envelopes from the target's author, the one with the highest `seq`
   replaces the shown body. An edit from anyone else changes nothing. An edit raises no mention.
 - **Reactions.** A reaction is kept per user and emoji: of the type-3 and type-4 envelopes from one
-  user with one `body` on a target, the one with the highest `seq` decides whether that user's
-  reaction is present (3) or not (4). A user adds and removes only their own reactions.
+  user with one **reaction key** on a target, the one with the highest `seq` decides whether that
+  user's reaction is present (3) or not (4). The key is the `body` for a Unicode emoji and the `id`
+  for a custom emoji token (wire 10, § Custom emoji), so the name a sender wrote never splits or
+  forges a reaction. A user adds and removes only their own reactions.
+- **Link previews** (wire 10). A receiver shows a preview only while its `url` is a **bare link in
+  the currently shown body, outside a spoiler** (`||…||`): the same `url`, written as a link in its
+  own right (not inside a code span, a fence or a Markdown link's text), in the body the receiver
+  draws now, the latest edit's when there is one. This is stricter than "a link in the body": an
+  edit that removes the link, or wraps it in a spoiler, hides the card, and a card can never point
+  anywhere its message does not. A preview's `image` is drawn only if it sniffs as JPEG or WebP
+  (the thumbnail rule, § Attachments); a click opens the `url` through the client's link check.
 - **Pins.** Of the type-5 and type-6 envelopes on a target that count, the one with the highest
   `seq` decides whether it is pinned (5) or not (6). A receiver that holds the community's role
   view (`09` overwrites, roles, members) counts a 5/6 only from a sender holding `pin_messages` in
@@ -265,7 +282,8 @@ group reads it). Threads apply to every text group: community channel groups, DM
 
 ## Asset envelope
 
-Wire 8; wire 9 adds asset kinds 1 and 2, ops 4 and 5 and the kind-2 remove body. A community's
+Wire 8; wire 9 adds asset kinds 1 and 2, ops 4 and 5 and the kind-2 remove body; wire 10 adds
+asset kind 3 (custom emoji, § Custom emoji). A community's
 `assets` group (`01` § The assets group) carries its own application payload,
 the **asset envelope**, not the nine-element envelope above (that format stays `text`-group only).
 It is deterministic CBOR (§ Deterministic CBOR), padded by MLS to 256 bytes like all application
@@ -291,7 +309,7 @@ the upload to the same string (`02` § Upload class).
 [
   asset_id,         ; bstr 16: derived, SHA-256("dilla asset id v1" || community_id || blob_id)[0..16];
                     ;   for kind 2 the community_id is absent (§ Scopes), never chosen by the uploader
-  kind,             ; uint: the asset kind, 0 sound, 1 server icon, 2 profile picture
+  kind,             ; uint: the asset kind, 0 sound, 1 server icon, 2 profile picture, 3 custom emoji
   blob_id,          ; bstr 32: SHA-256 of the stored ciphertext
   key,              ; bstr 32: random per asset
   nonce,            ; bstr 12: random per asset
@@ -310,7 +328,7 @@ The signed bytes are the deterministic CBOR of one **eleven-element** array: the
 `asset_id` to `created_ms`, not nested in an inner array. The community id is that of the assets
 group's binding, so a record signed for one community never verifies in another.
 
-**Scopes (wire 9).** Kinds 0 and 1 are **community-authored**: signed, and their `asset_id`
+**Scopes (wire 9).** Kinds 0, 1 and 3 are **community-authored**: signed, and their `asset_id`
 derived, under the community as above. Kind 2, a profile picture, is **user-authored**: one record
 serves every community and DM its owner is in, so its community id is the **empty bstr** (`0x40`)
 in the signed array, and its `asset_id` is the first 16 bytes of SHA-256(`"dilla asset id v1"` ‖
@@ -333,7 +351,9 @@ For a picture (kinds 1 and 2), the stored ciphertext is `AES-256-GCM(key, nonce,
 picture's parts back to back, with `aad = "dilla icon v1"` for a server icon and `"dilla avatar
 v1"` for a profile picture, so one never opens as the other; `size` is the plaintext's length and
 the stored bytes are at most 3 MiB (3 145 728). A server icon's community asset reference
-publishes them; a profile picture's user avatar reference does.
+publishes them; a profile picture's user avatar reference does. A custom emoji (kind 3) is a
+picture sealed under `aad = "dilla emoji v1"`, its stored bytes at most **262 144** (§ Custom
+emoji).
 
 **Sound meta** (kind 0):
 
@@ -368,6 +388,9 @@ scalar of the Unicode general category `Cc`, anywhere in the raw string.
 **Avatar meta** (kind 2): `[user_id(bstr16), mime, animated, w, h, main, still]`, the owner's user
 id followed by the picture meta's six elements in place.
 
+**Emoji meta** (kind 3; wire 10): `[name, mime, animated, w, h, main, still]`, the emoji's name
+followed by the picture meta's six elements in place, with the emoji limits of § Custom emoji.
+
 A picture meta's limits: only a GIF is animated (`animated` is 1 exactly when `mime` is
 `image/gif`), and an animation carries a still part while a still carries none; a still is at most
 **256 × 256** and an animation at most **128 × 128**, and neither side is 0; every part is
@@ -387,8 +410,8 @@ is outside the limits too.
 | 5 records | `[asset, …]`: 1 to 48 records, every one of kind 2 | the owner's online device first; any other member holding a record after the snapshot backoff, if no one has answered |
 
 A remove names the owner exactly when it removes a profile picture: a kind-2 remove of two
-elements, or another kind's of three, is malformed. A snapshot carries sounds and the server icon,
-never a profile picture: late joiners ask for the profile pictures of the people on screen with
+elements, or another kind's of three, is malformed. A snapshot carries sounds, the server icon and
+the custom emoji (a full catalog of 250 emoji takes several parts), never a profile picture: late joiners ask for the profile pictures of the people on screen with
 op 4, and get them back in op 5, so a large community costs only what is drawn.
 
 **The snapshot format is frozen by wire 8 as above.** A snapshot is an application message to the
@@ -403,19 +426,19 @@ part of about 11 KB. A receiver merges parts as they come and needs no reassembl
 - `E_ASSET_STRUCTURE`: bytes that are not deterministic CBOR (a non-minimal integer, an
   indefinite length, trailing bytes); an envelope that is not a three-element array, or whose `v`
   is not 1, or whose `op` is not 0 to 5; a body, a record, a sound meta or a picture meta of the
-  wrong element count, or an element of the wrong type or length (`asset_id` and
+  wrong element count (an emoji meta's is seven), or an element of the wrong type or length (`asset_id` and
   `uploader_device` 16 bytes, `blob_id` and `key` 32, `nonce` 12, `sig` 64; `for_device` and
   every `user_id` 16); a remove whose `user_id` is not there exactly for kind 2; an op 4 naming 0
   or more than 48 users, or one user twice; an op 5 carrying 0 or more than 48 records.
 - `E_ASSET_SNAPSHOT`: a snapshot whose `parts` is over 64, whose `part` is not below `parts`, or
   whose part carries more than 48 records.
-- `E_ASSET_KIND`: a record, or a remove, of an asset kind other than 0 to 2; a snapshot carrying
+- `E_ASSET_KIND`: a record, or a remove, of an asset kind other than 0 to 3; a snapshot carrying
   a kind-2 record; an op 4 of a kind other than 2, or an op 5 carrying a record of another kind.
-  Kinds 3 and up are reserved for later specs (custom emoji) and are refused, not ignored.
+  Kinds 4 and up are reserved for later specs and are refused, not ignored.
 - `E_ASSET_META`: a sound meta outside its limits: a name over 96 raw bytes, holding a control
   character, or of 0 or more than 24 scalar values after NFC and trimming; an icon over 32 bytes; a
   `duration_ms` of 0 or over 10 000; a `format` other than 0. A picture meta outside its limits
-  (above).
+  (above). An emoji meta outside its limits (§ Custom emoji).
 
 An envelope refused at decoding is dropped whole, never logged with ids.
 
@@ -504,6 +527,43 @@ missing.
 **Removing** an asset (its uploader, or for kind 0 a `manage_sounds` holder): `DELETE` the reference
 (`09` § Server assets), then send op 1. Every app drops its catalog entry and deletes its cached
 ciphertext and decoded samples.
+
+## Custom emoji
+
+Wire 10. A community's custom emoji are asset records of **kind 3** in its assets group,
+community-authored, signed and derived exactly as kinds 0 and 1 (§ Asset envelope, § Scopes), and
+published by a community asset reference of kind 3 (`09` § Server assets). Receiver rule 2 applies
+as for the server icon: the signer must hold Manage server at the reference's `created_ts`.
+
+**Stored bytes.** The picture's parts back to back, sealed with `AES-256-GCM(key, nonce, aad =
+"dilla emoji v1")`, so an emoji never opens as an icon or an avatar and none of those as an
+emoji. The stored bytes (ciphertext and tag) are at most **262 144**. A still is one PNG part; an
+animation is a GIF main part and a PNG still of its first frame.
+
+**Emoji meta** `[name, mime, animated, w, h, main, still]`:
+
+- `name`: 2 to 32 bytes, each one of `[A-Za-z0-9_]`.
+- `mime`: `"image/png"` or `"image/gif"`; a JPEG emoji is outside the limits.
+- `animated`, `w`, `h`, `main`, `still`: the picture meta's rules (§ Asset envelope), with both
+  sides 1 to **128** for a still and an animation alike; `still` is present exactly when animated.
+
+Anything else is `E_ASSET_META`. Duplicate names are allowed on the wire; a client's add dialog
+refuses a name already in the catalog (compared case-folded), and a race shows the later one as
+`name~2` locally. A community holds at most **250** custom emoji references, pending ones counted.
+
+**The token.** A type-0 or type-1 body names a custom emoji as `<:name:id>`: `<:`, a `name` as
+above, `:`, the 32 lower-case hex digits of the record's `asset_id`, and `>`. It is matched
+literally, like a mention: any other spelling (upper-case hex, a short `id`, a one-byte name, a
+space) is text. A receiver draws the emoji the `id` names in that community's catalog, under the
+catalog's name, never the token's; an `id` it does not hold (another server, a DM, a removed emoji)
+shows as `:name:`.
+
+**Reactions.** A type-3 or type-4 body may be exactly one token, at most 68 bytes (§ Envelope,
+reaction bodies); it folds per user and `id` (§ Semantics). The managed Bot's role panels match a
+reaction against their options' Unicode emoji byte for byte, so a custom reaction matches none.
+
+**Synced keys.** A device's skin tone and recent emoji travel in the encrypted account record as
+`emoji.tone` and `emoji.recent` (`06` § Section bodies).
 
 ## Play payload
 
@@ -633,7 +693,7 @@ wrong length; non-minimal CBOR or trailing bytes; an attachment that is not a ni
 envelope of type 1 to 6 without `reply_to` or with attachments or previews; a type 7 or 8 that breaks
 its rule (§ History envelopes); and any limit exceeded (`body` over 16 000 bytes for type 0 or over
 4 000 for type 1, over 32
-bytes for type 3/4, non-empty for type 2/5/6, over 160 bytes for type 7 or over 3 for type 8; more
+bytes for type 3/4 unless it is one custom emoji token of at most 68, non-empty for type 2/5/6, over 160 bytes for type 7 or over 3 for type 8; more
 than 10 attachments; more than 2 previews; `mime` or `name` over 255 bytes; `url` over 2 048 bytes;
 `title` over 256 bytes; `description` over 1 024 bytes; a preview `image` over 16 384 bytes; a
 `thumb` over 8 192 bytes).
@@ -645,7 +705,10 @@ with. It holds sixteen cases: a delete tombstone with a non-empty body, `mime` a
 1 025, a preview `image` at 16 385, an attachment `name` at 256 and a message `body` at 16 001 — each
 refused with `E_ENVELOPE_LIMIT` — and an edit with no `reply_to`, a reaction carrying an attachment,
 an attachment of eight elements, a history envelope with a `reply_to` and a history opt-in that is
-neither `on` nor `off`, each refused with `E_ENVELOPE_SHAPE`.
+neither `on` nor `off`, each refused with `E_ENVELOPE_SHAPE`. Wire 9 adds three avatar records (a
+body over 1 024 bytes, a padded body, a `reply_to`). Wire 10 adds a reaction add of one custom
+emoji token to the cases, and four reaction rejects: a body of 69 bytes (`E_ENVELOPE_LIMIT`), a
+token with upper-case hex, a token with a one-byte name and an empty body (`E_ENVELOPE_SHAPE`).
 
 `vectors/envelope.json` also carries `sender_limits`, the sender rule as
 `[sender_kind, type, body_len, accepted]` rows (`sender_kind` 0 a member, 1 a Bot; `accepted` 1 or
@@ -670,10 +733,15 @@ its `rejects` array with the entry's `error`: `E_ASSET_STRUCTURE` (a `v` of 2, o
 `asset_id`, `blob_id` or `sig` of the wrong length, an extra element in the envelope, a record or a
 request, a non-minimal `v`), `E_ASSET_META` (an empty name, 25 scalar values, 24 scalar values after
 NFC but 97 raw bytes, a control character, a 33-byte icon, `duration_ms` 0 or 10 001, `format` 1),
-`E_ASSET_KIND` (asset kind 1), `E_ASSET_SNAPSHOT` (49 records, 65 parts, part 1 of 1) and
+`E_ASSET_KIND` (asset kind 4), `E_ASSET_SNAPSHOT` (49 records, 65 parts, part 1 of 1) and
 `E_PLAY_STRUCTURE` (a play with a null `asset_id`, a stop with one, a `v` of 2); `target` names the
 decoder, `envelope` or `play`, or `record` for the receiver's `asset_id` check under the entry's
 `community_id` (`E_ASSET_STRUCTURE`: an `asset_id` derived from another blob).
+
+Wire 10 adds to `vectors/assets.json` two kind-3 records (a still emoji named `party_blob` and an
+animated one with a still part), an emoji picture blob sealed under `"dilla emoji v1"` (which must
+not open under the icon's `aad`), and three `E_ASSET_META` rejects: an emoji named `a`, an emoji
+of 129 × 128 and a JPEG emoji. The `E_ASSET_KIND` reject is a record of asset kind 4.
 
 ## Error codes
 

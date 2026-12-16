@@ -13,7 +13,7 @@ func TestBotWireVersionIsDillads(t *testing.T) {
 	if client.WireVersion != auth.WireVersion {
 		t.Fatalf("bot client.WireVersion = %d, dillad's auth.WireVersion = %d", client.WireVersion, auth.WireVersion)
 	}
-	if auth.WireVersion != 9 {
-		t.Fatalf("auth.WireVersion = %d, want 9 (profile pictures and server icons)", auth.WireVersion)
+	if auth.WireVersion != 10 {
+		t.Fatalf("auth.WireVersion = %d, want 10 (custom server emoji and token reactions)", auth.WireVersion)
 	}
 }

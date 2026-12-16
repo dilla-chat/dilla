@@ -179,3 +179,27 @@ func TestRolePanelPublishAnswersUnavailableWhenTheBotsGroupNeverSettles(t *testi
 }
 
 func rolePanelU64Ptr(v uint64) *uint64 { return &v }
+
+// Wire 10: a custom emoji reaction body is one <:name:id> token of 38 to 68 bytes. A panel's option emoji is 1 to 32
+// bytes, so the option grammar refuses even the shortest token, and a custom reaction (matched against the options'
+// emoji byte for byte) matches no option: role panels ignore custom reactions.
+func TestRolePanelIgnoresCustomReactions(t *testing.T) {
+	role := id.New()
+	token := "<:ab:0123456789abcdef0123456789abcdef>"
+	if len(token) != 38 {
+		t.Fatalf("the shortest token is %d bytes, want 38", len(token))
+	}
+	unicode, _ := cborx.Marshal([]any{[]any{"✅", role, "Readers"}})
+	options, err := decodeRolePanelOptions(unicode)
+	if err != nil || len(options) != 1 || options[0].Emoji != "✅" {
+		t.Fatalf("a Unicode option = %+v, %v; want it accepted", options, err)
+	}
+	custom, _ := cborx.Marshal([]any{[]any{token, role, "Readers"}})
+	if options, err := decodeRolePanelOptions(custom); err == nil {
+		t.Fatalf("a custom emoji token was accepted as an option emoji: %+v", options)
+	}
+	mixed, _ := cborx.Marshal([]any{[]any{"✅", role, "Readers"}, []any{token, id.New(), "Writers"}})
+	if options, err := decodeRolePanelOptions(mixed); err == nil {
+		t.Fatalf("a panel with a custom emoji option was accepted: %+v", options)
+	}
+}

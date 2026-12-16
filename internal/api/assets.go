@@ -29,6 +29,9 @@ type assetKind struct {
 	Manage Bits
 	// Audit is the audit action of an accepted delete.
 	Audit string
+	// ManageRemovesOnly: only a Manage holder removes a reference, its uploader included (kind 3). Otherwise
+	// an uploader removes their own.
+	ManageRemovesOnly bool
 }
 
 // assetKinds is every asset kind the community routes serve; any other kind, kind 2 (a user's profile
@@ -36,6 +39,8 @@ type assetKind struct {
 var assetKinds = map[uint8]assetKind{
 	0: {MaxBytes: 2_097_152, MaxCount: 48, Manage: PermManageSounds, Audit: "sound.delete"},
 	1: {MaxBytes: 3_145_728, MaxCount: 2, Manage: PermManageCommunity, Audit: "community.icon"},
+	// Wire 10: a custom emoji, 256 KiB a blob, 250 a community (64 MB in all).
+	3: {MaxBytes: 262_144, MaxCount: 250, Manage: PermManageCommunity, Audit: "community.emoji", ManageRemovesOnly: true},
 }
 
 // errAssetLimit aborts the reference transaction when the scope holds its count cap.
@@ -61,7 +66,7 @@ func newRefRoutes(repo store.Repository, bs *blob.Store, cfg config.Blobs, clk c
 }
 
 // Assets serves the community asset reference routes of protocol/09 § Server assets: a community's
-// content-addressed blobs of one asset kind (0 sound, 1 server icon), over the same blob store, quota and
+// content-addressed blobs of one asset kind (0 sound, 1 server icon, 3 custom emoji), over the same blob store, quota and
 // upload meter as the channel blob routes. The routes stay on HTTP, like the channel blob routes.
 type Assets struct{ refRoutes }
 
@@ -619,7 +624,7 @@ func (a *Assets) delete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		k, known := assetKinds[ref.Kind]
-		if ref.UploaderUser != s.UserID && (!known || !bits.Has(k.Manage)) {
+		if (ref.UploaderUser != s.UserID || k.ManageRemovesOnly) && (!known || !bits.Has(k.Manage)) {
 			return server.Errorf(server.CodeForbidden, "missing permission")
 		}
 		if err := requireCommunityWire(ctx, tx, s.WireVersion, &cid); err != nil {

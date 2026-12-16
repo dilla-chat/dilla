@@ -32,9 +32,10 @@ pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const E2EE_VERSION: u64 = 1;
 /// `media_version` for call groups (protocol/07-versioning.md).
 pub const MEDIA_VERSION: u64 = 1;
-/// The one negotiated wire version (wire 9: profile pictures and server icons, no older clients;
-/// the soundboard made it 8, Part C wave 4 7, Bot v2 6); HTTP routes remain under `/v1`.
-pub const WIRE_VERSION: u64 = 9;
+/// The one negotiated wire version (wire 10: custom server emoji and token reactions, no older
+/// clients; profile pictures made it 9, the soundboard 8, Part C wave 4 7, Bot v2 6); HTTP routes
+/// remain under `/v1`.
+pub const WIRE_VERSION: u64 = 10;
 /// The wasi ABI version every request carries as element 0.
 ///
 /// **2** since 2026-09-24: `public_group_process`'s response grew from 6 to 8 elements (the

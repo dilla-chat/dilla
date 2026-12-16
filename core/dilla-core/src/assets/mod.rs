@@ -1,15 +1,21 @@
 //! Wire 8's server assets (protocol/04 § Asset envelope, § Play payload): the asset envelope and
 //! its signed records, sound meta and its name rules, the sound blob's AES-256-GCM, and the play
 //! payload's codec. Wire 9 adds pictures (`picture`): server icons (kind 1) and profile pictures
-//! (kind 2), ops 4 and 5, and the rules that pick the current picture. Pure codec and
+//! (kind 2), ops 4 and 5, and the rules that pick the current picture. Wire 10 adds custom emoji
+//! (`emoji`, kind 3), a named picture of the community's. Pure codec and
 //! cryptography: the catalog and the receiver rules are the client's (`client::assets`,
 //! `client::avatars`), which has the store and the reference lists.
 
+mod emoji;
 mod meta;
 mod picture;
 mod play;
 mod record;
 
+pub use emoji::{
+    AAD_EMOJI, ASSET_KIND_EMOJI, EMOJI_SIDE, EmojiMeta, MAX_EMOJI_PER_COMMUNITY, MAX_EMOJI_STORED,
+    emoji_name_ok,
+};
 pub use meta::{
     ASSET_KIND_SOUND, AssetMeta, FORMAT_WAV_PCM16_MONO_48K, MAX_DURATION_MS, MAX_ICON_BYTES,
     MAX_NAME_BYTES, MAX_NAME_SCALARS, SoundMeta, name_key, normalise_name,
@@ -48,7 +54,7 @@ pub enum AssetError {
     Structure,
     /// `E_ASSET_META`: a meta outside its kind's limits.
     Meta,
-    /// `E_ASSET_KIND`: an asset kind wire 9 does not know (0 to 2), or one an op does not carry.
+    /// `E_ASSET_KIND`: an asset kind wire 10 does not know (0 to 3), or one an op does not carry.
     Kind,
     /// `E_ASSET_SNAPSHOT`: a snapshot's part bounds.
     Snapshot,

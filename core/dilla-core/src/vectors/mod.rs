@@ -1306,7 +1306,9 @@ pub fn run_assets() -> SuiteReport {
         expect_str(&blob["aad"]),
         hex(AAD_SOUND),
     ));
-    // Wire 9: each picture blob seals to its stored bytes and opens under its own aad only.
+    // Wire 9: each picture blob seals to its stored bytes and opens under its own aad only. The
+    // other aad tried is the icon's, or the avatar's for an icon; wire 10's emoji blob is tried
+    // under the icon's.
     for blob in doc["picture_blobs"].as_array().unwrap_or(&Vec::new()) {
         let name = blob["name"].as_str().unwrap_or("?");
         let aad = unhex(&text(&blob["aad"]));
