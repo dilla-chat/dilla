@@ -2323,6 +2323,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dilla-emoji"
+version = "0.1.0"
+
+[[package]]
 name = "dilla-media"
 version = "0.1.0"
 dependencies = [

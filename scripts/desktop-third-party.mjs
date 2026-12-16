@@ -3,6 +3,8 @@
 //   LICENSE                  Dilla's own licence (AGPL-3.0-or-later, the repository's LICENSE)
 //   OFL-JetBrainsMono.txt    the embedded fonts' licences (dilla-desktop-ui/assets/fonts)
 //   OFL-DMSerifDisplay.txt
+//   Unicode-LICENSE.txt      the emoji table's CLDR and Unicode data (Unicode License v3, dilla-emoji/data)
+//   gemoji-LICENSE.txt       the emoji shortcodes from github/gemoji (MIT)
 //   libwebrtc-LICENSE.md     LiveKit's prebuilt libwebrtc, linked statically (its archive's LICENSE.md)
 //   THIRD-PARTY.md           every crate linked into dilla-desktop on x86_64 Linux: name, version, licence, repository
 //
@@ -22,6 +24,8 @@ export const STATIC_FILES = {
   LICENSE: 'LICENSE',
   'OFL-JetBrainsMono.txt': 'clients/desktop/dilla-desktop-ui/assets/fonts/OFL-JetBrainsMono.txt',
   'OFL-DMSerifDisplay.txt': 'clients/desktop/dilla-desktop-ui/assets/fonts/OFL-DMSerifDisplay.txt',
+  'Unicode-LICENSE.txt': 'clients/desktop/dilla-emoji/data/LICENSE-Unicode.txt',
+  'gemoji-LICENSE.txt': 'clients/desktop/dilla-emoji/data/LICENSE-gemoji.txt',
 };
 
 /** The packages reachable from `rootName` through normal dependencies, sorted by name then version. */
@@ -63,7 +67,8 @@ export function thirdPartyMarkdown(metadata, rootName = ROOT_CRATE) {
     '',
     'The Dilla desktop app (dilla-desktop) links these Rust crates. Each is used under the licence named here; the',
     'full texts are in each crate\'s source at the repository given. LiveKit\'s libwebrtc is linked statically',
-    '(libwebrtc-LICENSE.md), and the embedded fonts are under the SIL Open Font License (OFL-*.txt).',
+    '(libwebrtc-LICENSE.md), the embedded fonts are under the SIL Open Font License (OFL-*.txt), and the emoji table\'s data is',
+    'under the Unicode License v3 (Unicode-LICENSE.txt) and gemoji\'s MIT licence (gemoji-LICENSE.txt).',
     '',
     '| Crate | Version | Licence | Repository |',
     '|---|---|---|---|',

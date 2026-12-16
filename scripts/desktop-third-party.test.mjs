@@ -52,13 +52,15 @@ test('a shipped crate with no licence fails the bundle', () => {
   assert.throws(() => thirdPartyMarkdown(m), /mystery 1\.0\.0 declares no licence/);
 });
 
-test('the bundle holds Dilla\'s licence, the fonts\' OFL, libwebrtc\'s licence and THIRD-PARTY.md', () => {
+test('the bundle holds Dilla\'s licence, the fonts\' OFL, the emoji data\'s licences, libwebrtc\'s licence and THIRD-PARTY.md', () => {
   const webrtc = join(dir, 'webrtc-LICENSE.md');
   writeFileSync(webrtc, 'libwebrtc licence text');
   const out = join(dir, 'licenses');
   writeBundle(out, { metadata: metadata(), webrtcLicense: webrtc });
-  assert.deepEqual(readdirSync(out).sort(), ['LICENSE', 'OFL-DMSerifDisplay.txt', 'OFL-JetBrainsMono.txt', 'THIRD-PARTY.md', 'libwebrtc-LICENSE.md']);
+  assert.deepEqual(readdirSync(out).sort(), ['LICENSE', 'OFL-DMSerifDisplay.txt', 'OFL-JetBrainsMono.txt', 'THIRD-PARTY.md', 'Unicode-LICENSE.txt', 'gemoji-LICENSE.txt', 'libwebrtc-LICENSE.md']);
   assert.match(readFileSync(join(out, 'LICENSE'), 'utf8'), /GNU AFFERO GENERAL PUBLIC LICENSE/);
   assert.match(readFileSync(join(out, 'OFL-JetBrainsMono.txt'), 'utf8'), /SIL OPEN FONT LICENSE/i);
+  assert.match(readFileSync(join(out, 'Unicode-LICENSE.txt'), 'utf8'), /UNICODE LICENSE V3/);
+  assert.match(readFileSync(join(out, 'gemoji-LICENSE.txt'), 'utf8'), /Permission is hereby granted, free of charge/);
   assert.equal(readFileSync(join(out, 'libwebrtc-LICENSE.md'), 'utf8'), 'libwebrtc licence text');
 });

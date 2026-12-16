@@ -40,6 +40,7 @@ rpm and Arch package, `usr/share/licenses/dilla/` in the AppImage):
 
 - `LICENSE`: Dilla's own (AGPL-3.0-or-later).
 - `OFL-JetBrainsMono.txt`, `OFL-DMSerifDisplay.txt`: the embedded fonts (`dilla-desktop-ui/assets/fonts/`).
+- `Unicode-LICENSE.txt`, `gemoji-LICENSE.txt`: the emoji table's CLDR and Unicode data (Unicode License v3) and gemoji's shortcodes (MIT), from `dilla-emoji/data/`.
 - `libwebrtc-LICENSE.md`: LiveKit's prebuilt libwebrtc, linked statically, from its pinned archive.
 - `THIRD-PARTY.md`: every crate linked into `dilla-desktop` on x86_64 Linux, from `cargo metadata --locked
   --filter-platform x86_64-unknown-linux-gnu` (normal dependencies only), with its licence and repository. A crate

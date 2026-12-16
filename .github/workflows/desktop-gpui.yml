@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 env:
   TIER: ${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}
-  GPUI_CRATES: -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
+  GPUI_CRATES: -p dilla-client -p dilla-emoji -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
   # The test binaries of five crates (libwebrtc, GPUI, wasmtime), each linked whole, with debug info filled the Linux and
   # macOS runners' disks ("No space left on device" in cargo test, errno 28 in ld). A panic still names its location.
   CARGO_PROFILE_DEV_DEBUG: 0

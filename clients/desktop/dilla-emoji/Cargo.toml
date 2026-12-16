@@ -1,0 +1,15 @@
+[package]
+name = "dilla-emoji"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+# The crate's code. The data under data/ is Unicode-3.0 (CLDR, Unicode) and MIT (gemoji); both licence texts ship in the
+# desktop licence bundle (scripts/desktop-third-party.mjs).
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
