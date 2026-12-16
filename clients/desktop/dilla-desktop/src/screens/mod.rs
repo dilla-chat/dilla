@@ -9,6 +9,7 @@ pub mod emoji_images;
 pub mod header;
 pub mod rail;
 pub mod shell;
+pub mod shell_parts;
 pub mod titlebar;
 pub mod user_panel;
 // Task 9 (messages).

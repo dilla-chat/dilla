@@ -13,9 +13,9 @@ use dilla_client::features::notify;
 use dilla_client::prefs::{LayoutPrefs, Prefs};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, ConnectionStatus};
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, Styled, Subscription, Window, div,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollHandle, SharedString, Styled, Subscription, Window, div,
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
@@ -83,6 +83,7 @@ use crate::router::{History, Route, UserSection};
 use crate::screens::composer::{Composer, Sent};
 use crate::screens::header::{self, AsideKind};
 use crate::screens::search::{self, NavOutcome, Navigate, SearchEnv};
+use crate::screens::shell_parts::{Part, Parts};
 use crate::screens::voice::panel::{self, PanelLabel};
 use crate::screens::{
     FocusNext, FocusPrevious, channel_list, dms, rail, server_settings, timeline, titlebar,
@@ -256,6 +257,10 @@ pub struct ShellView {
     code_for: Option<ChannelId>,
     /// The window this shell is drawn in: the voice area keeps its state per window (one per instance).
     window_id: gpui::WindowId,
+    /// The sidebar, the conversation and the stage as views of their own ([`crate::screens::shell_parts`]).
+    parts: Parts,
+    /// Every notify of the shell notifies its parts (set up at the first draw, where the shell's entity is alive).
+    parts_observed: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -439,6 +444,8 @@ impl ShellView {
             channel_edit: None,
             code_for: None,
             window_id: window.window_handle().window_id(),
+            parts: Parts::new(cx.weak_entity(), cx),
+            parts_observed: None,
             _subscriptions: vec![sent],
         };
         // The DM area (13) follows the instance from the shell's start (the DM list, the trust slice), whatever the shell
@@ -484,6 +491,13 @@ impl ShellView {
     }
 
     /// The running client this shell shows (`None` for a fixture).
+    /// Test hook: how many times each part drew, `(sidebar, main)`; a stage counts as the main part
+    /// ([`crate::screens::shell_parts`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn part_renders(&self, cx: &gpui::App) -> (u64, u64) {
+        self.parts.renders(cx)
+    }
+
     pub fn client(&self) -> Option<&Rc<Client>> {
         self.client.as_ref()
     }
@@ -532,6 +546,7 @@ impl ShellView {
         if grew {
             self.pinned = true;
         }
+        self.parts.notify(cx);
         cx.notify();
     }
 
@@ -1524,21 +1539,10 @@ impl ShellView {
 /// The ⌘K / Ctrl K hint of the search field.
 const SEARCH_HINT: &str = crate::key_labels::search_hint(crate::key_labels::IS_APPLE);
 
-impl Render for ShellView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The last drawn frame keeps this view (and its composer) until the window draws again: release lets go of
-        // their client at once (review M5).
-        if let Some(client) = self.client.clone() {
-            crate::release::hold(&client, &cx.entity(), |s: &mut Self, _| s.client = None, cx);
-            crate::release::hold(&client, &self.composer, |c, cx| c.let_go(cx), cx);
-        }
-        let state = self.state.clone();
-        // The pictures every avatar of this window draws are resolved against this render's state (wire 9).
-        let wid = window.window_handle().window_id();
-        if let Some(client) = &self.client {
-            super::avatars::serve(client, wid, &state, cx);
-            super::emoji_images::serve(client, wid, cx);
-        }
+impl ShellView {
+    /// The record of the open conversation: the channel, or an open DM drawn as a channel of no server.
+    fn open_channel_record(&self) -> Option<Channel> {
+        let state = &self.state;
         // An open DM is drawn with the channel's log, header and composer (Task 9's views on the DM's id, 13): a channel
         // record of no server, named as the DM is.
         let dm_channel = self
@@ -1559,83 +1563,47 @@ impl Render for ShellView {
                 group: Default::default(),
                 private: false,
             });
-        let channel = if self.dm_view {
-            dm_channel.as_ref()
+        if self.dm_view {
+            dm_channel
         } else {
-            self.channel.and_then(|c| state.channel(c))
-        };
-        // The header's count follows the member list: the people who can see the channel (Important 2, follow-ups 3).
-        let members = self.community.map_or(0, |c| {
-            crate::screens::members::header_count(
-                &state,
-                c,
-                if self.dm_view { None } else { self.channel },
-            )
-        });
+            self.channel.and_then(|c| state.channel(c)).cloned()
+        }
+    }
+
+    /// The context the shell's slots draw with; a banner's action gives the focus back to the composer.
+    fn part_ctx(&self, cx: &gpui::App) -> SlotCx {
+        let mut ctx = self.slot_cx();
+        ctx.composer = Some(gpui::Focusable::focus_handle(self.composer.read(cx), cx));
+        ctx
+    }
+
+    /// One of the shell's cached panels ([`super::shell_parts`]).
+    pub(super) fn render_part(
+        &mut self,
+        part: Part,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match part {
+            Part::Sidebar => self.render_sidebar(window, cx),
+            Part::Main | Part::Stage => self.render_main(window, cx),
+        }
+    }
+
+    /// The rail and the sidebar: the channel or DM list, the voice panel and the user panel.
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.clone();
+        let wid = window.window_handle().window_id();
+        let ctx = self.part_ctx(cx);
+        let shell = cx.entity().downgrade();
+        let window_width = f32::from(window.viewport_size().width);
+        let column = window_width >= COLUMN_FROM;
+        let panes = self.panes(window_width, column);
         let online = usize::from(state.connection.status == ConnectionStatus::Online);
         let (me, status_msg) = self.me();
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
         let in_room = crate::screens::voice::in_room(&state)
             .map(|room| crate::strings::tf("members.inChannel", &[("channel", &room)]));
-        // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
-        let (muted_now, deaf_now) = self.mic_and_deaf();
-        let call_now = CallHeard {
-            room: heard_room(
-                in_room_name(&state),
-                &state.voice.call,
-                self.heard_call.as_ref(),
-            ),
-            rejoining: (state.voice.call.phase == dilla_client::calls::CallPhase::WaitingForRemove)
-                .then(|| crate::screens::voice::call_place(&state))
-                .flatten(),
-            muted: muted_now,
-            deafened: deaf_now,
-            label: panel::label_of(&state.voice.call),
-            place: crate::screens::voice::call_place(&state),
-        };
-        if self.heard_call.as_ref() != Some(&call_now) {
-            // The call's own stage speaks its paused notice itself (R9), so "Call paused." is not said there.
-            let on_own_stage = panel::on_own_stage(&state.voice.call, self.route());
-            if let Some(text) = self
-                .heard_call
-                .as_ref()
-                .and_then(|before| call_announcement(before, &call_now, on_own_stage))
-            {
-                dilla_desktop_ui::a11y::announce(text, window, cx);
-            }
-            self.heard_call = Some(call_now);
-        }
-        // A message someone else just sent to the open log is read out (MessageLog.tsx's `aria-live`).
-        if let Some(c) = channel
-            && let Some((key, text)) = timeline::arrival(&state, c, self.clock, self.heard.as_ref())
-        {
-            self.heard = Some(key);
-            if let Some(text) = text {
-                dilla_desktop_ui::a11y::announce(text, window, cx);
-            }
-        }
-        let mut ctx = self.slot_cx();
-        // A banner's action (a dismissed removal notice) gives the focus back to the composer.
-        ctx.composer = Some(gpui::Focusable::focus_handle(self.composer.read(cx), cx));
-        // The threads area reads this shell's view (its pane, the header's toggle, the reply keys), and the Threads button
-        // is pressed while a thread is open (11).
-        crate::screens::threads::sync(&ctx, window, cx);
-        crate::screens::threads::set_button(&self.threads_button, window, cx);
-        self.aside = crate::screens::threads::is_open(&ctx, self.window_id, cx)
-            .then_some(AsideKind::Threads);
-        // What the viewer may do in the open channel, from the roles slice (14), gates reply and thread (11); told only
-        // when it changes, so the publish does not loop.
-        if let (Some(client), Some(open)) = (&self.client, self.channel.filter(|_| !self.dm_view)) {
-            let bits = dilla_client::features::roles::viewer_channel_bits(&state, open);
-            if state.threads.channel_bits.get(&open).copied() != bits {
-                client.threads().set_channel_bits(open, bits);
-            }
-        }
-        let shell = cx.entity().downgrade();
-        let window_width = f32::from(window.viewport_size().width);
-        let column = window_width >= COLUMN_FROM;
-        let panes = self.panes(window_width, column);
-
         let weak = shell.clone();
         let on_pick = Rc::new(move |id, _: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |shell, cx| shell.pick_community(id, cx));
@@ -1758,24 +1726,6 @@ impl Render for ShellView {
                 },
             }
         };
-        // The DM area asks the shell to go somewhere through this (13).
-        let nav = shell.clone();
-        dms::set_navigator(
-            window.window_handle().window_id(),
-            Rc::new(move |to, _, cx| {
-                let route = match to {
-                    dms::Nav::Dm(dm) => Route::Dm(dm),
-                    dms::Nav::Channel { community, channel } => Route::Channel {
-                        community,
-                        channel: Some(channel),
-                    },
-                    dms::Nav::Privacy => Route::Settings(Some(UserSection::Privacy)),
-                    dms::Nav::Devices => Route::Settings(Some(UserSection::Devices)),
-                };
-                let _ = nav.update(cx, |shell, cx| shell.navigate(route, cx));
-            }),
-            cx,
-        );
         let list = if self.home_shown() {
             // Home: the DM list in place of a server's channels (13).
             dms::home::sidebar(
@@ -1929,9 +1879,33 @@ impl Render for ShellView {
         #[cfg(feature = "automation")]
         let sidebar = sidebar.child(crate::automation::bounds_probe("shell-sidebar"));
 
-        // The log wraps its bodies to its own width: the window less the rail, the sidebar and the aside.
-        // The members aside reads the slot context the shell holds (its hook takes none of its own; Task 14).
-        crate::screens::members::sync(window.window_handle().window_id(), &ctx, cx);
+        div()
+            .size_full()
+            .flex()
+            .child(rail_view)
+            .child(sidebar)
+            .into_any_element()
+    }
+
+    /// The conversation (the header, the log, the composer and the aside) or what takes its place: a call's stage,
+    /// the mentions inbox, an empty view.
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.clone();
+        let ctx = self.part_ctx(cx);
+        let channel_record = self.open_channel_record();
+        let channel = channel_record.as_ref();
+        let shell = cx.entity().downgrade();
+        let window_width = f32::from(window.viewport_size().width);
+        let column = window_width >= COLUMN_FROM;
+        let panes = self.panes(window_width, column);
+        // The header's count follows the member list: the people who can see the channel (Important 2, follow-ups 3).
+        let members = self.community.map_or(0, |c| {
+            crate::screens::members::header_count(
+                &state,
+                c,
+                if self.dm_view { None } else { self.channel },
+            )
+        });
         // Shell.tsx `channelAside`: a voice channel's stage (and the AFK page) has no aside beside it.
         let aside = if channel.is_some_and(|c| c.kind == 1) {
             None
@@ -1955,153 +1929,7 @@ impl Render for ShellView {
             panes.aside,
             cx,
         );
-        let mut banners = slots::banners(&ctx, window, cx);
-        // The one-time prompt to turn sync on (Part C wave 2): its Turn on sync opens Settings -> Sync.
-        let to_sync = shell.clone();
-        banners.extend(crate::screens::user_settings::sync::banner(
-            &ctx,
-            Rc::new(move |_, cx| {
-                let _ = to_sync.update(cx, |shell, cx| {
-                    shell.navigate(crate::screens::user_settings::sync::open_route(), cx)
-                });
-            }),
-        ));
-        // What the search palette (23) draws with, and how it opens a result.
-        let host = cx.entity().downgrade();
-        search::provide(
-            window.window_handle().window_id(),
-            SearchEnv {
-                ctx: ctx.clone(),
-                navigate: Rc::new(move |target, window, cx| {
-                    let ui = crate::screens::messages::ui::handle(window, cx);
-                    host.update(cx, |shell, cx| shell.open_search_result(target, ui, cx))
-                        .unwrap_or(NavOutcome::Gone)
-                }),
-            },
-            cx,
-        );
-        let mut overlays = slots::overlays(&ctx, window, cx);
-        if let Some(menu) = self.menu {
-            let (w_sel, w_open) = (shell.clone(), shell.clone());
-            let name = state.channel(menu.channel).map_or_else(
-                || {
-                    state
-                        .dms
-                        .get(menu.channel)
-                        .map_or_else(String::new, |d| d.name.clone())
-                },
-                |c| c.name.clone(),
-            );
-            overlays.push(
-                ActionMenu::new(
-                    "channel-menu",
-                    tf("nav.channel.menuOf", &[("name", name.as_str())]),
-                    self.menu_items(menu.channel),
-                )
-                .open(true)
-                .at(menu.at)
-                .no_trigger(None)
-                .on_select(move |item, window, cx| {
-                    let id = menu.channel;
-                    let _ = w_sel.update(cx, |shell, cx| shell.choose(id, item, window, cx));
-                })
-                .on_open_change(move |open, _, cx| {
-                    if !open {
-                        let _ = w_open.update(cx, |shell, cx| {
-                            shell.menu = None;
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element(),
-            );
-        }
-        // The call code, from a voice row's menu; it goes with the call.
-        if let Some(channel) = self.code_for {
-            match call_code_of(&state, channel) {
-                Some(code) => {
-                    let close = shell.clone();
-                    overlays.push(
-                        Dialog::new("call-code-dialog", t("voice.code"), t("dialog.close"))
-                            .body(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(crate::layout::CALL_CODE_HELP_GAP)
-                                    .child(
-                                        dilla_desktop_ui::text::line(
-                                            crate::screens::voice::group_code(&code),
-                                            text::MD,
-                                            dilla_desktop_ui::text::line_height(text::MD, 1.3),
-                                            color::FG,
-                                        )
-                                        .tracking(dilla_desktop_ui::metrics::LABEL_TRACKING),
-                                    )
-                                    .child(dilla_desktop_ui::text::flow_paragraph(
-                                        t("voice.codeHelp"),
-                                        text::XS,
-                                        dilla_desktop_ui::text::line_height(text::XS, 1.3),
-                                        color::FG_2,
-                                    )),
-                            )
-                            .on_close(move |_, cx| {
-                                let _ = close.update(cx, |shell, cx| {
-                                    shell.code_for = None;
-                                    cx.notify();
-                                });
-                            })
-                            .into_any_element(),
-                    );
-                }
-                None => self.code_for = None,
-            }
-        }
-        // The channel edit dialog (and the private-channel question it can ask) sits over the shell until it closes.
-        if let Some(body) = self.channel_edit.clone() {
-            if body.read(cx).dialog_open() {
-                overlays.extend(body.update(cx, |b, cx| b.edit_dialogs(window, cx)));
-            } else {
-                self.channel_edit = None;
-            }
-        }
-        // The open palette is one of these too; a second Ctrl+K over it is ignored either way.
-        self.overlay_open = !overlays.is_empty();
-        // The ring banner (18) reads this window's view; it is the first thing in the main column (AppShell's `ring`), not
-        // an overlay, so it never blocks Ctrl+K.
-        crate::screens::ring::provide(
-            crate::screens::ring::RingEnv { ctx: ctx.clone() },
-            window,
-            cx,
-        );
         let ring = crate::screens::ring::ring_banner(window, cx);
-        // A voice channel's stage takes over the conversation (17): its own header, the tiles and the controls.
-        // The AFK page's Come back opens a text channel this person can send in (Shell.tsx `onLeaveAfk`).
-        let back = shell.clone();
-        crate::screens::voice::set_come_back(
-            self.window_id,
-            Rc::new(move |_, cx| {
-                let _ = back.update(cx, |shell, cx| shell.leave_afk(cx));
-            }),
-            cx,
-        );
-        // The person menu's Move to opens the room it moved to (Shell.tsx `openVoice`).
-        let open = shell.clone();
-        crate::screens::voice::set_open_voice(
-            self.window_id,
-            Rc::new(move |id, cx| {
-                let _ = open.update(cx, |shell, cx| shell.select(id, cx));
-            }),
-            cx,
-        );
-        // The call panel's name opens the call (its voice channel, or its DM).
-        let to_call = shell.clone();
-        crate::screens::voice::set_open_route(
-            self.window_id,
-            Rc::new(move |route, cx| {
-                let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
-            }),
-            cx,
-        );
         // Built after the stage's own setters above (`set_come_back`, `ring::provide`): the AFK stage reads them as it is made.
         // The log's "started music" cards read their players only while the log is on screen (Decision D10): a stage in its
         // place, or no channel, shows none.
@@ -2334,6 +2162,301 @@ impl Render for ShellView {
                 .child(a)
         });
 
+        let sidebar_input = self.pane_input(window_width, column);
+        let aside_splitter = (aside_column.is_some() && column).then(|| {
+            let (w_press, w_set) = (shell.clone(), shell.clone());
+            let (lo, hi) = range(Pane::Aside, &sidebar_input, panes.sidebar);
+            let splitter = Splitter::new("splitter-aside", Pane::Aside, &self.aside_splitter)
+                .label(t("pane.resize.aside"))
+                .at(window_width
+                    - f32::from(layout::RAIL)
+                    - panes.sidebar
+                    - panes.aside
+                    - HAIRLINE_W
+                    - dilla_desktop_ui::components::shell::splitter::HIT / 2.0)
+                .range(panes.aside, lo, hi)
+                .dragging(self.drag.is_some_and(|d| d.pane == Pane::Aside))
+                .on_press(move |x, _, cx| {
+                    let _ = w_press.update(cx, |shell, _| {
+                        shell.begin_drag(Pane::Aside, f32::from(x), window_width)
+                    });
+                })
+                .on_set(move |key, _, cx| {
+                    let _ = w_set.update(cx, |shell, cx| {
+                        shell.on_splitter_key(Pane::Aside, key, window_width, cx)
+                    });
+                });
+            #[cfg(feature = "automation")]
+            let splitter = splitter.probe(
+                div()
+                    .absolute()
+                    .size_full()
+                    .child(crate::automation::bounds_probe("splitter-aside"))
+                    .child(crate::automation::focus_probe(
+                        "splitter-aside",
+                        &self.aside_splitter,
+                    )),
+            );
+            splitter
+        });
+
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(main)
+            // The thread or members pane (11, 14).
+            .children(aside_column)
+            .children(aside_splitter)
+            .into_any_element()
+    }
+}
+
+impl Render for ShellView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every notify of the shell draws its cached parts again (a frame of the call notifies only the stage).
+        if self.parts_observed.is_none() {
+            self.parts_observed = Some(cx.observe_self(|this, cx| this.parts.notify(cx)));
+        }
+        // The last drawn frame keeps this view (and its composer) until the window draws again: release lets go of
+        // their client at once (review M5).
+        if let Some(client) = self.client.clone() {
+            crate::release::hold(&client, &cx.entity(), |s: &mut Self, _| s.client = None, cx);
+            crate::release::hold(&client, &self.composer, |c, cx| c.let_go(cx), cx);
+        }
+        let state = self.state.clone();
+        // The pictures every avatar of this window draws are resolved against this render's state (wire 9).
+        let wid = window.window_handle().window_id();
+        if let Some(client) = &self.client {
+            super::avatars::serve(client, wid, &state, cx);
+            super::emoji_images::serve(client, wid, cx);
+        }
+        let channel_record = self.open_channel_record();
+        let channel = channel_record.as_ref();
+        // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
+        let (muted_now, deaf_now) = self.mic_and_deaf();
+        let call_now = CallHeard {
+            room: heard_room(
+                in_room_name(&state),
+                &state.voice.call,
+                self.heard_call.as_ref(),
+            ),
+            rejoining: (state.voice.call.phase == dilla_client::calls::CallPhase::WaitingForRemove)
+                .then(|| crate::screens::voice::call_place(&state))
+                .flatten(),
+            muted: muted_now,
+            deafened: deaf_now,
+            label: panel::label_of(&state.voice.call),
+            place: crate::screens::voice::call_place(&state),
+        };
+        if self.heard_call.as_ref() != Some(&call_now) {
+            // The call's own stage speaks its paused notice itself (R9), so "Call paused." is not said there.
+            let on_own_stage = panel::on_own_stage(&state.voice.call, self.route());
+            if let Some(text) = self
+                .heard_call
+                .as_ref()
+                .and_then(|before| call_announcement(before, &call_now, on_own_stage))
+            {
+                dilla_desktop_ui::a11y::announce(text, window, cx);
+            }
+            self.heard_call = Some(call_now);
+        }
+        // A message someone else just sent to the open log is read out (MessageLog.tsx's `aria-live`).
+        if let Some(c) = channel
+            && let Some((key, text)) = timeline::arrival(&state, c, self.clock, self.heard.as_ref())
+        {
+            self.heard = Some(key);
+            if let Some(text) = text {
+                dilla_desktop_ui::a11y::announce(text, window, cx);
+            }
+        }
+        let mut ctx = self.slot_cx();
+        // A banner's action (a dismissed removal notice) gives the focus back to the composer.
+        ctx.composer = Some(gpui::Focusable::focus_handle(self.composer.read(cx), cx));
+        // The threads area reads this shell's view (its pane, the header's toggle, the reply keys), and the Threads button
+        // is pressed while a thread is open (11).
+        crate::screens::threads::sync(&ctx, window, cx);
+        crate::screens::threads::set_button(&self.threads_button, window, cx);
+        self.aside = crate::screens::threads::is_open(&ctx, self.window_id, cx)
+            .then_some(AsideKind::Threads);
+        // What the viewer may do in the open channel, from the roles slice (14), gates reply and thread (11); told only
+        // when it changes, so the publish does not loop.
+        if let (Some(client), Some(open)) = (&self.client, self.channel.filter(|_| !self.dm_view)) {
+            let bits = dilla_client::features::roles::viewer_channel_bits(&state, open);
+            if state.threads.channel_bits.get(&open).copied() != bits {
+                client.threads().set_channel_bits(open, bits);
+            }
+        }
+        let shell = cx.entity().downgrade();
+        let window_width = f32::from(window.viewport_size().width);
+        let column = window_width >= COLUMN_FROM;
+        let panes = self.panes(window_width, column);
+        // The DM area asks the shell to go somewhere through this (13).
+        let nav = shell.clone();
+        dms::set_navigator(
+            window.window_handle().window_id(),
+            Rc::new(move |to, _, cx| {
+                let route = match to {
+                    dms::Nav::Dm(dm) => Route::Dm(dm),
+                    dms::Nav::Channel { community, channel } => Route::Channel {
+                        community,
+                        channel: Some(channel),
+                    },
+                    dms::Nav::Privacy => Route::Settings(Some(UserSection::Privacy)),
+                    dms::Nav::Devices => Route::Settings(Some(UserSection::Devices)),
+                };
+                let _ = nav.update(cx, |shell, cx| shell.navigate(route, cx));
+            }),
+            cx,
+        );
+        // The members aside reads the slot context the shell holds (its hook takes none of its own; Task 14).
+        crate::screens::members::sync(window.window_handle().window_id(), &ctx, cx);
+        let mut banners = slots::banners(&ctx, window, cx);
+        // The one-time prompt to turn sync on (Part C wave 2): its Turn on sync opens Settings -> Sync.
+        let to_sync = shell.clone();
+        banners.extend(crate::screens::user_settings::sync::banner(
+            &ctx,
+            Rc::new(move |_, cx| {
+                let _ = to_sync.update(cx, |shell, cx| {
+                    shell.navigate(crate::screens::user_settings::sync::open_route(), cx)
+                });
+            }),
+        ));
+        // What the search palette (23) draws with, and how it opens a result.
+        let host = cx.entity().downgrade();
+        search::provide(
+            window.window_handle().window_id(),
+            SearchEnv {
+                ctx: ctx.clone(),
+                navigate: Rc::new(move |target, window, cx| {
+                    let ui = crate::screens::messages::ui::handle(window, cx);
+                    host.update(cx, |shell, cx| shell.open_search_result(target, ui, cx))
+                        .unwrap_or(NavOutcome::Gone)
+                }),
+            },
+            cx,
+        );
+        let mut overlays = slots::overlays(&ctx, window, cx);
+        if let Some(menu) = self.menu {
+            let (w_sel, w_open) = (shell.clone(), shell.clone());
+            let name = state.channel(menu.channel).map_or_else(
+                || {
+                    state
+                        .dms
+                        .get(menu.channel)
+                        .map_or_else(String::new, |d| d.name.clone())
+                },
+                |c| c.name.clone(),
+            );
+            overlays.push(
+                ActionMenu::new(
+                    "channel-menu",
+                    tf("nav.channel.menuOf", &[("name", name.as_str())]),
+                    self.menu_items(menu.channel),
+                )
+                .open(true)
+                .at(menu.at)
+                .no_trigger(None)
+                .on_select(move |item, window, cx| {
+                    let id = menu.channel;
+                    let _ = w_sel.update(cx, |shell, cx| shell.choose(id, item, window, cx));
+                })
+                .on_open_change(move |open, _, cx| {
+                    if !open {
+                        let _ = w_open.update(cx, |shell, cx| {
+                            shell.menu = None;
+                            cx.notify();
+                        });
+                    }
+                })
+                .into_any_element(),
+            );
+        }
+        // The call code, from a voice row's menu; it goes with the call.
+        if let Some(channel) = self.code_for {
+            match call_code_of(&state, channel) {
+                Some(code) => {
+                    let close = shell.clone();
+                    overlays.push(
+                        Dialog::new("call-code-dialog", t("voice.code"), t("dialog.close"))
+                            .body(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(crate::layout::CALL_CODE_HELP_GAP)
+                                    .child(
+                                        dilla_desktop_ui::text::line(
+                                            crate::screens::voice::group_code(&code),
+                                            text::MD,
+                                            dilla_desktop_ui::text::line_height(text::MD, 1.3),
+                                            color::FG,
+                                        )
+                                        .tracking(dilla_desktop_ui::metrics::LABEL_TRACKING),
+                                    )
+                                    .child(dilla_desktop_ui::text::flow_paragraph(
+                                        t("voice.codeHelp"),
+                                        text::XS,
+                                        dilla_desktop_ui::text::line_height(text::XS, 1.3),
+                                        color::FG_2,
+                                    )),
+                            )
+                            .on_close(move |_, cx| {
+                                let _ = close.update(cx, |shell, cx| {
+                                    shell.code_for = None;
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element(),
+                    );
+                }
+                None => self.code_for = None,
+            }
+        }
+        // The channel edit dialog (and the private-channel question it can ask) sits over the shell until it closes.
+        if let Some(body) = self.channel_edit.clone() {
+            if body.read(cx).dialog_open() {
+                overlays.extend(body.update(cx, |b, cx| b.edit_dialogs(window, cx)));
+            } else {
+                self.channel_edit = None;
+            }
+        }
+        // The open palette is one of these too; a second Ctrl+K over it is ignored either way.
+        self.overlay_open = !overlays.is_empty();
+        // The ring banner (18) reads this window's view; it is the first thing in the main column (AppShell's `ring`), not
+        // an overlay, so it never blocks Ctrl+K.
+        crate::screens::ring::provide(
+            crate::screens::ring::RingEnv { ctx: ctx.clone() },
+            window,
+            cx,
+        );
+        // A voice channel's stage takes over the conversation (17): its own header, the tiles and the controls.
+        // The AFK page's Come back opens a text channel this person can send in (Shell.tsx `onLeaveAfk`).
+        let back = shell.clone();
+        crate::screens::voice::set_come_back(
+            self.window_id,
+            Rc::new(move |_, cx| {
+                let _ = back.update(cx, |shell, cx| shell.leave_afk(cx));
+            }),
+            cx,
+        );
+        // The person menu's Move to opens the room it moved to (Shell.tsx `openVoice`).
+        let open = shell.clone();
+        crate::screens::voice::set_open_voice(
+            self.window_id,
+            Rc::new(move |id, cx| {
+                let _ = open.update(cx, |shell, cx| shell.select(id, cx));
+            }),
+            cx,
+        );
+        // The call panel's name opens the call (its voice channel, or its DM).
+        let to_call = shell.clone();
+        crate::screens::voice::set_open_route(
+            self.window_id,
+            Rc::new(move |route, cx| {
+                let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
+            }),
+            cx,
+        );
         let (w_press, w_set) = (shell.clone(), shell.clone());
         let sidebar_input = self.pane_input(window_width, column);
         let (lo, hi) = range(Pane::Sidebar, &sidebar_input, panes.aside);
@@ -2365,41 +2488,6 @@ impl Render for ShellView {
                     &self.sidebar_splitter,
                 )),
         );
-        let aside_splitter = (aside_column.is_some() && column).then(|| {
-            let (w_press, w_set) = (shell.clone(), shell.clone());
-            let (lo, hi) = range(Pane::Aside, &sidebar_input, panes.sidebar);
-            let splitter = Splitter::new("splitter-aside", Pane::Aside, &self.aside_splitter)
-                .label(t("pane.resize.aside"))
-                .at(window_width
-                    - panes.aside
-                    - HAIRLINE_W
-                    - dilla_desktop_ui::components::shell::splitter::HIT / 2.0)
-                .range(panes.aside, lo, hi)
-                .dragging(self.drag.is_some_and(|d| d.pane == Pane::Aside))
-                .on_press(move |x, _, cx| {
-                    let _ = w_press.update(cx, |shell, _| {
-                        shell.begin_drag(Pane::Aside, f32::from(x), window_width)
-                    });
-                })
-                .on_set(move |key, _, cx| {
-                    let _ = w_set.update(cx, |shell, cx| {
-                        shell.on_splitter_key(Pane::Aside, key, window_width, cx)
-                    });
-                });
-            #[cfg(feature = "automation")]
-            let splitter = splitter.probe(
-                div()
-                    .absolute()
-                    .size_full()
-                    .child(crate::automation::bounds_probe("splitter-aside"))
-                    .child(crate::automation::focus_probe(
-                        "splitter-aside",
-                        &self.aside_splitter,
-                    )),
-            );
-            splitter
-        });
-
         let weak = shell.clone();
         // The bell's reminders popover (20): its badge, and the popover itself while open.
         let wid = window.window_handle().window_id();
@@ -2440,6 +2528,8 @@ impl Render for ShellView {
             cx,
         );
 
+        // A voice channel's stage takes the conversation's place (17): its own part, the call's frames repaint it.
+        let stage_route = channel.is_some_and(|c| c.kind == 1);
         div()
             .id("shell")
             .key_context(keys::CONTEXT)
@@ -2546,13 +2636,22 @@ impl Render for ShellView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(rail_view)
-                    .child(sidebar)
-                    .child(main)
-                    // The thread or members pane (11, 14).
-                    .children(aside_column)
-                    .child(sidebar_splitter)
-                    .children(aside_splitter),
+                    // The rail and the sidebar, and the conversation (or a call's stage): cached panels of their own
+                    // (smooth video fix round 1), so a call's frame redraws its stage alone.
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(Pixels::from(f32::from(layout::RAIL) + panes.sidebar))
+                            .h_full()
+                            .child(self.parts.cached(Part::Sidebar)),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            self.parts
+                                .cached(if stage_route { Part::Stage } else { Part::Main }),
+                        ),
+                    )
+                    .child(sidebar_splitter),
             )
             // The search palette, the dialogs and the channel menu, over everything.
             .children(overlays)

@@ -1100,7 +1100,7 @@ impl MediaSession {
         let (closing, closed) = watch::channel(());
         let videos = Arc::new(Mutex::new(RemoteVideos::new()));
         let local_videos = Arc::new(Mutex::new(LocalVideos::new()));
-        let feed = Arc::new(FrameFeed::default());
+        let feed = FrameFeed::on(runtime.handle().clone());
         let screen_sound = Arc::new(Mutex::new(BTreeSet::new()));
         let app_sound = Arc::new(Mutex::new(None));
         let camera_stop = CameraStop::default();
@@ -1160,7 +1160,7 @@ impl MediaSession {
             room_closes: dilla_media::RoomCloses::default(),
             videos: Arc::new(Mutex::new(RemoteVideos::new())),
             local_videos: Arc::new(Mutex::new(LocalVideos::new())),
-            feed: Arc::new(FrameFeed::default()),
+            feed: FrameFeed::inline(),
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
             camera_stop: CameraStop::default(),
@@ -1846,10 +1846,7 @@ async fn in_call(
     let mut own_on = false;
     let mut own_sending = false;
     // The remote devices with a verified audio track, and those with a video stream: the media peers the stage's tiles are.
-    let mut sfu_peers: Vec<SfuRemote> = Vec::new();
-    let mut audio_peers: BTreeSet<DeviceId> = BTreeSet::new();
-    let mut video_peers: BTreeSet<DeviceId> = BTreeSet::new();
-    let mut screen_peers: BTreeSet<DeviceId> = BTreeSet::new();
+    let mut peers = PeerSets::default();
     let mut stats = tokio::time::interval(dilla_client::features::voice::STATS_EVERY);
     let mut link_read = tokio::time::interval(LINK_EVERY);
     let mut ping: PingRead<'_, dilla_media::LinkRead> = PingRead::default();
@@ -1961,9 +1958,9 @@ async fn in_call(
                 r = levels.changed() => {
                     if r.is_ok() {
                         let heard = levels.borrow_and_update().clone();
-                        audio_peers = heard.keys().filter_map(|h| unhex(h).map(DeviceId)).collect();
-                        audio_peers.retain(|d| Some(*d) != own);
-                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
+                        peers.audio = heard.keys().filter_map(|h| unhex(h).map(DeviceId)).collect();
+                        peers.audio.retain(|d| Some(*d) != own);
+                        publish_peers(ctx, peers.due(&ctx.states.borrow().voice));
                         remote_speaking = speaking.update(&heard, Instant::now());
                         ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                     }
@@ -1984,7 +1981,7 @@ async fn in_call(
                     if r.is_ok() {
                         // Every remote of the room, in its order: an identity that is not a device id is a stranger's
                         // stream, which the stage shows as unverified.
-                        sfu_peers = remotes
+                        peers.sfu = remotes
                             .borrow_and_update()
                             .iter()
                             .map(|h| match unhex(h) {
@@ -1993,19 +1990,15 @@ async fn in_call(
                             })
                             .filter(|r| !matches!(r, SfuRemote::Device(d) if Some(*d) == own))
                             .collect();
-                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
+                        publish_peers(ctx, peers.due(&ctx.states.borrow().voice));
                     }
                 }
                 r = videos.changed() => {
                     if r.is_ok() {
-                        // Smooth video Task 2: a frame publishes the app's state only when it brings or ends a
-                        // stream (the peers changed); its image is built here, off the UI thread, and wakes the
-                        // window's repaint loop.
                         let next = videos.borrow_and_update().clone();
-                        (video_peers, screen_peers) = video_peers_of(&next, own);
-                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
+                        let due = on_videos(&mut peers, &next, own, &ctx.states.borrow().voice, &ctx.feed);
+                        publish_peers(ctx, due);
                         *ctx.screen_sound.lock().unwrap_or_else(|p| p.into_inner()) = call.remote_screen_sound();
-                        ctx.feed.set_remote(&next);
                         *ctx.videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
                     }
                 }
@@ -2301,12 +2294,44 @@ fn video_peers_of(
 
 /// Tells the state which remote devices are in the call's SFU room, which of them are verified (an authenticated audio or
 /// video stream) and which send a screen: the stage's tiles (`voice::tiles`).
-fn publish_peers(ctx: &Ctx, peers: MediaPeers) {
-    if !peers.due(&ctx.states.borrow().voice) {
-        return;
+fn publish_peers(ctx: &Ctx, peers: Option<MediaPeers>) {
+    if let Some(peers) = peers {
+        ctx.voice
+            .set_media_peers(peers.remotes, peers.verified, peers.screens);
     }
-    ctx.voice
-        .set_media_peers(peers.remotes, peers.verified, peers.screens);
+}
+
+/// The call's remote devices as the media layer reports them: in the SFU room, with a verified audio track, with a video
+/// stream, and sharing a screen.
+#[derive(Default)]
+struct PeerSets {
+    sfu: Vec<SfuRemote>,
+    audio: BTreeSet<DeviceId>,
+    video: BTreeSet<DeviceId>,
+    screens: BTreeSet<DeviceId>,
+}
+
+impl PeerSets {
+    /// The peers to publish, when `voice` says something else (smooth video Task 2: a frame or a level that changes no
+    /// peer publishes nothing, so the app's state is not cloned and the shell not re-rendered for it).
+    fn due(&self, voice: &dilla_client::state::voice::VoiceState) -> Option<MediaPeers> {
+        let peers = MediaPeers::of(&self.sfu, &self.audio, &self.video, &self.screens);
+        peers.due(voice).then_some(peers)
+    }
+}
+
+/// The call loop's remote-video arm: the new frames go to the window's feed (built there only while a stage draws them,
+/// [`FrameFeed`]), and the peers are published only when a stream came or went.
+fn on_videos(
+    peers: &mut PeerSets,
+    next: &RemoteVideos,
+    own: Option<DeviceId>,
+    voice: &dilla_client::state::voice::VoiceState,
+    feed: &Arc<FrameFeed>,
+) -> Option<MediaPeers> {
+    (peers.video, peers.screens) = video_peers_of(next, own);
+    feed.set_remote(next);
+    peers.due(voice)
 }
 
 /// The media did not start (the room refused, no key in time): the person is told the join failed and the call is
@@ -3085,11 +3110,12 @@ mod tests {
         assert_eq!(with_share_cap(base, &link(None)).share_cap_bps, None);
     }
 
-    /// Smooth video Task 2: remote frames at 30 fps for a second publish the app's state once (the first frame, which
-    /// brought the stream), not once per frame; every frame still reaches the stage's feed. Before: 30 publishes, each a
-    /// clone of the whole `AppState` and a shell re-render on the UI thread.
-    #[test]
-    fn remote_frames_do_not_rebuild_the_app() {
+    /// Smooth video Task 2 (fix round 1: through the call loop's own arm, [`on_videos`]): remote frames at 30 fps for a
+    /// second, sent on a watch as dilla-media sends them, publish the app's state once (the first frame, which brought
+    /// the stream), not once per frame. Before: 30 publishes, each a clone of the whole `AppState` and a shell re-render
+    /// on the UI thread. With no stage drawing, no image is built either.
+    #[tokio::test]
+    async fn remote_frames_do_not_rebuild_the_app() {
         let own = DeviceId([1; 16]);
         let bob = DeviceId([2; 16]);
         let key = dilla_media::StreamKey {
@@ -3103,27 +3129,35 @@ mod tests {
             frames: n,
             stream_height: 1,
         };
-        let feed = super::super::frames::FrameFeed::default();
+        let feed = FrameFeed::inline();
+        let (tx, mut videos) = watch::channel(RemoteVideos::new());
         // The app's voice state as the publishes leave it (`Voice::set_media_peers`).
         let mut voice = dilla_client::state::voice::VoiceState::default();
-        let sfu = vec![SfuRemote::Device(bob)];
-        let audio = BTreeSet::new();
+        let mut peers = PeerSets {
+            sfu: vec![SfuRemote::Device(bob)],
+            ..PeerSets::default()
+        };
         let mut publishes = 0;
         for n in 1..=30 {
-            let next: RemoteVideos = [(key.clone(), frame(n))].into_iter().collect();
-            let (video, screens) = video_peers_of(&next, Some(own));
-            let peers = MediaPeers::of(&sfu, &audio, &video, &screens);
-            if peers.due(&voice) {
+            tx.send_modify(|v| {
+                v.insert(key.clone(), frame(n));
+            });
+            videos.changed().await.expect("a frame");
+            let next = videos.borrow_and_update().clone();
+            if let Some(p) = on_videos(&mut peers, &next, Some(own), &voice, &feed) {
                 publishes += 1;
-                voice.sfu_remotes = peers.remotes;
-                voice.verified_peers = peers.verified;
-                voice.screen_streams = peers.screens;
+                voice.sfu_remotes = p.remotes;
+                voice.verified_peers = p.verified;
+                voice.screen_streams = p.screens;
             }
-            feed.set_remote(&next);
         }
         assert_eq!(publishes, 1, "the stream's first frame only");
-        assert_eq!(feed.seq(), 30, "every frame reaches the stage");
         assert_eq!(voice.screen_streams, BTreeSet::from([bob]));
+        assert_eq!(feed.built(), 0, "no stage drew: no image built");
+        // A stage draws: the newest frame is built, once.
+        feed.set_wanted(true);
+        assert_eq!(feed.built(), 1);
+        assert_eq!(feed.images().remote[&key].frames, 30);
     }
 
     /// Linux audio devices, fix round 1: "System default" following a moved default shows no notice (nothing failed);

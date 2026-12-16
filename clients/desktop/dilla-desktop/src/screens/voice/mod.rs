@@ -10,6 +10,7 @@
 pub mod afk;
 pub mod cues;
 pub mod frames;
+mod stage;
 pub mod keys;
 pub mod menu;
 pub mod panel;
@@ -27,7 +28,9 @@ use dilla_client::features::avatars::FetchPriority;
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, DeviceId, UserId};
-use dilla_media::{LocalVideos, RemoteVideos, ShareKind, ShareOptions, ShareResolution, StreamKey};
+#[cfg(feature = "test-hooks")]
+use dilla_media::{LocalVideos, RemoteVideos};
+use dilla_media::{ShareKind, ShareOptions, ShareResolution, StreamKey};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, Global, ImageSource, InteractiveElement,
     IntoElement, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, WindowId,
@@ -46,6 +49,7 @@ use crate::strings::{t, tf};
 use crate::{tracked, tracked_box};
 
 use session::MediaSession;
+use stage::{refresh_images, repaint_on_video};
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
 const OWN_CODEC: (&str, &str) = ("opus", "48");
@@ -364,6 +368,11 @@ pub struct VoiceUi {
     video_drawn: bool,
     /// Wakes the repaint loop for something other than a frame: a sync (the call may have ended) or the window closing.
     wake: Arc<tokio::sync::Notify>,
+    /// The views that drew this window's video since the last repaint ([`stage::refresh_images`]): a new frame notifies
+    /// them alone.
+    video_views: std::collections::HashSet<gpui::EntityId>,
+    /// When a stage last drew video: a while after, frames stop being built ([`stage::VIDEO_IDLE`]).
+    video_draw_at: Option<std::time::Instant>,
     /// What the ring area (18) was last told: where this device's call is, and the roster of the outgoing ring's call.
     told_in_call: Option<Option<String>>,
     told_roster: Option<(ChannelId, Vec<UserId>)>,
@@ -1711,74 +1720,6 @@ fn video_tick(seq: u64, seen: u64, drawn: bool) -> Tick {
     } else {
         Tick::Repaint(seq)
     }
-}
-
-/// How often the loop wakes with no frame: Task 10's speech tick ([`afk_speech`]), well under [`afk::EVERY`].
-const AFK_TICK: Duration = Duration::from_millis(500);
-
-/// Repaints `window` when a new video frame lands (smooth video Task 2: woken by the frame, no poll) while video is
-/// drawn ([`video_tick`]), for as long as its call is live and the window is open; then the loop ends. The repaint
-/// notifies the window's root view (cached views stay cached); gpui draws once per display frame however many frames
-/// landed meanwhile.
-fn repaint_on_video(window: WindowId, cx: &mut App) {
-    cx.default_global::<VoiceAreas>().loops += 1;
-    cx.spawn(async move |cx| {
-        loop {
-            let Some((feed, wake)) =
-                cx.update(|cx| ui_of(window, cx).map(|ui| (ui.feed(), ui.wake.clone())))
-            else {
-                break;
-            };
-            let timer = cx.background_executor().timer(AFK_TICK);
-            tokio::select! {
-                biased;
-                () = wake.notified() => {}
-                () = async {
-                    match &feed {
-                        Some(f) => f.notified().await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
-                () = timer => {}
-            }
-            let tick = cx.update(|cx| {
-                let open = cx.windows().iter().any(|w| w.window_id() == window);
-                let Some(ui) = ui_of(window, cx) else {
-                    return Tick::Stop;
-                };
-                if !open || ui.state.voice.call.phase == CallPhase::Idle {
-                    ui_mut(window, cx).repainting = false;
-                    return Tick::Stop;
-                }
-                match ui.feed() {
-                    Some(f) => video_tick(f.seq(), ui.video_seq, ui.video_drawn),
-                    None => Tick::Wait,
-                }
-            });
-            if !matches!(tick, Tick::Stop) {
-                cx.update(|cx| afk_speech(window, cx));
-            }
-            match tick {
-                Tick::Stop => break,
-                Tick::Wait => {}
-                Tick::Repaint(seq) => cx.update(|cx| {
-                    let ui = ui_mut(window, cx);
-                    ui.video_seq = seq;
-                    // The draw sets it again while it still shows video; a window that moved on stops repainting.
-                    ui.video_drawn = false;
-                    if let Some(handle) = cx.windows().into_iter().find(|w| w.window_id() == window)
-                    {
-                        let _ = handle.update(cx, |root, _, cx| cx.notify(root.entity_id()));
-                    }
-                }),
-            }
-        }
-        cx.update(|cx| {
-            let a = cx.default_global::<VoiceAreas>();
-            a.loops = a.loops.saturating_sub(1);
-        });
-    })
-    .detach();
 }
 
 /// The plain name of where this device's call is (Shell.tsx `whereOf`: the voice channel's or the DM's name) while it
@@ -4587,71 +4528,6 @@ fn measure_rate(rate: &mut (std::time::Instant, u64, u32), frames: u64, now: std
         let fps = ((frames - rate.1) as f32 / dt).round() as u32;
         *rate = (now, frames, fps);
     }
-}
-
-/// The newest frames' images (the remote streams' and this device's own, [`stage_videos`]), built off the UI thread by
-/// the window's feed ([`frames::FrameFeed`]): a draw only takes each stream's newest image and copies no pixels. A
-/// replaced or ended stream's image leaves the GPU atlas (`drop_image`): without that every frame would stay there. A
-/// share that stops takes its own tile's picture with it.
-fn refresh_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<RenderImage>> {
-    let w = wid(window);
-    let Some(ui) = ui_of(w, cx) else {
-        return HashMap::new();
-    };
-    let fed = ui.feed().map(|f| f.images()).unwrap_or_default();
-    let (videos, mirrored) = stage_videos(&ui.state, fed.remote, fed.local);
-    let mut stale: Vec<Arc<RenderImage>> = Vec::new();
-    let ui = ui_mut(w, cx);
-    let now = std::time::Instant::now();
-    // Video was drawn: the repaint loop goes on repainting for new frames ([`video_tick`]).
-    ui.video_drawn = true;
-    #[cfg(feature = "test-hooks")]
-    {
-        ui.video_draws += 1;
-    }
-    ui.rates.retain(|k, _| videos.contains_key(k));
-    for (k, f) in &videos {
-        let rate = ui.rates.entry(k.clone()).or_insert((now, f.frames, 0));
-        measure_rate(rate, f.frames, now);
-    }
-    ui.heights = videos
-        .iter()
-        .filter(|(k, _)| Some(*k) != mirrored.as_ref())
-        // The stream's own height, what its stat says (a self-view frame is the sent frame at its own size).
-        .map(|(k, f)| (k.clone(), f.stream_height))
-        .collect();
-    ui.images.retain(|k, (_, image)| {
-        let keep = videos.contains_key(k);
-        if !keep {
-            stale.push(image.clone());
-        }
-        keep
-    });
-    for (k, f) in videos {
-        if ui
-            .images
-            .get(&k)
-            .is_some_and(|(_, i)| Arc::ptr_eq(i, &f.image))
-        {
-            continue;
-        }
-        if let Some((_, old)) = ui.images.insert(k, (f.frames, f.image)) {
-            stale.push(old);
-        }
-    }
-    let images = ui.images.iter().map(|(k, (_, i))| (k.clone(), i.clone()));
-    // A test's prebuilt frames ([`VoiceUi::put_test_frame`]), drawn while there is no media session.
-    #[cfg(feature = "test-hooks")]
-    let images = images.chain(if ui.session.is_none() {
-        ui.test_frames.clone()
-    } else {
-        HashMap::new()
-    });
-    let out: HashMap<StreamKey, Arc<RenderImage>> = images.collect();
-    for image in stale {
-        cx.drop_image(image, Some(window));
-    }
-    out
 }
 
 type TileImages = HashMap<StreamKey, Arc<RenderImage>>;
