@@ -237,6 +237,42 @@ fn blocked_list(ctx: &SlotCx) -> AnyElement {
         .into_any_element()
 }
 
+/// Link previews row of Privacy (off by default, per device): whether this app opens the links its user writes to make a
+/// card for them. The hint says what that costs: the site sees this device's address.
+pub fn link_previews_row(ctx: &SlotCx) -> Option<AnyElement> {
+    let source = crate::screens::messages::previews::source_for(ctx.client.as_ref())?;
+    let on = source.enabled();
+    Some(
+        div()
+            .debug_selector(|| "privacy-link-previews".to_owned())
+            .child(
+                dilla_desktop_ui::components::settings::row::SettingsRow::new(
+                    "privacy-link-previews",
+                    t("previews.setting"),
+                )
+                .icon(dilla_desktop_ui::IconName::Link)
+                .hint(t("previews.settingHelp"))
+                .child(
+                    div()
+                        .debug_selector(|| "privacy-link-previews-toggle".to_owned())
+                        .child(
+                            dilla_desktop_ui::components::toggle::Toggle::new(
+                                "privacy-link-previews-toggle",
+                                t("previews.setting"),
+                                on,
+                            )
+                            .fit(dilla_desktop_ui::components::toggle::Fit::Row)
+                            .on_change(move |v, _, cx| {
+                                source.set_enabled(v);
+                                cx.refresh_windows();
+                            }),
+                        ),
+                ),
+            )
+            .into_any_element(),
+    )
+}
+
 /// The Privacy section.
 pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let heading = window
@@ -317,6 +353,7 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                 )),
         )
         .children(crate::screens::attachments::dm_gif_privacy(ctx, window, cx))
+        .children(link_previews_row(ctx))
         // One bordered group: the rows touch, hairlines between them, within the settings column's 720px.
         .child(
             div()

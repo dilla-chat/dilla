@@ -16,6 +16,7 @@ pub mod links;
 pub mod markdown;
 pub mod mentions;
 pub mod moderation;
+pub mod previews;
 pub mod row_menu;
 pub mod selection;
 pub mod send_state;
@@ -41,6 +42,7 @@ pub fn forget_memos() {
     markdown::forget_cached();
     body::forget_cached();
     highlight::forget_cached();
+    previews::forget();
 }
 
 /// Where gpui-component's textarea draws its first glyph inside its own box: 10px right of and 8px below the box's

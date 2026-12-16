@@ -6,6 +6,7 @@
 pub mod card;
 pub mod drop_overlay;
 pub mod gif_picker;
+pub mod link_card;
 pub mod lightbox;
 pub mod player;
 pub mod tray;

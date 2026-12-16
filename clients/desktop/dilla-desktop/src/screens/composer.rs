@@ -40,6 +40,7 @@ use crate::screens::messages::mentions::{
     offered_roles,
 };
 use crate::screens::messages::shortcodes::{self, EmojiPicks, ShortcodeOption, shortcode_query};
+use crate::screens::messages::previews::{self, DraftPreviews};
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
 use crate::slots::{self, SlotCx};
@@ -120,6 +121,8 @@ pub struct Composer {
     used: usize,
     save: Option<Task<()>>,
     tick: Option<Task<()>>,
+    /// The draft's links that get a link preview card, asked for 600 ms after typing stops (or at once on a paste).
+    previews: DraftPreviews,
     /// Whether the typing sweep was drawn when the field last drew, and the timer that ends its fade-out.
     sweep_on: bool,
     sweep_out: Option<Task<()>>,
@@ -591,6 +594,7 @@ impl Composer {
             used: 0,
             save: None,
             tick: None,
+            previews: DraftPreviews::default(),
             sweep_on: false,
             sweep_out: None,
             window: window.window_handle(),
@@ -663,6 +667,7 @@ impl Composer {
             return;
         }
         self.save = None;
+        self.previews.clear();
         crate::screens::reactions::picker::close_message_grid(window, cx);
         let community = |c: Option<ChannelId>| {
             c.and_then(|c| self.slots.state.channel(c))
@@ -755,6 +760,7 @@ impl Composer {
                     cx.background_executor().timer(DRAFT_DELAY).await;
                     let _ = this.update(cx, |this, cx| this.write_draft(cx));
                 }));
+                self.draft_changed_for_previews(&draft, cx);
                 cx.notify();
             }
             InputEvent::PressEnter { shift: false, .. } => {
@@ -772,6 +778,37 @@ impl Composer {
             }
             _ => {}
         }
+    }
+
+    /// The draft changed: its links are asked for a card once it holds still for `SETTLE`, at once after a paste.
+    fn draft_changed_for_previews(&mut self, draft: &str, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        if self.previews.is_paste(draft) {
+            self.previews.settle_with(None);
+            cx.spawn(async move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.analyse_previews(cx));
+            })
+            .detach();
+            return;
+        }
+        let task = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(previews::SETTLE).await;
+            let _ = this.update(cx, |this, cx| this.analyse_previews(cx));
+        });
+        self.previews.settle_with(Some(task));
+    }
+
+    /// Asks the preview source for the links the draft holds now (nothing for a Bot command or with previews off).
+    fn analyse_previews(&mut self, cx: &mut Context<Self>) {
+        let draft = self.input.read(cx).value().to_string();
+        let source = if draft.starts_with('/') {
+            None
+        } else {
+            previews::source_for(self.slots.client.as_ref())
+        };
+        let this = cx.weak_entity();
+        self.previews.analyse(&draft, source, this, cx);
+        cx.notify();
     }
 
     /// The mention list's lines for the field now: empty when it is closed.
@@ -914,6 +951,16 @@ impl Composer {
         if raw.trim().is_empty() && attachments.is_empty() {
             return;
         }
+        // The cards ready now go with a plain post (never waited for, none for a post with files: the web's rule is one
+        // envelope kind per post); the shell's send takes them.
+        let ready = match previews::source_for(self.slots.client.as_ref()) {
+            Some(source) if attachments.is_empty() => {
+                self.previews.for_send(&posted, &source.own_host())
+            }
+            _ => Vec::new(),
+        };
+        previews::stash_sent(window.window_handle().window_id(), ready);
+        self.previews.clear();
         self.clear_sent(window, cx);
         cx.emit(Sent(posted, attachments));
         cx.notify();
@@ -1321,6 +1368,18 @@ impl Render for Composer {
         // ComposerArea.tsx `top`: the reply bar, then the attachment tray, both above the box.
         let reply_bar = slots::composer_reply_bar(&ctx, window, cx);
         let tray = slots::composer_tray(&ctx, window, cx);
+        let draft_cards = {
+            let me = cx.weak_entity();
+            self.previews.cards(&|url| {
+                let me = me.clone();
+                std::rc::Rc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    let _ = me.update(cx, |this, cx| {
+                        this.previews.drop_card(&url);
+                        cx.notify();
+                    });
+                })
+            })
+        };
         let leading = slots::composer_leading(&ctx, window, cx);
         let buttons = slots::composer_buttons(&ctx, window, cx);
         let field_focus = self.input.read(cx).focus_handle(cx);
@@ -1362,6 +1421,7 @@ impl Render for Composer {
         let placeholder = format!("Message {}", self.target);
         let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), blocked.is_some());
         let field = div()
+            .debug_selector(|| "composer-field".to_owned())
             .relative()
             .flex_1()
             .min_w_0()
@@ -1610,6 +1670,12 @@ impl Render for Composer {
             .children(chips_bar)
             .children(reply_bar)
             .children(tray.map(|t| div().debug_selector(|| "composer-tray".to_owned()).child(t)))
+            .children(draft_cards.map(|cards| {
+                div()
+                    .debug_selector(|| "composer-previews".to_owned())
+                    .mb(len(6.))
+                    .child(cards)
+            }))
             // Composer.tsx: the notice comes after `top`, just above the box (Composer.css `d-composer__notice`).
             .children(notice.map(|n| {
                 div()

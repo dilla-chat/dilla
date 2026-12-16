@@ -122,7 +122,11 @@ pub fn message_extras(
     cx: &mut App,
 ) -> (AnyElement, f32) {
     let slot = attachments::attachment_cards(item, ctx, window, cx);
+    // A link preview card sits under the body and its files (the sender's app made it; this draws it from the message).
+    let preview = messages::previews::message_cards(item, window, cx)
+        .map(|(element, height)| Extra { element, height });
     let parts = [
+        preview,
         bot_admin::player::music_card(item, ctx, last, window, cx),
         commands::poll_card_below_body(item, ctx, last, window, cx),
         reactions::reaction_bar(item, ctx, window, cx),

@@ -974,14 +974,19 @@ impl ShellView {
         // through the threads area (11), once. Otherwise a DM's message goes through the DM area (13), which opens the
         // DM's group; a channel's through the client.
         let reply = crate::screens::threads::take_reply(&self.slot_cx(), channel, cx);
+        // The previews the composer made ready for this post (taken every time, so none outlives its send); only a
+        // plain post carries them (an attachment post and a reply go as before).
+        let previews = crate::screens::messages::previews::take_sent(self.window_id);
         let queued = if !files.is_empty() {
             client.attachments().send(channel, text, files, reply)
         } else if let Some(to) = reply {
             client.threads().reply(channel, to, text)
         } else if self.dm_view {
-            client.dms().send_text(channel, text)
+            client
+                .dms()
+                .send_text_with_previews(channel, text, previews)
         } else {
-            client.send_text(channel, text)
+            client.send_text_with_previews(channel, text, previews)
         };
         self.pinned = true;
         // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error

@@ -1076,3 +1076,259 @@ mod spoiler_automation {
         assert!(tip.size.width > gpui::px(0.0));
     }
 }
+
+/// Task 9: link previews in the composer and under a message (spec § 5). The source of previews is a fake: the draft card
+/// appears when its link settles and goes with its ×, a send never waits for a pending card, and a message's card is one
+/// link with a menu. A receiver never fetches.
+#[cfg(feature = "automation")]
+mod link_preview_automation {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui::{Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext};
+
+    use dilla_client::features::preview::LinkPreview;
+    use dilla_desktop::screens::messages::previews::{
+        PreviewSource, SETTLE, set_test_source, take_sent,
+    };
+    use tokio::sync::watch;
+
+    type Slot = watch::Sender<Option<Option<LinkPreview>>>;
+
+    /// A source whose answers the test decides: `ready` links answer a card at once, the others stay pending.
+    struct Fake {
+        on: bool,
+        ready: Vec<String>,
+        asked: RefCell<Vec<String>>,
+        held: RefCell<HashMap<String, Slot>>,
+    }
+
+    impl Fake {
+        fn new(ready: &[&str]) -> Rc<Self> {
+            Rc::new(Fake {
+                on: true,
+                ready: ready.iter().map(|s| (*s).to_owned()).collect(),
+                asked: RefCell::default(),
+                held: RefCell::default(),
+            })
+        }
+    }
+
+    fn card(url: &str) -> LinkPreview {
+        LinkPreview {
+            url: url.into(),
+            title: "A title".into(),
+            description: "About it".into(),
+            image: None,
+        }
+    }
+
+    struct Src(Rc<Fake>);
+
+    impl PreviewSource for Src {
+        fn enabled(&self) -> bool {
+            self.0.on
+        }
+        fn set_enabled(&self, _: bool) {}
+        fn own_host(&self) -> String {
+            "dilla.example.org".into()
+        }
+        fn want(&self, url: String) -> watch::Receiver<Option<Option<LinkPreview>>> {
+            self.0.asked.borrow_mut().push(url.clone());
+            let first = self.0.ready.contains(&url).then(|| Some(card(&url)));
+            let (tx, rx) = watch::channel(first);
+            self.0.held.borrow_mut().insert(url, tx);
+            rx
+        }
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../parity/fixtures")
+            .join(format!("{name}.json"))
+    }
+
+    fn app<'a>(
+        cx: &'a mut TestAppContext,
+        edit: impl FnOnce(&mut dilla_client::state::AppState),
+    ) -> &'a mut VisualTestContext {
+        use dilla_desktop::app::{AppView, Launch};
+        let mut loaded = dilla_desktop::fixture::Fixture::load(&fixture("messages/links"), None)
+            .expect("the fixture loads");
+        edit(&mut loaded.state);
+        cx.update(dilla_desktop::install);
+        let (_app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    fn click(vcx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+        vcx.simulate_click(at, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    fn bounds(vcx: &mut VisualTestContext, id: &'static str) -> Option<gpui::Bounds<Pixels>> {
+        vcx.debug_bounds(id)
+    }
+
+    /// Types `text` in the composer and lets the draft hold still for the settle time.
+    fn type_and_settle(vcx: &mut VisualTestContext, text: &str) {
+        let edge = bounds(vcx, "composer-field").expect("the composer is drawn");
+        click(vcx, edge.center());
+        vcx.simulate_input(text);
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(SETTLE + Duration::from_millis(50));
+        vcx.run_until_parked();
+    }
+
+    const URL: &str = "https://a.example.com/x";
+
+    #[gpui::test]
+    fn a_draft_card_appears_and_x_drops_it(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "no card before a link"
+        );
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert_eq!(
+            fake.asked.borrow().as_slice(),
+            [URL],
+            "the link was asked for once"
+        );
+        assert!(
+            bounds(vcx, "draft-preview-0").is_some(),
+            "the ready card shows above the field"
+        );
+        let x = bounds(vcx, "draft-preview-0-dismiss").expect("the card has its x");
+        click(vcx, x.center());
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "the x drops the card"
+        );
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn typing_inside_the_settle_time_asks_nothing_yet(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        let edge = bounds(vcx, "composer-field").expect("the composer");
+        click(vcx, edge.center());
+        vcx.simulate_input(&format!("look {URL}"));
+        vcx.run_until_parked();
+        assert!(
+            fake.asked.borrow().is_empty(),
+            "still typing: nothing is fetched"
+        );
+        vcx.executor()
+            .advance_clock(SETTLE + Duration::from_millis(50));
+        vcx.run_until_parked();
+        assert_eq!(fake.asked.borrow().len(), 1);
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn send_never_waits_for_a_pending_preview(cx: &mut TestAppContext) {
+        // The link is never answered.
+        let fake = Fake::new(&[]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "a pending card is not drawn"
+        );
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(
+            take_sent(w).is_empty(),
+            "the post goes at once, with no card"
+        );
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn a_ready_card_goes_with_the_send(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        let sent = take_sent(w);
+        assert_eq!(sent.len(), 1, "the ready card rode along");
+        assert_eq!(sent[0].url, URL);
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn a_dropped_card_is_not_sent(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        let x = bounds(vcx, "draft-preview-0-dismiss").expect("the card has its x");
+        click(vcx, x.center());
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        let edge = bounds(vcx, "composer-field").expect("the composer");
+        click(vcx, edge.center());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(take_sent(w).is_empty(), "the x took it out of the post");
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn the_card_is_one_focusable_link_with_its_menu(cx: &mut TestAppContext) {
+        // m1 reads "see https://example.com/a now"; its sender's app made a card for the link.
+        let url = "https://example.com/a";
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        let at = bounds(vcx, "link-preview-m1-0").expect("m1 shows its card under the body");
+        // A right-click offers Open link and Copy link.
+        vcx.simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at.center(), MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(bounds(vcx, "menu-item-open").is_some(), "Open link");
+        let copy = bounds(vcx, "menu-item-copy").expect("Copy link");
+        click(vcx, copy.center());
+        let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(url));
+        assert_eq!(vcx.opened_url(), None, "copying opens nothing");
+        // A click opens the address at once.
+        click(vcx, at.center());
+        assert_eq!(vcx.opened_url().as_deref(), Some(url));
+    }
+
+    #[gpui::test]
+    fn a_card_whose_link_is_not_in_the_body_is_not_drawn(cx: &mut TestAppContext) {
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card("https://elsewhere.example.com/")];
+                    }
+                }
+            }
+        });
+        assert!(bounds(vcx, "link-preview-m1-0").is_none());
+    }
+}

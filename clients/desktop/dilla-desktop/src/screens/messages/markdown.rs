@@ -1484,14 +1484,13 @@ pub fn no_emoji(name: &str, id: &str) -> EmojiRef {
     EmojiRef::fallback(unhex16(id).unwrap_or([0; 16]), name, Fallback::Elsewhere)
 }
 
-/// The addresses of the bare links in `body` that no spoiler holds, in reading order, each once as often as it is written:
-/// what a link preview may be made of (spec § 3: no preview is made for a link inside a spoiler; a link in code is no link
-/// at all, and a `[text](address)` is not a bare link).
-pub fn links_outside_spoilers(body: &str) -> Vec<String> {
-    fn walk(tree: &[Tree], out: &mut Vec<String>) {
+/// The bare links of a parse that no spoiler holds, in reading order, as (address, shown text) once as often as each is
+/// written (a link in code is no link at all, and a `[text](address)` is not a bare link).
+pub fn bare_links(parsed: &Parsed) -> Vec<(String, String)> {
+    fn walk(tree: &[Tree], out: &mut Vec<(String, String)>) {
         for part in tree {
             match part {
-                Tree::Link { href, .. } => out.push(href.clone()),
+                Tree::Link { href, text } => out.push((href.clone(), text.clone())),
                 Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => walk(c, out),
                 Tree::Heading { children, .. } => walk(children, out),
                 Tree::List { items, .. } => {
@@ -1514,8 +1513,18 @@ pub fn links_outside_spoilers(body: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(&parse_cached(body).tree, &mut out);
+    walk(&parsed.tree, &mut out);
     out
+}
+
+/// The addresses of the bare links in `body` that no spoiler holds, in reading order, each once as often as it is written:
+/// what a link preview may be made of (spec § 3: no preview is made for a link inside a spoiler; a link in code is no link
+/// at all, and a `[text](address)` is not a bare link).
+pub fn links_outside_spoilers(body: &str) -> Vec<String> {
+    bare_links(&parse_cached(body))
+        .into_iter()
+        .map(|(href, _)| href)
+        .collect()
 }
 
 /// What turning a tree into parts asks of its caller, and the count of spoilers so far.

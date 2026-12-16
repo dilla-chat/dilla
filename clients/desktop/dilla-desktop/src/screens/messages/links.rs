@@ -202,7 +202,7 @@ impl LinkUi {
         if self
             .menu
             .as_ref()
-            .is_some_and(|m| m.row == row && hrefs.get(m.link) != Some(&m.href))
+            .is_some_and(|m| m.row == row && m.link != CARD && hrefs.get(m.link) != Some(&m.href))
         {
             self.menu = None;
         }
@@ -1131,6 +1131,21 @@ fn show_menu(
         });
         cx.notify();
     });
+}
+
+/// The `link` of a menu that belongs to a link preview card: no link of the body is behind it.
+const CARD: usize = usize::MAX;
+
+/// A link preview card's right-click menu (Open link, Copy link) for row `row`: the link menu with no link of the body
+/// behind it, so it takes no keyboard return.
+pub fn show_card_menu(
+    ui: &Entity<MessageUi>,
+    row: &str,
+    url: &str,
+    at: Point<Pixels>,
+    cx: &mut App,
+) {
+    show_menu(ui, row, CARD, &SharedString::from(url.to_owned()), at, false, cx);
 }
 
 fn close_menu(ui: &Entity<MessageUi>, cx: &mut App) {
