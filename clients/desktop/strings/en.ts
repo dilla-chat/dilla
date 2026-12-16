@@ -46,6 +46,7 @@ import { archive } from './archive.ts';
 import { avatars } from './avatars.ts';
 import { soundboard } from './soundboard.ts';
 import { emoji } from './emoji.ts';
+import { previews } from './previews.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
   'privateResult.failed': 'That didn’t work. Try again.',
@@ -113,6 +114,7 @@ export const en = {
   ...avatars,
   ...soundboard,
   ...emoji,
+  ...previews,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',
   'settings.nav.diagnostics': 'Diagnostics',

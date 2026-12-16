@@ -85,6 +85,9 @@ export async function generate() {
   out.push('/// Custom emoji sizes (`--emoji-<name>`): inline in a message, in a reaction chip, in the picker.', 'pub mod emoji {', '    use gpui::{Pixels, px};', '');
   for (const [key, value] of Object.entries(structural.emoji)) out.push(`    /// \`--emoji-${kebab(key)}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
   out.push('}', '');
+  out.push('/// Link preview card sizes (`--preview-<name>`): the card\'s widest width, its picture\'s side and its left rule.', 'pub mod preview {', '    use gpui::{Pixels, px};', '');
+  for (const [key, value] of Object.entries(structural.preview)) out.push(`    /// \`--preview-${kebab(key)}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
+  out.push('}', '');
   out.push('/// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).', 'pub mod font {', '    use gpui::FontWeight;', '');
   out.push('    /// The family name the registered JetBrains Mono Variable font answers to.', '    pub const MONO: &str = "JetBrains Mono";');
   out.push('    /// The family name the registered DM Serif Display Italic font answers to.', '    pub const SERIF_ITALIC: &str = "DM Serif Display";');

@@ -365,6 +365,18 @@ pub mod emoji {
     pub const PICKER_CELL: Pixels = px(34.0);
 }
 
+/// Link preview card sizes (`--preview-<name>`): the card's widest width, its picture's side and its left rule.
+pub mod preview {
+    use gpui::{Pixels, px};
+
+    /// `--preview-width`: 432px
+    pub const WIDTH: Pixels = px(432.0);
+    /// `--preview-image`: 80px
+    pub const IMAGE: Pixels = px(80.0);
+    /// `--preview-rule`: 3px
+    pub const RULE: Pixels = px(3.0);
+}
+
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
 pub mod font {
     use gpui::FontWeight;

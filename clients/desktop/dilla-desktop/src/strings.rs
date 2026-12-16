@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2565] = [
+pub static STRINGS: [(&str, &str); 2569] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1494,6 +1494,10 @@ pub static STRINGS: [(&str, &str); 2565] = [
     ("presence.invisible", "invisible"),
     ("presence.offline", "offline"),
     ("presence.online", "online"),
+    ("previews.cardName", "Link preview: {title}, {host}"),
+    ("previews.dismiss", "Remove preview"),
+    ("previews.setting", "Link previews"),
+    ("previews.settingHelp", "Show a preview of links you write. Dilla opens the page from this device, so the site sees your IP address. Nobody else fetches it."),
     ("privacy.body", "People you share conversations with. Compare safety numbers with someone to verify them."),
     ("privacy.changed", "This contact’s safety number changed. Compare before sending."),
     ("privacy.changedAlert", "{name}’s safety number changed. Compare before sending."),
