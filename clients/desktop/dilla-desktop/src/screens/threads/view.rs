@@ -359,6 +359,8 @@ impl PaneView {
         match event {
             InputEvent::Change => {
                 self.mentions.typed();
+                let at = at_thread(&ctx, open);
+                self.mentions.after_change(input, &at, window, cx);
                 // A thread's draft is its own, apart from the channel's (`threads.draft.<root>`).
                 if !self.in_flight
                     && let Some(client) = &ctx.client
@@ -413,12 +415,16 @@ impl PaneView {
                     Some(open.root),
                     Some(&focus),
                     &draft,
-                    &|t| crate::screens::composer::encode_for(&at_thread, t),
+                    &|t| crate::screens::composer::encode_for(&at_thread, t, &self.mentions.picks),
                     wid,
                     cx,
                 ) {
                     crate::screens::commands::SendDecision::Post(text) => {
-                        crate::screens::composer::encode_for(&at_thread, &text)
+                        crate::screens::composer::encode_for(
+                            &at_thread,
+                            &text,
+                            &self.mentions.picks,
+                        )
                     }
                     crate::screens::commands::SendDecision::Handled => {
                         self.mentions.reset();
@@ -2038,6 +2044,7 @@ impl Render for PaneView {
                         &mention_options,
                         self.mentions.shown(mention_options.len()),
                         self.window,
+                        &at_thread(&ctx, open),
                         cx,
                     ))
                     .child(crate::screens::messages::probe(

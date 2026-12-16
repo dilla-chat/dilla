@@ -84,12 +84,13 @@ describe('the copy rules', () => {
     // Releases/reactions Task 2 adds the eight shell.message.reactors/reactedWith/reactorYou/reactionWho keys.
     // Releases task 10 adds the five shell.message.heading/list/cell/namedLink keys (reading markdown aloud).
     // Desktop alpha.32 adds shell.composer.channels and shell.composer.channelsTitle, the `#` channel list in the composer.
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 243);
+    // The emoji picker (2026-12-16) drops the 33 shell.emoji.* keys (the fixed 32 reactions and the grid's label): emoji.ts names every emoji.
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 210);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 33);
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
     for (const k of ['shell.message.toolbar', 'shell.message.react', 'shell.message.edited', 'shell.message.replyJump', 'shell.message.saving',
-      'shell.emoji.label', 'shell.edit.label', 'shell.edit.hint', 'shell.composer.mentions', 'shell.pins.open',
+      'shell.edit.label', 'shell.edit.hint', 'shell.composer.mentions', 'shell.pins.open',
       'shell.pins.by', 'shell.tray.label', 'shell.tray.ready', 'shell.attachment.open', 'shell.attachment.unnamed'] as const) {
       assert.match(en[k], /^[a-z]/, k);
     }

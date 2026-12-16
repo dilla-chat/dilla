@@ -83,7 +83,7 @@ export async function generate() {
   for (const [key, value] of Object.entries(structural.layout)) out.push(`    /// \`--${kebab(key)}\`: ${value}`, `    pub const ${LAYOUT[key] ?? constName(key)}: Pixels = px(${f(px(value))});`);
   out.push('}', '');
   out.push('/// Custom emoji sizes (`--emoji-<name>`): inline in a message, in a reaction chip, in the picker.', 'pub mod emoji {', '    use gpui::{Pixels, px};', '');
-  for (const [key, value] of Object.entries(structural.emoji)) out.push(`    /// \`--emoji-${key}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
+  for (const [key, value] of Object.entries(structural.emoji)) out.push(`    /// \`--emoji-${kebab(key)}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
   out.push('}', '');
   out.push('/// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).', 'pub mod font {', '    use gpui::FontWeight;', '');
   out.push('    /// The family name the registered JetBrains Mono Variable font answers to.', '    pub const MONO: &str = "JetBrains Mono";');

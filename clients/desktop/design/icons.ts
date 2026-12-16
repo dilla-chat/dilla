@@ -123,6 +123,12 @@
  *   icons/bug.svg  a253547c738012b1dcd0e85772914003fdd45f7e986f1edbce66eacd1c24082b
  *   icons/wind.svg  e041c6351b9e36c8cb8e6aee734eb7d69c8e194ebd2fadb93790aee0c5e9f895
  *   icons/disc.svg  5f910fba57bcaca42767d32f2bf10b66c3a4705929aecef2396a62a5587c917d
+ *   icons/paw-print.svg  250f9b2b029d3c6beff674715413055d2fc178492471ff5acc449d7cdf69741a
+ *   icons/utensils.svg  22ec8ea4c9e6f520fae5a7bbedd3e6f1b43f8a8b74a01a50d6d60144490fa131
+ *   icons/plane.svg  0340d29ac7c852c2b21f70c70a09381afc4e015720339905a8af3e81fbd401b7
+ *   icons/lightbulb.svg  de25e626d4d2ff9718d73442b4afefd0f3d6b06205d5a18e8fb8f772fceb5dc5
+ *   icons/shapes.svg  c09175609b689d4c931bb28e8285bfbe3f821e2d2fb779c28c3f4c9b70e92956
+ *   icons/flag.svg  9c3311394b68b0cba51c0857fd37f7aa9818ae3d594bc8b8ee5467420bb246d1
  *
  * Lucide's licence (LICENSE at 1.57.0):
  *
@@ -788,6 +794,34 @@ export const ICONS = {
   'disc': [
     ['circle', { cx: '12', cy: '12', r: '10' }],
     ['circle', { cx: '12', cy: '12', r: '2' }],
+  ],
+  // Emoji picker categories (2026-12-16).
+  'paw-print': [
+    ['circle', { cx: '11', cy: '4', r: '2' }],
+    ['circle', { cx: '18', cy: '8', r: '2' }],
+    ['circle', { cx: '20', cy: '16', r: '2' }],
+    ['path', { d: 'M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z' }],
+  ],
+  'utensils': [
+    ['path', { d: 'M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2' }],
+    ['path', { d: 'M7 2v20' }],
+    ['path', { d: 'M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7' }],
+  ],
+  'plane': [
+    ['path', { d: 'M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z' }],
+  ],
+  'lightbulb': [
+    ['path', { d: 'M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5' }],
+    ['path', { d: 'M9 18h6' }],
+    ['path', { d: 'M10 22h4' }],
+  ],
+  'shapes': [
+    ['path', { d: 'M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z' }],
+    ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }],
+    ['circle', { cx: '17.5', cy: '17.5', r: '3.5' }],
+  ],
+  'flag': [
+    ['path', { d: 'M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528' }],
   ],
 } as const satisfies Record<string, readonly IconElement[]>;
 

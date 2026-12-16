@@ -616,6 +616,30 @@ mod driven {
         assert!(d.element("channel-list").is_none(), "Escape closes it");
     }
 
+    /// `:smi` offers the emoji list, Tab inserts the first match as the emoji itself and closes the list.
+    #[test]
+    fn typing_a_shortcode_offers_a_list_and_tab_inserts() {
+        let mut d = launch("mention");
+        let field = |d: &mut Driver| {
+            d.a11y_tree()
+                .find("MultilineTextInput", "message #general")
+                .and_then(|n| n.value.clone())
+                .unwrap_or_default()
+        };
+        assert!(d.element("emoji-list").is_none());
+        d.type_text("composer", "hello :thumbsu");
+        d.wait_idle();
+        assert!(d.element("emoji-list").is_some(), ": opens the list");
+        d.press("tab");
+        d.wait_idle();
+        assert!(d.element("emoji-list").is_none(), "Tab closes it");
+        let text = field(&mut d);
+        assert!(
+            text.starts_with("hello ") && text.contains('\u{1F44D}') && !text.contains(':'),
+            "the shortcode became its emoji: {text:?}"
+        );
+    }
+
     /// Each popup list carries its accessible name: `#` the channels, `@` the people.
     #[test]
     fn keyboard_popup_lists_carry_their_accessible_names() {

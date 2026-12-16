@@ -1,12 +1,15 @@
-//! Task 10's components (`components/reactions/`): the reaction bar (`ReactionBar`), the emoji grid (`EmojiGrid`) and the
-//! who-reacted tooltip (`ReactionTooltip`), ported from packages/ui/src/{ReactionBar,EmojiGrid,ReactionTooltip}.
+//! Task 10's components (`components/reactions/`): the reaction bar (`ReactionBar`), the emoji picker (`EmojiPicker`, which
+//! replaced the fixed 32-emoji grid) and the who-reacted tooltip (`ReactionTooltip`), ported from
+//! packages/ui/src/{ReactionBar,ReactionTooltip}.
 
 pub mod bar;
-pub mod grid;
+pub mod picker;
 pub mod tooltip;
 
-pub use bar::{Chip, Decorate, ReactionBar, Slot, bar_height, chip_width, wrap_lines};
-pub use grid::{EmojiGrid, EmojiItem, GridEvent, Part, grid_next};
+pub use bar::{Chip, ChipPicture, Decorate, ReactionBar, Slot, bar_height, chip_width, wrap_lines};
+pub use picker::{
+    EmojiPicker, Part, PickerEvent, PickerItem, PickerLabels, PickerModel, SectionId, Zone,
+};
 pub use tooltip::ReactionTooltip;
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div};

@@ -2087,11 +2087,13 @@ mod tests {
 
     /// Task 8: a reply with a reaction has a bar in the pane: its chips are named as the log names them, and the bar's
     /// height is counted in the row's extra height, in the pane's narrower column.
-    #[test]
-    fn a_reply_with_reactions_has_a_bar_counted_in_its_row() {
+    #[gpui::test]
+    fn a_reply_with_reactions_has_a_bar_counted_in_its_row(cx: &mut gpui::TestAppContext) {
         let (_, reply) = thread_with_reaction(ChannelId([3; 16]), MessageId([9; 16]));
         let (ctx, _) = channel_ctx(None);
-        let chips = crate::screens::reactions::chips_of(&reply, &ctx);
+        let window = cx.add_empty_window();
+        let chips = window
+            .update(|window, cx| crate::screens::reactions::chips_of(&reply, &ctx, window, cx));
         assert_eq!(chips.len(), 1);
         assert_eq!(chips[0].count, 2);
         assert!(chips[0].mine);

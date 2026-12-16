@@ -39,6 +39,7 @@ use crate::screens::messages::mentions::{
     channel_query, encode_channels, encode_mentions, mention_options, mention_query, mention_roles,
     offered_roles,
 };
+use crate::screens::messages::shortcodes::{self, EmojiPicks, ShortcodeOption, shortcode_query};
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
 use crate::slots::{self, SlotCx};
@@ -197,7 +198,9 @@ pub(crate) fn candidates(slots: &SlotCx) -> Vec<Member> {
 
 /// What `raw` is posted as from a composer aimed at `slots`' channel: the channel's members, @everyone and @here when its
 /// bits allow, and its offered roles, encoded back to their tokens. The channel's composer and a thread's both send this.
-pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
+pub(crate) fn encode_for(slots: &SlotCx, raw: &str, picks: &EmojiPicks) -> String {
+    // The custom emoji this composer inserted become their tokens first: a `:name:` the person typed by hand stays text.
+    let raw = &shortcodes::encode_emoji(raw, picks);
     let members: Vec<MentionMember> = candidates(slots)
         .iter()
         .filter(|m| !m.username.is_empty())
@@ -219,12 +222,24 @@ pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
 /// What a [`MentionOption`]'s `id` starts with when it is a channel (`c-<hex>`), as `m-` marks a member.
 pub(crate) const CHANNEL_ID_PREFIX: &str = "c-";
 
-/// What the caret is on for the list: the `@` or `#` it follows, the text after it, and whether it is a `#`.
-fn list_query(value: &str, caret: usize) -> Option<(usize, String, bool)> {
-    mention_query(value, caret)
-        .map(|(start, q)| (start, q, false))
-        .or_else(|| channel_query(value, caret).map(|(start, q)| (start, q, true)))
+/// What opened the list: the `@` of a person, the `#` of a channel or the `:` of an emoji.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    At,
+    Hash,
+    Colon,
 }
+
+/// What the caret is on for the list: the `@`, `#` or `:` it follows, the text after it, and which of the three it is.
+fn list_query(value: &str, caret: usize) -> Option<(usize, String, Trigger)> {
+    mention_query(value, caret)
+        .map(|(start, q)| (start, q, Trigger::At))
+        .or_else(|| channel_query(value, caret).map(|(start, q)| (start, q, Trigger::Hash)))
+        .or_else(|| shortcode_query(value, caret).map(|(start, q)| (start, q, Trigger::Colon)))
+}
+
+/// What an emoji line's `id` starts with (`e-u` a Unicode emoji, `e-c-<hex>` a custom one of the server).
+pub(crate) const EMOJI_ID_PREFIX: &str = "e-";
 
 /// Whether the list `options` offers channels (it never mixes them with people).
 pub(crate) fn is_channel_list(options: &[MentionOption]) -> bool {
@@ -233,13 +248,69 @@ pub(crate) fn is_channel_list(options: &[MentionOption]) -> bool {
         .is_some_and(|o| o.id.starts_with(CHANNEL_ID_PREFIX))
 }
 
-/// The probe id of the list `options`: `channel-list` for channels, `mention-list` for people.
+/// Whether the list `options` offers emoji (a `:shortcode` list).
+pub(crate) fn is_emoji_list(options: &[MentionOption]) -> bool {
+    options
+        .first()
+        .is_some_and(|o| o.id.starts_with(EMOJI_ID_PREFIX))
+}
+
+/// The probe id of the list `options`: `channel-list` for channels, `emoji-list` for emoji, `mention-list` for people.
 pub(crate) fn list_probe(options: &[MentionOption]) -> &'static str {
     if is_channel_list(options) {
         "channel-list"
+    } else if is_emoji_list(options) {
+        "emoji-list"
     } else {
         "mention-list"
     }
+}
+
+/// The custom emoji of the channel's community, and the person's default skin tone.
+fn emoji_catalog(
+    slots: &SlotCx,
+) -> (
+    &[dilla_client::state::emoji::CustomEmoji],
+    Option<dilla_emoji::Tone>,
+) {
+    let community = slots
+        .channel
+        .and_then(|c| slots.state.channel(c))
+        .map(|c| c.community_id);
+    let custom = community
+        .and_then(|c| slots.state.emoji.catalogs.get(&c))
+        .map_or(&[][..], Vec::as_slice);
+    (custom, slots.state.emoji.tone)
+}
+
+/// The `:shortcode` list's lines for `query`.
+fn emoji_lines(slots: &SlotCx, query: &str) -> Vec<MentionOption> {
+    let (custom, tone) = emoji_catalog(slots);
+    shortcodes::options(query, custom, tone)
+        .into_iter()
+        .map(|o| match o {
+            ShortcodeOption::Unicode(emoji) => {
+                let entry = dilla_emoji::lookup(emoji).map(|(e, _)| e);
+                MentionOption {
+                    id: format!("{EMOJI_ID_PREFIX}u"),
+                    primary: entry
+                        .and_then(|e| e.shortcodes.first())
+                        .map_or_else(String::new, |c| format!(":{c}:")),
+                    secondary: entry.map_or_else(String::new, |e| e.name.to_owned()),
+                    insert: format!("{emoji} "),
+                }
+            }
+            ShortcodeOption::Custom { id, name } => MentionOption {
+                id: format!(
+                    "{EMOJI_ID_PREFIX}c-{}",
+                    crate::screens::messages::mentions::hex16(&id)
+                ),
+                primary: format!(":{name}:"),
+                secondary: t("emoji.category.custom").to_owned(),
+                insert: format!(":{name}: "),
+            },
+        })
+        .collect()
 }
 
 /// The mention list's state for one composer (the channel's, or a thread's): the chosen line and the `@` whose list the
@@ -249,6 +320,10 @@ pub(crate) fn list_probe(options: &[MentionOption]) -> &'static str {
 pub(crate) struct MentionPicker {
     active: usize,
     dismissed: Option<usize>,
+    /// The custom emoji this composer inserted, so `:name:` is sent as the right token ([`shortcodes::encode_emoji`]).
+    pub(crate) picks: EmojiPicks,
+    /// The draft's length in characters when it last changed: a `:` that completes a shortcode is one typed character.
+    chars: usize,
 }
 
 impl MentionPicker {
@@ -281,17 +356,20 @@ impl MentionPicker {
     ) -> Vec<MentionOption> {
         let state = input.read(cx);
         let value = state.value();
-        if !value.contains('@') && !value.contains('#') {
+        if !value.contains('@') && !value.contains('#') && !value.contains(':') {
             return Vec::new();
         }
         let caret = chars_of_byte(&value, state.cursor());
-        let Some((start, query, hash)) = list_query(&value, caret) else {
+        let Some((start, query, trigger)) = list_query(&value, caret) else {
             return Vec::new();
         };
         if self.dismissed == Some(start) {
             return Vec::new();
         }
-        if hash {
+        if trigger == Trigger::Colon {
+            return emoji_lines(slots, &query);
+        }
+        if trigger == Trigger::Hash {
             // `#name`: the channels of this channel's community (a DM has none, so no list).
             let Some(community) = slots
                 .channel
@@ -370,7 +448,59 @@ impl MentionPicker {
         let next = format!("{}{}{}", &value[..a], option.insert, &value[b..]);
         let at = chars_of_byte(&next, a + option.insert.len());
         self.dismissed = Some(start);
+        self.note_custom(option);
+        self.chars = next.chars().count();
         set_input_text(input, &next, Some(at), window, cx);
+    }
+
+    /// Remembers which emoji a custom emoji line's `:name:` stands for.
+    fn note_custom(&mut self, option: &MentionOption) {
+        if let Some(id) = option
+            .id
+            .strip_prefix(&format!("{EMOJI_ID_PREFIX}c-"))
+            .and_then(crate::screens::messages::mentions::unhex16)
+        {
+            self.picks.push(option.insert.trim().trim_matches(':'), id);
+        }
+    }
+
+    /// The field changed: a colon that closes a whole `:shortcode:` (typed, not pasted) turns it into its emoji, or, for a
+    /// custom emoji, remembers which one the `:name:` is.
+    pub(crate) fn after_change(
+        &mut self,
+        input: &Entity<TextareaState>,
+        slots: &SlotCx,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let (value, caret) = {
+            let s = input.read(cx);
+            (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
+        };
+        let count = value.chars().count();
+        let typed_one = count == self.chars + 1;
+        self.chars = count;
+        if !typed_one || !value.contains(':') {
+            return;
+        }
+        let (custom, tone) = emoji_catalog(slots);
+        let Some((range, found)) = shortcodes::complete_on_colon(&value, caret, custom, tone)
+        else {
+            return;
+        };
+        match found {
+            ShortcodeOption::Unicode(emoji) => {
+                let (a, b) = (
+                    byte_of_char(&value, range.start),
+                    byte_of_char(&value, range.end),
+                );
+                let next = format!("{}{emoji}{}", &value[..a], &value[b..]);
+                let at = chars_of_byte(&next, a + emoji.len());
+                self.chars = next.chars().count();
+                set_input_text(input, &next, Some(at), window, cx);
+            }
+            ShortcodeOption::Custom { id, name } => self.picks.push(&name, id),
+        }
     }
 }
 
@@ -565,6 +695,14 @@ impl Composer {
         match event {
             InputEvent::Change => {
                 self.mentions.typed();
+                // A custom emoji the picker typed in: remembered, so its `:name:` is sent as the right token.
+                for (name, id) in
+                    shortcodes::take_picker_inserts(window.window_handle().window_id(), cx)
+                {
+                    self.mentions.picks.push(&name, id);
+                }
+                let slots = self.slots.clone();
+                self.mentions.after_change(input, &slots, window, cx);
                 // Task 20's `/` list reads the draft the composer reports.
                 let draft = input.read(cx).value().to_string();
                 let focus = input.read(cx).focus_handle(cx);
@@ -655,7 +793,7 @@ impl Composer {
 
     /// What the draft is posted as: names encoded back to their tokens (the web's `encodeMentions`).
     fn encoded(&self, raw: &str) -> String {
-        encode_for(&self.slots, raw)
+        encode_for(&self.slots, raw, &self.mentions.picks)
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -905,11 +1043,56 @@ pub(crate) fn mention_list(
     options: &[MentionOption],
     active: usize,
     window: gpui::WindowId,
+    slots: &SlotCx,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
     for (n, o) in options.iter().enumerate() {
-        let lead = if o.id.starts_with(CHANNEL_ID_PREFIX) {
+        let lead = if let Some(custom) = o.id.strip_prefix(&format!("{EMOJI_ID_PREFIX}c-")) {
+            let picture = slots.community.and_then(|community| {
+                crate::screens::emoji_images::resolver(window, &slots.state, community, cx)(
+                    o.primary.trim_matches(':'),
+                    custom,
+                )
+                .picture
+            });
+            div()
+                .relative()
+                .size(len(22.))
+                .flex_none()
+                .child(match picture {
+                    Some(p) => crate::screens::emoji_images::inline(
+                        &crate::screens::messages::markdown::EmojiRef {
+                            id: [0; 16],
+                            shown: String::new(),
+                            picture: Some(p),
+                            fallback: None,
+                        },
+                        0.0,
+                        0.0,
+                        22.0,
+                        Some("emoji-list"),
+                    ),
+                    None => div()
+                        .size(len(22.))
+                        .rounded(radius::SM)
+                        .bg(color::SURFACE_HI)
+                        .into_any_element(),
+                })
+                .into_any_element()
+        } else if o.id.starts_with(EMOJI_ID_PREFIX) {
+            div()
+                .size(len(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dilla_desktop_ui::components::reactions::emoji_text(
+                    o.insert.trim().to_owned(),
+                    px(17.0),
+                ))
+                .into_any_element()
+        } else if o.id.starts_with(CHANNEL_ID_PREFIX) {
             div()
                 .size(len(22.))
                 .flex_none()
@@ -1006,6 +1189,8 @@ pub(crate) fn mention_list(
             Role::ListBox,
             t(if is_channel_list(options) {
                 "shell.composer.channels"
+            } else if is_emoji_list(options) {
+                "emoji.suggestions"
             } else {
                 "shell.composer.mentions"
             }),
@@ -1022,6 +1207,8 @@ pub(crate) fn mention_list(
                 line(
                     t(if is_channel_list(options) {
                         "shell.composer.channelsTitle"
+                    } else if is_emoji_list(options) {
+                        "emoji.suggestions"
                     } else {
                         "shell.composer.mentionsTitle"
                     })
@@ -1446,7 +1633,7 @@ impl Render for Composer {
                     .left(len(AREA_PAD_X))
                     .bottom_full()
                     .mb(len(6.))
-                    .child(mention_list(&options, active, wid, cx))
+                    .child(mention_list(&options, active, wid, &self.slots, cx))
                     .child(crate::screens::messages::probe(list_probe(&options)))
             }))
             .children(popup.map(|popup| {

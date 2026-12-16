@@ -357,6 +357,12 @@ pub mod emoji {
     pub const CHIP: Pixels = px(16.0);
     /// `--emoji-picker`: 28px
     pub const PICKER: Pixels = px(28.0);
+    /// `--emoji-picker-w`: 352px
+    pub const PICKER_W: Pixels = px(352.0);
+    /// `--emoji-picker-h`: 420px
+    pub const PICKER_H: Pixels = px(420.0);
+    /// `--emoji-picker-cell`: 34px
+    pub const PICKER_CELL: Pixels = px(34.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).

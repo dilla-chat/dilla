@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dilla_desktop::strings::t;
-use dilla_desktop_ui::components::reactions::{Chip, EmojiGrid, EmojiItem, GridEvent, ReactionBar};
+use dilla_desktop_ui::components::reactions::{Chip, ReactionBar};
 use dilla_parity::Driver;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -181,6 +181,7 @@ impl Render for BarHost {
             mine,
             name: format!("{emoji}, {count}").into(),
             emoji: emoji.to_owned().into(),
+            picture: None,
         };
         div()
             .id("bar-host")
@@ -304,101 +305,10 @@ fn keyboard_reactions_bar_is_no_tab_stop_when_not_tabbable(cx: &mut TestAppConte
     assert!(host.read_with(cx, |h, _| h.toggled.is_empty()));
 }
 
-struct GridHost {
-    grid: Entity<EmojiGrid>,
-    events: Vec<GridEvent>,
-    _sub: gpui::Subscription,
-}
-
-impl Render for GridHost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.grid.clone())
-    }
-}
-
-fn grid_host(cx: &mut TestAppContext) -> (Entity<GridHost>, &mut VisualTestContext) {
-    install(cx);
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let items: Vec<EmojiItem> = (0..32)
-            .map(|i| EmojiItem {
-                emoji: format!("e{i}").into(),
-                name: format!("name {i}").into(),
-            })
-            .collect();
-        let grid = cx.new(|cx| EmojiGrid::new("grid", "pick a reaction", items, None, window, cx));
-        let sub = cx.subscribe(&grid, |this: &mut GridHost, _, e: &GridEvent, _| {
-            this.events.push(e.clone());
-        });
-        GridHost {
-            grid,
-            events: Vec::new(),
-            _sub: sub,
-        }
-    });
-    let grid = host.read_with(cx, |h, _| h.grid.clone());
-    cx.update(|window, cx| grid.update(cx, |g, cx| g.focus_first(window, cx)));
-    cx.run_until_parked();
-    (host, cx)
-}
-
-fn picked(host: &Entity<GridHost>, cx: &mut VisualTestContext) -> Vec<String> {
-    host.read_with(cx, |h, _| {
-        h.events
-            .iter()
-            .filter_map(|e| match e {
-                GridEvent::Pick(p) => Some(p.to_string()),
-                GridEvent::Close => None,
-            })
-            .collect()
-    })
-}
-
-/// EmojiGrid.test.tsx "moves in two dimensions without wrapping, with Home and End" and "picks with a click, Enter and
-/// Space, once each", "closes on Escape".
-#[gpui::test]
-fn keyboard_reactions_grid_arrows_enter_and_escape(cx: &mut TestAppContext) {
-    let (host, cx) = grid_host(cx);
-    // The first cell holds the focus on open.
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx), ["e0"]);
-    press(cx, "right");
-    press(cx, "enter");
-    press(cx, "down");
-    press(cx, "space");
-    assert_eq!(
-        picked(&host, cx),
-        ["e0", "e1", "e9"],
-        "right, then down a row"
-    );
-    press(cx, "left");
-    press(cx, "up");
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx)[3], "e0", "left then up reaches the first");
-    press(cx, "up");
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx)[4], "e0", "no wrapping at the top");
-    press(cx, "end");
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx)[5], "e31", "End");
-    press(cx, "down");
-    press(cx, "right");
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx)[6], "e31", "no wrapping at the end");
-    press(cx, "home");
-    press(cx, "enter");
-    assert_eq!(picked(&host, cx)[7], "e0", "Home");
-    press(cx, "escape");
-    assert_eq!(
-        host.read_with(cx, |h, _| h.events.last().cloned()),
-        Some(GridEvent::Close),
-        "Escape closes the grid"
-    );
-}
-
 // ---- keyboard: the composer's emoji button, through the automation build ----
 
-/// The composer's emoji button opens the grid with the search field focused, Down enters the cells, the arrows move through
-/// them, and Escape closes the grid and gives the focus back to the button (EmojiGrid.tsx; ComposerArea.tsx `onClose`).
+/// The composer's emoji button opens the picker with the search field focused, Down enters the grid, Tab walks the zones, and
+/// Escape closes the picker and gives the focus back to the button.
 #[test]
 fn keyboard_reactions_focus_order() {
     let mut app = Driver::launch_fixture(&fixture("emoji-grid"), None, &[]);
@@ -414,29 +324,59 @@ fn keyboard_reactions_focus_order() {
     );
     app.press("down");
     app.wait_idle();
-    assert_eq!(app.focused().as_deref(), Some("emoji-cell-0"));
-    for (key, want) in [
-        ("right", "emoji-cell-1"),
-        ("down", "emoji-cell-9"),
-        ("end", "emoji-cell-31"),
-        ("right", "emoji-cell-31"),
-        ("home", "emoji-cell-0"),
-        ("up", "emoji-cell-0"),
-    ] {
-        app.press(key);
-        app.wait_idle();
-        assert_eq!(app.focused().as_deref(), Some(want), "after {key}");
-    }
+    assert_eq!(app.focused().as_deref(), Some("emoji-grid-body"));
     app.press("escape");
     app.wait_idle();
     assert!(
         app.element("emoji-grid").is_none(),
-        "Escape closes the grid"
+        "Escape closes the picker"
     );
     assert_eq!(
         app.focused().as_deref(),
         Some("composer-emoji"),
         "and the focus returns to the opener"
+    );
+}
+
+/// The picker opens on its recent list and server emoji and picks with the default skin tone (a thumbs-up at tone 3 is the
+/// toned form), and Enter on a cell picks it into the composer.
+#[test]
+fn picker_opens_with_recent_and_picks_with_the_tone() {
+    let mut app = Driver::launch_fixture(&fixture("emoji-grid"), None, &[]);
+    app.wait_for("composer-emoji", Duration::from_secs(30));
+    // The field has the focus, so the pick is typed into it.
+    app.click("composer");
+    app.wait_idle();
+    app.click("composer-emoji");
+    app.wait_idle();
+    app.wait_for("emoji-cell-0", Duration::from_secs(60));
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    assert!(
+        tree.by_role("Button")
+            .any(|n| n.name().is_some_and(|l| l == t("emoji.picker.tone"))
+                || n.name()
+                    .is_some_and(|l| l.starts_with(t("emoji.tone.none")))),
+        "the footer offers the skin tone"
+    );
+    app.type_focused("thumbs");
+    app.wait_idle();
+    app.press("down");
+    app.wait_idle();
+    app.press("enter");
+    app.wait_idle();
+    assert!(
+        app.element("emoji-grid").is_none(),
+        "a pick closes the picker"
+    );
+    let field = app
+        .a11y_tree()
+        .find("MultilineTextInput", "message #general")
+        .and_then(|n| n.value.clone())
+        .unwrap_or_default();
+    assert!(
+        field.contains('\u{1F44D}'),
+        "the composer holds the pick: {field:?}"
     );
 }
 
@@ -690,7 +630,7 @@ fn keyboard_reactions_message_grid_escape_restores_focus() {
     app.wait_idle();
     app.wait_for("emoji-cell-0", Duration::from_secs(60));
     app.wait_idle();
-    assert_eq!(app.focused().as_deref(), Some("emoji-cell-0"));
+    assert_eq!(app.focused().as_deref(), Some("emoji-grid-search"));
     app.press("escape");
     app.wait_idle();
     assert!(
@@ -741,15 +681,15 @@ fn the_emoji_grid_cells_draw_their_glyphs_whole() {
     app.wait_for("composer-emoji", Duration::from_secs(30));
     app.click("composer-emoji");
     app.wait_idle();
-    app.wait_for("emoji-cell-31", Duration::from_secs(60));
+    app.wait_for("emoji-cell-8", Duration::from_secs(60));
     app.wait_idle();
     let shot = app.screenshot();
     let glyph = dilla_desktop_ui::components::reactions::emoji_glyph_height(
-        dilla_desktop_ui::components::reactions::grid::CELL_FONT,
+        dilla_desktop_ui::components::reactions::picker::CELL_FONT,
     );
-    let line_box = dilla_desktop_ui::components::reactions::grid::CELL_FONT;
+    let line_box = dilla_desktop_ui::components::reactions::picker::CELL_FONT;
     let mut tallest = 0.0f32;
-    for i in 0..32 {
+    for i in 0..9 {
         let cell = app
             .element(&format!("emoji-cell-{i}"))
             .unwrap_or_else(|| panic!("cell {i}"));
@@ -783,7 +723,7 @@ fn resized_fixture(name: &str, size: (u32, u32)) -> PathBuf {
 
 /// The open grid's cells, and the box they make.
 fn grid_box(app: &mut Driver) -> (f32, f32, f32, f32) {
-    let cells: Vec<_> = (0..32)
+    let cells: Vec<_> = (0..9)
         .map(|i| {
             app.element(&format!("emoji-cell-{i}"))
                 .unwrap_or_else(|| panic!("cell {i}"))
@@ -806,7 +746,7 @@ fn assert_grid_in_window(app: &mut Driver, size: (u32, u32), opener: &str) {
         left >= 0.0 && top >= 0.0 && right <= w && bottom <= h,
         "the grid opened by {opener}: cells ({left}, {top}) - ({right}, {bottom}) stay in the {w}x{h} window"
     );
-    assert_eq!(app.focused().as_deref(), Some("emoji-cell-0"));
+    assert_eq!(app.focused().as_deref(), Some("emoji-grid-search"));
     app.press("escape");
     app.wait_idle();
     assert!(app.element("emoji-cell-0").is_none(), "Escape closes it");
@@ -947,7 +887,7 @@ fn the_composer_grid_stays_in_the_smallest_window() {
     app.wait_for("composer-emoji", Duration::from_secs(30));
     app.click("composer-emoji");
     app.wait_idle();
-    app.wait_for("emoji-cell-31", Duration::from_secs(60));
+    app.wait_for("emoji-cell-8", Duration::from_secs(60));
     app.wait_idle();
     let grid = app.element("emoji-grid").expect("the grid");
     let (_, top, right, bottom) = grid_box(&mut app);

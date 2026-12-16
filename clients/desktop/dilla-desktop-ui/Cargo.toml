@@ -26,6 +26,8 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std", "o
 qrcodegen = "1.8.0"
 # Wrapping at glyph widths: a grapheme cluster is measured and kept whole (already in the lock).
 unicode-segmentation = "1.13.3"
+# The picker's categories and skin tones (pure data, no I/O).
+dilla-emoji = { path = "../dilla-emoji" }
 
 [dev-dependencies]
 # The reply line's test draws it in a test window (a `#[gpui::test]`).

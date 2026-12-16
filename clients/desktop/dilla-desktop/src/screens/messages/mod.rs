@@ -19,6 +19,7 @@ pub mod moderation;
 pub mod row_menu;
 pub mod selection;
 pub mod send_state;
+pub mod shortcodes;
 pub mod slow;
 pub mod spoilers;
 pub mod toolbar;

@@ -1,27 +1,41 @@
-//! The emoji picker's state: at most one grid is open in the app (a global), either the message's (from the toolbar's
-//! `react` or a bar's add button, Conversation.tsx `emojiFor`) or the composer's (ComposerArea.tsx `emojiOpen`).
+//! The emoji picker's state: at most one picker is open in a window, either a message's (from the toolbar's `react` or a bar's
+//! add button, Conversation.tsx `emojiFor`) or the composer's (ComposerArea.tsx `emojiOpen`).
 //!
 //! Opening remembers where the focus was: Escape gives it back to the opener; a pick in the composer types the emoji into
 //! the field the focus came from (the web inserts at the caret) and a pick on a message toggles that reaction. Either closes
-//! the grid.
+//! the picker.
+//!
+//! What the picker offers (2026-12-16 spec, "The picker"): the person's recent emoji, this server's custom emoji, then the
+//! nine Unicode groups, each with the default skin tone applied. A pick of a Unicode emoji sends it with the tone; a pick of a
+//! custom emoji sends its `<:name:id>` token. Either is recorded as recent, and a tone choice as the default tone, off the UI
+//! thread (the client's recording writes the prefs).
 
 use std::rc::Rc;
 
-use dilla_client::state::ChannelId;
-use dilla_desktop_ui::components::reactions::{EmojiGrid, EmojiItem, GridEvent, Part};
+use dilla_client::state::emoji::RecentEntry;
+use dilla_client::state::{AppState, ChannelId, CommunityId};
+use dilla_desktop_ui::components::reactions::picker::{Build, Finder};
+use dilla_desktop_ui::components::reactions::{
+    EmojiPicker, Part, PickerEvent, PickerItem, PickerLabels, SectionId,
+};
+use dilla_emoji::{Category, Tone};
 use gpui::{
     App, AppContext as _, Bounds, Entity, FocusHandle, IntoElement as _, Keystroke, Pixels,
     SharedString, Subscription, Window,
 };
 
-use super::emoji::{REACTION_EMOJI, name_key};
+use super::emoji::{reaction_key, tone_key, toned_name};
+use crate::screens::messages::mentions::hex16;
 use crate::slots::SlotCx;
-use crate::strings::t;
+use crate::strings::{t, tf};
 
-/// The grid's element id (`${id}-emoji` in the web).
+/// The picker's element id (`${id}-emoji` in the web).
 pub const GRID_ID: &str = "emoji-grid";
 
-/// What the open grid is for.
+/// The most cells a typed query shows.
+const SEARCH_LIMIT: usize = 200;
+
+/// What the open picker is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// The composer's picker: a pick is typed into the field.
@@ -29,13 +43,24 @@ pub enum Target {
     /// A message's picker: a pick toggles that reaction on the message with this timeline key.
     Message { key: String },
     /// A message's picker opened from the thread pane: the same toggle, but its own target, so the same message open in the
-    /// log and in the pane never holds two grids and Escape goes back to the surface that asked.
+    /// log and in the pane never holds two pickers and Escape goes back to the surface that asked.
     Thread { key: String },
+}
+
+/// What the cells were built from: when any of it changes, they are built again.
+#[derive(Clone, PartialEq)]
+struct Signature {
+    decoded: u64,
+    tone: Option<Tone>,
+    recent: Vec<RecentEntry>,
+    catalog: Vec<[u8; 16]>,
 }
 
 struct Open {
     target: Target,
-    grid: Entity<EmojiGrid>,
+    grid: Entity<EmojiPicker>,
+    /// What the cells were last built from.
+    built: Signature,
     /// Where Escape gives the focus back.
     back: Option<FocusHandle>,
     /// Where a composer pick is typed.
@@ -45,7 +70,7 @@ struct Open {
     _subscription: Subscription,
 }
 
-/// One window's emoji grid (final review sweep: per window, so a grid opened in one window never shows in another's
+/// One window's emoji picker (final review sweep: per window, so a picker opened in one window never shows in another's
 /// composer or log).
 #[derive(Default)]
 struct Picker {
@@ -54,7 +79,7 @@ struct Picker {
     opener: Option<Bounds<Pixels>>,
 }
 
-/// Lets go of `client` (Forget, sign-out: `crate::release::release_client`): every window's grid opened with it closes,
+/// Lets go of `client` (Forget, sign-out: `crate::release::release_client`): every window's picker opened with it closes,
 /// since its subscription holds the slot context it was opened with, and so the client (re-review N1).
 pub fn release(client: &Rc<dilla_client::Client>, cx: &mut App) {
     let key = Rc::as_ptr(client) as usize;
@@ -70,20 +95,20 @@ fn picker<'a>(window: &Window, cx: &'a mut App) -> &'a mut Picker {
     crate::per_window::get_mut::<Picker>(window.window_handle().window_id(), cx)
 }
 
-/// The open grid of `window` when it is for `target`.
-pub fn grid_for(target: &Target, window: &Window, cx: &App) -> Option<Entity<EmojiGrid>> {
+/// The open picker of `window` when it is for `target`.
+pub fn grid_for(target: &Target, window: &Window, cx: &App) -> Option<Entity<EmojiPicker>> {
     crate::per_window::get::<Picker>(window.window_handle().window_id(), cx)
         .and_then(|p| p.open.as_ref())
         .filter(|o| &o.target == target)
         .map(|o| o.grid.clone())
 }
 
-/// Whether a grid is open for `target`.
+/// Whether a picker is open for `target`.
 pub fn is_open(target: &Target, window: &Window, cx: &App) -> bool {
     grid_for(target, window, cx).is_some()
 }
 
-/// Records where the composer's emoji button is, so a press on it does not close the grid it is about to toggle.
+/// Records where the composer's emoji button is, so a press on it does not close the picker it is about to toggle.
 pub fn set_opener_bounds(bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
     let p = picker(window, cx);
     p.opener = Some(bounds);
@@ -96,20 +121,177 @@ pub fn set_opener_bounds(bounds: Bounds<Pixels>, window: &Window, cx: &mut App) 
     }
 }
 
-/// The 32 emoji with their names.
-pub fn items() -> Vec<EmojiItem> {
-    REACTION_EMOJI
-        .iter()
-        .enumerate()
-        .map(|(i, e)| EmojiItem {
-            emoji: SharedString::from(*e),
-            name: SharedString::from(t(&name_key(i))),
-        })
-        .collect()
+fn signature(state: &AppState, community: Option<CommunityId>) -> Signature {
+    Signature {
+        decoded: state.emoji.decoded,
+        tone: state.emoji.tone,
+        recent: state.emoji.recent.clone(),
+        catalog: community
+            .and_then(|c| state.emoji.catalogs.get(&c))
+            .map_or_else(Vec::new, |list| list.iter().map(|e| e.id).collect()),
+    }
 }
 
-/// Opens the grid for `target` (closing another), focuses its search field or first cell, and remembers `back` and
-/// `insert`.
+fn unicode_item(entry: &'static dilla_emoji::Emoji, tone: Option<Tone>) -> PickerItem {
+    PickerItem::Unicode {
+        emoji: SharedString::from(dilla_emoji::with_tone(entry, tone)),
+        name: if entry.tones.is_some() && tone.is_some() {
+            toned_name(entry.name, tone).into()
+        } else {
+            SharedString::from(entry.name)
+        },
+        shortcode: entry.shortcodes.first().map(|c| SharedString::from(*c)),
+    }
+}
+
+/// The picker's cells for `state` in `community`, with `tone` applied: the recent list, the server's custom emoji and the
+/// nine groups. A custom emoji shows only where its catalog is (a DM has none), with its picture once decoded.
+fn sections(
+    state: &AppState,
+    community: Option<CommunityId>,
+    window: gpui::WindowId,
+    tone: Option<Tone>,
+    cx: &App,
+) -> Vec<(SectionId, Vec<PickerItem>)> {
+    let resolve = community.map(|c| crate::screens::emoji_images::resolver(window, state, c, cx));
+    let custom = |id: [u8; 16]| -> Option<PickerItem> {
+        let entry = state.emoji.resolve(community, &id).filter(|e| !e.bad)?;
+        let picture = resolve
+            .as_ref()
+            .and_then(|r| r(&entry.name, &hex16(&id)).picture);
+        Some(PickerItem::Custom {
+            id,
+            shown: entry.shown.clone().into(),
+            picture,
+        })
+    };
+    let recent: Vec<PickerItem> = state
+        .emoji
+        .recent
+        .iter()
+        .filter_map(|r| match r {
+            RecentEntry::Unicode(s) => {
+                dilla_emoji::lookup(s).map(|(entry, form)| PickerItem::Unicode {
+                    emoji: SharedString::from(s.clone()),
+                    name: toned_name(entry.name, form).into(),
+                    shortcode: entry.shortcodes.first().map(|c| SharedString::from(*c)),
+                })
+            }
+            RecentEntry::Custom(id) => custom(*id),
+        })
+        .collect();
+    let server: Vec<PickerItem> = community
+        .and_then(|c| state.emoji.catalogs.get(&c))
+        .map(|list| list.iter().filter_map(|e| custom(e.id)).collect())
+        .unwrap_or_default();
+    let mut out = vec![(SectionId::Recent, recent), (SectionId::Custom, server)];
+    out.extend(dilla_emoji::categories().map(|(category, emoji)| {
+        (
+            SectionId::Unicode(category),
+            emoji.iter().map(|e| unicode_item(e, tone)).collect(),
+        )
+    }));
+    out
+}
+
+/// The cells a typed query finds: this server's custom emoji whose name has it, then the table's ranked matches.
+fn find(
+    state: &AppState,
+    community: Option<CommunityId>,
+    window: gpui::WindowId,
+    query: &str,
+    tone: Option<Tone>,
+    cx: &App,
+) -> Vec<PickerItem> {
+    let q = query.trim().trim_matches(':').to_lowercase();
+    let mut out: Vec<PickerItem> = Vec::new();
+    if let Some(community) = community
+        && let Some(list) = state.emoji.catalogs.get(&community)
+    {
+        let resolve = crate::screens::emoji_images::resolver(window, state, community, cx);
+        let named = |e: &&dilla_client::state::emoji::CustomEmoji| {
+            !e.bad && e.shown.to_lowercase().contains(&q)
+        };
+        let mut hits: Vec<_> = list.iter().filter(named).collect();
+        hits.sort_by_key(|e| !e.shown.to_lowercase().starts_with(&q));
+        out.extend(hits.into_iter().map(|e| PickerItem::Custom {
+            id: e.id,
+            shown: e.shown.clone().into(),
+            picture: resolve(&e.name, &hex16(&e.id)).picture,
+        }));
+    }
+    out.extend(
+        dilla_emoji::search(&q, SEARCH_LIMIT)
+            .into_iter()
+            .map(|e| unicode_item(e, tone)),
+    );
+    out
+}
+
+/// The picker's two doors into `ctx`'s state.
+fn sources(ctx: &SlotCx, window: gpui::WindowId) -> (Build, Finder) {
+    let (state, community) = (ctx.state.clone(), ctx.community);
+    let (find_state, find_community) = (state.clone(), community);
+    (
+        Rc::new(move |tone, cx| sections(&state, community, window, tone, cx)),
+        Rc::new(move |q, tone, cx| find(&find_state, find_community, window, q, tone, cx)),
+    )
+}
+
+fn labels() -> PickerLabels {
+    PickerLabels {
+        label: t("emoji.picker.label").into(),
+        search: t("emoji.picker.search").into(),
+        tone: t("emoji.picker.tone").into(),
+        empty: t("emoji.picker.empty").into(),
+        section: Rc::new(|id| {
+            t(match id {
+                SectionId::Recent => "emoji.category.recent",
+                SectionId::Custom => "emoji.category.custom",
+                SectionId::Unicode(Category::Smileys) => "emoji.category.smileys",
+                SectionId::Unicode(Category::People) => "emoji.category.people",
+                SectionId::Unicode(Category::Animals) => "emoji.category.animals",
+                SectionId::Unicode(Category::Food) => "emoji.category.food",
+                SectionId::Unicode(Category::Travel) => "emoji.category.travel",
+                SectionId::Unicode(Category::Activities) => "emoji.category.activities",
+                SectionId::Unicode(Category::Objects) => "emoji.category.objects",
+                SectionId::Unicode(Category::Symbols) => "emoji.category.symbols",
+                SectionId::Unicode(Category::Flags) => "emoji.category.flags",
+            })
+            .into()
+        }),
+        tone_name: Rc::new(|tone| {
+            t(&tone.map_or_else(|| "emoji.tone.none".to_owned(), tone_key)).into()
+        }),
+        count: Rc::new(|n| tf("emoji.picker.count", &[("n", &n.to_string())])),
+    }
+}
+
+/// Builds the cells again when what they were built from has changed since: a recent pick, a picture that decoded, an emoji
+/// added or removed. Call it each time the open picker is drawn.
+pub fn sync(grid: &Entity<EmojiPicker>, ctx: &SlotCx, window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let now = signature(&ctx.state, ctx.community);
+    let stale = {
+        let p = picker(window, cx);
+        match p.open.as_mut().filter(|o| &o.grid == grid) {
+            Some(open) if open.built != now => {
+                open.built = now;
+                true
+            }
+            _ => false,
+        }
+    };
+    if stale {
+        let (build, finder) = sources(ctx, id);
+        grid.update(cx, |g, cx| {
+            g.set_sources(build, finder);
+            g.refresh(cx);
+        });
+    }
+}
+
+/// Opens the picker for `target` (closing another), focuses its search field, and remembers `back` and `insert`.
 pub fn open(
     target: Target,
     ctx: &SlotCx,
@@ -120,19 +302,20 @@ pub fn open(
 ) {
     close(window, cx, false);
     let composer = target == Target::Composer;
-    let label = SharedString::from(t(if composer {
-        "shell.composer.emoji"
-    } else {
-        "shell.emoji.label"
-    }));
-    let search = composer.then(|| SharedString::from(t("shell.composer.emojiSearch")));
-    let grid = cx.new(|cx| EmojiGrid::new(GRID_ID, label, items(), search, window, cx));
+    let id = window.window_handle().window_id();
+    let (build, finder) = sources(ctx, id);
+    let tone = ctx.state.emoji.tone;
+    let grid = cx.new(|cx| EmojiPicker::new(GRID_ID, labels(), tone, build, finder, window, cx));
     grid.update(cx, |g, _| {
-        g.set_decorate(Rc::new(|part, handle, element| match part {
-            Part::Search => {
+        g.set_decorate(Rc::new(|part, handle, element| match (part, handle) {
+            (Part::Search, Some(handle)) => {
                 crate::tracked_focus("emoji-grid-search", handle, element).into_any_element()
             }
-            Part::Cell(i) => super::tag(format!("emoji-cell-{i}"), handle, element),
+            (Part::Body, Some(handle)) => {
+                crate::tracked_focus("emoji-grid-body", handle, element).into_any_element()
+            }
+            (Part::Cell(i), _) => super::tag_box(format!("emoji-cell-{i}"), element),
+            (_, None) => element,
         }));
     });
     if composer {
@@ -141,10 +324,11 @@ pub fn open(
     }
     let on_event = {
         let (ctx, target) = (ctx.clone(), target.clone());
-        move |_grid: Entity<EmojiGrid>, event: &GridEvent, window: &mut Window, cx: &mut App| {
+        move |_grid: Entity<EmojiPicker>, event: &PickerEvent, window: &mut Window, cx: &mut App| {
             match event {
-                GridEvent::Pick(emoji) => picked(&target, &ctx, emoji, window, cx),
-                GridEvent::Close => close(window, cx, true),
+                PickerEvent::Pick(item) => picked(&target, &ctx, item, window, cx),
+                PickerEvent::Tone(tone) => chose_tone(&ctx, *tone, cx),
+                PickerEvent::Close => close(window, cx, true),
             }
         }
     };
@@ -153,6 +337,7 @@ pub fn open(
     picker(window, cx).open = Some(Open {
         target,
         grid: grid.clone(),
+        built: signature(&ctx.state, ctx.community),
         back,
         insert,
         owner,
@@ -164,7 +349,7 @@ pub fn open(
     cx.refresh_windows();
 }
 
-/// Closes the open grid; with `restore`, focus goes back to its opener.
+/// Closes the open picker; with `restore`, focus goes back to its opener.
 pub fn close(window: &mut Window, cx: &mut App, restore: bool) {
     let Some(open) = picker(window, cx).open.take() else {
         return;
@@ -175,7 +360,7 @@ pub fn close(window: &mut Window, cx: &mut App, restore: bool) {
     cx.refresh_windows();
 }
 
-/// Closes the open grid when it is a thread pane's, and says whether there was one. With `restore`, focus goes back to
+/// Closes the open picker when it is a thread pane's, and says whether there was one. With `restore`, focus goes back to
 /// the row that asked (Escape); without, it stays where it is (the pane is going away).
 pub fn close_thread_grid(window: &mut Window, cx: &mut App, restore: bool) -> bool {
     let is_thread = picker(window, cx)
@@ -188,8 +373,8 @@ pub fn close_thread_grid(window: &mut Window, cx: &mut App, restore: bool) -> bo
     is_thread
 }
 
-/// Closes the open grid when it belongs to a message row (the log's or a thread pane's), and says whether there was
-/// one. Focus stays where it is: the rows are going away. The composer's grid is left open.
+/// Closes the open picker when it belongs to a message row (the log's or a thread pane's), and says whether there was
+/// one. Focus stays where it is: the rows are going away. The composer's picker is left open.
 pub fn close_message_grid(window: &mut Window, cx: &mut App) -> bool {
     let is_message = picker(window, cx)
         .open
@@ -201,15 +386,57 @@ pub fn close_message_grid(window: &mut Window, cx: &mut App) -> bool {
     is_message
 }
 
+/// Runs `work` on the client's emoji settings off the UI thread: recording a pick or a tone takes the runtime's lock and
+/// writes the prefs.
+fn record(
+    ctx: &SlotCx,
+    cx: &mut App,
+    work: impl FnOnce(dilla_client::features::emoji::Emoji) + Send + 'static,
+) {
+    let Some(client) = &ctx.client else { return };
+    let emoji = client.emoji();
+    cx.background_spawn(async move { work(emoji) }).detach();
+}
+
+/// The default skin tone was chosen in the picker.
+fn chose_tone(ctx: &SlotCx, tone: Option<Tone>, cx: &mut App) {
+    record(ctx, cx, move |emoji| emoji.set_tone(tone));
+}
+
+/// What a pick sends: the emoji as text (a custom one's `<:name:id>` token) and what the recent list records.
+fn sent(ctx: &SlotCx, item: &PickerItem) -> Option<(String, RecentEntry)> {
+    match item {
+        PickerItem::Unicode { emoji, .. } => {
+            Some((emoji.to_string(), RecentEntry::Unicode(emoji.to_string())))
+        }
+        PickerItem::Custom { id, .. } => {
+            let entry = ctx
+                .state
+                .emoji
+                .resolve(ctx.community, id)
+                .filter(|e| !e.bad)?;
+            Some((
+                format!("<:{}:{}>", entry.name, hex16(id)),
+                RecentEntry::Custom(*id),
+            ))
+        }
+    }
+}
+
 /// What a pick does.
-fn picked(target: &Target, ctx: &SlotCx, emoji: &str, window: &mut Window, cx: &mut App) {
+fn picked(target: &Target, ctx: &SlotCx, item: &PickerItem, window: &mut Window, cx: &mut App) {
     let open = picker(window, cx).open.take();
+    let Some((text, entry)) = sent(ctx, item) else {
+        cx.refresh_windows();
+        return;
+    };
+    record(ctx, cx, move |emoji| emoji.picked(entry));
     match target {
         Target::Message { key } | Target::Thread { key } => {
             if let Some(back) = open.as_ref().and_then(|o| o.back.clone()) {
                 back.focus(window, cx);
             }
-            toggle(ctx, key, emoji);
+            toggle(ctx, key, &text);
         }
         Target::Composer => {
             let into = open
@@ -218,7 +445,25 @@ fn picked(target: &Target, ctx: &SlotCx, emoji: &str, window: &mut Window, cx: &
             if let Some(handle) = into {
                 handle.focus(window, cx);
             }
-            type_into_focus(emoji, window, cx);
+            match item {
+                PickerItem::Unicode { emoji, .. } => type_into_focus(emoji, window, cx),
+                PickerItem::Custom { id, .. } => {
+                    // The field holds `:name:`; the composer is told which emoji it stands for as the text arrives.
+                    let name = ctx
+                        .state
+                        .emoji
+                        .resolve(ctx.community, id)
+                        .map(|e| e.name.clone())
+                        .unwrap_or_default();
+                    crate::screens::messages::shortcodes::note_picker_insert(
+                        window.window_handle().window_id(),
+                        &name,
+                        *id,
+                        cx,
+                    );
+                    type_into_focus(&format!(":{name}:"), window, cx);
+                }
+            }
         }
     }
     cx.refresh_windows();
@@ -235,7 +480,7 @@ fn type_into_focus(text: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// Toggles the reaction `emoji` on the message of timeline key `key`, from the client's current timeline: the web decides
-/// `on` from the item as it is when the grid picks (`!item.reactions.some(r => r.emoji === emoji && r.mine)`).
+/// `on` from the item as it is when the picker picks (`!item.reactions.some(r => r.emoji === emoji && r.mine)`).
 pub fn toggle(ctx: &SlotCx, key: &str, emoji: &str) {
     let (Some(client), Some(channel)) = (ctx.client.as_ref(), ctx.channel) else {
         return;
@@ -254,9 +499,10 @@ pub fn toggle_on(client: &Rc<dilla_client::Client>, channel: ChannelId, key: &st
 }
 
 /// The message of timeline key `key` in `channel` (the channel's log, or else the open thread's root and replies) and
-/// whether reacting with `emoji` turns it on (`false` when the viewer's own reaction is already there).
+/// whether reacting with `emoji` turns it on (`false` when the viewer's own reaction is already there). Reactions fold by
+/// key: a custom emoji is the same reaction whatever name its token carries.
 pub fn reaction_change(
-    state: &dilla_client::state::AppState,
+    state: &AppState,
     channel: ChannelId,
     key: &str,
     emoji: &str,
@@ -270,8 +516,12 @@ pub fn reaction_change(
         data.root.iter().chain(&data.replies).find(|i| i.key == key)
     })?;
     let msg = item.msg_id?;
+    let folded = reaction_key(emoji);
     Some((
         msg,
-        !item.reactions.iter().any(|r| r.emoji == emoji && r.mine),
+        !item
+            .reactions
+            .iter()
+            .any(|r| r.mine && reaction_key(&r.emoji) == folded),
     ))
 }
