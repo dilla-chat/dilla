@@ -1,8 +1,14 @@
 //! Which resolved addresses a link preview may connect to (spec § Link previews, plan Global Constraints "Refused
 //! addresses"). Everything not on the open internet is refused: this device's own loopback, the LAN it sits on, the
 //! carrier's NAT, link-local and multicast ranges, the unspecified address and the documentation and benchmarking
-//! ranges. An IPv6 address that carries an IPv4 one (v4-mapped `::ffff:0:0/96`, the deprecated v4-compatible `::/96`,
-//! NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the IPv4 address it carries.
+//! ranges.
+//!
+//! IPv6 is an allowlist (Task 8 fix round 1): an address that carries an IPv4 one (v4-mapped `::ffff:0:0/96`, SIIT
+//! `::ffff:0:0:0/96`, the deprecated v4-compatible `::/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the
+//! IPv4 address it carries; any other must be global unicast `2000::/3`, less `2001::/23` (Teredo, ORCHID and the other
+//! IETF protocol assignments), `2001:db8::/32` (documentation) and `3fff::/20` (documentation). So unique-local,
+//! link-local, site-local, multicast, discard, the local-use NAT64 prefix `64:ff9b:1::/48` and every unassigned range
+//! are refused without being named.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -40,37 +46,35 @@ fn public_v4(ip: Ipv4Addr) -> bool {
     })
 }
 
-/// `(network, prefix length)` of every refused IPv6 range; `::` and `::1` are matched exactly.
-const REFUSED_V6: [(u128, u8); 5] = [
-    (0xfc00 << 112, 7),
-    (0xfe80 << 112, 10),
-    (0xff00 << 112, 8),
+/// `(network, prefix length)` of the ranges inside `2000::/3` that are not the open internet.
+const REFUSED_GLOBAL_V6: [(u128, u8); 3] = [
+    (0x2001 << 112, 23),
     (0x2001_0db8 << 96, 32),
-    (0x0100 << 112, 64),
+    (0x3fff << 112, 20),
 ];
 
 fn public_v6(ip: Ipv6Addr) -> bool {
     let bits = u128::from(ip);
-    if bits == 0 || bits == 1 {
-        return false;
-    }
+    // `::` and `::1` are v4-compatible forms of 0.0.0.0 and 0.0.0.1, both in 0/8: refused there.
     if let Some(v4) = embedded_v4(bits) {
         return public_v4(v4);
     }
-    !REFUSED_V6.iter().any(|(net, len)| {
+    // Global unicast only.
+    if bits >> 125 != 0b001 {
+        return false;
+    }
+    !REFUSED_GLOBAL_V6.iter().any(|(net, len)| {
         let mask = u128::MAX << (128 - u32::from(*len));
         bits & mask == net & mask
     })
 }
 
-/// The IPv4 address an IPv6 one carries: v4-mapped `::ffff:a.b.c.d`, v4-compatible `::a.b.c.d`, NAT64
-/// `64:ff9b::a.b.c.d` (RFC 6052's well-known prefix) and 6to4 `2002:aabb:ccdd::/48`.
+/// The IPv4 address an IPv6 one carries: v4-mapped `::ffff:a.b.c.d`, SIIT `::ffff:0:a.b.c.d`, v4-compatible
+/// `::a.b.c.d`, NAT64 `64:ff9b::a.b.c.d` (RFC 6052's well-known prefix) and 6to4 `2002:aabb:ccdd::/48`.
 fn embedded_v4(bits: u128) -> Option<Ipv4Addr> {
     let low = Ipv4Addr::from(bits as u32);
-    if bits >> 32 == 0xffff || bits >> 32 == 0 {
-        return Some(low);
-    }
-    if bits >> 32 == 0x0064_ff9b << 64 {
+    let high = bits >> 32;
+    if high == 0xffff || high == 0xffff_0000 || high == 0 || high == 0x0064_ff9b << 64 {
         return Some(low);
     }
     if bits >> 112 == 0x2002 {

@@ -54,6 +54,9 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; LinkPreview/1.0)";
 pub const MAX_TITLE: usize = dilla_core::envelope::MAX_TITLE;
 /// A preview's description, in bytes, cut at a character boundary (the envelope's limit).
 pub const MAX_DESCRIPTION: usize = dilla_core::envelope::MAX_DESCRIPTION;
+/// The longest link a preview is made for, in bytes (the envelope's url limit): a longer one gets no card, so a post
+/// carrying it never fails the envelope's check.
+pub const MAX_URL: usize = dilla_core::envelope::MAX_URL;
 /// A preview's JPEG, in bytes (the envelope's limit).
 pub const MAX_PREVIEW_IMAGE: usize = dilla_core::envelope::MAX_PREVIEW_IMAGE;
 
@@ -262,6 +265,16 @@ impl Runtime {
     }
 }
 
+/// The parsed link when `written` may be previewed at all for a client of the instance at `own_host`.
+pub(crate) fn wanted(written: &str, own_host: &str) -> Option<Url> {
+    // The card's url is `written` itself; one over the envelope's limit would fail the whole send.
+    if written.len() > MAX_URL {
+        return None;
+    }
+    let parsed = Url::parse(written).ok()?;
+    host::link_qualifies(&parsed, own_host).then_some(parsed)
+}
+
 /// `Client::previews()`: this device's link previews.
 #[derive(Clone)]
 pub struct Previews {
@@ -299,13 +312,10 @@ impl Previews {
         if !self.enabled() {
             return none();
         }
-        let Ok(parsed) = Url::parse(&url) else {
+        let own_host = self.inner.instance_host().to_owned();
+        let Some(parsed) = wanted(&url, &own_host) else {
             return none();
         };
-        let own_host = self.inner.instance_host().to_owned();
-        if !host::link_qualifies(&parsed, &own_host) {
-            return none();
-        }
         self.inner.previews().want(
             url,
             parsed,

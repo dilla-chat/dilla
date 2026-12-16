@@ -1916,6 +1916,13 @@ impl ClientCore {
                 "only a message carries link previews",
             ));
         }
+        // Bots and webhooks make no previews (spec § Link previews): only a person's app fetches a link.
+        if own.kind == Kind::Bot.as_u8() && !t.previews.is_empty() {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "a Bot carries no link previews",
+            ));
+        }
         // One read: the group row, then the target (the ledger's resolution, `fold::resolve`)
         // and the thread root.
         let (row, target, root) = self.read_one(|c| {

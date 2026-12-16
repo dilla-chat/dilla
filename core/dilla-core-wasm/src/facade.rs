@@ -1084,7 +1084,7 @@ impl CoreHandle {
         self.with_core(|c| c.outbox(&group_id))
             .map(Vec::into_boxed_slice)
     }
-    /// Calls ClientCore::timeline; CBOR [[seq, epoch, recv_ts, status, reason, sender_user, sender_device, sender_kind, sender_tier, msg_id, type, body]].
+    /// Calls ClientCore::timeline; CBOR [row], each a 22-element timeline row: [seq, epoch, recv_ts, status, reason, sender_user, sender_device, sender_kind, sender_tier, msg_id, type, body, edited_seq, reply, reactions, pinned, attachments, mention, thread, provenance, shared_by, previews].
     pub fn timeline(
         &self,
         group_id: &[u8],
@@ -1095,7 +1095,7 @@ impl CoreHandle {
         self.with_core(|c| c.timeline(&group_id, before_seq, limit))
             .map(Vec::into_boxed_slice)
     }
-    /// Calls ClientCore::thread_timeline (web3.7); CBOR [root_row|null, [row]], each a 21-element timeline row (ruling R56).
+    /// Calls ClientCore::thread_timeline (web3.7); CBOR [root_row|null, [row]], each a 22-element timeline row (ruling R56; the 22nd, wire 10, the link previews).
     pub fn thread_timeline(
         &self,
         group_id: &[u8],

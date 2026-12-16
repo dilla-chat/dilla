@@ -288,6 +288,33 @@ fn previews_request(
     e.into_vec()
 }
 
+/// Bots and webhooks make no previews (spec § Link previews): a Bot's send carrying any is refused and writes nothing.
+#[test]
+fn a_bot_send_carries_no_previews() {
+    let (mut bot, connection) = ready_bot();
+    let card = preview("https://example.com/", "Title", "", None);
+    let refused = bot.bot_send_prepare(
+        &OPERATION,
+        &ATTEMPT,
+        &GROUP,
+        &previews_request(0, None, "see https://example.com/", &[card]),
+        NOW + 1,
+        7,
+    );
+    assert_eq!(code(refused), "E_CORE_INPUT");
+    assert_eq!(outbox_rows(&connection), 0, "a refusal writes nothing");
+    bot.bot_send_prepare(
+        &SECOND_OPERATION,
+        &ATTEMPT,
+        &GROUP,
+        &previews_request(0, None, "no previews", &[]),
+        NOW + 2,
+        7,
+    )
+    .expect("a Bot post without previews");
+    assert_eq!(outbox_rows(&connection), 1);
+}
+
 /// A post's link previews ride in its envelope and come back as the 22nd element of its timeline row, the sender's and
 /// every receiver's; nothing but a type 0 carries any, and the envelope's limits hold (at most two, title 256, image
 /// 16 384 bytes). A 4-element request carries none; a 7-element one is malformed.

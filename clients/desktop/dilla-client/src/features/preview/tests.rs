@@ -101,9 +101,47 @@ fn every_refused_range_is_refused() {
         "::ffff:1.1.1.1",
         "64:ff9b::101:101",
         "2002:101:101::",
-        "100:0:0:1::1",
     ];
     for a in open {
+        assert!(public(ip(a)), "{a} is on the open internet");
+    }
+}
+
+/// IPv6 is an allowlist (fix round 1): an embedded IPv4 is unwrapped and judged as IPv4; otherwise only global unicast
+/// `2000::/3` passes, less `2001::/23` (Teredo, ORCHID and the other IETF assignments), `2001:db8::/32` and `3fff::/20`.
+#[test]
+fn ipv6_is_an_allowlist() {
+    for a in [
+        "64:ff9b:1::a00:1",
+        "64:ff9b:1::101:101",
+        "fec0::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "2001::1",
+        "::ffff:0:a00:1",
+        "::ffff:0:7f00:1",
+        "3fff::1",
+        "3fff:fff::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:1ff::1",
+        "5f00::1",
+        "4000::1",
+        "e000::1",
+        "100:0:0:1::1",
+        "2002:a00:1:1234::1",
+        "2002:c0a8:101::1",
+    ] {
+        assert!(!public(ip(a)), "{a} must be refused");
+    }
+    for a in [
+        "2a00:1450::1",
+        "2a00:1450:4001::1",
+        "2606:4700::1111",
+        "2001:200::1",
+        "3ffe::1",
+        "::ffff:0:101:101",
+        "2002:101:101:1234::1",
+    ] {
         assert!(public(ip(a)), "{a} is on the open internet");
     }
 }
@@ -144,6 +182,15 @@ fn hosts_that_never_qualify() {
         };
         assert!(!link_qualifies(&parsed, OWN_HOST), "{u} must not qualify");
     }
+    // A link longer than the envelope's url limit makes no card: the send must never fail on it.
+    let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
+    assert!(link_qualifies(&url(&long), OWN_HOST));
+    assert!(wanted(&long, OWN_HOST).is_none());
+    let edge = format!("https://example.com/{}", "a".repeat(MAX_URL - 20));
+    assert_eq!(edge.len(), MAX_URL);
+    assert!(wanted(&edge, OWN_HOST).is_some());
+    assert!(wanted("not a url", OWN_HOST).is_none());
+    assert!(wanted("https://chat.example.net/x", OWN_HOST).is_none());
     for u in [
         "https://example.com/",
         "https://example.com:443/page",
