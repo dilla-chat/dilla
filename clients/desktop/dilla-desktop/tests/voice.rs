@@ -962,6 +962,65 @@ fn the_own_camera_tile_shows_the_local_camera_mirrored(cx: &mut TestAppContext) 
     );
 }
 
+/// Smooth video Task 2: a remote frame repaints the stage when it lands, with no timer moving: 30 frames at 30 fps are
+/// 30 draws, and frames that land before the next draw are drawn once (at most one repaint per display frame). The
+/// window's voice state is never synced for a frame.
+#[gpui::test]
+fn a_frame_repaints_its_video_when_it_lands(cx: &mut TestAppContext) {
+    let cx = host(cx, state(2));
+    let key = dilla_media::StreamKey {
+        device: DeviceId([101; 16]).hex(),
+        kind: dilla_media::ShareKind::Camera,
+    };
+    let put = |cx: &mut VisualTestContext, n: u64| {
+        area(cx, |ui| {
+            ui.set_test_videos([(key.clone(), sent_frame(8, 2, n))].into_iter().collect())
+        });
+    };
+    let drawn = |cx: &mut VisualTestContext| area(cx, |ui| ui.video_draws_for_tests());
+    let shown_frames = |cx: &mut VisualTestContext| area(cx, |ui| ui.drawn_frames_for_tests(&key));
+    let before = drawn(cx);
+    for n in 1..=30 {
+        put(cx, n);
+        cx.run_until_parked();
+        assert_eq!(
+            shown_frames(cx),
+            Some(n),
+            "frame {n} is drawn when it lands"
+        );
+    }
+    assert_eq!(drawn(cx) - before, 30, "one draw per frame, no timer");
+    // Three frames inside one display frame: one draw, of the newest.
+    let before = drawn(cx);
+    for n in 31..=33 {
+        put(cx, n);
+    }
+    cx.run_until_parked();
+    assert_eq!(drawn(cx) - before, 1, "coalesced to one draw");
+    assert_eq!(shown_frames(cx), Some(33));
+}
+
+/// Smooth video Task 2: the image a tile draws is the one built for its frame off the UI thread, shared, not copied
+/// again when it is drawn.
+#[gpui::test]
+fn a_frame_reaches_the_image_without_a_copy(cx: &mut TestAppContext) {
+    let cx = host(cx, state(2));
+    let key = dilla_media::StreamKey {
+        device: DeviceId([101; 16]).hex(),
+        kind: dilla_media::ShareKind::Screen,
+    };
+    area(cx, |ui| {
+        ui.set_test_videos([(key.clone(), sent_frame(8, 2, 1))].into_iter().collect())
+    });
+    cx.run_until_parked();
+    let built = area(cx, |ui| ui.built_image_for_tests(&key)).expect("built for its frame");
+    let drawn = area(cx, |ui| ui.frame_image_for_tests(&key)).expect("drawn");
+    assert!(
+        Arc::ptr_eq(&built, &drawn),
+        "the drawn image is the built one: no copy on the UI thread"
+    );
+}
+
 /// e2e/voice/stage.spec.ts (the view half): a tile per person and one per shared screen; Enter focuses the selected
 /// tile, the arrows move the selection, Escape leaves focus mode.
 #[gpui::test]

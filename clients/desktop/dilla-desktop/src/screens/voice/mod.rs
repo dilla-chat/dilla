@@ -9,6 +9,7 @@
 
 pub mod afk;
 pub mod cues;
+pub mod frames;
 pub mod keys;
 pub mod menu;
 pub mod panel;
@@ -17,7 +18,6 @@ pub mod session;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dilla_client::Client;
@@ -27,9 +27,7 @@ use dilla_client::features::avatars::FetchPriority;
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, DeviceId, UserId};
-use dilla_media::{
-    LocalVideos, RemoteFrame, RemoteVideos, ShareKind, ShareOptions, ShareResolution, StreamKey,
-};
+use dilla_media::{LocalVideos, RemoteVideos, ShareKind, ShareOptions, ShareResolution, StreamKey};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, Global, ImageSource, InteractiveElement,
     IntoElement, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, WindowId,
@@ -364,6 +362,8 @@ pub struct VoiceUi {
     video_seq: u64,
     /// A stage or DM call box drew video since the last repaint for a frame ([`video_tick`]).
     video_drawn: bool,
+    /// Wakes the repaint loop for something other than a frame: a sync (the call may have ended) or the window closing.
+    wake: Arc<tokio::sync::Notify>,
     /// What the ring area (18) was last told: where this device's call is, and the roster of the outgoing ring's call.
     told_in_call: Option<Option<String>>,
     told_roster: Option<(ChannelId, Vec<UserId>)>,
@@ -401,12 +401,16 @@ pub struct VoiceUi {
     /// The DM box's call code disclosure is open (CallStage.tsx's `<details>`), and its summary's focus.
     pub code_open: bool,
     code_focus: Option<FocusHandle>,
+    /// How many times a stage or DM call box drew its video (feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    video_draws: u64,
     /// A test's remote frames, drawn while there is no media session (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
     test_frames: HashMap<StreamKey, Arc<RenderImage>>,
-    /// A test's remote and sent frames, drawn as a media session's are while there is none (feature `test-hooks`).
+    /// A test's remote and sent frames, drawn as a media session's are while there is none (feature `test-hooks`): built
+    /// into images as the session builds them.
     #[cfg(feature = "test-hooks")]
-    test_videos: (RemoteVideos, LocalVideos),
+    test_feed: Arc<frames::FrameFeed>,
     /// What `voice-sim` made up over the state: devices whose media "is there" and who is heard speaking, applied on top
     /// of every state the shell syncs (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
@@ -636,6 +640,8 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     {
         drop(client.voice().leave());
     }
+    // Its repaint loop finds the area gone and ends.
+    ui.wake.notify_one();
     drop(ui);
     // A call never outlives its window (it is left above), so with the last window gone system-wide shortcuts stop
     // observing until a window opens again (#161, I3).
@@ -1154,19 +1160,50 @@ impl VoiceUi {
     /// Test hook: the remote streams' newest frames, drawn as a media session's are while this window has none.
     #[cfg(feature = "test-hooks")]
     pub fn set_test_videos(&mut self, videos: RemoteVideos) {
-        self.test_videos.0 = videos;
+        self.test_feed.set_remote(&videos);
     }
 
     /// Test hook: what this device sends ([`session::MediaSession::local_videos`]), while this window has no media session.
     #[cfg(feature = "test-hooks")]
     pub fn set_test_local_videos(&mut self, videos: LocalVideos) {
-        self.test_videos.1 = videos;
+        self.test_feed.set_local(&videos);
     }
 
     /// Test hook: the image a stream's tile draws now, if any.
     #[cfg(feature = "test-hooks")]
     pub fn frame_image_for_tests(&self, stream: &StreamKey) -> Option<Arc<RenderImage>> {
         self.images.get(stream).map(|(_, i)| i.clone())
+    }
+
+    /// Where this window's video comes from: its media session's feed (a test's while it has none).
+    fn feed(&self) -> Option<Arc<frames::FrameFeed>> {
+        match self.session.as_ref() {
+            Some(s) => Some(s.feed().clone()),
+            #[cfg(feature = "test-hooks")]
+            None => Some(self.test_feed.clone()),
+            #[cfg(not(feature = "test-hooks"))]
+            None => None,
+        }
+    }
+
+    /// Test hook: how many times a stage or DM call box drew its video.
+    #[cfg(feature = "test-hooks")]
+    pub fn video_draws_for_tests(&self) -> u64 {
+        self.video_draws
+    }
+
+    /// Test hook: the frame counter of the image a stream's tile draws now, if any.
+    #[cfg(feature = "test-hooks")]
+    pub fn drawn_frames_for_tests(&self, stream: &StreamKey) -> Option<u64> {
+        self.images.get(stream).map(|(n, _)| *n)
+    }
+
+    /// Test hook: the image built for a remote stream's newest frame, before any draw.
+    #[cfg(feature = "test-hooks")]
+    pub fn built_image_for_tests(&self, stream: &StreamKey) -> Option<Arc<RenderImage>> {
+        let feed = self.feed()?;
+        let images = feed.images();
+        images.remote.get(stream).map(|v| v.image.clone())
     }
 
     /// Test hook: the frame height a stream's tile stat says, if any.
@@ -1545,6 +1582,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     let ui = ui_mut(window, cx);
     ui.connected.observe(&state.voice.call, now);
     ui.take_state(state);
+    // The loop looks again: the call may have ended, or its session changed.
+    ui.wake.notify_one();
     if live && !ui.repainting {
         ui.repainting = true;
         repaint_on_video(window, cx);
@@ -1662,10 +1701,10 @@ enum Tick {
     Repaint(u64),
 }
 
-/// A repaint loop's tick: the session's frame counter is at `seq`, the window last repainted for `seen`, and `drawn`
-/// says whether a stage or DM call box drew video since then. Only then does a new frame repaint the whole window (gpui
-/// has no narrower notify for the voice area: it is a global drawn inside the shell's view). A window showing a text
-/// channel is not repainted per frame (self-view review m1); its next draw of the stage takes the newest frame.
+/// A repaint loop's tick: the feed's frame counter is at `seq`, the window last repainted for `seen`, and `drawn` says
+/// whether a stage or DM call box drew video since then. Only then does a new frame repaint (at most one repaint per
+/// draw, so per display frame). A window showing a text channel is not repainted per frame (self-view review m1); its
+/// next draw of the stage takes the newest frame.
 fn video_tick(seq: u64, seen: u64, drawn: bool) -> Tick {
     if seq == seen || !drawn {
         Tick::Wait
@@ -1674,15 +1713,34 @@ fn video_tick(seq: u64, seen: u64, drawn: bool) -> Tick {
     }
 }
 
-/// Repaints `window` while new video frames arrive (at most 30 times a second) and video is drawn ([`video_tick`]), for
-/// as long as its call is live and the window is open; then the loop ends.
+/// How often the loop wakes with no frame: Task 10's speech tick ([`afk_speech`]), well under [`afk::EVERY`].
+const AFK_TICK: Duration = Duration::from_millis(500);
+
+/// Repaints `window` when a new video frame lands (smooth video Task 2: woken by the frame, no poll) while video is
+/// drawn ([`video_tick`]), for as long as its call is live and the window is open; then the loop ends. The repaint
+/// notifies the window's root view (cached views stay cached); gpui draws once per display frame however many frames
+/// landed meanwhile.
 fn repaint_on_video(window: WindowId, cx: &mut App) {
     cx.default_global::<VoiceAreas>().loops += 1;
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(33))
-                .await;
+            let Some((feed, wake)) =
+                cx.update(|cx| ui_of(window, cx).map(|ui| (ui.feed(), ui.wake.clone())))
+            else {
+                break;
+            };
+            let timer = cx.background_executor().timer(AFK_TICK);
+            tokio::select! {
+                biased;
+                () = wake.notified() => {}
+                () = async {
+                    match &feed {
+                        Some(f) => f.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+                () = timer => {}
+            }
             let tick = cx.update(|cx| {
                 let open = cx.windows().iter().any(|w| w.window_id() == window);
                 let Some(ui) = ui_of(window, cx) else {
@@ -1692,12 +1750,8 @@ fn repaint_on_video(window: WindowId, cx: &mut App) {
                     ui_mut(window, cx).repainting = false;
                     return Tick::Stop;
                 }
-                match ui.session.as_ref() {
-                    Some(s) => video_tick(
-                        s.video_seq.load(Ordering::Relaxed),
-                        ui.video_seq,
-                        ui.video_drawn,
-                    ),
+                match ui.feed() {
+                    Some(f) => video_tick(f.seq(), ui.video_seq, ui.video_drawn),
                     None => Tick::Wait,
                 }
             });
@@ -1714,7 +1768,7 @@ fn repaint_on_video(window: WindowId, cx: &mut App) {
                     ui.video_drawn = false;
                     if let Some(handle) = cx.windows().into_iter().find(|w| w.window_id() == window)
                     {
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                        let _ = handle.update(cx, |root, _, cx| cx.notify(root.entity_id()));
                     }
                 }),
             }
@@ -4497,9 +4551,9 @@ fn own_device(state: &AppState) -> Option<DeviceId> {
 /// drawn mirrored (VoiceView.tsx `mirrorCamera: true`); its key is returned with them.
 fn stage_videos(
     state: &AppState,
-    remote: RemoteVideos,
-    local: LocalVideos,
-) -> (RemoteVideos, Option<StreamKey>) {
+    remote: HashMap<StreamKey, frames::VideoImage>,
+    local: HashMap<ShareKind, frames::VideoImage>,
+) -> (HashMap<StreamKey, frames::VideoImage>, Option<StreamKey>) {
     let Some(own) = own_device(state).map(|d| d.hex()) else {
         return (remote, None);
     };
@@ -4535,43 +4589,26 @@ fn measure_rate(rate: &mut (std::time::Instant, u64, u32), frames: u64, now: std
     }
 }
 
-/// `frame`'s BGRA rows (dilla-media converts to the order gpui draws, so nothing is swapped), mirrored left to right
-/// with `mirror` (the own camera's self-view only: what is sent is never mirrored). The bytes are taken over when
-/// nobody else holds them; while the call's frame maps still hold them they are copied once (a memcpy, no per-pixel
-/// pass), and the producer's buffer is free again for its next frame (final review I1).
-fn bgra_of(frame: RemoteFrame, mirror: bool) -> Vec<u8> {
-    let row = frame.width as usize * 4;
-    let mut bgra = Arc::unwrap_or_clone(frame.bgra);
-    if mirror && row != 0 {
-        for line in bgra.chunks_exact_mut(row) {
-            line.as_chunks_mut::<4>().0.reverse();
-        }
-    }
-    bgra
-}
-
-/// The newest frames as images (the remote streams' and this device's own, [`stage_videos`]), rebuilt only for streams
-/// with a new frame. A replaced or ended stream's image leaves the GPU atlas (`drop_image`): without that every frame
-/// would stay there. A share that stops takes its own tile's picture with it.
+/// The newest frames' images (the remote streams' and this device's own, [`stage_videos`]), built off the UI thread by
+/// the window's feed ([`frames::FrameFeed`]): a draw only takes each stream's newest image and copies no pixels. A
+/// replaced or ended stream's image leaves the GPU atlas (`drop_image`): without that every frame would stay there. A
+/// share that stops takes its own tile's picture with it.
 fn refresh_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<RenderImage>> {
     let w = wid(window);
     let Some(ui) = ui_of(w, cx) else {
         return HashMap::new();
     };
-    let (remote, local) = match ui.session.as_ref() {
-        Some(s) => (s.videos(), s.local_videos()),
-        // No media session: a test's frames, else none.
-        #[cfg(feature = "test-hooks")]
-        None => ui.test_videos.clone(),
-        #[cfg(not(feature = "test-hooks"))]
-        None => Default::default(),
-    };
-    let (videos, mirrored) = stage_videos(&ui.state, remote, local);
+    let fed = ui.feed().map(|f| f.images()).unwrap_or_default();
+    let (videos, mirrored) = stage_videos(&ui.state, fed.remote, fed.local);
     let mut stale: Vec<Arc<RenderImage>> = Vec::new();
     let ui = ui_mut(w, cx);
     let now = std::time::Instant::now();
     // Video was drawn: the repaint loop goes on repainting for new frames ([`video_tick`]).
     ui.video_drawn = true;
+    #[cfg(feature = "test-hooks")]
+    {
+        ui.video_draws += 1;
+    }
     ui.rates.retain(|k, _| videos.contains_key(k));
     for (k, f) in &videos {
         let rate = ui.rates.entry(k.clone()).or_insert((now, f.frames, 0));
@@ -4591,20 +4628,15 @@ fn refresh_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<R
         keep
     });
     for (k, f) in videos {
-        if ui.images.get(&k).is_some_and(|(n, _)| *n == f.frames) {
+        if ui
+            .images
+            .get(&k)
+            .is_some_and(|(_, i)| Arc::ptr_eq(i, &f.image))
+        {
             continue;
         }
-        let (width, height, frames) = (f.width, f.height, f.frames);
-        let bgra = bgra_of(f, Some(&k) == mirrored.as_ref());
-        // gpui's RenderImage holds BGRA bytes in an RgbaImage's buffer.
-        if let Some(buf) = image::RgbaImage::from_raw(width, height, bgra) {
-            let frame = image::Frame::new(buf);
-            if let Some((_, old)) = ui
-                .images
-                .insert(k, (frames, Arc::new(RenderImage::new(vec![frame]))))
-            {
-                stale.push(old);
-            }
+        if let Some((_, old)) = ui.images.insert(k, (f.frames, f.image)) {
+            stale.push(old);
         }
     }
     let images = ui.images.iter().map(|(k, (_, i))| (k.clone(), i.clone()));
@@ -6495,7 +6527,15 @@ fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
     }
     let o = ui.share_options;
     let sharing = ui.state.voice.share.screen;
-    let (mbps, heavy) = o.estimate(None);
+    // The instance's share cap (the call's `CallStarted::max_share_bitrate_bps`): what is sent stays under it.
+    let cap = ui.client.as_ref().and_then(|c| {
+        c.voice()
+            .media()
+            .borrow()
+            .as_ref()
+            .and_then(|l| l.max_share_bitrate_bps)
+    });
+    let (mbps, heavy) = o.estimate(cap);
     let estimate = tf(
         if heavy {
             "callStage.share.estimateHeavy"
@@ -7054,13 +7094,12 @@ mod tests {
             frames: 1,
             stream_height: 1,
         };
-        assert_eq!(super::bgra_of(frame(), false), vec![1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(super::bgra_of(frame(), true), vec![5, 6, 7, 8, 1, 2, 3, 4]);
-        // Nobody else holds the bytes: taken over, not copied.
-        let only = frame();
-        let at = only.bgra.as_ptr();
-        let taken = super::bgra_of(only, false);
-        assert_eq!(taken.as_ptr(), at, "the very bytes");
+        let bytes = |mirror: bool| {
+            super::frames::image_of(&frame(), mirror)
+                .and_then(|i| i.as_bytes(0).map(<[u8]>::to_vec))
+        };
+        assert_eq!(bytes(false), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(bytes(true), Some(vec![5, 6, 7, 8, 1, 2, 3, 4]));
     }
 
     /// Self-view review m5: a stream's counter that starts again (a quality change gives the share a new sent counter)

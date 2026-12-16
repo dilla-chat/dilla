@@ -7,7 +7,7 @@
 //! on a runtime of its own: the client's runtime is the client's.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,6 +29,8 @@ use dilla_media::{
 };
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
+
+use super::frames::FrameFeed;
 
 /// Turns levels into the set of devices speaking now: one Task 19 `SpeakingDetector` per remote device (speaking.ts: on
 /// after `SPEAK_ON_MS` over `SPEAK_RMS`, off after `SPEAK_HOLD_MS` under it). Integration 3: replaces Task 17's
@@ -924,8 +926,9 @@ pub struct MediaSession {
     videos: Arc<Mutex<RemoteVideos>>,
     /// What this device sends, for its own tiles ([`MediaSession::local_videos`]).
     local_videos: Arc<Mutex<LocalVideos>>,
-    /// Bumped on every new remote or own video frame: the view repaints when it moved.
-    pub video_seq: Arc<AtomicU64>,
+    /// Every stream's newest frame as the image its tile draws, built on the call's runtime; it wakes the window's
+    /// repaint loop when a frame lands (smooth video Task 2).
+    feed: Arc<FrameFeed>,
     /// The devices (hex) whose screen share carries sound.
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
     /// The application the running screen share publishes the sound of ([`MediaSession::app_sound`]).
@@ -1097,7 +1100,7 @@ impl MediaSession {
         let (closing, closed) = watch::channel(());
         let videos = Arc::new(Mutex::new(RemoteVideos::new()));
         let local_videos = Arc::new(Mutex::new(LocalVideos::new()));
-        let video_seq = Arc::new(AtomicU64::new(0));
+        let feed = Arc::new(FrameFeed::default());
         let screen_sound = Arc::new(Mutex::new(BTreeSet::new()));
         let app_sound = Arc::new(Mutex::new(None));
         let camera_stop = CameraStop::default();
@@ -1109,7 +1112,7 @@ impl MediaSession {
             prefs: client.prefs(),
             videos: videos.clone(),
             local_videos: local_videos.clone(),
-            video_seq: video_seq.clone(),
+            feed: feed.clone(),
             screen_sound: screen_sound.clone(),
             app_sound: app_sound.clone(),
             camera_stop: camera_stop.clone(),
@@ -1132,7 +1135,7 @@ impl MediaSession {
             room_closes,
             videos,
             local_videos,
-            video_seq,
+            feed,
             screen_sound,
             app_sound,
             camera_stop,
@@ -1157,7 +1160,7 @@ impl MediaSession {
             room_closes: dilla_media::RoomCloses::default(),
             videos: Arc::new(Mutex::new(RemoteVideos::new())),
             local_videos: Arc::new(Mutex::new(LocalVideos::new())),
-            video_seq: Arc::new(AtomicU64::new(0)),
+            feed: Arc::new(FrameFeed::default()),
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
             camera_stop: CameraStop::default(),
@@ -1301,6 +1304,11 @@ impl MediaSession {
         self.live.room_open()
     }
 
+    /// The images the stage draws, and the wake for its repaint loop.
+    pub fn feed(&self) -> &Arc<FrameFeed> {
+        &self.feed
+    }
+
     /// Every remote video stream's newest frame.
     pub fn videos(&self) -> RemoteVideos {
         self.videos
@@ -1400,7 +1408,7 @@ struct Ctx {
     prefs: dilla_client::prefs::Prefs,
     videos: Arc<Mutex<RemoteVideos>>,
     local_videos: Arc<Mutex<LocalVideos>>,
-    video_seq: Arc<AtomicU64>,
+    feed: Arc<FrameFeed>,
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
     /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
     camera_stop: CameraStop,
@@ -1541,6 +1549,11 @@ impl Ctx {
         }
     }
 
+    /// [`Ctx::options`] for the call `link` joins: with the instance's share cap.
+    fn options_for(&self, link: &MediaLink) -> CallOptions {
+        with_share_cap(self.options(), link)
+    }
+
     /// Where `call`'s sounds play: its own speaker mix (or, in tests, the session's override).
     fn sound_sink(&self, call: &Call) -> Option<dilla_media::playout::PlayoutSink> {
         #[cfg(feature = "testing")]
@@ -1613,6 +1626,15 @@ async fn pickup_released(ctx: &Ctx) -> bool {
         biased;
         () = session_closed(ctx.closed.clone()) => false,
         r = held.wait_for(|h| !*h) => r.is_ok(),
+    }
+}
+
+/// `options` with the share cap the instance answered for `link`'s call (`CallStarted::max_share_bitrate_bps`): no
+/// camera or screen share of the call is published above it.
+fn with_share_cap(options: CallOptions, link: &MediaLink) -> CallOptions {
+    CallOptions {
+        share_cap_bps: link.max_share_bitrate_bps,
+        ..options
     }
 }
 
@@ -1724,13 +1746,13 @@ async fn in_call(
             CallOptions {
                 mic: Mic::None,
                 muted: true,
-                ..ctx.options()
+                ..ctx.options_for(link)
             }
         } else {
             CallOptions {
                 muted: !mic_open(&ctx.states.borrow(), ctx.ptt_mode()),
                 mic_withheld: withheld,
-                ..ctx.options()
+                ..ctx.options_for(link)
             }
         }
     };
@@ -1780,7 +1802,7 @@ async fn in_call(
             let listen = CallOptions {
                 mic: Mic::None,
                 muted: true,
-                ..ctx.options()
+                ..ctx.options_for(link)
             };
             let joined = tokio::select! {
                 biased;
@@ -1941,7 +1963,7 @@ async fn in_call(
                         let heard = levels.borrow_and_update().clone();
                         audio_peers = heard.keys().filter_map(|h| unhex(h).map(DeviceId)).collect();
                         audio_peers.retain(|d| Some(*d) != own);
-                        publish_peers(ctx, &sfu_peers, &audio_peers, &video_peers, &screen_peers);
+                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
                         remote_speaking = speaking.update(&heard, Instant::now());
                         ctx.voice.set_speaking(speaking_with_sounds(&remote_speaking, own, own_on, &sound_lit));
                     }
@@ -1971,27 +1993,20 @@ async fn in_call(
                             })
                             .filter(|r| !matches!(r, SfuRemote::Device(d) if Some(*d) == own))
                             .collect();
-                        publish_peers(ctx, &sfu_peers, &audio_peers, &video_peers, &screen_peers);
+                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
                     }
                 }
                 r = videos.changed() => {
                     if r.is_ok() {
+                        // Smooth video Task 2: a frame publishes the app's state only when it brings or ends a
+                        // stream (the peers changed); its image is built here, off the UI thread, and wakes the
+                        // window's repaint loop.
                         let next = videos.borrow_and_update().clone();
-                        video_peers = next
-                            .keys()
-                            .filter_map(|k| unhex(&k.device).map(DeviceId))
-                            .filter(|d| Some(*d) != own)
-                            .collect();
-                        screen_peers = next
-                            .keys()
-                            .filter(|k| k.kind == ShareKind::Screen)
-                            .filter_map(|k| unhex(&k.device).map(DeviceId))
-                            .filter(|d| Some(*d) != own)
-                            .collect();
-                        publish_peers(ctx, &sfu_peers, &audio_peers, &video_peers, &screen_peers);
-                        *ctx.videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
+                        (video_peers, screen_peers) = video_peers_of(&next, own);
+                        publish_peers(ctx, MediaPeers::of(&sfu_peers, &audio_peers, &video_peers, &screen_peers));
                         *ctx.screen_sound.lock().unwrap_or_else(|p| p.into_inner()) = call.remote_screen_sound();
-                        ctx.video_seq.fetch_add(1, Ordering::Relaxed);
+                        ctx.feed.set_remote(&next);
+                        *ctx.videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
                     }
                 }
                 r = local_videos.changed() => {
@@ -2135,7 +2150,7 @@ async fn in_call(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clear();
-    ctx.video_seq.fetch_add(1, Ordering::Relaxed);
+    ctx.feed.clear();
     // The call's end stops every share and the application sound with them (`Call::end_media`): none is published.
     *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
     ctx.voice.set_speaking(BTreeSet::new());
@@ -2229,29 +2244,73 @@ async fn superseded(mut links: watch::Receiver<Option<Arc<MediaLink>>>, call_id:
     }
 }
 
-/// The media did not start (the room refused, no key in time): the person is told the join failed and the call is
-/// left, so the signalling never stays "in" a call nobody hears.
-/// Tells the state which remote devices are in the call's SFU room, which of them are verified (an authenticated audio or
-/// video stream) and which send a screen: the stage's tiles (`voice::tiles`).
-fn publish_peers(
-    ctx: &Ctx,
-    sfu: &[SfuRemote],
-    audio: &BTreeSet<DeviceId>,
-    video: &BTreeSet<DeviceId>,
-    screens: &BTreeSet<DeviceId>,
-) {
-    // A device with an authenticated stream is in the room whatever the participant list said first.
-    let verified: BTreeSet<DeviceId> = audio.union(video).copied().collect();
-    let mut remotes: Vec<SfuRemote> = sfu.to_vec();
-    for d in &verified {
-        if !remotes.contains(&SfuRemote::Device(*d)) {
-            remotes.push(SfuRemote::Device(*d));
-        }
-    }
-    ctx.voice
-        .set_media_peers(remotes, verified, screens.clone());
+/// The media layer's peers as the voice state lists them ([`Voice::set_media_peers`]).
+#[derive(Debug)]
+struct MediaPeers {
+    remotes: Vec<SfuRemote>,
+    verified: BTreeSet<DeviceId>,
+    screens: BTreeSet<DeviceId>,
 }
 
+impl MediaPeers {
+    fn of(
+        sfu: &[SfuRemote],
+        audio: &BTreeSet<DeviceId>,
+        video: &BTreeSet<DeviceId>,
+        screens: &BTreeSet<DeviceId>,
+    ) -> MediaPeers {
+        // A device with an authenticated stream is in the room whatever the participant list said first.
+        let verified: BTreeSet<DeviceId> = audio.union(video).copied().collect();
+        let mut remotes: Vec<SfuRemote> = sfu.to_vec();
+        for d in &verified {
+            if !remotes.contains(&SfuRemote::Device(*d)) {
+                remotes.push(SfuRemote::Device(*d));
+            }
+        }
+        MediaPeers {
+            remotes,
+            verified,
+            screens: screens.clone(),
+        }
+    }
+
+    /// Whether the voice state says something else: only then is it published (smooth video Task 2). A frame or a
+    /// level that changes no peer publishes nothing, so the app's state is not cloned and the shell not re-rendered for
+    /// it.
+    fn due(&self, voice: &dilla_client::state::voice::VoiceState) -> bool {
+        voice.sfu_remotes != self.remotes
+            || voice.verified_peers != self.verified
+            || voice.screen_streams != self.screens
+    }
+}
+
+/// The remote devices with a video stream in `next`, and those of them sharing a screen (this device's own left out).
+fn video_peers_of(
+    next: &RemoteVideos,
+    own: Option<DeviceId>,
+) -> (BTreeSet<DeviceId>, BTreeSet<DeviceId>) {
+    let of = |screen_only: bool| {
+        next.keys()
+            .filter(|k| !screen_only || k.kind == ShareKind::Screen)
+            .filter_map(|k| unhex(&k.device).map(DeviceId))
+            .filter(|d| Some(*d) != own)
+            .collect()
+    };
+    (of(false), of(true))
+}
+
+/// Tells the state which remote devices are in the call's SFU room, which of them are verified (an authenticated audio or
+/// video stream) and which send a screen: the stage's tiles (`voice::tiles`).
+fn publish_peers(ctx: &Ctx, peers: MediaPeers) {
+    if !peers.due(&ctx.states.borrow().voice) {
+        return;
+    }
+    ctx.voice
+        .set_media_peers(peers.remotes, peers.verified, peers.screens);
+}
+
+/// The media did not start (the room refused, no key in time): the person is told the join failed and the call is
+/// left, so the signalling never stays "in" a call nobody hears.
 fn failed(
     ctx: &Ctx,
     links: &watch::Receiver<Option<Arc<MediaLink>>>,
@@ -2562,8 +2621,8 @@ async fn app_audio(ctx: &Ctx, call: &Call, source: Option<dilla_media::app_audio
 /// Hands the call's newest own frames ([`dilla_media::Call::local_videos`]) to the window's own tiles.
 fn mirror_own_tiles(ctx: &Ctx, local: &mut watch::Receiver<LocalVideos>) {
     let next = local.borrow_and_update().clone();
+    ctx.feed.set_local(&next);
     *ctx.local_videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
-    ctx.video_seq.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Runs `work` in the call's loop while the own tiles keep following the call's own frames: a camera's preview shows
@@ -3001,6 +3060,71 @@ fn unhex(h: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Smooth video Task 3's last hop: the share cap the instance answered (`CallStarted::max_share_bitrate_bps`, on the
+    /// call's `MediaLink`) reaches the options the call joins with; a link without one leaves the picked quality's own.
+    #[test]
+    fn the_share_cap_from_the_call_reaches_its_options() {
+        let (_tx, epochs) = watch::channel(None);
+        let link = |cap: Option<u64>| MediaLink {
+            channel: dilla_client::state::ChannelId([1; 16]),
+            call_id: [2; 16],
+            group_id: [3; 16],
+            url: String::new(),
+            token: Zeroizing::new(String::new()),
+            ice_servers: Vec::new(),
+            max_share_bitrate_bps: cap,
+            epochs: epochs.clone(),
+        };
+        let base = call_options(VoiceValues::default());
+        assert_eq!(
+            with_share_cap(base, &link(Some(2_500_000))).share_cap_bps,
+            Some(2_500_000)
+        );
+        let base = call_options(VoiceValues::default());
+        assert_eq!(with_share_cap(base, &link(None)).share_cap_bps, None);
+    }
+
+    /// Smooth video Task 2: remote frames at 30 fps for a second publish the app's state once (the first frame, which
+    /// brought the stream), not once per frame; every frame still reaches the stage's feed. Before: 30 publishes, each a
+    /// clone of the whole `AppState` and a shell re-render on the UI thread.
+    #[test]
+    fn remote_frames_do_not_rebuild_the_app() {
+        let own = DeviceId([1; 16]);
+        let bob = DeviceId([2; 16]);
+        let key = dilla_media::StreamKey {
+            device: bob.hex(),
+            kind: ShareKind::Screen,
+        };
+        let frame = |n: u64| dilla_media::RemoteFrame {
+            width: 2,
+            height: 1,
+            bgra: Arc::new(vec![0; 8]),
+            frames: n,
+            stream_height: 1,
+        };
+        let feed = super::super::frames::FrameFeed::default();
+        // The app's voice state as the publishes leave it (`Voice::set_media_peers`).
+        let mut voice = dilla_client::state::voice::VoiceState::default();
+        let sfu = vec![SfuRemote::Device(bob)];
+        let audio = BTreeSet::new();
+        let mut publishes = 0;
+        for n in 1..=30 {
+            let next: RemoteVideos = [(key.clone(), frame(n))].into_iter().collect();
+            let (video, screens) = video_peers_of(&next, Some(own));
+            let peers = MediaPeers::of(&sfu, &audio, &video, &screens);
+            if peers.due(&voice) {
+                publishes += 1;
+                voice.sfu_remotes = peers.remotes;
+                voice.verified_peers = peers.verified;
+                voice.screen_streams = peers.screens;
+            }
+            feed.set_remote(&next);
+        }
+        assert_eq!(publishes, 1, "the stream's first frame only");
+        assert_eq!(feed.seq(), 30, "every frame reaches the stage");
+        assert_eq!(voice.screen_streams, BTreeSet::from([bob]));
+    }
 
     /// Linux audio devices, fix round 1: "System default" following a moved default shows no notice (nothing failed);
     /// a picked device that was lost still says so, naming the side that went (final review I1).
@@ -4140,7 +4264,7 @@ mod tests {
     #[derive(Default)]
     struct HangingMic {
         muted: Mutex<Vec<bool>>,
-        switches: AtomicU64,
+        switches: std::sync::atomic::AtomicU64,
     }
 
     impl CallMic for HangingMic {
