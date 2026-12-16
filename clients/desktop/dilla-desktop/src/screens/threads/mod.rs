@@ -758,7 +758,13 @@ pub(crate) fn pane_copy_text(
     ctx: &SlotCx,
     thread: Option<MessageId>,
 ) -> Option<String> {
-    let (kind, body) = view::row_text(item, ctx, thread);
+    // A copy keeps a spoiler's `||` markers and its text, revealed or not.
+    let (kind, body, _, _) = view::row_text_spoilers(
+        item,
+        ctx,
+        thread,
+        &crate::screens::messages::mentions::SpoilerMode::Raw,
+    );
     view::copyable(kind, &body).then_some(body)
 }
 

@@ -761,6 +761,91 @@ pub fn body_text_links(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> (String, Vec<ChannelLink>) {
+    let (text, links, _) = body_text_spoilers(
+        state,
+        channel,
+        community,
+        body,
+        &SpoilerMode::Reveal(&std::collections::HashSet::new()),
+    );
+    (text, links)
+}
+
+/// How [`body_text_spoilers`] reads a body's `||spoilers||`.
+pub enum SpoilerMode<'a> {
+    /// The text a pane draws: a spoiler whose place (its order among the body's spoilers) is in the set shows its text
+    /// without the `||`; every other one is the one word `emoji.spoiler` says, and gets a [`SpoilerPill`].
+    Reveal(&'a std::collections::HashSet<u16>),
+    /// The text a copy takes: every spoiler with its `||` markers and its text.
+    Raw,
+}
+
+/// Where the word of a hidden spoiler sits in the text a pane draws: which spoiler it is (its order among the body's) and
+/// its chars. `Debug` prints the place only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpoilerPill {
+    pub index: u16,
+    pub chars: std::ops::Range<usize>,
+}
+
+impl std::fmt::Debug for SpoilerPill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SpoilerPill({}, {:?})", self.index, self.chars)
+    }
+}
+
+/// Private-use stand-ins the spoilers take through the naming: a hidden one, and the two ends of a kept one.
+const HIDDEN: char = '\u{E000}';
+const OPEN: char = '\u{E001}';
+const CLOSE: char = '\u{E002}';
+
+/// [`body_text_links`] with the body's spoilers read as `mode` says, and the places of the words the hidden ones read as. A
+/// hidden spoiler's text never goes through the naming or the text: it is replaced before them.
+pub fn body_text_spoilers(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+    mode: &SpoilerMode,
+) -> (String, Vec<ChannelLink>, Vec<SpoilerPill>) {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if matches!(c, HIDDEN | OPEN | CLOSE) {
+                    '\u{FFFD}'
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let found = dilla_client::features::notify::spoiler_spans(body);
+    let mut pre = String::with_capacity(body.len());
+    // The place of each hidden spoiler, in the order they come; `None` past the 16-bit limit (it has no pill).
+    let mut hidden: Vec<Option<u16>> = Vec::new();
+    let mut at = 0;
+    for (n, r) in found.iter().enumerate() {
+        pre.push_str(&clean(&body[at..r.start]));
+        let inner = clean(&body[r.start + 2..r.end - 2]);
+        let index = u16::try_from(n).ok();
+        match mode {
+            SpoilerMode::Raw => {
+                pre.push(OPEN);
+                pre.push_str(&inner);
+                pre.push(CLOSE);
+            }
+            SpoilerMode::Reveal(set) if index.is_some_and(|i| set.contains(&i)) => {
+                pre.push_str(&inner);
+            }
+            SpoilerMode::Reveal(_) => {
+                pre.push(HIDDEN);
+                hidden.push(index);
+            }
+        }
+        at = r.end;
+    }
+    pre.push_str(&clean(&body[at..]));
+    let body = pre.as_str();
     let community = community_of(state, channel, community);
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
@@ -771,9 +856,41 @@ pub fn body_text_links(
     let emoji = |name: &str, id: &str| {
         dilla_client::features::notify::emoji_text(state, community, name, id)
     };
-    let (out, spans) = dilla_client::features::notify::named_body_links(
+    let (named, spans) = dilla_client::features::notify::named_body_links(
         body, state, community, &text, &role_name, &visible, &emoji,
     );
+    // The stand-ins become what they stand for; a place counted in chars of `named` is moved by the words that came before.
+    let word = crate::strings::t("emoji.spoiler");
+    let word_len = word.chars().count();
+    let mut out = String::with_capacity(named.len() + 8);
+    let mut shift = Vec::with_capacity(named.chars().count() + 1);
+    let mut pills = Vec::new();
+    let mut hidden = hidden.into_iter();
+    let mut at = 0usize;
+    for c in named.chars() {
+        shift.push(at);
+        match c {
+            HIDDEN => {
+                if let Some(Some(index)) = hidden.next() {
+                    pills.push(SpoilerPill {
+                        index,
+                        chars: at..at + word_len,
+                    });
+                }
+                out.push_str(word);
+                at += word_len;
+            }
+            OPEN | CLOSE => {
+                out.push_str("||");
+                at += 2;
+            }
+            c => {
+                out.push(c);
+                at += 1;
+            }
+        }
+    }
+    shift.push(at);
     let links = spans
         .into_iter()
         .filter_map(|(bytes, hex)| {
@@ -781,16 +898,19 @@ pub fn body_text_links(
                 .channels
                 .iter()
                 .find(|c| Some(c.community_id) == community && c.id.hex() == hex)?;
-            let chars = out[..bytes.start].chars().count()..out[..bytes.end].chars().count();
-            let label = &out[bytes];
+            let (from, to) = (
+                named[..bytes.start].chars().count(),
+                named[..bytes.end].chars().count(),
+            );
+            let label = &named[bytes];
             Some(ChannelLink {
-                chars,
+                chars: shift[from]..shift[to],
                 channel: target.id,
                 name: label.strip_prefix('#').unwrap_or(label).to_owned(),
             })
         })
         .collect();
-    (out, links)
+    (out, links, pills)
 }
 
 /// `body` with its tokens named from `channel`'s (or `community`'s) members and roles, as a preview line: it also loses
@@ -1412,6 +1532,38 @@ mod emoji_tests {
     use super::*;
 
     const ID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    #[test]
+    fn a_pane_reads_spoilers_as_a_word_a_reveal_or_raw() {
+        let state = dilla_client::state::AppState::default();
+        let body = "a ||one|| b ||two|| c";
+        let read = |mode: &SpoilerMode| body_text_spoilers(&state, None, None, body, mode);
+        let none = std::collections::HashSet::new();
+        let (text, _, pills) = read(&SpoilerMode::Reveal(&none));
+        assert_eq!(text, "a spoiler b spoiler c");
+        assert_eq!(
+            pills,
+            vec![
+                SpoilerPill {
+                    index: 0,
+                    chars: 2..9
+                },
+                SpoilerPill {
+                    index: 1,
+                    chars: 12..19
+                }
+            ]
+        );
+        assert!(!format!("{pills:?}").contains("one"));
+        let second = std::collections::HashSet::from([1u16]);
+        let (text, _, pills) = read(&SpoilerMode::Reveal(&second));
+        assert_eq!(text, "a spoiler b two c");
+        assert_eq!(pills.len(), 1);
+        assert_eq!(pills[0].index, 0);
+        let (text, _, pills) = read(&SpoilerMode::Raw);
+        assert_eq!(text, body);
+        assert!(pills.is_empty());
+    }
 
     #[test]
     fn a_token_is_cut_out_of_the_text_by_the_cores_grammar() {

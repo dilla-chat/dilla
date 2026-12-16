@@ -31,7 +31,7 @@ use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::FocusNext;
 use crate::screens::composer::{MentionPicker, mention_list};
 use crate::screens::messages::composing::{self, Blocked};
-use crate::screens::messages::mentions::{ChannelLink, MentionOption};
+use crate::screens::messages::mentions::{ChannelLink, MentionOption, SpoilerMode, SpoilerPill};
 use crate::screens::messages::row_menu;
 use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
@@ -276,6 +276,8 @@ pub struct PaneView {
     row_focus: std::collections::HashMap<String, FocusHandle>,
     /// Each row's `#channel` pills' focus handles, one per link, by the message's key (kept while the row is in the pane).
     pill_focus: std::collections::HashMap<String, Vec<FocusHandle>>,
+    /// Each row's hidden spoilers' focus handles, one per spoiler, by the message's key (kept while the row is in the pane).
+    spoiler_focus: std::collections::HashMap<String, Vec<FocusHandle>>,
     /// The row that held the focus last (the roving stop while it is in the pane).
     active: Option<String>,
     /// The latch's focus-in subscription is made.
@@ -310,6 +312,7 @@ impl PaneView {
             rows_focus: cx.focus_handle(),
             row_focus: Default::default(),
             pill_focus: Default::default(),
+            spoiler_focus: Default::default(),
             active: None,
             latched: false,
             mentions: MentionPicker::default(),
@@ -631,6 +634,7 @@ impl PaneView {
         let mut select = Vec::new();
         // One handle per `#channel` link of each readable row, made on first use and kept while the row is in the pane.
         let mut pills = std::collections::HashMap::new();
+        let mut spoiler_handles = std::collections::HashMap::new();
         for i in data
             .iter()
             .flat_map(|d| d.root.iter().chain(d.replies.iter()))
@@ -638,7 +642,9 @@ impl PaneView {
             if !keys.contains(&i.key) {
                 continue;
             }
-            let (kind, body, links) = row_text_links(i, ctx, Some(thread));
+            let revealed = revealed_of(Some(thread), &i.key, cx);
+            let (kind, body, links, spoilers) =
+                row_text_spoilers(i, ctx, Some(thread), &SpoilerMode::Reveal(&revealed));
             if editing.as_deref() != Some(i.key.as_str()) && copyable(kind, &body) {
                 select.push(i.key.clone());
             }
@@ -647,10 +653,17 @@ impl PaneView {
                 handles.resize_with(links.len(), || cx.focus_handle());
                 pills.insert(i.key.clone(), handles);
             }
+            if !spoilers.is_empty() {
+                let mut handles = self.spoiler_focus.remove(&i.key).unwrap_or_default();
+                handles.resize_with(spoilers.len(), || cx.focus_handle());
+                spoiler_handles.insert(i.key.clone(), handles);
+            }
         }
         self.pill_focus = pills.clone();
+        self.spoiler_focus = spoiler_handles.clone();
         PaneRows {
             pills: Rc::new(pills),
+            spoilers: Rc::new(spoiler_handles),
             order: Rc::new(order),
             select: Rc::new(select),
             stop,
@@ -707,7 +720,9 @@ impl PaneView {
         }
         let author = name_of(&ctx.state, ctx.community, item.sender_user);
         let bot = is_bot_row(ctx, item);
-        let (kind, body, links) = row_text_links(item, ctx, thread);
+        let revealed = revealed_of(thread, &item.key, cx);
+        let (kind, body, links, spoilers) =
+            row_text_spoilers(item, ctx, thread, &SpoilerMode::Reveal(&revealed));
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
@@ -722,7 +737,7 @@ impl PaneView {
                 .is_some_and(|e| e.key == item.key)
         });
         let selectable = rows.select.contains(&item.key);
-        let pillar = !links.is_empty() && !editing_here;
+        let pillar = (!links.is_empty() || !spoilers.is_empty()) && !editing_here;
         let underlay = match (&ui, thread, ctx.channel) {
             (Some(ui), Some(root), Some(channel)) if selectable || pillar => {
                 let map = Rc::new(TextMap::paragraph(
@@ -752,18 +767,31 @@ impl PaneView {
                     )
                 });
                 // Above the selection's press area, so a press on a name is the pill's.
-                let pills = if pillar {
+                let stop = rows.stop.as_deref() == Some(item.key.as_str());
+                let mut pills = if pillar {
                     super::pills::channel_pills(
                         ui,
                         &item.key,
                         &map,
                         &links,
                         rows.pills.get(&item.key).map_or(&[][..], Vec::as_slice),
-                        rows.stop.as_deref() == Some(item.key.as_str()),
+                        stop,
                     )
                 } else {
                     Vec::new()
                 };
+                if pillar {
+                    pills.extend(super::pills::spoiler_pills(
+                        ui,
+                        &item.key,
+                        &reveal_key(thread, &item.key),
+                        rows.handle(&item.key),
+                        &map,
+                        &spoilers,
+                        rows.spoilers.get(&item.key).map_or(&[][..], Vec::as_slice),
+                        stop,
+                    ));
+                }
                 Some(
                     div()
                         .size_full()
@@ -1041,6 +1069,7 @@ impl PaneView {
 /// (`messages::mentions::body_text`, not the preview's filter, which would split a joined emoji): the pane is plain text
 /// (Ruling R38), so `@name` is text, not the log's chip. The row, its text map, its height and its copy text all read this
 /// one string.
+#[cfg(test)]
 pub(super) fn row_text(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
@@ -1051,40 +1080,80 @@ pub(super) fn row_text(
 }
 
 /// [`row_text`] and the `#channel` names in it that open their channel (`mentions::body_text_links`). A note has none.
+#[cfg(test)]
 pub(super) fn row_text_links(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> (ThreadRowKind, String, Vec<ChannelLink>) {
+    let (kind, text, links, _) = row_text_spoilers(
+        item,
+        ctx,
+        thread,
+        &SpoilerMode::Reveal(&std::collections::HashSet::new()),
+    );
+    (kind, text, links)
+}
+
+/// The spoilers of row `key` this pane has revealed.
+fn revealed_of(
+    thread: Option<MessageId>,
+    key: &str,
+    cx: &gpui::App,
+) -> Rc<std::collections::HashSet<u16>> {
+    cx.try_global::<crate::screens::messages::spoilers::Revealed>()
+        .map(|r| r.of(&reveal_key(thread, key)))
+        .unwrap_or_default()
+}
+
+/// The key the pane keeps a row's revealed spoilers under: the thread's and the message's, so a spoiler revealed in the
+/// log, or in another thread, is not revealed here (a view's own reveal; never stored).
+pub(super) fn reveal_key(thread: Option<MessageId>, key: &str) -> String {
+    format!(
+        "thread-{}-{key}",
+        thread.map(|t| t.hex()).unwrap_or_default()
+    )
+}
+
+/// [`row_text_links`] with the row's spoilers read as `mode` says, and where the hidden ones' words sit.
+pub(super) fn row_text_spoilers(
+    item: &TimelineItem,
+    ctx: &crate::slots::SlotCx,
+    thread: Option<MessageId>,
+    mode: &SpoilerMode,
+) -> (ThreadRowKind, String, Vec<ChannelLink>, Vec<SpoilerPill>) {
     let named = |body: &str| {
-        crate::screens::messages::mentions::body_text_links(
+        crate::screens::messages::mentions::body_text_spoilers(
             &ctx.state,
             ctx.channel,
             ctx.community,
             body,
+            mode,
         )
     };
     match item.state {
         TimelineItemState::Ok => {
-            let (text, links) = named(&thread_body(item, ctx, ctx.client.is_some(), thread));
-            (ThreadRowKind::Ok, text, links)
+            let (text, links, pills) = named(&thread_body(item, ctx, ctx.client.is_some(), thread));
+            (ThreadRowKind::Ok, text, links, pills)
         }
         TimelineItemState::Pending => {
-            let (text, links) = named(&item.body);
-            (ThreadRowKind::Pending, text, links)
+            let (text, links, pills) = named(&item.body);
+            (ThreadRowKind::Pending, text, links, pills)
         }
         TimelineItemState::Failed => {
-            let (text, links) = named(&item.body);
-            (ThreadRowKind::Failed, text, links)
+            let (text, links, pills) = named(&item.body);
+            (ThreadRowKind::Failed, text, links, pills)
         }
         TimelineItemState::CannotRead => (
             ThreadRowKind::Note,
             t("shell.message.cannotRead").to_owned(),
             Vec::new(),
+            Vec::new(),
         ),
         TimelineItemState::Deleted => (
             ThreadRowKind::Note,
             t("shell.message.deleted").to_owned(),
+            Vec::new(),
             Vec::new(),
         ),
     }
@@ -1151,6 +1220,8 @@ struct PaneRows {
     select: Rc<Vec<String>>,
     /// The focus handles of each row's `#channel` pills, one per link, by the row's key.
     pills: Rc<std::collections::HashMap<String, Vec<FocusHandle>>>,
+    /// The focus handles of each row's hidden spoilers, one per spoiler, by the row's key.
+    spoilers: Rc<std::collections::HashMap<String, Vec<FocusHandle>>>,
     /// The row that is the one tab stop: the one last focused, else the newest reply, else the root.
     stop: Option<String>,
     scroll: ScrollHandle,

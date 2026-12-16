@@ -1101,3 +1101,136 @@ mod pills {
         assert_eq!(showing(&app, vcx), shown, "nothing opened");
     }
 }
+
+/// Fix round 1 (I2): a spoiler in a thread reply is the word "spoiler" in a pill until it is clicked (or Enter or Space on
+/// its stop); its text is never in what the row draws or speaks while hidden; a copy keeps the `||` markers. The fixture
+/// `threads/spoiler`: t1 (Björn) holds `||the secret||`.
+#[cfg(feature = "automation")]
+mod spoilers {
+    use dilla_desktop::app::{AppView, Launch};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    fn pane(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let loaded = dilla_desktop::fixture::Fixture::load(&super::fixture("spoiler"), None)
+            .expect("it loads");
+        cx.update(dilla_desktop::install);
+        let (_app, vcx) =
+            cx.add_window_view(move |window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, _| {
+            window.activate_window();
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let chip = vcx.debug_bounds("thread-chip").expect("the chip").center();
+        vcx.simulate_click(chip, Modifiers::none());
+        vcx.run_until_parked();
+        vcx
+    }
+
+    /// Whether any accessibility node's label holds `needle`.
+    fn spoken(vcx: &mut VisualTestContext, needle: &str) -> bool {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree = window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on");
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|l| l.contains(needle)))
+        })
+    }
+
+    #[gpui::test]
+    fn a_thread_replys_spoiler_is_hidden_then_reveals_on_click(cx: &mut TestAppContext) {
+        let vcx = pane(cx);
+        let pill = vcx
+            .debug_bounds("thread-spoiler-t2-0-0")
+            .expect("a hidden spoiler is a pill");
+        assert!(
+            spoken(vcx, "keep spoiler safe"),
+            "the row reads the word, not the text"
+        );
+        assert!(!spoken(vcx, "secret"));
+        vcx.simulate_click(pill.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("thread-spoiler-t2-0-0").is_none(),
+            "the click revealed it"
+        );
+        assert!(spoken(vcx, "keep the secret safe"), "without its markers");
+    }
+
+    #[gpui::test]
+    fn a_thread_spoiler_reveals_from_its_stop_with_enter(cx: &mut TestAppContext) {
+        let vcx = pane(cx);
+        let field = vcx
+            .debug_bounds("thread-composer")
+            .expect("composer")
+            .center();
+        vcx.simulate_click(field, Modifiers::none());
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        let mut presses = 0;
+        while !spoken_focus(vcx) && presses < 8 {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            presses += 1;
+        }
+        assert!(spoken_focus(vcx), "Tab reaches the spoiler");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(spoken(vcx, "keep the secret safe"));
+    }
+
+    /// The focused accessibility node is the spoiler button.
+    fn spoken_focus(vcx: &mut VisualTestContext) -> bool {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree = window.a11y_tree_update().expect("a frame");
+            let focus = tree.focus;
+            tree.nodes.iter().any(|(id, n)| {
+                *id == focus
+                    && n.label()
+                        .is_some_and(|l| l == "spoiler, hidden, press Enter to reveal")
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn copying_a_thread_row_keeps_the_markers(cx: &mut TestAppContext) {
+        let vcx = pane(cx);
+        let at = vcx.debug_bounds("thread-row-t1").expect("t2").center();
+        vcx.simulate_click(at, Modifiers::none());
+        vcx.run_until_parked();
+        for (keys, up) in [
+            ("down", false),
+            ("shift-f10", false),
+            ("enter", false),
+            ("enter", true),
+        ] {
+            let keystroke = gpui::Keystroke::parse(keys).expect("a valid key");
+            if up {
+                vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+            } else {
+                vcx.simulate_event(gpui::KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+            }
+            vcx.run_until_parked();
+        }
+        let clip = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(clip.as_deref(), Some("keep ||the secret|| safe"));
+    }
+}
