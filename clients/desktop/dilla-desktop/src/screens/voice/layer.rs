@@ -77,6 +77,10 @@ struct Slot {
     owner: EntityId,
     /// Drawn in the late pass of this priority (over that deferred draw), or with the layer's own draw.
     late: Option<usize>,
+    /// Left after its late pass's first pass had run (from a draw nested in one at that priority: the full-screen
+    /// caption's meter): only the second pass draws it, also on the frames that redraw the layer alone, so it stays over
+    /// what that nested draw paints (the caption's scrim).
+    nested: bool,
     what: What,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
@@ -132,6 +136,8 @@ pub(super) struct LayerState {
     slots: Vec<Slot>,
     /// The late slots drawn in this frame (a late pass draws, in a second pass, those left after it).
     late_drawn: Vec<usize>,
+    /// The late passes whose first pass has run in this frame.
+    late_first: Vec<usize>,
     /// The streams' images of this frame, once read.
     images: Option<HashMap<StreamKey, Arc<RenderImage>>>,
     /// A picture of the last draw was drawn in place (out of the layer's reach): its stage redraws per frame.
@@ -329,6 +335,7 @@ impl Render for VideoLayer {
         s.renders += 1;
         s.prepainted = false;
         s.late_drawn.clear();
+        s.late_first.clear();
         s.images = None;
         LayerElement {
             window: self.window,
@@ -499,9 +506,13 @@ impl Element for LatePass {
         let voice = super::ui_of(self.window, cx).map(|ui| ui.state.clone());
         let s = state(self.window, cx);
         let priority = self.priority;
+        if !self.second {
+            s.late_first.push(priority);
+        }
         let mut todo = Vec::new();
         for (i, slot) in s.slots.iter().enumerate() {
             if slot.late == Some(priority)
+                && (self.second || !slot.nested)
                 && !s.late_drawn.contains(&i)
                 && voice.as_ref().is_some_and(|v| slot.allowed(v))
             {
@@ -660,9 +671,12 @@ impl Element for VideoSlot {
         });
         match reach {
             Some(true) => {
-                state(w, cx).slots.push(Slot {
+                let s = state(w, cx);
+                let nested = self.late.is_some_and(|p| s.late_first.contains(&p));
+                s.slots.push(Slot {
                     owner,
                     late: self.late,
+                    nested,
                     what: self.what.clone(),
                     bounds,
                     mask,

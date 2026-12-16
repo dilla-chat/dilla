@@ -543,6 +543,13 @@ mod tests {
             ("the call left", |s: &mut AppState| {
                 s.voice.call = OwnCall::default()
             }),
+            ("the call paused", |s: &mut AppState| {
+                s.voice.call.error = Some("E_HELD".into())
+            }),
+            ("an identity changed", |s: &mut AppState| {
+                s.voice.call.error = Some("E_UMK_CHANGED".into());
+                s.voice.call.changed_user = Some(BOB);
+            }),
         ] {
             let (root, _shell, vcx) = open_root(cx, in_a_call(), None);
             send(vcx, Some(1));
@@ -852,5 +859,188 @@ mod tests {
             sh.slot_cx().state.dividers.get(&marker).copied()
         });
         assert_eq!(divider, Some(40), "the unread line");
+    }
+
+    // ---- Fix round 4: the full-screen meter over its caption; late slots under the call's check -----------------------
+
+    fn same(c: gpui::Hsla, d: gpui::Hsla) -> bool {
+        (c.h - d.h).abs() < 0.01 && (c.s - d.s).abs() < 0.01 && (c.l - d.l).abs() < 0.01
+    }
+
+    /// `(bars, bars under a scrim)`: the meter's bars (`--ok` quads) over a caption's scrim, and those painted before it.
+    fn meter_against_scrim(vcx: &mut VisualTestContext) -> (usize, usize) {
+        let quads = vcx.update(|window, _| window.painted_quads());
+        let solid = |q: &gpui::Quad| q.background.as_solid();
+        let scrims: Vec<_> = quads
+            .iter()
+            .filter(|q| {
+                solid(q).is_some_and(|c| {
+                    same(c, dilla_desktop_ui::tokens::color::SCRIM_TILE) && c.a > 0.5
+                })
+            })
+            .collect();
+        let bars: Vec<_> = quads
+            .iter()
+            .filter(|q| {
+                solid(q).is_some_and(|c| same(c, dilla_desktop_ui::tokens::color::OK) && c.a > 0.0)
+            })
+            .filter(|q| scrims.iter().any(|s| s.bounds.intersects(&q.bounds)))
+            .collect();
+        let under = bars
+            .iter()
+            .filter(|b| {
+                scrims
+                    .iter()
+                    .any(|s| s.bounds.intersects(&b.bounds) && s.order > b.order)
+            })
+            .count();
+        (bars.len(), under)
+    }
+
+    /// Bob speaking in the full-screen view: his meter paints over the caption's scrim on a full draw and on the frames
+    /// that redraw the layer alone (the meter's own).
+    #[gpui::test]
+    fn the_full_screen_meter_stays_above_its_caption(cx: &mut TestAppContext) {
+        let (app, shell, vcx) = open_app(cx, in_a_call(), None);
+        for _ in 0..100 {
+            animation_frame(vcx, 0);
+        }
+        let mut s = in_a_call();
+        s.voice.speaking.insert(BOB_DEVICE);
+        shell.update(vcx, |sh, cx| sh.set_state(Arc::new(s), cx));
+        vcx.run_until_parked();
+        let key = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: false,
+        };
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+        vcx.run_until_parked();
+        for _ in 0..100 {
+            animation_frame(vcx, 0);
+        }
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let (bars, under) = meter_against_scrim(vcx);
+        assert!(bars > 0, "the meter is drawn over the caption");
+        assert_eq!(under, 0, "a full draw: the meter over the scrim");
+        for n in 0..6 {
+            let before = app_renders(&app, &shell, vcx);
+            animation_frame(vcx, 0);
+            let after = app_renders(&app, &shell, vcx);
+            assert_eq!(after[5], before[5], "frame {n} redraws the layer alone");
+            assert!(after[6] > before[6], "frame {n} redraws the layer");
+            let (bars, under) = meter_against_scrim(vcx);
+            assert!(bars > 0, "frame {n}: the meter is drawn");
+            assert_eq!(under, 0, "frame {n}: the meter over the scrim");
+        }
+    }
+
+    /// The full-screen picture, a late slot: it goes when its device is no longer verified, when the call pauses, and
+    /// off the shell.
+    #[gpui::test]
+    fn a_full_screen_picture_goes_when_it_may_not_be_shown(cx: &mut TestAppContext) {
+        let key = voice::TileKey {
+            user: BOB,
+            device: BOB_DEVICE,
+            screen: true,
+        };
+        let late = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                layer::late_slots(voice::wid(window), layer::late::FULL_SCREEN, cx)
+            })
+        };
+        for (label, change) in [
+            (
+                "unverified",
+                (|s: &mut AppState| s.voice.verified_peers.clear()) as fn(&mut AppState),
+            ),
+            ("the call paused", |s: &mut AppState| {
+                s.voice.call.error = Some("E_HELD".into())
+            }),
+        ] {
+            let (_app, _shell, vcx) = open_app(cx, in_a_call(), None);
+            send(vcx, Some(1));
+            vcx.update(|window, cx| voice::toggle_tile_fullscreen(key.clone(), window, cx));
+            vcx.run_until_parked();
+            send(vcx, Some(2));
+            assert_eq!(
+                late(vcx),
+                1,
+                "{label}: the picture is the layer's late slot"
+            );
+            let mut s = in_a_call();
+            change(&mut s);
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx).state = Arc::new(s);
+            });
+            send(vcx, Some(3));
+            assert_eq!(late(vcx), 0, "{label}: the picture went");
+        }
+        let (app, _shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(key.clone(), window, cx));
+        vcx.run_until_parked();
+        send(vcx, Some(2));
+        assert_eq!(late(vcx), 1, "the picture is the layer's late slot");
+        app.update_in(vcx, |a, window, cx| {
+            a.open_route(&Route::Settings(None), window, cx)
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(late(vcx), 0, "off the shell, the picture went");
+    }
+
+    /// "Your share"'s thumbnail, a late slot: it goes when the call pauses, and off the shell.
+    #[gpui::test]
+    fn your_shares_thumbnail_goes_when_it_may_not_be_shown(cx: &mut TestAppContext) {
+        let shared = || {
+            let mut s = in_a_call();
+            s.voice.share.screen = true;
+            s
+        };
+        let own = |vcx: &mut VisualTestContext, n: u64| {
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx).set_test_local_videos(
+                    [(dilla_media::ShareKind::Screen, frame(n))]
+                        .into_iter()
+                        .collect(),
+                )
+            });
+            vcx.run_until_parked();
+        };
+        let thumbs = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                layer::late_slots(voice::wid(window), layer::late::YOUR_SHARE, cx)
+            })
+        };
+        let open_share = |vcx: &mut VisualTestContext| {
+            own(vcx, 1);
+            vcx.update(|window, cx| {
+                voice::open_your_share(voice::YourShareAt::Bar, None, window, cx)
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            own(vcx, 2);
+        };
+        let (_app, _shell, vcx) = open_app(cx, shared(), None);
+        open_share(vcx);
+        assert_eq!(thumbs(vcx), 1, "the thumbnail is the layer's");
+        let mut s = shared();
+        s.voice.call.error = Some("E_HELD".into());
+        vcx.update(|window, cx| {
+            voice::ui_mut(voice::wid(window), cx).state = Arc::new(s);
+        });
+        own(vcx, 3);
+        assert_eq!(thumbs(vcx), 0, "the call paused: the thumbnail went");
+        let (app, _shell, vcx) = open_app(cx, shared(), None);
+        open_share(vcx);
+        assert_eq!(thumbs(vcx), 1, "the thumbnail is the layer's");
+        app.update_in(vcx, |a, window, cx| {
+            a.open_route(&Route::Settings(None), window, cx)
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(thumbs(vcx), 0, "off the shell, the thumbnail went");
     }
 }
