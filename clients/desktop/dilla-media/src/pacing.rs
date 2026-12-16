@@ -1,8 +1,8 @@
 //! A share's one clock (smooth video Task 4): the source's own frames drive the sending. A frame is sent when it
-//! arrives, at most at the share's rate. A frame that arrives too early for that rate is left with its source until it
-//! is due (a newer one replaces it meanwhile), so a source that captures at 60 fps into a 30 fps share sends every other
-//! frame on its own beat, and a source that sends only changes never loses one: no second timer drifts against the
-//! capture.
+//! arrives, at most at the share's rate. A frame that arrives too early for that rate is left with its source until the
+//! next arrival or, at the latest, its due time plus the slack (`Pace`; a newer one replaces it meanwhile), so a source
+//! that captures at 60 fps into a 30 fps share sends every other frame on its own beat, and a source that sends only
+//! changes never loses one: no second timer drifts against the capture.
 //!
 //! A source that has no arrival signal ([`crate::CaptureSource::arrivals`]: the test pattern, which makes a frame when
 //! asked) is pulled at the share's rate instead; that timer is then the only one.
@@ -180,7 +180,7 @@ mod tests {
             );
         }
 
-        // Scaled, then converted: a 640 x 360 frame sent at 320 x 180 is converted at 320 x 180.
+        // A 640 x 360 frame sent at 320 x 180 comes out at 320 x 180.
         let big = Frame {
             width: 640,
             height: 360,
@@ -188,21 +188,6 @@ mod tests {
             stride: 640 * 4,
             data: [40u8, 40, 200, 255].repeat(640 * 360),
         };
-        let small = crate::room::shrunk(&big, (320, 180)).expect("halved before the conversion");
-        assert_eq!((small.width, small.height), (320, 180));
-        assert!(
-            small
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| *p == [40, 40, 200, 255]),
-            "a 2 x 2 block's mean"
-        );
-        assert!(
-            crate::room::shrunk(&big, (480, 270)).is_none(),
-            "a frame less than twice the size is converted as it is, then scaled"
-        );
         use livekit::webrtc::video_frame::VideoBuffer as _;
         let i420 = crate::room::to_i420(&big, (320, 180)).unwrap();
         assert_eq!((i420.width(), i420.height()), (320, 180));

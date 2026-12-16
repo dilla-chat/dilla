@@ -1079,61 +1079,15 @@ fn first_quality(simulcasted: bool) -> Option<livekit::track::VideoQuality> {
     simulcasted.then_some(livekit::track::VideoQuality::High)
 }
 
-/// A 4-byte-per-pixel `frame` at least twice `size` each way, halved (each pixel the mean of a 2 x 2 block) as often as
-/// it stays at least `size`: a 4K screen sent at 1080p is converted at 1080p, not at 4K and scaled after (smooth video
-/// Task 4). `None` when no halving fits, for I420, and for a frame whose bytes do not cover what it says.
-pub(crate) fn shrunk(frame: &Frame, size: (u32, u32)) -> Option<Frame> {
-    let fits = |f: &Frame| f.width / 2 >= size.0.max(16) && f.height / 2 >= size.1.max(16);
-    if frame.format == PixelFormat::I420 || !frame.is_whole() || !fits(frame) {
-        return None;
-    }
-    let mut half = halve(frame);
-    while fits(&half) {
-        half = halve(&half);
-    }
-    Some(half)
-}
-
-/// `frame` (whole, 4 bytes a pixel) at half its width and height, each pixel the rounded mean of its 2 x 2 block.
-fn halve(frame: &Frame) -> Frame {
-    let (w, h) = ((frame.width / 2) as usize, (frame.height / 2) as usize);
-    let stride = frame.stride as usize;
-    let mut data = vec![0u8; w * h * 4];
-    for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
-        let top = &frame.data[2 * y * stride..2 * y * stride + w * 8];
-        let bottom = &frame.data[(2 * y + 1) * stride..(2 * y + 1) * stride + w * 8];
-        for ((px, a), b) in row
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(top.as_chunks::<8>().0)
-            .zip(bottom.as_chunks::<8>().0)
-        {
-            for c in 0..4 {
-                let sum =
-                    u16::from(a[c]) + u16::from(a[c + 4]) + u16::from(b[c]) + u16::from(b[c + 4]);
-                px[c] = ((sum + 2) / 4) as u8;
-            }
-        }
-    }
-    Frame {
-        width: w as u32,
-        height: h as u32,
-        format: frame.format,
-        stride: w as u32 * 4,
-        data,
-    }
-}
-
-/// Converts one captured frame to I420 at `size` (scaling it when the frame's own size differs: halved before the
-/// conversion as far as [`shrunk`] goes, the rest after); `None` for a frame whose bytes do not cover what it says.
+/// Converts one captured frame to I420 at `size` (libyuv converts it at its own size and scales it after when that
+/// differs: for a 4K screen sent at 1080p about 1.4 ms a frame in a release build, against 4.1 ms for halving in plain
+/// Rust first, smooth video Task 4 I2); `None` for a frame whose bytes do not cover what it says.
 pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
     if !frame.is_whole() {
         return None;
     }
     use livekit::webrtc::video_frame::VideoBuffer as _;
-    let halved = shrunk(frame, size);
-    let mut i420 = convert(halved.as_ref().unwrap_or(frame));
+    let mut i420 = convert(frame);
     if (i420.width(), i420.height()) == size {
         return Some(i420);
     }
@@ -3187,55 +3141,6 @@ fn native_source() -> NativeAudioSource {
     )
 }
 
-/// Smooth video Task 4 fix round 1 (I2): halving before the conversion against converting at full size and scaling
-/// after, for a 4K screen sent at 1080p. A timing, so ignored and meaningful only in a release build:
-/// `cargo test --release -p dilla-media --lib -- --ignored --nocapture halving_beside_libyuv`.
-#[cfg(test)]
-mod halving_bench {
-    use super::*;
-    use std::time::Instant;
-
-    #[test]
-    #[ignore = "a release-mode timing"]
-    fn halving_beside_libyuv_at_4k() {
-        let (w, h) = (3840u32, 2160u32);
-        let mut data = vec![0u8; (w * h * 4) as usize];
-        for (i, b) in data.iter_mut().enumerate() {
-            *b = (i.wrapping_mul(2_654_435_761) >> 13) as u8;
-        }
-        let frame = Frame {
-            width: w,
-            height: h,
-            format: PixelFormat::Bgra,
-            stride: w * 4,
-            data,
-        };
-        let size = (1920, 1080);
-        let runs = 60u32;
-        let time = |f: &dyn Fn() -> I420Buffer| {
-            for _ in 0..5 {
-                std::hint::black_box(f());
-            }
-            let start = Instant::now();
-            for _ in 0..runs {
-                std::hint::black_box(f());
-            }
-            start.elapsed() / runs
-        };
-        let halved = time(&|| to_i420(&frame, size).unwrap());
-        let scaled = time(&|| convert(&frame).scale(size.0 as i32, size.1 as i32));
-        let halve_only = time(&|| {
-            let half = shrunk(&frame, size).unwrap();
-            std::hint::black_box(&half);
-            I420Buffer::new(2, 2)
-        });
-        println!(
-            "4K BGRA to 1080p I420, per frame: halve + convert {halved:?} (the halving alone {halve_only:?}); \
-             convert + scale {scaled:?}"
-        );
-    }
-}
-
 #[cfg(test)]
 mod retry_tests {
     use super::*;
@@ -3359,6 +3264,24 @@ mod retry_tests {
             ..rgba
         };
         assert!(to_i420(&short, (w, h)).is_none());
+    }
+
+    /// A 4K screen sent at 1080p, and at sizes no halving reaches, comes out at exactly the size asked.
+    #[test]
+    fn a_4k_frame_converts_at_the_size_asked() {
+        use crate::capture_source::{Frame, PixelFormat};
+        use livekit::webrtc::video_frame::VideoBuffer as _;
+        let big = Frame {
+            width: 3840,
+            height: 2160,
+            format: PixelFormat::Bgra,
+            stride: 3840 * 4,
+            data: [40u8, 40, 200, 255].repeat(3840 * 2160),
+        };
+        for size in [(1920, 1080), (1280, 720), (854, 480)] {
+            let i420 = to_i420(&big, size).unwrap();
+            assert_eq!((i420.width(), i420.height()), size);
+        }
     }
 
     #[test]
