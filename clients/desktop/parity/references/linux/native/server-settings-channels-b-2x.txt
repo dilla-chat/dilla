@@ -34,8 +34,8 @@ Channels
 Lounge
 GIFs
 Daily standup
+Emoji
 Members
-Self-service roles
 Archive
+Self-service roles
 Welcome messages
-Join roles

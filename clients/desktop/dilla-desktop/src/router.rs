@@ -58,6 +58,8 @@ sections!(
         Overview = "overview",
         Channels = "channels",
         Gifs = "gifs",
+        // Wire 10 (emoji batch): the desktop's own; the retired web client has no Emoji section.
+        Emoji = "emoji",
         Members = "members",
         Roles = "roles",
         Invites = "invites",
@@ -583,9 +585,14 @@ mod tests {
                 .map(|s| s.id())
                 .collect())
         );
+        let desktop_only_server = [ServerSection::Emoji];
         assert_eq!(
             server,
-            ids(ServerSection::ALL.iter().map(|s| s.id()).collect())
+            ids(ServerSection::ALL
+                .iter()
+                .filter(|s| !desktop_only_server.contains(s))
+                .map(|s| s.id())
+                .collect())
         );
     }
 

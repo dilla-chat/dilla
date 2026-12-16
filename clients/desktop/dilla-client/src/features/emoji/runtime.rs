@@ -747,7 +747,7 @@ async fn add_steps(
     Ok(())
 }
 
-/// Removes emoji `id` from `community` (its uploader, or a holder of Manage server): the reference is deleted, then the
+/// Removes emoji `id` from `community` (a holder of Manage server): the reference is deleted, then the
 /// remove hint (op 1) sent, and the emoji is dropped here.
 pub(crate) async fn remove_with(
     rt: &Runtime,

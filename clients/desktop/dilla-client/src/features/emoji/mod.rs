@@ -19,6 +19,8 @@ use crate::features::avatars::{Picture, PictureRefused};
 use crate::state::CommunityId;
 use crate::state::emoji::RecentEntry;
 
+/// The name rule and the cap a server's catalog holds, for the screen that adds emoji (it refuses before it asks).
+pub use dilla_core::assets::{MAX_EMOJI_PER_COMMUNITY, emoji_name_ok};
 /// The core's token grammar (`<:name:id>`), so a screen reads a message with the one parser the envelope checks with.
 pub use dilla_core::envelope::{EmojiToken, parse_token};
 pub use image::{

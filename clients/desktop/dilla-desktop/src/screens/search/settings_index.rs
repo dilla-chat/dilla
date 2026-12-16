@@ -353,6 +353,14 @@ static REGISTRY: &[Entry] = &[
         &[],
     ),
     server(
+        ServerSection::Emoji,
+        "workspace.group.server",
+        "emoji.section",
+        Need::ManageCommunity,
+        &["emoji", "custom", "reaction", "upload", "animated"],
+        &[],
+    ),
+    server(
         ServerSection::Members,
         "workspace.group.people",
         "workspace.members",

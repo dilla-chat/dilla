@@ -354,6 +354,7 @@ pub fn settings_sections() -> Vec<SettingsSection> {
             ServerSection::Overview
             | ServerSection::Channels
             | ServerSection::Gifs
+            | ServerSection::Emoji
             | ServerSection::Invites
             | ServerSection::Welcome
             | ServerSection::JoinRoles

@@ -45,7 +45,7 @@ Channels
 Add exception
 GIFs
 Advanced permissions
-Members
+Emoji
 Cancel
 Save
-Self-service roles
+Members

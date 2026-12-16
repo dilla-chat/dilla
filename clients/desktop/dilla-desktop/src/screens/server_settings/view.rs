@@ -625,6 +625,7 @@ fn owned(section: ServerSection) -> bool {
         ServerSection::Overview
             | ServerSection::Channels
             | ServerSection::Gifs
+            | ServerSection::Emoji
             | ServerSection::Invites
             | ServerSection::Welcome
             | ServerSection::JoinRoles

@@ -135,6 +135,10 @@ fn settings_registry_covers_every_section_once() {
             Area::ServerSettings,
         ),
         (SectionId::Server(ServerSection::Gifs), Area::ServerSettings),
+        (
+            SectionId::Server(ServerSection::Emoji),
+            Area::ServerSettings,
+        ),
         (SectionId::Server(ServerSection::Members), Area::Members),
         (SectionId::Server(ServerSection::Roles), Area::Members),
         (

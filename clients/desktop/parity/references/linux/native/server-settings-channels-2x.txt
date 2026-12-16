@@ -32,5 +32,5 @@ Music
 Lounge
 Channels
 GIFs
+Emoji
 Members
-Self-service roles

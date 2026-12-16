@@ -47,10 +47,10 @@ Voice
 Channels
 GIFs
 Lounge
-Members
+Emoji
 Daily standup
+Members
 Self-service roles
-Welcome messages
 Archive
+Welcome messages
 Join roles
-Moderation log

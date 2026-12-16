@@ -12,6 +12,7 @@
 //! hosts a `Body` of its own, for a shell that has its own frame; [`ServerSettingsView`] hosts one inside the frame.
 
 pub mod body;
+pub mod emoji;
 pub mod keys;
 pub mod model;
 mod view;

@@ -304,6 +304,8 @@ pub struct Body {
     // GIFs.
     gif_key: Entity<InputState>,
     gif_editing: bool,
+    // Emoji (wire 10).
+    pub(super) emoji: super::emoji::Panel,
     gif_busy: bool,
     /// The Overview's Leave button's focus (the automation id `server-settings-leave`).
     leave_focus: gpui::FocusHandle,
@@ -421,6 +423,7 @@ impl Body {
         let category_name = field("", false, window, cx);
         let typed = field("", false, window, cx);
         let gif_key = field("", true, window, cx);
+        let emoji_name = field("", false, window, cx);
         let mut subscriptions = Vec::new();
         {
             let draft = overview.clone();
@@ -476,6 +479,19 @@ impl Body {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &emoji_name,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if this.emoji.typed() {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => this.emoji_save(window, cx),
+                _ => {}
+            },
+        ));
         let host = String::new();
         let welcome_template = cx.new(|cx| TextareaState::new(window, cx));
         let welcome = Rc::new(RefCell::new(WelcomeDraft::default()));
@@ -542,6 +558,7 @@ impl Body {
             owner_note: false,
             gif_key,
             gif_editing: false,
+            emoji: super::emoji::Panel::new(emoji_name),
             gif_busy: false,
             leave_focus: cx.focus_handle().tab_stop(true),
             perm_added: Vec::new(),
@@ -612,6 +629,7 @@ impl Body {
         if self.section != section {
             self.section = section;
             self.dialogue = Dialogue::None;
+            self.emoji.reset();
             self.owner_note = false;
         }
     }
@@ -2185,6 +2203,7 @@ impl Render for Body {
             ServerSection::Overview => self.overview_section(window, cx),
             ServerSection::Channels => self.channels_section(window, cx),
             ServerSection::Gifs => self.gifs_section(window, cx),
+            ServerSection::Emoji => self.emoji_section(window, cx),
             ServerSection::Invites => self.invites_section(window, cx),
             ServerSection::Welcome | ServerSection::JoinRoles => self.bot_page(section, window, cx),
             ServerSection::Danger => self.danger_section(window, cx),
