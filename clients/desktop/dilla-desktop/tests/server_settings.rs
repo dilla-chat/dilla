@@ -2831,3 +2831,39 @@ fn add_is_disabled_at_250(cx: &mut gpui::TestAppContext) {
     assert!(!body.read_with(cx, |b, _| b.emoji_dialog_open()));
     assert!(test.picked.borrow().is_some(), "no file was taken");
 }
+
+/// Wire 10 (`native/server-settings-emoji`): Midgard's Emoji section for its owner: three emoji with their
+/// pictures, names and uploader, the count of 250 and Add emoji.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_emoji() {
+    dilla_parity::screen::assert_native_screen(&fixture("emoji"), "server-settings-emoji", |app| {
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/server-settings-emoji differs from its golden shot: {e}"));
+}
+
+/// Wire 10 (`native/server-settings-emoji-add`): Add emoji on a picked PNG (`emoji-sim pick`): the dialog
+/// with the processed picture and the name filled from the file's, "cheers".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_emoji_add() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("emoji-add"),
+        "server-settings-emoji-add",
+        |app| {
+            app.wait_idle();
+            assert_eq!(app.request("emoji-sim pick"), "ok");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("native/server-settings-emoji-add differs from its golden shot: {e}")
+    });
+}

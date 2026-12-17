@@ -45,16 +45,16 @@ Channels
 Voice activity
 Push to talk
 GIFs
-Members
+Emoji
 PROCESSING
-Self-service roles
+Members
 Noise suppression
 Automatic
 Lightweight
 Off
 Picks the best processor this device can run. Falls back to	RNNoise.
+Self-service roles
 Welcome messages
-Join roles
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Moderation log
+Join roles

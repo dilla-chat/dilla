@@ -188,6 +188,7 @@ fn a_body_is_drawn_from_its_markdown() {
 #[cfg(feature = "automation")]
 mod driven {
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use dilla_parity::Driver;
     use dilla_parity::screen::assert_screen;
@@ -664,6 +665,161 @@ mod driven {
         let mut d = launch("conversation-actions");
         d.click("composer");
         assert_eq!(d.focused().as_deref(), Some("composer"));
+    }
+
+    /// Wire 10 (`native/messages-shortcodes`): ":pa" typed in the composer opens the shortcode list, Midgard's
+    /// :party: first, then the Unicode emoji whose shortcodes start so.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_shortcodes() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("shortcodes"),
+            "messages-shortcodes",
+            |app| {
+                app.wait_for("composer", Duration::from_secs(30));
+                app.click("composer");
+                app.wait_idle();
+                app.type_focused(":pa");
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("native/messages-shortcodes differs from its golden shot: {e}"));
+    }
+
+    /// Wire 10 (`native/messages-spoiler`): two hidden spoilers, one inside a line and one a whole line, each a
+    /// block with no glyph showing.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_spoiler() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("spoiler"),
+            "messages-spoiler",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("native/messages-spoiler differs from its golden shot: {e}"));
+    }
+
+    /// Wire 10 (`native/messages-spoiler-revealed`): a click on Mira's spoiler reveals it (its text drawn as the
+    /// line's); Björn's stays hidden.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_spoiler_revealed() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("spoiler-revealed"),
+            "messages-spoiler-revealed",
+            |app| {
+                app.wait_idle();
+                // A hidden spoiler draws no text: it is the block right after the words before it on Mira's line.
+                let before = app
+                    .text_lines()
+                    .into_iter()
+                    .find(|l| l.text.contains("the boss in the last room is"))
+                    .expect("Mira's line is laid out");
+                let b = before.bounds;
+                app.click_at(b.x + b.width + 24.0, b.y + b.height / 2.0);
+                app.rest();
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-spoiler-revealed differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-custom-emoji`): custom emoji inline on the text's baseline (Mira's line), a
+    /// message of one emoji alone (Björn's; jumbo emoji are out of the spec's scope), and a removed emoji's fallback, `:troll:` (Ada's).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_custom_emoji() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("custom-emoji"),
+            "messages-custom-emoji",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-custom-emoji differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-custom-emoji-dm`): the other fallback: a server's emoji in a DM reads `:party:`,
+    /// "custom emoji from another server".
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_custom_emoji_dm() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("custom-emoji-dm"),
+            "messages-custom-emoji-dm",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-custom-emoji-dm differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-link-preview`): the sender's cards under two messages, one with its picture and
+    /// one without.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_link_preview() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("link-preview"),
+            "messages-link-preview",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-link-preview differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-link-preview-draft`): a link typed in the composer gets its draft card above the
+    /// field once the draft holds still (the fixture's source answers with the world's card).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_link_preview_draft() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("link-preview-draft"),
+            "messages-link-preview-draft",
+            |app| {
+                app.wait_for("composer", Duration::from_secs(30));
+                app.click("composer");
+                app.wait_idle();
+                app.type_focused("read this https://valheim.example/patch-notes");
+                app.advance(700);
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-link-preview-draft differs from its golden shot: {e}")
+        });
     }
 }
 

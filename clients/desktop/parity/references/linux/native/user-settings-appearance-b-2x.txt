@@ -28,8 +28,8 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
 Self-service roles
 Welcome messages
 Join roles
-Moderation log

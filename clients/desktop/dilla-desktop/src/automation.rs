@@ -54,6 +54,9 @@
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`
 //!                                                                its selection: `screens::soundboard::simulate`)
+//! emoji-sim pick          -> ok | err <why>                     (the open server settings' Emoji section adds a generated
+//!                                                                128 px PNG, `cheers.png`: its add dialog opens on it,
+//!                                                                `screens::server_settings::simulate_emoji_pick`)
 //! quit-dialog <state>    -> ok <dialog> | err <why>            (asks to quit with one guard in `active-call`,
 //!                                                                `unsent-draft` or `not-responding`: the quit dialog
 //!                                                                over the screen, `native::quit::show_state`)
@@ -1524,6 +1527,25 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        (Some("emoji-sim"), Some("pick"), None) => {
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, window: &mut Window, cx: &mut App| {
+                    crate::screens::server_settings::simulate_emoji_pick(
+                        "cheers.png".to_owned(),
+                        emoji_sim_png(),
+                        window,
+                        cx,
+                    )
+                });
+            session.frame();
+            match done {
+                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Err(why)) => format!("err {why}"),
+                Err(e) => format!("err {e}"),
+            }
+        }
         (Some("picture-sim"), Some(what), arg) => {
             let window = session.window();
             let done = session
@@ -1804,6 +1826,30 @@ pub fn run(args: Vec<String>) {
             break;
         }
     }
+}
+
+/// `emoji-sim pick`'s file: a 128 px PNG, a warm diagonal gradient under a light disc, so the add dialog's preview shows a
+/// picture rather than a flat square.
+fn emoji_sim_png() -> Vec<u8> {
+    let side = 128u32;
+    let img = image::RgbaImage::from_fn(side, side, |x, y| {
+        let (dx, dy) = (x as f32 - 64.0, y as f32 - 64.0);
+        if dx * dx + dy * dy < 30.0 * 30.0 {
+            return image::Rgba([250, 214, 110, 255]);
+        }
+        let t = (x + y) as f32 / (2 * side) as f32;
+        image::Rgba([
+            (230.0 - 80.0 * t) as u8,
+            (90.0 + 40.0 * t) as u8,
+            (70.0 + 120.0 * t) as u8,
+            255,
+        ])
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("a PNG encodes into memory");
+    out
 }
 
 #[cfg(test)]

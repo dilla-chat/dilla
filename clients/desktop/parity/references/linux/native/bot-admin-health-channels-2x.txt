@@ -43,9 +43,9 @@ Kick
 Kick members, logged in modlog
 GIFs
 Ban
-Members
+Emoji
 Ban members, logged in modlog
-Self-service roles
+Members
 Voice access
 Roles
 Glenn can connect and speak. It can’t hear microphones or see screens.

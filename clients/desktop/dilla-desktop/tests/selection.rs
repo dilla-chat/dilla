@@ -2408,28 +2408,32 @@ fn react_in_the_pane_by_keyboard_returns_focus(cx: &mut TestAppContext) {
     );
 }
 
+/// The emoji picker of the 2026-12-16 spec keeps the keyboard: Tab walks its four zones (search, categories, grid, tone)
+/// and wraps, so it never reaches the pane's header behind it, and the picker stays open. (Before that picker, Tab left
+/// the grid for the header's Threads button; the close path that button takes is `closing_the_thread_closes_its_grid`'s.)
 #[gpui::test]
-fn closing_the_pane_by_its_header_button_closes_its_grid(cx: &mut TestAppContext) {
+fn tab_stays_in_the_open_picker_of_a_pane_row(cx: &mut TestAppContext) {
     let vcx = pane_app(cx);
     react_on_t2_by_keyboard(vcx);
-    // By keyboard: a press outside the grid would close it by itself and hide whether the pane's close does.
-    let mut presses = 0;
-    while !focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")) && presses < 60 {
+    let mut search = 0;
+    for _ in 0..12 {
         press(vcx, "tab");
-        presses += 1;
+        let focused = focused_node(vcx);
+        assert!(
+            !focused
+                .as_ref()
+                .is_some_and(|(_, n)| n.as_deref() == Some("Threads")),
+            "Tab left the picker for the header"
+        );
+        if focused.is_some_and(|(_, n)| n.as_deref() == Some("Search emoji")) {
+            search += 1;
+        }
     }
     assert!(
-        focused_node(vcx).is_some_and(|(_, n)| n.as_deref() == Some("Threads")),
-        "Tab reached the header's Threads button: {:?}",
-        focused_node(vcx)
+        search >= 2,
+        "Tab wrapped round the picker's zones to its search more than once"
     );
-    press(vcx, "enter");
-    release(vcx, "enter");
-    assert!(
-        vcx.debug_bounds("thread-row-t2").is_none(),
-        "the pane is closed"
-    );
-    assert!(!thread_grid_open(vcx, "t2"), "no grid outlives its pane");
+    assert!(thread_grid_open(vcx, "t2"), "the picker is still open");
 }
 
 #[gpui::test]

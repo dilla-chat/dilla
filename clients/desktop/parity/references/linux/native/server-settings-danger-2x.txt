@@ -1,0 +1,29 @@
+Notifications
+delete server
+Voice
+ESC
+You own Midgard Crew, so you cannot leave it. Hand it to	another member or delete it.
+Keyboard
+Appearance
+hand over server
+hand over server
+Privacy
+Diagnostics
+delete server
+delete server
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Emoji
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log
+Bans
+Ownership / Leave

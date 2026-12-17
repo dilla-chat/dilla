@@ -33,5 +33,5 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
-Self-service roles

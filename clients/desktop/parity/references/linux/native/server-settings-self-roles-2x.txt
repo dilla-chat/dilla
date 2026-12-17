@@ -1,9 +1,9 @@
-Self-service roles
 YOU
-ESC
+Self-service roles
 Profile
-ALLOW MEMBERS TO ASSIGN THESE ROLES
+ESC
 Sign-in
+ALLOW MEMBERS TO ASSIGN THESE ROLES
 crew
 Devices
 Publish a role panel
@@ -14,12 +14,12 @@ Voice
 Text channel
 Choose a channel
 Keyboard
-Publish role panel
 Appearance
-A ready bot installation with the Roles capability is required to publish a panel.
+Publish role panel
 Privacy
-No roles are self-service yet. Choose them below.
+A ready bot installation with the Roles capability is required to publish a panel.
 Diagnostics
+No roles are self-service yet. Choose them below.
 MIDGARD CREW
 Overview
 Roles
@@ -28,5 +28,6 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
 Self-service roles

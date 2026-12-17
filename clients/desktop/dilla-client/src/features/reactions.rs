@@ -25,7 +25,8 @@ use crate::state::{ChannelId, MessageId};
 const FOLD_REACT: u64 = 3;
 /// The fold type that removes it.
 const FOLD_UNREACT: u64 = 4;
-/// dilla-core's bound on a reaction's emoji (`emoji must be 1..=32 bytes`).
+/// dilla-core's bound on a Unicode reaction's emoji (`emoji must be 1..=32 bytes`); a custom emoji's token may be up to
+/// [`dilla_core::envelope::MAX_BODY_REACTION_TOKEN`] (`reaction_body_ok`).
 pub const MAX_EMOJI_BYTES: usize = 32;
 
 /// The reactions area's handle for reactions: cheap to clone, no I/O on construction.
@@ -68,7 +69,8 @@ impl Reactions {
         let inner = self.inner.clone();
         let emoji = emoji.to_owned();
         self.inner.spawn_send(async move {
-            if emoji.is_empty() || emoji.len() > MAX_EMOJI_BYTES {
+            // Wire 10: a Unicode emoji of 1 to 32 bytes, or one custom `<:name:id>` token of up to 68 (the core's rule).
+            if dilla_core::envelope::reaction_body_ok(&emoji).is_err() {
                 return Err(ClientError::Sync("E_BAD_INPUT".to_owned()));
             }
             let known = inner

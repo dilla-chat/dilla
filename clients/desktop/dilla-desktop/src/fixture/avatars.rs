@@ -81,8 +81,8 @@ pub fn serve(state: &Arc<AppState>, window: WindowId, cx: &mut App) {
     crate::screens::avatars::serve_fixture(window, state, pictures_of(state), cx);
 }
 
-/// A decoded picture of pattern `index` of [`PICTURE_PATTERNS`].
-fn pattern(index: usize) -> Picture {
+/// A decoded picture of pattern `index` of [`PICTURE_PATTERNS`] (a custom emoji's too, [`super::emoji`]).
+pub(super) fn pattern(index: usize) -> Picture {
     match PICTURE_PATTERNS[index] {
         "stripes" => Picture {
             still: frame(STILL, stripes),

@@ -928,3 +928,91 @@ fn a_chip_is_keyboard_and_pointer_live_in_the_middle_of_its_pop(cx: &mut TestApp
         "a press on a popping chip toggles it"
     );
 }
+
+/// Wire 10 (`native/reactions-picker`): the composer's picker opens on the viewer's recent emoji (Midgard's
+/// :party: first), then Midgard's three custom emoji, then the Unicode groups.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_reactions_picker() {
+    dilla_parity::screen::assert_native_screen(&fixture("picker"), "reactions-picker", |app| {
+        app.wait_for("composer-emoji", Duration::from_secs(30));
+        app.click("composer");
+        app.wait_idle();
+        app.click("composer-emoji");
+        app.wait_idle();
+        app.wait_for("emoji-cell-0", Duration::from_secs(60));
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/reactions-picker differs from its golden shot: {e}"));
+}
+
+/// Wire 10 (`native/reactions-picker-search`): "par" typed in the open picker finds the custom :party: first,
+/// then the Unicode emoji whose names match.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_reactions_picker_search() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("picker-search"),
+        "reactions-picker-search",
+        |app| {
+            app.wait_for("composer-emoji", Duration::from_secs(30));
+            app.click("composer");
+            app.wait_idle();
+            app.click("composer-emoji");
+            app.wait_idle();
+            app.wait_for("emoji-cell-0", Duration::from_secs(60));
+            app.wait_idle();
+            app.type_focused("par");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/reactions-picker-search differs from its golden shot: {e}"));
+}
+
+/// Wire 10 (`native/reactions-picker-tone`): with a medium-light default skin tone the picker draws the toned
+/// people emoji and its tone row marks that tone.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_reactions_picker_tone() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("picker-tone"),
+        "reactions-picker-tone",
+        |app| {
+            app.wait_for("composer-emoji", Duration::from_secs(30));
+            app.click("composer");
+            app.wait_idle();
+            app.click("composer-emoji");
+            app.wait_idle();
+            app.wait_for("emoji-cell-0", Duration::from_secs(60));
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/reactions-picker-tone differs from its golden shot: {e}"));
+}
+
+/// Wire 10 (`native/reactions-custom-chip`): Björn's message carries two custom reactions (:party: by Ada and
+/// Mira, :blob: by Björn) beside a Unicode thumbs-up; a custom chip draws the emoji's picture.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_reactions_custom_chip() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("custom-chip"),
+        "reactions-custom-chip",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/reactions-custom-chip differs from its golden shot: {e}"));
+}

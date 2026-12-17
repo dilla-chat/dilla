@@ -203,6 +203,30 @@ impl Runtime {
         resolver: Arc<dyn Resolve>,
         tls: Option<TlsRoots>,
     ) -> watch::Receiver<Option<Option<LinkPreview>>> {
+        self.want_on(
+            written,
+            url,
+            own_host,
+            rt,
+            resolver,
+            tls,
+            fetch::Net::INTERNET,
+        )
+    }
+
+    /// [`Runtime::want`] under the connect policy `net`: the app's is [`fetch::Net::INTERNET`]; only the end-to-end
+    /// tests' loopback double ([`Previews::want_through`]) has another.
+    #[allow(clippy::too_many_arguments)]
+    fn want_on(
+        self: &Arc<Self>,
+        written: String,
+        url: Url,
+        own_host: String,
+        rt: &tokio::runtime::Handle,
+        resolver: Arc<dyn Resolve>,
+        tls: Option<TlsRoots>,
+        net: fetch::Net,
+    ) -> watch::Receiver<Option<Option<LinkPreview>>> {
         let mut cache = self.lock();
         cache.retain(|_, e| e.at.elapsed() < CACHE_TTL);
         if let Some(entry) = cache.get(&written) {
@@ -235,7 +259,7 @@ impl Runtime {
                 None => me.platform_tls().await,
             };
             let outcome = match tls {
-                Some(tls) => fetch::fetch(&url, &own_host, resolver.as_ref(), &tls).await,
+                Some(tls) => fetch::fetch_with(&url, &own_host, resolver.as_ref(), &tls, net).await,
                 None => Err(Refused::Other),
             };
             me.count(&outcome);
@@ -330,4 +354,69 @@ impl Previews {
     pub fn counters(&self) -> PreviewCounters {
         self.inner.previews().counters()
     }
+
+    /// [`Previews::want`] with the internet replaced by `double` (feature `testing`; the end-to-end tests): every host
+    /// name resolves to 127.0.0.1, a loopback answer passes the address rule, the fetch connects to the double's port,
+    /// and only the double's CA is trusted. Everything else (the setting, the qualifying link, the cache, the counters)
+    /// is the app's.
+    #[cfg(feature = "testing")]
+    pub fn want_through(
+        &self,
+        url: String,
+        double: &LoopbackDouble,
+    ) -> watch::Receiver<Option<Option<LinkPreview>>> {
+        let none = || watch::channel(Some(None)).1;
+        if !self.enabled() {
+            return none();
+        }
+        let own_host = self.inner.instance_host().to_owned();
+        let Some(parsed) = wanted(&url, &own_host) else {
+            return none();
+        };
+        let Ok(tls) = TlsRoots::only(vec![rustls::pki_types::CertificateDer::from(
+            double.ca_der.clone(),
+        )]) else {
+            return none();
+        };
+        self.inner.previews().want_on(
+            url,
+            parsed,
+            own_host,
+            self.inner.runtime(),
+            Arc::new(Loopback),
+            Some(tls),
+            fetch::Net {
+                public: loopback_or_public,
+                port: double.port,
+            },
+        )
+    }
+}
+
+/// An HTTPS double on 127.0.0.1 that [`Previews::want_through`] fetches from (feature `testing`).
+#[cfg(feature = "testing")]
+#[derive(Clone, Debug)]
+pub struct LoopbackDouble {
+    /// The port it listens on.
+    pub port: u16,
+    /// The DER of the CA that signed its certificate (`tests/fixtures/preview-tls/ca.der`).
+    pub ca_der: Vec<u8>,
+}
+
+/// Every name is 127.0.0.1 (feature `testing`).
+#[cfg(feature = "testing")]
+struct Loopback;
+
+#[cfg(feature = "testing")]
+#[async_trait::async_trait]
+impl Resolve for Loopback {
+    async fn lookup(&self, _host: &str) -> io::Result<Vec<IpAddr>> {
+        Ok(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+    }
+}
+
+/// The production address rule, and also 127/8 where the double listens (feature `testing`).
+#[cfg(feature = "testing")]
+fn loopback_or_public(ip: IpAddr) -> bool {
+    ip.is_loopback() || address::public(ip)
 }

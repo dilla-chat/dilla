@@ -115,3 +115,10 @@ server-settings/members-b
 server-settings/moderation-log-b
 server-settings/roles
 server-settings/roles-b
+# Wire 10 (emoji batch, 2026-12-17): the settings nav gained Emoji (after GIFs), which the retired web client's frame
+# never shows; these four failed their web gate on the nav column alone (outside it, 0.09 to 0.27 % of the frame over
+# 16, under every gate). No limit was raised (task-10-report.md of the emoji batch, "Retired web frames").
+server-settings/bans
+server-settings/danger
+server-settings/join-roles
+server-settings/moderation-log

@@ -53,8 +53,8 @@ Jump to the first unread message
 Shift
 Page Up
 GIFs
+Emoji
 Members
 Self-service roles
 Welcome messages
 Join roles
-Moderation log

@@ -41,8 +41,8 @@ impl TlsRoots {
         Self::with(roots)
     }
 
-    /// Exactly `certs` as the roots.
-    #[cfg(test)]
+    /// Exactly `certs` as the roots (the unit tests, and the end-to-end tests' loopback double).
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn only(
         certs: Vec<rustls::pki_types::CertificateDer<'static>>,
     ) -> Result<TlsRoots, rustls::Error> {
@@ -79,16 +79,8 @@ impl Net {
     };
 }
 
-/// Fetches the preview of `url` for a client of the instance at `own_host`.
-pub(crate) async fn fetch(
-    url: &Url,
-    own_host: &str,
-    r: &dyn Resolve,
-    tls: &TlsRoots,
-) -> Result<LinkPreview, Refused> {
-    fetch_with(url, own_host, r, tls, Net::INTERNET).await
-}
-
+/// Fetches the preview of `url` for a client of the instance at `own_host`, connecting as `net` allows (the app:
+/// [`Net::INTERNET`]).
 pub(super) async fn fetch_with(
     url: &Url,
     own_host: &str,

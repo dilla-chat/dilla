@@ -45,9 +45,9 @@ Push to talk
 Channels
 GIFs
 PROCESSING
-Members
+Emoji
 Noise suppression
-Self-service roles
+Members
 Automatic
 Lightweight
 Off

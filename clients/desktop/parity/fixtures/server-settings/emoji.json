@@ -1,0 +1,72 @@
+{
+  "name": "server-settings/emoji",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/settings/emoji",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Bj\u00f6rn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ],
+        "emoji": [
+          {
+            "name": "party",
+            "pattern": "sunset"
+          },
+          {
+            "name": "blob",
+            "pattern": "stripes"
+          },
+          {
+            "name": "wave",
+            "pattern": "rings-animated"
+          }
+        ]
+      }
+    ],
+    "messages": []
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

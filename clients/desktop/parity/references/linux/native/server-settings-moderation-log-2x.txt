@@ -1,0 +1,27 @@
+Devices
+Moderation log
+Sync
+ESC
+Notifications
+Load automatic cases
+Load manual evidence
+Load voice actions
+Voice
+Keyboard
+Appearance
+Privacy
+Diagnostics
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Emoji
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log

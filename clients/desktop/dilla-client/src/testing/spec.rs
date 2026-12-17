@@ -228,6 +228,21 @@ pub struct ServerSpec {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Wire 10: the server's custom emoji, in the catalog's order, each drawn from a generated pattern
+    /// ([`PICTURE_PATTERNS`]). GPUI fixtures only: the host's world adds none. A body or a reaction names one as
+    /// `<:name:{emoji:<server>/<name>}>` ([`expand_emoji`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emoji: Vec<EmojiSpec>,
+}
+
+/// One custom emoji of a server (see [`ServerSpec::emoji`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmojiSpec {
+    /// The emoji's name: 2 to 32 of `[A-Za-z0-9_]`, unique in the server (case-folded).
+    pub name: String,
+    /// The generated picture ([`PICTURE_PATTERNS`]); `rings-animated` is an animated emoji.
+    pub pattern: String,
 }
 
 /// A server's releases channel setting (see [`ServerSpec::releases`]).
@@ -452,6 +467,47 @@ pub struct MessageSpec {
     /// The message was deleted: the core's `deleted` row, with no body. A thread root can be one.
     #[serde(default)]
     pub deleted: bool,
+    /// Wire 10: the link previews its sender's app made (at most two), as they ride in the envelope. GPUI fixtures only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<PreviewSpec>,
+}
+
+/// One link preview of a message (see [`MessageSpec::previews`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewSpec {
+    pub url: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// The card's picture, by generated pattern ([`PICTURE_PATTERNS`]), drawn as a JPEG; none when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// Replaces each `{emoji:<server>/<name>}` in `text` (a fixture's body or reaction) with the 32 lower-case hex digits of
+/// that emoji's id, as a `<:name:id>` token carries it. A name the server does not list still gets its derived id: the
+/// token of an emoji that was removed. Anything else is left as written.
+pub fn expand_emoji(text: &str) -> String {
+    const OPEN: &str = "{emoji:";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + OPEN.len()..];
+        match after.find('}') {
+            Some(end) => {
+                out.push_str(&hex(&derive_id("emoji", &after[..end])));
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[at..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -928,6 +984,9 @@ impl WorldSpec {
             for r in &s.roles {
                 put("role", &format!("{}/{}", s.id, r.id));
             }
+            for e in &s.emoji {
+                put("emoji", &format!("{}/{}", s.id, e.name));
+            }
         }
         for d in &self.dms {
             put("dm", &d.id);
@@ -978,6 +1037,24 @@ impl WorldSpec {
             {
                 return invalid(format!("server {}: icon pattern `{name}` is unknown", s.id));
             }
+            for e in &s.emoji {
+                if !dilla_core::assets::emoji_name_ok(&e.name) {
+                    return invalid(format!(
+                        "server {}: `{}` is not an emoji name",
+                        s.id, e.name
+                    ));
+                }
+                if !PICTURE_PATTERNS.contains(&e.pattern.as_str()) {
+                    return invalid(format!(
+                        "server {}: emoji pattern `{}` is unknown",
+                        s.id, e.pattern
+                    ));
+                }
+            }
+            unique(
+                &format!("emoji of {}", s.id),
+                s.emoji.iter().map(|e| e.name.as_str()),
+            )?;
             unique(
                 &format!("channel of {}", s.id),
                 s.channels.iter().map(|c| c.id.as_str()),
@@ -1123,6 +1200,19 @@ impl WorldSpec {
                     "message {}: `{}` is not in `{}`",
                     m.key, m.sender, m.channel
                 ));
+            }
+            if m.previews.len() > 2 {
+                return invalid(format!("message {}: at most two previews", m.key));
+            }
+            for p in &m.previews {
+                if let Some(name) = &p.image
+                    && !PICTURE_PATTERNS.contains(&name.as_str())
+                {
+                    return invalid(format!(
+                        "message {}: preview image pattern `{name}` is unknown",
+                        m.key
+                    ));
+                }
             }
             for (what, target) in [("reply_to", &m.reply_to), ("thread_of", &m.thread_of)] {
                 if let Some(target) = target {
@@ -1362,6 +1452,17 @@ mod tests {
         assert_eq!(parse("compact"), Ok(FixtureDensity::Compact));
         assert_eq!(parse("cozy"), Ok(FixtureDensity::Cozy));
         assert!(parse("tight").is_err());
+    }
+
+    #[test]
+    fn an_emoji_placeholder_becomes_its_derived_id() {
+        let id = hex(&derive_id("emoji", "midgard/party"));
+        assert_eq!(
+            expand_emoji("a <:party:{emoji:midgard/party}> b"),
+            format!("a <:party:{id}> b")
+        );
+        assert_eq!(expand_emoji("no {emoji:open"), "no {emoji:open");
+        assert_eq!(expand_emoji("{other} text"), "{other} text");
     }
 
     #[test]

@@ -328,6 +328,8 @@ impl AppView {
                 window.window_handle().window_id(),
                 cx,
             );
+            // Wire 10: its servers' custom emoji draw their pictures, and a draft's links get the world's cards.
+            crate::fixture::emoji::serve(&fixture, window.window_handle().window_id(), cx);
             // The route decides the screen (`fixture::screen_of`): the fixture loader already refused any route the app
             // cannot draw, so this match is exhaustive over what it can.
             match fixture.screen {
