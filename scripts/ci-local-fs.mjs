@@ -310,6 +310,43 @@ function uniqueSize(files) {
 }
 
 /**
+ * The files of target/debug/deps that a newer build made useless: pinned stems never; executables; `.d` files of workspace
+ * crates and of executables; rlib/rmeta of workspace crates. A dependency's rlib/rmeta is never here: one dependency
+ * built with two feature sets or profiles has two live hashes. Within a (stem, extension, flavour) class the newest file
+ * stays. The flavour of an rmeta or .d is "full" when an rlib or executable of the same hash exists (a build) and "light"
+ * when none does (a cargo check or clippy), so a check output and a build output never supersede each other.
+ */
+function supersededDeps(root, debug, fs) {
+  const deps = join(debug, 'deps');
+  if (isLink(deps, fs)) return [];
+  const hashed = hashedDeps(filesUnder(deps, fs));
+  const big = bigBuildCrates(debug, fs);
+  const workspace = workspaceCrates(root, fs);
+  const isWorkspace = (stem) => {
+    const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
+    return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
+  };
+  const isExec = (ext) => ext === '' || ext === '.exe';
+  const execStems = new Set(hashed.filter((h) => isExec(h.ext)).map((h) => h.stem));
+  const full = new Set(hashed.filter((h) => isExec(h.ext) || h.ext === '.rlib').map((h) => `${h.stem} ${h.hash}`));
+  const sweepable = hashed.filter(({ stem, ext }) => {
+    if (stemPinned(stem, big)) return false;
+    if (isExec(ext)) return true;
+    if (ext === '.rlib' || ext === '.rmeta') return isWorkspace(stem);
+    if (ext === '.d') return isWorkspace(stem) || execStems.has(stem);
+    return false;
+  });
+  const classOf = (h) => `${h.stem} ${h.ext} ${full.has(`${h.stem} ${h.hash}`) ? 'full' : 'light'}`;
+  const newest = new Map();
+  for (const h of sweepable) {
+    const k = classOf(h);
+    const best = newest.get(k);
+    if (best === undefined || h.f.mtimeMs > best.f.mtimeMs) newest.set(k, h);
+  }
+  return sweepable.filter((h) => newest.get(classOf(h)) !== h).map((h) => h.f);
+}
+
+/**
  * Removes the build output a newer build made useless, and nothing else: target/debug/incremental, and in target/debug/deps
  * an older hash of the same stem when a newer one exists, for test and bin executables, their `.d` files and the
  * rlib/rmeta of workspace crates. The newest of any stem stays; so does everything pinned (see PINNED_NATIVE), every
@@ -329,35 +366,9 @@ export function sweepTarget({ root, busy, fs = nodeFs }) {
     removed += filesUnder(incremental, fs).length;
     fs.rmSync(incremental, { recursive: true, force: true });
   }
-  const deps = join(debug, 'deps');
-  if (!isLink(deps, fs)) {
-    const hashed = hashedDeps(filesUnder(deps, fs));
-    const big = bigBuildCrates(debug, fs);
-    const workspace = workspaceCrates(root, fs);
-    const isWorkspace = (stem) => {
-      const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
-      return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
-    };
-    const execStems = new Set(hashed.filter((h) => h.ext === '' || h.ext === '.exe').map((h) => h.stem));
-    const sweepable = hashed.filter(({ stem, ext }) => {
-      if (stemPinned(stem, big)) return false;
-      if (ext === '' || ext === '.exe') return true;
-      if (ext === '.rlib' || ext === '.rmeta') return isWorkspace(stem);
-      if (ext === '.d') return isWorkspace(stem) || execStems.has(stem);
-      return false;
-    });
-    // The newest of each stem+extension among the sweepable files stays.
-    const newest = new Map();
-    for (const h of sweepable) {
-      const k = `${h.stem}\0${h.ext}`;
-      const best = newest.get(k);
-      if (best === undefined || h.f.mtimeMs > best.f.mtimeMs) newest.set(k, h);
-    }
-    for (const h of sweepable) {
-      if (newest.get(`${h.stem}\0${h.ext}`) === h) continue;
-      fs.rmSync(h.f.path, { force: true });
-      removed++;
-    }
+  for (const f of supersededDeps(root, debug, fs)) {
+    fs.rmSync(f.path, { force: true });
+    removed++;
   }
   return { before, after: sizeOf(), removed };
 }
@@ -398,14 +409,8 @@ export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
     return m === null || !stemPinned(m[1], big);
   };
   const deps = filesUnder(join(debug, 'deps'), fs).filter(unpinned);
-  const newest = new Map();
-  const hashed = hashedDeps(deps);
-  for (const { f, stem, hash } of hashed) {
-    const best = newest.get(stem);
-    if (best === undefined || f.mtimeMs > best.mtimeMs) newest.set(stem, { mtimeMs: f.mtimeMs, hash });
-  }
-  // Every file of a hash other than the newest one of its stem is superseded, whatever its extension.
-  const stale = hashed.filter((h) => newest.get(h.stem).hash !== h.hash).map((h) => h.f);
+  // The first pass takes only what the sweep would: superseded workspace output. Dependency artifacts wait for the fallback.
+  const stale = supersededDeps(root, debug, fs);
   stale.sort((a, b) => a.mtimeMs - b.mtimeMs);
   for (const f of stale) {
     if (size <= capBytes) break;

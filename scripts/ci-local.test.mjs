@@ -12,7 +12,7 @@ import {
   EXTRA_JOBS, extraRuns, JOB_MAP, LOCAL_JOB_MAP, classifyStep, dependencyClosure, evalIf,
   expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
-import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
+import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking, scriptUsesCargo } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
   SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
@@ -840,4 +840,24 @@ test('no_sweep_runs_once_the_run_is_stopping', () => {
   runner.stopping = true;
   runner.afterJob('unit');
   assert.equal(n, 0);
+});
+
+test('a_sweep_skipped_because_cargo_is_busy_stays_deferred', () => {
+  const runner = new Runner({}, [], [], {}, {});
+  runner.usesCargo = () => true;
+  runner.log = () => {};
+  runner.sweepFn = () => 'target sweep+cap: skipped, cargo is running';
+  runner.afterJob('unit');
+  assert.equal(runner.sweepDeferred, true);
+  runner.sweepFn = () => 'target sweep+cap 120G (...)';
+  runner.afterJob('lint');
+  assert.equal(runner.sweepDeferred, false);
+});
+
+test('scriptUsesCargo_sees_cargo_and_cargo_subcommands_but_not_comments', () => {
+  assert.equal(scriptUsesCargo('cargo test --locked'), true);
+  assert.equal(scriptUsesCargo('cargo-clippy --all'), true);
+  assert.equal(scriptUsesCargo('npm ci\n  # cargo is not run here\necho done'), false);
+  assert.equal(scriptUsesCargo('echo hi # cargo'), true, 'a trailing comment is not parsed; a false positive only defers a sweep');
+  assert.equal(scriptUsesCargo('go test ./...'), false);
 });

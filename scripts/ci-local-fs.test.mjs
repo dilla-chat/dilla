@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { capTarget, sweepTarget, targetCapBytes, runTargetCap } from './ci-local-fs.mjs';
@@ -139,5 +139,69 @@ test('the_log_line_names_the_sweep_and_the_cap', () => {
   assert.deepEqual(names(root, 'debug/deps'), [`store-${H2}`]);
   assert.match(line, /^target sweep\+cap 100G \(logical bytes; btrfs zstd stores about a third\): \dG -> \dG \(swept 2 files, capped 0 files\)$/);
   assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '0' }, idle), null);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('the_cap_first_pass_keeps_two_live_hashes_of_a_dependency', () => {
+  const root = tree([
+    [`debug/deps/libserde-${H1}.rlib`, 300], [`debug/deps/libserde-${H2}.rlib`, 100],
+    [`debug/deps/libserde-${H1}.rmeta`, 300], [`debug/deps/libserde-${H2}.rmeta`, 100],
+    ['debug/deps/plain_file', 500, 64],
+  ]);
+  // Over the cap by a little: the first pass must not take the older serde hash; the oldest-first fallback takes plain_file.
+  capTarget({ root, capBytes: 40 * KIB, busy: idle });
+  assert.equal(existsSync(join(root, 'target/debug/deps/plain_file')), false);
+  assert.deepEqual(names(root, 'debug/deps'), [`libserde-${H1}.rlib`, `libserde-${H1}.rmeta`, `libserde-${H2}.rlib`, `libserde-${H2}.rmeta`].sort());
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a_check_rmeta_and_a_build_rlib_of_a_workspace_crate_both_survive', () => {
+  const root = tree([
+    [`debug/deps/libdilla_x-${H1}.rmeta`, 300], [`debug/deps/libdilla_x-${H1}.d`, 300], // cargo check, earlier
+    [`debug/deps/libdilla_x-${H2}.rlib`, 100], [`debug/deps/libdilla_x-${H2}.rmeta`, 100], [`debug/deps/libdilla_x-${H2}.d`, 100], // build
+  ]);
+  sweepTarget({ root, busy: idle });
+  assert.equal(names(root, 'debug/deps').length, 5);
+  // A second, newer check hash does supersede the older check hash.
+  const p = (e) => join(root, 'target/debug/deps', `libdilla_x-${H3}.${e}`);
+  writeFileSync(p('rmeta'), 'c');
+  writeFileSync(p('d'), 'c');
+  sweepTarget({ root, busy: idle });
+  assert.deepEqual(names(root, 'debug/deps'), [`libdilla_x-${H2}.d`, `libdilla_x-${H2}.rlib`, `libdilla_x-${H2}.rmeta`, `libdilla_x-${H3}.d`, `libdilla_x-${H3}.rmeta`].sort());
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a_pinned_stems_executable_and_d_file_survive_the_sweep', () => {
+  const root = tree([
+    [`debug/deps/ring-${H1}`, 300], [`debug/deps/ring-${H2}`, 100], [`debug/deps/ring-${H1}.d`, 300], [`debug/deps/ring-${H2}.d`, 100],
+  ]);
+  sweepTarget({ root, busy: idle });
+  assert.equal(names(root, 'debug/deps').length, 4);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a_symlinked_target_or_debug_is_skipped', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'dilla-sweep-out-'));
+  mkdirSync(join(outside, 'incremental'));
+  const a = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+  symlinkSync(outside, join(a, 'target'));
+  assert.equal(sweepTarget({ root: a, busy: idle }).skipped, 'symlink');
+  const b = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+  mkdirSync(join(b, 'target'));
+  symlinkSync(outside, join(b, 'target', 'debug'));
+  assert.equal(sweepTarget({ root: b, busy: idle }).skipped, 'symlink');
+  assert.equal(capTarget({ root: b, capBytes: 1, busy: idle }).skipped, 'symlink');
+  assert.ok(existsSync(join(outside, 'incremental')));
+  for (const d of [a, b, outside]) rmSync(d, { recursive: true, force: true });
+});
+
+test('a_hard_link_between_debug_bin_and_deps_is_counted_once_and_kept', () => {
+  const root = tree([[`debug/deps/app-${H1}`, 10, 1024]]);
+  linkSync(join(root, 'target/debug/deps', `app-${H1}`), join(root, 'target/debug/app'));
+  const r = sweepTarget({ root, busy: idle });
+  assert.ok(r.before >= 1024 * KIB && r.before < 1.5 * 1024 * KIB, `counted ${r.before}`);
+  assert.equal(r.removed, 0);
+  assert.ok(existsSync(join(root, 'target/debug/app')));
+  assert.deepEqual(names(root, 'debug/deps'), [`app-${H1}`]);
   rmSync(root, { recursive: true, force: true });
 });

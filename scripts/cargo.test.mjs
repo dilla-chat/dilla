@@ -36,6 +36,8 @@ test('a_killed_cargo_exits_128_plus_the_signal_and_a_missing_cargo_exits_127', (
   const root = mkdtempSync(join(tmpdir(), 'dilla-cargo-'));
   const env = { DILLA_TARGET_CAP_GB: '0' };
   assert.equal(runCargo({ args: [], root, env, spawn: () => ({ status: null, signal: 'SIGINT' }), log: () => {}, busy: () => false }), 130);
-  assert.equal(runCargo({ args: [], root, env, spawn: () => ({ error: new Error('ENOENT'), status: null }), log: () => {}, busy: () => false }), 127);
+  const errs = [];
+  assert.equal(runCargo({ args: [], root, env, spawn: () => ({ error: new Error('ENOENT'), status: null }), log: () => {}, logErr: (l) => errs.push(l), busy: () => false }), 127);
+  assert.match(errs[0], /ENOENT/);
   rmSync(root, { recursive: true, force: true });
 });

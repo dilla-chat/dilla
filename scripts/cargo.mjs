@@ -12,11 +12,13 @@ import { runTargetCap } from './ci-local-fs.mjs';
  * Runs cargo, then the sweep and cap, and returns the exit code to pass on. `spawn`, `log` and `busy` are the seams the
  * tests use.
  */
-export function runCargo({ args, root, env = process.env, spawn = spawnSync, log = console.log, busy }) {
+export function runCargo({ args, root, env = process.env, spawn = spawnSync, log = console.log, busy, logErr = console.error }) {
   const r = spawn('cargo', args, { cwd: root, env, stdio: 'inherit' });
   let code;
-  if (r.error) code = 127;
-  else if (r.status !== null && r.status !== undefined) code = r.status;
+  if (r.error) {
+    logErr(`npm run cargo: could not run cargo: ${r.error.message}`);
+    code = 127;
+  } else if (r.status !== null && r.status !== undefined) code = r.status;
   else code = 128 + (constants.signals[r.signal] ?? 0);
   try {
     const line = runTargetCap(root, env, busy);
