@@ -38,7 +38,7 @@ pub const KEY_DESKTOP: &str = "notify.desktop";
 /// written; a device that holds it keeps its choice for both switches until each is set ([`Settings::voice_sounds_on`],
 /// [`Settings::ring_sound_on`]).
 pub const KEY_SOUNDS: &str = "notify.sounds";
-/// "Join and leave sounds" (`on` | `off`, the web's `sound.voice`): the ticks when someone else joins or leaves the call.
+/// "Call sounds" (`on` | `off`, the web's `sound.voice`): the ticks when someone else joins or leaves the call.
 pub const KEY_SOUND_VOICE: &str = "notify.sound.voice";
 /// "Ring for calls" (`on` | `off`, the web's `sound.ring`): the ring's sound.
 pub const KEY_SOUND_RING: &str = "notify.sound.ring";
@@ -205,7 +205,7 @@ impl Settings<'_> {
         self.0.get(KEY_DESKTOP).as_deref() != Some("off")
     }
 
-    /// "Join and leave sounds" is on.
+    /// "Call sounds" is on.
     pub fn voice_sounds_on(&self) -> bool {
         self.switch(KEY_SOUND_VOICE)
     }
@@ -1553,7 +1553,7 @@ impl Notify {
         Ok(())
     }
 
-    /// "Join and leave sounds". The value is written either way, so it no longer follows the old single switch.
+    /// "Call sounds". The value is written either way, so it no longer follows the old single switch.
     pub fn set_voice_sounds(&self, on: bool) -> Result<(), PrefsError> {
         self.write(KEY_SOUND_VOICE, Some(on_off(on)))
     }

@@ -181,7 +181,7 @@ and the server header's text, none of them new. Web frame and sidecar deleted, h
 looked at). No limit raised.
 
 Retired by live bug T9 (Jonas, 2026-12-04, two sound switches): `notify/settings` and `notify/settings-b`. The web section has
-one switch for the join, leave and ring sounds; the desktop now has a "Sounds" heading over two, "Join and leave sounds"
+one switch for the join, leave and ring sounds; the desktop now has a "Sounds" heading over two, "Call sounds"
 and "Ring for calls", which the scrapped web client can never show. Web frames and sidecars deleted, held to
 `native/notify-settings` and `native/notify-settings-b` (blessed, looked at). No limit raised. The GPUI-only
 `native/notify-sounds-in-call` shows the section in a call, with the close button inside the "Return to call" bar.
