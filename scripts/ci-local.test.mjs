@@ -799,3 +799,45 @@ test('an invalid cap warns and uses 120', () => {
   assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '0' }, warn), 0);
   assert.equal(warnings.length, 2);
 });
+
+// ---------------------------------------------------------------- the sweep after a job
+
+test('a_finishing_cargo_job_sweeps_and_one_finishing_beside_another_defers', () => {
+  const lines = [];
+  const runner = new Runner({}, [], [], {}, {});
+  const cargo = new Set(['clippy', 'unit', 'build']);
+  runner.usesCargo = (id) => cargo.has(id);
+  runner.sweepFn = () => { lines.push('swept'); return 'target sweep+cap: x'; };
+  runner.log = () => {};
+  // clippy finishes while unit is still in cargo: deferred, nothing swept.
+  runner.running.set('unit', Promise.resolve());
+  runner.afterJob('clippy');
+  assert.deepEqual(lines, []);
+  assert.equal(runner.sweepDeferred, true);
+  // unit finishes and nothing else is in cargo: the deferred sweep runs once.
+  runner.running.delete('unit');
+  runner.afterJob('unit');
+  assert.deepEqual(lines, ['swept']);
+  assert.equal(runner.sweepDeferred, false);
+  // A job that never ran cargo triggers nothing; a lone cargo job sweeps.
+  runner.afterJob('lint');
+  assert.deepEqual(lines, ['swept']);
+  runner.afterJob('build');
+  assert.deepEqual(lines, ['swept', 'swept']);
+  // A deferred sweep also runs when a non-cargo job finishes after the last cargo job has gone.
+  runner.running.set('unit', Promise.resolve());
+  runner.afterJob('clippy');
+  runner.running.delete('unit');
+  runner.afterJob('lint');
+  assert.deepEqual(lines, ['swept', 'swept', 'swept']);
+});
+
+test('no_sweep_runs_once_the_run_is_stopping', () => {
+  const runner = new Runner({}, [], [], {}, {});
+  runner.usesCargo = () => true;
+  let n = 0;
+  runner.sweepFn = () => { n++; return null; };
+  runner.stopping = true;
+  runner.afterJob('unit');
+  assert.equal(n, 0);
+});
