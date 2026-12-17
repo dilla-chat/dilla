@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings grouping, before and after</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+.st{--bg:#08090B;--bg-2:#0B0D10;--surface:#0D1014;--surface-2:#0F1216;--surface-hi:#171B22;--hairline:#1A1D23;--hairline-2:#232831;--edge:#5C636E;--fg:#E4E8EE;--fg-strong:#B9BFC8;--fg-2:#8C939E;--fg-3:#767D89;--accent:#5AA8E6;--accent-2:#8CC4F0;--accent-ink:#03121E;--accent-soft:rgba(90,168,230,.12);--ok:#7CFF8E;--danger:#FF6E6E;--warn:#FFD16A;--danger-soft:rgba(255,110,110,.10);--danger-border:rgba(255,110,110,.45);
+ position:relative;height:100vh;min-height:640px;background:var(--bg);color:var(--fg);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12.5px;line-height:1.5;display:flex;justify-content:center;overflow:hidden}
+.st *{box-sizing:border-box}
+:where(.st) button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+.st button:focus-visible,.st input:focus-visible,.st select:focus-visible,.st textarea:focus-visible,.st a:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+:where(.st) h2,:where(.st) h3,:where(.st) p{margin:0}
+.frame{position:relative;width:100%;max-width:1280px;height:100%;display:grid;grid-template-columns:240px minmax(0,1fr)}
+.side{height:100%;min-height:0;border-right:1px solid var(--hairline);display:flex;flex-direction:column;gap:12px;padding:20px 12px 12px}
+.idb{display:flex;align-items:center;gap:10px;padding:0 6px;min-height:36px}
+.ava{width:32px;height:32px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ava.srv{border-radius:9px;background:var(--accent);color:var(--accent-ink)}
+.idn{display:grid;line-height:1.3;min-width:0}
+.idn b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.idn b.srvn{font-family:'DM Serif Display',Georgia,serif;font-style:italic;font-weight:400;font-size:17px}
+.idn span{font-size:11px;color:var(--fg-2)}
+.aud{display:flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.aud button{flex:1;min-width:0;height:26px;padding:0 8px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aud button.on{background:var(--surface-hi);color:var(--fg);font-weight:600;box-shadow:inset 0 0 0 1px var(--hairline-2)}
+.srch{position:relative;display:flex;align-items:center}
+.srch svg{position:absolute;left:10px;color:var(--fg-2);pointer-events:none}
+.srch input{width:100%;height:32px;padding:0 10px 0 32px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:12px}
+.srch input::placeholder,.inp::placeholder{color:var(--fg-3)}
+.nav{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;margin:0 -4px;padding:0 4px}
+.ng{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3);padding:14px 10px 6px}
+.ng:first-child{padding-top:4px}
+.ni{position:relative;width:100%;height:32px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:6px;font-size:12.5px;color:var(--fg-2)}
+.ni:hover{background:var(--bg-2);color:var(--fg)}
+.ni.cur{background:var(--surface-hi);color:var(--fg);font-weight:600}
+.ni.cur::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.ni.dng{color:var(--danger)}
+.ni .cr{display:block;font-size:10.5px;font-weight:400;color:var(--fg-3)}
+.ni.res{height:auto;padding:7px 10px;align-items:flex-start;line-height:1.35}
+.nrule{height:1px;flex:none;background:var(--hairline);margin:10px 6px}
+.sfoot{flex:none;border-top:1px solid var(--hairline);padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--fg-3)}
+.pane{position:relative;height:100%;min-height:0;overflow-y:auto;padding:36px 96px 110px 44px}
+.close{position:absolute;right:16px;top:22px;z-index:4;display:grid;justify-items:center;gap:4px;font-size:9.5px;letter-spacing:.08em;color:var(--fg-3)}
+.close button{width:36px;height:36px;border-radius:999px;border:1px solid var(--hairline-2);display:flex;align-items:center;justify-content:center;color:var(--fg-strong);background:var(--bg)}
+.close button:hover{background:var(--surface-hi)}
+.callbar{display:flex;align-items:center;gap:10px;max-width:720px;margin-bottom:20px;padding:8px 8px 8px 12px;border:1px solid rgba(124,255,142,.25);border-radius:8px;background:rgba(124,255,142,.04);font-size:12px}
+.callbar i{width:7px;height:7px;border-radius:999px;background:var(--ok)}
+.col{max-width:720px}
+.col.wide{max-width:920px}
+.hd{display:grid;gap:4px;margin-bottom:8px}
+.crumb{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3)}
+.hd h2{font-size:20px;line-height:28px;font-weight:700}
+.intro{font-size:12px;line-height:18px;color:var(--fg-2);max-width:560px}
+.grp{margin-top:28px}
+.hd + .grp{margin-top:22px}
+.gh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:22px;margin-bottom:8px}
+.gh h3{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+.ghr{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--fg-2)}
+.gn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin:-2px 0 10px}
+.card{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface)}
+.card + .card{margin-top:12px}
+.row{display:flex;align-items:center;gap:20px;min-height:58px;padding:13px 16px}
+.row + .row{border-top:1px solid var(--hairline)}
+.row.stack{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px 16px}
+.row.stack .rc{justify-content:flex-start}
+.rt{flex:1;min-width:0;display:grid;gap:2px}
+.rl{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rh{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:460px}
+.rh.dng{color:var(--danger)}
+.rc{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}
+.val{font-size:12px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.sv{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ok);opacity:0;transition:opacity 220ms}
+.sv.on{opacity:1}
+.tg{position:relative;width:36px;height:20px;flex:none;border-radius:999px;background:var(--hairline-2);box-shadow:inset 0 0 0 1px var(--edge);transition:background 150ms}
+.tg::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:999px;background:#fff;transition:transform 150ms cubic-bezier(.16,1,.3,1)}
+.tg.on{background:var(--accent);box-shadow:none}
+.tg.on::after{transform:translateX(16px)}
+.tg[disabled]{opacity:.4;cursor:default}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.seg button{height:26px;padding:0 11px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);white-space:nowrap}
+.seg button:hover{color:var(--fg)}
+.seg button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.sel{height:34px;padding:0 30px 0 10px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238C939E' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;color:var(--fg);font:inherit;font-size:12.5px;appearance:none;-webkit-appearance:none;max-width:100%}
+.inp{width:100%;height:38px;padding:0 12px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:13px}
+.inp.area{height:auto;padding:9px 12px;line-height:1.5;resize:vertical;display:block}
+.btn{height:30px;flex:none;padding:0 12px;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--hairline-2);border-radius:6px;font-size:11.5px;color:var(--fg);white-space:nowrap;background:var(--surface-2)}
+.st .btn{border:1px solid var(--hairline-2);padding:0 12px;background:var(--surface-2)}
+.btn:hover{background:var(--surface-hi)}
+.st .btn.pri{background:var(--accent);border-color:transparent;color:var(--accent-ink);font-weight:600}
+.st .btn.pri:hover{background:var(--accent-2)}
+.st .btn.ghost{background:none;border-color:transparent;color:var(--fg-strong)}
+.st .btn.ghost:hover{background:var(--surface-hi)}
+.st .btn.dng{background:none;border-color:var(--danger-border);color:var(--danger)}
+.st .btn.dng:hover{background:var(--danger-soft)}
+.st .btn.icon{width:30px;padding:0;justify-content:center;color:var(--fg-2)}
+.btn[disabled]{opacity:.45;cursor:default}
+.keys{display:inline-flex;gap:4px}
+.kbd{height:22px;min-width:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #2A3038;border-bottom-width:2px;border-radius:4px;font:inherit;font-size:11px;color:var(--fg-strong);background:var(--bg-2)}
+.tag{font-size:9.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:1px 6px;border-radius:3px;border:1px solid var(--hairline-2);color:var(--fg-2)}
+.tag.acc{border-color:transparent;background:rgba(90,168,230,.14);color:var(--accent-2)}
+.tag.ok{border-color:transparent;background:rgba(124,255,142,.08);color:var(--ok)}
+.tag.dng{border-color:transparent;background:var(--danger-soft);color:var(--danger)}
+.tag.warn{border-color:transparent;background:rgba(255,209,106,.14);color:var(--warn)}
+.lnk{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.lnk:hover{color:var(--accent-2)}
+.fn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin-top:10px}
+.ban{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:18px;margin-top:16px;border:1px solid var(--hairline-2);background:var(--surface)}
+.ban svg{color:var(--accent)}
+.ban.warn{border-color:rgba(255,209,106,.35);background:rgba(255,209,106,.05)}.ban.warn svg{color:var(--warn)}
+.ban.danger{border-color:var(--danger-border);background:var(--danger-soft)}.ban.danger svg{color:var(--danger)}
+.rng{display:inline-flex;align-items:center;gap:10px}
+.rng input{width:180px;accent-color:#5AA8E6;margin:0}
+.rv{width:52px;text-align:right;font-size:11.5px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.dz .gh h3{color:var(--danger)}
+.dz .card{border-color:var(--danger-border)}
+.pic{width:44px;height:44px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.pic.sq{border-radius:12px;background:var(--accent);color:var(--accent-ink)}
+.pic.sm{width:32px;height:32px;font-size:10.5px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:24px;align-items:start}
+.pcard{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface);overflow:hidden}
+.pcard .band{height:52px;background:#5B2A6B}
+.pcard .pb{padding:0 16px 16px;display:grid;gap:3px}
+.pcard .pic{margin-top:-22px;box-shadow:0 0 0 4px var(--surface)}
+.pcard b{font-size:14px;margin-top:8px;overflow-wrap:anywhere}
+.pcard span{font-size:11.5px;color:var(--fg-2);overflow-wrap:anywhere}
+.pcard p{font-size:12px;line-height:18px;color:var(--fg-strong);margin-top:8px;white-space:pre-line;overflow-wrap:anywhere}
+.meter{display:flex;gap:2px;align-items:stretch;height:26px;position:relative}
+.meter i{flex:1;border-radius:1px;background:var(--surface-hi)}
+.meter.on i.l{background:var(--ok)}
+.meter b{position:absolute;top:-4px;bottom:-4px;left:52%;width:2px;border-radius:2px;background:#fff}
+.scale{display:flex;justify-content:space-between;font-size:10.5px;color:var(--fg-3);margin-top:6px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid var(--hairline-2);border-radius:999px;font-size:11px;color:var(--fg-2)}
+.pill i{width:6px;height:6px;border-radius:999px;background:var(--fg-3)}
+.pill.on{border-color:rgba(124,255,142,.25);color:var(--ok)}.pill.on i{background:var(--ok)}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2);text-align:left;padding:10px 16px}
+.tbl td{padding:10px 16px;border-top:1px solid var(--hairline);font-variant-numeric:tabular-nums}
+.tbl th.n,.tbl td.n{text-align:right}
+.draft{position:absolute;left:284px;right:40px;bottom:20px;z-index:5;max-width:720px;display:flex;align-items:center;gap:8px;padding:10px 10px 10px 16px;border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface-2);box-shadow:0 20px 50px rgba(0,0,0,.55);font-size:12px}
+.draft i{width:7px;height:7px;border-radius:999px;background:var(--warn)}
+.scrim{position:absolute;inset:0;z-index:9;background:rgba(8,9,11,.6);display:flex;align-items:center;justify-content:center}
+.dlg{width:420px;max-width:calc(100% - 40px);padding:20px;border:1px solid #252A33;border-radius:12px;background:var(--surface-2);box-shadow:0 30px 80px rgba(0,0,0,.65);display:grid;gap:10px}
+.dlg h3{font-size:14px;font-weight:700}
+.dlg p{font-size:12px;line-height:18px;color:var(--fg-2)}
+.dlg .ft{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.inv .row{min-height:46px;padding:10px 16px}
+.inv .rl{font-weight:400}
+.from{font-size:11px;color:var(--accent-2)}
+@media (max-width:860px){.pane{padding:28px 64px 110px 24px}.two{grid-template-columns:minmax(0,1fr)}.draft{left:264px;right:20px}.row{flex-wrap:wrap}.rc{flex-wrap:wrap;justify-content:flex-start}}
+@media (prefers-reduced-motion:reduce){.st *{transition-duration:0ms!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="dc-root"></div>
+<template id="dc-tpl">
+<div class="st" style="height: 1330px; min-height: 0; width: 1560px; display: block; box-sizing: border-box; padding: 40px; overflow: hidden"><h1 style="margin: 0 0 6px; font-size: 20px; line-height: 28px; font-weight: 700">Settings: the new grouping</h1><p style="font-size: 12px; color: var(--fg-2); margin-bottom: 28px">One list of 25 becomes two short lists, one for you and one for the server, each in named groups. The switch at the top of the column moves between them.</p><div style="display: flex; gap: 20px; align-items: flex-start"><div style="width: 250px; flex: none"><div style="display: grid; gap: 2px; margin-bottom: 12px"><b style="font-size: 13px">Today: You</b><span style="font-size: 11.5px; color: var(--fg-2)">10 sections, no groups</span></div><div class="card" style="padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 2px"><div class="ng">You</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>Profile</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Sign-in</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>Devices</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Sync</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>Notifications</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><span>Voice</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M6 13h.01"/><path d="M18 13h.01"/><path d="M9 15h6"/></svg><span>Keyboard</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Appearance</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.4 3.4"/><path d="M6.6 6.6C3.7 8.5 2 12 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/></svg><span>Privacy</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Diagnostics</span></div></div></div><div style="align-self: center; color: var(--fg-3); display: flex"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; transform: rotate(45deg)"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg></div><div style="width: 300px; flex: none"><div style="display: grid; gap: 2px; margin-bottom: 12px"><b style="font-size: 13px">New: You</b><span style="font-size: 11.5px; color: var(--fg-2)">11 sections in 4 groups</span></div><div class="card" style="padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 2px"><div class="ng">Account</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>Profile</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Sign-in</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>Devices & sync</span><span class="tag acc">merged</span></div><div class="ng">App</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>Notifications</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><span>Voice & audio</span><span class="tag acc">+ sounds</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M6 13h.01"/><path d="M18 13h.01"/><path d="M9 15h6"/></svg><span>Keyboard</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Appearance</span></div><div class="ng">Privacy & safety</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.4 3.4"/><path d="M6.6 6.6C3.7 8.5 2 12 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/></svg><span>Privacy</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Safety numbers</span><span class="tag acc">split out</span></div><div class="ng">Support</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span>About & updates</span><span class="tag acc">new</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Diagnostics</span></div></div></div><div style="width: 40px"></div><div style="width: 250px; flex: none"><div style="display: grid; gap: 2px; margin-bottom: 12px"><b style="font-size: 13px">Today: Server</b><span style="font-size: 11.5px; color: var(--fg-2)">15 sections, mixed order</span></div><div class="card" style="padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 2px"><div class="ng">Midgard Crew</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01"/><path d="M6 17h.01"/></svg><span>Overview</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Roles</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Invites</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M12 7v4"/><circle cx="12" cy="5" r="2"/><path d="M8 16h.01"/><path d="M16 16h.01"/></svg><span>Bot</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Music</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg><span>Channels</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg><span>GIFs</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg><span>Emoji</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Members</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span>Self-service roles</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg><span>Welcome messages</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg><span>Join roles</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg><span>Moderation log</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Bans</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span>Ownership / Leave</span></div></div></div><div style="align-self: center; color: var(--fg-3); display: flex"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block; transform: rotate(45deg)"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg></div><div style="width: 380px; flex: none"><div style="display: grid; gap: 2px; margin-bottom: 12px"><b style="font-size: 13px">New: Server</b><span style="font-size: 11.5px; color: var(--fg-2)">13 sections in 4 groups, with who sees each</span></div><div class="card" style="padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 2px"><div class="ng">Server</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01"/><path d="M6 17h.01"/></svg><span>Overview</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage server</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg><span>Channels</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage channels</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg><span>Emoji & GIFs</span><span class="tag acc">merged</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage server</span></div><div class="ng">People</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Members</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">everyone</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Roles</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage roles</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg><span>Self-service roles</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">everyone</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>Invites</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">create invites</span></div><div class="ng">Bot</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M12 7v4"/><circle cx="12" cy="5" r="2"/><path d="M8 16h.01"/><path d="M16 16h.01"/></svg><span>Bot</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage server</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Music</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage server</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg><span>New members</span><span class="tag acc">merged</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">manage server</span></div><div class="ng">Moderation</div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg><span>Bans</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">ban members</span></div><div class="ni" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg><span>Moderation log</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">view audit log</span></div><div class="nrule"></div><div class="ni dng" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="m2 6 4 10h12l4-10-6 4-4-6-4 6-6-4z"/><path d="M6 20h12"/></svg><span>Ownership</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">owner</span></div><div class="ni dng" style="height: 30px"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg><span>Leave server</span><span style="margin-left: auto; font-size: 10.5px; color: var(--fg-3)">everyone else</span></div></div></div></div><div style="margin-top: 32px"><div class="gh"><h3>What moved, and why</h3></div><div class="card"><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Devices + Sync</span><span style="width: 230px; flex: none; font-weight: 600">Devices & sync</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Both are about your keys on other devices, and both ask for the recovery key.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Notifications › Sounds</span><span style="width: 230px; flex: none; font-weight: 600">Voice & audio › Sounds</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Call sounds and ringing play on the output device chosen there.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Keyboard › Push to talk</span><span style="width: 230px; flex: none; font-weight: 600">Voice & audio only</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">One place to set the key. Keyboard shows it and links across.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Privacy › contact list</span><span style="width: 230px; flex: none; font-weight: 600">Safety numbers</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Its own section with a heading, instead of an unlabelled list under two switches.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Tray menu: updates, start at login</span><span style="width: 230px; flex: none; font-weight: 600">About & updates</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Reachable without a tray, with the version shown.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Appearance › Theme</span><span style="width: 230px; flex: none; font-weight: 600">removed</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">A choice with one option. It comes back when there is a second theme.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">GIFs + Emoji</span><span style="width: 230px; flex: none; font-weight: 600">Emoji & GIFs</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Two short sections about what people can post.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Welcome messages + Join roles</span><span style="width: 230px; flex: none; font-weight: 600">New members</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">Both are “what the Bot does when someone joins”.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Channels › Releases channel</span><span style="width: 230px; flex: none; font-weight: 600">Bot</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">It is a Bot feature.</span></div><div class="row" style="min-height: 0; padding: 11px 16px; align-items: baseline"><span style="width: 280px; flex: none; color: var(--fg-2)">Overview › Leave server</span><span style="width: 230px; flex: none; font-weight: 600">Leave server / Ownership</span><span style="flex: 1; font-size: 11.5px; line-height: 17px; color: var(--fg-2)">One place, last in the list and red. Owners see Ownership instead.</span></div></div></div></div>
+</template>
+<script>window.DC_PROPS = {};</script>
+<script>
+// Minimal stand-in for the canvas runtime, so a .dc.html artboard runs as one plain HTML file.
+// It renders the <template id="dc-tpl"> with the values Component.renderVals() returns, and renders again on setState.
+(function () {
+  const tpl = document.getElementById('dc-tpl');
+  const mount = document.getElementById('dc-root');
+  const EV = { onClick: 'click', onChange: 'input', onKeyDown: 'keydown' };
+  let comp;
+
+  window.DCLogic = class {
+    constructor() { this.props = window.DC_PROPS || {}; }
+    setState(patch) { this.state = Object.assign({}, this.state, patch); schedule(); }
+    forceUpdate() { schedule(); }
+  };
+
+  function look(scope, path) {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), scope);
+  }
+  const WHOLE = /^\{\{\s*([\w.$]+)\s*\}\}$/;
+  const PART = /\{\{\s*([\w.$]+)\s*\}\}/g;
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) {
+      out.appendChild(document.createTextNode(node.nodeValue.replace(PART, (m, p) => { const x = look(scope, p); return x == null ? '' : x; })));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      const m = WHOLE.exec(node.getAttribute('value') || '');
+      if (m && look(scope, m[1])) node.childNodes.forEach((c) => build(c, scope, out));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const m = WHOLE.exec(node.getAttribute('list') || '');
+      const as = node.getAttribute('as') || 'item';
+      (m ? look(scope, m[1]) || [] : []).forEach((item, i) => {
+        const inner = Object.assign({}, scope, { [as]: item, $index: i });
+        node.childNodes.forEach((c) => build(c, inner, out));
+      });
+      return;
+    }
+    const el = document.createElementNS(node.namespaceURI, node.tagName.toLowerCase() === node.tagName ? node.tagName : node.localName);
+    for (const a of Array.from(node.attributes)) {
+      const name = a.name, key = Object.keys(EV).find((k) => k.toLowerCase() === name);
+      const m = WHOLE.exec(a.value);
+      if (key) { const fn = m && look(scope, m[1]); if (typeof fn === 'function') el.addEventListener(EV[key], fn); continue; }
+      let val = m ? look(scope, m[1]) : a.value.replace(PART, (mm, p) => { const x = look(scope, p); return x == null ? '' : x; });
+      if (name === 'value' && (tag === 'input' || tag === 'textarea')) { el.value = val == null ? '' : val; if (tag === 'input') el.setAttribute('value', el.value); continue; }
+      if (name === 'disabled') { if (val !== false && val != null) el.setAttribute('disabled', ''); continue; }
+      if (val === undefined || val === null) continue;
+      el.setAttribute(name, String(val));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    out.appendChild(el);
+  }
+
+  function pathOf(el) {
+    const p = [];
+    while (el && el !== mount) { const par = el.parentNode; if (!par) return null; p.unshift(Array.prototype.indexOf.call(par.children, el)); el = par; }
+    return el === mount ? p : null;
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; render(); }); }
+
+  function render() {
+    const act = document.activeElement, path = act && mount.contains(act) ? pathOf(act) : null;
+    const sel = act && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+    const scrolls = Array.from(mount.querySelectorAll('.pane,.nav')).map((e) => e.scrollTop);
+    const frag = document.createDocumentFragment();
+    tpl.content.childNodes.forEach((c) => build(c, comp.renderVals(), frag));
+    mount.replaceChildren(frag);
+    mount.querySelectorAll('.pane,.nav').forEach((e, i) => { e.scrollTop = scrolls[i] || 0; });
+    if (path) {
+      let el = mount;
+      for (const i of path) { el = el && el.children[i]; }
+      if (el && el.focus) { el.focus(); if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+    }
+  }
+
+  window.DC_START = function (Component) { comp = new Component(); window.DC = comp; if (comp.componentDidMount) comp.componentDidMount(); render(); };
+})();
+
+</script>
+<script>
+
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+
+DC_START(Component);
+</script>
+</body>
+</html>

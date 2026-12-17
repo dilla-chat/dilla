@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings measurements</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+.st{--bg:#08090B;--bg-2:#0B0D10;--surface:#0D1014;--surface-2:#0F1216;--surface-hi:#171B22;--hairline:#1A1D23;--hairline-2:#232831;--edge:#5C636E;--fg:#E4E8EE;--fg-strong:#B9BFC8;--fg-2:#8C939E;--fg-3:#767D89;--accent:#5AA8E6;--accent-2:#8CC4F0;--accent-ink:#03121E;--accent-soft:rgba(90,168,230,.12);--ok:#7CFF8E;--danger:#FF6E6E;--warn:#FFD16A;--danger-soft:rgba(255,110,110,.10);--danger-border:rgba(255,110,110,.45);
+ position:relative;height:100vh;min-height:640px;background:var(--bg);color:var(--fg);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12.5px;line-height:1.5;display:flex;justify-content:center;overflow:hidden}
+.st *{box-sizing:border-box}
+:where(.st) button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+.st button:focus-visible,.st input:focus-visible,.st select:focus-visible,.st textarea:focus-visible,.st a:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+:where(.st) h2,:where(.st) h3,:where(.st) p{margin:0}
+.frame{position:relative;width:100%;max-width:1280px;height:100%;display:grid;grid-template-columns:240px minmax(0,1fr)}
+.side{height:100%;min-height:0;border-right:1px solid var(--hairline);display:flex;flex-direction:column;gap:12px;padding:20px 12px 12px}
+.idb{display:flex;align-items:center;gap:10px;padding:0 6px;min-height:36px}
+.ava{width:32px;height:32px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ava.srv{border-radius:9px;background:var(--accent);color:var(--accent-ink)}
+.idn{display:grid;line-height:1.3;min-width:0}
+.idn b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.idn b.srvn{font-family:'DM Serif Display',Georgia,serif;font-style:italic;font-weight:400;font-size:17px}
+.idn span{font-size:11px;color:var(--fg-2)}
+.aud{display:flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.aud button{flex:1;min-width:0;height:26px;padding:0 8px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aud button.on{background:var(--surface-hi);color:var(--fg);font-weight:600;box-shadow:inset 0 0 0 1px var(--hairline-2)}
+.srch{position:relative;display:flex;align-items:center}
+.srch svg{position:absolute;left:10px;color:var(--fg-2);pointer-events:none}
+.srch input{width:100%;height:32px;padding:0 10px 0 32px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:12px}
+.srch input::placeholder,.inp::placeholder{color:var(--fg-3)}
+.nav{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;margin:0 -4px;padding:0 4px}
+.ng{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3);padding:14px 10px 6px}
+.ng:first-child{padding-top:4px}
+.ni{position:relative;width:100%;height:32px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:6px;font-size:12.5px;color:var(--fg-2)}
+.ni:hover{background:var(--bg-2);color:var(--fg)}
+.ni.cur{background:var(--surface-hi);color:var(--fg);font-weight:600}
+.ni.cur::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.ni.dng{color:var(--danger)}
+.ni .cr{display:block;font-size:10.5px;font-weight:400;color:var(--fg-3)}
+.ni.res{height:auto;padding:7px 10px;align-items:flex-start;line-height:1.35}
+.nrule{height:1px;flex:none;background:var(--hairline);margin:10px 6px}
+.sfoot{flex:none;border-top:1px solid var(--hairline);padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--fg-3)}
+.pane{position:relative;height:100%;min-height:0;overflow-y:auto;padding:36px 96px 110px 44px}
+.close{position:absolute;right:16px;top:22px;z-index:4;display:grid;justify-items:center;gap:4px;font-size:9.5px;letter-spacing:.08em;color:var(--fg-3)}
+.close button{width:36px;height:36px;border-radius:999px;border:1px solid var(--hairline-2);display:flex;align-items:center;justify-content:center;color:var(--fg-strong);background:var(--bg)}
+.close button:hover{background:var(--surface-hi)}
+.callbar{display:flex;align-items:center;gap:10px;max-width:720px;margin-bottom:20px;padding:8px 8px 8px 12px;border:1px solid rgba(124,255,142,.25);border-radius:8px;background:rgba(124,255,142,.04);font-size:12px}
+.callbar i{width:7px;height:7px;border-radius:999px;background:var(--ok)}
+.col{max-width:720px}
+.col.wide{max-width:920px}
+.hd{display:grid;gap:4px;margin-bottom:8px}
+.crumb{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3)}
+.hd h2{font-size:20px;line-height:28px;font-weight:700}
+.intro{font-size:12px;line-height:18px;color:var(--fg-2);max-width:560px}
+.grp{margin-top:28px}
+.hd + .grp{margin-top:22px}
+.gh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:22px;margin-bottom:8px}
+.gh h3{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+.ghr{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--fg-2)}
+.gn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin:-2px 0 10px}
+.card{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface)}
+.card + .card{margin-top:12px}
+.row{display:flex;align-items:center;gap:20px;min-height:58px;padding:13px 16px}
+.row + .row{border-top:1px solid var(--hairline)}
+.row.stack{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px 16px}
+.row.stack .rc{justify-content:flex-start}
+.rt{flex:1;min-width:0;display:grid;gap:2px}
+.rl{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rh{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:460px}
+.rh.dng{color:var(--danger)}
+.rc{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}
+.val{font-size:12px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.sv{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ok);opacity:0;transition:opacity 220ms}
+.sv.on{opacity:1}
+.tg{position:relative;width:36px;height:20px;flex:none;border-radius:999px;background:var(--hairline-2);box-shadow:inset 0 0 0 1px var(--edge);transition:background 150ms}
+.tg::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:999px;background:#fff;transition:transform 150ms cubic-bezier(.16,1,.3,1)}
+.tg.on{background:var(--accent);box-shadow:none}
+.tg.on::after{transform:translateX(16px)}
+.tg[disabled]{opacity:.4;cursor:default}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.seg button{height:26px;padding:0 11px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);white-space:nowrap}
+.seg button:hover{color:var(--fg)}
+.seg button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.sel{height:34px;padding:0 30px 0 10px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238C939E' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;color:var(--fg);font:inherit;font-size:12.5px;appearance:none;-webkit-appearance:none;max-width:100%}
+.inp{width:100%;height:38px;padding:0 12px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:13px}
+.inp.area{height:auto;padding:9px 12px;line-height:1.5;resize:vertical;display:block}
+.btn{height:30px;flex:none;padding:0 12px;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--hairline-2);border-radius:6px;font-size:11.5px;color:var(--fg);white-space:nowrap;background:var(--surface-2)}
+.st .btn{border:1px solid var(--hairline-2);padding:0 12px;background:var(--surface-2)}
+.btn:hover{background:var(--surface-hi)}
+.st .btn.pri{background:var(--accent);border-color:transparent;color:var(--accent-ink);font-weight:600}
+.st .btn.pri:hover{background:var(--accent-2)}
+.st .btn.ghost{background:none;border-color:transparent;color:var(--fg-strong)}
+.st .btn.ghost:hover{background:var(--surface-hi)}
+.st .btn.dng{background:none;border-color:var(--danger-border);color:var(--danger)}
+.st .btn.dng:hover{background:var(--danger-soft)}
+.st .btn.icon{width:30px;padding:0;justify-content:center;color:var(--fg-2)}
+.btn[disabled]{opacity:.45;cursor:default}
+.keys{display:inline-flex;gap:4px}
+.kbd{height:22px;min-width:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #2A3038;border-bottom-width:2px;border-radius:4px;font:inherit;font-size:11px;color:var(--fg-strong);background:var(--bg-2)}
+.tag{font-size:9.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:1px 6px;border-radius:3px;border:1px solid var(--hairline-2);color:var(--fg-2)}
+.tag.acc{border-color:transparent;background:rgba(90,168,230,.14);color:var(--accent-2)}
+.tag.ok{border-color:transparent;background:rgba(124,255,142,.08);color:var(--ok)}
+.tag.dng{border-color:transparent;background:var(--danger-soft);color:var(--danger)}
+.tag.warn{border-color:transparent;background:rgba(255,209,106,.14);color:var(--warn)}
+.lnk{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.lnk:hover{color:var(--accent-2)}
+.fn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin-top:10px}
+.ban{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:18px;margin-top:16px;border:1px solid var(--hairline-2);background:var(--surface)}
+.ban svg{color:var(--accent)}
+.ban.warn{border-color:rgba(255,209,106,.35);background:rgba(255,209,106,.05)}.ban.warn svg{color:var(--warn)}
+.ban.danger{border-color:var(--danger-border);background:var(--danger-soft)}.ban.danger svg{color:var(--danger)}
+.rng{display:inline-flex;align-items:center;gap:10px}
+.rng input{width:180px;accent-color:#5AA8E6;margin:0}
+.rv{width:52px;text-align:right;font-size:11.5px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.dz .gh h3{color:var(--danger)}
+.dz .card{border-color:var(--danger-border)}
+.pic{width:44px;height:44px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.pic.sq{border-radius:12px;background:var(--accent);color:var(--accent-ink)}
+.pic.sm{width:32px;height:32px;font-size:10.5px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:24px;align-items:start}
+.pcard{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface);overflow:hidden}
+.pcard .band{height:52px;background:#5B2A6B}
+.pcard .pb{padding:0 16px 16px;display:grid;gap:3px}
+.pcard .pic{margin-top:-22px;box-shadow:0 0 0 4px var(--surface)}
+.pcard b{font-size:14px;margin-top:8px;overflow-wrap:anywhere}
+.pcard span{font-size:11.5px;color:var(--fg-2);overflow-wrap:anywhere}
+.pcard p{font-size:12px;line-height:18px;color:var(--fg-strong);margin-top:8px;white-space:pre-line;overflow-wrap:anywhere}
+.meter{display:flex;gap:2px;align-items:stretch;height:26px;position:relative}
+.meter i{flex:1;border-radius:1px;background:var(--surface-hi)}
+.meter.on i.l{background:var(--ok)}
+.meter b{position:absolute;top:-4px;bottom:-4px;left:52%;width:2px;border-radius:2px;background:#fff}
+.scale{display:flex;justify-content:space-between;font-size:10.5px;color:var(--fg-3);margin-top:6px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid var(--hairline-2);border-radius:999px;font-size:11px;color:var(--fg-2)}
+.pill i{width:6px;height:6px;border-radius:999px;background:var(--fg-3)}
+.pill.on{border-color:rgba(124,255,142,.25);color:var(--ok)}.pill.on i{background:var(--ok)}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2);text-align:left;padding:10px 16px}
+.tbl td{padding:10px 16px;border-top:1px solid var(--hairline);font-variant-numeric:tabular-nums}
+.tbl th.n,.tbl td.n{text-align:right}
+.draft{position:absolute;left:284px;right:40px;bottom:20px;z-index:5;max-width:720px;display:flex;align-items:center;gap:8px;padding:10px 10px 10px 16px;border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface-2);box-shadow:0 20px 50px rgba(0,0,0,.55);font-size:12px}
+.draft i{width:7px;height:7px;border-radius:999px;background:var(--warn)}
+.scrim{position:absolute;inset:0;z-index:9;background:rgba(8,9,11,.6);display:flex;align-items:center;justify-content:center}
+.dlg{width:420px;max-width:calc(100% - 40px);padding:20px;border:1px solid #252A33;border-radius:12px;background:var(--surface-2);box-shadow:0 30px 80px rgba(0,0,0,.65);display:grid;gap:10px}
+.dlg h3{font-size:14px;font-weight:700}
+.dlg p{font-size:12px;line-height:18px;color:var(--fg-2)}
+.dlg .ft{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.inp.sm{height:32px;font-size:12.5px;padding:0 10px}
+.st .btn.icon.dngi:hover{color:var(--danger);background:var(--danger-soft)}
+.row.tight{min-height:46px;padding:8px 10px 8px 16px}
+.row.tight .rl{font-weight:400;gap:8px}
+.row.act{min-height:0;padding:12px 16px}
+.row.act .rt{display:none}.row.act .rc{flex:1;justify-content:flex-start}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid var(--hairline-2);border-radius:999px;font-size:11px;color:var(--fg-strong);white-space:nowrap}
+.chip i{width:8px;height:8px;border-radius:999px}
+.st button.chip{padding:0 9px;border:1px solid var(--hairline-2);color:var(--accent-2);margin-left:4px}
+.st button.chip:hover{background:var(--surface-hi)}
+.mw{position:relative;display:inline-flex}
+.menu{position:absolute;right:0;top:34px;z-index:6;min-width:190px;padding:6px;border:1px solid #252A33;border-radius:8px;background:var(--surface-2);box-shadow:0 8px 20px rgba(0,0,0,.4);display:grid;gap:1px}
+.mi{height:30px;padding:0 10px;border-radius:5px;font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.mi:hover{background:var(--surface-hi)}
+.mi.dng{color:var(--danger)}
+.mrule{height:1px;background:var(--hairline);margin:4px 2px}
+.emo{width:32px;height:32px;flex:none;border-radius:8px;background:var(--surface-hi);color:var(--accent-2);display:flex;align-items:center;justify-content:center}
+.rolesg{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start}
+.rolesg .grp{margin-top:22px}
+.rli{width:100%;height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:12.5px;color:var(--fg-2)}
+.rli + .rli{border-top:1px solid var(--hairline)}
+.rli i{width:9px;height:9px;border-radius:999px;flex:none}
+.rli:hover{color:var(--fg)}
+.rli.on{background:var(--surface-hi);color:var(--fg);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}
+.sw{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg-2)}
+.sw.none{border:1px solid var(--edge)}
+.sw.on{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent)}
+.acc{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface)}
+.acc + .acc{margin-top:8px}
+.acch{width:100%;min-height:48px;display:flex;align-items:center;gap:10px;padding:0 16px;border-radius:9px}
+.acch:hover{background:var(--bg-2)}
+.acch svg{color:var(--fg-2);transform:rotate(-90deg);transition:transform 150ms cubic-bezier(.16,1,.3,1)}
+.acc.open .acch svg{transform:none}
+.acc.open .acch{border-radius:9px 9px 0 0}
+.acch h3{flex:1;font-size:12.5px;font-weight:600;color:var(--fg)}
+.accs{font-size:11px;color:var(--fg-2);font-variant-numeric:tabular-nums}
+.accb{border-top:1px solid var(--hairline)}
+.accbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:22px 0 8px}
+.accbar h3{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+.inv .row{min-height:46px;padding:10px 16px}
+.inv .rl{font-weight:400}
+.from{font-size:11px;color:var(--accent-2)}
+@media (max-width:860px){.pane{padding:28px 64px 110px 24px}.two{grid-template-columns:minmax(0,1fr)}.draft{left:264px;right:20px}.row{flex-wrap:wrap}.rc{flex-wrap:wrap;justify-content:flex-start}}
+@media (prefers-reduced-motion:reduce){.st *{transition-duration:0ms!important;animation:none!important}}
+
+.spc{position:relative}
+.cap{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2);margin-bottom:12px;display:block}
+.blk{margin-bottom:44px}
+.rl-p{position:absolute;background:rgba(255,209,106,.30);pointer-events:none;z-index:20}
+.rl-g{position:absolute;background:rgba(255,110,110,.34);pointer-events:none;z-index:20}
+.rl-s{position:absolute;outline:1px dashed #8CC4F0;outline-offset:1px;pointer-events:none;z-index:20}
+.rl-t{position:absolute;z-index:21;font-size:9.5px;line-height:11px;font-weight:700;white-space:nowrap;pointer-events:none;padding:0 2px;border-radius:2px}
+.rl-t.p{color:#1A1300;background:#FFD16A}
+.rl-t.g{color:#1A0606;background:#FF6E6E}
+.rl-t.s{color:#03121E;background:#8CC4F0}
+.leg{display:flex;gap:18px;align-items:center;font-size:11.5px;color:var(--fg-2);margin-bottom:30px}
+.leg i{display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:-1px}
+.vals{font-size:11.5px;line-height:18px;color:var(--fg-2);margin-top:10px}
+.vals b{color:var(--fg);font-weight:600}
+.ctl{display:grid;grid-template-columns:150px 1fr;gap:10px 16px;align-items:center}
+.ctl > span{font-size:11.5px;color:var(--fg-2)}
+.fr{position:relative;width:640px;height:400px;border:1px solid var(--hairline-2);border-radius:8px;background:var(--bg);overflow:hidden;font-size:9.5px;color:var(--fg-2)}
+.fr div{position:absolute;box-sizing:border-box}
+.fr .n{width:16px;height:16px;border-radius:999px;background:#8CC4F0;color:#03121E;font-weight:700;font-size:9.5px;display:flex;align-items:center;justify-content:center;z-index:3}
+ol.fl{margin:14px 0 0;padding-left:20px;font-size:11.5px;line-height:19px;color:var(--fg-2)}
+ol.fl b{color:var(--fg);font-weight:600}
+</style>
+</head>
+<body>
+<div id="dc-root"></div>
+<template id="dc-tpl">
+<div class="st" style="height: auto; min-height: 0; width: 1700px; display: block; box-sizing: border-box; padding: 40px; overflow: hidden"><h1 style="margin: 0 0 6px; font-size: 20px; line-height: 28px; font-weight: 700">Settings: measurements</h1><p style="font-size: 12px; color: var(--fg-2); margin-bottom: 14px">Real components with their spacing drawn on. Every number is in CSS pixels and was measured from the prototype.</p><div class="leg"><span><i style="background: rgba(255,209,106,.6)"></i>padding inside an element</span><span><i style="background: rgba(255,110,110,.6)"></i>gap between two elements</span><span><i style="outline: 1px dashed #8CC4F0"></i>size of an element</span></div><div style="display: flex; gap: 48px; align-items: flex-start"><div style="width: 760px; flex: none"><div class="blk"><span class="cap">1 · The frame (half scale)</span><div class="fr"><div style="left: 0; top: 0; bottom: 0; width: 120px; border-right: 1px solid var(--hairline)"></div><div style="left: 142px; top: 18px; width: 360px; height: 30px; border: 1px solid rgba(124,255,142,.25); border-radius: 4px"></div><div style="left: 142px; top: 58px; width: 360px; height: 46px; border: 1px dashed var(--edge); border-radius: 4px; padding: 6px">header</div><div style="left: 142px; top: 115px; width: 360px; height: 170px; border: 1px solid var(--hairline-2); border-radius: 5px; background: var(--surface); padding: 6px">groups and cards · column 720 (wide 920)</div><div style="left: 142px; bottom: 10px; width: 360px; height: 26px; border: 1px solid var(--hairline-2); border-radius: 5px; background: var(--surface-2); padding: 6px">draft bar</div><div style="right: 8px; top: 11px; width: 18px; height: 18px; border: 1px solid var(--hairline-2); border-radius: 999px"></div><div style="left: 10px; top: 10px; width: 100px; height: 130px; border: 1px dashed var(--edge); border-radius: 4px; padding: 6px">side column</div><div class="n" style="left: 52px; top: 150px">1</div><div class="n" style="left: 124px; top: 22px">2</div><div class="n" style="left: 124px; top: 190px">3</div><div class="n" style="left: 510px; top: 190px">4</div><div class="n" style="left: 312px; top: 290px">5</div><div class="n" style="left: 596px; top: 34px">6</div><div class="n" style="left: 510px; top: 366px">7</div><div class="n" style="left: 510px; top: 24px">8</div><div class="n" style="left: 312px; top: 2px">9</div></div><ol class="fl"><li><b>Side column 240 px</b>, full height, 1 px <b>hairline</b> right border, scrolls on its own (the list part only).</li><li><b>Content padding left 44 px</b> from the side column’s border.</li><li><b>Content column</b>: left aligned in the pane, <b>max 720 px</b> (wide sections <b>920 px</b>). It does not centre.</li><li><b>Content padding right 96 px</b>, so nothing runs under the close button.</li><li><b>Content padding bottom 110 px</b>, so the last row clears the draft bar.</li><li><b>Close button</b>: 36 px circle, 1 px <b>hairline-2</b>, <b>22 px from the top, 16 px from the frame’s right edge</b>; “ESC” 9.5 px, 4 px under it. Fixed while the pane scrolls.</li><li><b>Draft bar</b>: fixed to the frame, <b>20 px from the bottom</b>, left edge on the column’s left edge (284 px from the frame’s left), width = the column up to 720 px, at least 40 px from the right. Above the content, below dialogs.</li><li><b>Return to call bar</b>: first thing in the pane, above the header, <b>20 px</b> under it, max 720 px. Scrolls with the content.</li><li><b>Content padding top 36 px</b>. The frame is at most <b>1280 px</b> wide, centred in the window on <b>bg</b>.</li></ol></div><div class="blk"><span class="cap">3 · Header, groups and rows (actual size, 720 px column)</span><div class="spc" id="sC" style="width: 720px"><div class="col"><header class="hd" id="c-hd"><span class="crumb" id="c-crumb">App</span><h2 id="c-h2">Voice &amp; audio</h2><p class="intro" id="c-intro">Your microphone and speakers, how your voice is sent, and the sounds calls make.</p></header><section class="grp" id="c-g1"><div class="gh" id="c-gh1"><h3>Processing</h3></div><div class="card" id="c-card1"><div class="row " id="c-row1"><div class="rt" id="c-rt1"><span class="rl" id="c-rl1">Echo cancellation</span><span class="rh" id="c-rh1">Stops your speakers from feeding back into the mic</span></div><div class="rc" id="c-rc1"><span class="sv on" id="c-sv"><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M20 6 9 17l-5-5"/></svg>Saved</span><span id="c-tgw"><button role="switch" aria-checked="true" class="tg on"></button></span></div></div><div class="row " id="c-row2"><div class="rt"><span class="rl">Noise suppression</span><span class="rh">Lower CPU, removes less</span></div><div class="rc"><div class="seg"><button class="">Automatic</button><button class="on">Lightweight</button><button class="">Off</button></div></div></div></div></section><section class="grp" id="c-g2"><div class="gh" id="c-gh2"><h3>Identity</h3><span class="ghr">3 of 250</span></div><p class="gn" id="c-gn">An optional one-line note sits between the heading and the card.</p><div class="card" id="c-card2"><div class="row stack" id="c-row3"><div class="rt" id="c-rt3"><span class="rl">Server name</span><span class="rh">Up to 255 characters. Everyone in the server, and the host, can read it.</span></div><div class="rc" id="c-rc3"><input class="inp" id="c-inp" value="Midgard Crew" readonly></div></div></div><p class="fn" id="c-fn">A footnote under a card.</p></section></div><span class="rl-g" style="left: 0.0px; top: 15.0px; width: 160.0px; height: 4.0px"></span><span class="rl-t g" style="left: 62.0px; top: 11.5px">4</span><span class="rl-g" style="left: 0.0px; top: 47.0px; width: 160.0px; height: 4.0px"></span><span class="rl-t g" style="left: 62.0px; top: 43.5px">4</span><span class="rl-g" style="left: 0.0px; top: 87.0px; width: 160.0px; height: 22.0px"></span><span class="rl-t g" style="left: 62.0px; top: 92.5px">22</span><span class="rl-g" style="left: 0.0px; top: 131.0px; width: 160.0px; height: 8.0px"></span><span class="rl-t g" style="left: 62.0px; top: 129.5px">8</span><span class="rl-p" style="left: 1.0px; top: 140.0px; width: 718.0px; height: 13.0px"></span><span class="rl-t p" style="left: 63.0px; top: 141.0px">13</span><span class="rl-p" style="left: 1.0px; top: 190.8px; width: 718.0px; height: 13.0px"></span><span class="rl-t p" style="left: 63.0px; top: 191.8px">13</span><span class="rl-p" style="left: 1.0px; top: 153.0px; width: 16.0px; height: 37.8px"></span><span class="rl-t p" style="left: 1.0px; top: 166.4px">16</span><span class="rl-p" style="left: 703.0px; top: 153.0px; width: 16.0px; height: 37.8px"></span><span class="rl-t p" style="left: 703.0px; top: 166.4px">16</span><span class="rl-g" style="left: 590.0px; top: 153.0px; width: 20.0px; height: 37.8px"></span><span class="rl-t g" style="left: 592.0px; top: 166.4px">20</span><span class="rl-g" style="left: 17.0px; top: 171.8px; width: 160.0px; height: 2.0px"></span><span class="rl-t g" style="left: 79.0px; top: 167.2px">2</span><span class="rl-g" style="left: 659.0px; top: 159.0px; width: 8.0px; height: 25.8px"></span><span class="rl-t g" style="left: 655.0px; top: 166.4px">8</span><span class="rl-s" style="left: 1.0px; top: 203.8px; width: 718.0px; height: 64.8px"></span><span class="rl-t s" style="left: 659.0px; top: 190.8px">64.8 high</span><span class="rl-g" style="left: 0.0px; top: 269.5px; width: 160.0px; height: 28.0px"></span><span class="rl-t g" style="left: 62.0px; top: 278.0px">28</span><span class="rl-g" style="left: 0.0px; top: 319.5px; width: 160.0px; height: 6.0px"></span><span class="rl-t g" style="left: 62.0px; top: 317.0px">6</span><span class="rl-g" style="left: 0.0px; top: 342.5px; width: 160.0px; height: 10.0px"></span><span class="rl-t g" style="left: 62.0px; top: 342.0px">10</span><span class="rl-p" style="left: 1.0px; top: 353.5px; width: 718.0px; height: 14.0px"></span><span class="rl-t p" style="left: 63.0px; top: 355.0px">14</span><span class="rl-p" style="left: 1.0px; top: 470.2px; width: 718.0px; height: 16.0px"></span><span class="rl-t p" style="left: 63.0px; top: 472.8px">16</span><span class="rl-p" style="left: 1.0px; top: 367.5px; width: 16.0px; height: 102.8px"></span><span class="rl-t p" style="left: 1.0px; top: 413.4px">16</span><span class="rl-p" style="left: 703.0px; top: 367.5px; width: 16.0px; height: 102.8px"></span><span class="rl-t p" style="left: 703.0px; top: 413.4px">16</span><span class="rl-g" style="left: 17.0px; top: 422.2px; width: 160.0px; height: 10.0px"></span><span class="rl-t g" style="left: 79.0px; top: 421.8px">10</span><span class="rl-s" style="left: 17.0px; top: 432.2px; width: 686.0px; height: 38.0px"></span><span class="rl-t s" style="left: 643.0px; top: 419.2px">38 high</span><span class="rl-g" style="left: 0.0px; top: 487.2px; width: 160.0px; height: 10.0px"></span><span class="rl-t g" style="left: 62.0px; top: 486.8px">10</span></div><p class="vals"><b>Row</b> min height 58 (a label alone; about 65 with a one-line hint) · padding 13 / 16 · 20 between text and control · 8 between controls and before the control’s “Saved” slot. <b>Stacked row</b> padding 14 / 16 / 16 · 10 between text and field. <b>Card</b> radius 10, 1 px hairline-2, fill surface; rows divided by 1 px hairline. <b>Groups</b> 28 apart; 22 under the header; heading to card 8; a second card in one group 12 below the first.</p></div></div><div style="width: 300px; flex: none"><div class="blk"><span class="cap">2 · Side column (actual size)</span><div class="spc" id="sB" style="width: 240px"><nav class="side" id="b-side" style="height: 470px"><div class="idb" id="b-idb"><span class="ava" id="b-ava">AD</span><span class="idn"><b>Ada</b><span>@ada</span></span></div><div class="aud" id="b-aud"><button class="on" id="b-audb">You</button><button>Midgard Crew</button></div><label class="srch" id="b-srch"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input placeholder="Search settings" id="b-srchi"></label><div class="nav" id="b-nav"><div class="ng" id="b-ng1">Account</div><div class="ni cur" id="b-ni1"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>Profile</div><div class="ni " id="b-ni2"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Sign-in</div><div class="ni "><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>Devices &amp; sync</div><div class="ng" id="b-ng2">App</div><div class="ni "><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Notifications</div><div class="ni "><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>Voice &amp; audio</div></div><div class="sfoot" id="b-foot"><span>Dilla 0.2.0-alpha.42</span></div></nav><span class="rl-p" style="left: 0.0px; top: 0.0px; width: 239.0px; height: 20.0px"></span><span class="rl-t p" style="left: 62.0px; top: 4.5px">20</span><span class="rl-p" style="left: 0.0px; top: 458.0px; width: 239.0px; height: 12.0px"></span><span class="rl-t p" style="left: 62.0px; top: 458.5px">12</span><span class="rl-p" style="left: 0.0px; top: 20.0px; width: 12.0px; height: 438.0px"></span><span class="rl-t p" style="left: -2.0px; top: 233.5px">12</span><span class="rl-p" style="left: 227.0px; top: 20.0px; width: 12.0px; height: 438.0px"></span><span class="rl-t p" style="left: 225.0px; top: 233.5px">12</span><span class="rl-g" style="left: 12.0px; top: 56.0px; width: 160.0px; height: 12.0px"></span><span class="rl-t g" style="left: 74.0px; top: 56.5px">12</span><span class="rl-g" style="left: 12.0px; top: 100.0px; width: 160.0px; height: 12.0px"></span><span class="rl-t g" style="left: 74.0px; top: 100.5px">12</span><span class="rl-g" style="left: 8.0px; top: 144.0px; width: 160.0px; height: 12.0px"></span><span class="rl-t g" style="left: 70.0px; top: 144.5px">12</span><span class="rl-s" style="left: 18.0px; top: 22.0px; width: 32.0px; height: 32.0px"></span><span class="rl-t s" style="left: 56.0px; top: 32.0px">32 × 32</span><span class="rl-s" style="left: 12.0px; top: 68.0px; width: 215.0px; height: 32.0px"></span><span class="rl-t s" style="left: 167.0px; top: 55.0px">32 high</span><span class="rl-s" style="left: 12.0px; top: 112.0px; width: 215.0px; height: 32.0px"></span><span class="rl-t s" style="left: 167.0px; top: 99.0px">32 high</span><span class="rl-p" style="left: 12.0px; top: 285.0px; width: 215.0px; height: 14.0px"></span><span class="rl-t p" style="left: 74.0px; top: 286.5px">14</span><span class="rl-p" style="left: 12.0px; top: 314.0px; width: 215.0px; height: 6.0px"></span><span class="rl-t p" style="left: 74.0px; top: 311.5px">6</span><span class="rl-p" style="left: 12.0px; top: 299.0px; width: 10.0px; height: 15.0px"></span><span class="rl-t p" style="left: 9.0px; top: 301.0px">10</span><span class="rl-p" style="left: 217.0px; top: 299.0px; width: 10.0px; height: 15.0px"></span><span class="rl-t p" style="left: 214.0px; top: 301.0px">10</span><span class="rl-s" style="left: 12.0px; top: 183.0px; width: 215.0px; height: 32.0px"></span><span class="rl-t s" style="left: 167.0px; top: 170.0px">32 high</span><span class="rl-g" style="left: 12.0px; top: 215.0px; width: 160.0px; height: 2.0px"></span><span class="rl-t g" style="left: 74.0px; top: 210.5px">2</span><span class="rl-p" style="left: 12.0px; top: 217.0px; width: 10.0px; height: 32.0px"></span><span class="rl-t p" style="left: 9.0px; top: 227.5px">10</span><span class="rl-p" style="left: 217.0px; top: 217.0px; width: 10.0px; height: 32.0px"></span><span class="rl-t p" style="left: 214.0px; top: 227.5px">10</span><span class="rl-p" style="left: 12.0px; top: 432.2px; width: 215.0px; height: 10.0px"></span><span class="rl-t p" style="left: 74.0px; top: 431.8px">10</span></div><p class="vals"><b>Current item</b>: surface-hi fill, 2 px accent bar at its left edge, inset 7 px top and bottom, radius 2. <b>Icon</b> 15 px, 10 px before the label. <b>List</b> scrolls; identity, switch, search and the version line stay put.</p></div></div><div style="flex: 1; min-width: 0"><div class="blk"><span class="cap">4 · Controls (actual size)</span><div class="spc" id="sD"><div class="ctl"><span>Toggle</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-tg" style="display: inline-flex"><button role="switch" aria-checked="true" class="tg on"></button></span></span></div><span>Segmented</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-seg" style="display: inline-flex"><div class="seg"><button class="">All</button><button class="on">Mentions</button><button class="">Nothing</button></div></span></span></div><span>Select</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-sel" style="display: inline-flex"><select class="sel" style="width: 200px"><option>System default</option></select></span></span></div><span>Text field</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-inp" style="display: inline-flex"><input class="inp" style="width: 240px" value="Ada" readonly></span></span></div><span>Small field</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-inps" style="display: inline-flex"><input class="inp sm" style="width: 150px" value="releases" readonly></span></span></div><span>Button</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-btn" style="display: inline-flex"><button class="btn">Change</button></span></span></div><span>Primary</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-btnp" style="display: inline-flex"><button class="btn pri"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M5 12h14"/><path d="M12 5v14"/></svg>Add emoji</button></span></span></div><span>Danger</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-btnd" style="display: inline-flex"><button class="btn dng">Remove</button></span></span></div><span>Icon button</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-ib" style="display: inline-flex"><button class="btn icon"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button></span></span></div><span>Keycap</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-kbd" style="display: inline-flex"><kbd class="kbd">Ctrl</kbd></span></span></div><span>Tag</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-tag" style="display: inline-flex"><span class="tag acc">This device</span></span></span></div><span>Chip</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-chip" style="display: inline-flex"><span class="chip"><i style="background: #5AA8E6"></i>crew</span></span></span></div><span>Status pill</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-pill" style="display: inline-flex"><span class="pill"><i></i>Not testing</span></span></span></div><span>Picture</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-pic" style="display: inline-flex"><span class="pic">AD</span></span></span></div><span>Row avatar</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-pics" style="display: inline-flex"><span class="pic sm">BJ</span></span></span></div><span>Colour swatch</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-sw" style="display: inline-flex"><button class="sw on" style="background: #5AA8E6"></button></span></span></div><span>Slider</span><div><span class="spc" style="display: inline-block; padding: 14px 0 4px"><span id="d-rng" style="display: inline-flex"><span class="rng"><input type="range" value="50"><span class="rv">100%</span></span></span></span></div></div><span class="rl-s" style="left: 166.0px; top: 14.0px; width: 36.0px; height: 20.0px"></span><span class="rl-t s" style="left: 208.0px; top: 18.0px">36 × 20</span><span class="rl-s" style="left: 166.0px; top: 67.8px; width: 200.2px; height: 32.0px"></span><span class="rl-t s" style="left: 306.2px; top: 54.8px">32 high</span><span class="rl-p" style="left: 167.0px; top: 68.8px; width: 198.2px; height: 2.0px"></span><span class="rl-t p" style="left: 229.0px; top: 64.2px">2</span><span class="rl-p" style="left: 167.0px; top: 96.8px; width: 198.2px; height: 2.0px"></span><span class="rl-t p" style="left: 229.0px; top: 92.2px">2</span><span class="rl-p" style="left: 167.0px; top: 70.8px; width: 2.0px; height: 26.0px"></span><span class="rl-t p" style="left: 160.0px; top: 78.2px">2</span><span class="rl-p" style="left: 363.2px; top: 70.8px; width: 2.0px; height: 26.0px"></span><span class="rl-t p" style="left: 356.2px; top: 78.2px">2</span><span class="rl-s" style="left: 166.0px; top: 127.8px; width: 200.0px; height: 34.0px"></span><span class="rl-t s" style="left: 372.0px; top: 138.8px">34 high</span><span class="rl-s" style="left: 166.0px; top: 189.8px; width: 240.0px; height: 38.0px"></span><span class="rl-t s" style="left: 346.0px; top: 176.8px">38 high</span><span class="rl-s" style="left: 166.0px; top: 255.8px; width: 150.0px; height: 32.0px"></span><span class="rl-t s" style="left: 322.0px; top: 265.8px">32 high</span><span class="rl-s" style="left: 166.0px; top: 315.8px; width: 67.4px; height: 30.0px"></span><span class="rl-t s" style="left: 239.4px; top: 324.8px">30 high</span><span class="rl-p" style="left: 167.0px; top: 316.8px; width: 12.0px; height: 28.0px"></span><span class="rl-t p" style="left: 165.0px; top: 325.2px">12</span><span class="rl-p" style="left: 220.4px; top: 316.8px; width: 12.0px; height: 28.0px"></span><span class="rl-t p" style="left: 218.4px; top: 325.2px">12</span><span class="rl-s" style="left: 166.0px; top: 373.8px; width: 108.1px; height: 30.0px"></span><span class="rl-t s" style="left: 280.1px; top: 382.8px">30 high</span><span class="rl-s" style="left: 166.0px; top: 431.8px; width: 67.4px; height: 30.0px"></span><span class="rl-t s" style="left: 239.4px; top: 440.8px">30 high</span><span class="rl-s" style="left: 166.0px; top: 489.8px; width: 30.0px; height: 30.0px"></span><span class="rl-t s" style="left: 202.0px; top: 498.8px">30 × 30</span><span class="rl-s" style="left: 166.0px; top: 547.8px; width: 40.4px; height: 22.0px"></span><span class="rl-t s" style="left: 212.4px; top: 552.8px">22 high</span><span class="rl-s" style="left: 166.0px; top: 598.8px; width: 85.1px; height: 18.2px"></span><span class="rl-t s" style="left: 257.1px; top: 601.9px">18.3 high</span><span class="rl-s" style="left: 166.0px; top: 645.0px; width: 60.4px; height: 22.0px"></span><span class="rl-t s" style="left: 232.4px; top: 650.0px">22 high</span><span class="rl-s" style="left: 166.0px; top: 695.0px; width: 104.6px; height: 22.0px"></span><span class="rl-t s" style="left: 276.6px; top: 700.0px">22 high</span><span class="rl-s" style="left: 166.0px; top: 745.0px; width: 44.0px; height: 44.0px"></span><span class="rl-t s" style="left: 216.0px; top: 761.0px">44 × 44</span><span class="rl-s" style="left: 166.0px; top: 817.0px; width: 32.0px; height: 32.0px"></span><span class="rl-t s" style="left: 204.0px; top: 827.0px">32 × 32</span><span class="rl-s" style="left: 166.0px; top: 877.0px; width: 22.0px; height: 22.0px"></span><span class="rl-t s" style="left: 194.0px; top: 882.0px">22 × 22</span><span class="rl-s" style="left: 166.0px; top: 933.4px; width: 180.0px; height: 16.0px"></span><span class="rl-t s" style="left: 352.0px; top: 935.4px">180 wide</span></div><p class="vals"><b>Toggle</b> knob 16, 2 px inset, travels 16. <b>Segmented</b> radius 7, options radius 5, 26 high, 11 px side padding, 2 px apart. <b>Fields and selects</b> 1 px edge, radius 6, fill surface-2. <b>Buttons</b> radius 6, 11.5 px label, 7 px icon gap. <b>Focus</b> 2 px accent, no offset.</p></div><div class="blk"><span class="cap">5 · Things that float</span><div class="spc" id="sE" style="width: 460px"><div class="dlg" id="e-dlg" style="width: 420px"><h3 id="e-h">Revoke this invite link?</h3><p id="e-p">Nobody can join with it any more. People who already joined stay.</p><div class="ft" id="e-ft"><button class="btn ghost" id="e-b1">Cancel</button><button class="btn dng" id="e-b2">Revoke</button></div></div><div style="height: 36px"></div><div class="draft" id="e-draft" style="position: relative; left: 0; right: 0; bottom: 0; max-width: 420px"><i></i><span style="flex: 1">Unsaved changes</span><button class="btn ghost" id="e-d1">Reset</button><button class="btn pri" id="e-d2">Save</button></div><div style="height: 36px"></div><div style="display: flex; gap: 40px; align-items: flex-start"><div class="menu" id="e-menu" style="position: relative; top: 0"><button class="mi" id="e-mi1">Profile</button><button class="mi" id="e-mi2">Edit roles</button><div class="mrule"></div><button class="mi dng">Ban</button></div><div style="flex: 1"><div class="ban" id="e-ban" style="margin: 0"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; display: block"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span style="flex: 1">Your access changed.</span></div><div style="height: 24px"></div><div class="callbar" id="e-call" style="margin: 0"><i></i><span style="flex: 1">In a call in Lounge</span><button class="btn">Return to call</button></div></div></div><span class="rl-p" style="left: 1.0px; top: 1.0px; width: 418.0px; height: 20.0px"></span><span class="rl-t p" style="left: 63.0px; top: 5.5px">20</span><span class="rl-p" style="left: 1.0px; top: 136.0px; width: 418.0px; height: 20.0px"></span><span class="rl-t p" style="left: 63.0px; top: 140.5px">20</span><span class="rl-p" style="left: 1.0px; top: 21.0px; width: 20.0px; height: 115.0px"></span><span class="rl-t p" style="left: 3.0px; top: 73.0px">20</span><span class="rl-p" style="left: 399.0px; top: 21.0px; width: 20.0px; height: 115.0px"></span><span class="rl-t p" style="left: 401.0px; top: 73.0px">20</span><span class="rl-g" style="left: 21.0px; top: 42.0px; width: 160.0px; height: 10.0px"></span><span class="rl-t g" style="left: 83.0px; top: 41.5px">10</span><span class="rl-g" style="left: 21.0px; top: 88.0px; width: 160.0px; height: 18.0px"></span><span class="rl-t g" style="left: 83.0px; top: 91.5px">18</span><span class="rl-g" style="left: 323.6px; top: 106.0px; width: 8.0px; height: 30.0px"></span><span class="rl-t g" style="left: 319.6px; top: 115.5px">8</span><span class="rl-s" style="left: 0.0px; top: 0.0px; width: 420.0px; height: 157.0px"></span><span class="rl-t s" style="left: 360.0px; top: -13.0px">420 wide</span><span class="rl-p" style="left: 1.0px; top: 194.0px; width: 418.0px; height: 10.0px"></span><span class="rl-t p" style="left: 63.0px; top: 193.5px">10</span><span class="rl-p" style="left: 1.0px; top: 234.0px; width: 418.0px; height: 10.0px"></span><span class="rl-t p" style="left: 63.0px; top: 233.5px">10</span><span class="rl-p" style="left: 1.0px; top: 204.0px; width: 16.0px; height: 30.0px"></span><span class="rl-t p" style="left: 1.0px; top: 213.5px">16</span><span class="rl-p" style="left: 409.0px; top: 204.0px; width: 10.0px; height: 30.0px"></span><span class="rl-t p" style="left: 406.0px; top: 213.5px">10</span><span class="rl-g" style="left: 347.4px; top: 204.0px; width: 8.0px; height: 30.0px"></span><span class="rl-t g" style="left: 343.4px; top: 213.5px">8</span><span class="rl-s" style="left: 0.0px; top: 193.0px; width: 420.0px; height: 52.0px"></span><span class="rl-t s" style="left: 360.0px; top: 180.0px">52 high</span><span class="rl-p" style="left: 1.0px; top: 282.0px; width: 188.0px; height: 6.0px"></span><span class="rl-t p" style="left: 63.0px; top: 279.5px">6</span><span class="rl-p" style="left: 1.0px; top: 390.0px; width: 188.0px; height: 6.0px"></span><span class="rl-t p" style="left: 63.0px; top: 387.5px">6</span><span class="rl-p" style="left: 1.0px; top: 288.0px; width: 6.0px; height: 102.0px"></span><span class="rl-t p" style="left: -4.0px; top: 333.5px">6</span><span class="rl-p" style="left: 183.0px; top: 288.0px; width: 6.0px; height: 102.0px"></span><span class="rl-t p" style="left: 178.0px; top: 333.5px">6</span><span class="rl-s" style="left: 7.0px; top: 288.0px; width: 176.0px; height: 30.0px"></span><span class="rl-t s" style="left: 189.0px; top: 297.0px">30 high</span><span class="rl-g" style="left: 7.0px; top: 318.0px; width: 160.0px; height: 1.0px"></span><span class="rl-t g" style="left: 69.0px; top: 313.0px">1</span><span class="rl-p" style="left: 7.0px; top: 319.0px; width: 10.0px; height: 30.0px"></span><span class="rl-t p" style="left: 4.0px; top: 328.5px">10</span><span class="rl-p" style="left: 173.0px; top: 319.0px; width: 10.0px; height: 30.0px"></span><span class="rl-t p" style="left: 170.0px; top: 328.5px">10</span><span class="rl-p" style="left: 231.0px; top: 282.0px; width: 228.0px; height: 10.0px"></span><span class="rl-t p" style="left: 293.0px; top: 281.5px">10</span><span class="rl-p" style="left: 231.0px; top: 310.0px; width: 228.0px; height: 10.0px"></span><span class="rl-t p" style="left: 293.0px; top: 309.5px">10</span><span class="rl-p" style="left: 231.0px; top: 292.0px; width: 12.0px; height: 18.0px"></span><span class="rl-t p" style="left: 229.0px; top: 295.5px">12</span><span class="rl-p" style="left: 447.0px; top: 292.0px; width: 12.0px; height: 18.0px"></span><span class="rl-t p" style="left: 445.0px; top: 295.5px">12</span><span class="rl-p" style="left: 231.0px; top: 346.0px; width: 228.0px; height: 8.0px"></span><span class="rl-t p" style="left: 293.0px; top: 344.5px">8</span><span class="rl-p" style="left: 231.0px; top: 408.0px; width: 228.0px; height: 8.0px"></span><span class="rl-t p" style="left: 293.0px; top: 406.5px">8</span><span class="rl-p" style="left: 231.0px; top: 354.0px; width: 12.0px; height: 54.0px"></span><span class="rl-t p" style="left: 229.0px; top: 375.5px">12</span><span class="rl-p" style="left: 451.0px; top: 354.0px; width: 8.0px; height: 54.0px"></span><span class="rl-t p" style="left: 447.0px; top: 375.5px">8</span></div><p class="vals"><b>Dialog</b> 420 wide, centred on a scrim, radius 12, 1 px #252A33, shadow s3; buttons right aligned. <b>Menu</b> opens under its button, right edges aligned, 4 px below (top 34), min width 190, radius 8, shadow s1. <b>Draft bar</b> radius 10, shadow s2. <b>Banners</b> radius 8, 16 above.</p></div></div></div></div>
+</template>
+<script>window.DC_PROPS = {};</script>
+<script>
+// Minimal stand-in for the canvas runtime, so a .dc.html artboard runs as one plain HTML file.
+// It renders the <template id="dc-tpl"> with the values Component.renderVals() returns, and renders again on setState.
+(function () {
+  const tpl = document.getElementById('dc-tpl');
+  const mount = document.getElementById('dc-root');
+  const EV = { onClick: 'click', onChange: 'input', onKeyDown: 'keydown' };
+  let comp;
+
+  window.DCLogic = class {
+    constructor() { this.props = window.DC_PROPS || {}; }
+    setState(patch) { this.state = Object.assign({}, this.state, patch); schedule(); }
+    forceUpdate() { schedule(); }
+  };
+
+  function look(scope, path) {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), scope);
+  }
+  const WHOLE = /^\{\{\s*([\w.$]+)\s*\}\}$/;
+  const PART = /\{\{\s*([\w.$]+)\s*\}\}/g;
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) {
+      out.appendChild(document.createTextNode(node.nodeValue.replace(PART, (m, p) => { const x = look(scope, p); return x == null ? '' : x; })));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      const m = WHOLE.exec(node.getAttribute('value') || '');
+      if (m && look(scope, m[1])) node.childNodes.forEach((c) => build(c, scope, out));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const m = WHOLE.exec(node.getAttribute('list') || '');
+      const as = node.getAttribute('as') || 'item';
+      (m ? look(scope, m[1]) || [] : []).forEach((item, i) => {
+        const inner = Object.assign({}, scope, { [as]: item, $index: i });
+        node.childNodes.forEach((c) => build(c, inner, out));
+      });
+      return;
+    }
+    const el = document.createElementNS(node.namespaceURI, node.tagName.toLowerCase() === node.tagName ? node.tagName : node.localName);
+    for (const a of Array.from(node.attributes)) {
+      const name = a.name, key = Object.keys(EV).find((k) => k.toLowerCase() === name);
+      const m = WHOLE.exec(a.value);
+      if (key) { const fn = m && look(scope, m[1]); if (typeof fn === 'function') el.addEventListener(EV[key], fn); continue; }
+      let val = m ? look(scope, m[1]) : a.value.replace(PART, (mm, p) => { const x = look(scope, p); return x == null ? '' : x; });
+      if (name === 'value' && (tag === 'input' || tag === 'textarea')) { el.value = val == null ? '' : val; if (tag === 'input') el.setAttribute('value', el.value); continue; }
+      if (name === 'disabled') { if (val !== false && val != null) el.setAttribute('disabled', ''); continue; }
+      if (val === undefined || val === null) continue;
+      el.setAttribute(name, String(val));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    out.appendChild(el);
+  }
+
+  function pathOf(el) {
+    const p = [];
+    while (el && el !== mount) { const par = el.parentNode; if (!par) return null; p.unshift(Array.prototype.indexOf.call(par.children, el)); el = par; }
+    return el === mount ? p : null;
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; render(); }); }
+
+  function render() {
+    const act = document.activeElement, path = act && mount.contains(act) ? pathOf(act) : null;
+    const sel = act && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+    const scrolls = Array.from(mount.querySelectorAll('.pane,.nav')).map((e) => e.scrollTop);
+    const frag = document.createDocumentFragment();
+    tpl.content.childNodes.forEach((c) => build(c, comp.renderVals(), frag));
+    mount.replaceChildren(frag);
+    mount.querySelectorAll('.pane,.nav').forEach((e, i) => { e.scrollTop = scrolls[i] || 0; });
+    if (path) {
+      let el = mount;
+      for (const i of path) { el = el && el.children[i]; }
+      if (el && el.focus) { el.focus(); if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+    }
+  }
+
+  window.DC_START = function (Component) { comp = new Component(); window.DC = comp; if (comp.componentDidMount) comp.componentDidMount(); render(); };
+})();
+
+</script>
+<script>
+
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+
+DC_START(Component);
+</script>
+</body>
+</html>
