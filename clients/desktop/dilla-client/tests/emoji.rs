@@ -654,12 +654,13 @@ async fn a_sender_preview_reaches_the_receiver_without_a_fetch() {
     );
 }
 
-/// A crafted message whose card names a link its body does not hold: the card reaches Bob as sent (the envelope carries
-/// it), and the body Bob holds does not hold its link, which is the desktop's rule for not drawing a card
-/// (`shown_previews`: only a bare link of the body gets its card; tests/messages.rs in dilla-desktop draws it).
+/// A crafted message whose card names a link its body does not hold is accepted and relayed: the card reaches Bob as
+/// sent (the client and the core do not match a card to its body), the body Bob holds does not hold the card's link, and
+/// Bob fetched nothing for it. Whether such a card is drawn is the desktop's rule, not checked here (`shown_previews`:
+/// only a bare link of the body gets its card; tests/messages.rs in dilla-desktop draws it).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
-async fn a_card_whose_url_is_not_in_the_body_is_not_shown() {
+async fn a_card_whose_url_is_not_in_the_body_is_relayed_as_sent() {
     let (_host, people, community) = world("emoji-crafted", &["alice", "bob"], &["bob"]).await;
     let [alice, bob] = &people[..] else {
         unreachable!()
@@ -690,7 +691,7 @@ async fn a_card_whose_url_is_not_in_the_body_is_not_shown() {
     assert_eq!(item.previews, [crafted]);
     assert!(
         !item.body.contains(&url),
-        "the card's link is not in the body, so no card is drawn"
+        "the card's link is not in the body Bob holds"
     );
     assert_eq!(
         b.previews().counters(),
