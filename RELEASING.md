@@ -188,15 +188,24 @@ is `docs/superpowers/specs/2026-12-14-windows-store-design.md`. The privacy poli
 workflow artifact `desktop-gpui-win-msix` (30 days). It is never a release asset, and it is not in `SHA256SUMS`. The
 dry-run tag builds no MSIX (its version cannot map to a Store version).
 
-**The `listed` gate and the bridge.** `clients/desktop/packaging/windows/store-identity.json` holds `"listed"`, which
-stays `false` until the first certification has passed. While it is false, the installer updates as before, the feed
-names no Store page, and `store-submit` skips with the notice "Store submission skipped: not listed yet". The switch
-release flips `"listed": true` (in its own pull request, together with dropping the "until the Store listing is live"
-sentences from the README and `docs/user/desktop.md`). Then `build-win` builds a **bridge**: a last installer that
+**The `listed` gate and the bridge.** `clients/desktop/packaging/windows/store-identity.json` holds `"listed"`. It was
+`false` until the first certification passed (2026-12-16, version 2.0.39.0). While it is false, the installer updates as
+before, the feed names no Store page, and `store-submit` skips with the notice "Store submission skipped: not listed
+yet". **It is `true` from desktop-v0.2.0-alpha.42**, the switch release, and alpha.42 is the first CI Store submission.
+The switch release's pull request flipped it together with dropping the "until the Store listing is live" sentences from
+the README and `docs/user/desktop.md`. With it true, `build-win` builds a **bridge**: a last installer that
 tells its users to move to the Store, and the feed names the Store page, so `/download/win-x64` redirects there. After
 the switch release is published, **pin the bridge**: commit `clients/desktop/packaging/windows/bridge.json` with the
 switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releases then carry that same setup
 (downloaded and checked against the pin) instead of building a new one.
+
+**Store checklist for the switch release (alpha.42).**
+1. `store-identity.json` says `"listed": true`, and the README and the desktop guide no longer say the listing is not
+   live (the Microsoft Store build updates through the Store).
+2. Finish or submit any manual draft in Partner Center first: `store-submit` deletes a pending draft.
+3. Tag the release. Watch `build-win` build the bridge and `store-submit` send the MSIX (it never holds back the
+   release or the feed).
+4. After the release is published, pin the bridge in `bridge.json`.
 
 **`store-submit`** runs after `publish`, in the `desktop-release` environment, and is `continue-on-error`: a failed
 submission shows as an annotation, never as a red release. It authenticates with OIDC federation first (the Entra app
@@ -227,8 +236,8 @@ the job's status line.
 
 **A skipped submission** (the previous one is still in certification) catches up with the next release.
 
-**The first submission is by hand.** The API cannot create the first one; the checklist is in the Windows Store pull
-request.
+**The first submission was by hand** (2.0.39.0, certified 2026-12-16). The API cannot create a first one; later ones
+are made by `store-submit`.
 
 ### Dry run
 

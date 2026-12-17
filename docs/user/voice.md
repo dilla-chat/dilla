@@ -358,6 +358,23 @@ the quality (changes apply at once, without stopping the share) and **Stop shari
 
 ![Your share: the live picture, Change, the sound, the quality and Stop sharing](screenshots/share-your-share.png)
 
+**Quality and who is watching.** Every screen-share tile shows the quality shared, like `1080p60`, in a small badge. When
+the person watching gets less than was shared, because their link or their window is smaller, the badge says what they
+get now: `1080p60 · now 720p15`. Beside it are an eye and a count of everyone watching, you included, though never the
+sharer on their own share. Point at the count, or Tab to it, to see the names. "Watching" means the share is on their
+screen and the window is not minimised.
+
+![A share tile with its quality badge, 1080p60](screenshots/share-badge.png)
+
+![A tile whose badge reads 1080p60 · now 720p15](screenshots/share-badge-lower.png)
+
+![The eye and the count of people watching](screenshots/share-watching-count.png)
+
+![Pointing at the count lists the people watching](screenshots/share-watching-list.png)
+
+A share at 60 fps reaches the people watching at 60 fps, and a new video picture redraws only the video, so the rest of
+the app stays smooth while a share or a camera plays.
+
 A share is its own tile, "{name}’s screen", beside the person's
 own tile, so with the camera and a share both on, a person has two tiles ([The stage](#the-stage)). Your own share tile
 says "Sharing without sound", with **Add sound**, when it has none. A window share looks for its application's sound
@@ -535,17 +552,17 @@ play).
 
 ## Sounds
 
-dilla makes three short sounds of its own: one when you or someone else joins the call you are in, another when you or
-someone else leaves it, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default.
+dilla makes a few short sounds of its own: one when you or someone else joins the call you are in, another when you or
+someone else leaves it, one when someone in the call, you included, starts or stops a screen share or a camera, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default.
 When you move straight from one voice channel into another (you pick the other channel, or a moderator moves you),
 you hear the join only; if that join fails or never starts, you hear the leave instead. A connection that drops for a
 moment and resumes makes no sound, and neither does a call that restarts into the same channel after the connection
 gave up. If it is not restarted, you hear the leave. They never play for your mute or deafen, nor for your other devices or the
 people already in a call when you join it, nor while you are deafened. A muted direct message rings without sound, and
-so does every ring while your status is do not disturb. The Bot joins and leaves without a sound. The sounds play on
+so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have "join and leave sounds" off. The Bot joins and leaves without a sound. The sounds play on
 the speaker chosen in Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
 
-To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds", "ring
+To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds" (which also covers the share and camera sounds), "ring
 for calls", or both.
 
 ## Audio and video files

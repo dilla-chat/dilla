@@ -146,7 +146,7 @@ whose roles allow it; the owner can do everything here.
 Open the **⌄** server menu beside the server's name and choose **Server settings**, or press the settings button
 in the top bar. Server settings is the full-screen settings workspace, the same one as your own settings, with the
 server's sections in its list. A section shows only to someone whose roles allow it: **overview** (manage the server),
-**channels** (manage channels), **invites** (create invites) and **bans** (ban members). It opens on the
+**channels** (manage channels), **emoji** (manage the server), **invites** (create invites) and **bans** (ban members). It opens on the
 first section you may see. **Leave server** is in **Overview**, and the owner sees **delete server** and **hand over server**
 too. Leaving a server lives here, not in the sidebar. Escape closes the workspace and focus goes back to where you came from.
 
@@ -194,6 +194,18 @@ up**, **move down** and **delete**; the screen announces "{name} moved." after a
 - **delete** asks "Delete #{name}?". A text channel "is removed for everyone, with its messages and files. Copies
   someone already saved stay with them. This cannot be undone." A voice channel is removed too and a call in it
   ends. Deleting a category keeps its channels, without a category. Focus starts on **Cancel**.
+
+**Emoji** (for people who may manage the server) holds the server's own emoji: "{n} of 250", and "This server has no
+custom emoji yet." when it has none. "Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or GIF
+image up to 2 MB." **Add emoji** opens a dialog: choose an image, type a **Name** ("Members type it between colons"; 2
+to 32 letters, digits or underscores, and not one the server already has), see the **Preview at 20, 28 and 48 pixels**,
+and **Save**. A still image may be up to 1024 × 1024. An animation may have up to 120 frames and last up to 10 seconds. **Remove** asks "Remove :{name}:?
+Messages that use it will show its name instead." Everyone in the server sees the change in their picker. At 250
+the dialog says "This server has 250 emoji. Remove one to add another."
+
+![Server settings, Emoji: the list with each emoji's name and Remove](screenshots/emoji-server-settings.png)
+
+![The Add emoji dialog with an image chosen, its name, and the preview at three sizes](screenshots/emoji-add-dialog.png)
 
 **Invites** makes and lists invite links, as in [Invite people](#invite-people). Under "Active links" each live
 link shows its uses ("3 / 10 uses", or "3 / ∞ uses" with no limit) and its expiry ("expires {date}", or "expires
@@ -1301,12 +1313,75 @@ column header, and a link as "text, site".
 
 Mentions still work inside bold or a quote, and not inside code.
 
+### Emoji
+
+The **emoji** button in the message field, and **react** on a message, open the picker. The arrow keys move through it,
+Enter picks, Escape closes and puts the focus back where it was.
+
+![The emoji picker: search, a category bar, the grid, and the focused emoji's name and shortcode](screenshots/emoji-picker.png)
+
+- **Search** takes what you type, by name or keyword ("party" finds the party popper). The picker says how many it found,
+  or "No emoji found".
+- **Categories.** **Recent** comes first (the last 32 you picked), then **Server emoji** (the server you are in), then
+  Smileys and emotion, People and body, Animals and nature, Food and drink, Travel and places, Activities, Objects,
+  Symbols and Flags. Recent shows a server's own emoji only in that server.
+- **Skin tone.** The button beside the search field sets one tone, from Light to Dark or No skin tone, for every
+  emoji that has tones. It is remembered, and follows you to your other devices when Sync is on, like your recent emoji.
+
+![The picker with a skin tone chosen: the people's emoji are drawn in it](screenshots/emoji-picker-tone.png)
+
+**Shortcodes.** In the message field, type `:` and two letters of a name, like `:smi`, and a list offers up to eight
+emoji, the server's own first. Arrow Up and Arrow Down move, Enter or Tab inserts, Escape closes. A whole `:smile:`
+turns into the emoji when you type the closing colon, though not inside code.
+
+![Typing :par in the message field: the list offers the server's :party: and the party popper](screenshots/emoji-shortcodes.png)
+
+**Custom emoji.** A server can have its own emoji. Pick one from **Server emoji**, or type `:name:`, and it is drawn in
+the message at the size of the text (larger when the message is only emoji), and in reactions. An animated one plays
+when you point at its message row, and shows its first frame under Reduce Motion. Where a person cannot see it, it says
+what happened: "Custom emoji from another server", or "This emoji was removed", with its name. Server emoji work in that
+server only, and not in direct messages. The server stores them encrypted and never sees a link.
+
+![A message with two of the server's own emoji in it](screenshots/emoji-custom-in-message.png)
+
+To add and remove them, see **Emoji** in [Server settings](#server-settings).
+
+### Spoilers
+
+Put `||` on both sides of text on one line, like `||the butler did it||`, and it is hidden in the message: a plain block
+with no text. Click it, or Tab to it and press Enter or Space, to reveal it (for the rest of this session). Formatting, mentions and emoji work inside it; a link inside only opens once the spoiler is shown. Where a
+message is quoted or summarised, such as a reply line, a notification, a search result or what a screen reader reads
+aloud, hidden text shows as "spoiler". Copying a message keeps the `||` marks. A backslash before a bar (`\|`) shows it as it is.
+
+![A message with a spoiler hidden](screenshots/spoiler-hidden.png)
+
+![The same message with the spoiler revealed](screenshots/spoiler-revealed.png)
+
+### Link previews
+
+A link preview is a small card under your message with the page's title, a short description and a small picture.
+**It is off by default**, per device: turn it on in **Settings → Privacy → Link previews**.
+
+With it on, when you paste or write a plain `https://` link, a card appears above the message field after a moment,
+with an **x** ("Remove preview") to drop it. Send does not wait: a card that is not ready goes without it. At most two
+cards go with a message. A link written as `[text](address)` makes no preview, nor does a link inside code or a spoiler,
+a link to your own server, or an address that is not a public website.
+
+![The message field with a preview card above it and its x](screenshots/link-preview-draft.png)
+
+![A sent message with its preview card](screenshots/link-preview-card.png)
+
+**Who opens the page.** Dilla opens the page from this device, so the site sees your IP address. Nobody else fetches it:
+the people who read your message, and the server, never open the link for the preview, and a card they receive is
+drawn from the message alone. A card shows only while its link is still in the message, so an edit that takes the
+link out hides it. Click the card to open the link in your browser; right-click it for **Open link** and **Copy link**.
+
 ### Reactions
 
-**react**, or **add a reaction** under a message that already has reactions, opens "pick a reaction": 32 emoji in
-a grid. The arrow keys move, Enter picks, Escape closes. Each reaction shows its emoji and how many people chose
+**react**, or **add a reaction** under a message that already has reactions, opens the emoji picker ("Pick an
+emoji"); see [Emoji](#emoji). Each reaction shows its emoji and how many people chose
 it; yours is highlighted, and selecting it again takes yours back. Each person counts once per emoji, whichever of
-their devices they use.
+their devices they use. A server's own emoji work as reactions too, and show in the server's picker.
 
 ![A message with the reactions 👍 5 and 🎉 1; the pointer rests on 👍 and a tooltip shows three faces and "You, Sven
 and 3 others reacted with 👍"](screenshots/reactions-who-reacted.png)
@@ -1710,9 +1785,10 @@ second copy, so two copies never fight over one conversation.
   thread replies in direct messages flat, and a message of more than four files, until it is updated.
 - Voice, calls and audio and video files have limits of their own: see [Voice, calls and media
   files](voice.md#known-limits).
-- No link previews, custom emoji or emoji in the message text; reactions use a fixed set of 32.
+- A server holds at most 250 custom emoji, and they work in that server only. Link previews are off by default, take
+  the first two links of a message, and an edit keeps the cards the message had.
   Only the latest version of an edited message is shown. A device sends and opens files of at most 25 MB, and
-  plays only the listed audio and video types. Received link previews are not shown.
+  plays only the listed audio and video types.
 - Pins and mentions are checked only by members' apps ([Who checks the rules](#who-checks-the-rules)). Five
   permissions have no effect yet. Only the author can delete a message.
 - Your status is shared only inside the servers you are in. Notifications require the app to be running and its permission.
