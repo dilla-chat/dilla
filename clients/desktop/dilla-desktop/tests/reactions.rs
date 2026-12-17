@@ -338,11 +338,11 @@ fn keyboard_reactions_focus_order() {
     );
 }
 
-/// The picker opens on its recent list and server emoji and picks with the default skin tone (a thumbs-up at tone 3 is the
-/// toned form), and Enter on a cell picks it into the composer.
+/// The picker opens on its recent list and server emoji and picks with the default skin tone (with the medium-light tone
+/// a thumbs-up is the toned form), and Enter on a cell picks it into the composer.
 #[test]
 fn picker_opens_with_recent_and_picks_with_the_tone() {
-    let mut app = Driver::launch_fixture(&fixture("emoji-grid"), None, &[]);
+    let mut app = Driver::launch_fixture(&fixture("picker-tone"), None, &[]);
     app.wait_for("composer-emoji", Duration::from_secs(30));
     // The field has the focus, so the pick is typed into it.
     app.click("composer");
@@ -358,6 +358,17 @@ fn picker_opens_with_recent_and_picks_with_the_tone() {
                 || n.name()
                     .is_some_and(|l| l.starts_with(t("emoji.tone.none")))),
         "the footer offers the skin tone"
+    );
+    // Final fixes D16: the recent list is there, first, with the server's emoji after it.
+    let sections: Vec<String> = tree
+        .by_role("Button")
+        .filter_map(|n| n.name().map(str::to_owned))
+        .filter(|l| [t("emoji.category.recent"), t("emoji.category.custom")].contains(&l.as_str()))
+        .collect();
+    assert_eq!(
+        sections,
+        [t("emoji.category.recent"), t("emoji.category.custom")],
+        "the recent list, then the server's emoji"
     );
     app.type_focused("thumbs");
     app.wait_idle();
@@ -375,8 +386,8 @@ fn picker_opens_with_recent_and_picks_with_the_tone() {
         .and_then(|n| n.value.clone())
         .unwrap_or_default();
     assert!(
-        field.contains('\u{1F44D}'),
-        "the composer holds the pick: {field:?}"
+        field.contains("\u{1F44D}\u{1F3FC}"),
+        "the composer holds the pick in the medium-light tone: {field:?}"
     );
 }
 

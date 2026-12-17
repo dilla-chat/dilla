@@ -279,6 +279,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `mention.role='@{name}'`
 - `mention.role.secondary='role'`
 - `mention.unknownUser='@unknown user'` (desktop, 2026-12-04: a preview never shows a raw id)
+- `mention.person.a11y='{name}, open profile'` (desktop: a person pill's and an author name's accessible name)
 - `serverNotify.title='Servers'`
 - `serverNotify.body='A server’s setting applies to its channels unless a channel has its own.'`
 - `serverNotify.mode.default='Default'`

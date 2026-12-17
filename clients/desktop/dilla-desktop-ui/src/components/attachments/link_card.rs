@@ -6,8 +6,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Image, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Bounds, FocusHandle, Image, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px,
 };
 
 use super::OnClick;
@@ -31,8 +32,8 @@ const LEADING: f32 = 1.35;
 /// The remove button's side.
 const DISMISS: f32 = 22.0;
 
-/// What a right-click on the card asks for: where.
-pub type OnMenu = std::rc::Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App) + 'static>;
+/// What a right-click (or Shift+F10, or the Menu key) on the card asks for: where, and whether the keyboard asked.
+pub type OnMenu = std::rc::Rc<dyn Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static>;
 
 /// What the card is made of. `image` is a picture the caller has already checked (JPEG or WebP).
 pub struct LinkCard {
@@ -47,6 +48,9 @@ pub struct LinkCard {
     pub on_menu: Option<OnMenu>,
     /// The draft card's remove button: its name and what it does.
     pub on_dismiss: Option<(SharedString, OnClick)>,
+    /// A message's card: its focus handle, kept by the caller per row, and whether it is a tab stop (the focus is in its
+    /// row). `None` (the composer's draft card) makes it a plain stop of its own.
+    pub focus: Option<(FocusHandle, bool)>,
 }
 
 /// The width of the text column of a card with or without a picture.
@@ -146,7 +150,6 @@ pub fn link_card(card: LinkCard) -> (AnyElement, f32) {
         .rounded(radius::MD)
         .overflow_hidden()
         .a11y(Role::Link, card.name.clone())
-        .tab_index(0)
         .cursor_pointer()
         .focus_visible(|s| s.shadow(focus_ring()))
         // The rule down the left edge.
@@ -175,14 +178,42 @@ pub fn link_card(card: LinkCard) -> (AnyElement, f32) {
                 )),
         );
     }
+    el = match &card.focus {
+        Some((handle, tab)) => el.track_focus(&handle.clone().tab_stop(*tab)),
+        None => el.tab_index(0),
+    };
     let on_open = card.on_open;
     el = el.on_click(move |e, w, cx| on_open(e, w, cx));
     if let Some(menu) = card.on_menu {
-        el = el.on_mouse_down(MouseButton::Right, move |e, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-            menu(e.position, window, cx);
-        });
+        // The card's bounds anchor the menu the keyboard opens, as a row's does (8px in, under it).
+        let laid: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> = std::rc::Rc::default();
+        let record = laid.clone();
+        let keys = menu.clone();
+        el = el
+            .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                menu(e.position, false, window, cx);
+            })
+            .on_key_down(move |event, window, cx| {
+                let k = &event.keystroke;
+                let m = &k.modifiers;
+                if crate::roving::opens_context_menu(k) && !(m.alt || m.control || m.platform) {
+                    cx.stop_propagation();
+                    let at = laid.get().map_or_else(
+                        || window.mouse_position(),
+                        |b| gpui::point(b.origin.x + px(8.0), b.bottom()),
+                    );
+                    keys(at, true, window, cx);
+                }
+            })
+            .child(
+                canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
     }
     // The draft card: a group of two siblings, the link and its remove button (a button never sits inside a link).
     let Some((label, on_dismiss)) = card.on_dismiss else {
@@ -242,6 +273,61 @@ mod tests {
         let long = "word ".repeat(200);
         assert_eq!(line_counts(&long, &long, true), (2, 3));
         assert_eq!(line_counts("short", "", false), (1, 0));
+    }
+
+    fn card_with(focus: Option<(gpui::FocusHandle, bool)>, menu: OnMenu) -> LinkCard {
+        LinkCard {
+            id: "card".into(),
+            name: "Link preview: T, h".into(),
+            host: "h".into(),
+            title: "T".into(),
+            description: "".into(),
+            image: None,
+            on_open: std::rc::Rc::new(|_, _, _| {}),
+            on_menu: Some(menu),
+            on_dismiss: None,
+            focus,
+        }
+    }
+
+    /// Final fixes D9: a message's card is a tab stop only while the focus is in its row (its handle is the row's, kept
+    /// by the caller), and Shift+F10 or the Menu key on it opens its menu as from the keyboard, under the card.
+    #[gpui::test]
+    fn a_card_is_a_row_scoped_stop_and_the_keyboard_opens_its_menu(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        type Asked = Rc<RefCell<Vec<(Point<Pixels>, bool)>>>;
+        struct Host(gpui::FocusHandle, Asked);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let record = self.1.clone();
+                let menu: OnMenu = Rc::new(move |at, keyboard, _, _| {
+                    record.borrow_mut().push((at, keyboard));
+                });
+                div()
+                    .size_full()
+                    .child(link_card(card_with(Some((self.0.clone(), true)), menu)).0)
+            }
+        }
+        let asked: Asked = Rc::default();
+        let handle = cx.update(|cx| cx.focus_handle());
+        let (h, record) = (handle.clone(), asked.clone());
+        let (_, vcx) = cx.add_window_view(|_, _| Host(h, record));
+        vcx.update(|window, cx| window.focus(&handle, cx));
+        vcx.run_until_parked();
+        let card = vcx.debug_bounds("card").expect("drawn");
+        vcx.simulate_keystrokes("shift-f10");
+        vcx.simulate_keystrokes("menu");
+        let asked = asked.borrow().clone();
+        assert_eq!(asked.len(), 2, "both keys open the menu");
+        assert!(asked.iter().all(|(at, keyboard)| *keyboard
+            && *at == gpui::point(card.origin.x + px(8.0), card.bottom())));
+        vcx.update(|window, _| {
+            assert!(
+                handle.is_focused(window),
+                "the caller's handle is the card's stop"
+            );
+        });
     }
 
     #[test]

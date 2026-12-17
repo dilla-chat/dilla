@@ -264,6 +264,7 @@ fn labels() -> PickerLabels {
             t(&tone.map_or_else(|| "emoji.tone.none".to_owned(), tone_key)).into()
         }),
         count: Rc::new(|n| tf("emoji.picker.count", &[("n", &n.to_string())])),
+        custom: Rc::new(|name| tf("emoji.custom", &[("name", name)]).into()),
     }
 }
 
@@ -324,11 +325,18 @@ pub fn open(
     }
     let on_event = {
         let (ctx, target) = (ctx.clone(), target.clone());
-        move |_grid: Entity<EmojiPicker>, event: &PickerEvent, window: &mut Window, cx: &mut App| {
+        move |grid: Entity<EmojiPicker>, event: &PickerEvent, window: &mut Window, cx: &mut App| {
             match event {
                 PickerEvent::Pick(item) => picked(&target, &ctx, item, window, cx),
                 PickerEvent::Tone(tone) => chose_tone(&ctx, *tone, cx),
                 PickerEvent::Close => close(window, cx, true),
+                // A press outside: once the press is through, the focus goes back to the opener only if it is still in
+                // the picker or nowhere (final fixes D16: a press on the composer's field keeps the field focused).
+                PickerEvent::Outside => window.defer(cx, move |window, cx| {
+                    let moved =
+                        window.focused(cx).is_some() && !grid.read(cx).holds_focus(window, cx);
+                    close(window, cx, !moved);
+                }),
             }
         }
     };

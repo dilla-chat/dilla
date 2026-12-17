@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2567] = [
+pub static STRINGS: [(&str, &str); 2565] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -791,7 +791,6 @@ pub static STRINGS: [(&str, &str); 2567] = [
     ("emoji.dialog.cancel", "Cancel"),
     ("emoji.dialog.hint", "Members type it between colons."),
     ("emoji.dialog.name", "Name"),
-    ("emoji.dialog.pickAnother", "Choose another image"),
     ("emoji.dialog.preview", "Preview at 20, 28 and 48 pixels"),
     ("emoji.dialog.reading", "Reading the image..."),
     ("emoji.dialog.save", "Save"),
@@ -821,7 +820,6 @@ pub static STRINGS: [(&str, &str); 2567] = [
     ("emoji.remove", "Remove"),
     ("emoji.removeBusy", "Removing..."),
     ("emoji.removeConfirm", "Remove :{name}:? Messages that use it will show its name instead."),
-    ("emoji.removeLabel", "Remove :{name}:"),
     ("emoji.removedDone", "Removed :{name}:"),
     ("emoji.section", "Emoji"),
     ("emoji.spoiler", "spoiler"),
@@ -1864,7 +1862,7 @@ pub static STRINGS: [(&str, &str); 2567] = [
     ("settings.password.titleSet", "Set a password"),
     ("settings.password.username", "Username"),
     ("settings.sound.ring", "Ring for calls"),
-    ("settings.sound.voice", "Join and leave sounds"),
+    ("settings.sound.voice", "Call sounds"),
     ("settings.title", "Settings"),
     ("settings.voice.automatic", "Automatic"),
     ("settings.voice.browserStillOn", "Browser noise suppression remains enabled."),

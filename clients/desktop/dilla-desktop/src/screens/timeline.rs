@@ -604,11 +604,10 @@ fn pill_of(
             let mut pill = mention_pill(state, members, target, mentions_me);
             // The pill opens a person's profile card (`members::open_card_for`), which is a member's: a person who is not
             // one of this community's (a DM's people, one who left) stays plain pill text.
-            if pill
-                .user
-                .as_deref()
-                .is_some_and(|u| !is_member_hex(state, community, u))
-            {
+            if pill.user.as_deref().is_some_and(|u| {
+                crate::screens::messages::mentions::unhex16(u)
+                    .is_none_or(|id| !is_member(state, community, UserId(id)))
+            }) {
                 pill.user = None;
             }
             pill
@@ -616,12 +615,12 @@ fn pill_of(
     }
 }
 
-/// Whether the person with id `user` (hex) is a member of `community`.
-pub(crate) fn is_member_hex(state: &AppState, community: CommunityId, user: &str) -> bool {
+/// Whether the person `user` is a member of `community` (the ids compared as bytes: no hex made per row per frame).
+pub(crate) fn is_member(state: &AppState, community: CommunityId, user: UserId) -> bool {
     state
         .members
         .get(&community)
-        .is_some_and(|m| m.iter().any(|m| m.user_id.hex() == user))
+        .is_some_and(|m| m.iter().any(|m| m.user_id == user))
 }
 
 /// shell-model.ts `mentionPill`: what a mention token shows as.
@@ -1849,7 +1848,7 @@ fn draw_row(
         // sender have none). The name is the head's one tab stop, in reading order before the body's links.
         if let Some(user) = item.sender_user.filter(|u| {
             webhook_of(cx_row.state, cx_row.community, item).is_none()
-                && is_member_hex(cx_row.state, cx_row.community, &u.hex())
+                && is_member(cx_row.state, cx_row.community, *u)
         }) {
             let handle = ui.update(cx, |u, cx| u.links.author_handle(&item.key, cx));
             placer.out.push(links::author_press(

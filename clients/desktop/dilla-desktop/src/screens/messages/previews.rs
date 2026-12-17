@@ -77,7 +77,76 @@ thread_local! {
     static SENT: RefCell<HashMap<gpui::WindowId, Vec<LinkPreview>>> = RefCell::new(HashMap::new());
     /// The pictures drawn so far, by a hash of their bytes (a card's picture is decoded once, not per frame; one
     /// message's picture is never another's, whatever its address or length).
-    static PICTURES: RefCell<HashMap<[u8; 32], Arc<Image>>> = RefCell::new(HashMap::new());
+    static PICTURES: RefCell<Pictures> = RefCell::new(Pictures::default());
+    /// How many pictures were hashed (tests: a message's picture is hashed once).
+    #[cfg(test)]
+    static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The most card pictures kept decoded. GPUI keeps a decoded picture (and its texture) until it is told to let go, so a
+/// picture pushed out of here is handed back to it ([`release_pictures`]).
+const MAX_PICTURES: usize = 64;
+/// The most messages whose picture's hash (or refusal) is remembered.
+const MAX_MEMO: usize = 1024;
+
+/// What a message's card picture was found to be: its hash, or `None` when it is not drawn. Keyed by the row's key, the
+/// card's address and the bytes' length and ends, so a message's picture is hashed and its headers read once, not on every
+/// frame, and one message's entry never answers for another's.
+type MemoKey = (String, String, usize, [u8; 8], [u8; 8]);
+
+#[derive(Default)]
+struct Pictures {
+    /// The decoded pictures, by the hash of their bytes.
+    images: HashMap<[u8; 32], Arc<Image>>,
+    /// Their hashes, least recently drawn first.
+    order: std::collections::VecDeque<[u8; 32]>,
+    memo: HashMap<MemoKey, Option<[u8; 32]>>,
+    /// Pictures pushed out, for GPUI to let go of at the next draw of cards.
+    released: Vec<Arc<Image>>,
+}
+
+impl Pictures {
+    fn get(&mut self, key: &[u8; 32]) -> Option<Arc<Image>> {
+        let hit = self.images.get(key).cloned()?;
+        if let Some(at) = self.order.iter().position(|k| k == key) {
+            self.order.remove(at);
+        }
+        self.order.push_back(*key);
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: [u8; 32], image: Arc<Image>) {
+        self.images.insert(key, image);
+        self.order.push_back(key);
+        while self.order.len() > MAX_PICTURES {
+            if let Some(old) = self.order.pop_front().and_then(|k| self.images.remove(&k)) {
+                self.released.push(old);
+            }
+        }
+    }
+
+    /// Everything goes (a release): the pictures are let go of at the next draw of cards.
+    fn clear(&mut self) {
+        self.released.extend(self.images.drain().map(|(_, i)| i));
+        self.order.clear();
+        self.memo.clear();
+    }
+}
+
+/// Lets GPUI go of the card pictures pushed out of the cache: its decode leaves its asset cache and its texture goes to
+/// the sweep that frees it once nothing draws it.
+pub fn release_pictures(window: &mut Window, cx: &mut App) {
+    let released = PICTURES.with(|c| std::mem::take(&mut c.borrow_mut().released));
+    if released.is_empty() {
+        return;
+    }
+    for image in released {
+        if let Some(render) = image.clone().get_render_image(window, cx) {
+            dilla_desktop_ui::components::avatar::bury(render);
+        }
+        image.remove_asset(cx);
+    }
+    dilla_desktop_ui::components::avatar::sweep(cx);
 }
 
 /// Makes `source` the one every composer and settings page of this thread asks (tests only).
@@ -205,12 +274,51 @@ fn within_budget(bytes: &[u8]) -> bool {
 
 /// The picture of a card, decoded once.
 fn picture(p: &LinkPreview) -> Option<Arc<Image>> {
+    picture_in(p, None)
+}
+
+/// [`picture`] of a card of the message of row `row`: its hash and its headers' check are remembered for the message.
+fn picture_in(p: &LinkPreview, row: Option<&str>) -> Option<Arc<Image>> {
     let bytes = drawn_image(p)?;
-    if !within_budget(bytes) {
-        return None;
-    }
-    let key: [u8; 32] = sha2::Sha256::digest(bytes).into();
-    if let Some(hit) = PICTURES.with(|c| c.borrow().get(&key).cloned()) {
+    let memo: Option<MemoKey> = row.map(|row| {
+        let ends = |b: &[u8]| {
+            let mut out = [0u8; 8];
+            out[..b.len()].copy_from_slice(b);
+            out
+        };
+        (
+            row.to_owned(),
+            p.url.clone(),
+            bytes.len(),
+            ends(&bytes[..bytes.len().min(8)]),
+            ends(&bytes[bytes.len().saturating_sub(8)..]),
+        )
+    });
+    let known = memo
+        .as_ref()
+        .and_then(|m| PICTURES.with(|c| c.borrow().memo.get(m).copied()));
+    let key = match known {
+        Some(None) => return None,
+        Some(Some(key)) => key,
+        None => {
+            let key = within_budget(bytes).then(|| {
+                #[cfg(test)]
+                HASHED.with(|n| n.set(n.get() + 1));
+                <[u8; 32]>::from(sha2::Sha256::digest(bytes))
+            });
+            if let Some(m) = memo {
+                PICTURES.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.memo.len() >= MAX_MEMO {
+                        c.memo.clear();
+                    }
+                    c.memo.insert(m, key);
+                });
+            }
+            key?
+        }
+    };
+    if let Some(hit) = PICTURES.with(|c| c.borrow_mut().get(&key)) {
         return Some(hit);
     }
     let format = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -219,13 +327,7 @@ fn picture(p: &LinkPreview) -> Option<Arc<Image>> {
         ImageFormat::Webp
     };
     let image = Arc::new(Image::from_bytes(format, bytes.to_vec()));
-    PICTURES.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() >= 64 {
-            c.clear();
-        }
-        c.insert(key, image.clone());
-    });
+    PICTURES.with(|c| c.borrow_mut().insert(key, image.clone()));
     Some(image)
 }
 
@@ -266,17 +368,34 @@ fn card_of(
     menu: Option<dilla_desktop_ui::components::attachments::link_card::OnMenu>,
     dismiss: Option<OnClick>,
 ) -> (AnyElement, f32) {
+    card_in(id, p, None, menu, dismiss)
+}
+
+/// [`card_of`] for a card of the message of row `row`, with its row-scoped focus stop (its picture's hash is remembered
+/// for the message).
+fn card_in(
+    id: String,
+    p: &LinkPreview,
+    row: Option<(&str, gpui::FocusHandle, bool)>,
+    menu: Option<dilla_desktop_ui::components::attachments::link_card::OnMenu>,
+    dismiss: Option<OnClick>,
+) -> (AnyElement, f32) {
     let f = face(p);
+    let (key, focus) = match row {
+        Some((key, handle, tab)) => (Some(key), Some((handle, tab))),
+        None => (None, None),
+    };
     link_card(LinkCard {
         id: id.into(),
         name: f.name.into(),
         host: f.host.into(),
         title: f.title.into(),
         description: f.description.into(),
-        image: picture(p),
+        image: picture_in(p, key),
         on_open: open_click(p.url.clone()),
         on_menu: menu,
         on_dismiss: dismiss.map(|d| (SharedString::from(t("previews.dismiss")), d)),
+        focus,
     })
 }
 
@@ -299,29 +418,52 @@ fn stack(cards: Vec<(AnyElement, f32)>) -> Option<(AnyElement, f32)> {
 /// asks nothing of the network: a receiver never fetches.
 pub fn message_cards(
     item: &dilla_client::state::TimelineItem,
-    _window: &Window,
-    _cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Option<(AnyElement, f32)> {
+    release_pictures(window, cx);
     if item.previews.is_empty() {
         return None;
     }
     let parsed = markdown::parse_cached(&item.body);
-    let cards = shown_previews(&parsed, &item.previews)
+    let shown = shown_previews(&parsed, &item.previews);
+    // Each card's focus handle is the row's, kept by the log's link state; a card is a tab stop only while the focus is
+    // in its row, as the body's links are (final fixes D9).
+    let ui = super::ui::handle(window, cx);
+    let (handles, tab) = match &ui {
+        Some(ui) => {
+            let handles = ui.update(cx, |u, cx| u.links.row_previews(&item.key, shown.len(), cx));
+            let tab = ui
+                .read(cx)
+                .row_focus
+                .get(&item.key)
+                .is_some_and(|h| h.contains_focused(window, cx));
+            (handles, tab)
+        }
+        None => ((0..shown.len()).map(|_| cx.focus_handle()).collect(), true),
+    };
+    let cards = shown
         .into_iter()
+        .zip(handles)
         .enumerate()
-        .map(|(i, p)| {
+        .map(|(i, (p, handle))| {
             // The log's state is found when the menu is asked for: the first frame of a log is drawn before it has one.
             let (row, url) = (item.key.clone(), p.url.clone());
             let menu: dilla_desktop_ui::components::attachments::link_card::OnMenu = Rc::new(
-                move |at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+                move |at: gpui::Point<gpui::Pixels>,
+                      keyboard: bool,
+                      window: &mut Window,
+                      cx: &mut App| {
                     if let Some(ui) = super::ui::handle(window, cx) {
-                        super::links::show_card_menu(&ui, &row, &url, at, cx);
+                        let back = keyboard.then_some(i);
+                        super::links::show_card_menu(&ui, &row, &url, at, back, cx);
                     }
                 },
             );
-            card_of(
+            card_in(
                 format!("link-preview-{}-{i}", item.key),
                 p,
+                Some((&item.key, handle, tab)),
                 Some(menu),
                 None,
             )
@@ -623,6 +765,62 @@ mod tests {
         let (el, h) = card_of("c".into(), &p, None, None);
         drop(el);
         assert!(h > 0.0);
+    }
+
+    /// Final fixes D10: GPUI keeps every picture it decoded until told to let go, so the card pictures are a bounded cache;
+    /// one pushed out of it leaves GPUI's cache (and its texture is handed to the sweep) at the next draw of cards.
+    #[gpui::test]
+    fn a_card_picture_pushed_out_lets_go_of_its_decode(cx: &mut gpui::TestAppContext) {
+        forget();
+        let window = cx.add_empty_window();
+        let mut p = card("https://a.example.com/x");
+        p.image = Some(jpeg(4, 1));
+        let first = picture(&p).expect("drawn");
+        window.update(|window, cx| {
+            first.clone().get_render_image(window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(
+                first.clone().get_render_image(window, cx).is_some(),
+                "decoded"
+            );
+            assert!(first.is_asset_cached(cx));
+            for n in 0..MAX_PICTURES {
+                p.image = Some(jpeg(5 + n as u32, 2));
+                assert!(picture(&p).is_some());
+            }
+            release_pictures(window, cx);
+            assert!(
+                !first.is_asset_cached(cx),
+                "GPUI let go of the first decode"
+            );
+            assert_eq!(PICTURES.with(|c| c.borrow().images.len()), MAX_PICTURES);
+        });
+        forget();
+    }
+
+    /// Final fixes D10: a message's card picture is hashed and its headers read once, not on every frame.
+    #[test]
+    fn a_message_s_picture_is_hashed_once() {
+        forget();
+        let mut p = card("https://a.example.com/x");
+        p.image = Some(jpeg(8, 3));
+        let before = HASHED.with(std::cell::Cell::get);
+        for _ in 0..5 {
+            assert!(picture_in(&p, Some("m1")).is_some());
+        }
+        assert_eq!(HASHED.with(std::cell::Cell::get), before + 1, "hashed once");
+        p.image = Some(jpeg_claiming(20_000, 20_000));
+        for _ in 0..3 {
+            assert!(picture_in(&p, Some("m2")).is_none());
+        }
+        assert_eq!(
+            HASHED.with(std::cell::Cell::get),
+            before + 1,
+            "a refused one is remembered without a hash"
+        );
+        forget();
     }
 
     #[test]

@@ -1278,6 +1278,42 @@ mod tests {
         }
     }
 
+    /// Final fixes D16: a press outside the open picker that puts the focus somewhere (the composer's field) leaves it
+    /// there; only a press that focuses nothing gives the focus back to the opener.
+    #[gpui::test]
+    fn a_press_outside_the_picker_keeps_the_focus_it_gave(cx: &mut TestAppContext) {
+        let general = ChannelId([2; 16]);
+        let mut s = base();
+        s.channels[0].group = ChannelGroupState::Active;
+        s.timelines.insert(
+            general,
+            Timeline {
+                channel_id: general,
+                group: ChannelGroupState::Active,
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let route = Route::Channel {
+            community: COMMUNITY,
+            channel: Some(general),
+        };
+        let (_app, shell, vcx) = open_app(cx, s, Some(route));
+        let button = vcx.debug_bounds("composer-emoji").expect("the button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("emoji-grid-search").is_some(), "open");
+        let field = vcx.debug_bounds("composer-field").expect("the field");
+        vcx.simulate_click(field.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("emoji-grid-search").is_none(), "closed");
+        let focus = shell.read_with(vcx, |s, cx| s.composer_focus(cx));
+        assert!(
+            vcx.update(|window, _| focus.is_focused(window)),
+            "the field the press focused keeps the focus"
+        );
+    }
+
     /// Final fixes D1: a viewer who opens Settings during a watched share no longer watches it: the set drops after the
     /// steady wait.
     #[gpui::test]

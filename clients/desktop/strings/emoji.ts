@@ -46,7 +46,6 @@ export const emoji = {
   'emoji.empty': 'This server has no custom emoji yet.',
   'emoji.add': 'Add emoji',
   'emoji.remove': 'Remove',
-  'emoji.removeLabel': 'Remove :{name}:',
   'emoji.removeConfirm': 'Remove :{name}:? Messages that use it will show its name instead.',
   'emoji.removeBusy': 'Removing...',
   // Said aloud when an add or a remove lands.
@@ -60,7 +59,6 @@ export const emoji = {
   'emoji.dialog.cancel': 'Cancel',
   'emoji.dialog.reading': 'Reading the image...',
   'emoji.dialog.preview': 'Preview at 20, 28 and 48 pixels',
-  'emoji.dialog.pickAnother': 'Choose another image',
   // The add's lines: what the picture, the name or the server refused.
   'emoji.error.badName': 'Use 2 to 32 letters, digits or underscores.',
   'emoji.error.taken': 'This server already has an emoji with that name.',

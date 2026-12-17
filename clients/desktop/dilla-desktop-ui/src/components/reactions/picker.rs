@@ -75,8 +75,11 @@ pub enum PickerEvent {
     Pick(PickerItem),
     /// The default skin tone changed (`None`: no tone).
     Tone(Option<Tone>),
-    /// Escape, or a press outside: the host closes the picker and gives the focus back to the opener.
+    /// Escape: the host closes the picker and gives the focus back to the opener.
     Close,
+    /// A press outside: the host closes the picker, and gives the focus back to the opener only if the press put it
+    /// nowhere else ([`EmojiPicker::holds_focus`]).
+    Outside,
 }
 
 /// The four places the keyboard can be, in Tab order.
@@ -109,6 +112,8 @@ pub struct PickerModel {
     tone_cursor: usize,
     hover: Option<usize>,
     scroll_to: Option<usize>,
+    /// The cell and the section a screen reader was last told of ([`Self::cursor_words`]); cleared off the grid.
+    said: Option<(usize, Option<SectionId>)>,
 }
 
 impl PickerModel {
@@ -126,6 +131,7 @@ impl PickerModel {
             tone_cursor: 0,
             hover: None,
             scroll_to: None,
+            said: None,
         };
         model.set_sections(sections);
         model
@@ -204,6 +210,12 @@ impl PickerModel {
     /// One key (a GPUI key name, no modifier) for the zone the cursor is in. A pick, a tone and Escape come back as events.
     pub fn key(&mut self, key: &str) -> Option<PickerEvent> {
         if key == "escape" {
+            // A search with text is cleared first; the next Escape closes.
+            if !self.query.is_empty() {
+                self.set_query("", &|_| Vec::new());
+                self.zone = Zone::Search;
+                return None;
+            }
             return Some(PickerEvent::Close);
         }
         match self.zone {
@@ -333,9 +345,28 @@ impl PickerModel {
         self.flat.get(self.hover.unwrap_or(self.cell))
     }
 
-    /// "{n} emoji", the count a screen reader hears after a search.
-    pub fn announce(&self) -> String {
-        format!("{} emoji", self.flat.len())
+    /// What a screen reader is told after a move, while the cursor is in the grid: the cell's name and `:shortcode:`, with
+    /// its section first when that changed. `None` when the cursor did not move to another cell (or is not in the grid).
+    pub fn cursor_words(&mut self, labels: &PickerLabels) -> Option<String> {
+        if self.zone != Zone::Grid {
+            self.said = None;
+            return None;
+        }
+        let item = self.flat.get(self.cell)?;
+        let section = self.current_section();
+        let before = self.said.replace((self.cell, section));
+        if before.is_some_and(|(cell, _)| cell == self.cell) {
+            return None;
+        }
+        let mut words = Vec::new();
+        if let Some(id) = section.filter(|s| before.is_none_or(|(_, b)| b != Some(*s))) {
+            words.push((labels.section)(id).to_string());
+        }
+        words.push(cell_name(item, labels).to_string());
+        if let Some(code) = cell_code(item) {
+            words.push(code);
+        }
+        Some(words.join(", "))
     }
 
     pub fn items(&self) -> &[PickerItem] {
@@ -432,6 +463,22 @@ impl PickerModel {
     }
 }
 
+/// A cell's accessible name: a Unicode emoji's name, "custom emoji {name}" for a custom one.
+fn cell_name(item: &PickerItem, labels: &PickerLabels) -> SharedString {
+    match item {
+        PickerItem::Unicode { name, .. } => name.clone(),
+        PickerItem::Custom { shown, .. } => (labels.custom)(shown),
+    }
+}
+
+/// A cell's `:shortcode:`, if it has one.
+fn cell_code(item: &PickerItem) -> Option<String> {
+    match item {
+        PickerItem::Unicode { shortcode, .. } => shortcode.as_ref().map(|c| format!(":{c}:")),
+        PickerItem::Custom { shown, .. } => Some(format!(":{shown}:")),
+    }
+}
+
 /// The rows of `len` cells from `start`, [`COLUMNS`] to a row.
 fn push_rows(rows: &mut Vec<Row>, start: usize, len: usize) {
     let mut at = 0;
@@ -485,6 +532,8 @@ pub struct PickerLabels {
     pub tone_name: Rc<dyn Fn(Option<Tone>) -> SharedString>,
     /// "{n} emoji", announced after a search.
     pub count: Rc<dyn Fn(usize) -> String>,
+    /// A custom cell's name, "custom emoji {name}".
+    pub custom: Rc<dyn Fn(&str) -> SharedString>,
 }
 
 /// The sections for a skin tone (the person's recent emoji, this server's custom emoji, the nine groups).
@@ -664,7 +713,15 @@ impl EmojiPicker {
     pub fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.model.focus_zone(forward);
         self.sync_focus(window, cx);
+        self.say_cursor(window, cx);
         cx.notify();
+    }
+
+    /// A screen reader hears the cell the cursor moved to (final fixes D8: the cells are not focusable nodes of their own).
+    fn say_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(words) = self.model.cursor_words(&self.labels) {
+            crate::a11y::announce(words, window, cx);
+        }
     }
 
     /// One key (a GPUI key name) for the zone the cursor is in.
@@ -680,6 +737,7 @@ impl EmojiPicker {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.sync_focus(window, cx);
+        self.say_cursor(window, cx);
         cx.notify();
     }
 
@@ -688,6 +746,12 @@ impl EmojiPicker {
         self.model.set_tone(tone);
         self.refresh(cx);
         cx.emit(PickerEvent::Tone(tone));
+    }
+
+    /// Whether the focus is in the picker (its search field or its panel).
+    pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.body.contains_focused(window, cx)
     }
 
     /// Puts the real focus where the cursor is: the search field, or the panel.
@@ -797,8 +861,8 @@ impl EmojiPicker {
                 name.clone(),
                 super::emoji_text(emoji.clone(), px(CELL_FONT)),
             ),
-            PickerItem::Custom { shown, picture, .. } => (
-                SharedString::from(format!(":{shown}:")),
+            PickerItem::Custom { picture, .. } => (
+                cell_name(&item, &self.labels),
                 custom_picture(
                     (SharedString::from(format!("{}-pic", self.id)), index).into(),
                     picture.as_ref(),
@@ -1183,7 +1247,7 @@ impl Render for EmojiPicker {
                 if opener.is_some_and(|b| b.contains(&event.position)) {
                     return;
                 }
-                outside.update(cx, |_, cx| cx.emit(PickerEvent::Close));
+                outside.update(cx, |_, cx| cx.emit(PickerEvent::Outside));
             })
             .on_key_down(cx.listener(|this, event, window, cx| this.on_key(event, window, cx)))
             .child(head)
@@ -1298,15 +1362,91 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(m.announce(), "12 emoji");
+        assert_eq!(m.items().len(), 12);
         m.set_query("heart", &search);
         let n = m.items().len();
         assert!(n > 5, "{n}");
-        assert_eq!(m.announce(), format!("{n} emoji"));
         // Enter in the search picks the best match.
         assert!(matches!(m.key("enter"), Some(PickerEvent::Pick(_))));
         m.set_query("", &search);
-        assert_eq!(m.announce(), "12 emoji");
+        assert_eq!(m.items().len(), 12);
+    }
+
+    /// Final fixes D16: Escape with text in the search clears the search first; the next Escape closes.
+    #[test]
+    fn escape_clears_the_search_before_it_closes() {
+        let mut m = model(12);
+        m.set_query("name 1", &|_| (0..3).map(unicode).collect());
+        assert_eq!(m.items().len(), 3);
+        m.focus_zone(false);
+        assert_eq!(m.key("escape"), None, "the first Escape clears the search");
+        assert_eq!(m.query(), "");
+        assert_eq!(m.items().len(), 12);
+        assert_eq!(m.zone(), Zone::Search);
+        assert_eq!(m.key("escape"), Some(PickerEvent::Close));
+    }
+
+    fn labels() -> PickerLabels {
+        PickerLabels {
+            label: "Pick".into(),
+            search: "Search".into(),
+            tone: "Tone".into(),
+            empty: "None".into(),
+            section: Rc::new(|id| format!("{id:?}").into()),
+            tone_name: Rc::new(|_| "tone".into()),
+            count: Rc::new(|n| format!("{n} emoji")),
+            custom: Rc::new(|name| format!("custom emoji {name}").into()),
+        }
+    }
+
+    /// Final fixes D8: every move of the cursor in the grid says the cell (its name and `:shortcode:`), and the section
+    /// when it changes; a custom cell is "custom emoji {name}".
+    #[test]
+    fn a_move_in_the_grid_says_the_cell() {
+        let custom = PickerItem::Custom {
+            id: [1; 16],
+            shown: "party".into(),
+            picture: None,
+        };
+        let coded = PickerItem::Unicode {
+            emoji: "e".into(),
+            name: "grinning face".into(),
+            shortcode: Some("grinning".into()),
+        };
+        let mut m = PickerModel::new(vec![
+            (SectionId::Custom, vec![custom]),
+            (
+                SectionId::Unicode(Category::Smileys),
+                vec![coded, unicode(1)],
+            ),
+        ]);
+        let l = labels();
+        assert_eq!(m.cursor_words(&l), None, "nothing in the search");
+        m.key("down");
+        assert_eq!(
+            m.cursor_words(&l).as_deref(),
+            Some("Custom, custom emoji party, :party:")
+        );
+        assert_eq!(m.cursor_words(&l), None, "said once");
+        m.key("down");
+        assert_eq!(
+            m.cursor_words(&l).as_deref(),
+            Some("Unicode(Smileys), grinning face, :grinning:")
+        );
+        m.key("right");
+        assert_eq!(
+            m.cursor_words(&l).as_deref(),
+            Some("name 1"),
+            "same section: the cell alone"
+        );
+        // Out of the grid and back: said again, with its section.
+        m.focus_zone(true);
+        assert_eq!(m.cursor_words(&l), None);
+        m.focus_zone(false);
+        assert_eq!(
+            m.cursor_words(&l).as_deref(),
+            Some("Unicode(Smileys), name 1")
+        );
     }
 
     #[test]

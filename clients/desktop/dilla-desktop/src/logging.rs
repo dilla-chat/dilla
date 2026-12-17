@@ -32,8 +32,9 @@ use log::{LevelFilter, Log, Metadata, Record};
 /// crate on again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
 pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error,pulseaudio=off";
 /// Crates capped at warn whatever the filter says: their info, debug and trace lines name the hosts and URLs they
-/// connect to, and the link-preview fetcher (dilla-client `features::preview`) connects to links people write.
-pub const HTTP_CRATES: [&str; 3] = ["reqwest", "hyper", "hyper_util"];
+/// connect to, and the link-preview fetcher (dilla-client `features::preview`) connects to links people write; rustls
+/// names the server it handshakes with.
+pub const HTTP_CRATES: [&str; 4] = ["reqwest", "hyper", "hyper_util", "rustls"];
 /// The file's size at which it is moved to `<name>.1` and a new one started.
 pub const ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 /// The log file's name in [`log_dir`].
@@ -926,7 +927,7 @@ mod tests {
         for spec in [
             None,
             Some("trace"),
-            Some("debug,reqwest=trace,hyper=trace,hyper_util=trace"),
+            Some("debug,reqwest=trace,hyper=trace,hyper_util=trace,rustls=trace"),
         ] {
             let f = Filter::from_env_value(spec);
             for target in [
@@ -935,6 +936,8 @@ mod tests {
                 "hyper",
                 "hyper::proto::h1",
                 "hyper_util::client::legacy",
+                "rustls",
+                "rustls::client::hs",
             ] {
                 assert!(
                     f.level_for(target) <= LevelFilter::Warn,

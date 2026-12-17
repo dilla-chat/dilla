@@ -631,6 +631,7 @@ pub fn mention_options(
 }
 
 /// A body as the edit field shows it: each token as the `@name` (or `#name`) that encodes back to it (`editableText`).
+#[cfg(test)]
 pub fn editable_text(
     body: &str,
     members: &[Member],
@@ -638,38 +639,76 @@ pub fn editable_text(
     roles: &[RoleInfo],
     channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    split_mentions(body)
-        .into_iter()
-        .map(|part| match part {
-            Part::Text(t) => t,
-            // A channel the editor may see is its name; any other keeps its token, so a save drops nothing.
-            Part::Channel(id) => {
-                channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}"))
-            }
-            // An emoji keeps its token, so a save drops nothing.
-            Part::Emoji { name, id } => format!("<:{name}:{id}>"),
-            Part::Mention(target) if target == "everyone" || target == "here" => {
-                format!("@{target}")
-            }
-            Part::Mention(target) => {
-                if let Some(m) = members
-                    .iter()
-                    .find(|m| m.user_id.hex() == target && !m.username.is_empty())
-                {
-                    return format!("@{}", m.username);
+    editable_text_with_emoji(body, members, self_user, roles, channel).0
+}
+
+/// A custom emoji the edit field shows as `:name:`: where its `:` stands (in characters), its name and its id.
+pub type EditEmoji = (usize, String, [u8; 16]);
+
+/// [`editable_text`], with each custom emoji token shown as `:name:` (as the composer shows one) and where those stand, so
+/// the editor binds them and a save sends each back as its token.
+pub fn editable_text_with_emoji(
+    body: &str,
+    members: &[Member],
+    self_user: Option<(&str, &str)>,
+    roles: &[RoleInfo],
+    channel: &dyn Fn(&str) -> Option<String>,
+) -> (String, Vec<EditEmoji>) {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = 0;
+    let mut emoji = Vec::new();
+    for part in split_mentions(body) {
+        let piece = match part {
+            Part::Emoji { name, id } => match unhex16(&id) {
+                Some(raw) => {
+                    emoji.push((chars, name.clone(), raw));
+                    format!(":{name}:")
                 }
-                if let Some((id, name)) = self_user
-                    && id == target
-                {
-                    return format!("@{name}");
-                }
-                if let Some(r) = roles.iter().find(|r| r.id == target) {
-                    return format!("@{}", role_handle(&r.name));
-                }
-                format!("<@{target}>")
+                // Not an id: the token stays, so a save drops nothing.
+                None => format!("<:{name}:{id}>"),
+            },
+            other => editable_part(other, members, self_user, roles, channel),
+        };
+        chars += piece.chars().count();
+        out.push_str(&piece);
+    }
+    (out, emoji)
+}
+
+/// One part of a body as the edit field shows it (but a custom emoji, which [`editable_text_with_emoji`] shows).
+fn editable_part(
+    part: Part,
+    members: &[Member],
+    self_user: Option<(&str, &str)>,
+    roles: &[RoleInfo],
+    channel: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    match part {
+        Part::Text(text) => text,
+        // A channel the editor may see is its name; any other keeps its token, so a save drops nothing.
+        Part::Channel(id) => channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}")),
+        Part::Emoji { name, id } => format!("<:{name}:{id}>"),
+        Part::Mention(target) if target == "everyone" || target == "here" => {
+            format!("@{target}")
+        }
+        Part::Mention(target) => {
+            if let Some(m) = members
+                .iter()
+                .find(|m| m.user_id.hex() == target && !m.username.is_empty())
+            {
+                return format!("@{}", m.username);
             }
-        })
-        .collect()
+            if let Some((id, name)) = self_user
+                && id == target
+            {
+                return format!("@{name}");
+            }
+            if let Some(r) = roles.iter().find(|r| r.id == target) {
+                return format!("@{}", role_handle(&r.name));
+            }
+            format!("<@{target}>")
+        }
+    }
 }
 
 /// The one place a message's text becomes a preview line: the inbox row, the reply quote, a search hit, the reminder

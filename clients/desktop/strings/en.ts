@@ -817,7 +817,7 @@ export const en = {
   'settings.voice.testFailed': 'The microphone test could not start.',
   'settings.voice.level': 'Input level',
   'settings.notify.sounds': 'Sounds',
-  'settings.sound.voice': 'Join and leave sounds',
+  'settings.sound.voice': 'Call sounds',
   'settings.sound.ring': 'Ring for calls',
   'keyboard.mute': 'Control/⌘+Shift+M',
   'keyboard.deafen': 'Control/⌘+Shift+D',

@@ -294,6 +294,7 @@ impl FrameFeed {
             s.followed.clear();
             s.sampled_at = None;
             s.own_height = None;
+            s.own_options = None;
         }
         self.badges_moved();
         self.bump();
@@ -1033,6 +1034,35 @@ mod tests {
         assert_eq!(feed.own_badge().and_then(|b| b.setting), Some(q(1600, 30)));
         feed.set_local(&LocalVideos::new());
         assert_eq!(feed.own_badge(), None, "the share stopped");
+    }
+
+    /// Final fixes D15: a cleared feed (the call ended, a sign-out) forgets the own share's setting and which shares read
+    /// lower, so the next share starts from nothing.
+    #[test]
+    fn a_clear_forgets_the_own_setting_and_the_lowered() {
+        use dilla_media::{ShareOptions, ShareResolution};
+        let feed = FrameFeed::inline();
+        let options = ShareOptions {
+            resolution: ShareResolution::P1080,
+            fps: 60,
+        };
+        feed.set_own_setting(options);
+        let t0 = Instant::now();
+        feed.set_share_setting(&key(), Some(q(1080, 60)));
+        feed.set_remote_at(&[(key(), sized(0, 1080))].into_iter().collect(), t0);
+        feed_for(&feed, &key(), t0, Duration::ZERO, 2, 60, 1080, 0);
+        for tenth in 21..=70u64 {
+            feed.tick_at(t0 + Duration::from_millis(tenth * 100));
+        }
+        assert!(
+            !feed.lock().lowered.is_empty(),
+            "the stalled share reads lower"
+        );
+        feed.clear();
+        assert!(feed.lock().own_options.is_none(), "the own setting went");
+        assert!(feed.lock().lowered.is_empty(), "the lowered went");
+        feed.set_local(&[(ShareKind::Screen, sized(1, 1080))].into_iter().collect());
+        assert_eq!(feed.own_badge().and_then(|b| b.setting), None);
     }
 
     /// Review of Task 1, item 1: a share that stops sending frames while it stays published reads lower within about

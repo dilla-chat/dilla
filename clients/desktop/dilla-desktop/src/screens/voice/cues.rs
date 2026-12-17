@@ -7,7 +7,7 @@
 //! - A tick plays when another person's device joins or leaves, and when this device joins or leaves a call (T16: a
 //!   move plays the join only, a resumed connection plays nothing). The own account's other devices never tick (R2),
 //!   nor does the Bot.
-//! - Nothing plays while deafened or with the "Join and leave sounds" switch off; the baseline still moves on, so a
+//! - Nothing plays while deafened or with the "Call sounds" switch off; the baseline still moves on, so a
 //!   change made meanwhile does not tick later.
 //! - One change plays at most one join tick and one leave tick, however many devices it moves.
 //! - A device that stays in the call and starts or stops sharing its screen or its camera plays `ShareOn`, `ShareOff`,
@@ -46,7 +46,7 @@ pub struct CueState {
 }
 
 /// The ticks a new `voice` slice plays, given what `prev` saw last (updated here). `me` is the own account, `sounds_on`
-/// the "Join and leave sounds" switch and `deafened` the own deafen.
+/// the "Call sounds" switch and `deafened` the own deafen.
 pub fn voice_cues(
     prev: &mut CueState,
     voice: &VoiceState,

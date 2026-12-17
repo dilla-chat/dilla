@@ -49,6 +49,8 @@ pub struct LinkMenu {
     at: Point<Pixels>,
     /// Opened from the keyboard: closing it gives the focus back to the link.
     keyboard: bool,
+    /// A link preview card's menu opened from the keyboard: the card's place among the row's cards.
+    preview: Option<usize>,
 }
 
 /// One scrolling table's keyboard state: its focus stop, its scroll position, and the link last scrolled into view.
@@ -76,6 +78,8 @@ pub struct LinkUi {
     spoilers: HashMap<String, Vec<FocusHandle>>,
     /// Each row's author name's focus handle (a message group's header is one tab stop), by the row's key.
     authors: HashMap<String, FocusHandle>,
+    /// Each row's link preview cards' focus handles, in the order they are drawn, by the row's key.
+    previews: HashMap<String, Vec<FocusHandle>>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -90,6 +94,7 @@ impl LinkUi {
         self.tables.retain(|k, _| order.contains(k));
         self.spoilers.retain(|k, _| order.contains(k));
         self.authors.retain(|k, _| order.contains(k));
+        self.previews.retain(|k, _| order.contains(k));
         if self.menu.as_ref().is_some_and(|m| !order.contains(&m.row)) {
             self.menu = None;
         }
@@ -122,6 +127,15 @@ impl LinkUi {
             .entry(row.to_owned())
             .or_insert_with(|| cx.focus_handle())
             .clone()
+    }
+
+    /// Row `row` draws `n` link preview cards: their focus handles (made on first use).
+    pub(crate) fn row_previews(&mut self, row: &str, n: usize, cx: &mut App) -> Vec<FocusHandle> {
+        let handles = self.previews.entry(row.to_owned()).or_default();
+        while handles.len() < n {
+            handles.push(cx.focus_handle());
+        }
+        handles[..n].to_vec()
     }
 
     /// Row `row`'s author name holds the focus.
@@ -1128,6 +1142,7 @@ fn show_menu(
             href: href.clone(),
             at,
             keyboard,
+            preview: None,
         });
         cx.notify();
     });
@@ -1136,13 +1151,15 @@ fn show_menu(
 /// The `link` of a menu that belongs to a link preview card: no link of the body is behind it.
 const CARD: usize = usize::MAX;
 
-/// A link preview card's right-click menu (Open link, Copy link) for row `row`: the link menu with no link of the body
-/// behind it, so it takes no keyboard return.
+/// A link preview card's menu (Open link, Copy link) for row `row`: the link menu with no link of the body behind it.
+/// `keyboard` is the card's place among the row's cards when Shift+F10 or the Menu key opened it: closing it gives the
+/// focus back to that card.
 pub fn show_card_menu(
     ui: &Entity<MessageUi>,
     row: &str,
     url: &str,
     at: Point<Pixels>,
+    keyboard: Option<usize>,
     cx: &mut App,
 ) {
     show_menu(
@@ -1151,9 +1168,14 @@ pub fn show_card_menu(
         CARD,
         &SharedString::from(url.to_owned()),
         at,
-        false,
+        keyboard.is_some(),
         cx,
     );
+    ui.update(cx, |u, _| {
+        if let Some(m) = u.links.menu.as_mut() {
+            m.preview = keyboard;
+        }
+    });
 }
 
 fn close_menu(ui: &Entity<MessageUi>, cx: &mut App) {
@@ -1170,7 +1192,10 @@ pub fn menu(ui: &Entity<MessageUi>, row: &str, cx: &App) -> Option<AnyElement> {
     let menu = links.menu.clone().filter(|m| m.row == row)?;
     let back = menu
         .keyboard
-        .then(|| links.focus.get(row).and_then(|h| h.get(menu.link)).cloned())
+        .then(|| match menu.preview {
+            Some(card) => links.previews.get(row).and_then(|h| h.get(card)).cloned(),
+            None => links.focus.get(row).and_then(|h| h.get(menu.link)).cloned(),
+        })
         .flatten();
     let items = vec![
         MenuItem::new(OPEN, t("messages.link.open")),
@@ -1323,6 +1348,7 @@ mod tests {
                     href: "https://a.example/".into(),
                     at: Point::default(),
                     keyboard: false,
+                    preview: None,
                 })
             };
             let mut links = LinkUi {

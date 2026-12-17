@@ -23,8 +23,8 @@ use zeroize::Zeroizing;
 
 use super::markdown::Body;
 use super::mentions::{
-    MentionMember, MentionRole, channel_links, edit_roles, editable_text, encode_channels,
-    encode_mentions, mention_roles,
+    MentionMember, MentionRole, channel_links, edit_roles, editable_text_with_emoji,
+    encode_channels, encode_mentions, mention_roles,
 };
 use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
@@ -53,6 +53,9 @@ pub struct Editing {
     body: String,
     roles: Vec<MentionRole>,
     broadcast: bool,
+    /// The message's custom emoji, shown as `:name:` and bound where they stand, so a save sends each back as its token
+    /// and a `:name:` typed in the edit stays text (the composer's rule).
+    picks: super::shortcodes::EmojiPicks,
     _subscription: Subscription,
 }
 
@@ -101,8 +104,9 @@ impl Editing {
             }
             None => (self.broadcast, self.roles.clone(), Vec::new()),
         };
+        let value = self.input.read(cx).value();
         let text = encode_mentions(
-            &self.input.read(cx).value(),
+            &super::shortcodes::encode_emoji(&value, &self.picks),
             &self.members,
             broadcast,
             &roles,
@@ -808,7 +812,7 @@ impl MessageUi {
         // unknown) and with the offered roles plus every role the message already names (`editRoles`).
         let (_, all_roles) = crate::screens::composer::mention_rights(state, Some(channel));
         let self_user = state.account.user_id.map(|u| u.hex());
-        let text = editable_text(
+        let (text, emoji) = editable_text_with_emoji(
             &item.body,
             members,
             self_user
@@ -825,6 +829,12 @@ impl MessageUi {
         );
         let usernames: Vec<&str> = members.iter().map(|m| m.username.as_str()).collect();
         let (broadcast, roles) = edit_rights(state, channel, &item.body, &usernames);
+        let mut picks = super::shortcodes::EmojiPicks::default();
+        picks.sync(&text);
+        for (at, name, id) in emoji {
+            let end = at + name.chars().count() + 2;
+            picks.bind(&name, &name, id, (at, end));
+        }
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         input.update(cx, |s, cx| s.set_value(text, window, cx));
         let focus = input.read(cx).focus_handle(cx);
@@ -853,6 +863,7 @@ impl MessageUi {
             body: item.body.clone(),
             roles,
             broadcast,
+            picks,
             _subscription: sub,
         });
         cx.notify();
@@ -866,7 +877,14 @@ impl MessageUi {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                // The edit moves or drops the emoji it passed or touched.
+                let value = input.read(cx).value().to_string();
+                if let Some(e) = self.editing.as_mut() {
+                    e.picks.changed(&value);
+                }
+                cx.notify()
+            }
             InputEvent::PressEnter { shift: false, .. } => {
                 // Enter during an IME composition confirms it and never saves (the web's `isComposing`).
                 let composing = input
@@ -1540,6 +1558,47 @@ mod trust_tests {
                 ui.ctx = Some(open.clone());
                 ui.save_edit(cx);
                 assert!(ui.editing.is_none(), "the open DM saves");
+            });
+        });
+    }
+
+    /// Final fixes D16: the edit field shows a custom emoji as `:name:`, not its raw token, and a save sends the token
+    /// back; a `:name:` typed in the edit stays text.
+    #[gpui::test]
+    fn an_edit_shows_an_emoji_by_name_and_saves_its_token(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        let (open, mut item) = dm(false);
+        let id = "5a".repeat(16);
+        item.body = format!("hi <:party:{id}> there");
+        window.update(|window, cx| {
+            let ui = ui_for_test(window.window_handle().window_id(), cx);
+            ui.update(cx, |ui, cx| {
+                ui.ctx = Some(open.clone());
+                ui.begin_edit(&open, &item, window, cx);
+                let e = ui.editing.as_ref().expect("the editor opened");
+                assert_eq!(e.input.read(cx).value().as_ref(), "hi :party: there");
+                assert_eq!(e.encoded(cx), item.body, "the save sends the token back");
+            });
+            let input = ui.read(cx).editing.as_ref().unwrap().input.clone();
+            input.update(cx, |s, cx| {
+                s.set_value("hi :party: there :party:", window, cx)
+            });
+            ui.update(cx, |ui, cx| {
+                let value = ui
+                    .editing
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .read(cx)
+                    .value()
+                    .to_string();
+                ui.editing.as_mut().unwrap().picks.changed(&value);
+                assert_eq!(
+                    ui.editing.as_ref().unwrap().encoded(cx),
+                    format!("hi <:party:{id}> there :party:"),
+                    "only the message's own emoji is a token"
+                );
             });
         });
     }
