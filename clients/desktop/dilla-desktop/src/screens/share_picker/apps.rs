@@ -38,6 +38,27 @@ pub fn set_window_sound(f: WindowSound, cx: &mut App) {
     cx.default_global::<AppChoosers>().window_sound = Some(f);
 }
 
+/// A drawn fixture's system: one application plays (Firefox, which "Your share"'s golden shows) and no shared window has
+/// a known owner, whatever the host runs. The
+/// automation build installs it before a fixture's first frame, so a golden never lists the machine's own applications
+/// (a game's sound on a developer's PipeWire). Whether "All apps" exists stays the platform's own, fixed answer.
+pub fn set_fixture_system(cx: &mut App) {
+    set_lister(
+        std::sync::Arc::new(|| {
+            Ok(vec![AppSource {
+                serial: 4020,
+                pid: 402,
+                label: "Firefox".to_owned(),
+            }])
+        }),
+        cx,
+    );
+    set_window_sound(
+        std::sync::Arc::new(|_| Err(NoWindowSound::OwnerUnknown)),
+        cx,
+    );
+}
+
 /// The lookup of a shared window's application (Task 44): the tests' fake when one is set, else the real one; `None`
 /// where application audio does not exist.
 pub fn window_sound(cx: &App) -> Option<WindowSound> {
@@ -103,4 +124,33 @@ pub fn available(cx: &App) -> bool {
 /// (`dilla_media::app_audio::supported`, a version check read once: no permission is asked, nothing is listed).
 pub fn available_now() -> bool {
     dilla_media::app_audio::supported()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_fixture_never_lists_the_hosts_applications(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            // The host's own list, as a game's sound would make it.
+            set_lister(
+                std::sync::Arc::new(|| {
+                    Ok(vec![AppSource {
+                        serial: 10,
+                        pid: 1,
+                        label: "PathOfExileSteam.exe".to_owned(),
+                    }])
+                }),
+                cx,
+            );
+            assert_eq!(lister(cx)().len(), 1);
+            set_fixture_system(cx);
+            let found = lister(cx)();
+            let names: Vec<_> = found.iter().map(|a| a.label.as_str()).collect();
+            assert_eq!(names, ["Firefox"], "the fixture lists its own application");
+            assert!(available(cx));
+        });
+    }
 }

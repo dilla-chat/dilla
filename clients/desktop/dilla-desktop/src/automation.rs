@@ -806,6 +806,10 @@ impl Session {
                 // between two of the driver's frames (`motion::HeldStill`).
                 cx.update(crate::motion::hold_still);
                 let launch = *launch;
+                // A drawn fixture never reads this machine's application audio (see `apps::set_fixture_system`).
+                if launch.fixture.is_some() {
+                    cx.update(crate::screens::share_picker::apps::set_fixture_system);
+                }
                 let line = launch.fixture.as_ref().map(crate::fixture::Fixture::line);
                 let window = cx
                     .update(|cx| crate::open_main_window_with(cx, launch))
