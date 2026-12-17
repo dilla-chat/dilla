@@ -1231,6 +1231,7 @@ mod spoilers {
             vcx.run_until_parked();
         }
         let clip = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
-        assert_eq!(clip.as_deref(), Some("keep ||the secret|| safe"));
+        // Hidden until revealed (Jonas, 2026-12-17): a spoiler the pane has not revealed copies as the word, in its markers.
+        assert_eq!(clip.as_deref(), Some("keep ||spoiler|| safe"));
     }
 }

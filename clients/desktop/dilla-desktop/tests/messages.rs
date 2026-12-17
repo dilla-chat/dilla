@@ -1517,8 +1517,16 @@ mod link_preview_automation {
             .cloned()
             .expect("the card is a Link node");
         assert_eq!(name, "Link preview: A title, example.com");
+        // The log is one Tab stop that enters at its current row (the newest, m5). A click on m1's text, left of its
+        // address, makes m1 the current row, and Tab then goes through m1's own stops.
+        let link = bounds(vcx, "message-link-m1-0-0").expect("m1's address");
+        let advance = f32::from(link.size.width) / url.len() as f32;
+        click(
+            vcx,
+            gpui::point(link.origin.x - gpui::px(2.5 * advance), link.center().y),
+        );
         let mut reached = false;
-        for _ in 0..60 {
+        for _ in 0..12 {
             vcx.simulate_keystrokes("tab");
             if links_and_focus(vcx).0 == id {
                 reached = true;
