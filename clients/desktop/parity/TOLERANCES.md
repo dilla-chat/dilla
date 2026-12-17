@@ -68,6 +68,10 @@ sequence into zero-advance glyphs before the one that draws it, which the text p
 person; `a_zero_advance_glyph_shows_with_the_glyph_its_cluster_ends`), and text of two sizes centred on one row sat
 more than 2 px apart, so the macOS text rule groups boxes into rows within 4 px (Linux keeps 2 px;
 `another_os_reads_a_row_of_two_sizes_as_one_row`).
+With the emoji read whole, `native/reactions-emoji-grid-b` (the picker's full grid, wire 10's emoji set) reached its
+pixel gate on macOS and scored 1.1925 % (run 50063196880). It gets a whole-frame limit of 2.39 %, twice that: over the
+1.78 % fallback-font defect, so on that one screen the whole-frame gate cannot catch a fallback font on macOS; the text
+sidecar and the glyph-presence gate still do (controller ruling, alpha.42).
 
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the

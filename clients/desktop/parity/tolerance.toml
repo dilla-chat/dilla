@@ -80,6 +80,11 @@ colour_max_pct = 0.64
 # (run 50041989052); the limit is twice that, under the 1.78 % fallback-font defect but by less than the 2x margin.
 [macos_screens."native/reactions-picker-search"]
 max_pct = 1.64
+# The picker's full grid (wire 10's emoji set, alpha.42): honest whole-frame score 1.1925 % on macos-15 (run 50063196880,
+# once the text probe read its ZWJ sequences). Twice that is over the 1.78 % fallback-font defect: on this screen the
+# whole-frame gate cannot catch a fallback font on macOS; the text sidecar and the glyph-presence gate still do.
+[macos_screens."native/reactions-emoji-grid-b"]
+max_pct = 2.39
 # GPUI-only golden (made on Linux) of the soundboard with a long sound name hovered and at rest (alpha.39, two tiles to a
 # row): the tile glyphs and the ellipsis, which Metal rasterises otherwise than the Linux renderer. Honest colour score
 # 0.3042 % on macos-15 (run 49345319598, PR #265); the limit is twice that.
