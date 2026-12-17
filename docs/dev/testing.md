@@ -52,6 +52,24 @@ release and sign builds do not: they stay clean and `--locked`.
 The Linux dependency step in desktop-gpui CI bounds its apt fetch (`DILLA_APT_FETCH_TIMEOUT=600`, with retries;
 `scripts/ci-apt-install.sh`). The release and proof installs have no bound.
 
+## Keeping target/ small
+
+Run cargo as `npm run cargo -- <args>` (for example `npm run cargo -- test --locked -p dilla-core`). It runs `cargo` as
+it is, passes the exit code through, then sweeps `target/` and applies the cap, and prints one `target sweep+cap` line. If you
+run plain cargo instead, run `npm run target:cap` afterwards. ci:local sweeps by itself, when a job that ran cargo finishes
+and no other job is inside cargo.
+
+- The sweep removes only superseded output: `target/debug/incremental`, and in `target/debug/deps` an older hash of a
+  test or bin executable, its `.d` file, or a workspace crate's rlib/rmeta when a newer one exists. The newest of every
+  stem stays. After the sweep the cap applies (`DILLA_TARGET_CAP_GB`, default 120; 0 turns both off), oldest first.
+- Pinned, never swept or capped, so a sweep never makes you rebuild native code: every `target/*/build/<crate>-<hash>/`
+  dir; the deps artifacts of webrtc-sys, livekit*, libwebrtc, opus*, ring, aws-lc*, openssl*, libyuv* and deepfilter*,
+  and of any crate whose `build/` output is over 100 MB; `target/ci-local` and `target/release`.
+- Neither runs while a cargo or rustc is building under the repo.
+- The disk is btrfs with zstd compression, so file sizes (st_blocks) overstate the real disk use by about 3x. The cap
+  compares those logical bytes, and the log line says so.
+- For agents: build with `npm run cargo -- <args>`, or run `npm run target:cap` after plain cargo; never `cargo clean`.
+
 ## A red nightly
 
 A red nightly is loud and blocks releases until it is green again. The `nightly-report` job
