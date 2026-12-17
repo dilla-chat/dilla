@@ -675,6 +675,12 @@ impl ShellView {
     /// Goes to `route`: a channel route selects its channel (and server), a direct-message route only marks the `@` tile
     /// (the DM list and conversations are the DM area's), and every route is an entry of the history.
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        // Settings are the app's host over the shell, not a place in its history: the app's Close never takes an
+        // entry off, so a pushed one would leave the shell on a route with no channel (no member list).
+        if matches!(route, Route::Settings(_) | Route::ServerSettings { .. }) {
+            cx.emit(OpenSettings(route));
+            return;
+        }
         self.history.push(route.clone());
         self.apply(&route, cx);
     }
@@ -4172,9 +4178,48 @@ mod tests {
             assert_eq!(s.forward(cx), Some(at(3)));
             assert_eq!(s.channel, Some(ChannelId([3; 16])));
             s.navigate(Route::Settings(None), cx);
-            assert_eq!(s.route(), &Route::Settings(None));
-            assert_eq!(s.back(cx), Some(at(3)));
+            assert_eq!(s.route(), &at(3), "settings are no history entry");
+            assert_eq!(s.back(cx), Some(at(2)));
+            assert_eq!(s.forward(cx), Some(at(3)));
         });
+    }
+
+    /// Jonas 2026-12-17: a visit to Settings left the shell on `Route::Settings`, so the member list was gone. Settings
+    /// are asked of the app (`OpenSettings`); the route stays the channel and Back/Forward never re-open them.
+    #[gpui::test]
+    fn a_visit_to_settings_leaves_the_channel_the_route(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let state = world();
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(state, None, None, Clock::Fixed { now: 0, utc: true }, window, cx)
+        });
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&shell, move |_, e: &OpenSettings, _| log.borrow_mut().push(e.0.clone()))
+                .detach();
+        });
+        vcx.run_until_parked();
+        let at = shell.read_with(vcx, |s, _| s.route().clone());
+        assert!(matches!(at, Route::Channel { channel: Some(_), .. }));
+        let server = Route::ServerSettings {
+            community: CommunityId([1; 16]),
+            section: None,
+        };
+        shell.update(vcx, |s, cx| {
+            s.navigate(Route::Settings(None), cx);
+            s.navigate(server.clone(), cx);
+            assert_eq!(s.route(), &at, "settings are the app's, not a shell route");
+            let _ = s.back(cx);
+            let _ = s.forward(cx);
+            assert_eq!(s.route(), &at);
+        });
+        assert_eq!(*asked.borrow(), vec![Route::Settings(None), server]);
+        let drawn = vcx.update(|window, cx| {
+            let route = shell.read(cx).route().clone();
+            crate::slots::aside(&route, window, cx).is_some()
+        });
+        assert!(drawn, "the member list is still drawn");
     }
 
     /// The docs-shot run (polish 1 Task 16): the composer said "Message #Lounge" under #general's header. A channel picked
@@ -4264,6 +4309,12 @@ mod tests {
             )
             .with_controls(true)
         });
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&shell, move |_, e: &OpenSettings, _| log.borrow_mut().push(e.0.clone()))
+                .detach();
+        });
         let width = vcx.update(|window, _| f32::from(window.viewport_size().width));
         // The settings button is the fourth from the right: settings, minimise, maximise, close (28 wide, 8 apart, 12
         // from the edge); the bar is 44 high.
@@ -4272,6 +4323,6 @@ mod tests {
             gpui::point(Pixels::from(x), Pixels::from(22.0f32)),
             gpui::Modifiers::none(),
         );
-        shell.read_with(vcx, |s, _| assert_eq!(s.route(), &Route::Settings(None)));
+        assert_eq!(*asked.borrow(), vec![Route::Settings(None)]);
     }
 }
