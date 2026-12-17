@@ -15,8 +15,9 @@ pub enum TextRule {
 /// Rows are tops within this many logical px of the row's first box.
 const ROW_TOLERANCE: f32 = 2.0;
 
-/// [`TextRule::WholeLines`]: boxes are one row when their tops are within this many logical px. Another OS's fonts set
-/// text of two sizes centred on one row (a "LIVE" pill beside a small mono caption) further apart than Linux's 2 px.
+/// [`TextRule::WholeLines`] also reads boxes as one row when their tops are within this many logical px: another OS's
+/// fonts set text of two sizes centred on one row (a "LIVE" pill beside a small mono caption) further apart than Linux's
+/// 2 px. It is a second reading, not a replacement: boxes of two columns 2 to 4 px apart keep the golden's 2 px order.
 const OTHER_OS_ROW_TOLERANCE: f32 = 4.0;
 
 /// A tab, backslash or line break in a string would break the sidecar's one-line, tab-joined shape.
@@ -237,23 +238,22 @@ pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String
 }
 
 /// Compares the golden's sidecar `expected` with the strings `drawn`. The `Err` holds a unified line diff of the
-/// golden against the drawn sidecar.
+/// golden against the drawn sidecar. [`TextRule::WholeLines`] passes when either row reading matches: Linux's 2 px or
+/// [`OTHER_OS_ROW_TOLERANCE`].
 pub fn compare_text(expected: &str, drawn: &[TextLine], rule: TextRule) -> Result<(), String> {
-    let actual = match rule {
-        TextRule::Exact => sidecar_of(drawn),
-        TextRule::WholeLines => sidecar_rows(drawn, OTHER_OS_ROW_TOLERANCE),
-    };
     let want: Vec<&str> = expected.lines().collect();
-    let got: Vec<&str> = actual.lines().collect();
-    let same = match rule {
-        TextRule::Exact => {
-            want.len() == got.len() && want.iter().zip(&got).all(|(e, d)| exact_line_matches(e, d))
-        }
-        TextRule::WholeLines => {
-            want.len() == got.len() && want.iter().zip(&got).all(|(e, d)| whole_line_matches(e, d))
-        }
+    let matches = |actual: &str| {
+        let got: Vec<&str> = actual.lines().collect();
+        want.len() == got.len()
+            && want.iter().zip(&got).all(|(e, d)| match rule {
+                TextRule::Exact => exact_line_matches(e, d),
+                TextRule::WholeLines => whole_line_matches(e, d),
+            })
     };
-    if same {
+    let actual = sidecar_of(drawn);
+    if matches(&actual)
+        || (rule == TextRule::WholeLines && matches(&sidecar_rows(drawn, OTHER_OS_ROW_TOLERANCE)))
+    {
         return Ok(());
     }
     let diff = similar::TextDiff::from_lines(expected, actual.as_str());
@@ -303,6 +303,18 @@ mod tests {
         let rows = [at(50.0, 100.0, 1, "above"), at(0.0, 116.0, 2, "below")];
         compare_text("below\nabove\n", &rows, TextRule::WholeLines)
             .expect_err("rows a line apart are two rows");
+        // Two columns 3 px apart whose golden (Linux, 2 px) lists the higher one first keep passing (the Privacy
+        // section's intro beside the "Profile" nav item, with DejaVu Sans the only font).
+        let columns = [
+            at(0.0, 103.0, 1, "Profile"),
+            at(250.0, 100.0, 2, "People you share"),
+        ];
+        compare_text(
+            "People you share\nProfile\n",
+            &columns,
+            TextRule::WholeLines,
+        )
+        .expect("the 2 px reading matches");
     }
 
     #[test]
