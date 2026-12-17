@@ -116,10 +116,28 @@ fn the_glue_refuses_a_peer_connection_without_a_hook_and_any_content_bearing_pas
 
         testing::release(audio);
         testing::release(video);
-        let seen = SEEN.lock().unwrap();
-        let seen = seen.as_ref().unwrap();
-        assert!(seen.attached.contains(&audio) && seen.detached.contains(&audio));
-        assert!(seen.attached.contains(&video) && seen.detached.contains(&video));
+        // A transformer reports its end from its destructor, which runs on whichever thread drops the last
+        // reference: the hold timer (`dilla-hold-tick`) holds one while it retries held frames, so the end can
+        // arrive just after `release` returns (seen on Windows CI). Wait for it, with a deadline.
+        let reported = |h: u64| {
+            let seen = SEEN.lock().unwrap();
+            let seen = seen.as_ref().unwrap();
+            (seen.attached.contains(&h), seen.detached.contains(&h))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !(reported(audio).1 && reported(video).1) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            reported(audio),
+            (true, true),
+            "audio attached and ended, send={send}"
+        );
+        assert_eq!(
+            reported(video),
+            (true, true),
+            "video attached and ended, send={send}"
+        );
     }
     // Four refused passes per direction: the Opus frame with content, the empty RED frame and both
     // video frames.
