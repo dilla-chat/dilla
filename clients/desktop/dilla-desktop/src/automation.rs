@@ -392,6 +392,18 @@ fn glyph_shown(x0: f32, x1: f32, y0: f32, y1: f32, clip: Bounds<Pixels>, covers:
     vertical / h >= HALF && horizontal / w >= HALF
 }
 
+/// Each glyph's `shown` with a zero-advance glyph taking its next glyph's answer: it is part of the cluster that glyph ends
+/// (CoreText shapes an emoji ZWJ sequence such as a couple with a heart into zero-advance glyphs before the one that draws
+/// it). A zero-advance glyph at the row's end keeps its own answer.
+fn cluster_shown(glyphs: &[GlyphBox], mut shown: Vec<bool>) -> Vec<bool> {
+    for i in (0..shown.len().saturating_sub(1)).rev() {
+        if glyphs[i].x1 <= glyphs[i].x0 {
+            shown[i] = shown[i + 1];
+        }
+    }
+    shown
+}
+
 /// The text lines `window` painted in its latest frame that show: reported by [`text_probe`], [`gpui_text_probe`] and the
 /// typed-text probes.
 ///
@@ -433,11 +445,13 @@ pub fn text_lines(window: WindowId) -> Vec<TextLine> {
             .map(|(c, _)| *c)
             .collect();
         let (y0, y1) = (f32::from(r.bounds.top()), f32::from(r.bounds.bottom()));
-        let shown: Vec<bool> = r
-            .glyphs
-            .iter()
-            .map(|g| glyph_shown(g.x0, g.x1, y0, y1, r.clip, &later))
-            .collect();
+        let shown = cluster_shown(
+            &r.glyphs,
+            r.glyphs
+                .iter()
+                .map(|g| glyph_shown(g.x0, g.x1, y0, y1, r.clip, &later))
+                .collect(),
+        );
         // The runs of shown glyphs.
         let mut pieces: Vec<(usize, usize)> = Vec::new();
         for (i, on) in shown.iter().enumerate() {
@@ -1859,6 +1873,36 @@ fn emoji_sim_png() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_advance_glyph_shows_with_the_glyph_its_cluster_ends() {
+        let g = |x0: f32, x1: f32| GlyphBox {
+            start: 0,
+            end: 0,
+            x0,
+            x1,
+        };
+        // CoreText's couple-with-a-heart: three zero-advance glyphs, then the one that draws it, then a letter.
+        let glyphs = [
+            g(10.0, 10.0),
+            g(10.0, 10.0),
+            g(10.0, 10.0),
+            g(10.0, 30.0),
+            g(30.0, 38.0),
+        ];
+        assert_eq!(
+            cluster_shown(&glyphs, vec![false, false, false, true, true]),
+            vec![true, true, true, true, true]
+        );
+        // A cluster cut off with its drawing glyph stays hidden.
+        assert_eq!(
+            cluster_shown(&glyphs, vec![false, false, false, false, true]),
+            vec![false, false, false, false, true]
+        );
+        // A zero-advance glyph at the row's end keeps its own answer.
+        let end = [g(0.0, 8.0), g(8.0, 8.0)];
+        assert_eq!(cluster_shown(&end, vec![true, false]), vec![true, false]);
+    }
 
     #[test]
     fn notify_demo_builds_a_channel_message_notification() {

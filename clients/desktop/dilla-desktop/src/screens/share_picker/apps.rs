@@ -41,7 +41,8 @@ pub fn set_window_sound(f: WindowSound, cx: &mut App) {
 /// A drawn fixture's system: one application plays (Firefox, which "Your share"'s golden shows) and no shared window has
 /// a known owner, whatever the host runs. The
 /// automation build installs it before a fixture's first frame, so a golden never lists the machine's own applications
-/// (a game's sound on a developer's PipeWire). Whether "All apps" exists stays the platform's own, fixed answer.
+/// (a game's sound on a developer's PipeWire). "All apps" exists, as on Linux, where the goldens are made (macOS CI
+/// compares with them and has no such capture yet), unless the fixture already answered.
 pub fn set_fixture_system(cx: &mut App) {
     set_lister(
         std::sync::Arc::new(|| {
@@ -57,6 +58,9 @@ pub fn set_fixture_system(cx: &mut App) {
         std::sync::Arc::new(|_| Err(NoWindowSound::OwnerUnknown)),
         cx,
     );
+    cx.default_global::<AppChoosers>()
+        .all_apps
+        .get_or_insert(true);
 }
 
 /// The lookup of a shared window's application (Task 44): the tests' fake when one is set, else the real one; `None`

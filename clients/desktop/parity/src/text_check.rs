@@ -15,6 +15,10 @@ pub enum TextRule {
 /// Rows are tops within this many logical px of the row's first box.
 const ROW_TOLERANCE: f32 = 2.0;
 
+/// [`TextRule::WholeLines`]: boxes are one row when their tops are within this many logical px. Another OS's fonts set
+/// text of two sizes centred on one row (a "LIVE" pill beside a small mono caption) further apart than Linux's 2 px.
+const OTHER_OS_ROW_TOLERANCE: f32 = 4.0;
+
 /// A tab, backslash or line break in a string would break the sidecar's one-line, tab-joined shape.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -91,6 +95,11 @@ impl Boxed {
 /// break in a string is escaped. A line with no glyphs (blank or only spaces) is no box, and the spaces a row hangs at
 /// its end are not drawn.
 pub fn sidecar_of(lines: &[TextLine]) -> String {
+    sidecar_rows(lines, ROW_TOLERANCE)
+}
+
+/// [`sidecar_of`] with boxes grouped into rows by `row_tolerance` (a box's own wrapped rows keep [`ROW_TOLERANCE`]).
+fn sidecar_rows(lines: &[TextLine], row_tolerance: f32) -> String {
     let mut groups: Vec<u64> = Vec::new();
     let mut boxes: Vec<Boxed> = Vec::new();
     for line in lines {
@@ -126,7 +135,7 @@ pub fn sidecar_of(lines: &[TextLine]) -> String {
     let mut rows: Vec<Vec<&Boxed>> = Vec::new();
     let mut row_top = f32::NEG_INFINITY;
     for b in &boxes {
-        if rows.is_empty() || b.y - row_top > ROW_TOLERANCE {
+        if rows.is_empty() || b.y - row_top > row_tolerance {
             rows.push(Vec::new());
             row_top = b.y;
         }
@@ -230,7 +239,10 @@ pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String
 /// Compares the golden's sidecar `expected` with the strings `drawn`. The `Err` holds a unified line diff of the
 /// golden against the drawn sidecar.
 pub fn compare_text(expected: &str, drawn: &[TextLine], rule: TextRule) -> Result<(), String> {
-    let actual = sidecar_of(drawn);
+    let actual = match rule {
+        TextRule::Exact => sidecar_of(drawn),
+        TextRule::WholeLines => sidecar_rows(drawn, OTHER_OS_ROW_TOLERANCE),
+    };
     let want: Vec<&str> = expected.lines().collect();
     let got: Vec<&str> = actual.lines().collect();
     let same = match rule {
@@ -277,6 +289,20 @@ mod tests {
             .enumerate()
             .map(|(i, t)| at(0.0, i as f32 * 20.0, i as u64 + 1, t))
             .collect()
+    }
+
+    #[test]
+    fn another_os_reads_a_row_of_two_sizes_as_one_row() {
+        // Linux's golden: a "LIVE" pill and a smaller caption on one row. Another OS draws the caption 3 px higher.
+        let drawn = [at(0.0, 103.0, 1, "LIVE"), at(50.0, 100.0, 2, "opus 48k")];
+        compare_text("LIVE\nopus 48k\n", &drawn, TextRule::WholeLines)
+            .expect("3 px apart is one row on another OS");
+        compare_text("LIVE\nopus 48k\n", &drawn, TextRule::Exact)
+            .expect_err("Linux keeps its 2 px rows");
+        // Two real rows (a line height apart) keep their order on every OS.
+        let rows = [at(50.0, 100.0, 1, "above"), at(0.0, 116.0, 2, "below")];
+        compare_text("below\nabove\n", &rows, TextRule::WholeLines)
+            .expect_err("rows a line apart are two rows");
     }
 
     #[test]

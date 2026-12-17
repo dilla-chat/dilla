@@ -75,6 +75,11 @@ colour_max_pct = 0.72
 # (run 49204635376, against the golden made with the picker); the limit is twice that.
 [macos_screens."native/soundboard-open"]
 colour_max_pct = 0.64
+# GPUI-only golden (made on Linux) of the emoji picker filtered to "par" (wire 10, alpha.42): a grid of colour emoji, whose
+# Apple Color Emoji bitmaps differ from the Linux renderer's Noto ones. Honest whole-frame score 0.8170 % on macos-15
+# (run 50041989052); the limit is twice that, under the 1.78 % fallback-font defect but by less than the 2x margin.
+[macos_screens."native/reactions-picker-search"]
+max_pct = 1.64
 # GPUI-only golden (made on Linux) of the soundboard with a long sound name hovered and at rest (alpha.39, two tiles to a
 # row): the tile glyphs and the ellipsis, which Metal rasterises otherwise than the Linux renderer. Honest colour score
 # 0.3042 % on macos-15 (run 49345319598, PR #265); the limit is twice that.
