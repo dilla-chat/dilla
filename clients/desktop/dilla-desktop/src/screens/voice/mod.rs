@@ -1216,6 +1216,14 @@ impl VoiceUi {
         self.watch_focus.get(&device).cloned()
     }
 
+    /// Test hook: how many watchers the share of `device` shows now, as its tile's count draws it.
+    #[cfg(feature = "test-hooks")]
+    pub fn watchers_shown(&self, device: DeviceId) -> usize {
+        self.watch_shown
+            .get(&device)
+            .map_or(0, |(list, _)| list.len())
+    }
+
     /// The call bar's Share label and its arrow, once the stage drew.
     pub fn share_bar_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
         self.share_bar_focus.clone()
@@ -5016,7 +5024,11 @@ fn tile(
     let watch = watch_pill(
         state,
         Some(channel),
-        (k.device, &format!("voice-tile-{}-screen", k.device.hex())),
+        (
+            k.device,
+            &format!("voice-tile-{}-screen", k.device.hex()),
+            true,
+        ),
         &watchers,
         (
             watch_look,
@@ -5920,7 +5932,7 @@ fn card(
     let watch = watch_pill(
         state,
         None,
-        (k.device, &id),
+        (k.device, &id, true),
         &watchers,
         (BadgeLook::Tile, true, m::CAPTION_INSET, 2),
         win,
@@ -6033,7 +6045,16 @@ fn watch_row(badge: ShareBadgePill, count: usize, look: BadgeLook) -> Div {
 /// Share quality badge Task 3: a watch count's Tab stop for each share in the call (one that ended goes with it).
 fn watch_focus_handles(window: &Window, cx: &mut App) {
     let w = wid(window);
-    let Some(shares) = ui_of(w, cx).map(|u| u.state.voice.screen_streams.clone()) else {
+    // The remote shares, and this device's own while it shares its screen (fix round 1: the sharer sees who watches).
+    let Some(shares) = ui_of(w, cx).map(|u| {
+        let mut shares = u.state.voice.screen_streams.clone();
+        if u.state.voice.share.screen
+            && let Some(own) = own_device(&u.state)
+        {
+            shares.insert(own);
+        }
+        shares
+    }) else {
         return;
     };
     let missing: Vec<DeviceId> = {
@@ -6092,9 +6113,36 @@ fn watch_focus_handles(window: &Window, cx: &mut App) {
     let handle = window.window_handle();
     let task = cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
-        let _ = handle.update(cx, |_, window, _| window.refresh());
+        // The views that drew the shares' tiles draw again (as a lower flip does); with no video layer, the window.
+        let _ = handle.update(cx, |_, window, cx| {
+            if !layer::notify_share_owners(wid(window), cx) {
+                window.refresh();
+            }
+        });
     });
     ui_mut(w, cx).watch_refresh = Some(task);
+}
+
+/// "Your share"'s count (fix round 1): who watches the own share, over its thumbnail's top right (the own tile holds the
+/// count's Tab stop; this one shows the list on hover). `None` while nobody watches or nothing is shared.
+pub(super) fn own_watch_pill(win: WindowId, priority: usize, cx: &App) -> Option<AnyElement> {
+    let ui = ui_of(win, cx)?;
+    let own = own_device(&ui.state).filter(|_| ui.state.voice.share.screen)?;
+    let channel = ui
+        .state
+        .voice
+        .call
+        .channel
+        .and_then(|c| ui.state.channel(c));
+    watch_pill(
+        &ui.state,
+        channel,
+        (own, "voice-your-share", false),
+        &shown_watchers(win, own, cx),
+        (BadgeLook::Tile, true, m::CAPTION_INSET, priority),
+        win,
+        cx,
+    )
 }
 
 /// The watchers the share of `device` shows now (held as [`watch_focus_handles`] holds them).
@@ -6112,7 +6160,7 @@ fn shown_watchers(win: WindowId, device: DeviceId, cx: &App) -> Vec<UserId> {
 fn watch_pill(
     state: &AppState,
     channel: Option<&Channel>,
-    (device, prefix): (DeviceId, &str),
+    (device, prefix, tab): (DeviceId, &str, bool),
     watchers: &[UserId],
     (look, top, inset, priority): (BadgeLook, bool, f32, usize),
     win: WindowId,
@@ -6128,7 +6176,10 @@ fn watch_pill(
         "callStage.watching.spoken",
         &[("count", &count.to_string())],
     );
-    let handle = ui_of(win, cx).and_then(|u| u.watch_focus(device));
+    let handle = ui_of(win, cx)
+        .and_then(|u| u.watch_focus(device))
+        .filter(|_| tab);
+    let mut names = Vec::new();
     let rows =
         watchers
             .iter()
@@ -6140,6 +6191,7 @@ fn watch_pill(
                     None => dm_name_of(state, *user),
                 };
                 let bot = is_bot(state, channel, *user);
+                names.push(name.clone());
                 let row_selector = format!("{prefix}-watchers-row-{i}");
                 div()
                     .debug_selector(move || row_selector.clone())
@@ -6186,6 +6238,18 @@ fn watch_pill(
                 color::FG_2,
             ))
     });
+    // The count is no button (it does nothing): a group named "3 watching", its list as its description.
+    let more_said = (count > watching::MAX_ROWS).then(|| {
+        tf(
+            "callStage.watching.more",
+            &[("count", &(count - watching::MAX_ROWS).to_string())],
+        )
+    });
+    let description = names
+        .into_iter()
+        .chain(more_said)
+        .collect::<Vec<_>>()
+        .join(", ");
     let list = div().flex().flex_col().children(rows).children(more);
     let pill_id = format!("{prefix}-watching");
     let focused = ui_of(win, cx).is_some_and(|u| u.watch_focused == Some(device));
@@ -6195,7 +6259,8 @@ fn watch_pill(
     let held_open = false;
     let control = div()
         .id(ElementId::Name(format!("{pill_id}-control").into()))
-        .a11y(Role::Button, spoken)
+        .a11y(Role::Group, spoken)
+        .node_props(move |n| n.set_description(description))
         .rounded(radius::ROW)
         .focus_visible(|s| s.shadow(focus_ring()))
         .when_some(handle, |d, h| d.track_focus(&h))

@@ -28,7 +28,7 @@ use crate::calls::CallPhase;
 use crate::client::Inner;
 use crate::gateway::frames::Value;
 use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
-use crate::state::{AppState, DeviceId};
+use crate::state::{AppState, DeviceId, UserId};
 use crate::sync::assets::upload_of;
 use crate::sync::timeline::{CallStateBody, CallStateRow};
 
@@ -133,6 +133,8 @@ pub fn prune_stopped(v: &mut VoiceState, before: &BTreeSet<DeviceId>, now: &BTre
     for d in before.difference(now) {
         v.share_settings.remove(d);
     }
+    // Its viewers' sets forget it too: a restarted share's count starts over.
+    crate::features::watching::forget_streams(v, before.difference(now).copied());
 }
 
 /// Only devices in the call group's roster keep a setting, or a watched set.
@@ -185,6 +187,8 @@ pub struct Pacer {
     watch_confirm_at: Option<Instant>,
     /// Which kind the last send was ([`Pacer::failed`]).
     last_watching: bool,
+    /// The last watched set did not go out: it is said again, an empty one too.
+    watch_owed: bool,
     /// The bucket: the milliseconds of credit held (a full bucket is [`WINDOW`]; a send costs `WINDOW / BURST`), as of
     /// `at`.
     level_ms: u64,
@@ -201,6 +205,7 @@ impl Default for Pacer {
             watch_sent: None,
             watch_confirm_at: None,
             last_watching: false,
+            watch_owed: false,
             level_ms: WINDOW.as_millis() as u64,
             at: None,
         }
@@ -254,6 +259,9 @@ impl Pacer {
     /// Whether the watched set is due at `now` in the call group `group` at `epoch`. A new epoch of the same call sets
     /// its repeat while the set last said is not empty.
     fn watching_due(&mut self, now: Instant, group: [u8; 16], epoch: u64) -> bool {
+        if self.watch_owed {
+            return true;
+        }
         match &mut self.watch_sent {
             Some((g, e, said)) if *g == group => {
                 if *e != epoch {
@@ -276,9 +284,12 @@ impl Pacer {
     /// as sent; [`Pacer::failed`] undoes that.
     pub fn next(&mut self, now: Instant, call: Option<([u8; 16], u64)>) -> Next {
         let Some((group, epoch)) = call else {
-            // Leaving says nothing: the others drop this device's set with the roster.
+            // Leaving says nothing: the others drop this device's set with the roster. The set goes with the call: an
+            // old call's set never reaches the next one.
+            self.watch_want.clear();
             self.watch_sent = None;
             self.watch_confirm_at = None;
+            self.watch_owed = false;
             return Next::Idle;
         };
         let quality = self.quality_due(now, group, epoch);
@@ -317,6 +328,7 @@ impl Pacer {
         let set = self.watch_want.clone();
         self.watch_sent = Some((group, epoch, set.clone()));
         self.watch_confirm_at = None;
+        self.watch_owed = false;
         Next::Send(Send {
             group,
             what: What::Watching(set),
@@ -326,7 +338,8 @@ impl Pacer {
     /// The last send did not go out: it is owed again (its credit is spent: the instance may have counted it).
     pub fn failed(&mut self) {
         if self.last_watching {
-            self.watch_sent = None;
+            // Owed as it was, the empty set ("stopped watching") too.
+            self.watch_owed = true;
         } else {
             self.sent = None;
         }
@@ -490,10 +503,32 @@ async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> bool {
     }
 }
 
+/// Whether `row` repeats what `v` holds already: a watched set from the own call's group naming the same streams as its
+/// device's newest (only the counter moved). Such a repeat changes nothing, so nothing is published for it.
+pub fn repeat_of(v: &VoiceState, group: [u8; 16], row: &CallStateRow) -> bool {
+    let CallStateBody::Watching { streams } = &row.body else {
+        return false;
+    };
+    v.call.phase == CallPhase::In
+        && v.call.group_id == Some(group)
+        && v.watching
+            .get(&DeviceId(row.sender_device))
+            .is_some_and(|had| {
+                had.user == UserId(row.sender_user)
+                    && had.seq < row.seq
+                    && had.streams.iter().map(|d| d.0).eq(streams.iter().copied())
+            })
+}
+
 /// A call state the core accepted in `group` (the sync engine's hook).
 pub(crate) fn on_call_state(inner: &Arc<Inner>, group: [u8; 16], row: CallStateRow) {
     static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    // A watched set's repeat (its counter moved, its streams did not: each epoch's confirm) publishes nothing. The
+    // call group's log delivers one sender's sets in order, so the counter kept is enough to drop an older one.
+    if repeat_of(&inner.snapshot().voice, group, &row) {
+        return;
+    }
     inner.publish(move |s| {
         receive(&mut s.voice, group, &row, n);
     });
@@ -829,6 +864,50 @@ mod tests {
         p.failed();
         assert_eq!(watched(p.next(t, call)), Some(vec![ALICE]));
         assert_eq!(p.next(t, call), Next::Idle);
+        // Fix round 1: "stopped watching" (the empty set, after a non-empty one) is owed again too.
+        let later = t + Duration::from_secs(10);
+        p.set_watching(Vec::new());
+        assert_eq!(watched(p.next(later, call)), Some(Vec::new()));
+        p.failed();
+        assert_eq!(watched(p.next(later, call)), Some(Vec::new()), "owed");
+        assert_eq!(p.next(later, call), Next::Idle);
+    }
+
+    /// Fix round 1: leaving the call forgets the set: an old call's set never reaches the next call.
+    #[test]
+    fn a_left_call_s_set_never_reaches_the_next() {
+        let t = Instant::now();
+        let mut p = Pacer::default();
+        p.set_watching(vec![ALICE]);
+        assert!(watched(p.next(t, Some((GROUP, 3)))).is_some());
+        assert_eq!(p.next(t, None), Next::Idle);
+        assert_eq!(
+            p.next(t, Some(([8; 16], 1))),
+            Next::Idle,
+            "nothing in the new call"
+        );
+    }
+
+    /// Fix round 1: a repeat of a device's set (a newer counter, the same streams) changes nothing, so it publishes
+    /// nothing; a changed set does.
+    #[test]
+    fn a_repeated_set_is_no_change() {
+        let mut v = in_call();
+        let watching = |seq, streams: Vec<[u8; 16]>| CallStateRow {
+            sender_user: [0xb; 16],
+            sender_device: BOB,
+            body: CallStateBody::Watching { streams },
+            seq,
+            recv_ts: 1_700_000_000,
+        };
+        assert!(!repeat_of(&v, GROUP, &watching(5, vec![ALICE])), "none yet");
+        assert!(receive(&mut v, GROUP, &watching(5, vec![ALICE]), 1));
+        assert!(repeat_of(&v, GROUP, &watching(6, vec![ALICE])));
+        assert!(!repeat_of(&v, GROUP, &watching(6, Vec::new())), "changed");
+        assert!(
+            !repeat_of(&v, [8; 16], &watching(6, vec![ALICE])),
+            "another group"
+        );
     }
 
     /// A start sends at once; a mid-share change too (well within 2 s); nothing else until the confirm.

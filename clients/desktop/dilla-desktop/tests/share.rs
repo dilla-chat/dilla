@@ -3235,33 +3235,73 @@ fn the_sharer_sees_who_watches_until_the_viewer_minimises(cx: &mut TestAppContex
         let s = w.alice.state().borrow().clone();
         voice::watching::watchers(&s, alice_device)
     };
-    // The app's loop: the shell follows bob's state, the UI runs on real time.
-    let mut moved = Instant::now();
-    let mut run_until = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&World) -> bool| {
-        let deadline = Instant::now() + CALL_WAIT;
-        while !done(&w) {
-            if let Some(e) = alice_epoch(&w).filter(|e| Some(e.epoch) != keyed) {
-                keyed = Some(e.epoch);
-                alice.epoch(&e);
-            }
-            let nb = w.bob.state().borrow().clone();
-            shell.update(cx, |s, cx| s.set_state(nb, cx));
-            cx.run_until_parked();
-            cx.executor().advance_clock(moved.elapsed());
-            moved = Instant::now();
-            assert!(
-                Instant::now() < deadline,
-                "{what}: never; alice reads {:?}",
-                watching(&w).len()
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    // Fix round 1: alice's own window (her shell on the call's stage, drawn from her state; her media is the
+    // `call-peer`'s), where her own share tile counts who watches.
+    let alice_state = w.alice.state().borrow().clone();
+    let alice_root = cx.add_window(move |window, cx| {
+        let shell = cx.new(|cx| {
+            ShellView::new(
+                alice_state,
+                None,
+                Some(voice_id),
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        let layer = cx.new(|cx| voice::layer::VideoLayer::new(window, cx));
+        ViewerRoot { shell, layer }
+    });
+    let wa = alice_root.window_id();
+    let alice_shell = alice_root.update(cx, |r, _, _| r.shell.clone()).unwrap();
+    alice_shell.update(cx, |s, cx| {
+        s.navigate(
+            dilla_desktop::router::Route::Channel {
+                community,
+                channel: Some(voice_id),
+            },
+            cx,
+        )
+    });
+    let shown = move |cx: &mut TestAppContext| {
+        cx.update(|cx: &mut App| voice::ui_of(wa, cx).map_or(0, |u| u.watchers_shown(alice_device)))
     };
-    run_until(cx, "alice reads 1 watching", &|w| {
+    // The app's loop: the shells follow bob's and alice's states, the UI runs on real time.
+    let mut moved = Instant::now();
+    let mut run_until =
+        |cx: &mut TestAppContext,
+         what: &str,
+         done: &dyn Fn(&World, &mut TestAppContext) -> bool| {
+            let deadline = Instant::now() + CALL_WAIT;
+            while !done(&w, cx) {
+                if let Some(e) = alice_epoch(&w).filter(|e| Some(e.epoch) != keyed) {
+                    keyed = Some(e.epoch);
+                    alice.epoch(&e);
+                }
+                let nb = w.bob.state().borrow().clone();
+                shell.update(cx, |s, cx| s.set_state(nb, cx));
+                let na = w.alice.state().borrow().clone();
+                alice_shell.update(cx, |s, cx| s.set_state(na, cx));
+                cx.run_until_parked();
+                cx.executor().advance_clock(moved.elapsed());
+                moved = Instant::now();
+                assert!(
+                    Instant::now() < deadline,
+                    "{what}: never; alice reads {:?}",
+                    watching(&w).len()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+    run_until(cx, "alice reads 1 watching", &|w, _| {
         watching(w) == vec![bob_user]
+    });
+    run_until(cx, "alice's own tile shows 1 watching", &|_, cx| {
+        shown(cx) == 1
     });
     // Bob minimises his window: his layer's pictures are no longer on a screen.
     cx.simulate_window_visibility_change(root.into(), gpui::WindowVisibility::Hidden);
-    run_until(cx, "alice reads 0 watching", &|w| watching(w).is_empty());
+    run_until(cx, "alice reads 0 watching", &|w, _| watching(w).is_empty());
+    run_until(cx, "alice's own tile shows none", &|_, cx| shown(cx) == 0);
     alice.quit();
 }

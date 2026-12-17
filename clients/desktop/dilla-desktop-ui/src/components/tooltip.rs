@@ -557,6 +557,45 @@ mod tests {
         }
     }
 
+    /// Share quality badge Task 3, fix round 1 (WCAG 1.4.13): a tooltip the pointer opened is dismissed by Escape too,
+    /// with no focus on its control; it shows again once the pointer leaves and comes back. gpui does it: a key press
+    /// switches the window to keyboard input, which ends the hover (`InputModality::Keyboard`), so every tooltip that
+    /// hover opened closes on Escape without a handler of its own.
+    #[gpui::test]
+    fn escape_hides_a_hovered_tooltip(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(60.0)).child(
+                    WithTooltip::new("tip", "", &[], div().w(px(40.0)).h(px(20.0)))
+                        .rows(vec![("Ping".into(), "3 ms".into())]),
+                )
+            }
+        }
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.run_until_parked();
+        let shown = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            vcx.debug_bounds("tip-details").is_some()
+        };
+        assert!(!shown(vcx));
+        vcx.simulate_mouse_move(point(px(70.0), px(70.0)), None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(SHOW_DELAY);
+        vcx.run_until_parked();
+        assert!(shown(vcx), "the pointer shows it");
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!shown(vcx), "Escape hides it");
+        vcx.simulate_mouse_move(point(px(5.0), px(5.0)), None, gpui::Modifiers::none());
+        vcx.simulate_mouse_move(point(px(70.0), px(70.0)), None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(SHOW_DELAY);
+        vcx.run_until_parked();
+        assert!(shown(vcx), "back again");
+    }
+
     /// Keyboard focus on the control shows its tooltip after [`SHOW_DELAY`]; Escape hides it; a pointer-free focus that
     /// never arrives shows none.
     #[gpui::test]

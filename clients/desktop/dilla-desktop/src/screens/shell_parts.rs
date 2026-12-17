@@ -1100,6 +1100,28 @@ mod tests {
         assert_eq!(told(vcx), [BOB_DEVICE].into(), "shown again");
     }
 
+    /// Fix round 1: the client forgets the set when the call ends, so a new call is told what is drawn there, the same
+    /// set too, once it held 2 s.
+    #[gpui::test]
+    fn a_new_call_is_told_again(cx: &mut TestAppContext) {
+        let (_app, shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        wait(vcx, 2100);
+        let tells = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| voice::watching::tells(voice::wid(window), cx))
+        };
+        assert_eq!(tells(vcx), 1);
+        let mut next = in_a_call();
+        next.voice.call.call_id = Some([0x77; 16]);
+        shell.update(vcx, |s, cx| s.set_state(Arc::new(next), cx));
+        vcx.run_until_parked();
+        send(vcx, Some(3));
+        wait(vcx, 2100);
+        assert_eq!(tells(vcx), 2, "the new call is told");
+        assert_eq!(told(vcx), [BOB_DEVICE].into());
+    }
+
     /// The share no longer drawn: nothing is watched.
     #[gpui::test]
     fn no_picture_watches_nothing(cx: &mut TestAppContext) {

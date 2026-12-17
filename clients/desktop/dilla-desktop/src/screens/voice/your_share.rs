@@ -456,7 +456,15 @@ pub(super) fn popover(
                 .child(live_tag()),
             super::layer::active(w, cx),
             super::layer::late::YOUR_SHARE,
-        ));
+        ))
+        // Share quality badge Task 3, fix round 1: who watches the own share, over the thumbnail's top right.
+        .children(super::own_watch_pill(w, 2, cx).map(|pill| {
+            super::layer::overlay_at(
+                pill,
+                super::layer::active(w, cx),
+                super::layer::late::YOUR_SHARE,
+            )
+        }));
     let focus = ui.your_share_focus.clone();
     let change = div()
         .id("voice-share-change-b")

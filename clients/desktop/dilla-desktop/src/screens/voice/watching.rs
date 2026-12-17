@@ -91,6 +91,10 @@ impl Steady {
 struct Watch {
     steady: Steady,
     look: Option<Task<()>>,
+    /// How many times the call was told (tests).
+    tells: u64,
+    /// The call the debounce is for.
+    call: Option<[u8; 16]>,
 }
 
 /// The device of a stream key's hex.
@@ -110,7 +114,14 @@ pub(super) fn device_of(hex: &str) -> Option<DeviceId> {
 pub(super) fn observe(window: WindowId, painted: BTreeSet<DeviceId>, visible: bool, cx: &mut App) {
     let drawn = if visible { painted } else { BTreeSet::new() };
     let now = cx.background_executor().now();
+    let call = super::ui_of(window, cx).and_then(|u| u.state.voice.call.call_id);
     let watch = crate::per_window::get_mut::<Watch>(window, cx);
+    // Fix round 1: the client forgets the set when its call ends; another call starts from nothing, so what is drawn
+    // there is told, the same set too.
+    if watch.call != call {
+        watch.call = call;
+        watch.steady = Steady::default();
+    }
     if watch.steady.observe(drawn, now) {
         schedule(window, now + STEADY, cx);
     }
@@ -139,6 +150,7 @@ fn look(window: WindowId, cx: &mut App) {
         .step(now);
     match step {
         Step::Tell(mut set) => {
+            crate::per_window::get_mut::<Watch>(window, cx).tells += 1;
             if let Some(own) = super::ui_of(window, cx).and_then(|ui| super::own_device(&ui.state))
             {
                 set.remove(&own);
@@ -150,6 +162,12 @@ fn look(window: WindowId, cx: &mut App) {
         Step::At(at) => schedule(window, at, cx),
         Step::Idle => {}
     }
+}
+
+/// How many times `window` told the call what it watches (tests).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn tells(window: WindowId, cx: &App) -> u64 {
+    crate::per_window::get::<Watch>(window, cx).map_or(0, |w| w.tells)
 }
 
 /// What `window` last told the call it watches (tests).

@@ -79,6 +79,16 @@ pub fn watchers(v: &VoiceState, stream: DeviceId) -> Vec<UserId> {
         .collect()
 }
 
+/// The streams `gone` stopped (a remote share whose stream left, the own share that ended): every set forgets them, so
+/// a restarted share starts its count over.
+pub fn forget_streams(v: &mut VoiceState, gone: impl IntoIterator<Item = DeviceId>) {
+    for d in gone {
+        for set in v.watching.values_mut() {
+            set.streams.remove(&d);
+        }
+    }
+}
+
 /// Only devices in the call group's roster keep a watched set.
 pub fn prune_roster(v: &mut VoiceState) {
     let roster: BTreeSet<DeviceId> = v.call.roster.iter().map(|(_, d, _)| *d).collect();
@@ -229,6 +239,32 @@ mod tests {
         v.call = in_call().call;
         take_pending(&mut v);
         assert_eq!(watchers(&v, DeviceId(ALICE)), vec![UserId(BOB_U)]);
+    }
+
+    /// Fix round 1: a share that stops leaves every set (its viewers' entries for it go); the other streams stay.
+    #[test]
+    fn a_stopped_share_leaves_every_set() {
+        let mut v = in_call();
+        assert!(receive(
+            &mut v,
+            GROUP,
+            &set(BOB_U, BOB_1, &[ALICE, CAROL], 1),
+            1
+        ));
+        assert!(receive(&mut v, GROUP, &set(CAROL_U, CAROL, &[ALICE], 1), 2));
+        forget_streams(&mut v, [DeviceId(ALICE)]);
+        assert_eq!(count(&v, ALICE), 0);
+        assert_eq!(watchers(&v, DeviceId(CAROL)), vec![UserId(BOB_U)]);
+        // Through the remote streams' update: a stream that left the screen streams goes from every set.
+        let mut v = in_call();
+        v.screen_streams = [DeviceId(ALICE)].into();
+        assert!(receive(&mut v, GROUP, &set(BOB_U, BOB_1, &[ALICE], 1), 1));
+        crate::features::share_quality::prune_stopped(
+            &mut v,
+            &[DeviceId(ALICE)].into(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(count(&v, ALICE), 0);
     }
 
     /// More than [`MAX_STREAMS`] is never taken (the core refuses it first).

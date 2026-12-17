@@ -144,16 +144,20 @@ impl RenderOnce for WatchCount {
             .h(px(c.h))
             .px(px(c.pad_x))
             .rounded(c.radius);
+        let number = line(
+            self.count.to_string(),
+            c.size,
+            root_line_height(c.size),
+            color::FG_2,
+        )
+        .weight(font::WEIGHT_BODY);
         if self.ghost {
-            return root.child(div().size(px(eye(self.look)))).child(
-                line(
-                    self.count.to_string(),
-                    c.size,
-                    root_line_height(c.size),
-                    gpui::transparent_black(),
-                )
-                .weight(font::WEIGHT_BODY),
-            );
+            // Fix round 1: an empty box of the count's measured width. Hidden (`visibility: hidden`): its children are
+            // laid out, so it takes their room, and gpui paints nothing inside it.
+            return root
+                .invisible()
+                .child(div().size(px(eye(self.look))))
+                .child(number);
         }
         root.debug_selector(move || selector.clone())
             .bg(c.scrim)
@@ -162,21 +166,15 @@ impl RenderOnce for WatchCount {
                     .size(px(eye(self.look)))
                     .color(color::FG_2),
             )
-            .child(
-                line(
-                    self.count.to_string(),
-                    c.size,
-                    root_line_height(c.size),
-                    color::FG_2,
-                )
-                .weight(font::WEIGHT_BODY),
-            )
+            .child(number)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
+    use gpui::{
+        Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    };
 
     use super::{BadgeLook, ShareBadge, chip, eye};
     use crate::tokens::color;
@@ -212,6 +210,36 @@ mod tests {
         let wide = width(cx, 400.0);
         assert!(wide > 80.0 && wide < 400.0, "its words' width: {wide}");
         assert_eq!(width(cx, 80.0), 80.0, "cut to the row");
+    }
+
+    /// Fix round 1: the ghost is the drawn count's box, the same width, and paints nothing of its own (hidden).
+    #[gpui::test]
+    fn the_ghost_keeps_the_count_s_room(cx: &mut gpui::TestAppContext) {
+        use super::WatchCount;
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .p(px(10.0))
+                    .flex()
+                    .child(WatchCount::new("drawn", 12, BadgeLook::Tile))
+                    .child(
+                        div()
+                            .debug_selector(|| "ghost".into())
+                            .child(WatchCount::new("ghost-count", 12, BadgeLook::Tile).ghost()),
+                    )
+            }
+        }
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let drawn = vcx.debug_bounds("drawn").expect("the count");
+        let ghost = vcx.debug_bounds("ghost").expect("the ghost");
+        assert_eq!(ghost.size.width, drawn.size.width);
+        assert!(
+            vcx.debug_bounds("ghost-count").is_none(),
+            "the ghost names no drawn count"
+        );
     }
 
     /// The watch count takes the badge's chip, and the caption's glyph size.

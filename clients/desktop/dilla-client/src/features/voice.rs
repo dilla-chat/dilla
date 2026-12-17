@@ -1441,7 +1441,16 @@ impl Voice {
             } else if !now && was {
                 let _ = http.call::<UnshareCall>(&[&hex], NoBody).await;
             }
-            this.inner.publish(move |s| s.voice.share = share);
+            this.inner.publish(move |s| {
+                // Share quality badge Task 3: the own share that ended leaves every watched set.
+                if s.voice.share.screen
+                    && !share.screen
+                    && let Some(own) = s.account.device_id
+                {
+                    crate::features::watching::forget_streams(&mut s.voice, [own]);
+                }
+                s.voice.share = share;
+            });
             Ok(())
         })
     }

@@ -312,6 +312,26 @@ pub fn renders(window: WindowId, cx: &App) -> u64 {
     crate::per_window::get::<LayerState>(window, cx).map_or(0, |s| s.renders)
 }
 
+/// The views that left `window`'s layer a screen share's picture draw again (the stage, the DM call box, "Your share"):
+/// what they say of a share changed. Whether there was one.
+pub(super) fn notify_share_owners(window: WindowId, cx: &mut App) -> bool {
+    let Some(s) = crate::per_window::get::<LayerState>(window, cx) else {
+        return false;
+    };
+    let owners: std::collections::BTreeSet<EntityId> = s
+        .slots
+        .iter()
+        .filter(|slot| {
+            matches!(&slot.what, What::Picture { key, .. } if key.kind == dilla_media::ShareKind::Screen)
+        })
+        .map(|slot| slot.owner)
+        .collect();
+    for owner in &owners {
+        cx.notify(*owner);
+    }
+    !owners.is_empty()
+}
+
 /// `window`'s layer painted these pictures in this draw: the screen shares among them are watched.
 fn note_painted<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
     let s = state(window, cx);
@@ -411,18 +431,7 @@ impl VideoLayer {
         let named = cx.spawn(async move |layer, cx| {
             while names.changed().await.is_ok() {
                 let named = layer.update(cx, |_, cx| {
-                    let owners: std::collections::BTreeSet<EntityId> = state(window, cx)
-                        .slots
-                        .iter()
-                        .filter(|slot| {
-                            matches!(&slot.what, What::Picture { key, .. } if key.kind == dilla_media::ShareKind::Screen)
-                        })
-                        .map(|slot| slot.owner)
-                        .collect();
-                    let app: &mut App = cx;
-                    for owner in owners {
-                        app.notify(owner);
-                    }
+                    notify_share_owners(window, cx);
                 });
                 if named.is_err() {
                     return;

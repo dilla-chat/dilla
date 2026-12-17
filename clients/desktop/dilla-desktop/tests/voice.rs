@@ -5475,6 +5475,25 @@ fn native_share_watching_list() {
     );
 }
 
+/// Fix round 1: Ada's own share tile ("Your screen") with who watches it: Mira and Lin, "2".
+#[test]
+#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
+fn native_share_watching_own() {
+    shoot_group(
+        "share-watching-own",
+        &[
+            ALL_MEDIA,
+            &[
+                "share ada test-pattern",
+                "quality ada 1080p60",
+                "watching mira ada",
+                "watching lin ada",
+            ],
+        ]
+        .concat(),
+    );
+}
+
 #[test]
 #[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_strip() {
@@ -7889,4 +7908,78 @@ fn the_watchers_list_shows_eight_then_more(cx: &mut TestAppContext) {
     press(cx, "escape");
     redraw(cx);
     assert!(cx.debug_bounds(row(0)).is_none(), "Escape closes it");
+}
+
+/// Fix round 1 (critical): the sharer's own share tile shows who watches it ("Your screen, 1 watching"), with its count
+/// and its Tab stop: everyone watching counts, the sharer never on their own share.
+#[gpui::test]
+fn the_sharer_s_own_tile_shows_who_watches(cx: &mut TestAppContext) {
+    let mut s = (*sharing_state()).clone();
+    s.voice.watching.insert(
+        DeviceId([101; 16]),
+        dilla_client::state::voice::WatchedSet {
+            user: UserId([1; 16]),
+            streams: [DeviceId([100; 16])].into_iter().collect(),
+            seq: 1,
+        },
+    );
+    let cx = host(cx, Arc::new(s));
+    redraw(cx);
+    let own = DeviceId([100; 16]).hex();
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-{own}-screen-watching")))
+            .is_some(),
+        "the own tile's count"
+    );
+    let spoken = names(cx);
+    assert!(
+        spoken.iter().any(|n| n == "Your screen, 1 watching"),
+        "{spoken:?}"
+    );
+    assert!(
+        area(cx, |ui| ui.watch_focus(DeviceId([100; 16]))).is_some(),
+        "its Tab stop"
+    );
+}
+
+/// Fix round 1: a DM call's share card shows its watch count over its picture, and its name says it.
+#[gpui::test]
+fn a_dm_share_card_shows_who_watches(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| DmHost);
+    let mut s = (*dm_state()).clone();
+    // Bob shares; a second device of this person's watches it: the count shows on Bob's card.
+    s.voice
+        .call
+        .roster
+        .push((UserId([2; 16]), DeviceId([102; 16]), 2));
+    s.voice.watching.insert(
+        DeviceId([102; 16]),
+        dilla_client::state::voice::WatchedSet {
+            user: UserId([2; 16]),
+            streams: [DeviceId([101; 16])].into_iter().collect(),
+            seq: 1,
+        },
+    );
+    cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(s), None, cx));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+    });
+    redraw(cx);
+    redraw(cx);
+    let card = format!("dm-tile-{}-screen", DeviceId([101; 16]).hex());
+    assert!(
+        cx.debug_bounds(selector(format!("{card}-watching")))
+            .is_some(),
+        "the card's count"
+    );
+    let spoken = names(cx);
+    assert!(
+        spoken.iter().any(|n| n.ends_with("’s screen, 1 watching")),
+        "{spoken:?}"
+    );
 }
