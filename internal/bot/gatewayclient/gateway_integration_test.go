@@ -761,6 +761,90 @@ func TestRunDeliversDeletedPlainMessageThenContinues(t *testing.T) {
 	}
 }
 
+// TestRunKeepsABotInACallConnectedThroughACallStateMessage: a music Bot is an MLS member of its call
+// group, so a screen share's call-state message (class 6, wire 10) is fanned out to it. The frame must
+// decode and be delivered like any other, and the next frame must still arrive: a refused class used to
+// be ErrProtocol, which ended Run for good.
+func TestRunKeepsABotInACallConnectedThroughACallStateMessage(t *testing.T) {
+	instance, device, user, group, uploader := testID(121), testID(122), testID(123), testID(124), testID(125)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"dilla.v1"}, CompressionMode: websocket.CompressionDisabled})
+		if err != nil {
+			return
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "test")
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		if err = sendServerFrame(ctx, ws, OpHello, 0, nil, helloPayload(instance, 10)); err != nil {
+			return
+		}
+		if _, _, err = ws.Read(ctx); err != nil {
+			return
+		}
+		if err = sendServerFrame(ctx, ws, OpReady, 1, nil, readyPayload(device, user, 10, bytes32(126))); err != nil {
+			return
+		}
+		for i, class := range []uint8{6, 0} {
+			raw, e := gateway.MessageCTPayload(uint64(i+1), 1, uploader, []byte{9}, bytes32(127), 1, &class)
+			if e != nil {
+				t.Errorf("production message payload: %v", e)
+				return
+			}
+			var payload []any
+			if e = cborx.Unmarshal(raw, &payload); e != nil {
+				t.Errorf("decode production message payload: %v", e)
+				return
+			}
+			if err = sendServerFrame(ctx, ws, OpMessageCT, uint64(i+2), &group, payload); err != nil {
+				return
+			}
+		}
+		_, _, _ = ws.Read(ctx)
+	}))
+	defer server.Close()
+	httpClient, err := client.New(client.Config{BaseURL: server.URL, InstanceID: instance, AllowLoopbackHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot, err := New(Config{Client: httpClient, AllowLoopbackHTTP: true, ExpectedDeviceID: device, ExpectedUserID: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- bot.Run(ctx, func(context.Context) (string, error) { return "session", nil }) }()
+	for i, wantN := range []uint64{1, 2, 3} {
+		select {
+		case d := <-bot.Events():
+			if d.Frame.N != wantN {
+				t.Fatalf("delivery %d n=%d, want %d", i, d.Frame.N, wantN)
+			}
+			if i == 1 && (d.Frame.MessageCT == nil || d.Frame.MessageCT.Class != 6) {
+				t.Fatalf("the call-state message was not delivered: %+v", d.Frame.MessageCT)
+			}
+			if i == 2 && (d.Frame.MessageCT == nil || d.Frame.MessageCT.Class != 0) {
+				t.Fatalf("the next message was not delivered: %+v", d.Frame.MessageCT)
+			}
+			if err := d.Ack(); err != nil {
+				t.Fatalf("ack n=%d: %v", d.Frame.N, err)
+			}
+		case err := <-done:
+			t.Fatalf("Run exited before delivery n=%d: %v", wantN, err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for n=%d", wantN)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run after cancellation: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not cancel")
+	}
+}
+
 func TestRunFallsBackToIdentifyAfterExpiredResumeOrGenerationChange(t *testing.T) {
 	for _, scenario := range []string{"expired resume", "generation change"} {
 		t.Run(scenario, func(t *testing.T) {
