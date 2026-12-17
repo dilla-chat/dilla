@@ -257,6 +257,9 @@ pub struct VoiceState {
     /// ([`crate::features::watching`]). A device that leaves the call's roster, or whose call this device leaves, loses
     /// it.
     pub watching: BTreeMap<DeviceId, WatchedSet>,
+    /// Screen streams (their devices) that stopped, and when: the watched sets forget one once it has been gone more
+    /// than 2 s, so a quick restart keeps its watchers ([`crate::features::watching::stream_stopped`]).
+    pub streams_gone: BTreeMap<DeviceId, std::time::Instant>,
     pub share: LocalShare,
     /// The camera on its way up.
     pub camera_start: CameraStart,

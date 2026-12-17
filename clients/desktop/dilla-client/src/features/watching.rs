@@ -89,6 +89,40 @@ pub fn forget_streams(v: &mut VoiceState, gone: impl IntoIterator<Item = DeviceI
     }
 }
 
+/// How long a stopped stream stays in the sets: a restart under the same key within it keeps its watchers.
+pub const RESTART_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The stream of `device` stopped at `at`: the sets forget it once it has been gone more than [`RESTART_GRACE`].
+pub fn stream_stopped(v: &mut VoiceState, device: DeviceId, at: std::time::Instant) {
+    v.streams_gone.insert(device, at);
+    sweep(v, at);
+}
+
+/// The stream of `device` (re)started at `at`: back within [`RESTART_GRACE`], its watchers stay; later, the sets forget
+/// the old stream first, so its count starts over.
+pub fn stream_started(v: &mut VoiceState, device: DeviceId, at: std::time::Instant) {
+    if let Some(gone) = v.streams_gone.remove(&device)
+        && at.saturating_duration_since(gone) > RESTART_GRACE
+    {
+        forget_streams(v, [device]);
+    }
+    sweep(v, at);
+}
+
+/// The streams gone more than [`RESTART_GRACE`] by `at` are forgotten (every remote streams update looks).
+pub fn sweep(v: &mut VoiceState, at: std::time::Instant) {
+    let old: Vec<DeviceId> = v
+        .streams_gone
+        .iter()
+        .filter(|(_, gone)| at.saturating_duration_since(**gone) > RESTART_GRACE)
+        .map(|(d, _)| *d)
+        .collect();
+    for d in &old {
+        v.streams_gone.remove(d);
+    }
+    forget_streams(v, old);
+}
+
 /// Only devices in the call group's roster keep a watched set.
 pub fn prune_roster(v: &mut VoiceState) {
     let roster: BTreeSet<DeviceId> = v.call.roster.iter().map(|(_, d, _)| *d).collect();
@@ -255,16 +289,36 @@ mod tests {
         forget_streams(&mut v, [DeviceId(ALICE)]);
         assert_eq!(count(&v, ALICE), 0);
         assert_eq!(watchers(&v, DeviceId(CAROL)), vec![UserId(BOB_U)]);
-        // Through the remote streams' update: a stream that left the screen streams goes from every set.
+    }
+
+    /// Fix round 2: a stream that stops is forgotten by the sets only once it has been gone more than 2 s. A restart
+    /// under the same key within 2 s keeps its watchers; a later one starts its count over.
+    #[test]
+    fn a_quick_restart_keeps_its_watchers() {
+        use crate::features::share_quality::prune_stopped;
+        let t = std::time::Instant::now();
+        let s = |ms| t + std::time::Duration::from_millis(ms);
+        let alice: BTreeSet<DeviceId> = [DeviceId(ALICE)].into();
+        let none = BTreeSet::new();
         let mut v = in_call();
-        v.screen_streams = [DeviceId(ALICE)].into();
+        v.screen_streams = alice.clone();
         assert!(receive(&mut v, GROUP, &set(BOB_U, BOB_1, &[ALICE], 1), 1));
-        crate::features::share_quality::prune_stopped(
-            &mut v,
-            &[DeviceId(ALICE)].into(),
-            &BTreeSet::new(),
+        // Stopped, back 1.5 s later: Bob still counts.
+        prune_stopped(&mut v, &alice, &none, s(0));
+        prune_stopped(&mut v, &none, &alice, s(1500));
+        assert_eq!(count(&v, ALICE), 1, "a quick restart keeps its watchers");
+        // Stopped, back 3 s later: the count starts over.
+        prune_stopped(&mut v, &alice, &none, s(5000));
+        prune_stopped(&mut v, &none, &alice, s(8000));
+        assert_eq!(count(&v, ALICE), 0, "a late restart starts over");
+        // Gone for good: forgotten at the next update past 2 s.
+        assert!(receive(&mut v, GROUP, &set(BOB_U, BOB_1, &[ALICE], 2), 2));
+        prune_stopped(&mut v, &alice, &none, s(9000));
+        prune_stopped(&mut v, &none, &none, s(11_500));
+        assert!(
+            v.watching.values().all(|w| w.streams.is_empty()),
+            "forgotten"
         );
-        assert_eq!(count(&v, ALICE), 0);
     }
 
     /// More than [`MAX_STREAMS`] is never taken (the core refuses it first).

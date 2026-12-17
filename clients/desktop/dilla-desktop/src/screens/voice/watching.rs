@@ -7,12 +7,12 @@
 //! minimised, not hidden (gpui's [`gpui::Window::is_visible`]: macOS's occlusion state; on Windows shown and not
 //! iconic; Wayland's `suspended` toplevel state; X11's map state and `VisibilityNotify`). The layer notes the streams it
 //! painted at each draw ([`painted`]) and hands them over once all of a frame's passes ran ([`observe`], from its paint);
-//! a visibility change hands over the empty set ([`hidden`]). Nothing here asks for a draw: reading what was drawn adds
-//! no render. The set must hold [`STEADY`] before the call is told ([`Steady`]), so scrolling past a share or a quick
+//! a visibility change hands over the empty set ([`hidden`]). Reading what was drawn adds no render; only a tell that
+//! starts watching a share draws its tile's view once, since you count too (fix round 2). The set must hold [`STEADY`] before the call is told ([`Steady`]), so scrolling past a share or a quick
 //! switch of the screen says nothing; the client's pacer sends it ([`dilla_client::features::share_quality`]).
 //!
 //! **Who watches here.** Every device in the call counts each share's watchers from the sets the others sent
-//! ([`dilla_client::features::watching::watchers`]): distinct people, never the sharer. A share tile shows an eye and the
+//! ([`dilla_client::features::watching::watchers`]): distinct people, never the sharer, and you with them while this window told it watches ([`watchers_with_you`]). A share tile shows an eye and the
 //! count beside its quality badge, and its list of watchers on hover or keyboard focus ([`MAX_ROWS`], then "+N more").
 //!
 //! Nothing here logs who watches, an id or a name.
@@ -145,12 +145,13 @@ fn schedule(window: WindowId, at: Instant, cx: &mut App) {
 /// What `window` has drawn has held: the call is told (the own stream left out: a sharer never watches their own).
 fn look(window: WindowId, cx: &mut App) {
     let now = cx.background_executor().now();
-    let step = crate::per_window::get_mut::<Watch>(window, cx)
-        .steady
-        .step(now);
+    let watch = crate::per_window::get_mut::<Watch>(window, cx);
+    let before = watch.steady.told().clone();
+    let step = watch.steady.step(now);
     match step {
         Step::Tell(mut set) => {
             crate::per_window::get_mut::<Watch>(window, cx).tells += 1;
+            let started = set.difference(&before).next().is_some();
             if let Some(own) = super::ui_of(window, cx).and_then(|ui| super::own_device(&ui.state))
             {
                 set.remove(&own);
@@ -158,10 +159,24 @@ fn look(window: WindowId, cx: &mut App) {
             if let Some(voice) = super::voice(window, cx) {
                 voice.set_watching(&set);
             }
+            // Fix round 2: you count on what you watch, here too: a share you started watching has its tile's view
+            // draw again, once. One you stopped watching is no longer drawn (or the window is hidden): its count moves
+            // at its next draw, and nothing is drawn for it now.
+            if started && !super::layer::notify_share_owners(window, cx) {
+                cx.refresh_windows();
+            }
         }
         Step::At(at) => schedule(window, at, cx),
         Step::Idle => {}
     }
+}
+
+/// Test hook: `window` told the call it watches `set` (as a steady draw would have).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_told_for_tests(window: WindowId, set: BTreeSet<DeviceId>, cx: &mut App) {
+    let watch = crate::per_window::get_mut::<Watch>(window, cx);
+    watch.steady.seen = set.clone();
+    watch.steady.told = set;
 }
 
 /// How many times `window` told the call what it watches (tests).
@@ -181,6 +196,38 @@ pub fn told(window: WindowId, cx: &App) -> BTreeSet<DeviceId> {
 /// The people watching the screen share of `device` in the own call (`state`), in the roster's order.
 pub fn watchers(state: &AppState, device: DeviceId) -> Vec<UserId> {
     dilla_client::features::watching::watchers(&state.voice, device)
+}
+
+/// What `window` last told the call it watches (the own set never comes back from the call).
+pub(super) fn told_set(window: WindowId, cx: &App) -> BTreeSet<DeviceId> {
+    crate::per_window::get::<Watch>(window, cx)
+        .map(|w| w.steady.told().clone())
+        .unwrap_or_default()
+}
+
+/// Fix round 2 (Jonas: everyone watching counts, you included): [`watchers`] with you, first, while this window told
+/// the call it watches the share of `device` (`told`): once, and never on your own share (nor one of your other
+/// devices').
+pub fn watchers_with_you(
+    state: &AppState,
+    device: DeviceId,
+    told: &BTreeSet<DeviceId>,
+) -> Vec<UserId> {
+    let mut list = watchers(state, device);
+    let Some(me) = state.account.user_id else {
+        return list;
+    };
+    let sharer = state
+        .voice
+        .calls
+        .values()
+        .flat_map(|c| c.participants.iter())
+        .find(|p| p.device_id == device)
+        .map(|p| p.user_id);
+    if told.contains(&device) && sharer != Some(me) && !list.contains(&me) {
+        list.insert(0, me);
+    }
+    list
 }
 
 #[cfg(test)]

@@ -128,13 +128,23 @@ pub fn take_pending(v: &mut VoiceState) {
 }
 
 /// The devices whose screen stream stopped arriving (in `before`, not in `now`) lose their setting: a share that
-/// restarts says its quality again, and none of the old one stays.
-pub fn prune_stopped(v: &mut VoiceState, before: &BTreeSet<DeviceId>, now: &BTreeSet<DeviceId>) {
+/// restarts says its quality again, and none of the old one stays. The watched sets forget a stopped stream once it
+/// has been gone more than 2 s (`at` is now): a quick restart under the same key keeps its watchers.
+pub fn prune_stopped(
+    v: &mut VoiceState,
+    before: &BTreeSet<DeviceId>,
+    now: &BTreeSet<DeviceId>,
+    at: Instant,
+) {
     for d in before.difference(now) {
         v.share_settings.remove(d);
+        crate::features::watching::stream_stopped(v, *d, at);
     }
-    // Its viewers' sets forget it too: a restarted share's count starts over.
-    crate::features::watching::forget_streams(v, before.difference(now).copied());
+    for d in now.difference(before) {
+        crate::features::watching::stream_started(v, *d, at);
+    }
+    // An update that moved nothing still forgets what has been gone long enough.
+    crate::features::watching::sweep(v, at);
 }
 
 /// Only devices in the call group's roster keep a setting, or a watched set.
@@ -627,7 +637,12 @@ mod tests {
         // Another stream keeps its own newest.
         assert!(receive(&mut v, GROUP, &with_seq(row(BOB, 1080, 60), 1), 4));
         // A share that stopped starts over.
-        prune_stopped(&mut v, &[DeviceId(ALICE)].into(), &BTreeSet::new());
+        prune_stopped(
+            &mut v,
+            &[DeviceId(ALICE)].into(),
+            &BTreeSet::new(),
+            Instant::now(),
+        );
         assert!(receive(
             &mut v,
             GROUP,
@@ -725,7 +740,7 @@ mod tests {
         receive(&mut v, GROUP, &row(BOB, 720, 30), 2);
         let both: BTreeSet<DeviceId> = [DeviceId(ALICE), DeviceId(BOB)].into();
         let bob: BTreeSet<DeviceId> = [DeviceId(BOB)].into();
-        prune_stopped(&mut v, &both, &bob);
+        prune_stopped(&mut v, &both, &bob, Instant::now());
         assert_eq!(setting_of(&v, ALICE), None);
         assert_eq!(setting_of(&v, BOB), Some(q(720, 30)));
         // Its new share says its quality again.

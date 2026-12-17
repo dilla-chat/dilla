@@ -1076,6 +1076,7 @@ impl Voice {
                 s.voice.share_settings.clear();
                 s.voice.pending_call_states.clear();
                 s.voice.watching.clear();
+                s.voice.streams_gone.clear();
                 s.voice.share = LocalShare::default();
                 s.voice.camera_start = CameraStart::Idle;
             });
@@ -1356,7 +1357,12 @@ impl Voice {
             if s.voice.screen_streams != screens {
                 // A sharer whose stream stopped loses its quality (wire 10): a restarted share says it again.
                 let before = std::mem::replace(&mut s.voice.screen_streams, screens.clone());
-                crate::features::share_quality::prune_stopped(&mut s.voice, &before, &screens);
+                crate::features::share_quality::prune_stopped(
+                    &mut s.voice,
+                    &before,
+                    &screens,
+                    std::time::Instant::now(),
+                );
             }
         });
     }
@@ -1442,12 +1448,15 @@ impl Voice {
                 let _ = http.call::<UnshareCall>(&[&hex], NoBody).await;
             }
             this.inner.publish(move |s| {
-                // Share quality badge Task 3: the own share that ended leaves every watched set.
-                if s.voice.share.screen
-                    && !share.screen
-                    && let Some(own) = s.account.device_id
-                {
-                    crate::features::watching::forget_streams(&mut s.voice, [own]);
+                // Share quality badge Task 3: the own share that ended leaves every watched set once it has been gone
+                // more than 2 s; a quick restart keeps its watchers.
+                if let Some(own) = s.account.device_id {
+                    let at = std::time::Instant::now();
+                    if s.voice.share.screen && !share.screen {
+                        crate::features::watching::stream_stopped(&mut s.voice, own, at);
+                    } else if !s.voice.share.screen && share.screen {
+                        crate::features::watching::stream_started(&mut s.voice, own, at);
+                    }
                 }
                 s.voice.share = share;
             });
@@ -1683,6 +1692,7 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.share_settings.clear();
     s.voice.pending_call_states.clear();
     s.voice.watching.clear();
+    s.voice.streams_gone.clear();
     s.voice.share = LocalShare::default();
     s.voice.camera_start = CameraStart::Idle;
 }

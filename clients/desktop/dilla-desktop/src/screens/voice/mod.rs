@@ -6079,6 +6079,7 @@ fn watch_focus_handles(window: &Window, cx: &mut App) {
     // The watchers each share shows: a change is shown at once after a quiet [`watching::STEADY`], else held until
     // then (a count, and the tile's accessible name with it, changes at most once every 2 s).
     let now = cx.background_executor().now();
+    let told = watching::told_set(w, cx);
     let ui = ui_mut(w, cx);
     ui.watch_shown.retain(|d, _| shares.contains(d));
     // `voice-sim watching` (a screenshot's state) is shown at once.
@@ -6088,7 +6089,7 @@ fn watch_focus_handles(window: &Window, cx: &mut App) {
     let sim_unheld = false;
     let mut due: Option<std::time::Instant> = None;
     for d in &shares {
-        let list = watching::watchers(&ui.state, *d);
+        let list = watching::watchers_with_you(&ui.state, *d, &told);
         match ui.watch_shown.get_mut(d) {
             None => {
                 ui.watch_shown.insert(*d, (list, now));

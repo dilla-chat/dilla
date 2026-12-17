@@ -1051,10 +1051,15 @@ mod tests {
         assert!(told(vcx).is_empty(), "{label}: not at 1.9 s");
         wait(vcx, 200);
         assert_eq!(told(vcx), [BOB_DEVICE].into(), "{label}: told at 2 s");
-        assert_eq!(
-            app_renders(&app, &shell, vcx),
-            before,
-            "{label}: the reading and the telling draw nothing"
+        // Fix round 2: you count on the share you watch, so the telling draws the view of its tile once (the count goes
+        // from 0 to 1): one frame, as a lower flip's (gpui draws the notified view's ancestors with it; the title bar
+        // draws nothing).
+        let after = app_renders(&app, &shell, vcx);
+        assert_eq!(after[5], before[5] + 1, "{label}: the stage draws once");
+        assert_eq!(after[2], before[2], "{label}: the title bar draws nothing");
+        assert!(
+            after.iter().zip(&before).all(|(a, b)| a - b <= 1),
+            "{label}: one frame: {before:?} -> {after:?}"
         );
     }
 
@@ -1120,6 +1125,56 @@ mod tests {
         wait(vcx, 2100);
         assert_eq!(tells(vcx), 2, "the new call is told");
         assert_eq!(told(vcx), [BOB_DEVICE].into());
+    }
+
+    /// Fix round 2: a share that restarts under another key (Bob back on another device) is drawn under the new key,
+    /// and what this device watches moves to it within the 2 s debounce: no prune is needed for the old key's count.
+    #[gpui::test]
+    fn a_restart_under_a_new_key_moves_the_set(cx: &mut TestAppContext) {
+        let (_app, shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [BOB_DEVICE].into());
+        let other = DeviceId([103; 16]);
+        let mut next = in_a_call();
+        let call = next.voice.call.channel.expect("the call");
+        next.voice.place(
+            call,
+            Some(call.0),
+            vec![
+                VoiceParticipant {
+                    user_id: ME,
+                    device_id: DeviceId([100; 16]),
+                    flags: flags::IN_CALL,
+                    own: true,
+                },
+                VoiceParticipant {
+                    user_id: BOB,
+                    device_id: other,
+                    flags: flags::IN_CALL | flags::SCREEN,
+                    own: false,
+                },
+            ],
+        );
+        next.voice.call.roster = vec![(BOB, other, 1)];
+        next.voice.sfu_remotes = vec![SfuRemote::Device(other)];
+        next.voice.verified_peers = [other].into_iter().collect();
+        next.voice.screen_streams = [other].into_iter().collect();
+        shell.update(vcx, |s, cx| s.set_state(Arc::new(next), cx));
+        let key = dilla_media::StreamKey {
+            device: other.hex(),
+            kind: dilla_media::ShareKind::Screen,
+        };
+        for n in 1..=2 {
+            vcx.update(|window, cx| {
+                voice::ui_mut(voice::wid(window), cx)
+                    .set_test_videos([(key.clone(), frame(n))].into_iter().collect())
+            });
+            vcx.run_until_parked();
+        }
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [other].into(), "the new key is watched");
     }
 
     /// The share no longer drawn: nothing is watched.

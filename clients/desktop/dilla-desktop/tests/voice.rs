@@ -7983,3 +7983,41 @@ fn a_dm_share_card_shows_who_watches(cx: &mut TestAppContext) {
         "{spoken:?}"
     );
 }
+
+/// Fix round 2 (Jonas: everyone watching counts, you included): Bob shares, Mira watches, and so do you (your window
+/// told the call it watches Bob's share): your view of Bob's tile reads "2 watching", and its list names you too.
+#[gpui::test]
+fn you_count_when_you_watch(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(5, &[2]));
+    cx.update(|window, cx| {
+        voice::watching::set_told_for_tests(
+            voice::wid(window),
+            [DeviceId([101; 16])].into_iter().collect(),
+            cx,
+        )
+    });
+    // The count changes at most once every 2 s: shown after the hold.
+    redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(2100));
+    cx.run_until_parked();
+    redraw(cx);
+    let name = person_name(cx, 1);
+    let spoken = names(cx);
+    let want = format!("{name}’s screen, 2 watching");
+    assert!(spoken.contains(&want), "{want:?} in {spoken:?}");
+    let row = |i: usize| selector(format!("{}-watchers-row-{i}", share_tile()));
+    let focus = area(cx, |ui| {
+        ui.watch_focus(DeviceId([101; 16]))
+            .expect("the count's focus")
+    });
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(dilla_desktop_ui::components::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds(row(1)).is_some(), "you and Mira");
+    assert!(cx.debug_bounds(row(2)).is_none());
+}
