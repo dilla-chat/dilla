@@ -505,7 +505,7 @@ pub static STRINGS: [(&str, &str); 2565] = [
     ("callStage.badge.now", "{setting} · now {live}"),
     ("callStage.badge.quality", "{height}p{fps}"),
     ("callStage.badge.spoken", "{height}p {fps} frames per second"),
-    ("callStage.badge.spokenNow", "{setting}, now {height}p {fps}"),
+    ("callStage.badge.spokenLowered", "{setting}, lowered"),
     ("callStage.bar.camera", "Camera"),
     ("callStage.bar.deafen", "Deafen"),
     ("callStage.bar.leave", "Leave"),

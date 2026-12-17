@@ -86,13 +86,13 @@ thread_local! {
 /// The most card pictures kept decoded. GPUI keeps a decoded picture (and its texture) until it is told to let go, so a
 /// picture pushed out of here is handed back to it ([`release_pictures`]).
 const MAX_PICTURES: usize = 64;
-/// The most messages whose picture's hash (or refusal) is remembered.
+/// The most messages whose picture's hash is remembered.
 const MAX_MEMO: usize = 1024;
 
-/// What a message's card picture was found to be: its hash, or `None` when it is not drawn. Keyed by the row's key, the
-/// card's address and the bytes' length and ends, so a message's picture is hashed and its headers read once, not on every
-/// frame, and one message's entry never answers for another's.
-type MemoKey = (String, String, usize, [u8; 8], [u8; 8]);
+/// A message's card by the row's key and the card's address: the hash its picture's bytes had when they were checked and
+/// decoded. The memo only says where to look: it answers for a frame's bytes only when the decoded picture's own bytes
+/// are equal to them ([`picture_in`]), so it never stands in for a check of other bytes.
+type MemoKey = (String, String);
 
 #[derive(Default)]
 struct Pictures {
@@ -100,7 +100,7 @@ struct Pictures {
     images: HashMap<[u8; 32], Arc<Image>>,
     /// Their hashes, least recently drawn first.
     order: std::collections::VecDeque<[u8; 32]>,
-    memo: HashMap<MemoKey, Option<[u8; 32]>>,
+    memo: HashMap<MemoKey, [u8; 32]>,
     /// Pictures pushed out, for GPUI to let go of at the next draw of cards.
     released: Vec<Arc<Image>>,
 }
@@ -277,47 +277,37 @@ fn picture(p: &LinkPreview) -> Option<Arc<Image>> {
     picture_in(p, None)
 }
 
-/// [`picture`] of a card of the message of row `row`: its hash and its headers' check are remembered for the message.
+/// [`picture`] of a card of the message of row `row`: a frame that draws the same bytes as the last one neither hashes
+/// them nor reads their headers again. The memo's picture is used only when its own bytes equal this frame's (those
+/// bytes passed [`within_budget`] before they were decoded); anything else is checked, hashed and looked up afresh.
 fn picture_in(p: &LinkPreview, row: Option<&str>) -> Option<Arc<Image>> {
     let bytes = drawn_image(p)?;
-    let memo: Option<MemoKey> = row.map(|row| {
-        let ends = |b: &[u8]| {
-            let mut out = [0u8; 8];
-            out[..b.len()].copy_from_slice(b);
-            out
-        };
-        (
-            row.to_owned(),
-            p.url.clone(),
-            bytes.len(),
-            ends(&bytes[..bytes.len().min(8)]),
-            ends(&bytes[bytes.len().saturating_sub(8)..]),
-        )
+    let memo: Option<MemoKey> = row.map(|row| (row.to_owned(), p.url.clone()));
+    let remembered = memo.as_ref().and_then(|m| {
+        PICTURES.with(|c| {
+            let mut c = c.borrow_mut();
+            let key = *c.memo.get(m)?;
+            c.get(&key).filter(|image| image.bytes() == bytes)
+        })
     });
-    let known = memo
-        .as_ref()
-        .and_then(|m| PICTURES.with(|c| c.borrow().memo.get(m).copied()));
-    let key = match known {
-        Some(None) => return None,
-        Some(Some(key)) => key,
-        None => {
-            let key = within_budget(bytes).then(|| {
-                #[cfg(test)]
-                HASHED.with(|n| n.set(n.get() + 1));
-                <[u8; 32]>::from(sha2::Sha256::digest(bytes))
-            });
-            if let Some(m) = memo {
-                PICTURES.with(|c| {
-                    let mut c = c.borrow_mut();
-                    if c.memo.len() >= MAX_MEMO {
-                        c.memo.clear();
-                    }
-                    c.memo.insert(m, key);
-                });
+    if remembered.is_some() {
+        return remembered;
+    }
+    if !within_budget(bytes) {
+        return None;
+    }
+    #[cfg(test)]
+    HASHED.with(|n| n.set(n.get() + 1));
+    let key = <[u8; 32]>::from(sha2::Sha256::digest(bytes));
+    if let Some(m) = memo {
+        PICTURES.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.memo.len() >= MAX_MEMO {
+                c.memo.clear();
             }
-            key?
-        }
-    };
+            c.memo.insert(m, key);
+        });
+    }
     if let Some(hit) = PICTURES.with(|c| c.borrow_mut().get(&key)) {
         return Some(hit);
     }
@@ -818,7 +808,44 @@ mod tests {
         assert_eq!(
             HASHED.with(std::cell::Cell::get),
             before + 1,
-            "a refused one is remembered without a hash"
+            "a refused one is never hashed"
+        );
+        forget();
+    }
+
+    /// Security review of D10: the memo never answers for other bytes. Two pictures of one row and address, of the same
+    /// length and the same ends, get their own pictures; bytes over the budget never decode through a memo hit.
+    #[test]
+    fn the_memo_never_answers_for_other_bytes() {
+        forget();
+        let mut p = card("https://a.example.com/x");
+        let one = jpeg(8, 10);
+        let mut two = one.clone();
+        // Same length, same first and last eight bytes: one byte in the middle differs.
+        let mid = two.len() / 2;
+        two[mid] ^= 0x01;
+        assert_eq!(
+            (one.len(), &one[..8], &one[one.len() - 8..]),
+            (two.len(), &two[..8], &two[two.len() - 8..])
+        );
+        p.image = Some(one.clone());
+        let first = picture_in(&p, Some("m1")).expect("drawn");
+        assert_eq!(first.bytes(), &one[..]);
+        p.image = Some(two.clone());
+        let second = picture_in(&p, Some("m1")).expect("drawn");
+        assert_eq!(
+            second.bytes(),
+            &two[..],
+            "the edited picture, not the remembered one"
+        );
+        assert!(!Arc::ptr_eq(&first, &second));
+        // Bytes over the budget behind the same row and address: refused, whatever was remembered.
+        p.image = Some(one);
+        assert!(picture_in(&p, Some("m1")).is_some());
+        p.image = Some(jpeg_claiming(20_000, 20_000));
+        assert!(
+            picture_in(&p, Some("m1")).is_none(),
+            "never decoded through the memo"
         );
         forget();
     }

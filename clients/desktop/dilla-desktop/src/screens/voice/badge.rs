@@ -45,16 +45,13 @@ pub fn text(b: &ShareBadge) -> Option<String> {
     }
 }
 
-/// The badge as a screen reader says it: `1080p 60 frames per second, now 720p 15`.
+/// The badge as a screen reader says it: `1080p 60 frames per second, lowered`. A lowered share's live numbers are not
+/// said: the tile's name is redrawn only when the share starts or stops reading lower, so they would go stale.
 pub fn words(b: &ShareBadge) -> Option<String> {
     match (b.setting, b.live) {
-        (Some(setting), Some(live)) if b.lower => Some(tf(
-            "callStage.badge.spokenNow",
-            &[
-                ("setting", &spoken(setting)),
-                ("height", &live.height.to_string()),
-                ("fps", &live.fps.to_string()),
-            ],
+        (Some(setting), Some(_)) if b.lower => Some(tf(
+            "callStage.badge.spokenLowered",
+            &[("setting", &spoken(setting))],
         )),
         (Some(setting), _) => Some(spoken(setting)),
         (None, live) => live.map(spoken),
@@ -244,7 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn the_spoken_badge_says_frames_per_second_and_now() {
+    /// Final fixes D14: a lowered share says "{setting}, lowered", never the live numbers (they go stale in the name).
+    fn the_spoken_badge_says_frames_per_second_and_lowered() {
         let b = ShareBadge {
             setting: Some(q(1080, 60)),
             live: Some(q(720, 15)),
@@ -252,7 +250,8 @@ mod tests {
         };
         assert_eq!(
             words(&b).as_deref(),
-            Some("1080p 60 frames per second, now 720p 15")
+            Some("1080p 60 frames per second, lowered"),
+            "no live numbers: the name changes only when the share is lowered or not"
         );
         assert_eq!(text(&b).as_deref(), Some("1080p60 · now 720p15"));
         assert_eq!(

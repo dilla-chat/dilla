@@ -2546,6 +2546,30 @@ fn a_press_on_the_arrows_left_edge_never_stops_the_share(cx: &mut TestAppContext
     }
 }
 
+/// Final fixes D17: with "Your share" open, its ring lies over the label's right edge but takes no press: a click there
+/// is the label's (it stops the share), and a click on the arrow still toggles "Your share".
+#[gpui::test]
+fn the_your_share_ring_takes_no_press(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "open"
+    );
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    // The ring reaches 3.5px left of the arrow's box: 1.5px inside the label's right edge is under it.
+    let at = gpui::point(label.right() - gpui::px(1.5), label.center().y);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    redraw(cx);
+    assert!(
+        stopped_screen(cx),
+        "the press under the ring reached the label"
+    );
+}
+
 /// Fix round 1 (M4): with "Your share" open, a press on the tile's Add sound is no press outside: it stays open
 /// through the press (no close and open again).
 #[gpui::test]

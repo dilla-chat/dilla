@@ -97,7 +97,7 @@ export const stage = {
   'callStage.badge.quality': '{height}p{fps}',
   'callStage.badge.now': '{setting} · now {live}',
   'callStage.badge.spoken': '{height}p {fps} frames per second',
-  'callStage.badge.spokenNow': '{setting}, now {height}p {fps}',
+  'callStage.badge.spokenLowered': '{setting}, lowered',
   'callStage.tile.screenQuality': '{screen}, {quality}',
   // Share quality badge Task 3 (Jonas 2026-12-16, "show how many is watching the stream like discord"): the count beside
   // the badge, spoken; the list of watchers past its eighth row; the share tile's accessible name with the count.
