@@ -173,14 +173,14 @@ export async function busyPorts(from, to, { udp = false } = {}) {
 
 const GIB = 2 ** 30;
 
-/** The cap in bytes from DILLA_TARGET_CAP_GB (default 200 GiB); 0 means no cap. */
+/** The cap in bytes from DILLA_TARGET_CAP_GB (default 120 GiB); 0 means no cap. */
 export function targetCapBytes(env = process.env, warn = console.warn) {
   const raw = env.DILLA_TARGET_CAP_GB;
-  if (raw === undefined || raw === '') return 200 * GIB;
+  if (raw === undefined || raw === '') return 120 * GIB;
   const gb = Number(raw);
   if (Number.isFinite(gb) && gb >= 0) return gb * GIB;
-  warn('target cap: DILLA_TARGET_CAP_GB is not a number of GiB (0 or more); using 200');
-  return 200 * GIB;
+  warn('target cap: DILLA_TARGET_CAP_GB is not a number of GiB (0 or more); using 120');
+  return 120 * GIB;
 }
 
 /**
@@ -239,86 +239,197 @@ function filesUnder(dir, fs) {
 }
 
 /**
- * Brings `<root>/target` under `capBytes`, stopping as soon as it is. In order: target/debug/incremental; the deps
- * binaries a newer build superseded (per `<stem>-<16 hex>`, only the newest hash stays); then files of
- * target/debug/deps and target/debug/examples, oldest first. It never touches target/ci-local, target/release or
- * anything else. A running cargo (busy()) makes it change nothing.
+ * What the sweep and the cap never remove, so that neither causes a native rebuild: the artifacts of the expensive native
+ * crates (rlib, rmeta, so, a, and anything else hashed in deps/), plus those of any crate whose build/ output is over
+ * 100 MB. Names are compared with hyphens as underscores, with and without the `lib` prefix of a library file.
+ */
+const PINNED_NATIVE = /^(?:(?:webrtc_sys|libwebrtc|ring)(?:_|$)|(?:livekit|opus|aws_lc|openssl|libyuv|deepfilter))/;
+const BIG_BUILD_BYTES = 100 * 1024 * 1024;
+
+/** The names (underscored) of the crates whose target/debug/build/<crate>-<hash> output is over 100 MB. */
+function bigBuildCrates(debug, fs) {
+  const big = new Set();
+  const build = join(debug, 'build');
+  let dirs;
+  try { dirs = fs.readdirSync(build); } catch { return big; }
+  for (const d of dirs) {
+    const m = /^(.*)-[0-9a-f]{16}$/.exec(d);
+    if (m === null) continue;
+    if (uniqueSize(filesUnder(join(build, d), fs)) > BIG_BUILD_BYTES) big.add(m[1].replaceAll('-', '_'));
+  }
+  return big;
+}
+
+/** Whether the deps stem (`libring`, `webrtc-sys`, ...) belongs to the pinned set. */
+function stemPinned(stem, big) {
+  const raw = stem.replaceAll('-', '_');
+  const bare = raw.startsWith('lib') ? raw.slice(3) : raw;
+  return PINNED_NATIVE.test(raw) || PINNED_NATIVE.test(bare) || big.has(raw) || big.has(bare);
+}
+
+/** The workspace crates' names (underscored): dilla-* by convention, plus every `[workspace] members` package name. */
+function workspaceCrates(root, fs) {
+  const names = new Set();
+  let members = [];
+  try {
+    const toml = fs.readFileSync(join(root, 'Cargo.toml'), 'utf8');
+    const list = /members\s*=\s*\[([^\]]*)\]/.exec(toml);
+    members = list === null ? [] : [...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  } catch { /* no Cargo.toml: only the dilla- convention */ }
+  for (const m of members) {
+    try {
+      const toml = fs.readFileSync(join(root, m, 'Cargo.toml'), 'utf8');
+      const name = /\[package\][^[]*?\bname\s*=\s*"([^"]+)"/.exec(toml)?.[1];
+      if (name) names.add(name.replaceAll('-', '_'));
+    } catch { /* a member without a manifest */ }
+  }
+  return names;
+}
+
+const HASHED = /^(.*)-([0-9a-f]{16})(\..*)?$/;
+
+/** Every file of `dir`'s deps as { f, stem, ext } for the `<stem>-<16 hex><ext>` ones; the rest are not hashed outputs. */
+function hashedDeps(deps) {
+  const out = [];
+  for (const f of deps) {
+    const m = HASHED.exec(basename(f.path));
+    if (m !== null) out.push({ f, stem: m[1], hash: m[2], ext: m[3] ?? '' });
+  }
+  return out;
+}
+
+function uniqueSize(files) {
+  const seen = new Set();
+  let total = 0;
+  for (const f of files) {
+    if (seen.has(f.key)) continue;
+    seen.add(f.key);
+    total += f.blocks;
+  }
+  return total;
+}
+
+/**
+ * Removes the build output a newer build made useless, and nothing else: target/debug/incremental, and in target/debug/deps
+ * an older hash of the same stem when a newer one exists, for test and bin executables, their `.d` files and the
+ * rlib/rmeta of workspace crates. The newest of any stem stays; so does everything pinned (see PINNED_NATIVE), every
+ * build/ and .fingerprint/ dir, target/release and target/ci-local. A running cargo (busy()) makes it change nothing.
+ * Sizes are logical bytes (st_blocks), not what btrfs-zstd stores on disk.
+ */
+export function sweepTarget({ root, busy, fs = nodeFs }) {
+  const target = join(root, 'target');
+  const debug = join(target, 'debug');
+  if (isLink(target, fs) || isLink(debug, fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
+  const sizeOf = () => uniqueSize(filesUnder(target, fs));
+  const before = sizeOf();
+  if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
+  let removed = 0;
+  const incremental = join(debug, 'incremental');
+  if (!isLink(incremental, fs)) {
+    removed += filesUnder(incremental, fs).length;
+    fs.rmSync(incremental, { recursive: true, force: true });
+  }
+  const deps = join(debug, 'deps');
+  if (!isLink(deps, fs)) {
+    const hashed = hashedDeps(filesUnder(deps, fs));
+    const big = bigBuildCrates(debug, fs);
+    const workspace = workspaceCrates(root, fs);
+    const isWorkspace = (stem) => {
+      const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
+      return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
+    };
+    const execStems = new Set(hashed.filter((h) => h.ext === '' || h.ext === '.exe').map((h) => h.stem));
+    const sweepable = hashed.filter(({ stem, ext }) => {
+      if (stemPinned(stem, big)) return false;
+      if (ext === '' || ext === '.exe') return true;
+      if (ext === '.rlib' || ext === '.rmeta') return isWorkspace(stem);
+      if (ext === '.d') return isWorkspace(stem) || execStems.has(stem);
+      return false;
+    });
+    // The newest of each stem+extension among the sweepable files stays.
+    const newest = new Map();
+    for (const h of sweepable) {
+      const k = `${h.stem}\0${h.ext}`;
+      const best = newest.get(k);
+      if (best === undefined || h.f.mtimeMs > best.f.mtimeMs) newest.set(k, h);
+    }
+    for (const h of sweepable) {
+      if (newest.get(`${h.stem}\0${h.ext}`) === h) continue;
+      fs.rmSync(h.f.path, { force: true });
+      removed++;
+    }
+  }
+  return { before, after: sizeOf(), removed };
+}
+
+/**
+ * Sweeps (see sweepTarget), then brings `<root>/target` under `capBytes`, stopping as soon as it is: files of
+ * target/debug/deps whose newer hash exists, then files of target/debug/deps and target/debug/examples, oldest first.
+ * The pinned set, target/ci-local, target/release and build/ are never touched. A cap of 0 turns the whole thing off,
+ * the sweep included. A running cargo (busy()) makes it change nothing.
  */
 export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const target = join(root, 'target');
-  if (isLink(target, fs) || isLink(join(target, 'debug'), fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
-  // Each inode counts once, however many links to it the tree holds.
-  const uniqueSize = (files) => {
-    const seen = new Set();
-    let total = 0;
-    for (const f of files) {
-      if (seen.has(f.key)) continue;
-      seen.add(f.key);
-      total += f.blocks;
-    }
-    return total;
-  };
   const sizeOf = () => uniqueSize(filesUnder(target, fs));
-  const before = sizeOf();
-  if (capBytes <= 0 || before <= capBytes) return { before, after: before, removed: 0 };
-  if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
-  let size = before;
-  let removed = 0;
+  if (capBytes <= 0) {
+    const size = isLink(target, fs) || isLink(join(target, 'debug'), fs) ? 0 : sizeOf();
+    return { before: size, after: size, removed: 0, swept: 0, capped: 0 };
+  }
+  const swept = sweepTarget({ root, busy, fs });
+  if (swept.skipped) return { ...swept, swept: 0, capped: 0 };
+  const sizeAfterSweep = swept.after;
+  const done = (after, capped) => ({ before: swept.before, after, removed: swept.removed + capped, swept: swept.removed, capped });
+  if (sizeAfterSweep <= capBytes) return done(sizeAfterSweep, 0);
+  let size = sizeAfterSweep;
+  let capped = 0;
   // Links each inode still has: removing a link frees the blocks only when it was the last one.
   const links = new Map();
-  const unlinked = (f) => {
+  const drop = (f) => {
+    fs.rmSync(f.path, { force: true });
     const left = (links.get(f.key) ?? f.nlink) - 1;
     links.set(f.key, left);
     if (left <= 0) size -= f.blocks;
-  };
-  const drop = (f) => {
-    fs.rmSync(f.path, { force: true });
-    unlinked(f);
-    removed++;
+    capped++;
   };
   const debug = join(target, 'debug');
-  const incremental = filesUnder(join(debug, 'incremental'), fs);
-  if (incremental.length > 0 && !isLink(join(debug, 'incremental'), fs)) {
-    fs.rmSync(join(debug, 'incremental'), { recursive: true, force: true });
-    for (const f of incremental) unlinked(f);
-    removed += incremental.length;
+  const big = bigBuildCrates(debug, fs);
+  const unpinned = (f) => {
+    const m = HASHED.exec(basename(f.path));
+    return m === null || !stemPinned(m[1], big);
+  };
+  const deps = filesUnder(join(debug, 'deps'), fs).filter(unpinned);
+  const newest = new Map();
+  const hashed = hashedDeps(deps);
+  for (const { f, stem, hash } of hashed) {
+    const best = newest.get(stem);
+    if (best === undefined || f.mtimeMs > best.mtimeMs) newest.set(stem, { mtimeMs: f.mtimeMs, hash });
   }
-  const deps = filesUnder(join(debug, 'deps'), fs);
-  if (size > capBytes) {
-    const newest = new Map();
-    const hashed = deps.map((f) => {
-      const m = /^(.*)-([0-9a-f]{16})(\..*)?$/.exec(basename(f.path));
-      if (m === null) return { f, stem: null };
-      const best = newest.get(m[1]);
-      if (best === undefined || f.mtimeMs > best.mtimeMs) newest.set(m[1], { hash: m[2], mtimeMs: f.mtimeMs });
-      return { f, stem: m[1], hash: m[2] };
-    });
-    const stale = hashed.filter((h) => h.stem !== null && newest.get(h.stem).hash !== h.hash).map((h) => h.f);
-    stale.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const f of stale) {
-      if (size <= capBytes) break;
-      drop(f);
-    }
+  // Every file of a hash other than the newest one of its stem is superseded, whatever its extension.
+  const stale = hashed.filter((h) => newest.get(h.stem).hash !== h.hash).map((h) => h.f);
+  stale.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  for (const f of stale) {
+    if (size <= capBytes) break;
+    drop(f);
   }
   if (size > capBytes) {
-    const left = [...deps, ...filesUnder(join(debug, 'examples'), fs)].filter((f) => fs.existsSync(f.path));
+    const left = [...deps, ...filesUnder(join(debug, 'examples'), fs).filter(unpinned)].filter((f) => fs.existsSync(f.path));
     left.sort((a, b) => a.mtimeMs - b.mtimeMs);
     for (const f of left) {
       if (size <= capBytes) break;
       drop(f);
     }
   }
-  return { before, after: sizeOf(), removed };
+  return done(sizeOf(), capped);
 }
 
 const gib = (n) => `${Math.round(n / GIB)}G`;
 
-/** Runs the cap for `root` with the env's setting and returns the one log line, or null when the cap is off. */
+/** Runs the sweep and the cap for `root` with the env's setting and returns the one log line, or null when the cap is off. */
 export function runTargetCap(root, env = process.env, busy = () => cargoBusy(root)) {
   const capBytes = targetCapBytes(env);
   if (capBytes === 0) return null;
   const r = capTarget({ root, capBytes, busy });
-  if (r.skipped === 'symlink') return 'target cap: skipped, target/debug is a symlink';
-  if (r.skipped === 'busy') return 'target cap: skipped, cargo is running';
-  return `target cap ${gib(capBytes)}: ${gib(r.before)} -> ${gib(r.after)} (removed ${r.removed} files)`;
+  if (r.skipped === 'symlink') return 'target sweep+cap: skipped, target/debug is a symlink';
+  if (r.skipped === 'busy') return 'target sweep+cap: skipped, cargo is running';
+  return `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files, capped ${r.capped} files)`;
 }

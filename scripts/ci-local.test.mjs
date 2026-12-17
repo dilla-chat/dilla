@@ -657,12 +657,12 @@ test('the cap removes incremental, then superseded binaries, then the oldest dep
 test('the cap stops as soon as the target is under it', () => {
   const root = capFixture([
     ['debug/incremental/a/x.bin', 50],
-    [`debug/deps/app-${H1}`, 40], [`debug/deps/app-${H2}`, 10], ['debug/deps/other', 20],
+    [`debug/deps/app-${H1}`, 40], [`debug/deps/lib-${H2}.rlib`, 10], ['debug/deps/other', 20],
   ]);
-  // 256 KiB held, 192 KiB allowed: dropping incremental is enough, so the superseded binary stays.
+  // 256 KiB held, 192 KiB allowed: the sweep drops incremental, which is enough, so the oldest dep stays.
   const r = capTarget({ root, capBytes: 192 * KIB, busy: () => false });
   assert.equal(r.removed, 1);
-  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`, `app-${H2}`, 'other'].sort());
+  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`, `lib-${H2}.rlib`, 'other'].sort());
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -789,13 +789,13 @@ test('deleting one link of a shared file frees nothing until the last link goes'
   for (const d of roots) rmSync(d, { recursive: true, force: true });
 });
 
-test('an invalid cap warns and uses 200', () => {
+test('an invalid cap warns and uses 120', () => {
   const warnings = [];
   const warn = (m) => warnings.push(m);
-  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 200 * 2 ** 30);
-  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 120 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 120 * 2 ** 30);
   assert.equal(warnings.length, 2);
-  assert.equal(targetCapBytes({}, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({}, warn), 120 * 2 ** 30);
   assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '0' }, warn), 0);
   assert.equal(warnings.length, 2);
 });
