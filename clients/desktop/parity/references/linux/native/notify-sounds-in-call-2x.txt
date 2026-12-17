@@ -23,7 +23,7 @@ Blocked by the system. Allow notifications for Dilla in the	system settings.
 Privacy
 Diagnostics
 SOUNDS
-Join and leave sounds
+Call sounds
 MIDGARD CREW
 A sound when you or someone else joins or leaves your call
 Invites

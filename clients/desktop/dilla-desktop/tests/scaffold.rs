@@ -83,7 +83,7 @@ struct Buttons {
 impl Render for Buttons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(true);
-        slots::composer_buttons(&SlotCx::default(), window, cx)
+        slots::composer_buttons(&SlotCx::default(), &cx.focus_handle(), window, cx)
     }
 }
 
