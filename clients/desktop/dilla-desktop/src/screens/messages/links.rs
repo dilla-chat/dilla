@@ -1145,7 +1145,15 @@ pub fn show_card_menu(
     at: Point<Pixels>,
     cx: &mut App,
 ) {
-    show_menu(ui, row, CARD, &SharedString::from(url.to_owned()), at, false, cx);
+    show_menu(
+        ui,
+        row,
+        CARD,
+        &SharedString::from(url.to_owned()),
+        at,
+        false,
+        cx,
+    );
 }
 
 fn close_menu(ui: &Entity<MessageUi>, cx: &mut App) {

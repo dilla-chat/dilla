@@ -39,8 +39,8 @@ use crate::screens::messages::mentions::{
     channel_query, encode_channels, encode_mentions, mention_options, mention_query, mention_roles,
     offered_roles,
 };
-use crate::screens::messages::shortcodes::{self, EmojiPicks, ShortcodeOption, shortcode_query};
 use crate::screens::messages::previews::{self, DraftPreviews};
+use crate::screens::messages::shortcodes::{self, EmojiPicks, ShortcodeOption, shortcode_query};
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
 use crate::slots::{self, SlotCx};
@@ -1374,15 +1374,18 @@ impl Render for Composer {
         let tray = slots::composer_tray(&ctx, window, cx);
         let draft_cards = {
             let me = cx.weak_entity();
-            let enabled = previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
+            let enabled =
+                previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
             self.previews.cards(enabled, &|url| {
                 let me = me.clone();
-                std::rc::Rc::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                    let _ = me.update(cx, |this, cx| {
-                        this.previews.drop_card(&url);
-                        cx.notify();
-                    });
-                })
+                std::rc::Rc::new(
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| {
+                            this.previews.drop_card(&url);
+                            cx.notify();
+                        });
+                    },
+                )
             })
         };
         let leading = slots::composer_leading(&ctx, window, cx);
