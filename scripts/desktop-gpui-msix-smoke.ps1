@@ -154,19 +154,35 @@ function Get-PackageProcess {
   }
 }
 
-# The packaged binary through its execution alias: Start-Process -Wait would not bound it, so a 60 s wait; stdout through
-# a file (a GUI-subsystem program writes to an inherited handle as a console one does).
+# The packaged binary through its execution alias, bounded by a 60 s wait. It is started through Process with a
+# ProcessStartInfo (no shell, both streams redirected), so the process handle is held from creation: Start-Process
+# -PassThru could hand back a process that had exited before its handle was taken, whose ExitCode is then empty
+# (alpha.41's release check 6/10). Both streams are read asynchronously, so a full pipe never blocks the program; a
+# GUI-subsystem program writes to an inherited handle as a console one does.
 function Invoke-Alias([string]$Argument) {
-  $out = Join-Path $work "alias$Argument.out"
-  $err = Join-Path $work "alias$Argument.err"
-  $p = Start-Process -FilePath $script:alias -ArgumentList $Argument -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-  $null = $p.Handle  # keeps the handle, so ExitCode is readable after the exit
-  if (-not $p.WaitForExit(60000)) {
-    try { $p.Kill() } catch { }
-    Fail "dilla.exe $Argument did not exit within 60 s"
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $script:alias
+  $psi.Arguments = $Argument
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  if ($null -eq $p) { Fail "dilla.exe $Argument did not start" }
+  try {
+    $stdout = $p.StandardOutput.ReadToEndAsync()
+    $stderr = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(60000)) {
+      try { $p.Kill() } catch { }
+      Fail "dilla.exe $Argument did not exit within 60 s"
+    }
+    $p.WaitForExit()  # after the bounded wait: the redirected streams are drained too
+    $null = $stderr.Wait(10000)
+    if (-not $stdout.Wait(10000)) { Fail "dilla.exe $Argument left its output open" }
+    [pscustomobject]@{ Code = $p.ExitCode; Out = "$($stdout.Result)".Trim() }
+  } finally {
+    $p.Dispose()
   }
-  $p.WaitForExit()
-  [pscustomobject]@{ Code = $p.ExitCode; Out = "$(Get-Content -Raw -LiteralPath $out)".Trim() }
 }
 
 # HKCU\Software\Classes\dilla: whether it exists, and its shell\open\command default value. The installer smokes earlier
