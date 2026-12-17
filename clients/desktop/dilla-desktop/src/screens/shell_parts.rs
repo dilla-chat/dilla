@@ -362,13 +362,16 @@ mod tests {
         })
     }
 
-    /// Bob's screen's frame `frames` (none: the share stops).
+    /// Bob's screen's frame `frames` (none: the share stops), landing at the test's fake clock: the badges' once-a-second
+    /// measure follows it, never the wall clock (a slow runner that took a second over the frames drew the layer once
+    /// more for the live value, a draw these counts do not expect).
     fn send(vcx: &mut VisualTestContext, frames: Option<u64>) {
+        let now = vcx.executor().now();
         vcx.update(|window, cx| {
             let videos = frames
                 .map(|n| [(screen(), frame(n))].into_iter().collect())
                 .unwrap_or_default();
-            voice::ui_mut(voice::wid(window), cx).set_test_videos(videos)
+            voice::ui_mut(voice::wid(window), cx).set_test_videos_at(videos, now)
         });
         vcx.run_until_parked();
     }

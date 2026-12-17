@@ -2624,7 +2624,9 @@ fn gap_stats(times: &[Instant], secs: f64) -> (f64, f64, f64, f64) {
 /// 1080p/`fps`) through dilla-media's pacing, VP8 encoder and sframe under her call group's keys, and dilla-testhost's
 /// SFU; bob watches it on his shell's stage through his window's real media session. Alice's media runs in a `call-peer`
 /// process (the counting screen, `share counting`): the frame hook routes one call per process, and bob's is this one.
-/// Over 10 s (after 2 s from bob's first frame, for the link's bandwidth estimate to ramp up):
+/// Over 10 s (after 2 s from bob's first frame, for the link's bandwidth estimate to ramp up, and once bob's window told
+/// the call it watches the share: that tell, `voice::watching::STEADY` after the share's first draw, adds bob to its
+/// watchers and so draws the stage once, as it should; it is no frame's draw, and it took 7 ms with the video at 60/s):
 /// - bob decodes at least 55/60 of `fps` frames a second, each a new frame (the number the sender wrote in its pixels
 ///   moves on: no repeat of a frame fakes the rate), at the top layer (1920x1080);
 /// - the gaps between decoded frames are at most 1.5 intervals at p95 and 100 ms at most;
@@ -2817,7 +2819,20 @@ fn a_share_reaches_the_viewer_at(cx: &mut TestAppContext, tag: &'static str, fps
             )
         })
     };
-    while Instant::now() < first + Duration::from_secs(2) {
+    // The share's state settles: 2 s of ramp-up, and bob's watching told (its draw of the stage done, a few frames on).
+    let told = |cx: &mut TestAppContext| {
+        cx.update(|cx: &mut App| !voice::watching::told(wb, cx).is_empty())
+    };
+    let told_by = Instant::now() + CALL_WAIT;
+    while Instant::now() < first + Duration::from_secs(2) || !told(cx) {
+        step(cx, true);
+        assert!(
+            Instant::now() < told_by,
+            "bob's window never told the call it watches the share"
+        );
+    }
+    let settled = Instant::now();
+    while Instant::now() < settled + Duration::from_millis(250) {
         step(cx, true);
     }
     let start = snap(cx);
