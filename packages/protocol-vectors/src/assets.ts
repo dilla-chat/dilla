@@ -602,6 +602,7 @@ export async function assetVectors() {
     callState('a call state 8641 high', encodeCallState(1, STREAM, 8641, 60, SENT)),
     callState('a call state at 241 fps', encodeCallState(1, STREAM, 1080, 241, SENT)),
     callState('a call state 0 high', encodeCallState(1, STREAM, 0, 60, SENT)),
+    callState('a call state of seven elements', encode([CALL_STATE_V, CALL_STATE_SHARE_QUALITY, STREAM, 1080, 60, SENT, 0])),
     callState('a watched set of 17 streams', encodeWatching(Array.from({ length: 17 }, (_, i) => fill(16, i)), SENT)),
     callState('a watched set naming a stream twice', encodeWatching([STREAM, STREAM], SENT)),
     callState('a watched set out of order', encodeWatching([WATCHED_B, WATCHED_A], SENT)),

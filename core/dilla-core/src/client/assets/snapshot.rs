@@ -78,10 +78,24 @@ pub(in crate::client) fn rebuild_list_read(c: &rusqlite::Connection) -> Result<(
             |r| r.get(0),
         )
         .optional()?;
-    if sql.is_some_and(|s| !s.contains("3)")) {
+    if sql.is_some_and(|s| !list_read_admits_kind_3(&s)) {
         c.execute_batch("DROP TABLE app_asset_list_read;")?;
     }
     Ok(())
+}
+
+/// Whether a stored `app_asset_list_read` definition's `kind IN (...)` list names kind 3: the list
+/// is parsed, so `(0, 13)` is no match. A definition without a list that parses is rebuilt too.
+fn list_read_admits_kind_3(sql: &str) -> bool {
+    let Some(start) = sql.find("kind IN (") else {
+        return false;
+    };
+    let rest = &sql[start + "kind IN (".len()..];
+    let Some(end) = rest.find(')') else {
+        return false;
+    };
+    let kinds: Result<Vec<u8>, _> = rest[..end].split(',').map(|k| k.trim().parse()).collect();
+    kinds.is_ok_and(|k| k.contains(&3))
 }
 
 /// At most this many snapshots are assembled per community while an answer waits.
@@ -1043,4 +1057,26 @@ pub(in crate::client) fn joined_by_welcome(outcomes: &[u8]) -> Result<Vec<[u8; 1
         Ok(out)
     })
     .map_err(|e| ClientError::new(E_CORE_INPUT, format!("welcome outcomes: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Final fix wave S5: the stored CHECK's kind list is parsed, never matched as text.
+    #[test]
+    fn the_list_read_check_is_parsed() {
+        assert!(list_read_admits_kind_3(SNAPSHOT_SCHEMA));
+        for (sql, admits) in [
+            ("CHECK (kind IN (0, 1, 3))", true),
+            ("CHECK (kind IN (3,0,1))", true),
+            ("CHECK (kind IN (0, 1))", false),
+            ("CHECK (kind IN (0, 1, 13))", false),
+            ("CHECK (kind IN (0, 1, 23)) CHECK (x IN (3))", false),
+            ("CHECK (kind IN (0, x3))", false),
+            ("CHECK (kind BETWEEN 0 AND 3)", false),
+        ] {
+            assert_eq!(list_read_admits_kind_3(sql), admits, "{sql}");
+        }
+    }
 }

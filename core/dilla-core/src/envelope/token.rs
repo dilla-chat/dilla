@@ -10,11 +10,16 @@ use crate::error::ProtocolError;
 pub const MAX_BODY_REACTION_TOKEN: usize = 68;
 
 /// The fold key of a reaction in SQL, `reaction_key` over a column: a format whose `%c` the caller
-/// replaces with the column's name. A body starting `<:` is a token (the envelope refused every
-/// other), whose last 33 bytes are its 32 hex digits and `>` (ruling R2). A token's key is `<:`
-/// and those digits, a namespace no plain body can reach (security review of d3645e108).
-pub const REACTION_KEY_SQL: &str =
-    "CASE WHEN substr(%c,1,2)='<:' THEN '<:' || substr(%c,-33,32) ELSE %c END";
+/// replaces with the column's name. A token's last 33 bytes are its 32 hex digits and `>` (ruling
+/// R2), and its key is `<:` and those digits, a namespace no plain body can reach (security review
+/// of d3645e108). The whole token shape is checked before the slice, as `parse_token` checks it: a
+/// legacy row that starts `<:` and is no token (ruling T2 m1) keys as its body. `GLOB` is
+/// case-sensitive, so the digits are lower-case hex and the name `[A-Za-z0-9_]`, 2 to 32 of them.
+pub const REACTION_KEY_SQL: &str = "CASE WHEN substr(%c,1,2)='<:' AND substr(%c,-1,1)='>' \
+     AND length(%c) BETWEEN 38 AND 68 AND substr(%c,-34,1)=':' \
+     AND substr(%c,-33,32) NOT GLOB '*[^0-9a-f]*' \
+     AND substr(%c,3,length(%c)-36) NOT GLOB '*[^A-Za-z0-9_]*' \
+     THEN '<:' || substr(%c,-33,32) ELSE %c END";
 
 /// A `<:name:id>` token: `name` by the emoji name rule, `id` the custom emoji's `asset_id`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -191,6 +196,26 @@ mod tests {
             assert_eq!(reaction_body_ok(body), Ok(()), "{body}");
             let got: String = conn.query_row(&sql, [body], |r| r.get(0)).unwrap();
             assert_eq!(got, reaction_key(body), "{body}");
+        }
+        // A legacy row (stored before wire 10 refused them) may start `<:` and be no token: its
+        // key is its body, in SQL as in Rust (ruling T2 m1).
+        let hex = "0123456789abcdef0123456789abcdef";
+        for body in [
+            "<:)".to_owned(),
+            "<:".to_owned(),
+            "<:>".to_owned(),
+            format!("<:n:{hex}>"),
+            format!("<:{}:{hex}>", "n".repeat(33)),
+            format!("<:party:{hex}"),
+            format!("<:party:{}>", hex.to_uppercase()),
+            format!("<:party;{hex}>"),
+            format!("<:pa-ty:{hex}>"),
+            format!("<:pärty:{hex}>"),
+            format!("<:party:{hex}>x"),
+        ] {
+            assert!(parse_token(&body).is_none(), "{body}");
+            let got: String = conn.query_row(&sql, [&body], |r| r.get(0)).unwrap();
+            assert_eq!(got, reaction_key(&body), "{body}");
         }
     }
 }

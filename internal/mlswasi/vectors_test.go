@@ -98,6 +98,7 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // and six call-state rejects: assets 117 -> 126, total 520 -> 529.
 // Its watched set (call-state kind 2) adds a call state (2 fields) and six rejects: assets 126 -> 134, total
 // 529 -> 537.
+// The final fix wave adds the seven-element call-state reject (S6): assets 134 -> 135, total 537 -> 538.
 var wantSuiteCases = map[string]int{
 	"envelope":   35,
 	"franking":   4,
@@ -106,12 +107,12 @@ var wantSuiteCases = map[string]int{
 	"frames":     45,
 	"attachment": 14,
 	"rejects":    112,
-	"assets":     134,
+	"assets":     135,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 537
+const wantTotalCases = 538
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

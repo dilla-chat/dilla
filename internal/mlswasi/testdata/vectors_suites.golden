@@ -67,6 +67,7 @@ assets	assets reject: a call state 8641 high	error
 assets	assets reject: a call state at 241 fps	error
 assets	assets reject: a call state of kind 2 in six elements	error
 assets	assets reject: a call state of kind 3	error
+assets	assets reject: a call state of seven elements	error
 assets	assets reject: a call state of v 2	error
 assets	assets reject: a call state with a stream of 15 bytes	error
 assets	assets reject: a name holding a control character	error

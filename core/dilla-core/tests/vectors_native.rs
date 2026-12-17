@@ -80,8 +80,9 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // quality badge Task 1b fix round 1) adds one call state x 2 (cbor, class), the third MLS
     // authenticated_data string and 6 call-state rejects (117 + 2 + 1 + 6 = 126). Its watched set
     // (Task 3, kind 2) adds one call state x 2 and 6 rejects: 17 streams, a repeat, out of order,
-    // a 15-byte stream, five elements and kind 3 (126 + 2 + 6 = 134).
-    assert_eq!(run_assets().cases.len(), 134);
+    // a 15-byte stream, five elements and kind 3 (126 + 2 + 6 = 134). The final fix wave adds a
+    // share quality of seven elements (S6): 135.
+    assert_eq!(run_assets().cases.len(), 135);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",
