@@ -157,7 +157,6 @@ mod tests {
     use super::*;
     use crate::capture_source::{PixelFormat, ShareKind};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The plan's test: a capturer at 60 fps (each frame up to 1 ms early or late) into a 30 fps share sends every other
     /// frame, 33 ms apart within 2 ms, and a frame larger than what is sent is scaled before it is converted.
@@ -212,12 +211,13 @@ mod tests {
         }
     }
 
-    /// A source with its own clock: a thread puts frame `n + 1` (its bytes all `n + 1`) at each of `at`, from its start,
-    /// waking the share at each.
+    /// A source with its own clock: a task puts frame `n + 1` (its bytes all `n + 1`) at each of `at`, from the share's
+    /// first look at its arrivals, waking the share at each. The task sleeps on tokio's clock, so the tests run on a
+    /// paused one: time moves only when the runtime has nothing else to do, whatever the machine's load.
     struct Ticking {
         latest: crate::sources::Latest,
-        stop: Arc<AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
+        schedule: Mutex<Option<Vec<Duration>>>,
+        task: Mutex<Option<tokio::task::JoinHandle<()>>>,
         repeats: bool,
     }
 
@@ -227,37 +227,34 @@ mod tests {
         }
 
         fn at(at: Vec<Duration>, repeats: bool) -> Self {
-            let latest = crate::sources::Latest::default();
-            let stop = Arc::new(AtomicBool::new(false));
-            let thread = {
-                let (latest, stop) = (latest.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    let begin = std::time::Instant::now();
-                    for (n, when) in at.into_iter().enumerate() {
-                        std::thread::sleep(
-                            (begin + when).saturating_duration_since(std::time::Instant::now()),
-                        );
-                        if stop.load(Ordering::Acquire) {
-                            return;
-                        }
-                        latest.put(Frame::rgba(16, 16, vec![n as u8 + 1; 16 * 16 * 4]));
-                    }
-                })
-            };
             Self {
-                latest,
-                stop,
-                thread: Some(thread),
+                latest: crate::sources::Latest::default(),
+                schedule: Mutex::new(Some(at)),
+                task: Mutex::new(None),
                 repeats,
             }
+        }
+
+        /// Starts the clock (inside the runtime, the first time the share asks for the arrivals).
+        fn begin(&self) {
+            let Some(at) = self.schedule.lock().unwrap().take() else {
+                return;
+            };
+            let latest = self.latest.clone();
+            *self.task.lock().unwrap() = Some(tokio::spawn(async move {
+                let begin = Instant::now();
+                for (n, when) in at.into_iter().enumerate() {
+                    tokio::time::sleep_until(begin + when).await;
+                    latest.put(Frame::rgba(16, 16, vec![n as u8 + 1; 16 * 16 * 4]));
+                }
+            }));
         }
     }
 
     impl Drop for Ticking {
         fn drop(&mut self) {
-            self.stop.store(true, Ordering::Release);
-            if let Some(t) = self.thread.take() {
-                let _ = t.join();
+            if let Some(t) = self.task.lock().unwrap().take() {
+                t.abort();
             }
         }
     }
@@ -279,6 +276,7 @@ mod tests {
             self.latest.pull()
         }
         fn arrivals(&self) -> Option<Arc<tokio::sync::Notify>> {
+            self.begin();
             Some(self.latest.arrivals())
         }
     }
@@ -290,9 +288,9 @@ mod tests {
 
     /// Runs `paced` on `source` at `fps` for `run`, then takes the source away: what went out, and why it stopped.
     fn sent_for(source: Source, fps: u32, run: Duration) -> (Sent, Stop) {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
             .build()
             .unwrap();
         let source = Arc::new(source);
