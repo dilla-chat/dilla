@@ -219,8 +219,14 @@ pub fn composer_reply_bar(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Op
     threads::reply_bar(ctx, window, cx)
 }
 
-/// The composer's tool buttons, in Composer.tsx's foot order: attach (12), emoji (10), then GIF (12).
-pub fn composer_buttons(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The composer's tool buttons, in Composer.tsx's foot order: attach (12), emoji (10), then GIF (12). `field` is the
+/// composer's field: what the emoji button's picks are typed into.
+pub fn composer_buttons(
+    ctx: &SlotCx,
+    field: &gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -229,7 +235,7 @@ pub fn composer_buttons(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyE
         .children(
             [
                 attachments::composer_buttons(ctx, window, cx),
-                reactions::emoji_button(ctx, window, cx),
+                reactions::emoji_button(ctx, field, window, cx),
                 attachments::gif_button(ctx, window, cx),
             ]
             .into_iter()

@@ -551,21 +551,26 @@ fn react_actions(item: &TimelineItem, surface: Surface) -> Vec<MessageAction> {
     }]
 }
 
-/// The composer's emoji button: 26 x 24, the smile, accent while its grid is open (`aria-expanded`).
-pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The composer's emoji button: 26 x 24, the smile, accent while its grid is open (`aria-expanded`). A pick is typed into
+/// the composer's `field`, wherever the focus was when the button was pressed (final fixes D5: pressed with the focus
+/// elsewhere, or reached by Tab, the pick used to go to the button and was lost).
+pub fn emoji_button(
+    ctx: &SlotCx,
+    field: &gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let handle = window
         .use_keyed_state("composer-emoji-focus", cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
-    let from = window.use_keyed_state("composer-emoji-from", cx, |_, _| None::<gpui::FocusHandle>);
     let open = picker::is_open(&Target::Composer, window, cx);
     let (fg, bg) = if open {
         (color::ACCENT, color::ACCENT_SOFT)
     } else {
         (color::FG_3, gpui::transparent_black())
     };
-    let (toggle_ctx, toggle_handle, toggle_from) = (ctx.clone(), handle.clone(), from.clone());
-    let remember = from.clone();
+    let (toggle_ctx, toggle_handle, field) = (ctx.clone(), handle.clone(), field.clone());
     let button = div()
         .id("composer-emoji-button")
         .a11y(Role::Button, t("shell.composer.emoji"))
@@ -592,24 +597,16 @@ pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
             .absolute()
             .size_full(),
         )
-        // The press moves the focus onto the button; the field the person came from is where the emoji is typed.
-        .capture_any_mouse_down(move |_, window, cx| {
-            let focused = window.focused(cx);
-            remember.update(cx, |from, _| *from = focused);
-        })
         .on_click(move |_, window, cx| {
             if picker::is_open(&Target::Composer, window, cx) {
                 picker::close(window, cx, true);
                 return;
             }
-            let came_from = toggle_from
-                .update(cx, |from, _| from.take())
-                .filter(|h| h != &toggle_handle);
             picker::open(
                 Target::Composer,
                 &toggle_ctx,
                 Some(toggle_handle.clone()),
-                came_from,
+                Some(field.clone()),
                 window,
                 cx,
             );

@@ -758,15 +758,26 @@ pub(crate) fn pane_copy_text(
     item: &TimelineItem,
     ctx: &SlotCx,
     thread: Option<MessageId>,
+    revealed: &std::collections::HashSet<u16>,
 ) -> Option<String> {
-    // A copy keeps a spoiler's `||` markers and its text, revealed or not.
+    // Hidden until revealed (Jonas, 2026-12-17): a copy keeps a spoiler's `||` markers, with its text once this pane
+    // revealed it and the word "spoiler" until then.
     let (kind, body, _, _) = view::row_text_spoilers(
         item,
         ctx,
         thread,
-        &crate::screens::messages::mentions::SpoilerMode::Raw,
+        &crate::screens::messages::mentions::SpoilerMode::Copy(revealed),
     );
     view::copyable(kind, &body).then_some(body)
+}
+
+/// The spoilers of the pane row `item` of `thread` that the pane has revealed.
+pub(crate) fn pane_revealed(
+    thread: Option<MessageId>,
+    item: &TimelineItem,
+    cx: &gpui::App,
+) -> Rc<std::collections::HashSet<u16>> {
+    view::revealed_of(thread, &item.key, cx)
 }
 
 /// The pane row's context menu entries (Decision D11): **Copy text** when the row has text, then the toolbar's own
@@ -785,14 +796,15 @@ pub(crate) fn pane_entries(
         run,
     };
     let mut out = Vec::new();
-    if pane_copy_text(item, ctx, thread).is_some() {
+    if pane_copy_text(item, ctx, thread, &Default::default()).is_some() {
         let (item, ctx) = (item.clone(), ctx.clone());
         out.push(entry(
             actions::COPY_TEXT,
             "messages.menu.copyText",
             false,
             Rc::new(move |window, cx| {
-                if let Some(text) = pane_copy_text(&item, &ctx, thread) {
+                let revealed = pane_revealed(thread, &item, cx);
+                if let Some(text) = pane_copy_text(&item, &ctx, thread, &revealed) {
                     crate::screens::messages::selection::copy_and_announce(text, window, cx);
                 }
             }),
@@ -1054,7 +1066,7 @@ mod tests {
         );
         // Copy text is the row's text; a pending row offers only that.
         assert_eq!(
-            pane_copy_text(&other, &ctx, Some(root)).as_deref(),
+            pane_copy_text(&other, &ctx, Some(root), &Default::default()).as_deref(),
             Some("hello there")
         );
         let pending = item(TimelineItemState::Pending, "on its way");
@@ -1064,18 +1076,38 @@ mod tests {
         );
     }
 
+    /// Final fixes D7 (Jonas, 2026-12-17): the pane's copy of a row takes a hidden spoiler as `||spoiler||` and a revealed
+    /// one as its text with its markers.
+    #[test]
+    fn a_pane_copy_keeps_a_hidden_spoiler_hidden() {
+        let (ctx, _) = channel_ctx(None);
+        let root = Some(MessageId([9; 16]));
+        let row = item(TimelineItemState::Pending, "a ||secret|| b");
+        assert_eq!(
+            pane_copy_text(&row, &ctx, root, &Default::default()).as_deref(),
+            Some("a ||spoiler|| b")
+        );
+        assert_eq!(
+            pane_copy_text(&row, &ctx, root, &std::collections::HashSet::from([0])).as_deref(),
+            Some("a ||secret|| b")
+        );
+    }
+
     #[test]
     fn a_note_row_offers_no_copy_text() {
         let (ctx, _) = channel_ctx(None);
         let root = Some(MessageId([9; 16]));
         for state in [TimelineItemState::Deleted, TimelineItemState::CannotRead] {
             let note = item(state, "");
-            assert_eq!(pane_copy_text(&note, &ctx, root), None);
+            assert_eq!(pane_copy_text(&note, &ctx, root, &Default::default()), None);
             assert!(pane_entries(&note, &ctx, root).is_empty());
         }
         // A stored row with no text has nothing to copy either.
         let blank = item(TimelineItemState::Ok, "  ");
-        assert_eq!(pane_copy_text(&blank, &ctx, root), None);
+        assert_eq!(
+            pane_copy_text(&blank, &ctx, root, &Default::default()),
+            None
+        );
     }
 
     fn channel_ctx(bits: Option<u64>) -> (SlotCx, ChannelId) {

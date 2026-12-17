@@ -794,8 +794,9 @@ pub enum SpoilerMode<'a> {
     /// The text a pane draws: a spoiler whose place (its order among the body's spoilers) is in the set shows its text
     /// without the `||`; every other one is the one word `emoji.spoiler` says, and gets a [`SpoilerPill`].
     Reveal(&'a std::collections::HashSet<u16>),
-    /// The text a copy takes: every spoiler with its `||` markers and its text.
-    Raw,
+    /// The text a copy takes (Jonas, 2026-12-17: hidden until revealed): every spoiler with its `||` markers, a revealed
+    /// one (its place in the set) with its text and every other one with the word `emoji.spoiler` says.
+    Copy(&'a std::collections::HashSet<u16>),
 }
 
 /// Where the word of a hidden spoiler sits in the text a pane draws: which spoiler it is (its order among the body's) and
@@ -847,9 +848,16 @@ pub fn body_text_spoilers(
         let inner = clean(&body[r.start + 2..r.end - 2]);
         let index = u16::try_from(n).ok();
         match mode {
-            SpoilerMode::Raw => {
+            SpoilerMode::Copy(set) if index.is_some_and(|i| set.contains(&i)) => {
                 pre.push(OPEN);
                 pre.push_str(&inner);
+                pre.push(CLOSE);
+            }
+            // Hidden until revealed: the word between the markers, and no pill (a copy draws nothing).
+            SpoilerMode::Copy(_) => {
+                pre.push(OPEN);
+                pre.push(HIDDEN);
+                hidden.push(None);
                 pre.push(CLOSE);
             }
             SpoilerMode::Reveal(set) if index.is_some_and(|i| set.contains(&i)) => {
@@ -1590,8 +1598,12 @@ mod emoji_tests {
         assert_eq!(text, "a spoiler b two c");
         assert_eq!(pills.len(), 1);
         assert_eq!(pills[0].index, 0);
-        let (text, _, pills) = read(&SpoilerMode::Raw);
-        assert_eq!(text, body);
+        // Final fixes D7 (Jonas, 2026-12-17): a copy keeps every spoiler's markers; a hidden one copies as the word.
+        let (text, _, pills) = read(&SpoilerMode::Copy(&none));
+        assert_eq!(text, "a ||spoiler|| b ||spoiler|| c");
+        assert!(pills.is_empty());
+        let (text, _, pills) = read(&SpoilerMode::Copy(&second));
+        assert_eq!(text, "a ||spoiler|| b ||two|| c");
         assert!(pills.is_empty());
     }
 

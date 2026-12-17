@@ -277,6 +277,12 @@ impl ShellView {
         gpui::Focusable::focus_handle(self.composer.read(cx), cx)
     }
 
+    /// Tests: the composer, whose `Sent` says what a send posts.
+    #[cfg(feature = "test-hooks")]
+    pub fn composer(&self) -> Entity<Composer> {
+        self.composer.clone()
+    }
+
     /// Tests: what the composer's field holds.
     #[cfg(feature = "test-hooks")]
     pub fn composer_value(&self, cx: &gpui::App) -> String {

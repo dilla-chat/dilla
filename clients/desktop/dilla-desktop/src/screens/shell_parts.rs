@@ -1192,6 +1192,111 @@ mod tests {
         assert!(told(vcx).is_empty(), "no picture, no watching");
     }
 
+    /// Final fixes D5 (the ruling's full-window test): the picker opened from the composer's emoji button, a custom emoji
+    /// picked from it and the draft sent: the emoji's token goes out. Once with the field focused before the press, once
+    /// without (the button pressed straight away).
+    #[gpui::test]
+    fn a_pick_from_the_emoji_button_is_sent_as_its_token(cx: &mut TestAppContext) {
+        use dilla_client::state::emoji::CustomEmoji;
+        let general = ChannelId([2; 16]);
+        let party = [7u8; 16];
+        let token = format!(
+            "<:party:{}>",
+            crate::screens::messages::mentions::hex16(&party)
+        );
+        for field_first in [true, false] {
+            let mut s = base();
+            s.channels[0].group = ChannelGroupState::Active;
+            s.timelines.insert(
+                general,
+                Timeline {
+                    channel_id: general,
+                    group: ChannelGroupState::Active,
+                    items: Vec::new(),
+                    has_earlier: false,
+                },
+            );
+            s.emoji.catalogs.insert(
+                COMMUNITY,
+                vec![CustomEmoji {
+                    id: party,
+                    name: "party".into(),
+                    shown: "party".into(),
+                    animated: false,
+                    uploader: ME,
+                    ready: None,
+                    bad: false,
+                }],
+            );
+            let route = Route::Channel {
+                community: COMMUNITY,
+                channel: Some(general),
+            };
+            let (_app, shell, vcx) = open_app(cx, s, Some(route));
+            let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+            let composer = shell.read_with(vcx, |s, _| s.composer());
+            vcx.update(|_, cx| {
+                let sent = sent.clone();
+                cx.subscribe(
+                    &composer,
+                    move |_, e: &crate::screens::composer::Sent, _| {
+                        sent.borrow_mut().push(e.0.clone())
+                    },
+                )
+                .detach();
+            });
+            if field_first {
+                let focus = shell.read_with(vcx, |s, cx| s.composer_focus(cx));
+                vcx.update(|window, cx| window.focus(&focus, cx));
+                vcx.run_until_parked();
+            }
+            let button = vcx
+                .debug_bounds("composer-emoji")
+                .expect("the emoji button is drawn");
+            vcx.simulate_click(button.center(), gpui::Modifiers::none());
+            vcx.run_until_parked();
+            assert!(
+                vcx.debug_bounds("emoji-grid-search").is_some(),
+                "the picker is open"
+            );
+            vcx.simulate_input("party");
+            vcx.run_until_parked();
+            vcx.simulate_keystrokes("down enter");
+            vcx.run_until_parked();
+            assert_eq!(
+                shell.read_with(vcx, |s, cx| s.composer_value(cx)),
+                ":party:",
+                "field first: {field_first}: the pick is in the field"
+            );
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+            assert_eq!(
+                *sent.borrow(),
+                vec![token.clone()],
+                "field first: {field_first}: the token went out"
+            );
+        }
+    }
+
+    /// Final fixes D1: a viewer who opens Settings during a watched share no longer watches it: the set drops after the
+    /// steady wait.
+    #[gpui::test]
+    fn settings_over_a_watched_share_watches_nothing(cx: &mut TestAppContext) {
+        let (app, _shell, vcx) = open_app(cx, in_a_call(), None);
+        send(vcx, Some(1));
+        send(vcx, Some(2));
+        wait(vcx, 2100);
+        assert_eq!(told(vcx), [BOB_DEVICE].into());
+        app.update_in(vcx, |a, window, cx| {
+            a.open_route(&Route::Settings(None), window, cx)
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        send(vcx, Some(3));
+        wait(vcx, 2100);
+        assert!(told(vcx).is_empty(), "in Settings, nothing is watched");
+    }
+
     // ---- Fix round 4: the full-screen meter over its caption; late slots under the call's check -----------------------
 
     fn same(c: gpui::Hsla, d: gpui::Hsla) -> bool {

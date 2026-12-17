@@ -1106,7 +1106,7 @@ pub(super) fn row_text_links(
 }
 
 /// The spoilers of row `key` this pane has revealed.
-fn revealed_of(
+pub(super) fn revealed_of(
     thread: Option<MessageId>,
     key: &str,
     cx: &gpui::App,
@@ -1368,7 +1368,7 @@ fn selection_area(
                 .selection
                 .as_ref()
                 .filter(|s| s.pane == pane)
-                .and_then(|s| pane_selection_text(s, &select, &ctx, root));
+                .and_then(|s| pane_selection_text(s, &select, &ctx, root, cx));
             match text {
                 Some(text) => selection::copy_and_announce(text, window, cx),
                 None => cx.propagate(),
@@ -1386,12 +1386,14 @@ fn selection_area(
 
 /// The pane's selection text (Decision D1, R4: the log's assembly, [`selection::selection_copy`]): the rows of `order`
 /// (the root, then the replies) the selection spans, each with its author, time, day and the text it draws
-/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38); a note row is left out.
+/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38; a spoiler it has not revealed is the word);
+/// a note row is left out.
 fn pane_selection_text(
     sel: &LogSelection,
     order: &[String],
     ctx: &crate::slots::SlotCx,
     root: MessageId,
+    cx: &gpui::App,
 ) -> Option<String> {
     let data = ctx.state.threads.threads.get(&root)?;
     selection::selection_copy(sel, order, |key| {
@@ -1404,7 +1406,12 @@ fn pane_selection_text(
             author: name_of(&ctx.state, ctx.community, item.sender_user),
             when: time_of(item.ts, ctx.clock),
             day: crate::screens::timeline::day_label(item.ts, ctx.clock),
-            text: super::pane_copy_text(item, ctx, Some(root))?,
+            text: super::pane_copy_text(
+                item,
+                ctx,
+                Some(root),
+                &revealed_of(Some(root), &item.key, cx),
+            )?,
         })
     })
 }

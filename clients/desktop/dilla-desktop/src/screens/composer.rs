@@ -304,14 +304,14 @@ fn emoji_lines(slots: &SlotCx, query: &str) -> Vec<MentionOption> {
                     insert: format!("{emoji} "),
                 }
             }
-            ShortcodeOption::Custom { id, name } => MentionOption {
+            ShortcodeOption::Custom { id, shown, .. } => MentionOption {
                 id: format!(
                     "{EMOJI_ID_PREFIX}c-{}",
                     crate::screens::messages::mentions::hex16(&id)
                 ),
-                primary: format!(":{name}:"),
+                primary: format!(":{shown}:"),
                 secondary: t("emoji.category.custom").to_owned(),
-                insert: format!(":{name}: "),
+                insert: format!(":{shown}: "),
             },
         })
         .collect()
@@ -460,13 +460,19 @@ impl MentionPicker {
             .id
             .strip_prefix(&format!("{EMOJI_ID_PREFIX}c-"))
             .and_then(crate::screens::messages::mentions::unhex16);
-        let name = option.insert.trim().trim_matches(':').to_owned();
-        let pick = custom.as_ref().map(|id| (name.as_str(), *id));
+        // The line types the `shown` name (`party~2` for a later emoji whose name an earlier one has); the token carries
+        // the name before the `~`.
+        let typed = option.insert.trim().trim_matches(':').to_owned();
+        let name = typed.split('~').next().unwrap_or_default().to_owned();
         // The `:name:` of a custom emoji is bound to the characters the line inserted; its trailing space is not part of it.
-        self.picks.replaced(start, caret, &option.insert, None);
-        if let Some((name, id)) = pick {
-            self.picks
-                .bind(name, id, (start, start + name.chars().count() + 2));
+        self.picks.replaced(start, caret, &option.insert);
+        if let Some(id) = custom {
+            self.picks.bind(
+                &typed,
+                &name,
+                id,
+                (start, start + typed.chars().count() + 2),
+            );
         }
         self.recorded(&option.id, option.insert.trim(), custom, cx);
         self.chars = next.chars().count();
@@ -503,7 +509,7 @@ impl MentionPicker {
         // The edit moves or drops the picks it passed or touched; what the emoji picker typed in is bound to where it landed.
         let region = self.picks.changed(&value);
         for (name, id) in picked {
-            self.picks.bind(&name, id, region);
+            self.picks.bind(&name, &name, id, region);
         }
         let count = value.chars().count();
         let typed_one = count == self.chars + 1;
@@ -524,14 +530,20 @@ impl MentionPicker {
                 );
                 let next = format!("{}{emoji}{}", &value[..a], &value[b..]);
                 let at = chars_of_byte(&next, a + emoji.len());
-                self.picks.replaced(range.start, range.end, emoji, None);
+                self.picks.replaced(range.start, range.end, emoji);
                 self.recorded(&format!("{EMOJI_ID_PREFIX}u"), emoji, None, cx);
                 self.chars = next.chars().count();
                 set_input_text(input, &next, Some(at), window, cx);
             }
-            ShortcodeOption::Custom { id, name } => {
-                // Typed by hand, the colon completed it: its `:name:` stays where it was typed, now bound.
-                self.picks.bind(&name, id, (range.start, range.end));
+            ShortcodeOption::Custom { id, name, .. } => {
+                // Typed by hand, the colon completed it: its `:name:` stays where it was typed, in the case it was typed,
+                // now bound; the token carries the catalog's spelling.
+                let typed: String = value
+                    .chars()
+                    .skip(range.start + 1)
+                    .take(range.end - range.start - 2)
+                    .collect();
+                self.picks.bind(&typed, &name, id, (range.start, range.end));
                 self.recorded(&format!("{EMOJI_ID_PREFIX}c-"), &name, Some(id), cx);
             }
         }
@@ -1389,8 +1401,8 @@ impl Render for Composer {
             })
         };
         let leading = slots::composer_leading(&ctx, window, cx);
-        let buttons = slots::composer_buttons(&ctx, window, cx);
         let field_focus = self.input.read(cx).focus_handle(cx);
+        let buttons = slots::composer_buttons(&ctx, &field_focus, window, cx);
         let popup = slots::composer_popup(&ctx, &field_focus, window, cx);
         // A picked command's chips in place of the field (Task 20's hook, Task 28 follow-up 14).
         let (chips_bar, chips) = match slots::composer_chips(&ctx, &field_focus, window, cx) {

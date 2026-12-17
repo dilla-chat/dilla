@@ -88,8 +88,8 @@ Unicode files — chosen, reviewable and offline; (2) the `emojis` crate — no 
 - 352 × ~420 px: search with the tone button beside it; a category bar (Lucide icons: recent, the server icon for
   custom, then the nine Unicode groups); a virtualised grid of 9 × 34 px cells; a footer with the focused emoji,
   its name and `:shortcode:`.
-- Typing goes to search; arrows move in the grid; Tab cycles search → categories → grid → tone; Escape closes and
-  returns focus.
+- Typing goes to search; arrows move in the grid; Tab cycles search → tone → categories → grid; Escape clears a
+  search that holds text, else closes and returns focus.
 - **Skin tone:** one default (none or one of five) for every emoji with variants, **synced** across devices as the
   new synced setting `emoji.tone` (answer 4).
 - **Recent:** the last 32 picked, by frequency and recency, **synced** across devices (answer 4). Custom ones show
@@ -100,9 +100,11 @@ Unicode files — chosen, reviewable and offline; (2) the `emojis` crate — no 
 
 ### 2. Shortcodes
 
-- `:` at a word start plus two or more of `[a-z0-9_+-]` opens a list in the mention list's style: 8 results, this
-  server's custom emoji first. Up/Down, Enter or Tab inserts, Escape closes.
-- A complete `:code:` matching one emoji is replaced on the closing colon, never inside code.
+- `:` at a word start plus two or more of `[A-Za-z0-9_+-]` opens a list in the mention list's style: 8 results, this
+  server's custom emoji first (a later emoji whose name an earlier one has is listed and typed as `name~2`). Up/Down,
+  Enter or Tab inserts, Escape closes.
+- A complete `:code:` matching one emoji is replaced on the closing colon, never inside code. A custom emoji's name
+  matches in any case (`:partycat:` is `:PartyCat:`).
 - Unicode emoji go in as characters, with the chosen tone. A custom one shows as `:name:` in the draft and is
   encoded to `<:name:id>` on send, as mentions are (`composer.rs:656`); the composer keeps the inserted id, so equal
   names stay distinct.
@@ -113,8 +115,10 @@ Unicode files — chosen, reviewable and offline; (2) the `emojis` crate — no 
   are allowed; links inside work only once revealed. `\|` escapes.
 - Hidden: a `color::SURFACE_HI` block, `radius::SM`, no text drawn. A click, or Enter / Space when focused, reveals
   it for the session; it is a tab stop while focus is in its row.
-- Hidden text shows as "spoiler" in the reply line, notifications, search snippets and read-aloud. Copying a
-  message keeps the `||` markers.
+- Hidden text shows as "spoiler" in the reply line, notifications, search snippets and read-aloud; once revealed,
+  read-aloud reads its text. Copying (a selection, or a whole message or row, in the log and the thread pane) is
+  hidden until revealed (Jonas, 2026-12-17): an unrevealed spoiler copies as `||spoiler||`, a revealed one as its
+  text with its `||` markers.
 - No preview is made for a link inside a spoiler.
 
 ### 4. Custom server emoji

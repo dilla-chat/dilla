@@ -24,8 +24,13 @@ const MAX_QUERY: usize = 32;
 pub enum ShortcodeOption {
     /// A Unicode emoji, with the person's default skin tone applied.
     Unicode(&'static str),
-    /// A custom emoji of the server: its id and the name that is typed between colons.
-    Custom { id: [u8; 16], name: String },
+    /// A custom emoji of the server: its id, the name its token carries, and the name that is shown and typed between
+    /// colons (`name`, or `name~N` for a later emoji whose name an earlier one has).
+    Custom {
+        id: [u8; 16],
+        name: String,
+        shown: String,
+    },
 }
 
 /// Never prints the emoji or the name.
@@ -38,8 +43,9 @@ impl std::fmt::Debug for ShortcodeOption {
     }
 }
 
+/// A char of a shortcode: a custom emoji's name may hold capitals (`:PartyCat:`), so they count too.
 fn code_char(c: char) -> bool {
-    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '+' | '-')
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')
 }
 
 /// Whether the text after `prefix` is inside a code span or a fenced block: an odd number of backticks on its line, or an open
@@ -64,7 +70,7 @@ fn in_code(prefix: &str) -> bool {
 }
 
 /// The `:` the caret follows, with the characters between it and the caret as the query: a colon at a word start and two or
-/// more of `[a-z0-9_+-]` up to the caret, never inside a code span or a fence. Offsets are in characters; the answer is the
+/// more of `[A-Za-z0-9_+-]` up to the caret, never inside a code span or a fence. Offsets are in characters; the answer is the
 /// colon's offset and the query.
 pub fn shortcode_query(value: &str, caret: usize) -> Option<(usize, String)> {
     let chars: Vec<char> = value.chars().collect();
@@ -107,6 +113,7 @@ pub fn options(query: &str, custom: &[CustomEmoji], tone: Option<Tone>) -> Vec<S
         .map(|e| ShortcodeOption::Custom {
             id: e.id,
             name: e.name.clone(),
+            shown: e.shown.clone(),
         })
         .collect();
     let room = MAX_OPTIONS - out.len();
@@ -139,6 +146,7 @@ pub fn complete_on_colon(
         .map(|e| ShortcodeOption::Custom {
             id: e.id,
             name: e.name.clone(),
+            shown: e.shown.clone(),
         })
         .or_else(|| {
             dilla_emoji::by_shortcode(&code)
@@ -150,7 +158,10 @@ pub fn complete_on_colon(
 /// One custom emoji a composer inserted, bound to the characters of its `:name:` in the draft.
 #[derive(Clone, PartialEq, Eq)]
 struct Pick {
+    /// The name the token carries.
     name: String,
+    /// What stands between the colons in the draft: the name as typed, or the `shown` name of a duplicate.
+    typed: String,
     id: [u8; 16],
     /// The `:name:`'s first and one-past-last character in the draft.
     start: usize,
@@ -212,37 +223,66 @@ impl EmojiPicks {
         {
             tail += 1;
         }
-        let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+        let (mut start, mut old_end, mut new_end) = (start, old.len() - tail, new.len() - tail);
+        // The common prefix is taken greedily, so an edit next to a repeated char (a `:` typed just before a pick's
+        // `:name:`) is seen one place late, inside the pick. While it would touch a pick and the same edit one place
+        // earlier gives the same text, it is taken there.
+        // (The test [`Self::shift`] drops a pick by.)
+        let touches = |picks: &[Pick], start: usize, old_end: usize| {
+            picks.iter().any(|k| k.start < old_end && k.end > start)
+        };
+        while start > 0
+            && touches(&self.picks, start, old_end)
+            && old[start - 1] == old[old_end - 1]
+            && new[start - 1] == new[new_end - 1]
+        {
+            start -= 1;
+            old_end -= 1;
+            new_end -= 1;
+        }
         self.shift(start, old_end, new_end);
         self.text = new;
         (start, new_end)
     }
 
-    /// Binds `:name:` for emoji `id` to `region` of the draft when the draft holds exactly that there; otherwise the pick is
-    /// dropped. For an insertion that arrived as a text change ([`Self::changed`]'s region).
-    pub fn bind(&mut self, name: &str, id: [u8; 16], region: (usize, usize)) {
-        let spelled: Vec<char> = format!(":{name}:").chars().collect();
-        if self.text.get(region.0..region.1) == Some(spelled.as_slice()) {
-            self.picks.push(Pick {
-                name: name.to_owned(),
-                id,
-                start: region.0,
-                end: region.1,
-            });
-        }
+    /// Binds `:typed:` for emoji `id`, whose token carries `name`, to `region` of the draft when the draft holds that there
+    /// (in any case: a name typed by hand may differ in case from the catalog's); otherwise the pick is dropped. For an
+    /// insertion that arrived as a text change ([`Self::changed`]'s region), which can be off by a few places when the
+    /// text beside it repeats the insertion's ends (a pick typed in just before a `:`): the `:typed:` that overlaps or
+    /// touches the region, no pick's already, is taken, the one nearest its start first.
+    pub fn bind(&mut self, typed: &str, name: &str, id: [u8; 16], region: (usize, usize)) {
+        let spelled: Vec<char> = format!(":{typed}:").chars().collect();
+        let len = spelled.len();
+        let holds = |at: usize| {
+            self.text.get(at..at + len).is_some_and(|got| {
+                got.iter()
+                    .zip(&spelled)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            }) && !self.picks.iter().any(|k| k.start < at + len && k.end > at)
+        };
+        let (lo, hi) = (region.0.saturating_sub(len), region.1);
+        let Some(at) = (lo..=hi)
+            .filter(|&at| holds(at))
+            .min_by_key(|&at| at.abs_diff(region.0))
+        else {
+            return;
+        };
+        self.picks.push(Pick {
+            name: name.to_owned(),
+            typed: self.text[at + 1..at + len - 1].iter().collect(),
+            id,
+            start: at,
+            end: at + len,
+        });
     }
 
-    /// The composer replaced characters `from..to` of the draft by `with` itself (no change event follows), and `pick`, when
-    /// given, is the whole of `with`.
-    pub fn replaced(&mut self, from: usize, to: usize, with: &str, pick: Option<(&str, [u8; 16])>) {
+    /// The composer replaced characters `from..to` of the draft by `with` itself (no change event follows).
+    pub fn replaced(&mut self, from: usize, to: usize, with: &str) {
         let inserted: Vec<char> = with.chars().collect();
         let mut next = self.text.clone();
         next.splice(from..to.min(next.len()), inserted.iter().copied());
         self.shift(from, to, from + inserted.len());
         self.text = next;
-        if let Some((name, id)) = pick {
-            self.bind(name, id, (from, from + inserted.len()));
-        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -287,7 +327,8 @@ pub fn take_picker_inserts(
 
 /// Rewrites each `:name:` the composer inserted to `<:name:id>`. When `raw` is the draft the picks are bound to, each pick
 /// is rewritten where it sits; a `:name:` anywhere else stays text, as does any inside a code span or a fence. When `raw` is
-/// not that draft (a command rewrote it), the picks are matched in order by name.
+/// not that draft (a command rewrote it), the picks are matched in order by name, and only for a name whose every
+/// `:name:` outside code is a pick: with one typed by hand among them, which is which is not known, so all stay text.
 pub fn encode_emoji(raw: &str, picks: &EmojiPicks) -> String {
     if picks.picks.is_empty() || !raw.contains(':') {
         return raw.to_owned();
@@ -310,23 +351,43 @@ pub fn encode_emoji(raw: &str, picks: &EmojiPicks) -> String {
         out.extend(&chars[at..]);
         return out;
     }
-    let mut used = vec![false; picks.picks.len()];
+    // Whether `:typed:` stands at byte `at` of `raw` (in any case: the picks keep what was typed).
+    let spelled_at = |at: usize, typed: &str| {
+        raw.as_bytes()[at] == b':'
+            && raw
+                .get(at + 1..at + 1 + typed.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(typed))
+            && raw.as_bytes().get(at + 1 + typed.len()) == Some(&b':')
+    };
+    // A name is tokenised only when the `:name:`s outside code are as many as its picks.
+    let outside_code = |typed: &str| {
+        (0..raw.len())
+            .filter(|&at| raw.is_char_boundary(at) && spelled_at(at, typed) && !in_code(&raw[..at]))
+            .count()
+    };
+    let mut used: Vec<bool> = picks
+        .picks
+        .iter()
+        .map(|k| {
+            let same = picks
+                .picks
+                .iter()
+                .filter(|o| o.typed.eq_ignore_ascii_case(&k.typed))
+                .count();
+            outside_code(&k.typed) != same
+        })
+        .collect();
     let mut out = String::with_capacity(raw.len() + 40);
     let mut at = 0;
     'scan: while at < raw.len() {
         if raw.as_bytes()[at] == b':' && !in_code(&raw[..at]) {
             for (n, k) in picks.picks.iter().enumerate() {
-                let (name, id) = (&k.name, &k.id);
-                let spelled_len = name.len() + 2;
-                if used[n]
-                    || raw.get(at + 1..at + 1 + name.len()) != Some(name.as_str())
-                    || raw.as_bytes().get(at + 1 + name.len()) != Some(&b':')
-                {
+                if used[n] || !spelled_at(at, &k.typed) {
                     continue;
                 }
                 used[n] = true;
-                out.push_str(&format!("<:{name}:{}>", hex16(id)));
-                at += spelled_len;
+                out.push_str(&format!("<:{}:{}>", k.name, hex16(&k.id)));
+                at += k.typed.len() + 2;
                 continue 'scan;
             }
         }
@@ -364,7 +425,6 @@ mod tests {
         assert_eq!(shortcode_query(":smile tail", 4), Some((0, "smi".into())));
         // A closed shortcode is no query, and a capital stops the query.
         assert_eq!(shortcode_query(":smile:", 7), None);
-        assert_eq!(shortcode_query(":Sm", 3), None);
     }
 
     #[test]
@@ -397,7 +457,8 @@ mod tests {
             hit,
             ShortcodeOption::Custom {
                 id: [7; 16],
-                name: "smile".into()
+                name: "smile".into(),
+                shown: "smile".into(),
             }
         );
     }
@@ -450,7 +511,7 @@ mod tests {
             let spelled = format!(":{name}:");
             let at = text[from..].find(&spelled).expect("in the text") + from;
             let c = text[..at].chars().count();
-            p.bind(name, [*id; 16], (c, c + spelled.chars().count()));
+            p.bind(name, name, [*id; 16], (c, c + spelled.chars().count()));
             from = at + spelled.len();
         }
         p
@@ -492,7 +553,8 @@ mod tests {
         let mut picks = drafted(":blob:", &[("blob", 1)]);
         picks.sync("");
         assert!(picks.is_empty());
-        picks.replaced(0, 0, ":blob:", Some(("blob", [2; 16])));
+        picks.replaced(0, 0, ":blob:");
+        picks.bind("blob", "blob", [2; 16], (0, 6));
         assert_eq!(
             encode_emoji(":blob:", &picks),
             format!("<:blob:{}>", hex16(&[2; 16]))
@@ -536,6 +598,92 @@ mod tests {
         assert_eq!(encode_emoji("hi :blob:", &edited), "hi :blob:");
     }
 
+    /// Final fixes D2: a custom emoji whose name has capitals completes and is sent as its token whatever the case typed.
+    #[test]
+    fn a_capitalised_custom_name_completes_in_any_case() {
+        let catalog = [custom("PartyCat", 5)];
+        let tok = format!("<:PartyCat:{}>", hex16(&[5; 16]));
+        assert_eq!(shortcode_query("hi :Pa", 6), Some((3, "Pa".into())));
+        for typed in [":PartyCat:", ":partycat:"] {
+            let n = typed.chars().count();
+            let (range, hit) = complete_on_colon(typed, n, &catalog, None).expect("completes");
+            assert_eq!(range, 0..n);
+            let ShortcodeOption::Custom { id, name, .. } = hit else {
+                panic!("a custom emoji");
+            };
+            assert_eq!(name, "PartyCat");
+            let mut picks = EmojiPicks::default();
+            picks.changed(typed);
+            picks.bind(typed.trim_matches(':'), &name, id, (range.start, range.end));
+            assert_eq!(
+                encode_emoji(typed, &picks),
+                tok,
+                "{typed} is sent as the token"
+            );
+        }
+    }
+
+    /// Final fixes D3: a pick typed in right after a colon (`re:`), or just before one, is bound where it landed.
+    #[test]
+    fn a_pick_next_to_a_colon_is_bound_where_it_landed() {
+        let tok = format!("<:blob:{}>", hex16(&[1; 16]));
+        // Right after "re:".
+        let mut picks = EmojiPicks::default();
+        picks.changed("re:");
+        let region = picks.changed("re::blob:");
+        picks.bind("blob", "blob", [1; 16], region);
+        assert_eq!(encode_emoji("re::blob:", &picks), format!("re:{tok}"));
+        // Between "re" and its colon: the diff sees the insertion one place late.
+        let mut picks = EmojiPicks::default();
+        picks.changed("re:");
+        let region = picks.changed("re:blob::");
+        picks.bind("blob", "blob", [1; 16], region);
+        assert_eq!(encode_emoji("re:blob::", &picks), format!("re{tok}:"));
+        // A colon typed just before a pick leaves the pick alone.
+        let mut picks = drafted(":blob:", &[("blob", 1)]);
+        picks.changed("::blob:");
+        assert_eq!(encode_emoji("::blob:", &picks), format!(":{tok}"));
+    }
+
+    /// Final fixes D4: when a command rewrote the draft, a name is tokenised only when every `:name:` outside code is a
+    /// pick; an earlier unpicked one with the same name keeps them all text.
+    #[test]
+    fn a_rewritten_draft_tokenises_a_name_only_when_each_is_a_pick() {
+        let picks = drafted("x :blob:", &[("blob", 1)]);
+        assert_eq!(
+            encode_emoji("/me :blob: x :blob:", &picks),
+            "/me :blob: x :blob:"
+        );
+        let tok = format!("<:blob:{}>", hex16(&[1; 16]));
+        assert_eq!(encode_emoji("/me x :blob:", &picks), format!("/me x {tok}"));
+        // One in code does not count.
+        assert_eq!(
+            encode_emoji("/me `:blob:` :blob:", &picks),
+            format!("/me `:blob:` {tok}")
+        );
+    }
+
+    /// Final fixes D16: a later emoji whose name an earlier one has is offered and typed by its `shown` name (`party~2`),
+    /// and is sent under its own name.
+    #[test]
+    fn a_duplicate_name_is_offered_by_its_shown_name() {
+        let mut second = custom("party", 2);
+        second.shown = "party~2".into();
+        let got = options("par", &[custom("party", 1), second], None);
+        assert!(got.contains(&ShortcodeOption::Custom {
+            id: [2; 16],
+            name: "party".into(),
+            shown: "party~2".into(),
+        }));
+        let mut picks = EmojiPicks::default();
+        let region = picks.changed(":party~2:");
+        picks.bind("party~2", "party", [2; 16], region);
+        assert_eq!(
+            encode_emoji(":party~2:", &picks),
+            format!("<:party:{}>", hex16(&[2; 16]))
+        );
+    }
+
     /// A pick made for the thread's field is taken by that field alone, and goes out as its token.
     #[gpui::test]
     fn a_thread_pick_never_reaches_the_channel_composer(cx: &mut gpui::TestAppContext) {
@@ -554,7 +702,7 @@ mod tests {
             let mut picks = EmojiPicks::default();
             let region = picks.changed(":blob:");
             for (name, id) in got {
-                picks.bind(&name, id, region);
+                picks.bind(&name, &name, id, region);
             }
             assert_eq!(
                 encode_emoji(":blob:", &picks),

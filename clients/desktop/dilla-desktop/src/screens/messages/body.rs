@@ -250,16 +250,21 @@ impl Flow {
         }
     }
 
-    /// The flow's text as copied: its chars, a line break as `\n`, padding as nothing.
+    /// The cell's char in the copy text, if it has one: a hidden spoiler's chars have none (they only hold its box's room;
+    /// the copy has the word marked in front of them instead).
+    fn copied(&self, c: &Cell) -> Option<char> {
+        match c {
+            Cell::Ch(ch, s) | Cell::Mark(ch, s) if !self.styles[usize::from(*s)].hidden() => {
+                Some(*ch)
+            }
+            Cell::Break => Some('\n'),
+            Cell::Ch(..) | Cell::Mark(..) | Cell::Pad(..) | Cell::Emoji(..) => None,
+        }
+    }
+
+    /// The flow's text as copied: its chars, a line break as `\n`, padding as nothing, a hidden spoiler as its word.
     fn plain(&self) -> String {
-        self.cells
-            .iter()
-            .filter_map(|c| match c {
-                Cell::Ch(ch, _) | Cell::Mark(ch, _) => Some(*ch),
-                Cell::Break => Some('\n'),
-                Cell::Pad(..) | Cell::Emoji(..) => None,
-            })
-            .collect()
+        self.cells.iter().filter_map(|c| self.copied(c)).collect()
     }
 
     /// Each cell's offset in [`Self::plain`] in chars, from `base`, and one past the last cell: the offset of the end.
@@ -268,7 +273,7 @@ impl Flow {
         let mut out = Vec::with_capacity(self.cells.len() + 1);
         for c in &self.cells {
             out.push(at);
-            at += usize::from(!matches!(c, Cell::Pad(..) | Cell::Emoji(..)));
+            at += usize::from(self.copied(c).is_some());
         }
         out.push(at);
         out
@@ -371,9 +376,13 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(CODE_PAD, st));
             }
             Body::Spoiler { index, children } => {
-                // Revealed or not, the copy text keeps the markers: a copied spoiler pastes as one.
+                // Revealed or not, the copy text keeps the markers: a copied spoiler pastes as one. Hidden until revealed
+                // (Jonas, 2026-12-17): a hidden one's copy is the word, its chars only hold the box's room.
                 let hidden = !is_revealed(*index);
                 flow.marks("||", base);
+                if hidden {
+                    flow.marks(t("emoji.spoiler"), base);
+                }
                 add_inline(
                     flow,
                     children,
@@ -465,7 +474,7 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                     flow.names.push(
                         tf(
                             "shell.message.namedLink",
-                            &[("text", &spoken(text)), ("host", host)],
+                            &[("text", &speak_all(text)), ("host", host)],
                         )
                         .into(),
                     );
@@ -1213,7 +1222,7 @@ fn layout_heading(
         out.push(acts.heading(
             d.headings,
             level.clamp(1, 3),
-            spoken(children),
+            speak_all(children),
             top,
             avail,
             height,
@@ -1473,7 +1482,7 @@ fn layout_table(
     let scrolls = b.width > avail;
     out.push(match d.acts {
         Some(acts) if scrolls => {
-            let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
+            let heads: Vec<String> = head.iter().map(|c| speak_all(c)).collect();
             acts.table_box(k, boxed, heads.join(", "), content)
         }
         _ if scrolls => boxed.overflow_x_hidden().child(content).into_any_element(),
@@ -1495,6 +1504,16 @@ fn layout_table(
 /// heading with its level, a list with its item count, a table cell with its column header, and a named link as its text
 /// and host.
 pub fn spoken(parts: &[Body]) -> String {
+    spoken_revealed(parts, Rc::default())
+}
+
+/// [`spoken`] of a row whose spoilers `revealed` are shown: speech follows what is drawn, so a revealed spoiler is read as
+/// its text and a hidden one as the word "spoiler".
+pub fn spoken_revealed(parts: &[Body], revealed: Rc<HashSet<u16>>) -> String {
+    with_revealed(revealed, || speak_all(parts))
+}
+
+fn speak_all(parts: &[Body]) -> String {
     let mut out = String::new();
     let mut after_block = false;
     speak(parts, &mut out, &mut after_block);
@@ -1535,7 +1554,10 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
                 lead(out, after_block, false);
                 out.push_str(&e.spoken());
             }
-            // Revealed or not, a spoiler is read as one word: the reader's own reveal is the screen's, not the speech's.
+            // Speech follows what is drawn: a revealed spoiler is read as its text, a hidden one as one word.
+            Body::Spoiler { index, children } if is_revealed(*index) => {
+                speak(children, out, after_block);
+            }
             Body::Spoiler { .. } => {
                 lead(out, after_block, false);
                 out.push_str(t("emoji.spoiler"));
@@ -1547,7 +1569,7 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
                 lead(out, after_block, false);
                 out.push_str(&tf(
                     "shell.message.namedLink",
-                    &[("text", &spoken(text)), ("host", host)],
+                    &[("text", &speak_all(text)), ("host", host)],
                 ));
             }
             Body::Heading { level, children } => {
@@ -1557,7 +1579,7 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
                     &[("level", &level.to_string())],
                 ));
                 out.push_str(": ");
-                out.push_str(&spoken(children));
+                out.push_str(&speak_all(children));
                 *after_block = true;
             }
             Body::List { .. } => {
@@ -1567,7 +1589,7 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
             }
             Body::Table { head, rows } => {
                 lead(out, after_block, true);
-                let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
+                let heads: Vec<String> = head.iter().map(|c| speak_all(c)).collect();
                 out.push_str(&heads.join(", "));
                 for row in rows {
                     let cells: Vec<String> = row
@@ -1578,7 +1600,7 @@ fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
                                 "shell.message.cell",
                                 &[
                                     ("header", heads.get(k).map_or("", String::as_str)),
-                                    ("text", &spoken(c)),
+                                    ("text", &speak_all(c)),
                                 ],
                             )
                         })
@@ -1605,7 +1627,7 @@ fn spoken_list(list: &Body) -> String {
     let items: Vec<String> = items
         .iter()
         .map(|item| {
-            let mut s = spoken(&item.children);
+            let mut s = speak_all(&item.children);
             if let Some(nested) = item.nested.as_deref() {
                 s.push(' ');
                 s.push_str(&spoken_list(nested));
@@ -2002,7 +2024,17 @@ pub fn layout_entering(
 /// The body's plain text as shown (Decision D3): the text of [`layout`] at no width limit, so what is copied is what is
 /// laid out.
 pub fn copy_text(parts: &[Body]) -> String {
-    layout(parts, f32::MAX / 4.0, color::FG_BODY).map.text
+    copy_text_revealed(parts, Rc::default())
+}
+
+/// [`copy_text`] of a row whose spoilers `revealed` are shown (Jonas, 2026-12-17: hidden until revealed): each hidden
+/// spoiler copies as `||spoiler||`, a revealed one as its text with its `||` markers. What a selection and Copy text take.
+pub fn copy_text_revealed(parts: &[Body], revealed: Rc<HashSet<u16>>) -> String {
+    with_revealed(revealed, || {
+        layout_selecting_in(parts, f32::MAX / 4.0, color::FG_BODY, 0.0, None, None, None)
+            .map
+            .text
+    })
 }
 
 /// [`layout_entering`] that also draws `selected` (a char range of the copy text) as a fill of its colour behind the
@@ -2815,19 +2847,59 @@ mod spoiler_body_tests {
             .collect()
     }
 
+    /// Final fixes D7 (Jonas, 2026-12-17): a hidden spoiler copies as `||spoiler||`, its text nowhere in the copy.
     #[test]
-    fn a_hidden_spoiler_draws_no_glyph_and_copies_with_its_markers() {
+    fn a_hidden_spoiler_draws_no_glyph_and_copies_as_the_word() {
         let body = parts("a ||secret|| b");
-        assert_eq!(copy_text(&body), "a ||secret|| b", "Copy keeps the markers");
+        assert_eq!(copy_text(&body), "a ||spoiler|| b", "hidden until revealed");
         let laid = layout(&body, 600.0, color::FG_BODY);
+        assert_eq!(laid.map.text, "a ||spoiler|| b");
+        assert!(!laid.map.text.contains("secret"));
         let drawn = drawn(&laid);
-        for at in 4..10 {
-            assert!(!drawn.contains(&at), "char {at} of the secret is drawn");
+        for at in 2..13 {
+            assert!(!drawn.contains(&at), "char {at} of the spoiler is drawn");
         }
-        for at in [0, 1, 12, 13] {
+        for at in [0, 1, 13, 14] {
             assert!(drawn.contains(&at), "char {at} outside it is drawn");
         }
         assert_eq!(speak_of(&body), "a spoiler b");
+    }
+
+    /// Final fixes D7: a selection across a hidden spoiler takes the word; once revealed, the text with its markers.
+    #[test]
+    fn a_selection_copies_a_spoiler_as_it_is_shown() {
+        let body = parts("a ||secret|| b ||two|| c");
+        assert_eq!(
+            copy_text_revealed(&body, Rc::default()),
+            "a ||spoiler|| b ||spoiler|| c"
+        );
+        assert_eq!(
+            copy_text_revealed(&body, Rc::new(HashSet::from([0]))),
+            "a ||secret|| b ||spoiler|| c",
+            "only the revealed one copies its text"
+        );
+        assert_eq!(
+            copy_text_revealed(&body, Rc::new(HashSet::from([0, 1]))),
+            "a ||secret|| b ||two|| c"
+        );
+        // A custom emoji's `:name:` in a hidden spoiler is not copied either.
+        let emoji = parts(&format!("||x <:zzz:{ID}>||"));
+        assert_eq!(copy_text(&emoji), "||spoiler||");
+        assert_eq!(
+            copy_text_revealed(&emoji, Rc::new(HashSet::from([0]))),
+            "||x :party:||"
+        );
+    }
+
+    /// Final fixes D6: speech follows what is drawn: a revealed spoiler is read as its text.
+    #[test]
+    fn a_revealed_spoiler_is_read_as_its_text() {
+        let body = parts("a ||secret|| b");
+        assert_eq!(spoken_revealed(&body, Rc::default()), "a spoiler b");
+        assert_eq!(
+            spoken_revealed(&body, Rc::new(HashSet::from([0]))),
+            "a secret b"
+        );
     }
 
     fn speak_of(parts: &[Body]) -> String {
@@ -2842,7 +2914,7 @@ mod spoiler_body_tests {
             layout_selecting_in(&body, 600.0, color::FG_BODY, 0.0, None, None, None)
         });
         assert_eq!(hidden.height, shown.height);
-        assert_eq!(hidden.map.text, shown.map.text);
+        assert_eq!(shown.map.text, "a ||secret|| b");
         assert!((4..10).all(|at| drawn(&shown).contains(&at)));
         assert!(
             hidden.elements.len() > shown.elements.len() - 3,

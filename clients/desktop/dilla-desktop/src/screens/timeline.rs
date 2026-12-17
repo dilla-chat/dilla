@@ -1042,11 +1042,21 @@ pub fn spoken_item(
     clock: Clock,
     live: bool,
 ) -> String {
-    spoken_item_of(state, members, community, item, clock, live, None)
+    spoken_item_of(
+        state,
+        members,
+        community,
+        item,
+        clock,
+        live,
+        None,
+        Rc::default(),
+    )
 }
 
 /// [`spoken_item`] of a row whose body `parts` are already made (the log's draw: a plain row's come from its memo, so
-/// naming the row parses nothing); `None` makes them.
+/// naming the row parses nothing); `None` makes them. Its spoilers `revealed` are read as their text, as they are drawn.
+#[allow(clippy::too_many_arguments)]
 fn spoken_item_of(
     state: &AppState,
     members: &[Member],
@@ -1055,6 +1065,7 @@ fn spoken_item_of(
     clock: Clock,
     live: bool,
     parts: Option<&[Body]>,
+    revealed: Rc<std::collections::HashSet<u16>>,
 ) -> String {
     // The history gap marker is one sentence: it has no author, time or body.
     if item.is_history_gap() {
@@ -1070,8 +1081,11 @@ fn spoken_item_of(
         return spoken_row(&name, &time, t("poll.loading"));
     }
     let body = match parts {
-        Some(parts) => spoken_body(parts),
-        None => spoken_body(&body_parts(state, members, community, item, live, &zone)),
+        Some(parts) => body::spoken_revealed(parts, revealed),
+        None => body::spoken_revealed(
+            &body_parts(state, members, community, item, live, &zone),
+            revealed,
+        ),
     };
     let said = spoken_row(&name, &time, &body);
     // The details of a row restored from the account's archive say so (R56); the painted row carries no label.
@@ -1984,6 +1998,7 @@ fn draw_row(
             cx_row.clock,
             cx_row.live,
             parts.as_deref().map(Vec::as_slice),
+            log_revealed(&item.key, cx),
         )
     };
     // A readable text row has a context menu (not a collapsed row, the gap marker or the inline editor's row).
@@ -3122,6 +3137,7 @@ fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> boo
                     &items,
                     *clock,
                     *live,
+                    &|key| log_revealed(key, cx),
                 )
             })
     };
@@ -3136,7 +3152,11 @@ fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> boo
 
 /// `item`'s whole body as the log shows it (names for mentions, markdown as shown; [`body::copy_text`]): what Copy text
 /// copies. `None` when the channel is not known or the copy is empty.
-pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String> {
+pub(crate) fn item_copy_text(
+    ctx: &SlotCx,
+    item: &TimelineItem,
+    revealed: Rc<std::collections::HashSet<u16>>,
+) -> Option<String> {
     let channel = ctx.state.channel(ctx.channel?)?;
     let book = author_book(&ctx.state, channel);
     let zone = zone_for(ctx.clock);
@@ -3148,7 +3168,7 @@ pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String
         ctx.client.is_some(),
         &zone,
     );
-    Some(body::copy_text(&parts)).filter(|t| !t.is_empty())
+    Some(body::copy_text_revealed(&parts, revealed)).filter(|t| !t.is_empty())
 }
 
 /// The log's row menu entries for `item`: every [`slots::message_actions`] entry, in order (Copy text first).
@@ -3169,7 +3189,8 @@ fn log_entries(item: &TimelineItem, ctx: &SlotCx) -> Vec<row_menu::Entry> {
 
 /// The selection's text (Decision D1) from the model: every row in the span, drawn or not. `order` is the pane's
 /// selectable rows ([`selection::PaneGeom::order`]); each row's author, time, day and copy text are made from `items` as
-/// the log draws them, then [`selection::selection_copy`] cuts and joins them.
+/// the log draws them, then [`selection::selection_copy`] cuts and joins them. `revealed` answers a row's revealed
+/// spoilers: a hidden one copies as `||spoiler||` (Jonas, 2026-12-17).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn selection_text(
     sel: &LogSelection,
@@ -3180,6 +3201,7 @@ pub(crate) fn selection_text(
     items: &[&TimelineItem],
     clock: Clock,
     live: bool,
+    revealed: &dyn Fn(&str) -> Rc<std::collections::HashSet<u16>>,
 ) -> Option<String> {
     let zone = zone_for(clock);
     let at = |secs: i64| zone_of(clock, secs);
@@ -3190,9 +3212,16 @@ pub(crate) fn selection_text(
             author: author(state, members, item),
             when: format::time_in(item.ts, &at),
             day: day_label(item.ts, clock),
-            text: body::copy_text(&parts),
+            text: body::copy_text_revealed(&parts, revealed(key)),
         })
     })
+}
+
+/// The spoilers of the log's row `key` the reader has revealed (what its draw shows).
+pub(crate) fn log_revealed(key: &str, cx: &App) -> Rc<std::collections::HashSet<u16>> {
+    cx.try_global::<crate::screens::messages::spoilers::Revealed>()
+        .map(|r| r.of(key))
+        .unwrap_or_default()
 }
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.

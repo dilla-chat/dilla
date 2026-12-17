@@ -270,6 +270,9 @@ pub fn child(
         return Some(layer.clone().into_any_element());
     }
     clear(window, cx);
+    // Final fixes D1: another screen (Settings) paints no share, so this window watches none; the layer, not drawn, would
+    // never say so itself.
+    super::watching::hidden(window, cx);
     None
 }
 
