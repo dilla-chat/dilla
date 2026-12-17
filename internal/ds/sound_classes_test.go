@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
@@ -243,5 +244,31 @@ func TestCallStateHasItsOwnSizeCeiling(t *testing.T) {
 	}
 	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), pm, ds.UploadClassCallState); err != nil {
 		t.Fatalf("a call state within the ceiling: %v", err)
+	}
+}
+
+// TestACallStateIsSweptByDeliveryRetention (final fix wave S7): a call state is stored with no
+// archival expiry, like every other upload, and lives no longer than delivery retention allows. Even
+// with no cursor past it, the 30-day floor deletes it on the next sweep, so a call's states never
+// outlive the window.
+func TestACallStateIsSweptByDeliveryRetention(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, callStateAAD, g.Epoch()), ds.UploadClassCallState); err != nil {
+		t.Fatalf("a call state: %v", err)
+	}
+	if _, err := h.ds.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n := h.countRows(t, "mls_app_messages"); n != 1 {
+		t.Fatalf("a fresh call state left %d rows, want it kept for the members still behind it", n)
+	}
+	h.clk.Advance(31 * 24 * time.Hour)
+	if _, err := h.ds.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n := h.countRows(t, "mls_app_messages"); n != 0 {
+		t.Fatalf("a call state past the delivery window kept %d rows", n)
 	}
 }
