@@ -1001,3 +1001,63 @@ fn the_privacy_section_lists_blocked_people_and_unblocks(cx: &mut TestAppContext
         .expect("Unblock on Mira");
     assert!(first.top() < second.top(), "the rows are in name order");
 }
+
+/// Task 9: Settings > Privacy > Link previews. With a source of previews the row is there, the switch is off by default,
+/// the help says what a preview costs, and turning it on reaches the source; with none (a fixture) the row is not drawn.
+#[gpui::test]
+fn link_previews_are_off_by_default_and_the_switch_says_why(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::messages::previews::{PreviewSource, set_test_source};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Switch(Cell<bool>);
+    struct Src(Rc<Switch>);
+
+    impl PreviewSource for Src {
+        fn enabled(&self) -> bool {
+            self.0.0.get()
+        }
+        fn set_enabled(&self, on: bool) {
+            self.0.0.set(on);
+        }
+        fn own_host(&self) -> String {
+            String::new()
+        }
+        fn want(
+            &self,
+            _: String,
+        ) -> tokio::sync::watch::Receiver<
+            Option<Option<dilla_client::features::preview::LinkPreview>>,
+        > {
+            tokio::sync::watch::channel(Some(None)).1
+        }
+    }
+
+    // The copy is the spec's, word for word: the site sees the sender's address.
+    assert_eq!(
+        dilla_desktop::strings::t("previews.settingHelp"),
+        "Show a preview of links you write. Dilla opens the page from this device, so the site sees your IP address. Nobody else fetches it."
+    );
+    let (_host, vcx) = host(cx, state_with(vec![contact(1, "Ada")]));
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("privacy-link-previews").is_none(),
+        "no source of previews, no row"
+    );
+    let switch = Rc::new(Switch(Cell::new(false)));
+    set_test_source(Some(Rc::new(Src(switch.clone()))));
+    vcx.update(|_, cx| cx.refresh_windows());
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("privacy-link-previews").is_some(),
+        "the row is drawn"
+    );
+    assert!(!switch.0.get(), "off until the person turns it on");
+    let toggle = vcx
+        .debug_bounds("privacy-link-previews-toggle")
+        .expect("the switch");
+    vcx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(switch.0.get(), "the switch reached the setting");
+    set_test_source(None);
+}

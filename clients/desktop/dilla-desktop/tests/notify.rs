@@ -54,7 +54,7 @@ fn parity_notify_settings_b() {
     parity("settings-b");
 }
 
-/// Live bug T9: the section in a call, a GPUI-only golden. "Sounds" holds "Join and leave sounds" and "Ring for calls",
+/// Live bug T9: the section in a call, a GPUI-only golden. "Sounds" holds "Call sounds" and "Ring for calls",
 /// and the close button sits in the "Return to call" bar, clear of its divider.
 #[test]
 #[cfg_attr(
@@ -160,7 +160,7 @@ fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
     cx.run_until_parked();
 }
 
-/// Tab goes server mode (the checked option holds the tab stop), @everyone, desktop notifications, join and leave sounds,
+/// Tab goes server mode (the checked option holds the tab stop), @everyone, desktop notifications, call sounds,
 /// the ring; the arrows move the mode, Space flips a switch, and each reports exactly the change its control writes.
 #[gpui::test]
 fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
@@ -190,7 +190,7 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     for (stop, want) in [
         ("@everyone", Change::EveryoneNotifies(SERVER, false)),
         ("desktop notifications", Change::Desktop(false)),
-        ("join and leave sounds", Change::VoiceSounds(false)),
+        ("call sounds", Change::VoiceSounds(false)),
         ("ring", Change::RingSound(false)),
     ] {
         cx.simulate_keystrokes("tab");

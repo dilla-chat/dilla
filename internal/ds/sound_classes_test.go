@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
@@ -38,8 +39,9 @@ func privateMessageWithAAD(t *testing.T, aad []byte, epoch uint64) []byte {
 }
 
 var (
-	playAAD  = []byte("dilla play v1")
-	assetAAD = []byte("dilla asset v1")
+	playAAD      = []byte("dilla play v1")
+	assetAAD     = []byte("dilla asset v1")
+	callStateAAD = []byte("dilla call state v1")
 )
 
 func wantCommitmentInvalid(t *testing.T, label string, err error) {
@@ -57,7 +59,7 @@ func TestSoundClassesCarryTheirFixedAuthenticatedData(t *testing.T) {
 	for _, c := range []struct {
 		class uint8
 		aad   []byte
-	}{{ds.UploadClassSoundPlay, playAAD}, {ds.UploadClassSoundStop, playAAD}, {ds.UploadClassAsset, assetAAD}} {
+	}{{ds.UploadClassSoundPlay, playAAD}, {ds.UploadClassSoundStop, playAAD}, {ds.UploadClassAsset, assetAAD}, {ds.UploadClassCallState, callStateAAD}} {
 		out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, c.aad, g.Epoch()), c.class)
 		if err != nil {
 			t.Fatalf("class %d with %q: %v", c.class, c.aad, err)
@@ -84,6 +86,11 @@ func TestSoundClassesCarryTheirFixedAuthenticatedData(t *testing.T) {
 		{"a stop with nothing", ds.UploadClassSoundStop, nil},
 		{"an asset message with the play string", ds.UploadClassAsset, playAAD},
 		{"an asset message with a 32-byte commitment", ds.UploadClassAsset, bytes.Repeat([]byte{5}, 32)},
+		{"a call state with the play string", ds.UploadClassCallState, playAAD},
+		{"a call state with a 32-byte commitment", ds.UploadClassCallState, bytes.Repeat([]byte{5}, 32)},
+		{"a call state with a near miss", ds.UploadClassCallState, []byte("dilla call state v2")},
+		{"a play with the call-state string", ds.UploadClassSoundPlay, callStateAAD},
+		{"a post with the call-state string", 0, callStateAAD},
 		{"a post with the play string", 0, playAAD},
 		{"a fold with the asset string", 1, assetAAD},
 	} {
@@ -174,5 +181,94 @@ func TestRefusedUploadStoresNothing(t *testing.T) {
 	var seq uint64
 	if len(f.payload) != 7 || cborx.Unmarshal(f.payload[0], &seq) != nil || seq != next.Seq || !bytes.Equal(f.payload[6], []byte{0x03}) {
 		t.Fatalf("the first message.ct after the refusals = %x, want seq %d with class 3", f.payload, next.Seq)
+	}
+}
+
+// TestCallStateAsksTheCallStateRuleWithTheDevice (wire 10): a class-6 upload is decided by the call-state
+// rule, which is told the uploading device (its limit is per device); a refusal is the answer unchanged and
+// stores nothing. A policy without the rule refuses the class.
+func TestCallStateAsksTheCallStateRuleWithTheDevice(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, callStateAAD, g.Epoch()), ds.UploadClassCallState); err != nil {
+		t.Fatalf("a call state: %v", err)
+	}
+	calls := h.postPolicy.take()
+	if len(calls) != 1 || calls[0].class != ds.UploadClassCallState || calls[0].device != g.session.DeviceID || calls[0].user != g.session.UserID {
+		t.Fatalf("the policy was asked %+v, want one class-6 question naming the session's device", calls)
+	}
+	before, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.postPolicy.err = server.RateLimited(2500)
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, callStateAAD, g.Epoch()), ds.UploadClassCallState); err != h.postPolicy.err { //nolint:errorlint // identity: the policy's error comes back unchanged
+		t.Fatalf("a refused call state = %v, want the policy's refusal", err)
+	}
+	after, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil || after.Seq != before.Seq {
+		t.Fatalf("a refused call state moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
+	}
+}
+
+// Review M1: a call state is small (one share's quality); the instance refuses one over 1 KiB with
+// 413 E_TOO_LARGE before it looks at the group, whatever the general ciphertext limit allows.
+func TestCallStateHasItsOwnSizeCeiling(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	if ds.MaxCallStateBytes != 1024 {
+		t.Fatalf("MaxCallStateBytes = %d, want 1024", ds.MaxCallStateBytes)
+	}
+	before, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.ds.Upload(ctx, g.session, g.id, g.Epoch(), make([]byte, ds.MaxCallStateBytes+1), ds.UploadClassCallState)
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != "E_TOO_LARGE" || dsErr.Status != 413 {
+		t.Fatalf("a call state of 1025 bytes = %v, want 413 E_TOO_LARGE", err)
+	}
+	if calls := h.postPolicy.take(); len(calls) != 0 {
+		t.Fatalf("the policy was asked %+v for an oversized call state", calls)
+	}
+	after, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil || after.Seq != before.Seq {
+		t.Fatalf("an oversized call state moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
+	}
+	// A real call state is well within it.
+	pm := privateMessageWithAAD(t, callStateAAD, g.Epoch())
+	if len(pm) > ds.MaxCallStateBytes {
+		t.Fatalf("the fixture call state is %d bytes", len(pm))
+	}
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), pm, ds.UploadClassCallState); err != nil {
+		t.Fatalf("a call state within the ceiling: %v", err)
+	}
+}
+
+// TestACallStateIsSweptByDeliveryRetention (final fix wave S7): a call state is stored with no
+// archival expiry, like every other upload, and lives no longer than delivery retention allows. Even
+// with no cursor past it, the 30-day floor deletes it on the next sweep, so a call's states never
+// outlive the window.
+func TestACallStateIsSweptByDeliveryRetention(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), privateMessageWithAAD(t, callStateAAD, g.Epoch()), ds.UploadClassCallState); err != nil {
+		t.Fatalf("a call state: %v", err)
+	}
+	if _, err := h.ds.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n := h.countRows(t, "mls_app_messages"); n != 1 {
+		t.Fatalf("a fresh call state left %d rows, want it kept for the members still behind it", n)
+	}
+	h.clk.Advance(31 * 24 * time.Hour)
+	if _, err := h.ds.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n := h.countRows(t, "mls_app_messages"); n != 0 {
+		t.Fatalf("a call state past the delivery window kept %d rows", n)
 	}
 }

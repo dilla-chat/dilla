@@ -36,7 +36,7 @@ use crate::screens::server_settings::model;
 use crate::strings::{t, tf};
 
 /// The automation id of an element the screen makes one of per row: interned, so a name keeps one `&'static str`.
-fn track_id(id: String) -> &'static str {
+pub(in crate::screens::server_settings) fn track_id(id: String) -> &'static str {
     use std::cell::RefCell;
     use std::collections::HashMap;
     thread_local! {

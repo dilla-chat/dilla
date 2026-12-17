@@ -1002,11 +1002,12 @@ func (s *Sessions) currentBotBinding(ctx context.Context, session store.SessionR
 	return binding, true, nil
 }
 
-// WireVersion is the one wire version this instance speaks (wire 9, profile pictures and server
-// icons, for people and managed Bots alike; older clients are refused with E_UPGRADE_REQUIRED).
-// Wire 9 is forced because an older core refuses asset kinds 1 and 2 (protocol/07-versioning.md);
-// wire 8 was forced by the kind-4 (assets) group, wire 7 by the class-2 history envelope.
-const WireVersion = 9
+// WireVersion is the one wire version this instance speaks (wire 10, custom server emoji and token
+// reactions, for people and managed Bots alike; older clients are refused with E_UPGRADE_REQUIRED).
+// Wire 10 is forced because an older core refuses asset kind 3 and reaction bodies over 32 bytes
+// (protocol/07-versioning.md); wire 9 was forced by asset kinds 1 and 2, wire 8 by the kind-4
+// (assets) group, wire 7 by the class-2 history envelope.
+const WireVersion = 10
 
 // RecordCapabilities persists a negotiated selection against the exact bearer session hash.
 // The caller must first resolve the bearer; a deleted/revoked row then makes this write fail.

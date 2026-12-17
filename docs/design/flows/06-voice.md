@@ -391,7 +391,7 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 - `signalSettings.voice.autoHintOff='Drag the white line on the meter to set the threshold.'`, `signalSettings.voice.release='Release delay'`, `signalSettings.voice.releaseHint='Keeps sending this long after you let go, so word endings aren’t cut.'`
 - `signalSettings.voice.echo='Echo cancellation'`, `signalSettings.voice.echoHint='Stops your speakers from feeding back into the mic'`, `signalSettings.voice.agc='Automatic gain control'`
 - `signalSettings.voice.agcHint='Evens out loud and quiet speech'`
-- `settings.notify.sounds='Sounds'`, `settings.sound.voice='Join and leave sounds'`, `settings.sound.ring='Ring for calls'`
+- `settings.notify.sounds='Sounds'`, `settings.sound.voice='Call sounds'`, `settings.sound.ring='Ring for calls'`
 - `voice.diag.tracks='hearing {attached} of {expected}'`, `voice.outputFailed='The output device did not change. Call sound plays where it did before.'`
 
 *Keyboard:*

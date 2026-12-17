@@ -649,7 +649,7 @@ pub(super) fn posted_in(
 
 /// `[blob_id, key, nonce, size, meta_cbor]` of a picture record: `meta_cbor` is the six-element
 /// picture meta (`PictureMeta::encode`) whatever the kind.
-fn picture_answer(record: &AssetRecord) -> Option<Vec<u8>> {
+pub(super) fn picture_answer(record: &AssetRecord) -> Option<Vec<u8>> {
     let meta = record.meta.picture()?;
     let mut e = Encoder::new();
     e.array(5)

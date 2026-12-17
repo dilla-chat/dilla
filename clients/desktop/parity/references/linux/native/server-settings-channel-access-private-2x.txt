@@ -50,16 +50,17 @@ GIFs
 Owner and admins · always
 crew · 1
 Björn
-Members
+Emoji
 Add role or person
-Self-service roles
+Members
 Add exception
-Welcome messages
+Self-service roles
 Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
+Welcome messages
 Join roles
-Moderation log
 Advanced permissions
-Bans
+Moderation log
 Cancel
 Save
+Bans
 Ownership / Leave

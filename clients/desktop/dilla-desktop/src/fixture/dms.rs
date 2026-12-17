@@ -75,6 +75,7 @@ pub(super) fn apply(
             .filter(|m| m.channel == path)
             .map(|m| TimelineItem {
                 provenance: Default::default(),
+                previews: Vec::new(),
                 key: m.key.clone(),
                 state: TimelineItemState::Ok,
                 reason: String::new(),
@@ -83,7 +84,7 @@ pub(super) fn apply(
                 own: m.sender == viewer,
                 bot: world.people.iter().any(|p| p.id == m.sender && p.bot),
                 ts: m.ts + shift,
-                body: m.body.clone(),
+                body: dilla_client::testing::spec::expand_emoji(&m.body),
                 msg_id: id("message", &m.key).map(MessageId),
                 seq: None,
                 edited: m.edited,

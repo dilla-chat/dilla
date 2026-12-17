@@ -12,7 +12,7 @@ import {
   EXTRA_JOBS, extraRuns, JOB_MAP, LOCAL_JOB_MAP, classifyStep, dependencyClosure, evalIf,
   expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
-import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
+import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking, scriptUsesCargo } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
   SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
@@ -657,12 +657,12 @@ test('the cap removes incremental, then superseded binaries, then the oldest dep
 test('the cap stops as soon as the target is under it', () => {
   const root = capFixture([
     ['debug/incremental/a/x.bin', 50],
-    [`debug/deps/app-${H1}`, 40], [`debug/deps/app-${H2}`, 10], ['debug/deps/other', 20],
+    [`debug/deps/app-${H1}`, 40], [`debug/deps/lib-${H2}.rlib`, 10], ['debug/deps/other', 20],
   ]);
-  // 256 KiB held, 192 KiB allowed: dropping incremental is enough, so the superseded binary stays.
+  // 256 KiB held, 192 KiB allowed: the sweep drops incremental, which is enough, so the oldest dep stays.
   const r = capTarget({ root, capBytes: 192 * KIB, busy: () => false });
   assert.equal(r.removed, 1);
-  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`, `app-${H2}`, 'other'].sort());
+  assert.deepEqual(left(root, 'debug/deps'), [`app-${H1}`, `lib-${H2}.rlib`, 'other'].sort());
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -789,13 +789,75 @@ test('deleting one link of a shared file frees nothing until the last link goes'
   for (const d of roots) rmSync(d, { recursive: true, force: true });
 });
 
-test('an invalid cap warns and uses 200', () => {
+test('an invalid cap warns and uses 120', () => {
   const warnings = [];
   const warn = (m) => warnings.push(m);
-  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 200 * 2 ** 30);
-  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: 'lots' }, warn), 120 * 2 ** 30);
+  assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '-3' }, warn), 120 * 2 ** 30);
   assert.equal(warnings.length, 2);
-  assert.equal(targetCapBytes({}, warn), 200 * 2 ** 30);
+  assert.equal(targetCapBytes({}, warn), 120 * 2 ** 30);
   assert.equal(targetCapBytes({ DILLA_TARGET_CAP_GB: '0' }, warn), 0);
   assert.equal(warnings.length, 2);
+});
+
+// ---------------------------------------------------------------- the sweep after a job
+
+test('a_finishing_cargo_job_sweeps_and_one_finishing_beside_another_defers', () => {
+  const lines = [];
+  const runner = new Runner({}, [], [], {}, {});
+  const cargo = new Set(['clippy', 'unit', 'build']);
+  runner.usesCargo = (id) => cargo.has(id);
+  runner.sweepFn = () => { lines.push('swept'); return 'target sweep+cap: x'; };
+  runner.log = () => {};
+  // clippy finishes while unit is still in cargo: deferred, nothing swept.
+  runner.running.set('unit', Promise.resolve());
+  runner.afterJob('clippy');
+  assert.deepEqual(lines, []);
+  assert.equal(runner.sweepDeferred, true);
+  // unit finishes and nothing else is in cargo: the deferred sweep runs once.
+  runner.running.delete('unit');
+  runner.afterJob('unit');
+  assert.deepEqual(lines, ['swept']);
+  assert.equal(runner.sweepDeferred, false);
+  // A job that never ran cargo triggers nothing; a lone cargo job sweeps.
+  runner.afterJob('lint');
+  assert.deepEqual(lines, ['swept']);
+  runner.afterJob('build');
+  assert.deepEqual(lines, ['swept', 'swept']);
+  // A deferred sweep also runs when a non-cargo job finishes after the last cargo job has gone.
+  runner.running.set('unit', Promise.resolve());
+  runner.afterJob('clippy');
+  runner.running.delete('unit');
+  runner.afterJob('lint');
+  assert.deepEqual(lines, ['swept', 'swept', 'swept']);
+});
+
+test('no_sweep_runs_once_the_run_is_stopping', () => {
+  const runner = new Runner({}, [], [], {}, {});
+  runner.usesCargo = () => true;
+  let n = 0;
+  runner.sweepFn = () => { n++; return null; };
+  runner.stopping = true;
+  runner.afterJob('unit');
+  assert.equal(n, 0);
+});
+
+test('a_sweep_skipped_because_cargo_is_busy_stays_deferred', () => {
+  const runner = new Runner({}, [], [], {}, {});
+  runner.usesCargo = () => true;
+  runner.log = () => {};
+  runner.sweepFn = () => 'target sweep+cap: skipped, cargo is running';
+  runner.afterJob('unit');
+  assert.equal(runner.sweepDeferred, true);
+  runner.sweepFn = () => 'target sweep+cap 120G (...)';
+  runner.afterJob('lint');
+  assert.equal(runner.sweepDeferred, false);
+});
+
+test('scriptUsesCargo_sees_cargo_and_cargo_subcommands_but_not_comments', () => {
+  assert.equal(scriptUsesCargo('cargo test --locked'), true);
+  assert.equal(scriptUsesCargo('cargo-clippy --all'), true);
+  assert.equal(scriptUsesCargo('npm ci\n  # cargo is not run here\necho done'), false);
+  assert.equal(scriptUsesCargo('echo hi # cargo'), true, 'a trailing comment is not parsed; a false positive only defers a sweep');
+  assert.equal(scriptUsesCargo('go test ./...'), false);
 });

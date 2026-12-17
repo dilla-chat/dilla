@@ -14,6 +14,11 @@ pub enum Part {
     Mention(String),
     /// 32 lower-case hex digits of a channel id (`<#id>`).
     Channel(String),
+    /// A custom emoji token (`<:name:id>`, the core's grammar): its name and the 32 lower-case hex digits of its id.
+    Emoji {
+        name: String,
+        id: String,
+    },
 }
 
 impl std::fmt::Debug for Part {
@@ -22,11 +27,14 @@ impl std::fmt::Debug for Part {
             Self::Text(t) => write!(f, "Text({:?})", dilla_client::state::Redacted(t)),
             Self::Mention(m) => f.debug_tuple("Mention").field(m).finish(),
             Self::Channel(_) => f.write_str("Channel"),
+            // The name is the sender's own word and the id names a picture: neither shows.
+            Self::Emoji { .. } => f.write_str("Emoji"),
         }
     }
 }
 
-/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>` (the web's `TOKEN`), and `<#` + 32 hex digits + `>`.
+/// `<@everyone>`, `<@here>` and `<@` + 32 hex digits + `>` (the web's `TOKEN`), `<#` + 32 hex digits + `>`, and a custom
+/// emoji's `<:name:id>` as the core's `parse_token` reads it: any other spelling stays text.
 pub fn split_mentions(body: &str) -> Vec<Part> {
     let mut out = Vec::new();
     let bytes = body.as_bytes();
@@ -72,12 +80,58 @@ pub fn split_mentions(body: &str) -> Vec<Part> {
             start = at;
             continue;
         }
+        if &bytes[at..at + 2] == b"<:"
+            && let Some(end) = bytes[at..bytes.len().min(at + MAX_EMOJI_TOKEN)]
+                .iter()
+                .position(|b| *b == b'>')
+            && let Some(token) = dilla_client::features::emoji::parse_token(&body[at..=at + end])
+        {
+            if at > start {
+                out.push(Part::Text(body[start..at].to_owned()));
+            }
+            out.push(Part::Emoji {
+                name: token.name.to_owned(),
+                id: hex16(&token.id),
+            });
+            at += end + 1;
+            start = at;
+            continue;
+        }
         at += 1;
     }
     if start < body.len() {
         out.push(Part::Text(body[start..].to_owned()));
     }
     out
+}
+
+/// A custom emoji token is at most 68 bytes: `<:`, a 32-byte name, `:`, 32 hex digits and `>`.
+const MAX_EMOJI_TOKEN: usize = 68;
+
+/// The 32 lower-case hex digits of an id.
+pub(crate) fn hex16(id: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    id.iter().fold(String::with_capacity(32), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The id of 32 lower-case hex digits, `None` for any other spelling.
+pub(crate) fn unhex16(hex: &str) -> Option<[u8; 16]> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut id = [0u8; 16];
+    for (n, pair) in hex.as_bytes().chunks(2).enumerate() {
+        id[n] = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    }
+    Some(id)
 }
 
 /// A member a mention can name.
@@ -577,6 +631,7 @@ pub fn mention_options(
 }
 
 /// A body as the edit field shows it: each token as the `@name` (or `#name`) that encodes back to it (`editableText`).
+#[cfg(test)]
 pub fn editable_text(
     body: &str,
     members: &[Member],
@@ -584,36 +639,76 @@ pub fn editable_text(
     roles: &[RoleInfo],
     channel: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    split_mentions(body)
-        .into_iter()
-        .map(|part| match part {
-            Part::Text(t) => t,
-            // A channel the editor may see is its name; any other keeps its token, so a save drops nothing.
-            Part::Channel(id) => {
-                channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}"))
-            }
-            Part::Mention(target) if target == "everyone" || target == "here" => {
-                format!("@{target}")
-            }
-            Part::Mention(target) => {
-                if let Some(m) = members
-                    .iter()
-                    .find(|m| m.user_id.hex() == target && !m.username.is_empty())
-                {
-                    return format!("@{}", m.username);
+    editable_text_with_emoji(body, members, self_user, roles, channel).0
+}
+
+/// A custom emoji the edit field shows as `:name:`: where its `:` stands (in characters), its name and its id.
+pub type EditEmoji = (usize, String, [u8; 16]);
+
+/// [`editable_text`], with each custom emoji token shown as `:name:` (as the composer shows one) and where those stand, so
+/// the editor binds them and a save sends each back as its token.
+pub fn editable_text_with_emoji(
+    body: &str,
+    members: &[Member],
+    self_user: Option<(&str, &str)>,
+    roles: &[RoleInfo],
+    channel: &dyn Fn(&str) -> Option<String>,
+) -> (String, Vec<EditEmoji>) {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = 0;
+    let mut emoji = Vec::new();
+    for part in split_mentions(body) {
+        let piece = match part {
+            Part::Emoji { name, id } => match unhex16(&id) {
+                Some(raw) => {
+                    emoji.push((chars, name.clone(), raw));
+                    format!(":{name}:")
                 }
-                if let Some((id, name)) = self_user
-                    && id == target
-                {
-                    return format!("@{name}");
-                }
-                if let Some(r) = roles.iter().find(|r| r.id == target) {
-                    return format!("@{}", role_handle(&r.name));
-                }
-                format!("<@{target}>")
+                // Not an id: the token stays, so a save drops nothing.
+                None => format!("<:{name}:{id}>"),
+            },
+            other => editable_part(other, members, self_user, roles, channel),
+        };
+        chars += piece.chars().count();
+        out.push_str(&piece);
+    }
+    (out, emoji)
+}
+
+/// One part of a body as the edit field shows it (but a custom emoji, which [`editable_text_with_emoji`] shows).
+fn editable_part(
+    part: Part,
+    members: &[Member],
+    self_user: Option<(&str, &str)>,
+    roles: &[RoleInfo],
+    channel: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    match part {
+        Part::Text(text) => text,
+        // A channel the editor may see is its name; any other keeps its token, so a save drops nothing.
+        Part::Channel(id) => channel(&id).map_or_else(|| format!("<#{id}>"), |n| format!("#{n}")),
+        Part::Emoji { name, id } => format!("<:{name}:{id}>"),
+        Part::Mention(target) if target == "everyone" || target == "here" => {
+            format!("@{target}")
+        }
+        Part::Mention(target) => {
+            if let Some(m) = members
+                .iter()
+                .find(|m| m.user_id.hex() == target && !m.username.is_empty())
+            {
+                return format!("@{}", m.username);
             }
-        })
-        .collect()
+            if let Some((id, name)) = self_user
+                && id == target
+            {
+                return format!("@{name}");
+            }
+            if let Some(r) = roles.iter().find(|r| r.id == target) {
+                return format!("@{}", role_handle(&r.name));
+            }
+            format!("<@{target}>")
+        }
+    }
 }
 
 /// The one place a message's text becomes a preview line: the inbox row, the reply quote, a search hit, the reminder
@@ -629,6 +724,32 @@ pub fn preview_text(
     named(state, channel, community, body)
 }
 
+/// [`preview_text`] of a text a core excerpt cut to `max` characters (a search snippet, a pin's, a reply's excerpt): when it
+/// has `max` of them it may have been cut, and a spoiler the cut left open is closed first, so none of its text shows. A
+/// shorter text was not cut and keeps its literal `||`.
+pub fn cut_preview_text(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+    max: usize,
+) -> String {
+    use dilla_client::features::notify::{seal_cut_spoiler, was_cut};
+    named(
+        state,
+        channel,
+        community,
+        &seal_cut_spoiler(body, was_cut(body, max)),
+    )
+}
+
+/// `body` with each spoiler read as the one word the previews show, for a text with no state to name its tokens from.
+/// `cut`: the text was cut (the caller says: it has the cap's length), so a spoiler it left open counts too.
+pub fn hide_spoilers_plain(body: &str, cut: bool) -> String {
+    let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
+    dilla_client::features::notify::hide_spoilers_in_cut(body, &text, cut)
+}
+
 /// [`preview_text`]'s names in a body that is shown as a body (the thread pane's rows): the tokens read as the same names,
 /// and the rest of the text stays as written, as the log's body keeps it (a joined emoji's ZWJ included).
 pub fn body_text(
@@ -640,14 +761,33 @@ pub fn body_text(
     body_text_links(state, channel, community, body).0
 }
 
-/// A `#channel` in a body's text that opens its channel: where it sits (in chars, as the text map counts), which channel
-/// and its name. `Debug` prints the place only: the name is the community's.
+/// What a pill in a pane's text opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PillTarget {
+    /// A `#channel` the reader may see: the channel.
+    Channel(dilla_client::state::ChannelId),
+    /// An `@person` who is a member: their profile card.
+    Person(dilla_client::state::UserId),
+}
+
+/// `Debug` says which kind, never which channel or person.
+impl std::fmt::Debug for PillTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Channel(_) => "Channel",
+            Self::Person(_) => "Person",
+        })
+    }
+}
+
+/// A `#channel` or `@person` in a body's text that opens something: where it sits (in chars, as the text map counts),
+/// what it opens and its name. `Debug` prints the place only: the name is the community's.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChannelLink {
     pub chars: std::ops::Range<usize>,
-    pub channel: dilla_client::state::ChannelId,
-    /// The label without its `#`, as drawn: `visible_channel_name`'s name after `push_name`. It is what a screen
-    /// reader says after "channel".
+    pub target: PillTarget,
+    /// The label without its `#` or `@`, as drawn: `visible_channel_name`'s name after `push_name`. It is what a screen
+    /// reader says after "channel", or before "open profile".
     pub name: String,
 }
 
@@ -678,6 +818,99 @@ pub fn body_text_links(
     community: Option<dilla_client::state::CommunityId>,
     body: &str,
 ) -> (String, Vec<ChannelLink>) {
+    let (text, links, _) = body_text_spoilers(
+        state,
+        channel,
+        community,
+        body,
+        &SpoilerMode::Reveal(&std::collections::HashSet::new()),
+    );
+    (text, links)
+}
+
+/// How [`body_text_spoilers`] reads a body's `||spoilers||`.
+pub enum SpoilerMode<'a> {
+    /// The text a pane draws: a spoiler whose place (its order among the body's spoilers) is in the set shows its text
+    /// without the `||`; every other one is the one word `emoji.spoiler` says, and gets a [`SpoilerPill`].
+    Reveal(&'a std::collections::HashSet<u16>),
+    /// The text a copy takes (Jonas, 2026-12-17: hidden until revealed): every spoiler with its `||` markers, a revealed
+    /// one (its place in the set) with its text and every other one with the word `emoji.spoiler` says.
+    Copy(&'a std::collections::HashSet<u16>),
+}
+
+/// Where the word of a hidden spoiler sits in the text a pane draws: which spoiler it is (its order among the body's) and
+/// its chars. `Debug` prints the place only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpoilerPill {
+    pub index: u16,
+    pub chars: std::ops::Range<usize>,
+}
+
+impl std::fmt::Debug for SpoilerPill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SpoilerPill({}, {:?})", self.index, self.chars)
+    }
+}
+
+/// Private-use stand-ins the spoilers take through the naming: a hidden one, and the two ends of a kept one.
+const HIDDEN: char = '\u{E000}';
+const OPEN: char = '\u{E001}';
+const CLOSE: char = '\u{E002}';
+
+/// [`body_text_links`] with the body's spoilers read as `mode` says, and the places of the words the hidden ones read as. A
+/// hidden spoiler's text never goes through the naming or the text: it is replaced before them.
+pub fn body_text_spoilers(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+    mode: &SpoilerMode,
+) -> (String, Vec<ChannelLink>, Vec<SpoilerPill>) {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if matches!(c, HIDDEN | OPEN | CLOSE) {
+                    '\u{FFFD}'
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let found = dilla_client::features::notify::spoiler_spans(body);
+    let mut pre = String::with_capacity(body.len());
+    // The place of each hidden spoiler, in the order they come; `None` past the 16-bit limit (it has no pill).
+    let mut hidden: Vec<Option<u16>> = Vec::new();
+    let mut at = 0;
+    for (n, r) in found.iter().enumerate() {
+        pre.push_str(&clean(&body[at..r.start]));
+        let inner = clean(&body[r.start + 2..r.end - 2]);
+        let index = u16::try_from(n).ok();
+        match mode {
+            SpoilerMode::Copy(set) if index.is_some_and(|i| set.contains(&i)) => {
+                pre.push(OPEN);
+                pre.push_str(&inner);
+                pre.push(CLOSE);
+            }
+            // Hidden until revealed: the word between the markers, and no pill (a copy draws nothing).
+            SpoilerMode::Copy(_) => {
+                pre.push(OPEN);
+                pre.push(HIDDEN);
+                hidden.push(None);
+                pre.push(CLOSE);
+            }
+            SpoilerMode::Reveal(set) if index.is_some_and(|i| set.contains(&i)) => {
+                pre.push_str(&inner);
+            }
+            SpoilerMode::Reveal(_) => {
+                pre.push(HIDDEN);
+                hidden.push(index);
+            }
+        }
+        at = r.end;
+    }
+    pre.push_str(&clean(&body[at..]));
+    let body = pre.as_str();
     let community = community_of(state, channel, community);
     let (_, roles) = crate::screens::composer::mention_rights(state, channel);
     let text: dilla_client::features::notify::Text = std::sync::Arc::new(crate::strings::tf);
@@ -685,26 +918,76 @@ pub fn body_text_links(
     // A `<#id>` token names a channel only when the reader may see it, in this community (a DM has none).
     let visible =
         |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
-    let (out, spans) = dilla_client::features::notify::named_body_links(
-        body, state, community, &text, &role_name, &visible,
+    let emoji = |name: &str, id: &str| {
+        dilla_client::features::notify::emoji_text(state, community, name, id)
+    };
+    let (named, spans) = dilla_client::features::notify::named_body_spans(
+        body, state, community, &text, &role_name, &visible, &emoji,
     );
-    let links = spans
-        .into_iter()
-        .filter_map(|(bytes, hex)| {
-            let target = state
-                .channels
-                .iter()
-                .find(|c| Some(c.community_id) == community && c.id.hex() == hex)?;
-            let chars = out[..bytes.start].chars().count()..out[..bytes.end].chars().count();
-            let label = &out[bytes];
-            Some(ChannelLink {
-                chars,
-                channel: target.id,
-                name: label.strip_prefix('#').unwrap_or(label).to_owned(),
-            })
+    // The stand-ins become what they stand for; a place counted in chars of `named` is moved by the words that came before.
+    let word = crate::strings::t("emoji.spoiler");
+    let word_len = word.chars().count();
+    let mut out = String::with_capacity(named.len() + 8);
+    let mut shift = Vec::with_capacity(named.chars().count() + 1);
+    let mut pills = Vec::new();
+    let mut hidden = hidden.into_iter();
+    let mut at = 0usize;
+    for c in named.chars() {
+        shift.push(at);
+        match c {
+            HIDDEN => {
+                if let Some(Some(index)) = hidden.next() {
+                    pills.push(SpoilerPill {
+                        index,
+                        chars: at..at + word_len,
+                    });
+                }
+                out.push_str(word);
+                at += word_len;
+            }
+            OPEN | CLOSE => {
+                out.push_str("||");
+                at += 2;
+            }
+            c => {
+                out.push(c);
+                at += 1;
+            }
+        }
+    }
+    shift.push(at);
+    let place = |bytes: &std::ops::Range<usize>| {
+        let (from, to) = (
+            named[..bytes.start].chars().count(),
+            named[..bytes.end].chars().count(),
+        );
+        shift[from]..shift[to]
+    };
+    let channels = spans.channels.iter().filter_map(|(bytes, hex)| {
+        let target = state
+            .channels
+            .iter()
+            .find(|c| Some(c.community_id) == community && c.id.hex() == *hex)?;
+        let label = &named[bytes.clone()];
+        Some(ChannelLink {
+            chars: place(bytes),
+            target: PillTarget::Channel(target.id),
+            name: label.strip_prefix('#').unwrap_or(label).to_owned(),
         })
-        .collect();
-    (out, links)
+    });
+    let people = spans.people.iter().filter_map(|(bytes, hex)| {
+        let user = dilla_client::state::UserId(unhex16(hex)?);
+        let label = &named[bytes.clone()];
+        (!bytes.is_empty()).then(|| ChannelLink {
+            chars: place(bytes),
+            target: PillTarget::Person(user),
+            name: label.strip_prefix('@').unwrap_or(label).to_owned(),
+        })
+    });
+    let mut links: Vec<ChannelLink> = channels.chain(people).collect();
+    // In reading order: a pane's tab stops follow the text.
+    links.sort_by_key(|l| l.chars.start);
+    (out, links, pills)
 }
 
 /// `body` with its tokens named from `channel`'s (or `community`'s) members and roles, as a preview line: it also loses
@@ -721,8 +1004,11 @@ fn named(
     let role_name = |id: &str| roles.iter().find(|r| r.id == id).map(|r| r.name.clone());
     let visible =
         |id: &str| dilla_client::features::notify::visible_channel_name(state, community, id);
+    let emoji = |name: &str, id: &str| {
+        dilla_client::features::notify::emoji_text(state, community, name, id)
+    };
     dilla_client::features::notify::plain_body_with(
-        body, state, community, &text, &role_name, &visible,
+        body, state, community, &text, &role_name, &visible, &emoji,
     )
 }
 
@@ -813,7 +1099,7 @@ mod tests {
         assert_eq!(text, "🎉 #general");
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].chars, 2..10);
-        assert_eq!(links[0].channel, id);
+        assert_eq!(links[0].target, PillTarget::Channel(id));
         assert_eq!(links[0].name, "general");
         assert_eq!(format!("{:?}", links[0]), "ChannelLink(2..10)");
     }
@@ -1314,5 +1600,76 @@ mod tests {
     #[test]
     fn excerpts_flatten_lines() {
         assert_eq!(excerpt("a\nb\r\nc", 4), "a b ");
+    }
+}
+
+/// Custom emoji tokens in a body (Task 5).
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    const ID: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    #[test]
+    fn a_pane_reads_spoilers_as_a_word_a_reveal_or_raw() {
+        let state = dilla_client::state::AppState::default();
+        let body = "a ||one|| b ||two|| c";
+        let read = |mode: &SpoilerMode| body_text_spoilers(&state, None, None, body, mode);
+        let none = std::collections::HashSet::new();
+        let (text, _, pills) = read(&SpoilerMode::Reveal(&none));
+        assert_eq!(text, "a spoiler b spoiler c");
+        assert_eq!(
+            pills,
+            vec![
+                SpoilerPill {
+                    index: 0,
+                    chars: 2..9
+                },
+                SpoilerPill {
+                    index: 1,
+                    chars: 12..19
+                }
+            ]
+        );
+        assert!(!format!("{pills:?}").contains("one"));
+        let second = std::collections::HashSet::from([1u16]);
+        let (text, _, pills) = read(&SpoilerMode::Reveal(&second));
+        assert_eq!(text, "a spoiler b two c");
+        assert_eq!(pills.len(), 1);
+        assert_eq!(pills[0].index, 0);
+        // Final fixes D7 (Jonas, 2026-12-17): a copy keeps every spoiler's markers; a hidden one copies as the word.
+        let (text, _, pills) = read(&SpoilerMode::Copy(&none));
+        assert_eq!(text, "a ||spoiler|| b ||spoiler|| c");
+        assert!(pills.is_empty());
+        let (text, _, pills) = read(&SpoilerMode::Copy(&second));
+        assert_eq!(text, "a ||spoiler|| b ||two|| c");
+        assert!(pills.is_empty());
+    }
+
+    #[test]
+    fn a_token_is_cut_out_of_the_text_by_the_cores_grammar() {
+        assert_eq!(
+            split_mentions(&format!("a <:party:{ID}> b")),
+            vec![
+                Part::Text("a ".into()),
+                Part::Emoji {
+                    name: "party".into(),
+                    id: ID.into()
+                },
+                Part::Text(" b".into())
+            ]
+        );
+        for text in [
+            format!("<:party:{}>", ID.to_uppercase()),
+            format!("<:p:{ID}>"),
+            format!("<: party:{ID}>"),
+            format!("<:party:{}>", &ID[..30]),
+            format!("<:party:{ID}"),
+            "<:".to_owned(),
+        ] {
+            assert_eq!(split_mentions(&text), vec![Part::Text(text.clone())]);
+        }
+        assert!(!format!("{:?}", split_mentions(&format!("<:party:{ID}>"))).contains("party"));
+        assert_eq!(unhex16(ID).map(|id| hex16(&id)).as_deref(), Some(ID));
     }
 }

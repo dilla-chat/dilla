@@ -31,6 +31,10 @@ use log::{LevelFilter, Log, Metadata, Record};
 /// replies, device names included. A set `RUST_LOG` replaces this filter altogether, so `RUST_LOG=debug` turns that
 /// crate on again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
 pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error,pulseaudio=off";
+/// Crates capped at warn whatever the filter says: their info, debug and trace lines name the hosts and URLs they
+/// connect to, and the link-preview fetcher (dilla-client `features::preview`) connects to links people write; rustls
+/// names the server it handshakes with.
+pub const HTTP_CRATES: [&str; 4] = ["reqwest", "hyper", "hyper_util", "rustls"];
 /// The file's size at which it is moved to `<name>.1` and a new one started.
 pub const ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 /// The log file's name in [`log_dir`].
@@ -83,12 +87,20 @@ impl Filter {
         }
     }
 
-    /// The level that applies to `target`: the longest directive that is a prefix of it, else the default.
+    /// The level that applies to `target`: the longest directive that is a prefix of it, else the default. The HTTP
+    /// stack ([`HTTP_CRATES`]) never goes below warn.
     pub fn level_for(&self, target: &str) -> LevelFilter {
-        self.directives
+        let level = self
+            .directives
             .iter()
             .find(|(prefix, _)| target.starts_with(prefix.as_str()))
-            .map_or(self.default, |(_, level)| *level)
+            .map_or(self.default, |(_, level)| *level);
+        let krate = target.split("::").next().unwrap_or(target);
+        if HTTP_CRATES.contains(&krate) {
+            level.min(LevelFilter::Warn)
+        } else {
+            level
+        }
     }
 
     /// The most verbose level any target can reach (`log::set_max_level`).
@@ -906,6 +918,44 @@ mod tests {
         assert_eq!(f.level_for("livekit::room"), LevelFilter::Warn);
         assert_eq!(f.level_for("gpui"), LevelFilter::Warn);
         assert_eq!(f.max_level(), LevelFilter::Info);
+    }
+
+    /// Task 8 fix round 1: the HTTP stack's own lines can name the hosts and URLs a link preview fetched, so `reqwest`,
+    /// `hyper` and `hyper_util` never log below warn, whatever the filter says.
+    #[test]
+    fn the_http_stack_is_capped_at_warn() {
+        for spec in [
+            None,
+            Some("trace"),
+            Some("debug,reqwest=trace,hyper=trace,hyper_util=trace,rustls=trace"),
+        ] {
+            let f = Filter::from_env_value(spec);
+            for target in [
+                "reqwest",
+                "reqwest::connect",
+                "hyper",
+                "hyper::proto::h1",
+                "hyper_util::client::legacy",
+                "rustls",
+                "rustls::client::hs",
+            ] {
+                assert!(
+                    f.level_for(target) <= LevelFilter::Warn,
+                    "{target} under {spec:?}"
+                );
+            }
+        }
+        let f = Filter::from_env_value(Some("trace"));
+        assert_eq!(
+            f.level_for("hyperion"),
+            LevelFilter::Trace,
+            "only those crates"
+        );
+        assert_eq!(f.level_for("reqwest_middleware"), LevelFilter::Trace);
+        assert_eq!(
+            Filter::from_env_value(Some("error")).level_for("hyper"),
+            LevelFilter::Error
+        );
     }
 
     /// libwebrtc's log bridge (target `libwebrtc`) reaches the default log with its errors only: its warnings (ICE

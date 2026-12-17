@@ -1,0 +1,96 @@
+{
+  "name": "messages/custom-emoji-dm",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/dm/{dm/ada-mira}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Bj\u00f6rn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ],
+        "emoji": [
+          {
+            "name": "party",
+            "pattern": "sunset"
+          },
+          {
+            "name": "blob",
+            "pattern": "stripes"
+          },
+          {
+            "name": "wave",
+            "pattern": "rings-animated"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "d1",
+        "channel": "dm/ada-mira",
+        "sender": "mira",
+        "ts": 1794481730,
+        "body": "look what our server got <:party:{emoji:midgard/party}>"
+      },
+      {
+        "key": "d2",
+        "channel": "dm/ada-mira",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "nice, I saw it in #general"
+      }
+    ],
+    "dms": [
+      {
+        "id": "ada-mira",
+        "members": [
+          "ada",
+          "mira"
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

@@ -20,9 +20,10 @@ const OP_REQUEST: u64 = 3;
 const OP_RECORDS_REQUEST: u64 = 4;
 const OP_RECORDS: u64 = 5;
 
-/// Whether wire 9 knows asset kind `kind`: 0 sound, 1 server icon, 2 profile picture.
+/// Whether wire 10 knows asset kind `kind`: 0 sound, 1 server icon, 2 profile picture, 3 custom
+/// emoji. Kinds 4 and up are refused (`E_ASSET_KIND`).
 fn known_kind(kind: u64) -> bool {
-    kind <= u64::from(ASSET_KIND_AVATAR)
+    kind <= u64::from(super::emoji::ASSET_KIND_EMOJI)
 }
 
 /// An asset record: `[asset_id, kind, blob_id, key, nonce, size, meta, uploader_device,
@@ -283,7 +284,7 @@ impl RawRecord {
         let meta = self.meta.into_checked(self.size)?;
         Ok(AssetRecord {
             asset_id: self.asset_id,
-            // Below 3 after `check_kind`.
+            // Below 4 after `check_kind`.
             kind: self.kind as u8,
             blob_id: self.blob_id,
             key: self.key,
@@ -325,7 +326,7 @@ enum RawOp {
 /// deterministic CBOR, the wrong shape anywhere, every record included; an op 4 or 5 of 0 or over
 /// 48 entries, an op 4 naming a user twice; a remove whose `user_id` is not there exactly for kind
 /// 2), then `E_ASSET_SNAPSHOT` (over 64 parts, a part not below `parts`, over 48 records), then
-/// `E_ASSET_KIND` (a record or a remove of a kind other than 0 to 2, a snapshot record of kind 2,
+/// `E_ASSET_KIND` (a record or a remove of a kind other than 0 to 3, a snapshot record of kind 2,
 /// an op 4 or op 5 of a kind other than 2), then `E_ASSET_META` (a meta outside its limits).
 /// Signatures and the reference list are receiver rules (`client::assets`), not decode rules.
 pub fn decode_op(b: &[u8]) -> Result<AssetOp, AssetError> {

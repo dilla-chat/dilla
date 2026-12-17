@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
@@ -23,8 +23,8 @@ use zeroize::Zeroizing;
 
 use super::markdown::Body;
 use super::mentions::{
-    MentionMember, MentionRole, channel_links, edit_roles, editable_text, encode_channels,
-    encode_mentions, mention_roles,
+    MentionMember, MentionRole, channel_links, edit_roles, editable_text_with_emoji,
+    encode_channels, encode_mentions, mention_roles,
 };
 use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
@@ -53,6 +53,9 @@ pub struct Editing {
     body: String,
     roles: Vec<MentionRole>,
     broadcast: bool,
+    /// The message's custom emoji, shown as `:name:` and bound where they stand, so a save sends each back as its token
+    /// and a `:name:` typed in the edit stays text (the composer's rule).
+    picks: super::shortcodes::EmojiPicks,
     _subscription: Subscription,
 }
 
@@ -101,8 +104,9 @@ impl Editing {
             }
             None => (self.broadcast, self.roles.clone(), Vec::new()),
         };
+        let value = self.input.read(cx).value();
         let text = encode_mentions(
-            &self.input.read(cx).value(),
+            &super::shortcodes::encode_emoji(&value, &self.picks),
             &self.members,
             broadcast,
             &roles,
@@ -332,7 +336,7 @@ struct RowEntry {
     width: u32,
     /// The draw that last used it ([`RowMemo::begin`]).
     used: u64,
-    parts: Arc<Vec<Body>>,
+    parts: Rc<Vec<Body>>,
     height: f32,
 }
 
@@ -408,6 +412,21 @@ impl RowMemo {
         h.finish()
     }
 
+    /// The fingerprint of what a custom emoji in a message of `community` shows: each catalog entry's id, name and whether its
+    /// picture is held or bad, and the count of pictures the runtime has decoded, so a row with an emoji is made again when
+    /// one is added, renamed, removed or its picture lands.
+    pub fn emoji_print(state: &dilla_client::state::AppState, community: CommunityId) -> u64 {
+        let mut h = prints().build_hasher();
+        for e in state.emoji.catalogs.get(&community).into_iter().flatten() {
+            e.id.hash(&mut h);
+            e.shown.hash(&mut h);
+            e.ready.hash(&mut h);
+            e.bad.hash(&mut h);
+        }
+        state.emoji.decoded.hash(&mut h);
+        h.finish()
+    }
+
     /// A draw of `channel`'s log starts: another channel's rows are forgotten.
     pub fn begin(&self, channel: ChannelId) {
         let mut m = self.0.borrow_mut();
@@ -427,7 +446,7 @@ impl RowMemo {
         names: u64,
         width: f32,
         make: impl FnOnce() -> (Vec<Body>, bool, f32),
-    ) -> (Arc<Vec<Body>>, f32) {
+    ) -> (Rc<Vec<Body>>, f32) {
         let width = width.to_bits();
         let mut m = self.0.borrow_mut();
         let frame = m.frame;
@@ -442,7 +461,7 @@ impl RowMemo {
         // `make` runs with the memo let go.
         drop(m);
         let (parts, named, height) = make();
-        let parts = Arc::new(parts);
+        let parts = Rc::new(parts);
         self.0.borrow_mut().rows.insert(
             key.to_owned(),
             RowEntry {
@@ -644,6 +663,10 @@ struct UiHandle(Entity<MessageUi>);
 /// Lets go of `client` (Forget, sign-out: `crate::release::release_client`): the context the dialogs read and an open
 /// editor that holds it go.
 pub fn release(client: &Rc<Client>, cx: &mut App) {
+    // What a signed-out account revealed is not kept for the next.
+    if cx.has_global::<super::spoilers::Revealed>() {
+        cx.global_mut::<super::spoilers::Revealed>().forget();
+    }
     let mut handles = Vec::new();
     crate::per_window::each_mut::<UiHandle>(cx, |_, h| handles.push(h.clone()));
     let holds = |c: &Option<Rc<Client>>| c.as_ref().is_some_and(|c| Rc::ptr_eq(c, client));
@@ -789,7 +812,7 @@ impl MessageUi {
         // unknown) and with the offered roles plus every role the message already names (`editRoles`).
         let (_, all_roles) = crate::screens::composer::mention_rights(state, Some(channel));
         let self_user = state.account.user_id.map(|u| u.hex());
-        let text = editable_text(
+        let (text, emoji) = editable_text_with_emoji(
             &item.body,
             members,
             self_user
@@ -806,6 +829,12 @@ impl MessageUi {
         );
         let usernames: Vec<&str> = members.iter().map(|m| m.username.as_str()).collect();
         let (broadcast, roles) = edit_rights(state, channel, &item.body, &usernames);
+        let mut picks = super::shortcodes::EmojiPicks::default();
+        picks.sync(&text);
+        for (at, name, id) in emoji {
+            let end = at + name.chars().count() + 2;
+            picks.bind(&name, &name, id, (at, end));
+        }
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         input.update(cx, |s, cx| s.set_value(text, window, cx));
         let focus = input.read(cx).focus_handle(cx);
@@ -834,6 +863,7 @@ impl MessageUi {
             body: item.body.clone(),
             roles,
             broadcast,
+            picks,
             _subscription: sub,
         });
         cx.notify();
@@ -847,7 +877,14 @@ impl MessageUi {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                // The edit moves or drops the emoji it passed or touched.
+                let value = input.read(cx).value().to_string();
+                if let Some(e) = self.editing.as_mut() {
+                    e.picks.changed(&value);
+                }
+                cx.notify()
+            }
             InputEvent::PressEnter { shift: false, .. } => {
                 // Enter during an IME composition confirms it and never saves (the web's `isComposing`).
                 let composing = input
@@ -958,7 +995,11 @@ impl MessageUi {
             community,
             msg,
             seq,
-            excerpt: Zeroizing::new(super::mentions::excerpt(plain, REMOVAL_EXCERPT_CHARS)),
+            // A spoiler stays hidden in the evidence (privacy over evidence): it reads as one word.
+            excerpt: Zeroizing::new(super::mentions::excerpt(
+                &super::mentions::hide_spoilers_plain(plain, false),
+                REMOVAL_EXCERPT_CHARS,
+            )),
             sent_reason: Zeroizing::new(String::new()),
             reason,
             phase: ModPhase::Confirm,
@@ -1462,6 +1503,7 @@ mod trust_tests {
         }
         let item = TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "s1".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -1520,6 +1562,47 @@ mod trust_tests {
         });
     }
 
+    /// Final fixes D16: the edit field shows a custom emoji as `:name:`, not its raw token, and a save sends the token
+    /// back; a `:name:` typed in the edit stays text.
+    #[gpui::test]
+    fn an_edit_shows_an_emoji_by_name_and_saves_its_token(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let window = cx.add_empty_window();
+        let (open, mut item) = dm(false);
+        let id = "5a".repeat(16);
+        item.body = format!("hi <:party:{id}> there");
+        window.update(|window, cx| {
+            let ui = ui_for_test(window.window_handle().window_id(), cx);
+            ui.update(cx, |ui, cx| {
+                ui.ctx = Some(open.clone());
+                ui.begin_edit(&open, &item, window, cx);
+                let e = ui.editing.as_ref().expect("the editor opened");
+                assert_eq!(e.input.read(cx).value().as_ref(), "hi :party: there");
+                assert_eq!(e.encoded(cx), item.body, "the save sends the token back");
+            });
+            let input = ui.read(cx).editing.as_ref().unwrap().input.clone();
+            input.update(cx, |s, cx| {
+                s.set_value("hi :party: there :party:", window, cx)
+            });
+            ui.update(cx, |ui, cx| {
+                let value = ui
+                    .editing
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .read(cx)
+                    .value()
+                    .to_string();
+                ui.editing.as_mut().unwrap().picks.changed(&value);
+                assert_eq!(
+                    ui.editing.as_ref().unwrap().encoded(cx),
+                    format!("hi <:party:{id}> there :party:"),
+                    "only the message's own emoji is a token"
+                );
+            });
+        });
+    }
+
     /// A refused save is said, never dropped: the changed-key copy for the trust gate, the code otherwise.
     #[test]
     fn a_refused_edit_says_why() {
@@ -1567,6 +1650,7 @@ mod unread_tests {
     fn row(seq: u64, own: bool) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("m{seq}"),
             state: TimelineItemState::Ok,
             reason: String::new(),

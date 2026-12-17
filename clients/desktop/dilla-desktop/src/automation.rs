@@ -49,11 +49,14 @@
 //!                                                                what a save or a removal answers, `crop` -> ok <x> <y> <side>
 //!                                                                <zoom tenths> the open dialog's square:
 //!                                                                `screens::picture_flow::simulate`)
-//! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
-//!                                                                in a fixed state: `screens::share_picker::simulate`)
+//! share-sim <state>       -> ok | err <why>                     (the share dialog, or its system-picks form, in a fixed
+//!                                                                state: `screens::share_picker::simulate`)
 //! sound-sim <what>        -> ok | err <why>                     (the soundboard: `open` the picker, `hover-<n>` it with tile
 //!                                                                n under the pointer, `add` a file in the add dialog, `trim`
 //!                                                                its selection: `screens::soundboard::simulate`)
+//! emoji-sim pick          -> ok | err <why>                     (the open server settings' Emoji section adds a generated
+//!                                                                128 px PNG, `cheers.png`: its add dialog opens on it,
+//!                                                                `screens::server_settings::simulate_emoji_pick`)
 //! quit-dialog <state>    -> ok <dialog> | err <why>            (asks to quit with one guard in `active-call`,
 //!                                                                `unsent-draft` or `not-responding`: the quit dialog
 //!                                                                over the screen, `native::quit::show_state`)
@@ -389,6 +392,18 @@ fn glyph_shown(x0: f32, x1: f32, y0: f32, y1: f32, clip: Bounds<Pixels>, covers:
     vertical / h >= HALF && horizontal / w >= HALF
 }
 
+/// Each glyph's `shown` with a zero-advance glyph taking its next glyph's answer: it is part of the cluster that glyph ends
+/// (CoreText shapes an emoji ZWJ sequence such as a couple with a heart into zero-advance glyphs before the one that draws
+/// it). A zero-advance glyph at the row's end keeps its own answer.
+fn cluster_shown(glyphs: &[GlyphBox], mut shown: Vec<bool>) -> Vec<bool> {
+    for i in (0..shown.len().saturating_sub(1)).rev() {
+        if glyphs[i].x1 <= glyphs[i].x0 {
+            shown[i] = shown[i + 1];
+        }
+    }
+    shown
+}
+
 /// The text lines `window` painted in its latest frame that show: reported by [`text_probe`], [`gpui_text_probe`] and the
 /// typed-text probes.
 ///
@@ -430,11 +445,13 @@ pub fn text_lines(window: WindowId) -> Vec<TextLine> {
             .map(|(c, _)| *c)
             .collect();
         let (y0, y1) = (f32::from(r.bounds.top()), f32::from(r.bounds.bottom()));
-        let shown: Vec<bool> = r
-            .glyphs
-            .iter()
-            .map(|g| glyph_shown(g.x0, g.x1, y0, y1, r.clip, &later))
-            .collect();
+        let shown = cluster_shown(
+            &r.glyphs,
+            r.glyphs
+                .iter()
+                .map(|g| glyph_shown(g.x0, g.x1, y0, y1, r.clip, &later))
+                .collect(),
+        );
         // The runs of shown glyphs.
         let mut pieces: Vec<(usize, usize)> = Vec::new();
         for (i, on) in shown.iter().enumerate() {
@@ -803,6 +820,10 @@ impl Session {
                 // between two of the driver's frames (`motion::HeldStill`).
                 cx.update(crate::motion::hold_still);
                 let launch = *launch;
+                // A drawn fixture never reads this machine's application audio (see `apps::set_fixture_system`).
+                if launch.fixture.is_some() {
+                    cx.update(crate::screens::share_picker::apps::set_fixture_system);
+                }
                 let line = launch.fixture.as_ref().map(crate::fixture::Fixture::line);
                 let window = cx
                     .update(|cx| crate::open_main_window_with(cx, launch))
@@ -1524,6 +1545,25 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        (Some("emoji-sim"), Some("pick"), None) => {
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, window: &mut Window, cx: &mut App| {
+                    crate::screens::server_settings::simulate_emoji_pick(
+                        "cheers.png".to_owned(),
+                        emoji_sim_png(),
+                        window,
+                        cx,
+                    )
+                });
+            session.frame();
+            match done {
+                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Err(why)) => format!("err {why}"),
+                Err(e) => format!("err {e}"),
+            }
+        }
         (Some("picture-sim"), Some(what), arg) => {
             let window = session.window();
             let done = session
@@ -1806,9 +1846,63 @@ pub fn run(args: Vec<String>) {
     }
 }
 
+/// `emoji-sim pick`'s file: a 128 px PNG, a warm diagonal gradient under a light disc, so the add dialog's preview shows a
+/// picture rather than a flat square.
+fn emoji_sim_png() -> Vec<u8> {
+    let side = 128u32;
+    let img = image::RgbaImage::from_fn(side, side, |x, y| {
+        let (dx, dy) = (x as f32 - 64.0, y as f32 - 64.0);
+        if dx * dx + dy * dy < 30.0 * 30.0 {
+            return image::Rgba([250, 214, 110, 255]);
+        }
+        let t = (x + y) as f32 / (2 * side) as f32;
+        image::Rgba([
+            (230.0 - 80.0 * t) as u8,
+            (90.0 + 40.0 * t) as u8,
+            (70.0 + 120.0 * t) as u8,
+            255,
+        ])
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("a PNG encodes into memory");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_advance_glyph_shows_with_the_glyph_its_cluster_ends() {
+        let g = |x0: f32, x1: f32| GlyphBox {
+            start: 0,
+            end: 0,
+            x0,
+            x1,
+        };
+        // CoreText's couple-with-a-heart: three zero-advance glyphs, then the one that draws it, then a letter.
+        let glyphs = [
+            g(10.0, 10.0),
+            g(10.0, 10.0),
+            g(10.0, 10.0),
+            g(10.0, 30.0),
+            g(30.0, 38.0),
+        ];
+        assert_eq!(
+            cluster_shown(&glyphs, vec![false, false, false, true, true]),
+            vec![true, true, true, true, true]
+        );
+        // A cluster cut off with its drawing glyph stays hidden.
+        assert_eq!(
+            cluster_shown(&glyphs, vec![false, false, false, false, true]),
+            vec![false, false, false, false, true]
+        );
+        // A zero-advance glyph at the row's end keeps its own answer.
+        let end = [g(0.0, 8.0), g(8.0, 8.0)];
+        assert_eq!(cluster_shown(&end, vec![true, false]), vec![true, false]);
+    }
 
     #[test]
     fn notify_demo_builds_a_channel_message_notification() {
@@ -2295,6 +2389,7 @@ mod tests {
                         user: None,
                         channel: None,
                     },
+                    &crate::screens::messages::markdown::no_emoji,
                 );
                 let laid = crate::screens::messages::body::layout(&parts, 80., gpui::white());
                 div()

@@ -1197,6 +1197,48 @@ fn settings_merge_by_the_newest_writer() {
     );
 }
 
+/// Wire 10: `emoji.tone` and `emoji.recent` follow the account, bounded as every synced value
+/// (1024 bytes); a tone's tombstone is "no tone" (plan rulings R3, R4).
+#[test]
+fn emoji_settings_sync() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    for key in ["emoji.tone", "emoji.recent"] {
+        assert!(dilla_core::client::synced_setting(key), "{key}");
+        assert!(dilla_core::client::SYNCED_SETTINGS.contains(&key), "{key}");
+    }
+    a.core
+        .sync_setting_record("emoji.tone", Some("3"), NOW_MS)
+        .expect("a tone");
+    assert_eq!(
+        a.core.sync_setting_value("emoji.tone").expect("value"),
+        Some("3".to_owned())
+    );
+    a.core
+        .sync_setting_record("emoji.tone", None, NOW_MS + 1)
+        .expect("no tone");
+    assert_eq!(
+        a.core.sync_setting_value("emoji.tone").expect("value"),
+        None
+    );
+
+    let at_cap = "A".repeat(1024);
+    a.core
+        .sync_setting_record("emoji.recent", Some(&at_cap), NOW_MS + 2)
+        .expect("1024 bytes");
+    assert_eq!(
+        code(
+            a.core
+                .sync_setting_record("emoji.recent", Some(&"A".repeat(1025)), NOW_MS + 3)
+        ),
+        "E_CORE_INPUT"
+    );
+    assert_eq!(
+        a.core.sync_setting_value("emoji.recent").expect("value"),
+        Some(at_cap),
+        "the refused value changed nothing"
+    );
+}
+
 #[test]
 fn per_device_settings_are_refused() {
     let (mut a, _rk) = ready_core_with_key(0x42, "alice");

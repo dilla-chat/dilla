@@ -9,9 +9,10 @@
 //! - [`camera`]: the camera through the vendored webrtc-sys's `dilla_camera` bridge: libwebrtc's video capture module
 //!   (V4L2 on Linux, DirectShow on Windows) and AVFoundation on macOS.
 //!
-//! Each source runs on its own thread and keeps only its newest frame ([`Latest`]); the share's feeder pulls it at the
-//! share's frame rate. Dropping a source stops its capture (the thread ends within one frame interval), so a share that
-//! ends, a call that ends and a window that closes all release the screen or the camera.
+//! Each source runs on its own thread and keeps only its newest frame ([`Latest`]); the share's feeder is woken when one
+//! arrives and sends it, at most at the share's frame rate (`crate::pacing`). Dropping a source stops its capture (the
+//! thread ends within one frame interval), so a share that ends, a call that ends and a window that closes all release
+//! the screen or the camera.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -51,13 +52,19 @@ struct Slot {
     last: Option<Instant>,
 }
 
-/// The newest frame of a running source, shared between its capture thread and the share's feeder.
+/// The newest frame of a running source, shared between its capture thread and the share's feeder, which it wakes when
+/// a frame arrives or the source ends.
 #[derive(Clone, Default)]
-pub(crate) struct Latest(Arc<(Mutex<Slot>, Condvar)>);
+pub(crate) struct Latest(Arc<(Mutex<Slot>, Condvar)>, Arc<tokio::sync::Notify>);
 
 impl Latest {
     fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
         self.0.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What wakes the feeder ([`crate::CaptureSource::arrivals`]).
+    pub(crate) fn arrivals(&self) -> Arc<tokio::sync::Notify> {
+        self.1.clone()
     }
 
     /// A new frame replaces any frame not pulled yet.
@@ -70,12 +77,15 @@ impl Latest {
         s.started = true;
         s.last = Some(Instant::now());
         self.0.1.notify_all();
+        drop(s);
+        self.1.notify_one();
     }
 
     /// The source ended for good.
     pub(crate) fn end(&self) {
         self.lock().ended = true;
         self.0.1.notify_all();
+        self.1.notify_one();
     }
 
     pub(crate) fn ended(&self) -> bool {

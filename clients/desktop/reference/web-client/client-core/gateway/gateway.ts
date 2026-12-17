@@ -60,8 +60,8 @@ export const CLIENT_CLOSE = {
 } as const;
 
 const DEFAULT_MAX_FRAME_BYTES = 131584;
-/** Wire 9 (profile pictures and server icons) is the only wire this client speaks. */
-const WIRE_PREFERENCE = [9n] as const;
+/** Wire 10 (custom server emoji and token reactions) is the only wire this client speaks. */
+const WIRE_PREFERENCE = [10n] as const;
 const UPGRADE_REQUIRED = 'E_UPGRADE_REQUIRED';
 type TimerName = 'reconnectTimer' | 'handshakeTimer' | 'heartbeatTimer' | 'ackTimer';
 type HelloInfo = Pick<ReadyInfo, 'heartbeatMs' | 'maxFrameBytes' | 'backoffMs' | 'backoffJitterMs'> & {

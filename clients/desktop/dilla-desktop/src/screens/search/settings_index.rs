@@ -353,6 +353,14 @@ static REGISTRY: &[Entry] = &[
         &[],
     ),
     server(
+        ServerSection::Emoji,
+        "workspace.group.server",
+        "emoji.section",
+        Need::ManageCommunity,
+        &["emoji", "custom", "reaction", "upload", "animated"],
+        &[],
+    ),
+    server(
         ServerSection::Members,
         "workspace.group.people",
         "workspace.members",
@@ -473,7 +481,7 @@ fn available(server_scope: bool, access: &Access) -> impl Iterator<Item = &'stat
 }
 
 /// `searchSettings`: the sections and rows whose words (label, description, breadcrumb, keywords) hold every term of
-/// `query`, best first: an exact label, then one that starts with the query, then the rest, each in registry order.
+/// `query` at a word's start (never inside a word: "sto" is not in "custom"), best first: an exact label, then one that starts with the query, then the rest, each in registry order.
 pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
     let normalized = query.trim().to_lowercase();
     if normalized.is_empty() {
@@ -493,7 +501,7 @@ pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
             let label = t(label_key);
             let lower = label.to_lowercase();
             let haystack = format!("{label} {breadcrumb} {}", keywords.join(" ")).to_lowercase();
-            if !terms.iter().all(|term| haystack.contains(term)) {
+            if !terms.iter().all(|term| at_word_start(&haystack, term)) {
                 continue;
             }
             let rank = if lower == normalized {
@@ -517,6 +525,16 @@ pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
     // A stable sort keeps registry order within a rank, as the web's sort does.
     found.sort_by_key(|(rank, _)| *rank);
     found.into_iter().map(|(_, f)| f).collect()
+}
+
+/// Whether `term` starts at a word of `haystack`: its start, or after a character that is not a letter or a digit.
+fn at_word_start(haystack: &str, term: &str) -> bool {
+    haystack.match_indices(term).any(|(i, _)| {
+        haystack[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    })
 }
 
 #[cfg(test)]
@@ -579,6 +597,20 @@ mod tests {
         assert_eq!(found[0].anchor, None);
     }
 
+    /// A term matches where a word starts, never inside one: "sto" does not find Emoji through its keyword "custom", and
+    /// "cust" does.
+    #[test]
+    fn a_term_matches_at_a_word_start_only() {
+        let emoji = |q: &str| {
+            search(true, q, &everything())
+                .iter()
+                .any(|f| f.section == Section::Server(ServerSection::Emoji) && f.anchor.is_none())
+        };
+        assert!(!emoji("sto"), "\"sto\" is inside \"custom\"");
+        assert!(emoji("cust"), "\"cust\" starts \"custom\"");
+        assert!(emoji("emo"));
+    }
+
     #[test]
     fn server_sections_follow_the_access() {
         let none = Access {
@@ -586,7 +618,8 @@ mod tests {
             ..Access::default()
         };
         let sections = |a: &Access| -> Vec<_> {
-            search(true, "a", a)
+            // Members and Roles are both under People (a term matches at a word's start, so "a" no longer finds all).
+            search(true, "people", a)
                 .into_iter()
                 .map(|f| f.section)
                 .collect::<Vec<_>>()

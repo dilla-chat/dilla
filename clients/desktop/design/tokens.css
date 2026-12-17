@@ -184,6 +184,12 @@
   --overlay-line-h: 15px;
   --crop-view: 17.5rem;
   --crop-gap: 0.75rem;
+  --emoji-inline: 20px;
+  --emoji-chip: 16px;
+  --emoji-picker: 28px;
+  --emoji-picker-w: 352px;
+  --emoji-picker-h: 420px;
+  --emoji-picker-cell: 34px;
   --focus-ring: 2px solid var(--accent);
   --duration-toggle: 240ms;
   --duration-track: 200ms;

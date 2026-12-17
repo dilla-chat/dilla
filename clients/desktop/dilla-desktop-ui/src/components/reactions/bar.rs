@@ -10,11 +10,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, AnyView, App, ElementId, Entity, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Task, Window, div, px,
 };
 
+use super::super::avatar::{Animate, AvatarPicture, picture_to_draw, track_hover};
 use super::super::tooltip::{Placement, SHOW_DELAY, tip_layer};
+use crate::picture::rounded_picture;
 
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
@@ -37,10 +40,19 @@ pub const BAR_MARGIN_TOP: f32 = 4.0;
 /// The add button's width (`1.625rem`).
 pub const ADD_WIDTH: f32 = 26.0;
 
+/// The picture a custom emoji's chip draws in place of text.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ChipPicture {
+    /// Decoded: drawn at `--emoji-chip`, playing while the pointer is over it.
+    Ready(AvatarPicture),
+    /// Still downloading or decoding: an empty box of the same size, so the chip never reflows when it lands.
+    Pending,
+}
+
 /// One reaction chip.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Chip {
-    /// The emoji as the person sees it (`reactionDisplay`).
+    /// The emoji as the person sees it (`reactionDisplay`); for a custom emoji with no picture, its `:name:`.
     pub display: SharedString,
     pub count: u32,
     /// This account reacted with it: the pressed accent chip.
@@ -49,6 +61,58 @@ pub struct Chip {
     pub name: SharedString,
     /// What a toggle sends (the raw emoji).
     pub emoji: SharedString,
+    /// A custom emoji's picture, drawn instead of `display`.
+    pub picture: Option<ChipPicture>,
+}
+
+/// Never prints the emoji, which is message content.
+impl std::fmt::Debug for Chip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Chip")
+            .field("count", &self.count)
+            .field("mine", &self.mine)
+            .field("picture", &self.picture.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A custom emoji's picture in a chip: `--emoji-chip` square (scaled with the chip's pop), or an empty box while it decodes.
+#[derive(IntoElement)]
+struct ChipArt {
+    id: ElementId,
+    picture: ChipPicture,
+    scale: f32,
+}
+
+impl RenderOnce for ChipArt {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let side = f32::from(crate::tokens::emoji::CHIP) * self.scale;
+        let slot = div().id(self.id.clone()).flex_none().size(px(side));
+        match &self.picture {
+            ChipPicture::Ready(picture) => {
+                let (frames, hover) =
+                    picture_to_draw(picture, &self.id, Animate::OnHover, window, cx);
+                let slot = match hover {
+                    Some(hover) => slot.on_hover(track_hover(hover)),
+                    None => slot,
+                };
+                slot.child(
+                    rounded_picture(
+                        ImageSource::Render(frames),
+                        Pixels::ZERO,
+                        Pixels::ZERO,
+                        ObjectFit::Contain,
+                    )
+                    .id((self.id, "picture")),
+                )
+                .into_any_element()
+            }
+            ChipPicture::Pending => slot
+                .rounded(radius::SM)
+                .bg(color::SURFACE_HI)
+                .into_any_element(),
+        }
+    }
 }
 
 /// A chip's width from the width of its emoji glyph and the digits of its count (`tabular-nums` mono).
@@ -259,7 +323,15 @@ fn chip_view(
         .border_color(edge)
         .bg(bg)
         .rounded(radius::ROW * s)
-        .child(super::emoji_text(chip.display.clone(), text::BTN * s))
+        .child(match &chip.picture {
+            Some(picture) => ChipArt {
+                id: (id.clone(), "art").into(),
+                picture: picture.clone(),
+                scale: s,
+            }
+            .into_any_element(),
+            None => super::emoji_text(chip.display.clone(), text::BTN * s),
+        })
         .child(
             line(
                 chip.count.to_string(),

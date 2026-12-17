@@ -25,6 +25,14 @@ use gpui::App;
 pub enum SoundKind {
     Join,
     Leave,
+    /// Someone starts sharing their screen.
+    ShareOn,
+    /// Someone stops sharing their screen.
+    ShareOff,
+    /// Someone turns their camera on.
+    CameraOn,
+    /// Someone turns their camera off.
+    CameraOff,
 }
 
 /// The sample rate the speaker takes.
@@ -34,6 +42,11 @@ pub const RATE: u32 = 48_000;
 const JOIN_WAV: &[u8] = include_bytes!("../../../../assets/sounds/join.wav");
 /// Dilla's leave sound, as authored.
 const LEAVE_WAV: &[u8] = include_bytes!("../../../../assets/sounds/leave.wav");
+/// The cues of a share and a camera starting or stopping, as authored.
+const SHARE_ON_WAV: &[u8] = include_bytes!("../../../../assets/sounds/share-on.wav");
+const SHARE_OFF_WAV: &[u8] = include_bytes!("../../../../assets/sounds/share-off.wav");
+const CAMERA_ON_WAV: &[u8] = include_bytes!("../../../../assets/sounds/camera-on.wav");
+const CAMERA_OFF_WAV: &[u8] = include_bytes!("../../../../assets/sounds/camera-off.wav");
 
 /// The samples of a 16-bit PCM, mono, 48 kHz WAV: its `fmt ` chunk is checked and its `data` chunk read, any other
 /// chunk (`LIST`) skipped. The shipped files are checked by a test, so a refusal here never reaches a run.
@@ -91,13 +104,21 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>, &'static str> {
 pub fn cue_samples(kind: SoundKind) -> &'static [i16] {
     static JOIN: OnceLock<Vec<i16>> = OnceLock::new();
     static LEAVE: OnceLock<Vec<i16>> = OnceLock::new();
+    static SHARE_ON: OnceLock<Vec<i16>> = OnceLock::new();
+    static SHARE_OFF: OnceLock<Vec<i16>> = OnceLock::new();
+    static CAMERA_ON: OnceLock<Vec<i16>> = OnceLock::new();
+    static CAMERA_OFF: OnceLock<Vec<i16>> = OnceLock::new();
     let (cell, wav) = match kind {
         SoundKind::Join => (&JOIN, JOIN_WAV),
         SoundKind::Leave => (&LEAVE, LEAVE_WAV),
+        SoundKind::ShareOn => (&SHARE_ON, SHARE_ON_WAV),
+        SoundKind::ShareOff => (&SHARE_OFF, SHARE_OFF_WAV),
+        SoundKind::CameraOn => (&CAMERA_ON, CAMERA_ON_WAV),
+        SoundKind::CameraOff => (&CAMERA_OFF, CAMERA_OFF_WAV),
     };
     cell.get_or_init(|| {
         decode_wav(wav).unwrap_or_else(|why| {
-            log::warn!("dilla: a join or leave sound cannot be read ({why}); it plays nothing");
+            log::warn!("dilla: a cue sound cannot be read ({why}); it plays nothing");
             Vec::new()
         })
     })
@@ -485,7 +506,14 @@ mod tests {
     /// 0.32 s and 0.35 s, peaks 0.24 and 0.26) passes as long as it is a short, audible cue with headroom.
     #[test]
     fn the_cue_buffers_come_from_the_files() {
-        for (kind, wav) in [(SoundKind::Join, JOIN_WAV), (SoundKind::Leave, LEAVE_WAV)] {
+        for (kind, wav) in [
+            (SoundKind::Join, JOIN_WAV),
+            (SoundKind::Leave, LEAVE_WAV),
+            (SoundKind::ShareOn, SHARE_ON_WAV),
+            (SoundKind::ShareOff, SHARE_OFF_WAV),
+            (SoundKind::CameraOn, CAMERA_ON_WAV),
+            (SoundKind::CameraOff, CAMERA_OFF_WAV),
+        ] {
             let decoded = decode_wav(wav).expect("the shipped file is mono 16-bit PCM at 48 kHz");
             assert_eq!(cue_samples(kind), decoded.as_slice(), "{kind:?}");
             assert!(

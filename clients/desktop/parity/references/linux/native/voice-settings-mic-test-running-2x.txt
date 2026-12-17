@@ -45,10 +45,10 @@ Push to talk
 Channels
 GIFs
 PROCESSING
-Members
+Emoji
 Noise suppression
 Automatic
 Lightweight
 Off
-Self-service roles
+Members
 Lower CPU, removes less

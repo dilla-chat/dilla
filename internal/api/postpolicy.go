@@ -16,8 +16,9 @@ import (
 // including class-1 folds, before the class-1 shortcut. A class-0 upload (a post) also needs
 // send_messages in the channel and waits out slow mode unless the user holds bypass_slowmode.
 // Direct messages are unchecked. Every group kind takes only its classes of the wire-8 class table
-// (ds.ClassAllowed): a call group takes plays and stops (classes 3 and 4), an assets group asset
-// messages (class 5), each decided by Sounds.
+// (ds.ClassAllowed): a call group takes plays and stops (classes 3 and 4) and call-state messages
+// (class 6, through CheckCallStateTx), an assets group asset messages (class 5), each decided by
+// Sounds.
 type PostPolicy struct {
 	Repo     store.Repository
 	Resolver *Resolver
@@ -54,6 +55,17 @@ func (p PostPolicy) CheckHistoryTx(ctx context.Context, tx store.Repository, g s
 		return err
 	}
 	return spendHistoryBytes(ctx, tx, p.History, ch, userID, claim, size, now)
+}
+
+// CheckCallStateTx is the delivery service's ds.CallStatePolicy (wire 10, protocol/02 § Upload
+// class): the rule for a class-6 upload, a call-state message, by deviceID of userID into g. The
+// class table holds it to call groups, and Sounds decides it (a live call, not a Bot, the device's
+// limit). Every refusal is 403 but the limit's 429, fail closed.
+func (p PostPolicy) CheckCallStateTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, _ int64) error {
+	if !ds.ClassAllowed(g.Kind, ds.UploadClassCallState) || p.Sounds == nil {
+		return server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	return p.Sounds.CheckCallState(ctx, tx, g, userID, deviceID)
 }
 
 // Check decides one upload of class by userID into g at now (unix seconds). It remains available
@@ -105,6 +117,10 @@ func (p PostPolicy) check(ctx context.Context, repo store.Repository, resolver *
 		return server.Errorf(server.CodeForbidden, "missing permission")
 	}
 	switch class {
+	case ds.UploadClassCallState:
+		// Only CheckCallStateTx decides a call-state message: its limit is per device, which this
+		// rule is not told.
+		return server.Errorf(server.CodeForbidden, "missing permission")
 	case ds.UploadClassSoundPlay:
 		if p.Sounds == nil {
 			return server.Errorf(server.CodeForbidden, "missing permission")

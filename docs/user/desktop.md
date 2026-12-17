@@ -2,7 +2,7 @@
 
 The desktop client is the native Rust/GPUI program in `clients/desktop`. It is released as an **alpha**
 (tags `desktop-v0.2.0-alpha.N`; up to alpha.28 they were `desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
-hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows the Microsoft Store app or an installer ([Install on macOS and
+hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows the Microsoft Store app ([Install on macOS and
 Windows](#install-on-macos-and-windows)). From the first signed alpha on it checks for updates itself (the tray's
 "Check for updates").
 
@@ -175,11 +175,8 @@ From the first signed alpha on, the same release also carries:
 | macOS 13 or newer, Apple silicon | `dilla-<v>-mac-arm64.dmg` | Open it and drag **Dilla** to Applications. It is signed and notarized by Apple. |
 | Windows 10 or 11, x64 | The Microsoft Store: <https://apps.microsoft.com/detail/9MVL8G660SP7> | Press **Get**. There is no SmartScreen step, and updates come from the Store. |
 
-Until the Store listing is live (the release notes say when), install the setup file from the release page instead,
-`dilla-<v>-win-x64-setup.exe`. Run it. It installs for your user only, into `%LOCALAPPDATA%\Programs\Dilla`, with no
-administrator prompt. That installer is **not code-signed** during the alpha, so Windows SmartScreen says "Windows
-protected your PC". Choose **More info**, check that the App line names the file you downloaded (the publisher shows
-as unknown), then **Run anyway**.
+Earlier alphas also shipped a setup file, `dilla-<v>-win-x64-setup.exe`, that was not code-signed. If you still have that
+copy, its last version tells you to move to the Store; the steps are below.
 
 **The Microsoft Store copy.**
 - It is a new device: sign in and approve it, and your history arrives through history sharing.
@@ -357,12 +354,11 @@ what the client still does not do.
   permission (System Settings → Privacy & Security → Screen Recording); after you allow it, quit and reopen Dilla. macOS
   15 and newer may ask again from time to time whether Dilla may keep recording the screen. A share can carry the sound
   of one application on Linux, on Windows 10 version 2004 (build 19041) or newer, and on macOS 14.2 or newer. On an
-  older Windows or macOS the share has no application sound and the picker shows no Sound row. You choose the sound
-  before the share starts. Pick a screen and the picker's Sound row asks what others hear: "No sound" or one of the
-  applications that are playing sound now; Share waits until you choose. Pick a window and Dilla brings that window's
-  application's sound by itself (the row reads "Others hear this window's app, if it plays"); you can switch it off or
-  choose another application there. The choice is for that share only: every new share asks again. Dilla's own sound is
-  never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
+  older Windows or macOS the share has no application sound and the picker shows no Sound row. You set the sound in the share dialog,
+  before the share starts. Pick a window and Dilla brings that window's application's sound automatically ("{app}'s
+  sound"); you can switch it off with "No sound". Pick a screen and it brings every application's sound except Dilla's
+  own (**All apps**, on Linux, where application audio exists), or just one application playing now, or none. Your
+  choice, and the quality, are remembered for the next share. Dilla's own sound is never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
   an external one, and Continuity Camera on macOS 14 or newer). Your own tiles show what you send: your share, and your
   camera mirrored as a mirror shows you (the others see it the right way round).

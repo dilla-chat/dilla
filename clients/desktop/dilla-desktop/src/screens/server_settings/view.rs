@@ -463,6 +463,32 @@ pub fn open_section(section: ServerSection, window: &mut Window, cx: &mut gpui::
     }
 }
 
+/// Automation (`emoji-sim pick`): the Emoji section of this window's server settings takes `bytes` as the file the system's
+/// picker returned, named `name`, and opens its add dialog on it. Its Save then records, as a test's does: a fixture has
+/// no client.
+#[cfg(feature = "automation")]
+pub fn simulate_emoji_pick(
+    name: String,
+    bytes: Vec<u8>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Result<(), String> {
+    let id = window.window_handle().window_id();
+    let host = cx
+        .try_global::<OpenHosts>()
+        .and_then(|h| h.0.get(&id))
+        .and_then(gpui::WeakEntity::upgrade)
+        .ok_or("no server settings are open")?;
+    let body = host.read(cx).body.clone();
+    body.update(cx, |b, cx| {
+        let test = Rc::new(super::emoji::TestEmoji::default());
+        *test.picked.borrow_mut() = Some((name, bytes));
+        b.set_test_emoji(test);
+        b.emoji_choose(window, cx);
+    });
+    Ok(())
+}
+
 impl Render for ServerSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.pending_announce) {
@@ -625,6 +651,7 @@ fn owned(section: ServerSection) -> bool {
         ServerSection::Overview
             | ServerSection::Channels
             | ServerSection::Gifs
+            | ServerSection::Emoji
             | ServerSection::Invites
             | ServerSection::Welcome
             | ServerSection::JoinRoles

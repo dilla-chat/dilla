@@ -27,7 +27,10 @@ pub mod devices;
 pub mod ffi;
 pub mod gate;
 pub mod noise;
+mod pacing;
 pub mod playout;
+#[cfg(feature = "testing")]
+pub mod probe;
 pub mod resample;
 pub mod ring;
 pub mod room;

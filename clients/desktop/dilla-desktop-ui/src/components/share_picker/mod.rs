@@ -1,5 +1,5 @@
 //! `ScreenSourcePicker` (packages/ui/src/ScreenSourcePicker, beta.5's desktop picker window): "Share your screen" in a
-//! 680px Signal dialog, Windows and Screens tabs (Jonas 2026-11-29: Windows first, and it opens there) over a grid of
+//! 700px Signal dialog, Windows and Screens tabs (Jonas 2026-11-29: Windows first, and it opens there) over a grid of
 //! 16:9 thumbnails with each source's name under it. A tile is selected by a press or the arrows (selection follows
 //! focus); Share, Enter or a double press shares it; Cancel or Escape shares nothing.
 //!
@@ -10,19 +10,28 @@
 //! `--bg-2` in a `--hairline-2` edge, 6px corners, the image contained (no image: the monitor or app-window glyph in
 //! `--fg-3`); the name 12.5px `--fg-2` (selected `--fg`) on one line with an ellipsis.
 //!
-//! #37 (Jonas 2026-12-04): with a tile selected, a sound row follows the panel ([`SoundRow`]): No sound and each
-//! application that plays. A whole screen's Share waits for a choice there; a window's does not.
+//! The share-flow redesign (docs/design/signal/share/share.html): under the grid the sound others hear
+//! ([`SoundPills`]), and in the footer the quality button ([`QualityButton`], its popover above it), Cancel and a
+//! primary button that says what it will do ([`PrimaryLabel`]). Each tile carries a 13px glyph before its name and,
+//! when selected, an 18px check. Where the system picks the source ([`SystemPicks`]), the tabs and the grid give way
+//! to a monitor tile saying so; the sound, the quality and the footer stay. It opens on the open tab's first tile.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, ElementId, ImageSource, InteractiveElement, IntoElement, ParentElement, RenderImage,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Bounds, ElementId, ImageSource, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, canvas, deferred, div, px,
 };
 
 use super::button::{Button, ButtonSize, ButtonVariant};
 use super::dialog::{Dialog, InitialFocus};
+use super::icon_button::{IconButton, IconButtonSize};
+use super::quality_popover::QualityButton;
+use super::sound_pills::SoundPills;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -31,8 +40,10 @@ use crate::roving::focus_handles;
 use crate::text::{line, line_height};
 use crate::tokens::{color, font, radius, text};
 
-/// `.d-dialog:has(.d-screen-picker)`'s width.
-pub const WIDTH: f32 = 680.0;
+/// The dialog's width (share.html: 700px).
+pub const WIDTH: f32 = 700.0;
+/// The most characters of a source's name the primary button shows; a longer one is cut with an ellipsis.
+pub const PRIMARY_NAME_MAX: usize = 24;
 /// `minmax(180px, 1fr)` and the grid's gap.
 pub const MIN_TILE: f32 = 180.0;
 pub const GAP: f32 = 12.0;
@@ -57,38 +68,82 @@ pub struct PickerTile {
     pub thumbnail: Option<Arc<RenderImage>>,
 }
 
-/// The picker's copy.
+/// What the primary button will do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrimaryLabel {
+    /// Nothing is selected: disabled, and it says so.
+    Choose,
+    /// A source is selected: "Share {name}".
+    Share(SharedString),
+    /// The system picks the source: "Continue".
+    Continue,
+}
+
+/// The primary button's three texts. `share` holds `{name}`.
+#[derive(Clone, Debug)]
+pub struct PrimaryTexts {
+    pub choose: SharedString,
+    pub share: SharedString,
+    pub cont: SharedString,
+}
+
+impl PrimaryLabel {
+    /// The button's label. A name past [`PRIMARY_NAME_MAX`] characters is cut to one fewer and an ellipsis.
+    pub fn text(&self, texts: &PrimaryTexts) -> SharedString {
+        match self {
+            Self::Choose => texts.choose.clone(),
+            Self::Continue => texts.cont.clone(),
+            Self::Share(name) => {
+                let name = if name.chars().count() > PRIMARY_NAME_MAX {
+                    let mut cut: String = name.chars().take(PRIMARY_NAME_MAX - 1).collect();
+                    cut.push('…');
+                    cut
+                } else {
+                    name.to_string()
+                };
+                texts.share.replace("{name}", &name).into()
+            }
+        }
+    }
+
+    /// Disabled only when nothing is selected.
+    pub fn disabled(&self) -> bool {
+        matches!(self, Self::Choose)
+    }
+}
+
+/// The picker's copy and the parts the caller composes.
 #[derive(Clone)]
 pub struct PickerLabels {
     pub title: SharedString,
     pub screens: SharedString,
     pub windows: SharedString,
-    pub share: SharedString,
+    /// The counts after the tabs' names, in `--fg-3`.
+    pub windows_count: usize,
+    pub screens_count: usize,
+    pub primary: PrimaryLabel,
+    pub primary_texts: PrimaryTexts,
     pub cancel: SharedString,
+    /// The header's close button's name ("Close").
+    pub close: SharedString,
     pub empty: SharedString,
+    /// The sound pills under the grid; `None` draws none.
+    pub sound: Option<SoundPills>,
+    /// The quality button at the footer's left; `None` draws none.
+    pub quality: Option<QualityButton>,
 }
 
-/// #37: the sound row under the tiles (Jonas 2026-12-04): "Sound", then No sound and each application that plays, as
-/// toggles; one is chosen at most. A whole screen shares only once one is chosen (`required`); a window without one
-/// brings its own application's sound.
-#[derive(Clone)]
-pub struct SoundRow {
-    pub label: SharedString,
-    /// What the row says under its choices (what a window without a choice brings, or that nothing plays).
-    pub note: Option<SharedString>,
-    /// No sound's key and label.
-    pub none: (SharedString, SharedString),
-    /// Each application that plays: its key and name.
-    pub apps: Vec<(SharedString, SharedString)>,
-    /// The chosen key (No sound's or an application's), `None` while nothing is chosen.
-    pub chosen: Option<SharedString>,
-    /// Share waits for a choice.
-    pub required: bool,
+/// The system-picks form's tile: what happens instead of a grid where the system's own dialog picks the source.
+#[derive(Clone, Debug)]
+pub struct SystemPicks {
+    pub title: SharedString,
+    pub body: SharedString,
 }
 
 type OnTab = Rc<dyn Fn(TileKind, &mut Window, &mut App)>;
 type OnTile = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 type OnCancel = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnContinue = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// How many tiles a row holds in a grid `width` wide (`auto-fill`), and each tile's width.
 pub fn columns(width: f32) -> (usize, f32) {
@@ -140,15 +195,21 @@ pub struct SharePicker {
     tab: TileKind,
     selected: Option<SharedString>,
     labels: PickerLabels,
-    sound: Option<SoundRow>,
     on_tab: Option<OnTab>,
     on_select: Option<OnTile>,
-    on_sound: Option<OnTile>,
     on_share: Option<OnTile>,
     on_cancel: Option<OnCancel>,
+    on_continue: Option<OnContinue>,
+    quality_popover: Option<AnyElement>,
+    on_quality_dismiss: Option<OnContinue>,
+    system: Option<SystemPicks>,
+    empty_action: Option<AnyElement>,
 }
 
 impl SharePicker {
+    /// The dialog's width.
+    pub const WIDTH: f32 = WIDTH;
+
     pub fn new(id: impl Into<ElementId>, labels: PickerLabels) -> Self {
         Self {
             id: id.into(),
@@ -156,34 +217,47 @@ impl SharePicker {
             tab: TileKind::Window,
             selected: None,
             labels,
-            sound: None,
             on_tab: None,
             on_select: None,
-            on_sound: None,
             on_share: None,
             on_cancel: None,
+            on_continue: None,
+            quality_popover: None,
+            on_quality_dismiss: None,
+            system: None,
+            empty_action: None,
         }
     }
 
-    /// The sound row under the tiles (`None`: none, where application audio does not exist or no tile is selected).
-    pub fn sound(mut self, row: Option<SoundRow>) -> Self {
-        self.sound = row;
+    /// The system picks the source: the tabs and the grid give way to `system`'s tile.
+    pub fn system_picks(mut self, system: Option<SystemPicks>) -> Self {
+        self.system = system;
         self
     }
 
-    /// A press on one of the sound row's choices, with its key.
-    pub fn on_sound(mut self, f: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
-        self.on_sound = Some(Rc::new(f));
+    /// A control under the empty state's line (macOS without Screen Recording: Open System Settings).
+    pub fn empty_action(mut self, action: Option<AnyElement>) -> Self {
+        self.empty_action = action;
         self
     }
 
-    /// Whether Share starts a share: a tile is selected, and the sound row (if it requires one) has a choice.
-    fn shareable(&self, selected: &Option<SharedString>) -> bool {
-        selected.is_some()
-            && self
-                .sound
-                .as_ref()
-                .is_none_or(|row| !row.required || row.chosen.is_some())
+    /// The open quality popover is to close: Escape on it or on its button, or a press outside both. Focus goes back
+    /// to the quality button.
+    pub fn on_quality_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_quality_dismiss = Some(Rc::new(f));
+        self
+    }
+
+    /// The open quality popover (`quality_popover`), drawn above the quality button.
+    pub fn quality_popover(mut self, popover: Option<AnyElement>) -> Self {
+        self.quality_popover = popover;
+        self
+    }
+
+    /// The primary button's press in the system-picks form ([`PrimaryLabel::Continue`]).
+    pub fn on_continue(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_continue = Some(Rc::new(f));
+        self
     }
 
     /// Every source, both kinds.
@@ -266,12 +340,16 @@ impl RenderOnce for SharePicker {
                 TileKind::Screen => self.labels.screens.clone(),
                 TileKind::Window => self.labels.windows.clone(),
             };
+            let count = match kind {
+                TileKind::Screen => self.labels.screens_count,
+                TileKind::Window => self.labels.windows_count,
+            };
             let (pick, key_pick) = (on_tab.clone(), on_tab.clone());
             let handles = tab_handles.clone();
             tabs = tabs.child(
                 div()
                     .id((id.clone(), format!("tab-{i}")))
-                    .a11y(Role::Tab, label.clone())
+                    .a11y(Role::Tab, format!("{label} {count}"))
                     .aria_selected(open)
                     .track_focus(&tab_handles[i].clone().tab_stop(open))
                     .mb(px(-1.0))
@@ -284,6 +362,9 @@ impl RenderOnce for SharePicker {
                     })
                     .cursor_pointer()
                     .focus_visible(|s| s.shadow(focus_ring()))
+                    .flex()
+                    .items_baseline()
+                    .gap(px(4.0))
                     .child(
                         line(
                             label,
@@ -296,6 +377,15 @@ impl RenderOnce for SharePicker {
                         } else {
                             font::WEIGHT_BODY
                         }),
+                    )
+                    .child(
+                        line(
+                            count.to_string(),
+                            text::UI,
+                            line_height(text::UI, 1.3),
+                            color::FG_3,
+                        )
+                        .weight(font::WEIGHT_BODY),
                     )
                     .on_click(move |_, window, cx| {
                         if let Some(f) = &pick {
@@ -317,13 +407,21 @@ impl RenderOnce for SharePicker {
 
         let thumb_w = tile_w - 14.0;
         let thumb_h = thumb_w * 9.0 / 16.0;
+        let empty_action = self.empty_action;
         let panel = if shown.is_empty() {
-            div().py(px(24.0)).flex().justify_center().child(line(
-                self.labels.empty.clone(),
-                text::UI,
-                crate::text::root_line_height(text::UI),
-                color::FG_3,
-            ))
+            div()
+                .py(px(24.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.0))
+                .child(line(
+                    self.labels.empty.clone(),
+                    text::UI,
+                    crate::text::root_line_height(text::UI),
+                    color::FG_3,
+                ))
+                .children(empty_action)
         } else {
             let mut grid = div()
                 .id((id.clone(), "grid"))
@@ -364,15 +462,30 @@ impl RenderOnce for SharePicker {
                         .color(color::FG_3)
                         .into_any_element(),
                     });
-                let name = div().min_w_0().overflow_hidden().child(
-                    line(
-                        tile.name.clone(),
-                        text::SM,
-                        line_height(text::SM, 1.3),
-                        if chosen { color::FG } else { color::FG_2 },
+                let name = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        Icon::new(match tile.kind {
+                            TileKind::Window => IconName::AppWindow,
+                            TileKind::Screen => IconName::Monitor,
+                        })
+                        .size(px(13.0))
+                        .color(color::FG_3),
                     )
-                    .ellipsis(),
-                );
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            line(
+                                tile.name.clone(),
+                                text::SM,
+                                line_height(text::SM, 1.3),
+                                if chosen { color::FG } else { color::FG_2 },
+                            )
+                            .ellipsis(),
+                        ),
+                    );
                 let (key_click, key_double, key_keys) =
                     (tile.key.clone(), tile.key.clone(), tile.key.clone());
                 let (sel, share, sel_keys, share_keys) = (
@@ -407,8 +520,18 @@ impl RenderOnce for SharePicker {
                         .when_chosen(chosen)
                         .cursor_pointer()
                         .focus_visible(|s| s.shadow(focus_ring()))
+                        .relative()
                         .child(thumb)
                         .child(name)
+                        .when(chosen, |t| {
+                            t.child(
+                                div().absolute().top(px(12.0)).right(px(12.0)).child(
+                                    Icon::new(IconName::CircleCheck)
+                                        .size(px(18.0))
+                                        .color(color::ACCENT),
+                                ),
+                            )
+                        })
                         .on_click(move |event, window, cx| {
                             if event.click_count() >= 2 {
                                 if let Some(f) = &share {
@@ -420,9 +543,12 @@ impl RenderOnce for SharePicker {
                         })
                         .on_key_down(move |event, window, cx| {
                             let key = event.keystroke.key.as_str();
+                            // Enter shares the selected tile; on another (the dialog opens on the first tile, not
+                            // selected) it selects it first, so nothing is shared that was not chosen.
                             if key == "enter" {
                                 cx.stop_propagation();
-                                if let Some(f) = &share_keys {
+                                let f = if chosen { &share_keys } else { &sel_keys };
+                                if let Some(f) = f {
                                     f(key_keys.clone(), window, cx);
                                 }
                                 return;
@@ -450,22 +576,188 @@ impl RenderOnce for SharePicker {
             }
             div().child(grid)
         };
-        let mut body = div().flex().flex_col().gap(px(12.0)).child(tabs).child(
-            div()
-                .id((id.clone(), "panel"))
-                .a11y(Role::TabPanel, tab_name.clone())
-                .max_h(px(panel_max_height(f32::from(viewport.height))))
-                .overflow_y_scroll()
-                .p(px(2.0))
-                .child(panel),
-        );
-        if let Some(row) = self.sound.clone().filter(|_| selected.is_some()) {
-            body = body.child(sound_row(&id, row, self.on_sound.clone()));
-        }
-        let shareable = self.shareable(&selected);
+        let body = div().flex().flex_col().gap(px(12.0));
+        let body = match self.system.clone() {
+            // share.html, "Where the system picks": a 44px monitor tile, the title and what happens next, centred.
+            Some(system) => body.child(
+                div()
+                    .id((id.clone(), "system"))
+                    .py(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .size(px(44.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius::XL)
+                            .bg(color::SURFACE_HI)
+                            .child(
+                                Icon::new(IconName::Monitor)
+                                    .size(px(20.0))
+                                    .color(color::FG_3),
+                            ),
+                    )
+                    .child(
+                        line(
+                            system.title,
+                            text::INPUT,
+                            line_height(text::INPUT, 1.3),
+                            color::FG,
+                        )
+                        .weight(font::WEIGHT_LABEL),
+                    )
+                    .child(div().max_w(px(420.0)).text_center().child(
+                        crate::text::flow_paragraph(
+                            system.body,
+                            text::BTN,
+                            line_height(text::BTN, 17.0 / 11.5),
+                            color::FG_3,
+                        ),
+                    )),
+            ),
+            None => body.child(tabs).child(
+                div()
+                    .id((id.clone(), "panel"))
+                    .a11y(Role::TabPanel, tab_name.clone())
+                    .max_h(px(panel_max_height(f32::from(viewport.height))))
+                    .overflow_y_scroll()
+                    .p(px(2.0))
+                    .child(panel),
+            ),
+        };
+        let body = body.when_some(self.labels.sound.clone(), |b, sound| {
+            b.child(
+                div()
+                    .border_t_1()
+                    .border_color(color::HAIRLINE)
+                    .pt(px(14.0))
+                    .child(sound),
+            )
+        });
+        // The dialog opens on the open tab's first tile (on the tab while nothing is listed yet); tiles that land after
+        // the open take the focus from that tab, once. The system-picks form opens on itself.
+        let initial = if self.system.is_some() {
+            InitialFocus::Dialog
+        } else {
+            let tab = tab_handles[tab_index(self.tab)].clone();
+            let moved = window.use_keyed_state((id.clone(), "first-tile"), cx, |_, _| false);
+            match tile_handles.first() {
+                Some(first) => {
+                    if !*moved.read(cx) {
+                        moved.update(cx, |m, _| *m = true);
+                        if tab.is_focused(window) {
+                            let first = first.clone();
+                            window.defer(cx, move |window, cx| first.focus(window, cx));
+                        }
+                    }
+                    InitialFocus::Handle(first.clone())
+                }
+                None => InitialFocus::Handle(tab),
+            }
+        };
+        let primary = self.labels.primary.clone();
+        let enabled = !primary.disabled();
+        let continuing = primary == PrimaryLabel::Continue;
         let share_key = selected.clone();
         let share = self.on_share.clone();
+        let on_continue = self.on_continue.clone();
+        let action = PrimaryAction {
+            enabled,
+            continuing,
+            key: share_key,
+            share,
+            on_continue,
+        };
+        let (primary_action, click_action) = (action.clone(), action);
         let cancel = self.on_cancel.clone();
+        // share.html: the header's 28px close button, `aria-label="Close"`; it closes as Cancel and Escape do.
+        let close_press = self.on_cancel.clone();
+        let close = div()
+            .debug_selector(|| "share-picker-close".to_owned())
+            .child(
+                IconButton::new(
+                    (id.clone(), "close"),
+                    IconName::X,
+                    self.labels.close.clone(),
+                )
+                .size(IconButtonSize::S28)
+                .on_click(move |_, window, cx| {
+                    if let Some(f) = &close_press {
+                        f(window, cx);
+                    }
+                }),
+            );
+        let quality_focus = window
+            .use_keyed_state((id.clone(), "quality-focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let quality_bounds = window
+            .use_keyed_state((id.clone(), "quality-bounds"), cx, |_, _| {
+                Rc::new(Cell::new(None::<Bounds<Pixels>>))
+            })
+            .read(cx)
+            .clone();
+        let open = self.quality_popover.is_some();
+        let dismiss = self.on_quality_dismiss.clone().map(|f| {
+            let focus = quality_focus.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                f(window, cx);
+                focus.focus(window, cx);
+            }) as OnContinue
+        });
+        let lead = self.labels.quality.clone().map(|button| {
+            let (on_key, on_out) = (dismiss.clone(), dismiss.clone());
+            let (record, button_at) = (quality_bounds.clone(), quality_bounds.clone());
+            div()
+                .relative()
+                // The quality button and its open popover keep their own Enter (a press, a segment); Escape closes the
+                // open popover, not the dialog.
+                .on_key_down(move |event, window, cx| {
+                    let key = event.keystroke.key.as_str();
+                    if key == "enter" {
+                        cx.stop_propagation();
+                    } else if key == "escape" && open {
+                        cx.stop_propagation();
+                        if let Some(f) = &on_key {
+                            f(window, cx);
+                        }
+                    }
+                })
+                .child(
+                    canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+                .child(button.focus(quality_focus.clone()))
+                .when_some(self.quality_popover, |d, popover| {
+                    d.child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .bottom(px(42.0))
+                                // A press outside the popover closes it; one on its button is the button's own toggle.
+                                .on_mouse_down_out(move |event, window, cx| {
+                                    let on_button = button_at
+                                        .get()
+                                        .is_some_and(|b| b.contains(&event.position));
+                                    if !on_button && let Some(f) = &on_out {
+                                        f(window, cx);
+                                    }
+                                })
+                                .child(popover),
+                        )
+                        // Above the dialog's own layer (10): at a lower priority it is painted under the panel.
+                        .with_priority(super::POPOVER_PRIORITY),
+                    )
+                })
+        });
         Dialog::new(
             id.clone(),
             self.labels.title.clone(),
@@ -474,23 +766,31 @@ impl RenderOnce for SharePicker {
         .width(WIDTH)
         // SharePicker.css:8: `d-modal` over `--duration-popover`, not the dialog's `--duration-dialog`.
         .enter_run(crate::tokens::motion::POPOVER)
-        .initial_focus(InitialFocus::Handle(
-            tab_handles[tab_index(self.tab)].clone(),
-        ))
+        .initial_focus(initial)
+        // The title centred beside the 28px close button, as share.html's header row aligns them.
+        .heading_min(28.0)
+        .trail(close)
         .body(body)
+        .when_some(lead, |d, lead| d.footer_lead(lead))
+        .on_enter(move |window, cx| press(&primary_action, window, cx))
         .footer(
-            Button::new((id.clone(), "share"), self.labels.share.clone())
-                .variant(ButtonVariant::Accent)
-                .size(ButtonSize::Dialog)
-                .disabled(!shareable)
-                .on_click(move |_, window, cx| {
-                    if !shareable {
-                        return;
+            // The focused primary presses itself on Enter; it must not also reach the dialog's default action.
+            div()
+                .on_key_down(|event, _, cx| {
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
                     }
-                    if let (Some(k), Some(f)) = (&share_key, &share) {
-                        f(k.clone(), window, cx);
-                    }
-                }),
+                })
+                .child(
+                    Button::new(
+                        (id.clone(), "share"),
+                        primary.text(&self.labels.primary_texts),
+                    )
+                    .variant(ButtonVariant::Accent)
+                    .size(ButtonSize::Dialog)
+                    .disabled(!enabled)
+                    .on_click(move |_, window, cx| press(&click_action, window, cx)),
+                ),
         )
         .on_close(move |window, cx| {
             if let Some(f) = &cancel {
@@ -500,60 +800,28 @@ impl RenderOnce for SharePicker {
     }
 }
 
-/// The sound row: its label, the choices as toggles in a wrapping row 6px apart, and its note.
-/// The sound row on its own, for another dialog that asks for the sound (#37: the portal's pre-step): the same label,
-/// toggles and note as the picker's. `on_sound` hears a press on a choice, with its key.
-pub fn sound_choices(
-    id: impl Into<ElementId>,
-    row: SoundRow,
-    on_sound: impl Fn(SharedString, &mut Window, &mut App) + 'static,
-) -> gpui::AnyElement {
-    sound_row(&id.into(), row, Some(Rc::new(on_sound)))
+/// What the primary button does, for its press and the dialog's Enter.
+#[derive(Clone)]
+struct PrimaryAction {
+    enabled: bool,
+    continuing: bool,
+    key: Option<SharedString>,
+    share: Option<OnTile>,
+    on_continue: Option<OnContinue>,
 }
 
-fn sound_row(id: &ElementId, row: SoundRow, on_sound: Option<OnTile>) -> gpui::AnyElement {
-    let mut choices = div()
-        .id((id.clone(), "sound"))
-        .a11y(Role::Group, row.label.clone())
-        .flex()
-        .flex_wrap()
-        .gap(px(6.0));
-    for (key, label) in std::iter::once(row.none.clone()).chain(row.apps.iter().cloned()) {
-        let pressed = row.chosen.as_ref() == Some(&key);
-        let f = on_sound.clone();
-        choices = choices.child(
-            Button::new((id.clone(), format!("sound-{key}")), label)
-                .size(ButtonSize::Sm)
-                .pressed(pressed)
-                .on_click(move |_, window, cx| {
-                    if let Some(f) = &f {
-                        f(key.clone(), window, cx);
-                    }
-                }),
-        );
+/// Runs the primary's action: nothing while disabled, `on_continue` in the system-picks form, else shares the selection.
+fn press(action: &PrimaryAction, window: &mut Window, cx: &mut App) {
+    if !action.enabled {
+        return;
     }
-    let mut section = div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(line(
-            row.label.clone(),
-            text::SM,
-            line_height(text::SM, 1.3),
-            color::FG_2,
-        ))
-        .child(choices);
-    // The note's line is kept when there is no note (a choice was made), so the dialog and its buttons do not move
-    // (Jonas 2026-12-04).
-    section = section.child(match row.note {
-        Some(note) => {
-            line(note, text::META, line_height(text::META, 1.35), color::FG_3).into_any_element()
+    if action.continuing {
+        if let Some(f) = &action.on_continue {
+            f(window, cx);
         }
-        None => div()
-            .h(px(line_height(text::META, 1.35)))
-            .into_any_element(),
-    });
-    section.into_any_element()
+    } else if let (Some(k), Some(f)) = (&action.key, &action.share) {
+        f(k.clone(), window, cx);
+    }
 }
 
 /// The selected tile's colours: `--surface-2` under it; the pointer's `--hover` otherwise.
@@ -580,11 +848,39 @@ pub fn tile_width(viewport_width: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn labels() -> PickerLabels {
+        PickerLabels {
+            title: "".into(),
+            screens: "".into(),
+            windows: "".into(),
+            windows_count: 0,
+            screens_count: 0,
+            primary: PrimaryLabel::Choose,
+            primary_texts: texts(),
+            cancel: "".into(),
+            close: "Close".into(),
+            empty: "".into(),
+            sound: None,
+            quality: None,
+        }
+    }
+
+    fn texts() -> PrimaryTexts {
+        PrimaryTexts {
+            choose: "Choose what to share".into(),
+            share: "Share {name}".into(),
+            cont: "Continue".into(),
+        }
+    }
+
     #[test]
-    fn three_tiles_fill_a_row_of_the_680px_dialog() {
-        // 680 - 2 (edge) - 32 (body) - 4 (panel) = 642: three 206px tiles 12px apart.
-        assert_eq!(columns(642.0), (3, 206.0));
-        assert_eq!(tile_width(1280.0), 206.0);
+    fn three_tiles_fill_a_row_of_the_700px_dialog() {
+        // 700 - 2 (edge) - 32 (body) - 4 (panel) = 662: three tiles 12px apart, (662 - 24) / 3 wide.
+        assert_eq!(SharePicker::WIDTH, 700.0);
+        let (n, w) = columns(662.0);
+        assert_eq!(n, 3);
+        assert!((w - 638.0 / 3.0).abs() < 1e-4);
+        assert!((tile_width(1280.0) - w).abs() < 1e-4);
         // A narrow window: one column.
         assert_eq!(columns(150.0).0, 1);
         assert_eq!(panel_max_height(600.0), 312.0);
@@ -595,14 +891,7 @@ mod tests {
     #[test]
     fn the_windows_tab_comes_first_and_is_where_the_picker_opens() {
         assert_eq!(KINDS, [TileKind::Window, TileKind::Screen]);
-        let labels = PickerLabels {
-            title: "".into(),
-            screens: "".into(),
-            windows: "".into(),
-            share: "".into(),
-            cancel: "".into(),
-            empty: "".into(),
-        };
+        let labels = labels();
         assert_eq!(SharePicker::new("share", labels).tab, TileKind::Window);
         assert_eq!(tab_index(TileKind::Window), 0, "focus starts on Windows");
         assert_eq!(tab_index(TileKind::Screen), 1);
@@ -616,43 +905,269 @@ mod tests {
         assert_eq!(tab_next("a", 0), None);
     }
 
-    /// #37: Share needs a selected tile, and a choice in a sound row that requires one (a whole screen); a window's row
-    /// does not hold it back.
+    /// The primary button says what it will do, and is disabled only when nothing is selected.
     #[test]
-    fn share_waits_for_a_required_sound_choice() {
-        let labels = PickerLabels {
-            title: "".into(),
-            screens: "".into(),
-            windows: "".into(),
-            share: "".into(),
-            cancel: "".into(),
-            empty: "".into(),
+    fn the_primary_names_what_it_will_do() {
+        let t = texts();
+        assert_eq!(PrimaryLabel::Choose.text(&t), "Choose what to share");
+        assert!(PrimaryLabel::Choose.disabled());
+        let share = PrimaryLabel::Share("Firefox".into());
+        assert_eq!(share.text(&t), "Share Firefox");
+        assert!(!share.disabled());
+        assert_eq!(PrimaryLabel::Continue.text(&t), "Continue");
+        assert!(!PrimaryLabel::Continue.disabled());
+        // Up to 24 characters whole; past that, 23 and an ellipsis.
+        let name24 = "abcdefghijklmnopqrstuvwx";
+        assert_eq!(
+            PrimaryLabel::Share(name24.into()).text(&t),
+            format!("Share {name24}")
+        );
+        assert_eq!(
+            PrimaryLabel::Share(format!("{name24}y").into()).text(&t),
+            "Share abcdefghijklmnopqrstuvw…"
+        );
+        // Characters, not bytes.
+        let wide = "é".repeat(30);
+        assert_eq!(
+            PrimaryLabel::Share(wide.into()).text(&t),
+            format!("Share {}…", "é".repeat(23))
+        );
+    }
+
+    /// Enter presses the primary from anywhere in the dialog (a tab, a sound pill), and does nothing while it reads
+    /// "Choose what to share"; in the system-picks form it continues.
+    #[gpui::test]
+    fn enter_presses_the_primary_from_anywhere(cx: &mut gpui::TestAppContext) {
+        use crate::components::sound_pills::{SoundChoice, SoundPills};
+        use std::cell::RefCell;
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(id, _)| *id == u.focus)
+                    .and_then(|(_, n)| n.label().map(str::to_owned))
+            })
         };
-        let row = |required: bool, chosen: Option<&str>| SoundRow {
-            label: "Sound".into(),
-            note: None,
-            none: ("none".into(), "No sound".into()),
-            apps: vec![],
-            chosen: chosen.map(|c| SharedString::from(c.to_owned())),
-            required,
+        // (primary, with a selected tile, enter on a pill, expected presses)
+        for (primary, selected, on_pill, shared, continued) in [
+            (PrimaryLabel::Share("Firefox".into()), true, true, 1, 0),
+            (PrimaryLabel::Share("Firefox".into()), true, false, 1, 0),
+            (PrimaryLabel::Continue, false, true, 0, 1),
+            (PrimaryLabel::Continue, false, false, 0, 1),
+            (PrimaryLabel::Choose, false, true, 0, 0),
+            (PrimaryLabel::Choose, false, false, 0, 0),
+        ] {
+            let shares = Rc::new(RefCell::new(Vec::<SharedString>::new()));
+            let continues = Rc::new(RefCell::new(0));
+            let (sh, co) = (shares.clone(), continues.clone());
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let (sh, co, primary) = (sh.clone(), co.clone(), primary.clone());
+                Host(Box::new(move || {
+                    let (sh, co) = (sh.clone(), co.clone());
+                    let mut l = labels();
+                    l.primary = primary.clone();
+                    l.sound = Some(
+                        SoundPills::new("sound", vec![SoundChoice::new("No sound", true)], 0)
+                            .label("Sound"),
+                    );
+                    SharePicker::new("share", l)
+                        .tiles(vec![PickerTile {
+                            key: "w1".into(),
+                            name: "Firefox".into(),
+                            kind: TileKind::Window,
+                            thumbnail: None,
+                        }])
+                        .selected(selected.then(|| "w1".into()))
+                        .on_share(move |k, _, _| sh.borrow_mut().push(k))
+                        .on_continue(move |_, _| *co.borrow_mut() += 1)
+                        .system_picks((primary == PrimaryLabel::Continue).then(|| SystemPicks {
+                            title: "Your system picks".into(),
+                            body: "".into(),
+                        }))
+                        .into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            if on_pill {
+                for _ in 0..12 {
+                    if focused(vcx).as_deref() == Some("No sound") {
+                        break;
+                    }
+                    vcx.update(|window, cx| window.focus_next(cx));
+                }
+                assert_eq!(focused(vcx).as_deref(), Some("No sound"));
+            }
+            vcx.simulate_keystrokes("enter");
+            assert_eq!(shares.borrow().len(), shared);
+            assert_eq!(*continues.borrow(), continued);
+        }
+    }
+
+    /// Share flow (Accessibility): the dialog opens on the open tab's first tile; tiles that land after it opened take
+    /// the focus from the tab once.
+    #[gpui::test]
+    fn the_dialog_opens_on_the_first_tile(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(id, _)| *id == u.focus)
+                    .and_then(|(_, n)| n.label().map(str::to_owned))
+            })
         };
-        let tile = Some(SharedString::from("screen:1"));
-        let picker =
-            |sound: Option<SoundRow>| SharePicker::new("share", labels.clone()).sound(sound);
-        assert!(!picker(None).shareable(&None), "no tile");
-        assert!(picker(None).shareable(&tile), "no row: nothing to choose");
+        let tile = |name: &str| PickerTile {
+            key: name.into(),
+            name: name.to_owned().into(),
+            kind: TileKind::Window,
+            thumbnail: None,
+        };
+        for late in [false, true] {
+            let tiles = Rc::new(RefCell::new(if late {
+                Vec::new()
+            } else {
+                vec![tile("Firefox"), tile("Notes")]
+            }));
+            let shown = tiles.clone();
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let shown = shown.clone();
+                Host(Box::new(move || {
+                    let mut l = labels();
+                    l.windows = "Windows".into();
+                    SharePicker::new("share", l)
+                        .tiles(shown.borrow().clone())
+                        .into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            if late {
+                assert_eq!(focused(vcx).as_deref(), Some("Windows 0"), "the tab first");
+                *tiles.borrow_mut() = vec![tile("Firefox"), tile("Notes")];
+                vcx.update(|window, _| window.refresh());
+                vcx.run_until_parked();
+            }
+            assert_eq!(focused(vcx).as_deref(), Some("Firefox"), "late: {late}");
+        }
+    }
+
+    /// share.html's header holds a 28px close button named "Close"; its press closes the dialog as Cancel does.
+    #[gpui::test]
+    fn the_header_close_button_cancels(cx: &mut gpui::TestAppContext) {
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let cancelled = Rc::new(Cell::new(0));
+        let seen = cancelled.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _| {
+            let seen = seen.clone();
+            Host(Box::new(move || {
+                let seen = seen.clone();
+                SharePicker::new("share", labels())
+                    .on_cancel(move |_, _| seen.set(seen.get() + 1))
+                    .into_any_element()
+            }))
+        });
+        vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        vcx.run_until_parked();
+        let close = vcx
+            .debug_bounds("share-picker-close")
+            .expect("the header's close button");
+        assert_eq!(f32::from(close.size.width), 28.0);
+        assert_eq!(f32::from(close.size.height), 28.0);
+        let panel = vcx.debug_bounds("dialog-panel").expect("the dialog");
         assert!(
-            !picker(Some(row(true, None))).shareable(&tile),
-            "a screen waits"
+            close.top() < panel.top() + px(60.0),
+            "the close button is in the header"
         );
-        assert!(
-            picker(Some(row(true, Some("none")))).shareable(&tile),
-            "No sound"
-        );
-        assert!(
-            picker(Some(row(false, None))).shareable(&tile),
-            "a window does not wait"
-        );
+        let named = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            u.nodes.iter().any(|(_, n)| {
+                n.role() == gpui::accesskit::Role::Button && n.label() == Some("Close")
+            })
+        });
+        assert!(named, "the button is named Close");
+        vcx.simulate_click(close.center(), gpui::Modifiers::none());
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    /// A disabled primary stays in the accessibility tree under its name, disabled; with a tile it reads "Share {name}".
+    #[gpui::test]
+    fn a_disabled_primary_keeps_its_name(cx: &mut gpui::TestAppContext) {
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        for (primary, name, disabled) in [
+            (PrimaryLabel::Choose, "Choose what to share", true),
+            (
+                PrimaryLabel::Share("Firefox".into()),
+                "Share Firefox",
+                false,
+            ),
+            (PrimaryLabel::Continue, "Continue", false),
+        ] {
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let primary = primary.clone();
+                Host(Box::new(move || {
+                    let mut l = labels();
+                    l.primary = primary.clone();
+                    SharePicker::new("share", l).into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            let found = vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        n.role() == gpui::accesskit::Role::Button && n.label() == Some(name)
+                    })
+                    .map(|(_, n)| n.is_disabled())
+            });
+            assert_eq!(found, Some(disabled), "{name}");
+        }
     }
 
     #[test]
@@ -669,6 +1184,114 @@ mod tests {
         assert_eq!(grid_next("down", 0, 0, 3), None);
     }
 
+    /// Share flow Task 3's M2: Escape (from the quality button or inside the popover) and a press outside the popover
+    /// close it, keep the dialog open, and give the focus back to "Stream quality".
+    #[gpui::test]
+    fn the_quality_popover_closes_by_escape_or_an_outside_press(cx: &mut gpui::TestAppContext) {
+        use super::super::quality_popover::{QualityOptions, quality_popover};
+        use std::cell::{Cell, RefCell};
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let focused = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.activate_a11y_for_test();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let u = window.a11y_tree_update().expect("a tree");
+                u.nodes
+                    .iter()
+                    .find(|(id, _)| *id == u.focus)
+                    .and_then(|(_, n)| n.label().map(str::to_owned))
+            })
+        };
+        let options = || QualityOptions {
+            name: "Stream quality".into(),
+            resolution_label: "Resolution".into(),
+            frame_rate_label: "Frame rate".into(),
+            resolutions: ["720p", "1080p"].map(|r| (r.into(), r.into())).to_vec(),
+            resolution: "1080p".into(),
+            frame_rates: vec![15, 30],
+            frame_rate: 30,
+            estimate: "About 4 Mb/s up".into(),
+            heavy: false,
+        };
+        // (how it is dismissed)
+        for how in ["escape on the button", "escape inside", "outside press"] {
+            let open = Rc::new(Cell::new(true));
+            let cancelled = Rc::new(RefCell::new(0));
+            let (shown, cancels) = (open.clone(), cancelled.clone());
+            let (_host, vcx) = cx.add_window_view(move |_, _| {
+                let (shown, cancels) = (shown.clone(), cancels.clone());
+                Host(Box::new(move || {
+                    let (toggle, dismiss, cancels) =
+                        (shown.clone(), shown.clone(), cancels.clone());
+                    let mut l = labels();
+                    l.title = "Share your screen".into();
+                    l.quality = Some(
+                        QualityButton::new("quality", "1080p · 30 fps", "Stream quality")
+                            .expanded(shown.get())
+                            .on_click(move |_, _, _| toggle.set(!toggle.get())),
+                    );
+                    SharePicker::new("share", l)
+                        .quality_popover(shown.get().then(|| {
+                            div()
+                                .debug_selector(|| "popover".to_owned())
+                                .child(quality_popover("q", options(), |_, _, _| {}))
+                                .into_any_element()
+                        }))
+                        .on_quality_dismiss(move |_, _| dismiss.set(false))
+                        .on_cancel(move |_, _| *cancels.borrow_mut() += 1)
+                        .into_any_element()
+                }))
+            });
+            vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+            vcx.run_until_parked();
+            match how {
+                "outside press" => {
+                    // Inside the dialog, outside the popover and its button: the dialog's top-left corner.
+                    let panel = vcx.debug_bounds("dialog-panel").expect("the dialog");
+                    let at = panel.origin + gpui::point(px(8.0), px(8.0));
+                    vcx.simulate_click(at, gpui::Modifiers::none());
+                }
+                "escape inside" => {
+                    // A press on the first resolution segment (14px in, under the 14px heading and its 10px gap)
+                    // focuses it.
+                    let pop = vcx.debug_bounds("popover").expect("the popover");
+                    let at = pop.origin + gpui::point(px(30.0), px(52.0));
+                    vcx.simulate_click(at, gpui::Modifiers::none());
+                    assert!(open.get(), "a press inside keeps it open");
+                    assert_ne!(focused(vcx).as_deref(), Some("Stream quality"));
+                    vcx.simulate_keystrokes("escape");
+                }
+                _ => {
+                    for _ in 0..30 {
+                        if focused(vcx).as_deref() == Some("Stream quality") {
+                            break;
+                        }
+                        vcx.update(|window, cx| window.focus_next(cx));
+                    }
+                    assert_eq!(focused(vcx).as_deref(), Some("Stream quality"), "{how}");
+                    vcx.simulate_keystrokes("escape");
+                }
+            }
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            assert!(!open.get(), "{how}: the popover closed");
+            assert_eq!(*cancelled.borrow(), 0, "{how}: the dialog stays");
+            assert_eq!(
+                focused(vcx).as_deref(),
+                Some("Stream quality"),
+                "{how}: focus back"
+            );
+        }
+    }
+
     /// A thumbnail follows its box's rounded corners (radius `md` inside its 1px border).
     #[gpui::test]
     fn a_thumbnail_follows_its_rounded_corners(cx: &mut gpui::TestAppContext) {
@@ -677,14 +1300,7 @@ mod tests {
             testing::{decoded, picture_corner},
         };
         let frame = decoded(cx, 160, 90);
-        let labels = PickerLabels {
-            title: "".into(),
-            screens: "".into(),
-            windows: "".into(),
-            share: "".into(),
-            cancel: "".into(),
-            empty: "".into(),
-        };
+        let labels = labels();
         let corner = picture_corner(cx, move |_, _| {
             SharePicker::new("share", labels.clone())
                 .tiles(vec![PickerTile {

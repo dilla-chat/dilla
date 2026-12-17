@@ -91,20 +91,28 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // record rejects, and assets.json's kind-1 and kind-2 records (6 fields each), three envelopes (2 each), two
 // picture blobs (4 each) and nine rejects: envelope 29 -> 32, rejects 105 -> 108, assets 63 -> 98, total
 // 453 -> 494.
+// Wire 10 (custom server emoji and token reactions) adds envelope.json's custom token reaction (3 fields) and
+// its four reaction rejects, and assets.json's two kind-3 records (6 fields each), the emoji picture blob (4)
+// and three emoji meta rejects: envelope 32 -> 35, rejects 108 -> 112, assets 98 -> 117, total 494 -> 520.
+// Wire 10's call-state payload adds assets.json's call state (2 fields), its MLS authenticated_data string (1)
+// and six call-state rejects: assets 117 -> 126, total 520 -> 529.
+// Its watched set (call-state kind 2) adds a call state (2 fields) and six rejects: assets 126 -> 134, total
+// 529 -> 537.
+// The final fix wave adds the seven-element call-state reject (S6): assets 134 -> 135, total 537 -> 538.
 var wantSuiteCases = map[string]int{
-	"envelope":   32,
+	"envelope":   35,
 	"franking":   4,
 	"sframe":     176,
 	"identity":   17,
 	"frames":     45,
 	"attachment": 14,
-	"rejects":    108,
-	"assets":     98,
+	"rejects":    112,
+	"assets":     135,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 494
+const wantTotalCases = 538
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

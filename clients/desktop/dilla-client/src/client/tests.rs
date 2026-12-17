@@ -1388,6 +1388,8 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         )),
         pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
         avatars: Arc::default(),
+        emoji: Arc::default(),
+        previews: Arc::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1513,6 +1515,8 @@ fn offline_client_tapped(
             )),
             pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
             avatars: Arc::default(),
+            emoji: Arc::default(),
+            previews: Arc::default(),
             taps: Taps::default(),
         })
     };
@@ -2509,4 +2513,122 @@ async fn a_not_member_before_the_first_list_rejoins_at_that_list() {
     lands(&mut p, loaded).await;
     assert!(p.removals.unread.contains(&g.0));
     assert!(p.first_list_resyncs.is_empty());
+}
+
+/// [`syncing_client_holding`] keeping what the client publishes, applied by the test ([`drained`]).
+fn syncing_tapped() -> (
+    Client,
+    tempfile::TempDir,
+    Arc<Mutex<rusqlite::Connection>>,
+    mpsc::UnboundedReceiver<Update>,
+) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, dir, rx) = offline_client_tapped(rt, conn.clone());
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_meta (k, v) VALUES ('k_backup', ?1)",
+            [[7u8; 32].as_slice()],
+        )
+        .unwrap();
+    (client, dir, conn, rx)
+}
+
+/// Applies everything the client published since to `state`.
+fn drained(rx: &mut mpsc::UnboundedReceiver<Update>, state: &mut AppState) {
+    while let Ok(update) = rx.try_recv() {
+        if let Update::Apply(f) = update {
+            f(state);
+        }
+    }
+}
+
+/// Wire 10: the skin tone and the recent emoji are written at once, published, and recorded for the account.
+#[test]
+fn the_emoji_settings_are_recorded_and_published() {
+    use crate::state::emoji::RecentEntry;
+    let (client, _dir, _conn, mut rx) = syncing_tapped();
+    client.emoji().set_tone(Some(dilla_emoji::Tone::MediumDark));
+    client
+        .emoji()
+        .picked(RecentEntry::Unicode("\u{1f44d}".into()));
+    client.emoji().picked(RecentEntry::Custom([7; 16]));
+    client
+        .emoji()
+        .picked(RecentEntry::Unicode("\u{1f44d}".into()));
+    client.sync().settled().blocking_recv().unwrap();
+    // A pick made before an earlier one's record ran supersedes it: at least the tone's and the last list's.
+    assert!(client.sync().setting_records() >= 2);
+    assert_eq!(entry_value(&client, "emoji.tone").as_deref(), Some("4"));
+    let want = vec![
+        RecentEntry::Unicode("\u{1f44d}".into()),
+        RecentEntry::Custom([7; 16]),
+    ];
+    let value = entry_value(&client, "emoji.recent").expect("the list is recorded");
+    assert_eq!(
+        crate::features::emoji::decode_recent(&value),
+        Some(want.clone())
+    );
+    assert!(value.len() <= 1024);
+    let mut state = AppState::default();
+    drained(&mut rx, &mut state);
+    assert_eq!(state.emoji.tone, Some(dilla_emoji::Tone::MediumDark));
+    assert_eq!(state.emoji.recent, want);
+    // No tone is a tombstone.
+    client.emoji().set_tone(None);
+    client.sync().settled().blocking_recv().unwrap();
+    drained(&mut rx, &mut state);
+    assert_eq!(state.emoji.tone, None);
+    assert_eq!(entry_value(&client, "emoji.tone"), None);
+    assert_eq!(client.prefs().get::<String>("emoji.tone"), None);
+}
+
+/// Wire 10: another device's tone and list apply here; a stored value that does not decode is ignored, never a crash.
+#[test]
+fn merged_emoji_settings_apply_and_invalid_ones_are_ignored() {
+    use crate::gateway::frames::Value;
+    use crate::state::emoji::RecentEntry;
+    let (client, _dir, conn, mut rx) = syncing_tapped();
+    let mut state = AppState::default();
+    let mut applied = |keys: &[&str]| {
+        let rows = keys
+            .iter()
+            .map(|k| Value::Array(vec![Value::Text((*k).to_owned()), Value::Null]))
+            .collect();
+        crate::features::sync::on_applied(&client.inner, 4, Value::Array(rows).encode());
+        client.sync().settled().blocking_recv().unwrap();
+        drained(&mut rx, &mut state);
+        state.emoji.clone()
+    };
+    merged_entry(&conn, "emoji.tone", "9", wall_ms());
+    merged_entry(&conn, "emoji.recent", "%%", wall_ms());
+    let shown = applied(&["emoji.tone", "emoji.recent"]);
+    assert_eq!(shown.tone, None);
+    assert!(shown.recent.is_empty());
+    assert_eq!(client.prefs().get::<String>("emoji.tone"), None);
+    assert_eq!(client.prefs().get::<String>("emoji.recent"), None);
+    let list = vec![
+        RecentEntry::Custom([9; 16]),
+        RecentEntry::Unicode("\u{1f600}".into()),
+    ];
+    merged_entry(&conn, "emoji.tone", "2", wall_ms());
+    merged_entry(
+        &conn,
+        "emoji.recent",
+        &crate::features::emoji::encode_recent(&list),
+        wall_ms(),
+    );
+    let shown = applied(&["emoji.tone", "emoji.recent"]);
+    assert_eq!(shown.tone, Some(dilla_emoji::Tone::MediumLight));
+    assert_eq!(shown.recent, list);
+    assert_eq!(
+        client.sync().setting_records(),
+        0,
+        "applying records nothing"
+    );
 }

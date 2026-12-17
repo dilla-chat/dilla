@@ -30,7 +30,7 @@ use dilla_desktop_ui::components::members::OFFLINE_GRAYSCALE;
 use gpui::{App, Global, RenderImage, WindowId};
 
 type Want = Rc<dyn Fn(AvatarTarget, FetchPriority)>;
-type Load = Rc<dyn Fn(&[u8; 32]) -> Option<Arc<Picture>>>;
+pub(crate) type Load = Rc<dyn Fn(&[u8; 32]) -> Option<Arc<Picture>>>;
 
 /// One client's side: the state its shell last drew, the runtime's two doors (what a screen wants, the decoded picture of a
 /// blob) and the stills built from them.
@@ -69,8 +69,9 @@ impl Drop for Gray {
     }
 }
 
-/// The stills by blob, least recently used first, within `budget` bytes.
-struct Cache {
+/// The stills by blob, least recently used first, within `budget` bytes (the custom emoji keep theirs the same way,
+/// `emoji_images`).
+pub(crate) struct Cache {
     budget: usize,
     bytes: usize,
     held: VecDeque<Held>,
@@ -168,8 +169,17 @@ impl AvatarImages {
 }
 
 impl Cache {
+    /// An empty cache that holds at most `budget` bytes.
+    pub(crate) fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            bytes: 0,
+            held: VecDeque::new(),
+        }
+    }
+
     /// `blob`'s picture, now the most recently used.
-    fn get(&mut self, blob: &[u8; 32]) -> Option<(AvatarPicture, bool)> {
+    pub(crate) fn get(&mut self, blob: &[u8; 32]) -> Option<(AvatarPicture, bool)> {
         let at = self.held.iter().position(|h| &h.blob == blob)?;
         let held = self.held.remove(at)?;
         let got = (held.picture.clone(), held.animated);
@@ -179,7 +189,13 @@ impl Cache {
 
     /// Keeps `picture` as the most recently used, then lets the least recently used go until the budget holds (the newest
     /// always stays).
-    fn insert(&mut self, blob: [u8; 32], picture: AvatarPicture, animated: bool, bytes: usize) {
+    pub(crate) fn insert(
+        &mut self,
+        blob: [u8; 32],
+        picture: AvatarPicture,
+        animated: bool,
+        bytes: usize,
+    ) {
         if let Some(at) = self.held.iter().position(|h| h.blob == blob)
             && let Some(old) = self.held.remove(at)
         {
@@ -351,7 +367,11 @@ pub fn desaturate(bgra: &[u8], amount: f32) -> Vec<u8> {
 
 /// What GPUI draws for `picture`: the still now, the animation's frames and the offline still when they are asked for. The
 /// bytes are the still's, twice (the offline one is built beside it).
-fn build(blob: &[u8; 32], picture: &Picture, load: &Load) -> (AvatarPicture, bool, usize) {
+pub(crate) fn build(
+    blob: &[u8; 32],
+    picture: &Picture,
+    load: &Load,
+) -> (AvatarPicture, bool, usize) {
     // A frame buffer that does not fit its size (the runtime never hands one over) leaves an empty still, drawn as nothing:
     // the picture then falls back to the initials in the caller's `None`.
     let frame = bgra_frame(&picture.still, image::Delay::from_numer_denom_ms(0, 1));
@@ -1007,5 +1027,52 @@ mod tests {
             cx.update(|cx| person_picture(window, user(1), false, FetchPriority::Visible, cx));
         assert!(person.is_some(), "the same record draws for a person");
         assert_eq!(fake.wants.borrow().len(), 1);
+    }
+
+    /// Smooth video re-review 6: a cached view replays its last scene without drawing, so it holds no picture its scene
+    /// points at. When a buried picture is freed from the GPU, every window draws afresh: the cached view draws again and
+    /// takes the picture its cache now has, and no scene keeps the freed texture.
+    #[gpui::test]
+    fn a_freed_picture_redraws_the_cached_views(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, IntoElement, ParentElement, Styled, Window, div};
+        struct Inner(std::rc::Rc<std::cell::Cell<u32>>);
+        impl gpui::Render for Inner {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div().size_full()
+            }
+        }
+        struct Outer(gpui::Entity<Inner>);
+        impl gpui::Render for Outer {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    self.0
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                )
+            }
+        }
+        // A picture only the grave holds once it is buried (an image of the asset cache is held there too).
+        let still = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]));
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = renders.clone();
+        let (outer, vcx) =
+            cx.add_window_view(move |_, cx| Outer(cx.new(|_| Inner(counter.clone()))));
+        vcx.run_until_parked();
+        // The outer view draws again: the cached one is reused.
+        let before = renders.get();
+        outer.update(vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        assert_eq!(renders.get(), before, "a cached view is reused");
+        dilla_desktop_ui::components::avatar::bury(still.clone());
+        drop(still);
+        vcx.update(|_, cx| sweep(cx));
+        vcx.run_until_parked();
+        assert!(
+            renders.get() > before,
+            "a freed picture draws the cached view again"
+        );
     }
 }

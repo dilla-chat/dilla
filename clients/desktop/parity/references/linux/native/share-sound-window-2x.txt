@@ -13,28 +13,24 @@ Lounge
 1
 AD
 Ada
-Windows
-Screens
 MC
+Windows
+3
+Screens
+2
 general
 AFK
-48k
+8k
 Valheim
 Firefox — dilla.chat
 Terminal
-Sound
-[ ]
+SOUND OTHERS HEAR
+Valheim’s sound
 No sound
-[ ]
-Valheim
-[ ]
-Firefox
-[ ]
-Spotify
-Others hear this window’s app, if it plays.
+Others hear what Valheim plays. Dilla’s own call audio is never shared.
+1080p · 30 fps
 Cancel
-Share
-Ada (you)
+Share Valheim
 Voice connected
 Lounge
 Ada

@@ -1114,13 +1114,15 @@ pub fn run_attachment() -> SuiteReport {
 /// conformance statement in one suite. The kind-4 binding (`cbor` and `decode`); each signed record
 /// (`record_cbor` re-encoded from its decode, its `asset_id` derived from the community and
 /// `blob_id`, `signing_bytes`, `dsk_pub` and `sig` re-derived from its `dsk_seed`, and `verify`); each envelope (`cbor` re-encoded from its decode, and `length`);
-/// each play (`cbor`, and the `class` its op travels as); the sound blob (`stored`, `blob_id`,
-/// `open` and `aad`); the two MLS `authenticated_data` strings; and every `rejects` entry, refused
+/// each play (`cbor`, and the `class` its op travels as); wire 10: each call state (`cbor`, and
+/// its `class`); the sound blob (`stored`, `blob_id`,
+/// `open` and `aad`); the three MLS `authenticated_data` strings; and every `rejects` entry, refused
 /// by its `target` decoder with its `error` (`record`: the receiver's `asset_id` check).
 pub fn run_assets() -> SuiteReport {
     use crate::assets::{
-        AAD_ASSET_MLS, AAD_AVATAR, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND, AssetRecord, AssetScope,
-        check_asset_id, decode_op, decode_play, derive_asset_id_in, encode_op, encode_play,
+        AAD_ASSET_MLS, AAD_AVATAR, AAD_CALL_STATE_MLS, AAD_ICON, AAD_PLAY_MLS, AAD_SOUND,
+        AssetRecord, AssetScope, UPLOAD_CLASS_CALL_STATE, check_asset_id, decode_call_state,
+        decode_op, decode_play, derive_asset_id_in, encode_call_state, encode_op, encode_play,
         open_picture, open_sound, record_verifies_in, seal_picture, seal_sound, signing_bytes_in,
     };
     use crate::mls::{DillaBinding, GroupKind};
@@ -1271,6 +1273,26 @@ pub fn run_assets() -> SuiteReport {
         ));
     }
 
+    // Wire 10: each call state re-encodes from its decode, and travels as class 6.
+    for state in doc["call_states"].as_array().unwrap_or(&Vec::new()) {
+        let name = state["name"].as_str().unwrap_or("?");
+        let decoded = decode_call_state(&unhex(&text(&state["cbor"])));
+        cases.push(CaseReport::compare(
+            name,
+            "cbor",
+            expect_str(&state["cbor"]),
+            decoded
+                .as_ref()
+                .map_or_else(|e| code(*e), |c| hex(&encode_call_state(c))),
+        ));
+        cases.push(CaseReport::compare(
+            name,
+            "class",
+            expect_int(&state["class"]),
+            decoded.map_or_else(code, |_| UPLOAD_CLASS_CALL_STATE.to_string()),
+        ));
+    }
+
     let blob = &doc["sound_blob"];
     let key = unhex_n::<32>(&text(&blob["key"]));
     let nonce = unhex_n::<12>(&text(&blob["nonce"]));
@@ -1306,7 +1328,9 @@ pub fn run_assets() -> SuiteReport {
         expect_str(&blob["aad"]),
         hex(AAD_SOUND),
     ));
-    // Wire 9: each picture blob seals to its stored bytes and opens under its own aad only.
+    // Wire 9: each picture blob seals to its stored bytes and opens under its own aad only. The
+    // other aad tried is the icon's, or the avatar's for an icon; wire 10's emoji blob is tried
+    // under the icon's.
     for blob in doc["picture_blobs"].as_array().unwrap_or(&Vec::new()) {
         let name = blob["name"].as_str().unwrap_or("?");
         let aad = unhex(&text(&blob["aad"]));
@@ -1363,6 +1387,12 @@ pub fn run_assets() -> SuiteReport {
         expect_str(&doc["aad_play_mls"]),
         hex(AAD_PLAY_MLS),
     ));
+    cases.push(CaseReport::compare(
+        "mls authenticated_data",
+        "call state",
+        expect_str(&doc["aad_call_state_mls"]),
+        hex(AAD_CALL_STATE_MLS),
+    ));
 
     for reject in doc["rejects"].as_array().unwrap_or(&Vec::new()) {
         let name = format!("assets reject: {}", reject["name"].as_str().unwrap_or("?"));
@@ -1370,6 +1400,9 @@ pub fn run_assets() -> SuiteReport {
         let actual = match reject["target"].as_str() {
             Some("envelope") => decode_op(&bytes).map_or_else(code, |_| "accepted".to_owned()),
             Some("play") => decode_play(&bytes).map_or_else(code, |_| "accepted".to_owned()),
+            Some("call_state") => {
+                decode_call_state(&bytes).map_or_else(code, |_| "accepted".to_owned())
+            }
             // A receiver rule under the entry's community: the record decodes, its asset_id is
             // checked against the derivation.
             Some("record") => {

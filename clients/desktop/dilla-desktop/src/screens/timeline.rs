@@ -17,6 +17,7 @@
 //! Each row is a box of its own at its CSS position: it takes the hover fill and bar (`--bg-3`, 2px `--accent`), the
 //! mention tint (`--warn-soft`, 2px `--mention`) and the flash of a jump, and holds the toolbar over its top edge.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::features::utilities::polls;
@@ -47,6 +48,7 @@ use dilla_desktop_ui::{Icon, IconName};
 use crate::format;
 use crate::screens::LABEL_TRACKING_WIDE;
 use crate::screens::channel_list::keyboard_menu_at;
+use crate::screens::emoji_images;
 use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
 use crate::screens::messages::markdown::{self, Body, Pill};
@@ -276,7 +278,7 @@ impl Shown<'_> {
 enum Plan {
     Editor(Laid),
     Text {
-        parts: Arc<Vec<Body>>,
+        parts: Rc<Vec<Body>>,
         color: gpui::Hsla,
         height: f32,
     },
@@ -598,8 +600,27 @@ fn pill_of(
 ) -> Pill {
     match target.strip_prefix('#') {
         Some(id) => channel_pill(state, community, id),
-        None => mention_pill(state, members, target, mentions_me),
+        None => {
+            let mut pill = mention_pill(state, members, target, mentions_me);
+            // The pill opens a person's profile card (`members::open_card_for`), which is a member's: a person who is not
+            // one of this community's (a DM's people, one who left) stays plain pill text.
+            if pill.user.as_deref().is_some_and(|u| {
+                crate::screens::messages::mentions::unhex16(u)
+                    .is_none_or(|id| !is_member(state, community, UserId(id)))
+            }) {
+                pill.user = None;
+            }
+            pill
+        }
     }
+}
+
+/// Whether the person `user` is a member of `community` (the ids compared as bytes: no hex made per row per frame).
+pub(crate) fn is_member(state: &AppState, community: CommunityId, user: UserId) -> bool {
+    state
+        .members
+        .get(&community)
+        .is_some_and(|m| m.iter().any(|m| m.user_id == user))
 }
 
 /// shell-model.ts `mentionPill`: what a mention token shows as.
@@ -876,8 +897,10 @@ fn body_parts(
     live: bool,
     zone: &jiff::tz::TimeZone,
 ) -> Vec<Body> {
-    special_body(state, members, community, item, live, zone)
-        .unwrap_or_else(|| plain_body(state, members, community, item).0)
+    // No window: the names and fallbacks of the community's emoji, no pictures (a copy, a screen reader's text).
+    let emoji = emoji_images::catalog(state, community);
+    special_body(state, members, community, item, live, zone, &emoji)
+        .unwrap_or_else(|| plain_body(state, members, community, item, &emoji).0)
 }
 
 /// The plain markdown of `item.body` (a message of `community`), and whether a mention or a channel token in it was
@@ -887,12 +910,21 @@ fn plain_body(
     members: &[Member],
     community: CommunityId,
     item: &TimelineItem,
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
 ) -> (Vec<Body>, bool) {
+    // A mention, a channel or an emoji in it reads state besides the body: the row is made again when those change.
     let named = std::cell::Cell::new(false);
-    let parts = markdown::parse_markdown(&item.body, &|target| {
-        named.set(true);
-        pill_of(state, members, community, target, item.mention)
-    });
+    let parts = markdown::parse_markdown(
+        &item.body,
+        &|target| {
+            named.set(true);
+            pill_of(state, members, community, target, item.mention)
+        },
+        &|name, id| {
+            named.set(true);
+            emoji(name, id)
+        },
+    );
     (parts, named.get())
 }
 
@@ -905,6 +937,7 @@ fn special_body(
     item: &TimelineItem,
     live: bool,
     zone: &jiff::tz::TimeZone,
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
 ) -> Option<Vec<Body>> {
     Some(match item.state {
         TimelineItemState::CannotRead => vec![Body::Text(t("shell.message.cannotRead").to_owned())],
@@ -922,9 +955,11 @@ fn special_body(
                 }
                 PollBody::Pending => return Some(Vec::new()),
                 PollBody::Fallback(text) => {
-                    return Some(markdown::parse_markdown(text, &|target| {
-                        pill_of(state, members, community, target, item.mention)
-                    }));
+                    return Some(markdown::parse_markdown(
+                        text,
+                        &|target| pill_of(state, members, community, target, item.mention),
+                        emoji,
+                    ));
                 }
             }
             // The announcement's text is the Bot's line, whoever the marker names (MessageItem.tsx `displayBody`).
@@ -942,9 +977,11 @@ fn special_body(
             }
             // A webhook post's text is before its label line; any other post is plain.
             let webhook = webhook_of(state, community, item)?;
-            markdown::parse_markdown(&webhook.text, &|target| {
-                pill_of(state, members, community, target, item.mention)
-            })
+            markdown::parse_markdown(
+                &webhook.text,
+                &|target| pill_of(state, members, community, target, item.mention),
+                emoji,
+            )
         }
     })
 }
@@ -963,7 +1000,8 @@ fn row_text(
     live: bool,
     zone: &jiff::tz::TimeZone,
     width: f32,
-) -> (Arc<Vec<Body>>, f32) {
+    emoji: &dyn Fn(&str, &str) -> markdown::EmojiRef,
+) -> (Rc<Vec<Body>>, f32) {
     let height_of = |parts: &[Body]| {
         if parts.is_empty() {
             body_line()
@@ -971,13 +1009,13 @@ fn row_text(
             body::height_cached(parts, width)
         }
     };
-    if let Some(parts) = special_body(state, members, community, item, live, zone) {
+    if let Some(parts) = special_body(state, members, community, item, live, zone, emoji) {
         let height = height_of(&parts);
-        return (Arc::new(parts), height);
+        return (Rc::new(parts), height);
     }
     let body = ui::RowMemo::body_print(item);
     memo.row(&item.key, body, names, width, || {
-        let (parts, named) = plain_body(state, members, community, item);
+        let (parts, named) = plain_body(state, members, community, item, emoji);
         let height = height_of(&parts);
         (parts, named, height)
     })
@@ -1003,11 +1041,21 @@ pub fn spoken_item(
     clock: Clock,
     live: bool,
 ) -> String {
-    spoken_item_of(state, members, community, item, clock, live, None)
+    spoken_item_of(
+        state,
+        members,
+        community,
+        item,
+        clock,
+        live,
+        None,
+        Rc::default(),
+    )
 }
 
 /// [`spoken_item`] of a row whose body `parts` are already made (the log's draw: a plain row's come from its memo, so
-/// naming the row parses nothing); `None` makes them.
+/// naming the row parses nothing); `None` makes them. Its spoilers `revealed` are read as their text, as they are drawn.
+#[allow(clippy::too_many_arguments)]
 fn spoken_item_of(
     state: &AppState,
     members: &[Member],
@@ -1016,6 +1064,7 @@ fn spoken_item_of(
     clock: Clock,
     live: bool,
     parts: Option<&[Body]>,
+    revealed: Rc<std::collections::HashSet<u16>>,
 ) -> String {
     // The history gap marker is one sentence: it has no author, time or body.
     if item.is_history_gap() {
@@ -1031,8 +1080,11 @@ fn spoken_item_of(
         return spoken_row(&name, &time, t("poll.loading"));
     }
     let body = match parts {
-        Some(parts) => spoken_body(parts),
-        None => spoken_body(&body_parts(state, members, community, item, live, &zone)),
+        Some(parts) => body::spoken_revealed(parts, revealed),
+        None => body::spoken_revealed(
+            &body_parts(state, members, community, item, live, &zone),
+            revealed,
+        ),
     };
     let said = spoken_row(&name, &time, &body);
     // The details of a row restored from the account's archive say so (R56); the painted row carries no label.
@@ -1775,6 +1827,7 @@ fn draw_row(
             ),
         }
         let name_width = name.chars().count() as f32 * f32::from(text::SM) * MONO_ADVANCE;
+        let author_label = gpui::SharedString::from(tf("mention.person.a11y", &[("name", &name)]));
         let name_color = if bot {
             color::ACCENT_2
         } else {
@@ -1791,6 +1844,34 @@ fn draw_row(
             CONTENT_X,
             head,
         );
+        // The author's avatar and name open their profile card (a member's: a webhook post, a person who left or a DM's
+        // sender have none). The name is the head's one tab stop, in reading order before the body's links.
+        if let Some(user) = item.sender_user.filter(|u| {
+            webhook_of(cx_row.state, cx_row.community, item).is_none()
+                && is_member(cx_row.state, cx_row.community, *u)
+        }) {
+            let handle = ui.update(cx, |u, cx| u.links.author_handle(&item.key, cx));
+            placer.out.push(links::author_press(
+                ui,
+                &item.key,
+                "avatar",
+                user,
+                None,
+                (handle.clone(), None),
+                (GUTTER + COLUMN_GAP, row_top, AVATAR, AVATAR),
+                window,
+            ));
+            placer.out.push(links::author_press(
+                ui,
+                &item.key,
+                "name",
+                user,
+                Some(author_label),
+                (handle, Some(focused_in)),
+                (CONTENT_X, head, name_width, head_line(d)),
+                window,
+            ));
+        }
         // The head is a baseline-aligned row of the name, the tag and the marks, 8px apart.
         let baseline = head + chromium_baseline(Face::Mono, f32::from(text::SM), head_line(d));
         let mut x = CONTENT_X + name_width + HEAD_GAP;
@@ -1916,6 +1997,7 @@ fn draw_row(
             cx_row.clock,
             cx_row.live,
             parts.as_deref().map(Vec::as_slice),
+            log_revealed(&item.key, cx),
         )
     };
     // A readable text row has a context menu (not a collapsed row, the gap marker or the inline editor's row).
@@ -2053,6 +2135,8 @@ fn draw_row(
         RowFill::Focused => row.bg(color::BG_3),
         RowFill::Hover => row.hover(|s| s.bg(color::BG_3)),
     };
+    // An animated emoji in the row plays while the row is hovered.
+    row = row.on_hover(emoji_images::track_row(item.key.clone()));
     let bar = row_bar(replying, item.mention);
     row = match bar {
         Some(c) => row.child(
@@ -2248,6 +2332,11 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
+    #[cfg(feature = "test-hooks")]
+    super::redraws::drew(
+        window.window_handle().window_id(),
+        super::redraws::Panel::Timeline,
+    );
     let ui = ui::ui(window, cx);
     let density = Density::of(window, cx);
     ui.update(cx, |u, _| u.ctx = Some(ctx.clone()));
@@ -2279,7 +2368,8 @@ pub fn render(
         state.account.user_id,
         &state.account.username,
         &channel_labels(state, channel.community_id),
-    );
+    )
+    .wrapping_add(ui::RowMemo::emoji_print(state, channel.community_id));
     let memo = ui.read(cx).rows.clone();
     memo.begin(channel.id);
     let zone = zone_for(clock);
@@ -2334,7 +2424,7 @@ pub fn render(
                 new_divider: unread == UnreadAt::Row(n),
                 last: false,
                 body: Plan::Text {
-                    parts: Arc::new(Vec::new()),
+                    parts: Rc::new(Vec::new()),
                     color: color::FG_3,
                     height: 0.0,
                 },
@@ -2385,6 +2475,7 @@ pub fn render(
             }
         } else {
             // A plain row's parts and height come from the window's row memo: an unchanged row parses nothing.
+            let emoji = emoji_images::resolver(window_id, state, channel.community_id, cx);
             let (parts, height) = row_text(
                 &memo,
                 names,
@@ -2395,6 +2486,7 @@ pub fn render(
                 live,
                 &zone,
                 body_width,
+                &emoji,
             );
             Plan::Text {
                 parts,
@@ -3044,6 +3136,7 @@ fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> boo
                     &items,
                     *clock,
                     *live,
+                    &|key| log_revealed(key, cx),
                 )
             })
     };
@@ -3058,7 +3151,11 @@ fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> boo
 
 /// `item`'s whole body as the log shows it (names for mentions, markdown as shown; [`body::copy_text`]): what Copy text
 /// copies. `None` when the channel is not known or the copy is empty.
-pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String> {
+pub(crate) fn item_copy_text(
+    ctx: &SlotCx,
+    item: &TimelineItem,
+    revealed: Rc<std::collections::HashSet<u16>>,
+) -> Option<String> {
     let channel = ctx.state.channel(ctx.channel?)?;
     let book = author_book(&ctx.state, channel);
     let zone = zone_for(ctx.clock);
@@ -3070,7 +3167,7 @@ pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String
         ctx.client.is_some(),
         &zone,
     );
-    Some(body::copy_text(&parts)).filter(|t| !t.is_empty())
+    Some(body::copy_text_revealed(&parts, revealed)).filter(|t| !t.is_empty())
 }
 
 /// The log's row menu entries for `item`: every [`slots::message_actions`] entry, in order (Copy text first).
@@ -3091,7 +3188,8 @@ fn log_entries(item: &TimelineItem, ctx: &SlotCx) -> Vec<row_menu::Entry> {
 
 /// The selection's text (Decision D1) from the model: every row in the span, drawn or not. `order` is the pane's
 /// selectable rows ([`selection::PaneGeom::order`]); each row's author, time, day and copy text are made from `items` as
-/// the log draws them, then [`selection::selection_copy`] cuts and joins them.
+/// the log draws them, then [`selection::selection_copy`] cuts and joins them. `revealed` answers a row's revealed
+/// spoilers: a hidden one copies as `||spoiler||` (Jonas, 2026-12-17).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn selection_text(
     sel: &LogSelection,
@@ -3102,6 +3200,7 @@ pub(crate) fn selection_text(
     items: &[&TimelineItem],
     clock: Clock,
     live: bool,
+    revealed: &dyn Fn(&str) -> Rc<std::collections::HashSet<u16>>,
 ) -> Option<String> {
     let zone = zone_for(clock);
     let at = |secs: i64| zone_of(clock, secs);
@@ -3112,9 +3211,16 @@ pub(crate) fn selection_text(
             author: author(state, members, item),
             when: format::time_in(item.ts, &at),
             day: day_label(item.ts, clock),
-            text: body::copy_text(&parts),
+            text: body::copy_text_revealed(&parts, revealed(key)),
         })
     })
+}
+
+/// The spoilers of the log's row `key` the reader has revealed (what its draw shows).
+pub(crate) fn log_revealed(key: &str, cx: &App) -> Rc<std::collections::HashSet<u16>> {
+    cx.try_global::<crate::screens::messages::spoilers::Revealed>()
+        .map(|r| r.of(key))
+        .unwrap_or_default()
 }
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.
@@ -3210,6 +3316,7 @@ mod tests {
     fn item(sender: u8, ts: u64) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("s{ts}"),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -3791,7 +3898,7 @@ mod tests {
         assert_eq!(pill.channel, Some(id), "the pill opens the channel");
         assert!(!pill.me && !pill.broadcast && pill.user.is_none());
         assert_eq!(
-            crate::screens::messages::links::hrefs(&parts).len(),
+            crate::screens::messages::links::hrefs(&parts, &Default::default()).len(),
             1,
             "it is a press area and a tab stop, as a link is"
         );
@@ -3825,7 +3932,7 @@ mod tests {
             assert_eq!(p.label, "#unknown");
             assert_eq!(p.channel, None, "an unknown pill opens nothing");
         }
-        assert!(crate::screens::messages::links::hrefs(&parts).is_empty());
+        assert!(crate::screens::messages::links::hrefs(&parts, &Default::default()).is_empty());
         let copy = body::copy_text(&parts);
         assert_eq!(copy, "#unknown and #unknown");
         let spoken = spoken_body(&parts);
@@ -4523,7 +4630,7 @@ mod tests {
     }
 
     /// The log's prep of every row's body, as [`render`] does it: (parts, height) per row.
-    fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Arc<Vec<Body>>, f32)> {
+    fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Rc<Vec<Body>>, f32)> {
         let channel = s.channels[0].clone();
         let book = author_book(s, &channel);
         let names = ui::RowMemo::names_print(
@@ -4547,6 +4654,7 @@ mod tests {
                     false,
                     &UTC,
                     width,
+                    &markdown::no_emoji,
                 )
             })
             .collect();
@@ -4891,15 +4999,19 @@ mod tests {
         );
         assert_eq!(selected_in(Some(&sel), "c", &order, fill), None);
         let laid_of = |selected| {
-            let parts = markdown::parse_markdown("hello brave new world", &|t| Pill {
-                label: t.to_owned(),
-                me: false,
-                broadcast: false,
-                user: None,
-                channel: None,
-            });
+            let parts = markdown::parse_markdown(
+                "hello brave new world",
+                &|t| Pill {
+                    label: t.to_owned(),
+                    me: false,
+                    broadcast: false,
+                    user: None,
+                    channel: None,
+                },
+                &markdown::no_emoji,
+            );
             Plan::Text {
-                parts: Arc::new(parts),
+                parts: Rc::new(parts),
                 color: color::FG_BODY,
                 height: body_line(),
             }

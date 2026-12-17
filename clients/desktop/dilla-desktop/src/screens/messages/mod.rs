@@ -16,10 +16,13 @@ pub mod links;
 pub mod markdown;
 pub mod mentions;
 pub mod moderation;
+pub mod previews;
 pub mod row_menu;
 pub mod selection;
 pub mod send_state;
+pub mod shortcodes;
 pub mod slow;
+pub mod spoilers;
 pub mod toolbar;
 pub mod typing;
 pub mod ui;
@@ -39,6 +42,7 @@ pub fn forget_memos() {
     markdown::forget_cached();
     body::forget_cached();
     highlight::forget_cached();
+    previews::forget();
 }
 
 /// Where gpui-component's textarea draws its first glyph inside its own box: 10px right of and 8px below the box's
@@ -126,10 +130,12 @@ pub fn moderation_status(
     moderation::status_line(&ui, cx)
 }
 
-/// The delete confirmation, the moderated removal and the pins dialog, over the whole window. `slots::overlays` adds them to the shell's other
-/// overlays.
+/// The delete confirmation, the moderated removal and the pins dialog, over the whole window, and the profile card a
+/// mention or an author name opened (`members::open_card_for`). `slots::overlays` adds them to the shell's other overlays.
 pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
-    dialogs::overlays(window, cx)
+    let mut out = dialogs::overlays(window, cx);
+    out.extend(crate::screens::members::floating_card(window, cx));
+    out
 }
 
 /// Conversation.tsx's notice over the log (an info `Banner` with its Dismiss): what `window`'s conversation of `channel`

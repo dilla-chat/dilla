@@ -304,6 +304,14 @@ type HistoryEnvelopePolicy interface {
 	CheckHistoryTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, size uint64, now int64) error
 }
 
+// CallStatePolicy is the host's rule for a class-6 upload, a call-state message (wire 10; protocol/02
+// § Upload class). Upload asks it, in place of the post rule, inside the upload's transaction, with
+// the uploading session's user and device: its rate limit is per device. A PostPolicy that does not
+// implement it takes no class-6 upload (403, fail closed).
+type CallStatePolicy interface {
+	CheckCallStateTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, now int64) error
+}
+
 type DS struct {
 	opts Options
 

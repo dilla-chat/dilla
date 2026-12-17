@@ -38,6 +38,7 @@ fn channel(mode: u8, slowmode: u32) -> Channel {
 fn post(own: bool, state: TimelineItemState, ts: u64) -> TimelineItem {
     TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: format!("s{ts}"),
         state,
         reason: String::new(),
@@ -158,7 +159,13 @@ fn a_body_is_drawn_from_its_markdown() {
         user: None,
         channel: None,
     };
-    let body_of = |s: &str| parse_markdown(s, &pill);
+    let body_of = |s: &str| {
+        parse_markdown(
+            s,
+            &pill,
+            &dilla_desktop::screens::messages::markdown::no_emoji,
+        )
+    };
     assert!(matches!(&body_of("**x**")[0], Body::Strong(_)));
     assert!(matches!(&body_of("`<@everyone>`")[0], Body::Code(c) if c == "<@everyone>"));
     assert!(matches!(&body_of("hi <@everyone>")[1], Body::Mention(p) if p.label == "@eve"));
@@ -181,6 +188,7 @@ fn a_body_is_drawn_from_its_markdown() {
 #[cfg(feature = "automation")]
 mod driven {
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use dilla_parity::Driver;
     use dilla_parity::screen::assert_screen;
@@ -610,6 +618,30 @@ mod driven {
         assert!(d.element("channel-list").is_none(), "Escape closes it");
     }
 
+    /// `:smi` offers the emoji list, Tab inserts the first match as the emoji itself and closes the list.
+    #[test]
+    fn typing_a_shortcode_offers_a_list_and_tab_inserts() {
+        let mut d = launch("mention");
+        let field = |d: &mut Driver| {
+            d.a11y_tree()
+                .find("MultilineTextInput", "message #general")
+                .and_then(|n| n.value.clone())
+                .unwrap_or_default()
+        };
+        assert!(d.element("emoji-list").is_none());
+        d.type_text("composer", "hello :thumbsu");
+        d.wait_idle();
+        assert!(d.element("emoji-list").is_some(), ": opens the list");
+        d.press("tab");
+        d.wait_idle();
+        assert!(d.element("emoji-list").is_none(), "Tab closes it");
+        let text = field(&mut d);
+        assert!(
+            text.starts_with("hello ") && text.contains('\u{1F44D}') && !text.contains(':'),
+            "the shortcode became its emoji: {text:?}"
+        );
+    }
+
     /// Each popup list carries its accessible name: `#` the channels, `@` the people.
     #[test]
     fn keyboard_popup_lists_carry_their_accessible_names() {
@@ -633,6 +665,161 @@ mod driven {
         let mut d = launch("conversation-actions");
         d.click("composer");
         assert_eq!(d.focused().as_deref(), Some("composer"));
+    }
+
+    /// Wire 10 (`native/messages-shortcodes`): ":pa" typed in the composer opens the shortcode list, Midgard's
+    /// :party: first, then the Unicode emoji whose shortcodes start so.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_shortcodes() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("shortcodes"),
+            "messages-shortcodes",
+            |app| {
+                app.wait_for("composer", Duration::from_secs(30));
+                app.click("composer");
+                app.wait_idle();
+                app.type_focused(":pa");
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("native/messages-shortcodes differs from its golden shot: {e}"));
+    }
+
+    /// Wire 10 (`native/messages-spoiler`): two hidden spoilers, one inside a line and one a whole line, each a
+    /// block with no glyph showing.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_spoiler() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("spoiler"),
+            "messages-spoiler",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("native/messages-spoiler differs from its golden shot: {e}"));
+    }
+
+    /// Wire 10 (`native/messages-spoiler-revealed`): a click on Mira's spoiler reveals it (its text drawn as the
+    /// line's); Björn's stays hidden.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_spoiler_revealed() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("spoiler-revealed"),
+            "messages-spoiler-revealed",
+            |app| {
+                app.wait_idle();
+                // A hidden spoiler draws no text: it is the block right after the words before it on Mira's line.
+                let before = app
+                    .text_lines()
+                    .into_iter()
+                    .find(|l| l.text.contains("the boss in the last room is"))
+                    .expect("Mira's line is laid out");
+                let b = before.bounds;
+                app.click_at(b.x + b.width + 24.0, b.y + b.height / 2.0);
+                app.rest();
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-spoiler-revealed differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-custom-emoji`): custom emoji inline on the text's baseline (Mira's line), a
+    /// message of one emoji alone (Björn's; jumbo emoji are out of the spec's scope), and a removed emoji's fallback, `:troll:` (Ada's).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_custom_emoji() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("custom-emoji"),
+            "messages-custom-emoji",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-custom-emoji differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-custom-emoji-dm`): the other fallback: a server's emoji in a DM reads `:party:`,
+    /// "custom emoji from another server".
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_custom_emoji_dm() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("custom-emoji-dm"),
+            "messages-custom-emoji-dm",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-custom-emoji-dm differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-link-preview`): the sender's cards under two messages, one with its picture and
+    /// one without.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_link_preview() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("link-preview"),
+            "messages-link-preview",
+            |app| {
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-link-preview differs from its golden shot: {e}")
+        });
+    }
+
+    /// Wire 10 (`native/messages-link-preview-draft`): a link typed in the composer gets its draft card above the
+    /// field once the draft holds still (the fixture's source answers with the world's card).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_link_preview_draft() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("link-preview-draft"),
+            "messages-link-preview-draft",
+            |app| {
+                app.wait_for("composer", Duration::from_secs(30));
+                app.click("composer");
+                app.wait_idle();
+                app.type_focused("read this https://valheim.example/patch-notes");
+                app.advance(700);
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("native/messages-link-preview-draft differs from its golden shot: {e}")
+        });
     }
 }
 
@@ -968,5 +1155,448 @@ mod live {
         })
         .await;
         assert_eq!(composing::blocked_at(&s, &ch, expires - 60), None);
+    }
+}
+
+/// Task 5: a hidden spoiler is revealed by a click, and by Enter on its tab stop (`messages/spoilers`: m1 holds one, m2
+/// another server's emoji).
+#[cfg(feature = "automation")]
+mod spoiler_automation {
+    use std::path::Path;
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use dilla_desktop::screens::messages::ui;
+
+    fn app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        use dilla_desktop::app::{AppView, Launch};
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/messages/spoilers.json");
+        let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the fixture loads");
+        cx.update(dilla_desktop::install);
+        let (_app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    #[gpui::test]
+    fn spoiler_reveals_on_click_and_enter(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let hit = vcx
+            .debug_bounds("message-spoiler-m1-0-0")
+            .expect("a hidden spoiler has a press area");
+        vcx.simulate_click(hit.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("message-spoiler-m1-0-0").is_none(),
+            "a click revealed it"
+        );
+    }
+
+    #[gpui::test]
+    fn spoiler_reveals_from_the_keyboard(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let hit = vcx
+            .debug_bounds("message-spoiler-m1-0-0")
+            .expect("a hidden spoiler has a press area");
+        // Take the row, then Tab to the spoiler and press Enter.
+        vcx.simulate_click(
+            gpui::point(hit.origin.x - gpui::px(14.0), hit.center().y),
+            Modifiers::none(),
+        );
+        let focused = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                ui::handle(window, cx)
+                    .and_then(|ui| ui.read(cx).links.spoiler_focused("m1", window))
+            })
+        };
+        let mut presses = 0;
+        while focused(vcx).is_none() && presses < 8 {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            presses += 1;
+        }
+        assert_eq!(focused(vcx), Some(0), "Tab reaches the hidden spoiler");
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("message-spoiler-m1-0-0").is_none());
+    }
+
+    #[gpui::test]
+    fn custom_emoji_fallback_has_its_tooltip(cx: &mut TestAppContext) {
+        let vcx = app(cx);
+        let tip = vcx
+            .debug_bounds("message-emoji-tip")
+            .expect("another server's emoji is `:name:` with a tooltip target");
+        assert!(tip.size.width > gpui::px(0.0));
+    }
+}
+
+/// Task 9: link previews in the composer and under a message (spec § 5). The source of previews is a fake: the draft card
+/// appears when its link settles and goes with its ×, a send never waits for a pending card, and a message's card is one
+/// link with a menu. A receiver never fetches.
+#[cfg(feature = "automation")]
+mod link_preview_automation {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui::{Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext};
+
+    use dilla_client::features::preview::LinkPreview;
+    use dilla_desktop::screens::messages::previews::{
+        PreviewSource, SETTLE, set_test_source, take_sent,
+    };
+    use tokio::sync::watch;
+
+    type Slot = watch::Sender<Option<Option<LinkPreview>>>;
+
+    /// A source whose answers the test decides: `ready` links answer a card at once, the others stay pending.
+    struct Fake {
+        on: std::cell::Cell<bool>,
+        ready: Vec<String>,
+        asked: RefCell<Vec<String>>,
+        held: RefCell<HashMap<String, Slot>>,
+    }
+
+    impl Fake {
+        fn new(ready: &[&str]) -> Rc<Self> {
+            Rc::new(Fake {
+                on: std::cell::Cell::new(true),
+                ready: ready.iter().map(|s| (*s).to_owned()).collect(),
+                asked: RefCell::default(),
+                held: RefCell::default(),
+            })
+        }
+    }
+
+    fn card(url: &str) -> LinkPreview {
+        LinkPreview {
+            url: url.into(),
+            title: "A title".into(),
+            description: "About it".into(),
+            image: None,
+        }
+    }
+
+    struct Src(Rc<Fake>);
+
+    impl PreviewSource for Src {
+        fn enabled(&self) -> bool {
+            self.0.on.get()
+        }
+        fn set_enabled(&self, _: bool) {}
+        fn own_host(&self) -> String {
+            "dilla.example.org".into()
+        }
+        fn want(&self, url: String) -> watch::Receiver<Option<Option<LinkPreview>>> {
+            self.0.asked.borrow_mut().push(url.clone());
+            let first = self.0.ready.contains(&url).then(|| Some(card(&url)));
+            let (tx, rx) = watch::channel(first);
+            self.0.held.borrow_mut().insert(url, tx);
+            rx
+        }
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../parity/fixtures")
+            .join(format!("{name}.json"))
+    }
+
+    fn app(
+        cx: &mut TestAppContext,
+        edit: impl FnOnce(&mut dilla_client::state::AppState),
+    ) -> &mut VisualTestContext {
+        use dilla_desktop::app::{AppView, Launch};
+        let mut loaded = dilla_desktop::fixture::Fixture::load(&fixture("messages/links"), None)
+            .expect("the fixture loads");
+        edit(&mut loaded.state);
+        cx.update(dilla_desktop::install);
+        let (_app, vcx) =
+            cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    fn click(vcx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+        vcx.simulate_click(at, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    fn bounds(vcx: &mut VisualTestContext, id: &'static str) -> Option<gpui::Bounds<Pixels>> {
+        vcx.debug_bounds(id)
+    }
+
+    /// Types `text` in the composer and lets the draft hold still for the settle time.
+    fn type_and_settle(vcx: &mut VisualTestContext, text: &str) {
+        let edge = bounds(vcx, "composer-field").expect("the composer is drawn");
+        click(vcx, edge.center());
+        vcx.simulate_input(text);
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(SETTLE + Duration::from_millis(50));
+        vcx.run_until_parked();
+    }
+
+    const URL: &str = "https://a.example.com/x";
+
+    #[gpui::test]
+    fn a_draft_card_appears_and_x_drops_it(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "no card before a link"
+        );
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert_eq!(
+            fake.asked.borrow().as_slice(),
+            [URL],
+            "the link was asked for once"
+        );
+        assert!(
+            bounds(vcx, "draft-preview-0").is_some(),
+            "the ready card shows above the field"
+        );
+        let x = bounds(vcx, "draft-preview-0-dismiss").expect("the card has its x");
+        click(vcx, x.center());
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "the x drops the card"
+        );
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn typing_inside_the_settle_time_asks_nothing_yet(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        let edge = bounds(vcx, "composer-field").expect("the composer");
+        click(vcx, edge.center());
+        vcx.simulate_input(&format!("look {URL}"));
+        vcx.run_until_parked();
+        assert!(
+            fake.asked.borrow().is_empty(),
+            "still typing: nothing is fetched"
+        );
+        vcx.executor()
+            .advance_clock(SETTLE + Duration::from_millis(50));
+        vcx.run_until_parked();
+        assert_eq!(fake.asked.borrow().len(), 1);
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn send_never_waits_for_a_pending_preview(cx: &mut TestAppContext) {
+        // The link is never answered.
+        let fake = Fake::new(&[]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "a pending card is not drawn"
+        );
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(
+            take_sent(w).is_empty(),
+            "the post goes at once, with no card"
+        );
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn a_ready_card_goes_with_the_send(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        let sent = take_sent(w);
+        assert_eq!(sent.len(), 1, "the ready card rode along");
+        assert_eq!(sent[0].url, URL);
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn a_dropped_card_is_not_sent(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        let x = bounds(vcx, "draft-preview-0-dismiss").expect("the card has its x");
+        click(vcx, x.center());
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        let edge = bounds(vcx, "composer-field").expect("the composer");
+        click(vcx, edge.center());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(take_sent(w).is_empty(), "the x took it out of the post");
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn the_card_is_one_focusable_link_with_its_menu(cx: &mut TestAppContext) {
+        // m1 reads "see https://example.com/a now"; its sender's app made a card for the link.
+        let url = "https://example.com/a";
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        let at = bounds(vcx, "link-preview-m1-0").expect("m1 shows its card under the body");
+        // A right-click offers Open link and Copy link.
+        vcx.simulate_mouse_down(at.center(), MouseButton::Right, Modifiers::none());
+        vcx.simulate_mouse_up(at.center(), MouseButton::Right, Modifiers::none());
+        vcx.run_until_parked();
+        assert!(bounds(vcx, "menu-item-open").is_some(), "Open link");
+        let copy = bounds(vcx, "menu-item-copy").expect("Copy link");
+        click(vcx, copy.center());
+        let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(url));
+        assert_eq!(vcx.opened_url(), None, "copying opens nothing");
+        // A click opens the address at once.
+        click(vcx, at.center());
+        assert_eq!(vcx.opened_url().as_deref(), Some(url));
+    }
+
+    /// The tree of the window's last frame: (focused node, the Link nodes' (id, name)).
+    fn links_and_focus(vcx: &mut VisualTestContext) -> (u64, Vec<(u64, String)>) {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on");
+            let links = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::Link)
+                .filter_map(|(id, n)| n.label().map(|l| (id.0, l.to_owned())))
+                .collect();
+            (update.focus.0, links)
+        })
+    }
+
+    #[gpui::test]
+    fn the_card_takes_the_keyboard_and_opens_through_safe_link(cx: &mut TestAppContext) {
+        let url = "https://example.com/a";
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        let (_, links) = links_and_focus(vcx);
+        let (id, name) = links
+            .iter()
+            .find(|(_, n)| n.starts_with("Link preview:"))
+            .cloned()
+            .expect("the card is a Link node");
+        assert_eq!(name, "Link preview: A title, example.com");
+        let mut reached = false;
+        for _ in 0..60 {
+            vcx.simulate_keystrokes("tab");
+            if links_and_focus(vcx).0 == id {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches the card");
+        vcx.simulate_keystrokes("enter");
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            vcx.opened_url().as_deref(),
+            Some(url),
+            "Enter opens the address safe_link gives back"
+        );
+    }
+
+    #[gpui::test]
+    fn rendering_a_message_with_a_card_never_asks_the_source(cx: &mut TestAppContext) {
+        let url = "https://example.com/a";
+        let fake = Fake::new(&[url]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card(url)];
+                    }
+                }
+            }
+        });
+        assert!(
+            bounds(vcx, "link-preview-m1-0").is_some(),
+            "the card is drawn"
+        );
+        vcx.executor().advance_clock(SETTLE * 3);
+        vcx.run_until_parked();
+        assert!(fake.asked.borrow().is_empty(), "a receiver never fetches");
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn turning_previews_off_stops_a_ready_card_without_an_edit(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        assert!(
+            bounds(vcx, "draft-preview-0").is_some(),
+            "the card is ready"
+        );
+        fake.on.set(false);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert!(
+            bounds(vcx, "composer-previews").is_none(),
+            "no draft card once the switch is off"
+        );
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(take_sent(w).is_empty(), "and nothing is sent with the post");
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn a_card_whose_link_is_not_in_the_body_is_not_drawn(cx: &mut TestAppContext) {
+        let vcx = app(cx, |state| {
+            for tl in state.timelines.values_mut() {
+                for item in &mut tl.items {
+                    if item.key == "m1" {
+                        item.previews = vec![card("https://elsewhere.example.com/")];
+                    }
+                }
+            }
+        });
+        assert!(bounds(vcx, "link-preview-m1-0").is_none());
     }
 }

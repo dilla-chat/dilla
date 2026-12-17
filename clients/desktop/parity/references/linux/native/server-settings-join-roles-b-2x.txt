@@ -1,15 +1,15 @@
-Join role
 YOU
-ESC
 Profile
-Open Bot settings
-Sign-in
 Join role
+ESC
+Sign-in
+Open Bot settings
 Devices
-A ready bot assigns this role on future joins. Existing members are unchanged.
+Join role
 Sync
-A ready bot installation is required to configure this setting.
+A ready bot assigns this role on future joins. Existing members are unchanged.
 Notifications
+A ready bot installation is required to configure this setting.
 Voice
 Keyboard
 Appearance
@@ -23,6 +23,7 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
 Self-service roles
 Welcome messages

@@ -5,8 +5,13 @@
 //! ciphertext is padded to a multiple of `PADDING_MULTIPLE` bytes.
 
 mod frank;
+mod token;
 
 pub use frank::{FrankingTagInput, franking_tag, verify_franking_tag};
+pub use token::{
+    EmojiToken, MAX_BODY_REACTION_TOKEN, REACTION_KEY_SQL, parse_token, reaction_body_ok,
+    reaction_key,
+};
 
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
 use crate::error::ProtocolError;
@@ -19,7 +24,8 @@ pub const MAX_BODY_LONG: usize = 4_000;
 /// `body` limit in UTF-8 bytes for a type 0 from a Bot (protocol/04 § Envelope limits): a release's
 /// notes. The envelope itself admits this much; `sender_allows` keeps everyone else at 4 000.
 pub const MAX_BODY_BOT: usize = 16_000;
-/// `body` limit in UTF-8 bytes for types 3 and 4 (the emoji).
+/// `body` limit in UTF-8 bytes for types 3 and 4 (a Unicode emoji); wire 10 admits up to
+/// `MAX_BODY_REACTION_TOKEN` when the whole body is one custom token (`reaction_body_ok`).
 pub const MAX_BODY_SHORT: usize = 32;
 /// `body` limit for type 7, the history envelope: ASCII, `HistoryBody`'s form (protocol/04).
 pub const MAX_BODY_HISTORY: usize = 160;
@@ -101,13 +107,14 @@ impl EnvelopeType {
     }
 
     /// 16 000 bytes for a message (more than 4 000 only from a Bot: `sender_allows`), 4 000 for an
-    /// edit, 32 for a reaction, 0 for a tombstone or a pin, 160 for a history envelope, 3 for an
-    /// opt-in and 1 024 for an avatar record.
+    /// edit, 68 for a reaction (more than 32 only for one custom token: `reaction_body_ok`), 0 for
+    /// a tombstone or a pin, 160 for a history envelope, 3 for an opt-in and 1 024 for an avatar
+    /// record.
     pub const fn body_limit(self) -> usize {
         match self {
             Self::Message => MAX_BODY_BOT,
             Self::Edit => MAX_BODY_LONG,
-            Self::ReactionAdd | Self::ReactionRemove => MAX_BODY_SHORT,
+            Self::ReactionAdd | Self::ReactionRemove => MAX_BODY_REACTION_TOKEN,
             Self::Delete | Self::Pin | Self::Unpin => 0,
             Self::History => MAX_BODY_HISTORY,
             Self::HistoryOptIn => MAX_BODY_OPT_IN,
@@ -581,6 +588,15 @@ impl Envelope {
         if self.attachments.iter().any(|a| a.name.len() > MAX_NAME) {
             return Err(ProtocolError::EnvelopeLimit);
         }
+        // Wire 10: a reaction body is a Unicode emoji of 1 to 32 bytes or one custom token of at
+        // most 68. Which limit applies depends on the body's form, so this one rule runs after
+        // every other limit and before the type's shape (protocol/04 § Envelope).
+        if matches!(
+            self.kind,
+            EnvelopeType::ReactionAdd | EnvelopeType::ReactionRemove
+        ) {
+            reaction_body_ok(&self.body)?;
+        }
         let shaped = match self.kind {
             EnvelopeType::Message => true,
             kind if kind.folds() => {
@@ -769,9 +785,10 @@ mod tests {
         let cases = doc["cases"].as_array().expect("cases");
         assert_eq!(
             cases.len(),
-            9,
+            10,
             "envelope.json carries five cases, Part C wave 4's history envelope and opt-in, \
-             the Releases channel's type 0 of 16000 bytes and wire 9's avatar record"
+             the Releases channel's type 0 of 16000 bytes, wire 9's avatar record and wire 10's \
+             custom token reaction"
         );
         for case in cases {
             let name = case["name"].as_str().expect("name");
@@ -884,6 +901,22 @@ mod tests {
         assert_eq!(reaction.validate(), Ok(()));
         reaction.body = "a".repeat(MAX_BODY_SHORT + 1);
         assert_eq!(reaction.validate(), Err(ProtocolError::EnvelopeLimit));
+        // Wire 10: one custom token of 68 bytes is a reaction body; a 69th byte, or a body
+        // starting `<:` that is no token, is not.
+        reaction.body = format!("<:{}:0123456789abcdef0123456789abcdef>", "n".repeat(32));
+        assert_eq!(reaction.validate(), Ok(()));
+        reaction.kind = EnvelopeType::ReactionRemove;
+        assert_eq!(reaction.validate(), Ok(()));
+        reaction.body = format!("<:{}:0123456789abcdef0123456789abcdef>", "n".repeat(33));
+        assert_eq!(reaction.validate(), Err(ProtocolError::EnvelopeLimit));
+        reaction.body = "<:n:0123456789abcdef0123456789abcdef>".to_owned();
+        assert_eq!(reaction.validate(), Err(ProtocolError::EnvelopeShape));
+        reaction.body = String::new();
+        assert_eq!(reaction.validate(), Err(ProtocolError::EnvelopeShape));
+        // A token is a reaction's body only: a message may carry one inside up to its own limit.
+        let mut message = base();
+        message.body = "<:x".to_owned();
+        assert_eq!(message.validate(), Ok(()));
 
         let attachment = Attachment {
             blob_id: [0x03; 32],
@@ -944,11 +977,17 @@ mod tests {
             (Kind::Bot, EnvelopeType::Message, MAX_BODY_BOT, true),
             (Kind::Bot, EnvelopeType::Message, MAX_BODY_BOT + 1, false),
             (Kind::Bot, EnvelopeType::Edit, MAX_BODY_LONG + 1, false),
-            (Kind::User, EnvelopeType::ReactionAdd, MAX_BODY_SHORT, true),
+            // Wire 10: a reaction body may be one custom token of 68 bytes, from anyone.
+            (
+                Kind::User,
+                EnvelopeType::ReactionAdd,
+                MAX_BODY_REACTION_TOKEN,
+                true,
+            ),
             (
                 Kind::Bot,
                 EnvelopeType::ReactionAdd,
-                MAX_BODY_SHORT + 1,
+                MAX_BODY_REACTION_TOKEN + 1,
                 false,
             ),
         ] {
@@ -960,8 +999,14 @@ mod tests {
     fn body_limit_is_per_type() {
         assert_eq!(EnvelopeType::Message.body_limit(), MAX_BODY_BOT);
         assert_eq!(EnvelopeType::Edit.body_limit(), MAX_BODY_LONG);
-        assert_eq!(EnvelopeType::ReactionAdd.body_limit(), MAX_BODY_SHORT);
-        assert_eq!(EnvelopeType::ReactionRemove.body_limit(), MAX_BODY_SHORT);
+        assert_eq!(
+            EnvelopeType::ReactionAdd.body_limit(),
+            MAX_BODY_REACTION_TOKEN
+        );
+        assert_eq!(
+            EnvelopeType::ReactionRemove.body_limit(),
+            MAX_BODY_REACTION_TOKEN
+        );
         for t in [EnvelopeType::Delete, EnvelopeType::Pin, EnvelopeType::Unpin] {
             assert_eq!(t.body_limit(), 0);
         }
@@ -1177,13 +1222,14 @@ mod tests {
     /// envelope.json's rejects: interfaces.md §2.8's nine limit cases (with the tombstone),
     /// web-2b task 1's four (L-CORE-30) and Part C wave 4's two (a history envelope with a
     /// `reply_to`, an opt-in that is neither on nor off), Task 12's message body one byte over
-    /// 16 000 and wire 9's three avatar records (a body over 1024 bytes, a padded body, a
-    /// `reply_to`), each refused with the code the file names.
+    /// 16 000, wire 9's three avatar records (a body over 1024 bytes, a padded body, a
+    /// `reply_to`) and wire 10's four reaction bodies (69 bytes, upper-case hex, a one-byte name,
+    /// empty), each refused with the code the file names.
     #[test]
     fn every_vector_reject_is_refused_with_its_own_code() {
         let doc: serde_json::Value = serde_json::from_str(ENVELOPE_JSON).expect("envelope.json");
         let rejects = doc["rejects"].as_array().expect("rejects array");
-        assert_eq!(rejects.len(), 19);
+        assert_eq!(rejects.len(), 23);
         let mut by_code = std::collections::BTreeMap::<String, usize>::new();
         for case in rejects {
             let name = case["name"].as_str().expect("name");
@@ -1193,8 +1239,8 @@ mod tests {
             assert_eq!(err.code(), want, "{name}");
             *by_code.entry(want.to_owned()).or_default() += 1;
         }
-        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&12));
-        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&7));
+        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&13));
+        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&10));
     }
 
     /// A derived `Debug` prints `k_f`, the attachment key and nonce, the thumbnail, the preview

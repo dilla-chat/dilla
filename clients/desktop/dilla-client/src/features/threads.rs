@@ -561,7 +561,19 @@ impl Threads {
     /// [`Self::reply_in_thread`]) answers once the snapshot after this client's own read of the open thread is published:
     /// the pane shows it when its thread is the open one.
     pub fn reply(&self, channel: ChannelId, to: MessageId, text: String) -> Done<MessageId> {
-        self.send(channel, Some(to), None, text)
+        self.send(channel, Some(to), None, text, Vec::new())
+    }
+
+    /// [`Self::reply`] with the link previews this device made for the post (wire 10: a reply is a type-0 post, so it
+    /// carries them as any post does).
+    pub fn reply_with_previews(
+        &self,
+        channel: ChannelId,
+        to: MessageId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> Done<MessageId> {
+        self.send(channel, Some(to), None, text, previews)
     }
 
     /// Posts `text` in the thread of `root` as a reply to `to` (`/reply` in a thread composer).
@@ -572,7 +584,7 @@ impl Threads {
         to: MessageId,
         text: String,
     ) -> Done<MessageId> {
-        self.send(channel, Some(to), Some(root), text)
+        self.send(channel, Some(to), Some(root), text, Vec::new())
     }
 
     /// Posts `text` in the thread of `root`.
@@ -582,7 +594,7 @@ impl Threads {
         root: MessageId,
         text: String,
     ) -> Done<MessageId> {
-        self.send(channel, None, Some(root), text)
+        self.send(channel, None, Some(root), text, Vec::new())
     }
 
     /// Edits the message `msg` (a thread reply or any own message) to `text`: a type-1 fold the core resolves.
@@ -601,11 +613,12 @@ impl Threads {
         reply_to: Option<MessageId>,
         thread: Option<MessageId>,
         text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
     ) -> Done<MessageId> {
         let (inner, me) = (self.inner.clone(), self.me.clone());
         self.inner.spawn_send(async move {
             let group = group_of(&inner, channel).await?;
-            let request = request_of(0, reply_to, &text, thread);
+            let request = request_of(0, reply_to, &text, thread, previews);
             let msg = prepare(&inner, group, request).await?;
             if let Some(root) = thread {
                 if let Ok(mut sends) = me.sends.lock() {
@@ -623,7 +636,12 @@ impl Threads {
         let inner = self.inner.clone();
         self.inner.spawn_send(async move {
             let group = group_of(&inner, channel).await?;
-            prepare(&inner, group, request_of(kind, Some(msg), &text, None)).await?;
+            prepare(
+                &inner,
+                group,
+                request_of(kind, Some(msg), &text, None, Vec::new()),
+            )
+            .await?;
             inner.engine().request_drain(group);
             Ok(())
         })
@@ -771,16 +789,33 @@ fn request_of(
     reply_to: Option<MessageId>,
     body: &str,
     thread: Option<MessageId>,
+    previews: Vec<crate::features::preview::LinkPreview>,
 ) -> Vec<u8> {
     let id = |m: Option<MessageId>| m.map_or(Value::Null, |m| Value::Bytes(m.0.to_vec()));
-    Value::Array(vec![
+    let mut request = vec![
         Value::Uint(kind),
         id(reply_to),
         Value::Text(body.to_owned()),
         Value::Array(Vec::new()),
         id(thread),
-    ])
-    .encode()
+    ];
+    // Wire 10: the sixth element, as `Engine::send_text` writes it (a type-0 post only).
+    if kind == 0 && !previews.is_empty() {
+        request.push(Value::Array(
+            previews
+                .into_iter()
+                .map(|p| {
+                    Value::Array(vec![
+                        Value::Text(p.url),
+                        Value::Text(p.title),
+                        Value::Text(p.description),
+                        p.image.map_or(Value::Null, Value::Bytes),
+                    ])
+                })
+                .collect(),
+        ));
+    }
+    Value::Array(request).encode()
 }
 
 /// `send_prepare` behind the trust retry ([`crate::sync::Engine::send_with_trust_retry`], controller.ts
@@ -1360,6 +1395,7 @@ mod tests {
             Some(MessageId([1; 16])),
             "hi",
             Some(MessageId([2; 16])),
+            Vec::new(),
         ))
         .unwrap();
         let a = arr(&r, 5).unwrap();
@@ -1367,9 +1403,30 @@ mod tests {
         assert_eq!(a[1], Value::Bytes(vec![1; 16]));
         assert_eq!(a[2], Value::Text("hi".into()));
         assert_eq!(a[4], Value::Bytes(vec![2; 16]));
-        let plain = value::decode(&request_of(0, None, "x", None)).unwrap();
+        let plain = value::decode(&request_of(0, None, "x", None, Vec::new())).unwrap();
         let a = arr(&plain, 5).unwrap();
         assert_eq!((&a[1], &a[4]), (&Value::Null, &Value::Null));
+    }
+
+    #[test]
+    fn a_reply_carries_its_previews_as_the_sixth_element() {
+        use crate::features::preview::LinkPreview;
+        let p = LinkPreview {
+            url: "https://a.example.com/".into(),
+            title: "t".into(),
+            description: "d".into(),
+            image: None,
+        };
+        let r = value::decode(&request_of(
+            0,
+            Some(MessageId([1; 16])),
+            "hi",
+            None,
+            vec![p],
+        ))
+        .unwrap();
+        let a = arr(&r, 6).unwrap();
+        assert!(matches!(&a[5], Value::Array(v) if v.len() == 1));
     }
 
     /// Two clients in one process: one's settling never drops the other's pending sends.

@@ -271,6 +271,8 @@ pub struct Dialog {
     description: Option<AnyElement>,
     body: Option<AnyElement>,
     footer: Vec<AnyElement>,
+    /// Controls at the footer's left, before the spacer (the share dialog's quality button).
+    footer_lead: Vec<AnyElement>,
     close_label: SharedString,
     show_default_close: bool,
     can_close: bool,
@@ -278,8 +280,10 @@ pub struct Dialog {
     close_handle: Option<FocusHandle>,
     on_close: Option<CloseHandler>,
     on_backdrop: Option<CloseHandler>,
+    /// The dialog's default action, pressed by Enter anywhere inside that no control took.
+    on_enter: Option<CloseHandler>,
     /// A wider form dialog's own width (`min(width, 100vw - 24px)`), as a component's CSS widens `.d-dialog` (the
-    /// screen-share picker's 680px).
+    /// screen-share picker's 700px).
     wide: Option<f32>,
     /// The heading column's least height (`.d-poll-dialog .d-dialog__heading { min-height: 28px }`), its title centred in it.
     heading_min: Option<f32>,
@@ -305,6 +309,7 @@ impl Dialog {
             description: None,
             body: None,
             footer: Vec::new(),
+            footer_lead: Vec::new(),
             close_label: close_label.into(),
             show_default_close: true,
             can_close: true,
@@ -312,6 +317,7 @@ impl Dialog {
             close_handle: None,
             on_close: None,
             on_backdrop: None,
+            on_enter: None,
             wide: None,
             heading_min: None,
             a11y_description: None,
@@ -383,6 +389,12 @@ impl Dialog {
         self
     }
 
+    /// A control at the footer's left, before the spacer: it stays left while the close button and the action stay right.
+    pub fn footer_lead(mut self, lead: impl IntoElement) -> Self {
+        self.footer_lead.push(lead.into_any_element());
+        self
+    }
+
     /// False when the caller draws its own close control.
     pub fn show_default_close(mut self, show: bool) -> Self {
         self.show_default_close = show;
@@ -412,6 +424,13 @@ impl Dialog {
     }
 
     /// A distinct handler for abandoning the dialog by its scrim instead of choosing Cancel.
+    /// The default action: Enter pressed anywhere in the dialog runs it, unless the focused control took the key (a
+    /// button presses itself; its Enter does not reach here).
+    pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_enter = Some(Rc::new(handler));
+        self
+    }
+
     pub fn on_backdrop(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_backdrop = Some(Rc::new(handler));
         self
@@ -556,11 +575,21 @@ impl RenderOnce for Dialog {
                 .border_t_1()
                 .border_color(color::HAIRLINE)
         };
+        if !self.footer_lead.is_empty() {
+            footer = footer
+                .children(self.footer_lead)
+                .child(div().flex_1().min_w_0());
+        }
         if self.show_default_close {
             let on_close = on_close.clone();
             footer = footer.child(
                 div()
                     .debug_selector(|| "dialog-close-button".to_owned())
+                    .on_key_down(|event, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(
                         Button::new((self.id.clone(), "close-button"), self.close_label)
                             .variant(ButtonVariant::Ghost)
@@ -585,8 +614,19 @@ impl RenderOnce for Dialog {
         if let Some(text) = self.a11y_description.clone() {
             panel_el = panel_el.aria_description(text);
         }
+        let on_enter = self.on_enter.clone();
         let mut panel_el = panel_el
             .track_focus(&panel)
+            .on_key_down(move |event, window, cx| {
+                let m = &event.keystroke.modifiers;
+                if event.keystroke.key == "enter"
+                    && !(m.alt || m.control || m.platform || m.shift)
+                    && let Some(f) = &on_enter
+                {
+                    cx.stop_propagation();
+                    f(window, cx);
+                }
+            })
             .key_context(OVERLAY_CONTEXT)
             .flex()
             .flex_col()
@@ -716,6 +756,43 @@ mod tests {
             let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
             assert_eq!(f32::from(panel.origin.y), top_offset(800.0), "{kind:?}");
         }
+    }
+
+    /// A footer's lead sits at its left, before the close button and the action, which stay at the right.
+    #[gpui::test]
+    fn a_footer_lead_sits_left_of_the_buttons(cx: &mut gpui::TestAppContext) {
+        let vcx = shown(cx, || {
+            Dialog::new("d", "Share", "Close")
+                .body(div().h(px(40.0)))
+                .footer_lead(
+                    div()
+                        .id("lead")
+                        .debug_selector(|| "lead".to_owned())
+                        .h(px(32.0))
+                        .w(px(90.0)),
+                )
+                .footer(
+                    div()
+                        .id("act")
+                        .debug_selector(|| "act".to_owned())
+                        .h(px(32.0))
+                        .w(px(60.0)),
+                )
+                .into_any_element()
+        });
+        let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
+        let lead = vcx.debug_bounds("lead").expect("the lead");
+        let close = vcx.debug_bounds("dialog-close-button").expect("close");
+        let act = vcx.debug_bounds("act").expect("the action");
+        assert!(lead.right() <= close.left(), "the lead is left of Close");
+        assert!(
+            f32::from(lead.left() - panel.left()) <= 18.0,
+            "the lead starts at the footer's left padding"
+        );
+        assert!(
+            f32::from(panel.right() - act.right()) <= 18.0,
+            "the action stays at the right"
+        );
     }
 
     /// A body taller than the window scrolls between a fixed head and a fixed footer: the footer's button stays inside the

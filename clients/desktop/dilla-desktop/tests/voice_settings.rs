@@ -989,6 +989,69 @@ fn the_overlay_choices_are_kept_in_the_device_prefs(cx: &mut gpui::TestAppContex
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The threshold slider's value as the accessibility tree holds it, drawn now.
+fn threshold_value(cx: &mut gpui::VisualTestContext) -> Option<f64> {
+    cx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on")
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Sensitivity threshold"))
+            .and_then(|(_, n)| n.numeric_value())
+    })
+}
+
+/// Live bug (alpha.41, Linux): with automatic sensitivity off, dragging the threshold line sets the input sensitivity. A
+/// press on the meter, a drag with the button held and the release store the dB under the pointer, and the line is drawn
+/// there (the slider's value), as a press and drag on the output volume set it.
+#[gpui::test]
+fn dragging_the_threshold_line_sets_the_sensitivity(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    section.update(cx, |s, cx| s.set(Setting::SensitivityAuto(false), cx));
+    cx.run_until_parked();
+    let stored = |cx: &mut gpui::VisualTestContext| {
+        section.read_with(cx, |s, _| s.local.values.sensitivity_db)
+    };
+    assert_eq!(stored(cx), -50, "the default line");
+    let meter = cx.debug_bounds("voice-threshold").expect("the meter");
+    // The meter's own box is the tracked box less its scale; its segments are 28px under 6px of padding.
+    let y = meter.top() + px(20.0);
+    let at = |frac: f32| point(meter.left() + meter.size.width * frac, y);
+    cx.simulate_mouse_down(at(0.3), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(at(0.5), Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(at(0.78), Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at(0.78), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let db = stored(cx);
+    assert!(
+        (-24..=-20).contains(&db),
+        "released 78 % along: about -22 dB, stored {db}"
+    );
+    assert_eq!(
+        threshold_value(cx),
+        Some(f64::from(db)),
+        "the line is drawn at {db}"
+    );
+
+    // A second drag, down to the left, moves it again.
+    cx.simulate_mouse_down(at(0.78), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(0.4), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(at(0.4), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let again = stored(cx);
+    assert!((-62..=-58).contains(&again), "a second drag: {again}");
+}
+
 /// A sound server's description can be long: its row keeps the whole text as its name and is drawn no wider than any
 /// other row of the list, the text cut inside. Task 4 review M1: the text's own box is pinned too, with a name longer
 /// than the list is wide.

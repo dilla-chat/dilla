@@ -631,6 +631,7 @@ async fn a_join_that_lands_after_its_cancel_is_left() {
             livekit_url: String::new(),
             token: Zeroizing::new(String::new()),
             ice_servers: vec![],
+            max_share_bitrate_bps: None,
         },
     };
     let leaving = {

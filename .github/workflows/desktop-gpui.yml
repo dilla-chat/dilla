@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 env:
   TIER: ${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}
-  GPUI_CRATES: -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
+  GPUI_CRATES: -p dilla-client -p dilla-emoji -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
   # The test binaries of five crates (libwebrtc, GPUI, wasmtime), each linked whole, with debug info filled the Linux and
   # macOS runners' disks ("No space left on device" in cargo test, errno 28 in ld). A panic still names its location.
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -573,6 +573,7 @@ jobs:
           cargo test -p dilla-client --test ring --locked -- --ignored
           cargo test -p dilla-client --test soundboard --locked -- --ignored
           cargo test -p dilla-client --test avatars --locked -- --ignored
+          cargo test -p dilla-client --test emoji --locked -- --ignored
       - name: Run the ignored tests (Linux, Bot)
         if: matrix.shard == 'bot' && !cancelled()
         shell: bash
@@ -591,7 +592,9 @@ jobs:
           export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"
           cargo test -p dilla-parity --locked -- --ignored
           cargo test -p dilla-desktop --features automation --locked --test members
-          cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_
+          cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_ --skip a_60_fps_share_reaches_the_viewer_at_60_fps --skip a_30_fps_share_reaches_the_viewer_at_30_fps
+          # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): measured one at a time, not beside the other ignored tests.
+          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps a_30_fps_share_reaches_the_viewer_at_30_fps
           cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_
           cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored
           cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored

@@ -33,6 +33,7 @@ pub struct Segmented {
     value: SharedString,
     disabled: bool,
     tall: bool,
+    stretch: bool,
     on_change: Option<PickHandler>,
     /// An extra child of each option, by its value (the app's automation probe; the ui crate has none of its own).
     option_child: Option<OptionChild>,
@@ -61,6 +62,7 @@ impl Segmented {
             value: value.into(),
             disabled: false,
             tall: false,
+            stretch: false,
             on_change: None,
             option_child: None,
             label: None,
@@ -88,6 +90,13 @@ impl Segmented {
     /// The Voice page's input mode (`.d-voice-settings__mode .d-segmented__option`): 28px options, 12px across.
     pub fn tall(mut self, tall: bool) -> Self {
         self.tall = tall;
+        self
+    }
+
+    /// The share flow's quality rows (share.html, share-stop.html): the group fills its row and its options share it,
+    /// one width each (`flex: 1`), 2px apart, each label centred.
+    pub fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
         self
     }
 
@@ -120,7 +129,8 @@ impl RenderOnce for Segmented {
             .bg(color::SURFACE_2)
             .border_1()
             .border_color(color::CONTROL_EDGE_FIELD)
-            .rounded(radius::SEG);
+            .rounded(radius::SEG)
+            .when(self.stretch, |g| g.w_full().gap(px(2.0)));
         group = group.on_key_down(move |event, window, cx| {
             let Some(from) = group_handles.iter().position(|h| h.is_focused(window)) else {
                 return;
@@ -160,9 +170,20 @@ impl RenderOnce for Segmented {
                 .track_focus(&handles[i].clone().tab_stop(i == stop))
                 .flex()
                 .items_center()
+                // A zero basis in px: GPUI's `flex_1` basis is 0%, which Taffy sizes from the content in a row it measures.
+                .when(self.stretch, |o| {
+                    o.flex_1().flex_basis(px(0.0)).justify_center()
+                })
                 .min_w(px(24.0))
                 .min_h(px(if self.tall { 28.0 } else { 26.0 }))
-                .px(px(if self.tall { 12.0 } else { 10.0 }))
+                // A stretched option is a button with no padding of its own (share.html), the UA's 6px across.
+                .px(px(if self.stretch {
+                    6.0
+                } else if self.tall {
+                    12.0
+                } else {
+                    10.0
+                }))
                 // The web's label sits one pixel above the box's middle (the font's ascent rounds up in the browser, the
                 // frame in `parity/references/linux/native/user-settings-appearance-b-2x.png`, the native golden of the frame the web drew): 3px above and 5px below keeps the
                 // 26px box and lifts the label.

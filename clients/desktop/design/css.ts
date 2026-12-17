@@ -26,6 +26,7 @@ function structuralDecls(): string {
     ...Object.entries(s.opacity).map(([k, v]) => `  --opacity-${k}: ${v};`),
     ...Object.entries(s.shadow).map(([k, v]) => `  --shadow-${k.replace(/^s(\d)$/, "$1")}: ${v};`),
     ...Object.entries(s.layout).map(([k, v]) => `  --${kebab(k)}: ${v};`),
+    ...Object.entries(s.emoji).map(([k, v]) => `  --emoji-${kebab(k)}: ${v};`),
     `  --focus-ring: ${s.focusRing};`,
     ...Object.entries(s.motion).map(([k, v]) => (k === 'easeOut' ? `  --ease-out: ${v};` : `  --duration-${kebab(k)}: ${v};`)),
   ];

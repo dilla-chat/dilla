@@ -122,11 +122,19 @@ pub enum IconName {
     Bug,
     Wind,
     Disc,
+    PawPrint,
+    Utensils,
+    Plane,
+    Lightbulb,
+    Shapes,
+    Flag,
+    SlidersHorizontal,
+    CircleCheck,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 116] = [
+    pub const ALL: [IconName; 124] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -243,6 +251,14 @@ impl IconName {
         IconName::Bug,
         IconName::Wind,
         IconName::Disc,
+        IconName::PawPrint,
+        IconName::Utensils,
+        IconName::Plane,
+        IconName::Lightbulb,
+        IconName::Shapes,
+        IconName::Flag,
+        IconName::SlidersHorizontal,
+        IconName::CircleCheck,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -364,6 +380,14 @@ impl IconName {
             IconName::Bug => "bug",
             IconName::Wind => "wind",
             IconName::Disc => "disc",
+            IconName::PawPrint => "paw-print",
+            IconName::Utensils => "utensils",
+            IconName::Plane => "plane",
+            IconName::Lightbulb => "lightbulb",
+            IconName::Shapes => "shapes",
+            IconName::Flag => "flag",
+            IconName::SlidersHorizontal => "sliders-horizontal",
+            IconName::CircleCheck => "circle-check",
         }
     }
 
@@ -486,6 +510,14 @@ impl IconName {
             IconName::Bug => "icons/bug.svg",
             IconName::Wind => "icons/wind.svg",
             IconName::Disc => "icons/disc.svg",
+            IconName::PawPrint => "icons/paw-print.svg",
+            IconName::Utensils => "icons/utensils.svg",
+            IconName::Plane => "icons/plane.svg",
+            IconName::Lightbulb => "icons/lightbulb.svg",
+            IconName::Shapes => "icons/shapes.svg",
+            IconName::Flag => "icons/flag.svg",
+            IconName::SlidersHorizontal => "icons/sliders-horizontal.svg",
+            IconName::CircleCheck => "icons/circle-check.svg",
         }
     }
 
@@ -608,6 +640,14 @@ impl IconName {
             IconName::Bug => include_bytes!("../assets/icons/bug.svg"),
             IconName::Wind => include_bytes!("../assets/icons/wind.svg"),
             IconName::Disc => include_bytes!("../assets/icons/disc.svg"),
+            IconName::PawPrint => include_bytes!("../assets/icons/paw-print.svg"),
+            IconName::Utensils => include_bytes!("../assets/icons/utensils.svg"),
+            IconName::Plane => include_bytes!("../assets/icons/plane.svg"),
+            IconName::Lightbulb => include_bytes!("../assets/icons/lightbulb.svg"),
+            IconName::Shapes => include_bytes!("../assets/icons/shapes.svg"),
+            IconName::Flag => include_bytes!("../assets/icons/flag.svg"),
+            IconName::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
+            IconName::CircleCheck => include_bytes!("../assets/icons/circle-check.svg"),
         }
     }
 }

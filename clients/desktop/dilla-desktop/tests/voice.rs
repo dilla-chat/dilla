@@ -875,6 +875,8 @@ fn the_own_screen_tile_shows_the_local_share(cx: &mut TestAppContext) {
         ..sent_frame(64, 36, 1)
     };
     area(cx, |ui| {
+        // The share runs at the default quality, 1080p.
+        ui.set_test_own_setting(dilla_media::ShareOptions::default());
         ui.set_test_local_videos(
             [(dilla_media::ShareKind::Screen, scaled)]
                 .into_iter()
@@ -894,9 +896,11 @@ fn the_own_screen_tile_shows_the_local_share(cx: &mut TestAppContext) {
         "the image is the self-view frame's size"
     );
     assert_eq!(
-        area(cx, |ui| ui.stat_height_for_tests(&key)),
+        cx.update(|window, cx| voice::share_badge(voice::wid(window), &key, cx))
+            .and_then(|b| b.setting)
+            .map(|q| q.height),
         Some(1080),
-        "the tile's stat says the height that is sent, not the scaled one"
+        "the tile's badge says the height that is sent, not the scaled one"
     );
 
     // The share stops: the state no longer shares and the tap holds nothing.
@@ -959,6 +963,65 @@ fn the_own_camera_tile_shows_the_local_camera_mirrored(cx: &mut TestAppContext) 
     assert!(
         cx.debug_bounds(selector(format!("voice-tile-{own}-media")))
             .is_none()
+    );
+}
+
+/// Smooth video Task 2: a remote frame repaints the stage when it lands, with no timer moving: 30 frames at 30 fps are
+/// 30 draws, and frames that land before the next draw are drawn once (at most one repaint per display frame). The
+/// window's voice state is never synced for a frame.
+#[gpui::test]
+fn a_frame_repaints_its_video_when_it_lands(cx: &mut TestAppContext) {
+    let cx = host(cx, state(2));
+    let key = dilla_media::StreamKey {
+        device: DeviceId([101; 16]).hex(),
+        kind: dilla_media::ShareKind::Camera,
+    };
+    let put = |cx: &mut VisualTestContext, n: u64| {
+        area(cx, |ui| {
+            ui.set_test_videos([(key.clone(), sent_frame(8, 2, n))].into_iter().collect())
+        });
+    };
+    let drawn = |cx: &mut VisualTestContext| area(cx, |ui| ui.video_draws_for_tests());
+    let shown_frames = |cx: &mut VisualTestContext| area(cx, |ui| ui.drawn_frames_for_tests(&key));
+    let before = drawn(cx);
+    for n in 1..=30 {
+        put(cx, n);
+        cx.run_until_parked();
+        assert_eq!(
+            shown_frames(cx),
+            Some(n),
+            "frame {n} is drawn when it lands"
+        );
+    }
+    assert_eq!(drawn(cx) - before, 30, "one draw per frame, no timer");
+    // Three frames inside one display frame: one draw, of the newest.
+    let before = drawn(cx);
+    for n in 31..=33 {
+        put(cx, n);
+    }
+    cx.run_until_parked();
+    assert_eq!(drawn(cx) - before, 1, "coalesced to one draw");
+    assert_eq!(shown_frames(cx), Some(33));
+}
+
+/// Smooth video Task 2: the image a tile draws is the one built for its frame off the UI thread, shared, not copied
+/// again when it is drawn.
+#[gpui::test]
+fn a_frame_reaches_the_image_without_a_copy(cx: &mut TestAppContext) {
+    let cx = host(cx, state(2));
+    let key = dilla_media::StreamKey {
+        device: DeviceId([101; 16]).hex(),
+        kind: dilla_media::ShareKind::Screen,
+    };
+    area(cx, |ui| {
+        ui.set_test_videos([(key.clone(), sent_frame(8, 2, 1))].into_iter().collect())
+    });
+    cx.run_until_parked();
+    let built = area(cx, |ui| ui.built_image_for_tests(&key)).expect("built for its frame");
+    let drawn = area(cx, |ui| ui.frame_image_for_tests(&key)).expect("drawn");
+    assert!(
+        Arc::ptr_eq(&built, &drawn),
+        "the drawn image is the built one: no copy on the UI thread"
     );
 }
 
@@ -1118,8 +1181,8 @@ fn add_sound_stays_on_a_narrow_own_share_tile(cx: &mut TestAppContext) {
     );
 }
 
-/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens the application chooser
-/// without choosing the tile.
+/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens "Your share" (share
+/// flow: its sound pills) without choosing the tile.
 #[gpui::test]
 fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
     let mut s = (*state(2)).clone();
@@ -1127,7 +1190,7 @@ fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
     let cx = host(cx, Arc::new(s));
     cx.update(|window, _| window.activate_window());
     redraw(cx);
-    let (tile_add, _) = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
+    let tile_add = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
     let stage = stage_focus(cx);
     cx.update(|window, cx| stage.focus(window, cx));
     let mut reached = false;
@@ -1150,10 +1213,10 @@ fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
         keystroke: gpui::Keystroke::parse("enter").expect("a key"),
     });
     cx.run_until_parked();
-    let id = cx.update(|window, _| voice::wid(window));
-    assert!(
-        cx.update(|_, cx| dilla_desktop::screens::share_picker::apps::is_open(id, cx)),
-        "Enter opens the application chooser"
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "Enter opens Your share, where the sound is chosen"
     );
     assert_eq!(
         area(cx, |ui| ui.focused.clone()),
@@ -2296,79 +2359,534 @@ fn leaving_resets_the_stage(cx: &mut TestAppContext) {
     assert!(!voice::joined(&area(cx, |ui| ui.state.clone()), VOICE));
 }
 
-/// The stream-quality menu opens over the controls with the share options (1080p at 30 by default) and draws.
-#[gpui::test]
-fn the_quality_menu_draws_the_share_options(cx: &mut TestAppContext) {
-    let cx = host(cx, state(2));
-    area(cx, |ui| {
-        assert_eq!(ui.share_options, dilla_media::ShareOptions::default());
-        ui.share_menu = true;
-    });
-    cx.update(|_, cx| cx.refresh_windows());
-    cx.run_until_parked();
-    assert_eq!(voice::frame_stat(1080, 30), "1080p · 30 fps");
+// ---- Share flow Task 4: the call bar's share control and "Your share" -------------------------------------------------
+
+/// `state(2)` with this device sharing its screen.
+fn sharing_state() -> Arc<AppState> {
+    let mut s = (*state(2)).clone();
+    s.voice.share.screen = true;
+    Arc::new(s)
 }
 
-/// KDE share picker plan, Task 2 (the old client's VoiceToolbar popover): the share panel opens at the Share button, its
-/// right edge on the button's and its foot 10px over it, not centred on the stage. Before a share it asks no sound
-/// question (the picker's window brings its sound, D21; the portal's pick reopens the panel with the row); while sharing,
-/// the sound row is there wherever application audio is.
+/// A wide window (the bar's words show) in a call that shares its screen, with a recording media session.
+fn sharing_host(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    // The panel's grow runs at once (its buttons take presses only once it is open).
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let cx = host(cx, sharing_state());
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        voice::set_test_session(
+            voice::wid(window),
+            Rc::new(voice::session::MediaSession::recording()),
+            cx,
+        );
+    });
+    redraw(cx);
+    redraw(cx);
+    cx
+}
+
+/// The name of the focused node of a fresh frame.
+fn a11y_focused(cx: &mut VisualTestContext) -> Option<String> {
+    a11y_nodes(cx)
+        .into_iter()
+        .find(|(_, _, focused)| *focused)
+        .map(|(n, _, _)| n)
+}
+
+/// Whether the recording session was sent the screen share's stop since the last look.
+fn stopped_screen(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        voice::session_of(voice::wid(window), cx)
+            .expect("a media session")
+            .sent()
+            .iter()
+            .any(|c| {
+                matches!(
+                    c,
+                    voice::session::Command::Share(dilla_media::ShareKind::Screen, false, ..)
+                )
+            })
+    })
+}
+
+/// A key that changes nothing, so the last input was the keyboard (focus is then visible).
+fn keyboard_input(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("f24").expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+}
+
+/// Share flow (While sharing): the label part reads "Sharing {name}"; under the pointer, and with keyboard focus, it
+/// turns red and reads "Stop sharing" without changing its width. Its name is always "Stop sharing {name}".
+#[gpui::test]
+fn the_bar_label_reads_stop_under_the_pointer_and_with_focus_and_keeps_its_width(
+    cx: &mut TestAppContext,
+) {
+    let cx = sharing_host(cx);
+    area(cx, |ui| ui.share_name = Some("Firefox".into()));
+    redraw(cx);
+    let at_rest = cx.debug_bounds("voice-share").expect("the label part");
+    assert!(cx.debug_bounds("voice-share-sharing").is_some());
+    assert!(cx.debug_bounds("voice-share-stop").is_none());
+    assert!(
+        at_rest.size.width >= gpui::px(164.0),
+        "at least 164px wide: {at_rest:?}"
+    );
+    // Under the pointer.
+    cx.simulate_mouse_move(at_rest.center(), None, gpui::Modifiers::none());
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("voice-share-stop").is_some(),
+        "red under the pointer"
+    );
+    assert_eq!(
+        cx.debug_bounds("voice-share"),
+        Some(at_rest),
+        "the same width"
+    );
+    assert!(!stopped_screen(cx), "pointing stops nothing");
+    // Away.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(5.0), gpui::px(5.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    redraw(cx);
+    assert!(cx.debug_bounds("voice-share-stop").is_none());
+    // With keyboard focus.
+    let (label, _) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    cx.update(|window, cx| label.focus(window, cx));
+    keyboard_input(cx);
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("voice-share-stop").is_some(),
+        "red with focus"
+    );
+    assert_eq!(
+        cx.debug_bounds("voice-share"),
+        Some(at_rest),
+        "the same width"
+    );
+    let names = a11y_nodes(cx);
+    assert!(
+        names.iter().any(|(n, _, _)| n == "Stop sharing Firefox"),
+        "its name: {names:?}"
+    );
+}
+
+/// One press on the label stops the share, opens nothing and says "Stopped sharing {name}".
+#[gpui::test]
+fn one_press_on_the_bar_label_stops_the_share_in_the_bar(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    area(cx, |ui| ui.share_name = Some("Firefox".into()));
+    redraw(cx);
+    let id = cx.update(|window, _| voice::wid(window));
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    cx.simulate_click(label.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(stopped_screen(cx));
+    assert_eq!(area(cx, |ui| ui.your_share), None, "no popover");
+    assert_eq!(
+        toast_in_vcx(cx, id).as_deref(),
+        Some("Stopped sharing Firefox")
+    );
+}
+
+/// Fix round 1 (M6): a press that starts on the label and is let go outside it stops nothing.
+#[gpui::test]
+fn a_press_let_go_outside_the_bar_label_stops_nothing(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    cx.simulate_mouse_down(
+        label.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    let away = gpui::point(label.center().x, label.top() - gpui::px(80.0));
+    cx.simulate_mouse_move(away, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!stopped_screen(cx), "nothing stopped");
+}
+
+/// Fix round 1 (I1): the arrow sits 1px after the label and overlaps none of it: a press 1-2px inside its left edge
+/// opens "Your share", stops nothing, and the label does not turn red under the pointer there.
+#[gpui::test]
+fn a_press_on_the_arrows_left_edge_never_stops_the_share(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    // The arrow's box holds its 1px margin: the arrow itself starts 1px after the label, 30px wide.
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    assert_eq!(arrow.left(), label.right(), "{label:?} {arrow:?}");
+    assert_eq!(arrow.size.width, gpui::px(31.0), "1px and 30px: {arrow:?}");
+    let edge = arrow.left() + gpui::px(1.0);
+    for inset in [1.0, 2.0] {
+        let at = gpui::point(edge + gpui::px(inset), arrow.center().y);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(
+            cx.debug_bounds("voice-share-stop").is_none(),
+            "{inset}px in: the label is not red"
+        );
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+        assert!(!stopped_screen(cx), "{inset}px in: nothing stopped");
+        assert_eq!(
+            area(cx, |ui| ui.your_share),
+            Some(voice::YourShareAt::Bar),
+            "{inset}px in: Your share opens"
+        );
+        area(cx, |ui| ui.your_share = None);
+        redraw(cx);
+    }
+}
+
+/// Final fixes D17: with "Your share" open, its ring lies over the label's right edge but takes no press: a click there
+/// is the label's (it stops the share), and a click on the arrow still toggles "Your share".
+#[gpui::test]
+fn the_your_share_ring_takes_no_press(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "open"
+    );
+    let label = cx.debug_bounds("voice-share").expect("the label part");
+    // The ring reaches 3.5px left of the arrow's box: 1.5px inside the label's right edge is under it.
+    let at = gpui::point(label.right() - gpui::px(1.5), label.center().y);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    redraw(cx);
+    assert!(
+        stopped_screen(cx),
+        "the press under the ring reached the label"
+    );
+}
+
+/// Fix round 1 (M4): with "Your share" open, a press on the tile's Add sound is no press outside: it stays open
+/// through the press (no close and open again).
+#[gpui::test]
+fn add_sound_keeps_your_share_open_through_its_press(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let add = cx
+        .debug_bounds("voice-tile-add-sound")
+        .expect("Add sound on the own share tile");
+    cx.simulate_mouse_down(
+        add.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Bar),
+        "open through the press"
+    );
+    cx.simulate_mouse_up(
+        add.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+}
+
+/// Fix round 1 (M6): a click on "Your share"'s Stop sharing stops the share and closes it.
+#[gpui::test]
+fn a_click_on_your_shares_stop_button_stops(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let stop = cx
+        .debug_bounds("voice-share-stop-all")
+        .expect("Stop sharing");
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert!(stopped_screen(cx));
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+}
+
+/// Fix round 1 (I2): the share ends (here the system stopped it) while the focus is inside "Your share": the focus goes
+/// to the bar's label, which reads Share again, not nowhere.
+#[gpui::test]
+fn focus_in_your_share_goes_to_the_label_when_the_share_ends(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let (label, _) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(a11y_focused(cx).as_deref(), Some("Change"), "inside");
+    cx.update(|window, cx| voice::sync(voice::wid(window), state(2), None, cx));
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| label.is_focused(window)),
+        "the focus is on the label"
+    );
+}
+
+/// The bar's Share control with the share dialog drawn over it, as the shell draws its overlays.
+struct PickerOverHost;
+
+impl Render for PickerOverHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ch = channel();
+        div()
+            .size_full()
+            .flex()
+            .children(voice::stage(&ch, window, cx))
+            .children(dilla_desktop::screens::share_picker::overlay(window, cx))
+    }
+}
+
+/// Fix round 1 (review ⚠ a): Change gives the share dialog the focus (not the arrow, which "Your share" would give it
+/// back to), and the dialog's Cancel gives it back to the arrow.
+#[gpui::test]
+fn change_gives_the_dialog_the_focus_and_cancel_returns_it_to_the_arrow(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::share_picker;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(dilla_desktop::install);
+    // Nothing of this machine is read: the system-picks form lists no sources, and no application plays.
+    cx.update(|cx| {
+        share_picker::set_portal(true, cx);
+        share_picker::apps::set_lister(Arc::new(|| Ok(Vec::new())), cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| PickerOverHost);
+    cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let id = voice::wid(window);
+        voice::sync(id, sharing_state(), None, cx);
+        voice::set_test_session(id, Rc::new(voice::session::MediaSession::recording()), cx);
+    });
+    redraw(cx);
+    redraw(cx);
+    let id = cx.update(|window, _| voice::wid(window));
+    let (_, arrow) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    let at = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    redraw(cx);
+    let change = cx.debug_bounds("voice-share-change").expect("Change");
+    cx.simulate_click(change.center(), gpui::Modifiers::none());
+    redraw(cx);
+    redraw(cx);
+    assert!(cx.read(|cx| share_picker::is_open(id, cx)), "the dialog");
+    assert!(
+        !cx.update(|window, _| arrow.is_focused(window)),
+        "the dialog has the focus, not the arrow"
+    );
+    assert!(
+        cx.update(|window, cx| window.focused(cx).is_some()),
+        "somewhere in the dialog"
+    );
+    cx.update(|_, cx| share_picker::cancel(id, cx));
+    redraw(cx);
+    redraw(cx);
+    assert!(
+        cx.update(|window, _| arrow.is_focused(window)),
+        "Cancel gives it back to the arrow"
+    );
+    assert!(!stopped_screen(cx), "the share goes on");
+}
+
+/// The arrow opens "Your share" (320px, above the control with its right edge on the control's) and reports pressed
+/// while it is open; a second press closes it.
+#[gpui::test]
+fn the_arrow_opens_your_share_and_is_pressed_while_open(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+    let panel = cx.debug_bounds("voice-share-menu").expect("Your share");
+    let control = cx.debug_bounds("voice-share-anchor").expect("the control");
+    assert_eq!(panel.size.width, gpui::px(320.0));
+    assert!(
+        (panel.right() - control.right()).abs() < gpui::px(1.0),
+        "right edges: {panel:?} {control:?}"
+    );
+    assert!(panel.bottom() <= control.top(), "above the control");
+    for part in [
+        "voice-share-thumb",
+        "voice-share-change",
+        "voice-share-sound",
+        "voice-share-resolution",
+        "voice-share-fps",
+        "voice-share-stop-all",
+    ] {
+        assert!(cx.debug_bounds(part).is_some(), "{part}");
+    }
+    assert_eq!(
+        toggled_of(cx, "Your share"),
+        Some(gpui::accesskit::Toggled::True),
+        "the arrow is pressed"
+    );
+    assert!(!stopped_screen(cx));
+    let arrow = cx.debug_bounds("voice-share-quality").expect("the arrow");
+    cx.simulate_click(arrow.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        None,
+        "a second press closes it"
+    );
+    assert!(cx.debug_bounds("voice-share-menu").is_none());
+}
+
+/// The voice panel's share button, while sharing, opens "Your share" above the panel and never stops the share (an icon
+/// alone cannot say "stop"); a second press closes it.
+#[gpui::test]
+fn the_panel_share_button_opens_your_share_and_does_not_stop(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    let button = cx
+        .debug_bounds("voice-dock-share")
+        .expect("the panel's button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert!(!stopped_screen(cx), "the share goes on");
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Panel)
+    );
+    let panel = cx.debug_bounds("voice-share-menu").expect("Your share");
+    // It hangs from the panel's button: its right edge on the button's, kept 12px inside the window's left edge. (Above
+    // it in the shell, where the panel is the sidebar's foot; this host's panel is at the window's top, so it is kept
+    // inside the window under it.)
+    let right = button.right().max(gpui::px(12.0 + 320.0));
+    assert!(
+        (panel.right() - right).abs() < gpui::px(1.0),
+        "hung from the button: {panel:?} {button:?}"
+    );
+    assert!(cx.debug_bounds("voice-share-stop-all").is_some());
+    // A second press closes it (pressed through the button's own handler: here the popover lies over the button).
+    cx.update(voice::press_dock_share);
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(!stopped_screen(cx));
+}
+
+/// "Your share" is a dialog: it takes the focus as it opens, Escape closes it, and the focus goes back to the control
+/// that opened it (the bar's arrow, the panel's button).
+#[gpui::test]
+fn your_share_returns_focus_to_its_opener(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    // From the bar's arrow, by the keyboard.
+    let (_, arrow) = area(cx, |ui| ui.share_bar_focus().expect("the bar drew"));
+    cx.update(|window, cx| arrow.focus(window, cx));
+    redraw(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+    });
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), Some(voice::YourShareAt::Bar));
+    assert!(
+        !cx.update(|window, _| arrow.is_focused(window)),
+        "the focus went into Your share"
+    );
+    assert_eq!(a11y_focused(cx).as_deref(), Some("Change"));
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| arrow.is_focused(window)),
+        "back on the arrow"
+    );
+    // From the panel's button.
+    let dock = area(cx, |ui| ui.dock_share_focus().expect("the panel drew"));
+    let button = cx
+        .debug_bounds("voice-dock-share")
+        .expect("the panel's button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.your_share),
+        Some(voice::YourShareAt::Panel)
+    );
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.your_share), None);
+    assert!(
+        cx.update(|window, _| dock.is_focused(window)),
+        "back on the panel's button"
+    );
+}
+
+/// "Your share" draws the share options (1080p at 30 by default) with the share's sound, its quality, Change and Stop
+/// sharing.
+#[gpui::test]
+fn the_quality_menu_draws_the_share_options(cx: &mut TestAppContext) {
+    let cx = sharing_host(cx);
+    area(cx, |ui| {
+        assert_eq!(ui.share_options, dilla_media::ShareOptions::default());
+        ui.your_share = Some(voice::YourShareAt::Bar);
+    });
+    redraw(cx);
+    redraw(cx);
+    assert!(cx.debug_bounds("voice-share-menu").is_some());
+    let names = a11y_nodes(cx);
+    for name in ["Your share", "1080p", "30 fps", "Stop sharing", "Change"] {
+        assert!(names.iter().any(|(n, _, _)| n == name), "{name}: {names:?}");
+    }
+}
+
+/// KDE share picker plan, Task 2 (the old client's VoiceToolbar popover), share flow: "Your share" hangs at the Share
+/// control, its right edge on the control's and its foot 10px over it. Before a share there is none: Share opens the
+/// dialog, and nothing asks about sound first.
 #[gpui::test]
 fn the_share_panel_opens_at_its_button_without_a_sound_question_first(cx: &mut TestAppContext) {
     let cx = host(cx, state(2));
-    area(cx, |ui| ui.share_menu = true);
-    // The first draw finds the button, the second hangs the panel on it.
+    area(cx, |ui| ui.your_share = Some(voice::YourShareAt::Bar));
     redraw(cx);
     redraw(cx);
-    let panel = cx.debug_bounds("voice-share-menu").expect("the panel");
-    let button = cx
-        .debug_bounds("voice-share-anchor")
-        .expect("the Share control");
     assert!(
-        (panel.right() - button.right()).abs() < gpui::px(1.0),
-        "right edges: panel {:?}, button {:?}",
-        panel.right(),
-        button.right()
-    );
-    assert!(
-        (button.top() - panel.bottom() - gpui::px(10.0)).abs() < gpui::px(1.0),
-        "10px over the button: panel foot {:?}, button top {:?}",
-        panel.bottom(),
-        button.top()
+        cx.debug_bounds("voice-share-menu").is_none(),
+        "no Your share before a share"
     );
     assert!(
         cx.debug_bounds("voice-share-sound").is_none(),
-        "a sound question before the pick"
+        "no sound question"
     );
-
-    let sharing = {
-        let mut s = (*state(2)).clone();
-        s.voice.share.screen = true;
-        Arc::new(s)
-    };
-    // Review m2: the share goes live and the panel opens in the same frame (the portal's pick): the quality chevron
-    // widens the Share control then, and the panel hangs from the new edge after one draw, not one frame late.
+    // The share goes live and the popover opens in the same frame: it hangs from the control's new edge (with its
+    // arrow) after one draw, not one frame late (review m2).
     cx.update(|window, cx| {
         let w = voice::wid(window);
-        voice::sync(w, sharing, None, cx);
-        voice::ui_mut(w, cx).share_menu = true;
+        voice::sync(w, sharing_state(), None, cx);
+        voice::ui_mut(w, cx).your_share = Some(voice::YourShareAt::Bar);
         window.refresh();
     });
     cx.run_until_parked();
-    let panel = cx.debug_bounds("voice-share-menu").expect("the live panel");
+    let panel = cx
+        .debug_bounds("voice-share-menu")
+        .expect("the live popover");
     let button = cx
         .debug_bounds("voice-share-anchor")
-        .expect("the Share control with its chevron");
+        .expect("the Share control with its arrow");
     assert!(
         (panel.right() - button.right()).abs() < gpui::px(1.0),
         "after one draw: panel {:?}, control {:?}",
         panel.right(),
         button.right()
     );
-    assert_eq!(
+    assert!(
+        (button.top() - panel.bottom() - gpui::px(10.0)).abs() < gpui::px(1.0),
+        "10px over the control: panel foot {:?}, control top {:?}",
+        panel.bottom(),
+        button.top()
+    );
+    assert!(
         cx.debug_bounds("voice-share-sound").is_some(),
-        dilla_media::app_audio::supported(),
-        "the live panel's sound row"
+        "its sound pills"
     );
 }
 
@@ -3098,6 +3616,8 @@ fn closing_the_window_leaves_its_call(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn leaving_from_the_dock_releases_the_call_media(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t-dock-leave");
     cx.update(dilla_desktop::install);
     // The test clock stands still, so the panel's grow would hold it at 0px and its leave would be clipped away: the
@@ -4115,6 +4635,8 @@ fn flags_of(client: &dilla_client::Client, voice: ChannelId, device: [u8; 16]) -
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn control_shift_m_and_d_show_muted_and_deafened_to_the_peer(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t28-mute-keys");
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &w.alice);
@@ -4317,6 +4839,8 @@ fn click(vcx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("p8b-menu");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
@@ -4427,6 +4951,8 @@ fn bob_with_media(w: &CallWorld) -> call_world::MediaPeer {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn move_to_moves_the_member(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -4873,6 +5399,164 @@ fn native_voice_screen_tile() {
     shoot_group(
         "voice-screen-tile",
         &[ALL_MEDIA, &["screen sam test-pattern"]].concat(),
+    );
+}
+
+// Share quality badge Task 2: one GPUI-only golden per badge state, over Sam's shared screen in the group call (the
+// setting; the setting with a lower live value; an older sharer's live value only) and over this device's own share (the
+// setting only). Their goldens were made with the share flow's screenshot task (Task 5) and looked at by eye.
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_badge_setting() {
+    shoot_group(
+        "share-badge-setting",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam 1080p60"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_badge_lower() {
+    shoot_group(
+        "share-badge-lower",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam 1080p60/720p15"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_badge_live_only() {
+    shoot_group(
+        "share-badge-live-only",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "quality sam /720p15"],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_badge_own() {
+    shoot_fixture(
+        "share-no-sound",
+        "share-badge-own",
+        &["share ada test-pattern", "quality ada 1080p60"],
+    );
+}
+
+// Share quality badge Task 3: who watches Sam's share, beside its badge (Mira and Lin: "2"), and the list of them held
+// open; and Task 2's follow-up, a lower badge on a narrow film-strip tile (Mira's share beside Sam's focused one), cut
+// at its end, with its watch count. Made as Task 2's are, with the share flow's Task 5.
+// The DM card's has no fixture yet: `voice/dm-call` holds Ada alone in the call.
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_watching_count() {
+    shoot_group(
+        "share-watching-count",
+        &[
+            ALL_MEDIA,
+            &[
+                "screen sam test-pattern",
+                "quality sam 1080p60",
+                "watching mira sam",
+                "watching lin sam",
+            ],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_watching_list() {
+    shoot_group(
+        "share-watching-list",
+        &[
+            ALL_MEDIA,
+            &[
+                "screen sam test-pattern",
+                "quality sam 1080p60",
+                "watching mira sam",
+                "watching lin sam",
+                "watching bjorn sam",
+                "watchers-open sam",
+            ],
+        ]
+        .concat(),
+    );
+}
+
+/// Fix round 1: Ada's own share tile ("Your screen") with who watches it: Mira and Lin, "2".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_watching_own() {
+    shoot_group(
+        "share-watching-own",
+        &[
+            ALL_MEDIA,
+            &[
+                "share ada test-pattern",
+                "quality ada 1080p60",
+                "watching mira ada",
+                "watching lin ada",
+            ],
+        ]
+        .concat(),
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_share_badge_strip() {
+    shoot_group(
+        "share-badge-strip",
+        &[
+            ALL_MEDIA,
+            &[
+                // Mira's share first: the newest share takes the stage, so Sam's is focused and hers goes to the strip.
+                "screen mira test-pattern",
+                "screen sam test-pattern",
+                "quality mira 1080p60/720p15",
+                "watching lin mira",
+            ],
+        ]
+        .concat(),
     );
 }
 
@@ -5465,8 +6149,8 @@ fn native_voice_share_no_sound() {
     );
 }
 
-/// Live bugs #37 (Jonas 2026-12-04): the share picker's sound row and the portal's sound pre-step over Ada's call
-/// (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
+/// Share flow: the share dialog and its system-picks form
+/// over Ada's call (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
 fn shoot_share(golden: &str, state: &str) {
     dilla_parity::screen::assert_native_screen(
         &parity_fixture("share-no-sound"),
@@ -5493,22 +6177,60 @@ macro_rules! share_shots {
 }
 
 share_shots! {
-    // A whole screen selected, nothing plays: the row offers No sound alone, and Share waits for it.
-    native_share_sound_screen_quiet => "share-sound-screen-quiet", "screen-quiet";
-    // Three applications play, nothing chosen yet.
-    native_share_sound_screen_apps => "share-sound-screen-apps", "screen-apps";
-    native_share_sound_screen_none => "share-sound-screen-none", "screen-none";
-    native_share_sound_screen_app => "share-sound-screen-app", "screen-app";
-    // A window selected: no choice needed (its own application's sound), the row offers one.
+    // Share flow (docs/design/signal/share/share.html, frames 1-3): the dialog opens on the Windows tab with nothing
+    // selected; a window selected (its own sound, Share at once); a screen selected (No sound), and with All apps chosen.
+    native_share_sound_nothing => "share-sound-nothing", "nothing";
     native_share_sound_window => "share-sound-window", "window";
-    // Many applications with long names: the toggles wrap.
-    native_share_sound_screen_long => "share-sound-screen-long", "screen-long";
-    // The portal's pre-step: with applications, with none, and while its list is read (No sound at once).
-    native_share_sound_portal_apps => "share-sound-portal-apps", "portal-apps";
-    // A choice made in the pre-step: Continue is on.
-    native_share_sound_portal_chosen => "share-sound-portal-chosen", "portal-chosen";
-    native_share_sound_portal_empty => "share-sound-portal-empty", "portal-empty";
-    native_share_sound_portal_loading => "share-sound-portal-loading", "portal-loading";
+    native_share_sound_screen => "share-sound-screen", "screen";
+    native_share_sound_screen_all_apps => "share-sound-screen-all-apps", "screen-all-apps";
+    // The quality popover, from the button at the bottom left.
+    native_share_sound_quality_open => "share-sound-quality-open", "quality-open";
+    // Where the system picks (GNOME on Wayland): sound and quality first, then Continue.
+    native_share_system_picks => "share-system-picks", "system-picks";
+}
+
+/// Share flow (docs/design/signal/share/share-stop.html, frames 2 and 4; frame 1 is `voice-share-no-sound`): Ada shares
+/// (`voice/share-no-sound`, `voice-sim share ada test-pattern`), then `prepare` points at the bar or opens Your share.
+/// The pointer is not rested before the frame.
+fn shoot_sharing(golden: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+    dilla_parity::screen::assert_native_screen_focused(
+        &parity_fixture("share-no-sound"),
+        golden,
+        |driver| {
+            let reply = driver.request("voice-sim share ada test-pattern");
+            assert_eq!(reply, "ok", "voice-sim share: {reply}");
+            driver.wait_idle();
+            prepare(driver);
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// share-stop.html frame 2: under the pointer the bar's label turns red and reads "Stop sharing", at the same width.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_bar_hover() {
+    shoot_sharing("voice-share-bar-hover", |driver| {
+        driver.hover("voice-share");
+        driver.wait_idle();
+        driver.advance(1000);
+    });
+}
+
+/// share-stop.html frame 4: the arrow beside the label opens Your share (the live picture, the sound, the quality, Stop).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_live_popover() {
+    shoot_sharing("voice-share-live-popover", |driver| {
+        driver.click("voice-share-quality");
+    });
 }
 
 /// Moves the focus with Tab (from no focus, the pointer rested) to the element the accessibility tree names `name`;
@@ -5574,14 +6296,14 @@ fn shoot_focused(golden: &str, sim: Option<&str>, name: &str) {
     .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
 }
 
-/// A clear toggle (the share picker's unpressed Valheim, with Spotify chosen beside it): a ring, no fill.
+/// A sound pill (the share picker's chosen No sound, a screen selected; the pills are one tab stop): a ring, no fill.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
 fn focus_never_fills_a_clear_button() {
-    shoot_focused("focus-ring-sound-toggle", Some("screen-app"), "Valheim");
+    shoot_focused("focus-ring-sound-toggle", Some("screen"), "No sound");
 }
 
 /// A clear icon button (the channel list's New channel) and a clear call-bar control (Camera): a ring, no fill.
@@ -6051,6 +6773,8 @@ fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
+    // The call's media wakes the window's repaint loop from its own threads.
+    cx.executor().allow_parking();
     let w = call_world("t15-chip");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
@@ -7007,4 +7731,386 @@ mod overlay_window {
         cx.update(windows::release_all);
         drop(media);
     }
+}
+
+// ---- Share quality badge Task 2: the badge on a screen share's tile ------------------------------------------------
+
+fn screen_stream(i: u8) -> dilla_media::StreamKey {
+    dilla_media::StreamKey {
+        device: DeviceId([100 + i; 16]).hex(),
+        kind: dilla_media::ShareKind::Screen,
+    }
+}
+
+fn quality(height: u16, fps: u8) -> voice::frames::ShareQuality {
+    voice::frames::ShareQuality { height, fps }
+}
+
+/// Whether the tile `id` (`voice-tile-{device}-screen`, `dm-tile-{device}-screen`) draws its badge.
+fn badge_drawn(cx: &mut VisualTestContext, id: String) -> bool {
+    cx.debug_bounds(selector(format!("{id}-badge"))).is_some()
+}
+
+fn person_name(cx: &mut VisualTestContext, i: u8) -> String {
+    area(cx, |ui| {
+        voice::name_of(&ui.state, Some(&channel()), UserId([i; 16]))
+    })
+}
+
+fn names(cx: &mut VisualTestContext) -> Vec<String> {
+    a11y_nodes(cx).into_iter().map(|(n, _, _)| n).collect()
+}
+
+/// Share quality badge Task 2: a remote share's tile shows the sharer's setting, and its accessible name says it
+/// ("{name}'s screen, 1080p 60 frames per second"); the badge itself is no node and no Tab stop.
+#[gpui::test]
+fn the_badge_is_in_the_tiles_accessible_name(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(2, &[1]));
+    let tile = format!("voice-tile-{}-screen", DeviceId([101; 16]).hex());
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1080, 60)));
+    });
+    redraw(cx);
+    assert!(badge_drawn(cx, tile), "the share's tile draws its badge");
+    let name = person_name(cx, 1);
+    let names = names(cx);
+    let want = format!("{name}’s screen, 1080p 60 frames per second");
+    assert!(names.contains(&want), "{want:?} in {names:?}");
+    assert!(
+        !names.iter().any(|n| n == "1080p60"),
+        "the badge is not a node of its own"
+    );
+}
+
+/// A camera's tile has no badge, and its name says no quality.
+#[gpui::test]
+fn a_camera_tile_has_no_badge(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(3, &[]));
+    let bob = DeviceId([102; 16]).hex();
+    let camera = dilla_media::StreamKey {
+        device: bob.clone(),
+        kind: dilla_media::ShareKind::Camera,
+    };
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(camera.clone(), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&camera, Some(quality(1080, 60)));
+    });
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-{bob}-media")))
+            .is_some(),
+        "the camera shows"
+    );
+    assert!(!badge_drawn(cx, format!("voice-tile-{bob}")), "no badge");
+    let names = names(cx);
+    assert!(
+        !names.iter().any(|n| n.contains("frames per second")),
+        "{names:?}"
+    );
+}
+
+/// The sharer's own share tile reads the chosen setting only (the height actually sent), never a live value.
+#[gpui::test]
+fn the_own_preview_shows_only_the_setting(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing_state());
+    let own = DeviceId([100; 16]).hex();
+    area(cx, |ui| {
+        ui.set_test_own_setting(dilla_media::ShareOptions {
+            fps: 60,
+            ..dilla_media::ShareOptions::default()
+        });
+        ui.set_test_local_videos(
+            [(
+                dilla_media::ShareKind::Screen,
+                dilla_media::RemoteFrame {
+                    stream_height: 1080,
+                    ..sent_frame(64, 36, 1)
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+    });
+    redraw(cx);
+    assert!(badge_drawn(cx, format!("voice-tile-{own}-screen")));
+    let badge = cx.update(|window, cx| {
+        voice::share_badge(
+            voice::wid(window),
+            &own_stream(dilla_media::ShareKind::Screen),
+            cx,
+        )
+    });
+    assert_eq!(
+        badge,
+        Some(voice::frames::ShareBadge {
+            setting: Some(quality(1080, 60)),
+            live: None,
+            lower: false,
+        })
+    );
+    let names = names(cx);
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "Your screen, 1080p 60 frames per second"),
+        "{names:?}"
+    );
+}
+
+/// Two people share at once: each tile says its own sharer's quality.
+#[gpui::test]
+fn two_sharers_show_their_own_values(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(3, &[1, 2]));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [
+                (screen_stream(1), sent_frame(8, 2, 1)),
+                (screen_stream(2), sent_frame(8, 2, 1)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1080, 60)));
+        ui.set_test_share_setting(&screen_stream(2), Some(quality(720, 30)));
+    });
+    redraw(cx);
+    let (one, two) = (person_name(cx, 1), person_name(cx, 2));
+    let names = names(cx);
+    for want in [
+        format!("{one}’s screen, 1080p 60 frames per second"),
+        format!("{two}’s screen, 720p 30 frames per second"),
+    ] {
+        assert!(names.contains(&want), "{want:?} in {names:?}");
+    }
+}
+
+/// The DM call box's share card shows the badge over its picture, and says it in its name.
+#[gpui::test]
+fn a_dm_share_card_shows_its_badge(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| DmHost);
+    cx.update(|window, cx| voice::sync(voice::wid(window), dm_state(), None, cx));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+        ui.set_test_share_setting(&screen_stream(1), Some(quality(1440, 60)));
+    });
+    redraw(cx);
+    redraw(cx);
+    assert!(badge_drawn(
+        cx,
+        format!("dm-tile-{}-screen", DeviceId([101; 16]).hex())
+    ));
+    let names = names(cx);
+    assert!(
+        names
+            .iter()
+            .any(|n| n.ends_with("’s screen, 1440p 60 frames per second")),
+        "{names:?}"
+    );
+}
+
+// ---- Share quality badge Task 3: who is watching a share ------------------------------------------------------------
+
+/// Person 1 shares a screen; the people `watchers` (by their number) watch it, each from their own device.
+fn watched_by(n: u8, watchers: &[u8]) -> Arc<AppState> {
+    let mut s = (*sharing(n, &[1])).clone();
+    for i in watchers {
+        s.voice.watching.insert(
+            DeviceId([100 + i; 16]),
+            dilla_client::state::voice::WatchedSet {
+                user: UserId([*i; 16]),
+                streams: [DeviceId([101; 16])].into_iter().collect(),
+                seq: 1,
+            },
+        );
+    }
+    Arc::new(s)
+}
+
+fn share_tile() -> String {
+    format!("voice-tile-{}-screen", DeviceId([101; 16]).hex())
+}
+
+/// A share's tile shows an eye and how many people watch it (the sharer never counts), and its accessible name says it
+/// ("{name}'s screen, 3 watching"); nobody watching shows nothing.
+#[gpui::test]
+fn the_watch_count_says_how_many_watch(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(5, &[1, 2, 3, 4]));
+    let pill = format!("{}-watching", share_tile());
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(pill.clone())).is_some(),
+        "the count shows"
+    );
+    let name = person_name(cx, 1);
+    let spoken = names(cx);
+    let want = format!("{name}’s screen, 3 watching");
+    assert!(spoken.contains(&want), "{want:?} in {spoken:?}");
+    // Nobody but the sharer: no count, and the name says none, once the count held 2 s (it changes at most once in 2 s).
+    cx.update(|window, cx| voice::sync(voice::wid(window), watched_by(5, &[1]), None, cx));
+    redraw(cx);
+    assert!(
+        cx.debug_bounds(selector(pill.clone())).is_some(),
+        "held inside 2 s"
+    );
+    cx.executor().advance_clock(voice::watching::STEADY);
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds(selector(pill)).is_none(), "hidden at 0");
+    let spoken = names(cx);
+    assert!(!spoken.iter().any(|n| n.contains("watching")), "{spoken:?}");
+}
+
+/// The count is one Tab stop: its keyboard focus lists the watchers, eight of them, then "+N more"; Escape closes it.
+#[gpui::test]
+fn the_watchers_list_shows_eight_then_more(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(12, &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+    redraw(cx);
+    let row = |i: usize| selector(format!("{}-watchers-row-{i}", share_tile()));
+    let more = selector(format!("{}-watchers-more", share_tile()));
+    assert!(cx.debug_bounds(row(0)).is_none(), "closed");
+    let focus = area(cx, |ui| {
+        ui.watch_focus(DeviceId([101; 16]))
+            .expect("the count's focus")
+    });
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(dilla_desktop_ui::components::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    redraw(cx);
+    for i in 0..8 {
+        assert!(cx.debug_bounds(row(i)).is_some(), "row {i}");
+    }
+    assert!(cx.debug_bounds(row(8)).is_none(), "eight rows at most");
+    assert!(cx.debug_bounds(more).is_some(), "+2 more");
+    press(cx, "escape");
+    redraw(cx);
+    assert!(cx.debug_bounds(row(0)).is_none(), "Escape closes it");
+}
+
+/// Fix round 1 (critical): the sharer's own share tile shows who watches it ("Your screen, 1 watching"), with its count
+/// and its Tab stop: everyone watching counts, the sharer never on their own share.
+#[gpui::test]
+fn the_sharer_s_own_tile_shows_who_watches(cx: &mut TestAppContext) {
+    let mut s = (*sharing_state()).clone();
+    s.voice.watching.insert(
+        DeviceId([101; 16]),
+        dilla_client::state::voice::WatchedSet {
+            user: UserId([1; 16]),
+            streams: [DeviceId([100; 16])].into_iter().collect(),
+            seq: 1,
+        },
+    );
+    let cx = host(cx, Arc::new(s));
+    redraw(cx);
+    let own = DeviceId([100; 16]).hex();
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-{own}-screen-watching")))
+            .is_some(),
+        "the own tile's count"
+    );
+    let spoken = names(cx);
+    assert!(
+        spoken.iter().any(|n| n == "Your screen, 1 watching"),
+        "{spoken:?}"
+    );
+    assert!(
+        area(cx, |ui| ui.watch_focus(DeviceId([100; 16]))).is_some(),
+        "its Tab stop"
+    );
+}
+
+/// Fix round 1: a DM call's share card shows its watch count over its picture, and its name says it.
+#[gpui::test]
+fn a_dm_share_card_shows_who_watches(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| DmHost);
+    let mut s = (*dm_state()).clone();
+    // Bob shares; a second device of this person's watches it: the count shows on Bob's card.
+    s.voice
+        .call
+        .roster
+        .push((UserId([2; 16]), DeviceId([102; 16]), 2));
+    s.voice.watching.insert(
+        DeviceId([102; 16]),
+        dilla_client::state::voice::WatchedSet {
+            user: UserId([2; 16]),
+            streams: [DeviceId([101; 16])].into_iter().collect(),
+            seq: 1,
+        },
+    );
+    cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(s), None, cx));
+    area(cx, |ui| {
+        ui.set_test_videos(
+            [(screen_stream(1), sent_frame(8, 2, 1))]
+                .into_iter()
+                .collect(),
+        );
+    });
+    redraw(cx);
+    redraw(cx);
+    let card = format!("dm-tile-{}-screen", DeviceId([101; 16]).hex());
+    assert!(
+        cx.debug_bounds(selector(format!("{card}-watching")))
+            .is_some(),
+        "the card's count"
+    );
+    let spoken = names(cx);
+    assert!(
+        spoken.iter().any(|n| n.ends_with("’s screen, 1 watching")),
+        "{spoken:?}"
+    );
+}
+
+/// Fix round 2 (Jonas: everyone watching counts, you included): Bob shares, Mira watches, and so do you (your window
+/// told the call it watches Bob's share): your view of Bob's tile reads "2 watching", and its list names you too.
+#[gpui::test]
+fn you_count_when_you_watch(cx: &mut TestAppContext) {
+    let cx = host(cx, watched_by(5, &[2]));
+    cx.update(|window, cx| {
+        voice::watching::set_told_for_tests(
+            voice::wid(window),
+            [DeviceId([101; 16])].into_iter().collect(),
+            cx,
+        )
+    });
+    // The count changes at most once every 2 s: shown after the hold.
+    redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(2100));
+    cx.run_until_parked();
+    redraw(cx);
+    let name = person_name(cx, 1);
+    let spoken = names(cx);
+    let want = format!("{name}’s screen, 2 watching");
+    assert!(spoken.contains(&want), "{want:?} in {spoken:?}");
+    let row = |i: usize| selector(format!("{}-watchers-row-{i}", share_tile()));
+    let focus = area(cx, |ui| {
+        ui.watch_focus(DeviceId([101; 16]))
+            .expect("the count's focus")
+    });
+    cx.simulate_keystrokes("shift");
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(dilla_desktop_ui::components::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    redraw(cx);
+    assert!(cx.debug_bounds(row(1)).is_some(), "you and Mira");
+    assert!(cx.debug_bounds(row(2)).is_none());
 }

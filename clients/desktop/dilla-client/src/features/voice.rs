@@ -56,6 +56,9 @@ pub struct MediaLink {
     pub token: Zeroizing<String>,
     /// `(urls, username, credential)`.
     pub ice_servers: Vec<(Vec<String>, String, Zeroizing<String>)>,
+    /// The instance's share cap in b/s (`CallStarted::max_share_bitrate_bps`), for the media layer's
+    /// `CallOptions::share_cap_bps`.
+    pub max_share_bitrate_bps: Option<u64>,
     /// The call group's newest epoch keys; the first is the join epoch's.
     pub epochs: watch::Receiver<Option<Arc<MediaEpoch>>>,
 }
@@ -773,6 +776,7 @@ impl Voice {
             url: joined.started.livekit_url.clone(),
             token: joined.started.token.clone(),
             ice_servers: joined.started.ice_servers.clone(),
+            max_share_bitrate_bps: joined.started.max_share_bitrate_bps,
             epochs,
         });
         let current = {
@@ -813,6 +817,8 @@ impl Voice {
                 rate_kbps: None,
                 loss_pct: None,
             };
+            // Wire 10: a share's quality read while the call joined is taken now.
+            crate::features::share_quality::take_pending(&mut s.voice);
         });
         // Product walk M5: a call started muted or deafened says so to the others at once.
         let flags = self.inner.snapshot().voice.self_flags();
@@ -892,6 +898,7 @@ impl Voice {
                                 s.voice.call.roster = roster;
                                 s.voice.call.error = None;
                                 s.voice.call.changed_user = None;
+                                crate::features::share_quality::prune_roster(&mut s.voice);
                             }
                         });
                     }
@@ -1066,6 +1073,10 @@ impl Voice {
                 s.voice.sfu_remotes.clear();
                 s.voice.verified_peers.clear();
                 s.voice.screen_streams.clear();
+                s.voice.share_settings.clear();
+                s.voice.pending_call_states.clear();
+                s.voice.watching.clear();
+                s.voice.streams_gone.clear();
                 s.voice.share = LocalShare::default();
                 s.voice.camera_start = CameraStart::Idle;
             });
@@ -1344,9 +1355,31 @@ impl Voice {
                 s.voice.verified_peers = verified;
             }
             if s.voice.screen_streams != screens {
-                s.voice.screen_streams = screens;
+                // A sharer whose stream stopped loses its quality (wire 10): a restarted share says it again.
+                let before = std::mem::replace(&mut s.voice.screen_streams, screens.clone());
+                crate::features::share_quality::prune_stopped(
+                    &mut s.voice,
+                    &before,
+                    &screens,
+                    std::time::Instant::now(),
+                );
             }
         });
+    }
+
+    /// Wire 10: the quality this device's screen share is published at now (`None`: no screen share runs). The call is
+    /// told on a start and on each change, and again whenever its group's epoch moves while the share runs
+    /// ([`crate::features::share_quality`]).
+    pub fn set_share_quality(&self, quality: Option<crate::state::voice::ShareSetting>) {
+        crate::features::share_quality::set_own(&self.inner, quality);
+    }
+
+    /// Wire 10: the screen streams (their devices) this device is watching now, steady for a while already (the
+    /// desktop waits out its own redraws). The call is told when the set changes, and again after each new epoch while
+    /// it is not empty ([`crate::features::watching`]). The own stream is never counted, so it need not be left out.
+    pub fn set_watching(&self, streams: &std::collections::BTreeSet<DeviceId>) {
+        let streams = streams.iter().map(|d| d.0).collect();
+        crate::features::share_quality::set_watching(&self.inner, streams);
     }
 
     /// The link's ping the media read for the call `call` (`None`: none measured now). A call left meanwhile, or
@@ -1414,7 +1447,19 @@ impl Voice {
             } else if !now && was {
                 let _ = http.call::<UnshareCall>(&[&hex], NoBody).await;
             }
-            this.inner.publish(move |s| s.voice.share = share);
+            this.inner.publish(move |s| {
+                // Share quality badge Task 3: the own share that ended leaves every watched set once it has been gone
+                // more than 2 s; a quick restart keeps its watchers.
+                if let Some(own) = s.account.device_id {
+                    let at = std::time::Instant::now();
+                    if s.voice.share.screen && !share.screen {
+                        crate::features::watching::stream_stopped(&mut s.voice, own, at);
+                    } else if !s.voice.share.screen && share.screen {
+                        crate::features::watching::stream_started(&mut s.voice, own, at);
+                    }
+                }
+                s.voice.share = share;
+            });
             Ok(())
         })
     }
@@ -1644,6 +1689,10 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.sfu_remotes.clear();
     s.voice.verified_peers.clear();
     s.voice.screen_streams.clear();
+    s.voice.share_settings.clear();
+    s.voice.pending_call_states.clear();
+    s.voice.watching.clear();
+    s.voice.streams_gone.clear();
     s.voice.share = LocalShare::default();
     s.voice.camera_start = CameraStart::Idle;
 }
@@ -2142,6 +2191,7 @@ mod tests {
                 "u".into(),
                 Zeroizing::new("cred".into()),
             )],
+            max_share_bitrate_bps: None,
             epochs,
         };
         let shown = format!("{link:?}");

@@ -87,7 +87,8 @@ fn copy_text(
     window: &mut gpui::Window,
     cx: &mut gpui::App,
 ) {
-    if let Some(text) = crate::screens::timeline::item_copy_text(ctx, item) {
+    let revealed = crate::screens::timeline::log_revealed(&item.key, cx);
+    if let Some(text) = crate::screens::timeline::item_copy_text(ctx, item, revealed) {
         super::selection::copy_and_announce(text, window, cx);
     }
 }
@@ -234,6 +235,7 @@ mod tests {
     fn item(own: bool, pinned: bool, state: TimelineItemState) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "k".into(),
             state,
             reason: String::new(),

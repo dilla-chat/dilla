@@ -109,9 +109,15 @@ func (a *assetEnv) member(name string) (id.ID, string) {
 	return uid, tok
 }
 
-// seedRefs writes n confirmed references by uploader straight to the store, blob rows included (no
+// seedRefs writes n confirmed sound references by uploader straight to the store, blob rows included (no
 // files: nothing reads them).
 func (a *assetEnv) seedRefs(n int, uploader id.ID) [][32]byte {
+	a.t.Helper()
+	return a.seedKindRefs(n, uploader, 0)
+}
+
+// seedKindRefs is seedRefs for references of asset kind kind.
+func (a *assetEnv) seedKindRefs(n int, uploader id.ID, kind uint8) [][32]byte {
 	a.t.Helper()
 	out := make([][32]byte, 0, n)
 	for range n {
@@ -123,7 +129,7 @@ func (a *assetEnv) seedRefs(n int, uploader id.ID) [][32]byte {
 		}
 		err := a.Repo.Tx(ctx, func(tx store.Repository) error {
 			if _, err := tx.PutCommunityBlobRef(ctx, store.CommunityBlobRef{BlobID: sum, CommunityID: a.cid, UploaderUser: uploader,
-				UploaderDevice: id.New(), Kind: 0, Size: 32, CreatedAt: now}); err != nil {
+				UploaderDevice: id.New(), Kind: kind, Size: 32, CreatedAt: now}); err != nil {
 				return err
 			}
 			return tx.ConfirmCommunityBlobRef(ctx, a.cid, sum, now)
@@ -226,14 +232,15 @@ func TestAssetPutNeedsManageSounds(t *testing.T) {
 func TestAssetPutRefusesUnknownKind(t *testing.T) {
 	a := newAssetEnv(t)
 	body, sum := randomSound(t, 64)
-	for _, q := range []string{"?kind=2", "?kind=3", "?kind=255", "?kind=256", "?kind=x", ""} {
+	// Kind 3 (custom emoji) is served since wire 10; 4 is the first unknown kind.
+	for _, q := range []string{"?kind=2", "?kind=4", "?kind=255", "?kind=256", "?kind=x", ""} {
 		status, raw := a.DoRaw(http.MethodPut, assetURL(a.cid, sum)+q, a.tok, "application/octet-stream", body)
 		if status != http.StatusBadRequest || a.ErrCode(raw) != "E_INVALID_REQUEST" {
 			t.Fatalf("PUT %q = %d %x, want 400 E_INVALID_REQUEST", q, status, raw)
 		}
 	}
-	if status, raw := a.Do(http.MethodGet, "/v1/communities/"+a.cid.String()+"/assets?kind=3", a.tok, nil); status != http.StatusBadRequest {
-		t.Fatalf("list of kind 3 = %d %x, want 400", status, raw)
+	if status, raw := a.Do(http.MethodGet, "/v1/communities/"+a.cid.String()+"/assets?kind=4", a.tok, nil); status != http.StatusBadRequest {
+		t.Fatalf("list of kind 4 = %d %x, want 400", status, raw)
 	}
 }
 
@@ -367,6 +374,84 @@ func TestAssetPendingCountsTowardCap(t *testing.T) {
 	// The uploader's own re-PUT of the pending reference is no new place.
 	if status, raw := a.put(a.tok, mustBytesOf(t, a, pending)); status != http.StatusOK {
 		t.Fatalf("re-PUT of the caller's own reference at the cap = %d %x, want 200", status, raw)
+	}
+}
+
+// emojiCap is asset kind 3's stored-ciphertext cap (protocol/09 § Server assets, wire 10).
+const emojiCap = 262_144
+
+// TestAssetKindEmoji: kind 3 (a custom emoji, wire 10) takes manage_community to add, 256 KiB a blob, 250
+// references counting pending ones, and only a manage_community holder removes one, its uploader included;
+// a manager's delete writes the community.emoji audit row.
+func TestAssetKindEmoji(t *testing.T) {
+	a := newAssetEnv(t)
+	member, memberTok := a.member("member")
+	a.setEveryone(api.PermViewChannel)
+	emojiURL := func(sum [32]byte) string { return assetURL(a.cid, sum) + "?kind=3" }
+	body, sum := randomSound(t, 64)
+	if status, raw := a.DoRaw(http.MethodPut, emojiURL(sum), memberTok, "application/octet-stream", body); status != http.StatusForbidden || a.ErrCode(raw) != "E_FORBIDDEN" {
+		t.Fatalf("an emoji PUT without manage_community = %d %x, want 403 E_FORBIDDEN", status, raw)
+	}
+	big, bigSum := randomSound(t, emojiCap+1)
+	if status, raw := a.DoRaw(http.MethodPut, emojiURL(bigSum), a.tok, "application/octet-stream", big); status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("an emoji of %d bytes = %d %x, want 413", emojiCap+1, status, raw)
+	}
+	full, fullSum := randomSound(t, emojiCap)
+	if status, raw := a.DoRaw(http.MethodPut, emojiURL(fullSum), a.tok, "application/octet-stream", full); status != http.StatusCreated {
+		t.Fatalf("an emoji of exactly %d bytes = %d %x, want 201", emojiCap, status, raw)
+	}
+	// The member, made a manager, uploads one, which stays pending; then loses the right.
+	managers := store.RoleRow{ID: id.New(), CommunityID: a.cid, Name: "managers", Position: 10,
+		Allow: uint64(api.PermManageCommunity), Created: a.Clk.Now().Unix()}
+	if err := a.Repo.PutRole(t.Context(), managers); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Repo.PutMemberRole(t.Context(), a.cid, member, managers.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, raw := a.DoRaw(http.MethodPut, emojiURL(sum), memberTok, "application/octet-stream", body); status != http.StatusCreated {
+		t.Fatalf("an emoji PUT with manage_community = %d %x, want 201", status, raw)
+	}
+	// 248 more confirmed references make 250 with the two pending ones: the 251st is refused.
+	a.seedKindRefs(248, a.owner, 3)
+	if n, err := a.Repo.CountCommunityBlobRefs(t.Context(), a.cid, 3); err != nil || n != 250 {
+		t.Fatalf("emoji references = %d (%v), want 250", n, err)
+	}
+	if ref, err := a.Repo.GetCommunityBlobRef(t.Context(), a.cid, sum); err != nil || ref.ConfirmedAt != nil {
+		t.Fatalf("the member's emoji = %+v (%v), want pending", ref, err)
+	}
+	extra, extraSum := randomSound(t, 64)
+	if status, raw := a.DoRaw(http.MethodPut, emojiURL(extraSum), a.tok, "application/octet-stream", extra); status != http.StatusConflict || a.ErrCode(raw) != "E_ASSET_LIMIT" {
+		t.Fatalf("a 251st emoji = %d %x, want 409 E_ASSET_LIMIT", status, raw)
+	}
+	// Sounds are counted apart: the emoji cap leaves a sound's place free.
+	a.mustPut(a.tok, 64)
+	// The uploader without manage_community may not remove their own emoji (a sound's uploader may).
+	managers.Allow = 0
+	if err := a.Repo.PutRole(t.Context(), managers); err != nil {
+		t.Fatal(err)
+	}
+	if status, raw := a.Do(http.MethodDelete, assetURL(a.cid, sum), memberTok, nil); status != http.StatusForbidden || a.ErrCode(raw) != "E_FORBIDDEN" {
+		t.Fatalf("a non-manager's DELETE of their own emoji = %d %x, want 403 E_FORBIDDEN", status, raw)
+	}
+	if _, err := a.Repo.GetCommunityBlobRef(t.Context(), a.cid, sum); err != nil {
+		t.Fatalf("the refused DELETE removed the reference: %v", err)
+	}
+	if status, raw := a.Do(http.MethodDelete, assetURL(a.cid, sum), a.tok, nil); status != http.StatusNoContent {
+		t.Fatalf("a manager's DELETE of another's emoji = %d %x, want 204", status, raw)
+	}
+	rows, err := a.Repo.ListAudit(t.Context(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var emoji []store.AuditRow
+	for _, r := range rows {
+		if r.Action == "community.emoji" {
+			emoji = append(emoji, r)
+		}
+	}
+	if len(emoji) != 1 || emoji[0].Actor == nil || *emoji[0].Actor != a.owner || emoji[0].Target != member.String() || emoji[0].Detail != "" {
+		t.Fatalf("community.emoji audit rows = %+v, want one naming the owner and the uploader", emoji)
 	}
 }
 

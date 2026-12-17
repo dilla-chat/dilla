@@ -251,3 +251,171 @@ fn an_attested_bot_sending_with_a_member_credential_is_refused_over_4000() {
         (1, "E_CREDENTIAL", "")
     );
 }
+
+type PreviewRow = (String, String, String, Option<Vec<u8>>);
+
+fn preview(url: &str, title: &str, description: &str, image: Option<&[u8]>) -> PreviewRow {
+    (
+        url.to_owned(),
+        title.to_owned(),
+        description.to_owned(),
+        image.map(<[u8]>::to_vec),
+    )
+}
+
+/// Wire 10 (ruling R10): the request with its sixth element, `previews [[url, title, description, image|null]]`.
+fn previews_request(
+    ty: u64,
+    reply_to: Option<&[u8; 16]>,
+    body: &str,
+    previews: &[PreviewRow],
+) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(6)
+        .uint(ty)
+        .opt_bytes(reply_to.map(|r| r.as_slice()))
+        .text(body)
+        .array(0)
+        .null()
+        .array(previews.len());
+    for (url, title, description, image) in previews {
+        e.array(4)
+            .text(url)
+            .text(title)
+            .text(description)
+            .opt_bytes(image.as_deref());
+    }
+    e.into_vec()
+}
+
+/// Bots and webhooks make no previews (spec § Link previews): a Bot's send carrying any is refused and writes nothing.
+#[test]
+fn a_bot_send_carries_no_previews() {
+    let (mut bot, connection) = ready_bot();
+    let card = preview("https://example.com/", "Title", "", None);
+    let refused = bot.bot_send_prepare(
+        &OPERATION,
+        &ATTEMPT,
+        &GROUP,
+        &previews_request(0, None, "see https://example.com/", &[card]),
+        NOW + 1,
+        7,
+    );
+    assert_eq!(code(refused), "E_CORE_INPUT");
+    assert_eq!(outbox_rows(&connection), 0, "a refusal writes nothing");
+    bot.bot_send_prepare(
+        &SECOND_OPERATION,
+        &ATTEMPT,
+        &GROUP,
+        &previews_request(0, None, "no previews", &[]),
+        NOW + 2,
+        7,
+    )
+    .expect("a Bot post without previews");
+    assert_eq!(outbox_rows(&connection), 1);
+}
+
+/// A post's link previews ride in its envelope and come back as the 22nd element of its timeline row, the sender's and
+/// every receiver's; nothing but a type 0 carries any, and the envelope's limits hold (at most two, title 256, image
+/// 16 384 bytes). A 4-element request carries none; a 7-element one is malformed.
+#[test]
+fn send_prepare_carries_previews_on_type_0_only() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and(RawPeer::new(0xe5, 0xe6), Some(0));
+    let link = "https://example.com/a";
+    let card = preview(link, "Title", "Words", Some(&[0xff, 0xd8, 0xff, 0xe0]));
+    let second = preview("https://example.org/", "Other", "", None);
+    let (msg, seq) = alice.send_request(
+        &mut relay,
+        &GROUP,
+        &previews_request(
+            0,
+            None,
+            &format!("see {link} and https://example.org/"),
+            &[card.clone(), second.clone()],
+        ),
+        NOW,
+    );
+    assert_eq!(
+        alice.row_at(&GROUP, seq).previews,
+        vec![card.clone(), second.clone()],
+        "the sender's own row"
+    );
+
+    let queued = alice.outbox(&GROUP).len();
+    for ty in [1, 2, 3, 5] {
+        let body = match ty {
+            1 => "edited",
+            3 => "\u{1f44d}",
+            _ => "",
+        };
+        let request = previews_request(ty, Some(&msg), body, std::slice::from_ref(&card));
+        let refused = alice.core.send_prepare(&GROUP, &request, NOW + 1);
+        assert_eq!(code(refused), "E_CORE_INPUT", "type {ty}");
+    }
+    let three = previews_request(
+        0,
+        None,
+        "three",
+        &[card.clone(), card.clone(), card.clone()],
+    );
+    assert_eq!(
+        code(alice.core.send_prepare(&GROUP, &three, NOW + 1)),
+        "E_ENVELOPE_LIMIT"
+    );
+    let long_title = previews_request(
+        0,
+        None,
+        "long",
+        &[preview(link, &"t".repeat(257), "", None)],
+    );
+    assert_eq!(
+        code(alice.core.send_prepare(&GROUP, &long_title, NOW + 1)),
+        "E_ENVELOPE_LIMIT"
+    );
+    let fat_image = previews_request(
+        0,
+        None,
+        "fat",
+        &[preview(link, "T", "", Some(&[0; 16_385]))],
+    );
+    assert_eq!(
+        code(alice.core.send_prepare(&GROUP, &fat_image, NOW + 1)),
+        "E_ENVELOPE_LIMIT"
+    );
+    let mut seven = previews_request(0, None, "seven", &[]);
+    seven[0] = 0x87;
+    seven.push(0xf6);
+    assert_eq!(
+        code(alice.core.send_prepare(&GROUP, &seven, NOW + 1)),
+        "E_CORE_INPUT"
+    );
+    assert_eq!(
+        alice.outbox(&GROUP).len(),
+        queued,
+        "a refusal writes nothing"
+    );
+
+    // A 4-element request carries none, and its row shows none.
+    let (_, plain) = alice.send(&mut relay, &GROUP, "no previews", NOW + 2);
+    assert!(alice.row_at(&GROUP, plain).previews.is_empty());
+
+    // A receiver draws a peer's previews from the message alone.
+    let mut env = fold_envelope(
+        [0x6a; 16],
+        dilla_core::envelope::EnvelopeType::Message,
+        None,
+        "look https://example.com/a",
+    );
+    env.previews = vec![dilla_core::envelope::Preview {
+        url: link.to_owned(),
+        title: "Title".to_owned(),
+        description: "Words".to_owned(),
+        image: None,
+    }];
+    let from_bob = bob.send_envelope(&mut relay, &env);
+    alice.sync(&relay);
+    assert_eq!(
+        alice.row_at(&GROUP, from_bob).previews,
+        vec![preview(link, "Title", "Words", None)]
+    );
+}

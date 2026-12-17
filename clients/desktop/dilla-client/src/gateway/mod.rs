@@ -50,8 +50,8 @@ pub use crate::auth::AuthToken;
 /// reading. One frame is always accepted on an empty queue (a request frame may be up to `MAX_RESPONSE_FRAME`).
 pub const WRITER_QUEUE_CAP: usize = 32 << 20;
 
-/// gateway.ts `WIRE_PREFERENCE`: wire 9 (profile pictures and server icons) is the only wire this client speaks.
-pub const WIRE_PREFERENCE: &[u64] = &[9];
+/// gateway.ts `WIRE_PREFERENCE`: wire 10 (custom server emoji and token reactions) is the only wire this client speaks.
+pub const WIRE_PREFERENCE: &[u64] = &[10];
 /// gateway.ts `highestCommon(versions[1], [1n])`.
 pub const E2EE_PREFERENCE: &[u64] = &[1];
 /// gateway.ts `highestCommon(versions[2], [1n])`.
@@ -1125,7 +1125,7 @@ mod tests {
     #[test]
     fn hello_tolerates_a_tenth_array_element() {
         let mut hello = vec![
-            Value::Array(vec![Value::Uint(9)]),
+            Value::Array(vec![Value::Uint(10)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Uint(30_000),
@@ -1203,7 +1203,7 @@ mod tests {
         let frame = frames::decode(&bytes).expect("the hello frame decodes");
         assert_eq!(frame.op, Op::HELLO);
         let wires = alpha37_hello_wires(&frame.payload)
-            .expect("alpha.37's strict decoder takes the wire-9 hello");
+            .expect("alpha.37's strict decoder takes the wire-10 hello");
         assert_eq!(
             wires, WIRE_PREFERENCE,
             "the vector is the wire this client speaks"
@@ -1219,7 +1219,7 @@ mod tests {
             HelloInfo::from_payload(&frame.payload)
                 .unwrap()
                 .wire_versions,
-            vec![9]
+            vec![10]
         );
     }
 
@@ -1276,13 +1276,13 @@ mod tests {
 
     #[test]
     fn negotiation_mirrors_gateway_ts() {
-        assert_eq!(highest_common(&[6, 7, 8, 9, 10], WIRE_PREFERENCE), Some(9));
-        assert_eq!(highest_common(&[8], WIRE_PREFERENCE), None);
-        assert_eq!(highest_common(&[10], WIRE_PREFERENCE), None);
-        assert!(newer_than_all(&[10, 11], WIRE_PREFERENCE));
+        assert_eq!(highest_common(&[6, 7, 8, 9, 10], WIRE_PREFERENCE), Some(10));
+        assert_eq!(highest_common(&[9], WIRE_PREFERENCE), None);
+        assert_eq!(highest_common(&[11], WIRE_PREFERENCE), None);
+        assert!(newer_than_all(&[11, 12], WIRE_PREFERENCE));
         assert!(!newer_than_all(&[], WIRE_PREFERENCE));
-        assert!(older_than_all(&[7, 8], WIRE_PREFERENCE));
-        assert!(!older_than_all(&[8, 10], WIRE_PREFERENCE));
+        assert!(older_than_all(&[8, 9], WIRE_PREFERENCE));
+        assert!(!older_than_all(&[9, 11], WIRE_PREFERENCE));
     }
 
     #[test]
@@ -1293,7 +1293,7 @@ mod tests {
             queued: Arc::default(),
             phase: Phase::Ready,
             hello: None,
-            selected: (9, 1, 1),
+            selected: (10, 1, 1),
             last_n: 0,
             refused_upgrade: false,
             handshake_by: Instant::now(),

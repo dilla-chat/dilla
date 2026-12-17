@@ -1123,7 +1123,7 @@ fn timeline_views(
         .collect()
 }
 
-/// The 21-element view of one stored row: the folded body, the reply reference, reactions, the
+/// The 22-element view of one stored row: the folded body, the reply reference, reactions, the
 /// pin flag, attachment summaries and, on a held thread root with a shown reply, its summary.
 fn view_of(
     c: &rusqlite::Connection,
@@ -1168,8 +1168,18 @@ fn view_of(
         && r.is_target
         && let Some(msg) = r.msg_id
     {
-        let mut q = c.prepare("SELECT emoji, n, mine FROM (SELECT emoji, COUNT(*) AS n, MAX(user_id = ?3) AS mine, MIN(seq) AS first FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY n DESC, first, emoji LIMIT 20) ORDER BY first, emoji")?;
-        let chips: Vec<(String, u64, bool)> = q
+        // Wire 10: chips group by the fold key (`reaction_key`), so one custom emoji under two
+        // names is one chip; each counts distinct users and shows the group's earliest body, so a
+        // removed emoji still has a `:name:` to fall back to (ruling R2, F11).
+        let keyed = format!(
+            "WITH k AS (SELECT {} AS key, emoji, user_id, seq FROM app_reactions WHERE group_id = ?1 AND target = ?2), \
+             top AS (SELECT key, COUNT(DISTINCT user_id) AS n, MAX(user_id = ?3) AS mine, MIN(seq) AS first FROM k GROUP BY key ORDER BY n DESC, first, key LIMIT 20)",
+            fold::reaction_key_of("emoji")
+        );
+        let mut q = c.prepare(&format!(
+            "{keyed} SELECT (SELECT e.emoji FROM k AS e WHERE e.key = top.key ORDER BY e.seq, e.emoji LIMIT 1), n, mine, key FROM top ORDER BY first, key"
+        ))?;
+        let chips: Vec<(String, u64, bool, String)> = q
             .query_map(
                 params![id.as_slice(), msg.as_slice(), own_user.as_slice()],
                 |x| {
@@ -1177,14 +1187,18 @@ fn view_of(
                         x.get(0)?,
                         x.get::<_, i64>(1)? as u64,
                         x.get::<_, i64>(2)? != 0,
+                        x.get(3)?,
                     ))
                 },
             )?
             .collect::<Result<_, _>>()?;
-        // One windowed query names up to REACTORS_MAX reactors per shown emoji: the viewer
-        // first, then the newest. The shown set is the same top 20 as above.
-        let mut who = c.prepare("SELECT emoji, user_id FROM (SELECT emoji, user_id, ROW_NUMBER() OVER (PARTITION BY emoji ORDER BY (user_id = ?3) DESC, seq DESC) AS rn FROM app_reactions WHERE group_id = ?1 AND target = ?2 AND emoji IN (SELECT emoji FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY COUNT(*) DESC, MIN(seq), emoji LIMIT 20)) WHERE rn <= ?4 ORDER BY emoji, rn")?;
-        let mut by_emoji: std::collections::HashMap<String, Vec<[u8; 16]>> =
+        // One windowed query names up to REACTORS_MAX reactors per shown key: the viewer first,
+        // then the newest. The shown set is the same top 20 as above.
+        let mut who = c.prepare(&format!(
+            "{keyed}, u AS (SELECT key, user_id, MAX(seq) AS seq FROM k WHERE key IN (SELECT key FROM top) GROUP BY key, user_id) \
+             SELECT key, user_id FROM (SELECT key, user_id, ROW_NUMBER() OVER (PARTITION BY key ORDER BY (user_id = ?3) DESC, seq DESC) AS rn FROM u) WHERE rn <= ?4 ORDER BY key, rn"
+        ))?;
+        let mut by_key: std::collections::HashMap<String, Vec<[u8; 16]>> =
             std::collections::HashMap::new();
         let mut rows = who.query(params![
             id.as_slice(),
@@ -1195,13 +1209,13 @@ fn view_of(
         while let Some(x) = rows.next()? {
             let user: Vec<u8> = x.get(1)?;
             if let Ok(user) = <[u8; 16]>::try_from(user.as_slice()) {
-                by_emoji.entry(x.get(0)?).or_default().push(user);
+                by_key.entry(x.get(0)?).or_default().push(user);
             }
         }
         reactions = chips
             .into_iter()
-            .map(|(emoji, n, mine)| {
-                let reactors = by_emoji.remove(&emoji).unwrap_or_default();
+            .map(|(emoji, n, mine, key)| {
+                let reactors = by_key.remove(&key).unwrap_or_default();
                 (emoji, n, mine, reactors)
             })
             .collect();
@@ -1214,25 +1228,31 @@ fn view_of(
             .optional()?
             .is_some();
     }
-    let attachments = if r.status == STATUS_OK && r.ty == Some(0) {
+    // A shown post's files and, since wire 10, its link previews, both from its stored envelope.
+    let (attachments, previews) = if r.status == STATUS_OK && r.ty == Some(0) {
         r.envelope
             .as_deref()
             .and_then(|bytes| Envelope::decode(bytes).ok())
-            .map_or_else(Vec::new, |env| {
-                env.attachments
-                    .into_iter()
-                    .map(|a| wire::AttachmentView {
-                        size: a.size,
-                        mime: a.mime,
-                        w: a.w,
-                        h: a.h,
-                        has_thumb: a.thumb.is_some(),
-                        name: a.name,
-                    })
-                    .collect()
-            })
+            .map_or_else(
+                || (Vec::new(), Vec::new()),
+                |env| {
+                    let files = env
+                        .attachments
+                        .into_iter()
+                        .map(|a| wire::AttachmentView {
+                            size: a.size,
+                            mime: a.mime,
+                            w: a.w,
+                            h: a.h,
+                            has_thumb: a.thumb.is_some(),
+                            name: a.name,
+                        })
+                        .collect();
+                    (files, env.previews)
+                },
+            )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     // A root is a type-0 row without a thread id; the summary needs a shown reply.
     let thread =
@@ -1274,6 +1294,7 @@ fn view_of(
         provenance: r.provenance.clamp(0, 2) as u64,
         // Only a shared row names its sharer (ruling R56).
         shared_by: r.shared_by.filter(|_| r.provenance == 2),
+        previews,
     })
 }
 
@@ -1888,6 +1909,20 @@ impl ClientCore {
                 "only a message starts or joins a thread",
             ));
         }
+        // Wire 10 (ruling R10): an edit keeps the original's previews; nothing but a post carries any.
+        if t.ty != 0 && !t.previews.is_empty() {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "only a message carries link previews",
+            ));
+        }
+        // Bots and webhooks make no previews (spec § Link previews): only a person's app fetches a link.
+        if own.kind == Kind::Bot.as_u8() && !t.previews.is_empty() {
+            return Err(ClientError::new(
+                E_CORE_INPUT,
+                "a Bot carries no link previews",
+            ));
+        }
         // One read: the group row, then the target (the ledger's resolution, `fold::resolve`)
         // and the thread root.
         let (row, target, root) = self.read_one(|c| {
@@ -1982,8 +2017,10 @@ impl ClientCore {
             }
             match t.ty {
                 1 if t.body.trim().is_empty() => return input("body is empty"),
-                3 | 4 if t.body.is_empty() || t.body.len() > 32 => {
-                    return input("emoji must be 1..=32 bytes");
+                // Wire 10 (ruling F3): the envelope's reaction rule, a Unicode emoji of 1 to 32
+                // bytes or one custom token of at most 68.
+                3 | 4 if crate::envelope::reaction_body_ok(&t.body).is_err() => {
+                    return input("a reaction is 1..=32 bytes or one custom emoji token");
                 }
                 2 | 5 | 6 if !t.body.is_empty() => return input("body must be empty"),
                 _ => {}
@@ -2010,7 +2047,9 @@ impl ClientCore {
             reply_to: t.reply_to.map(MsgId::from_bytes),
             body: t.body,
             attachments: t.attachments,
-            previews: vec![],
+            // The sender's own previews, held to the envelope's limits (at most two, each field and the image
+            // capped) by `validate` below.
+            previews: t.previews,
             k_f,
         };
         env.validate()?;
@@ -2489,7 +2528,7 @@ impl ClientCore {
     }
 
     /// The group's shown rows below `before_seq` (0 = from the newest), at most `limit` (1..=200),
-    /// oldest first, each in the 21-element timeline shape. Part C wave 4: each shared-history gap
+    /// oldest first, each in the 22-element timeline shape. Part C wave 4: each shared-history gap
     /// (`app_history_gaps`) whose `hi` falls inside the page comes as one more row in the same
     /// shape, at `seq = hi`, outside `limit`: status 1, reason `E_HISTORY_GAP`, no sender user, a
     /// zero sender device, no msg id or type, an empty body, provenance 2 and no sharer
@@ -2532,7 +2571,7 @@ impl ClientCore {
     /// web3.7 (R25): `[root_row|null, [row…]]`. The root row is the held type-0 root of `root`
     /// (one without a `thread_id`), else null; the rows are the type-0 rows whose `thread_id` is
     /// `root`, newest first, below `before_seq` (0 = from the newest), at most `limit` (1..=200).
-    /// Both in the 21-element timeline shape.
+    /// Both in the 22-element timeline shape.
     pub fn thread_timeline(
         &self,
         id: &[u8; 16],

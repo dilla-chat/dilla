@@ -570,9 +570,10 @@ func DecodeServerFrame(raw []byte, maxBytes uint64) (Frame, error) {
 		}
 		if !isNull(payload[6]) {
 			// 0 post, 1 other, 2 history (Part C wave 4): the core drops a class that disagrees with the envelope.
-			// 3 and 4 are a sound play and stop in a call group the Bot is in (wire 8), which its core never
+			// 3 and 4 are a sound play and stop in a call group the Bot is in (wire 8), and 6 is a call
+			// state (wire 10: a share's quality or watched set) in that group, none of which its core ever
 			// decrypts; 5 is an assets-group message, a group the Bot is never in.
-			if x.Class, err = boundedUint(payload[6], 0, 5); err != nil {
+			if x.Class, err = boundedUint(payload[6], 0, 6); err != nil {
 				return bad()
 			}
 		} else {

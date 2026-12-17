@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 
 use crate::apm::{Apm, ApmFlags};
 use crate::capture::{self, CaptureConfig};
-use crate::capture_source::{CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions};
+use crate::capture_source::{CaptureSource, Frame, PixelFormat, ShareKind, ShareOptions};
 use crate::devices::{self, AudioHost, DeviceId};
 use crate::gate::{InputConfig, InputStage};
 use crate::noise::{FRAME_SAMPLES, NoiseMode, NoiseProcessor, RATE, embedded_model};
@@ -122,6 +122,10 @@ pub struct CallOptions {
     /// Where the call's room close goes when the call is dropped without `leave` (see [`RoomCloses`]). The runtime the
     /// call joins on awaits it before it shuts down; the default is a registry of this call's own.
     pub room_closes: RoomCloses,
+    /// The instance's share cap in b/s (the calls response's `max_share_bitrate_bps`): a camera's or screen share's top
+    /// layer is published at no more than it; a simulcast screen share's lower layer adds at most [`SHARE_LOW_BPS`]
+    /// (1.2 Mb/s) on top. `None`: the picked quality's own estimate.
+    pub share_cap_bps: Option<u64>,
 }
 
 /// The room closes that dropped calls handed to their runtime, until they finish. A `Call` dropped without
@@ -172,6 +176,7 @@ impl Default for CallOptions {
             muted: false,
             mic_withheld: false,
             room_closes: RoomCloses::default(),
+            share_cap_bps: None,
         }
     }
 }
@@ -456,6 +461,22 @@ const RTT_MAX_MS: f64 = 60_000.0;
 /// selected pair, else a nominated pair that succeeded), in whole ms. `None` when no pair is in use or it was never
 /// answered (no round trip measured yet).
 pub fn rtt_ms_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<u32> {
+    let p = &pair_in_use(report)?.candidate_pair;
+    if p.responses_received == 0 && p.current_round_trip_time <= 0.0 {
+        return None;
+    }
+    Some(
+        (p.current_round_trip_time * 1000.0)
+            .round()
+            .clamp(0.0, RTT_MAX_MS) as u32,
+    )
+}
+
+/// The candidate pair one peer connection's report says is in use: the transport's selected pair, else a nominated pair
+/// that succeeded.
+fn pair_in_use(
+    report: &[livekit::webrtc::stats::RtcStats],
+) -> Option<&livekit::webrtc::stats::CandidatePairStats> {
     use livekit::webrtc::stats::{IceCandidatePairState, RtcStats};
     let pairs = || {
         report.iter().filter_map(|s| match s {
@@ -469,24 +490,137 @@ pub fn rtt_ms_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<u32> {
         }
         _ => None,
     });
-    let pair = selected
+    selected
         .and_then(|id| pairs().find(|p| p.rtc.id == id))
         .or_else(|| {
             pairs().find(|p| {
                 p.candidate_pair.nominated
                     && p.candidate_pair.state == Some(IceCandidatePairState::Succeeded)
             })
-        })?;
-    let p = &pair.candidate_pair;
-    if p.responses_received == 0 && p.current_round_trip_time <= 0.0 {
+        })
+}
+
+/// The transport protocol of a local candidate, as the stats spell it (`udp`, `tcp`); anything else is `Other`, so a
+/// stats string is never echoed into a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkProtocol {
+    Udp,
+    Tcp,
+    Other,
+}
+
+impl LinkProtocol {
+    fn of(stats: &str) -> Self {
+        if stats.eq_ignore_ascii_case("udp") {
+            LinkProtocol::Udp
+        } else if stats.eq_ignore_ascii_case("tcp") {
+            LinkProtocol::Tcp
+        } else {
+            LinkProtocol::Other
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            LinkProtocol::Udp => "udp",
+            LinkProtocol::Tcp => "tcp",
+            LinkProtocol::Other => "?",
+        }
+    }
+}
+
+/// How one peer connection's media goes: the local candidate of the pair in use, by its type (host, srflx, prflx,
+/// relay), its transport protocol and, for a relay, the protocol to the relay (udp, tcp, tls). It holds no address, no
+/// port, no URL and no stats id, so it may be logged (the smooth-video plan's "No addresses in logs").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkPath {
+    pub candidate: livekit::webrtc::stats::IceCandidateType,
+    pub protocol: LinkProtocol,
+    pub relay: Option<livekit::webrtc::stats::IceServerTransportProtocol>,
+}
+
+impl LinkPath {
+    fn candidate_str(&self) -> &'static str {
+        use livekit::webrtc::stats::IceCandidateType as T;
+        match self.candidate {
+            T::Host => "host",
+            T::Srflx => "srflx",
+            T::Prflx => "prflx",
+            T::Relay => "relay",
+        }
+    }
+
+    fn relay_str(&self) -> Option<&'static str> {
+        use livekit::webrtc::stats::IceServerTransportProtocol as P;
+        self.relay.map(|r| match r {
+            P::Udp => "udp",
+            P::Tcp => "tcp",
+            P::Tls => "tls",
+        })
+    }
+
+    /// The short form, `relay/tls` or `host/udp`: the candidate type, then the relay protocol for a relay and the
+    /// transport protocol otherwise.
+    pub fn summary(&self) -> String {
+        let protocol = match self.relay_str() {
+            Some(relay) if self.candidate == livekit::webrtc::stats::IceCandidateType::Relay => {
+                relay
+            }
+            _ => self.protocol.as_str(),
+        };
+        format!("{}/{protocol}", self.candidate_str())
+    }
+}
+
+impl std::fmt::Display for LinkPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "candidate={} proto={} relay={}",
+            self.candidate_str(),
+            self.protocol.as_str(),
+            self.relay_str().unwrap_or("-")
+        )
+    }
+}
+
+/// The [`LinkPath`] of one peer connection's report: the local candidate of the pair in use. `None` with no pair in use,
+/// or no local candidate (or candidate type) for it.
+pub fn link_path_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<LinkPath> {
+    use livekit::webrtc::stats::RtcStats;
+    let local_id = pair_in_use(report)?
+        .candidate_pair
+        .local_candidate_id
+        .as_str();
+    let local = report.iter().find_map(|s| match s {
+        RtcStats::LocalCandidate(c) if c.rtc.id == local_id => Some(&c.local_candidate),
+        _ => None,
+    })?;
+    Some(LinkPath {
+        candidate: local.candidate_type?,
+        protocol: LinkProtocol::of(&local.protocol),
+        relay: local.relay_protocol,
+    })
+}
+
+/// The log line of a connection's path: `call link: pc=<publisher|subscriber> candidate=<type> proto=<p> relay=<p|->`.
+fn link_line(pc: &'static str, path: &LinkPath) -> String {
+    format!("call link: pc={pc} {path}")
+}
+
+/// The path to log after a link read: `now` when it differs from the last one logged (which it becomes), else `None`.
+/// A read with no path in use logs nothing and forgets nothing.
+fn path_changed(last: &mut Option<LinkPath>, now: Option<LinkPath>) -> Option<LinkPath> {
+    let now = now?;
+    if *last == Some(now) {
         return None;
     }
-    Some(
-        (p.current_round_trip_time * 1000.0)
-            .round()
-            .clamp(0.0, RTT_MAX_MS) as u32,
-    )
+    *last = Some(now);
+    Some(now)
 }
+
+/// The last [`LinkPath`] logged for the publisher's and the subscriber's peer connection.
+type LoggedPaths = Mutex<[Option<LinkPath>; 2]>;
 
 /// A share's source, kept apart from its feeder so a new stream quality republishes the same source.
 type SharedSource = Arc<Mutex<Option<Box<dyn CaptureSource>>>>;
@@ -659,8 +793,8 @@ impl Drop for Preview {
     }
 }
 
-/// A [`Preview`]'s feeder: the source's newest frame on the own tile, at most [`SELF_VIEW_FPS`] times a second, at the
-/// size it will be sent at. A source that ends takes its picture away.
+/// A [`Preview`]'s feeder: the source's frames on the own tile as they arrive, at most [`SELF_VIEW_FPS`] a second, at
+/// the size they will be sent at. A source that ends takes its picture away.
 async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: SelfView) {
     let fps = source
         .lock()
@@ -668,30 +802,18 @@ async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: Self
         .as_ref()
         .map_or(SELF_VIEW_FPS, |s| s.fps())
         .clamp(1, SELF_VIEW_FPS);
-    let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps)));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut frames = 0u64;
-    loop {
-        tick.tick().await;
-        let pulled = {
-            let mut guard = source.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(s) = guard.as_mut() else { return };
-            s.pull()
-        };
-        match pulled {
-            Pull::Frame(frame) => {
-                let size = fit(frame.width, frame.height, bound);
-                if let Some(i420) = to_i420(&frame, size) {
-                    frames += 1;
-                    view.offer(&i420, frames, std::time::Instant::now());
-                }
-            }
-            Pull::Idle => {}
-            Pull::Ended => {
-                view.tap.stop();
-                return;
-            }
+    let stop = crate::pacing::paced(&source, fps, |out| {
+        if let crate::pacing::Out::Frame(frame) = out
+            && let Some(i420) = to_i420(&frame, fit(frame.width, frame.height, bound))
+        {
+            frames += 1;
+            view.offer(&i420, frames, std::time::Instant::now());
         }
+    })
+    .await;
+    if stop == crate::pacing::Stop::Ended {
+        view.tap.stop();
     }
 }
 
@@ -863,12 +985,117 @@ pub fn fit(width: u32, height: u32, bound: Option<(u32, u32)>) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// Converts one captured frame to I420 at `size` (scaling it when the frame's own size differs); `None` for a frame
-/// whose bytes do not cover what it says.
+/// A screen share's lower simulcast layer: its shorter side at most this many pixels (720p).
+pub const SHARE_LOW_SIDE: u32 = 720;
+/// The lower layer's frame rate at most.
+pub const SHARE_LOW_FPS: u32 = 15;
+/// The lower layer's bitrate at most, in b/s (and never over half the top layer's).
+pub const SHARE_LOW_BPS: u64 = 1_200_000;
+
+/// What a share of `kind` sent at `size` (after [`send_bound`]) is published with (smooth-video plan, "Publish
+/// defaults"):
+/// - VP8 always: dilla-sframe/1 has prefix rules for VP8, VP9 and H.264 only, whatever the SFU offers (a sender with
+///   another codec sends nothing: transform.rs `unsupportedCodec`);
+/// - the top layer at `quality`'s frame rate and at `min(estimate, cap_bps)` ([`ShareOptions::bitrate_bps`]), `cap_bps`
+///   being the instance's share cap from the calls response;
+/// - a screen share simulcast, with one lower layer ([`share_lower_layer`]) a congested viewer is moved to instead of
+///   freezing; a camera stays one layer;
+/// - under pressure a camera keeps its frame rate and a screen share balances frame rate and resolution (LiveKit's
+///   default for a screen share keeps the resolution and drops to a few fps).
+fn share_publish_options(
+    kind: ShareKind,
+    quality: ShareOptions,
+    size: (u32, u32),
+    cap_bps: Option<u64>,
+) -> TrackPublishOptions {
+    use livekit::options::{DegradationPreference, VideoCodec, VideoEncoding};
+    let max_bitrate = quality.bitrate_bps(cap_bps);
+    let (source, simulcast_layers, degradation) = match kind {
+        ShareKind::Camera => (
+            TrackSource::Camera,
+            None,
+            DegradationPreference::MaintainFramerate,
+        ),
+        ShareKind::Screen => (
+            TrackSource::Screenshare,
+            Some(vec![share_lower_layer(size, quality.fps, max_bitrate)]),
+            DegradationPreference::Balanced,
+        ),
+    };
+    TrackPublishOptions {
+        source,
+        video_codec: VideoCodec::VP8,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate,
+            max_framerate: f64::from(quality.fps),
+        }),
+        simulcast: simulcast_layers.is_some(),
+        simulcast_layers,
+        degradation_preference: Some(degradation),
+        red: false,
+        dtx: false,
+        preconnect_buffer: false,
+        ..Default::default()
+    }
+}
+
+/// A screen share's lower layer under a top layer of `size` at `fps` and `top_bps`: its shorter side
+/// [`SHARE_LOW_SIDE`] (half the top's when that is no larger), at most [`SHARE_LOW_FPS`], and at most [`SHARE_LOW_BPS`]
+/// and half the top's bitrate. LiveKit adds it under the top layer when the larger side is at least 480 pixels.
+fn share_lower_layer(size: (u32, u32), fps: u32, top_bps: u64) -> livekit::options::VideoPreset {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    let short = w.min(h);
+    let low_short = if short > SHARE_LOW_SIDE {
+        SHARE_LOW_SIDE
+    } else {
+        (short / 2).max(1)
+    };
+    let scale = |v: u32| (u64::from(v) * u64::from(low_short) / u64::from(short)) as u32;
+    let (lw, lh) = if w <= h {
+        (low_short, scale(h))
+    } else {
+        (scale(w), low_short)
+    };
+    livekit::options::VideoPreset::new(
+        lw,
+        lh,
+        SHARE_LOW_BPS.min(top_bps / 2),
+        f64::from(fps.min(SHARE_LOW_FPS)),
+    )
+}
+
+/// What every call's room subscribes with: every track, adaptive stream (the SFU picks each viewer's layer by the link it
+/// has) and dynacast (a layer no viewer takes is not encoded).
+fn subscribe_settings(options: &mut RoomOptions) {
+    options.auto_subscribe = true;
+    options.adaptive_stream = true;
+    options.dynacast = true;
+}
+
+/// The quality a newly subscribed video first asks for: the top layer of a simulcast one. The Rust SDK reports no
+/// viewport, and with adaptive stream the SFU starts a viewer on the LOW layer until one is reported; it still lowers the
+/// layer when the viewer's link cannot carry it. A one-layer video has nothing to ask.
+fn first_quality(simulcasted: bool) -> Option<livekit::track::VideoQuality> {
+    simulcasted.then_some(livekit::track::VideoQuality::High)
+}
+
+/// Converts one captured frame to I420 at `size` (libyuv converts it at its own size and scales it after when that
+/// differs: for a 4K screen sent at 1080p about 1.4 ms a frame in a release build, against 4.1 ms for halving in plain
+/// Rust first, smooth video Task 4 I2); `None` for a frame whose bytes do not cover what it says.
 pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
     if !frame.is_whole() {
         return None;
     }
+    use livekit::webrtc::video_frame::VideoBuffer as _;
+    let mut i420 = convert(frame);
+    if (i420.width(), i420.height()) == size {
+        return Some(i420);
+    }
+    Some(i420.scale(size.0 as i32, size.1 as i32))
+}
+
+/// One whole captured frame in I420 at its own size.
+fn convert(frame: &Frame) -> I420Buffer {
     let (w, h) = (frame.width, frame.height);
     let mut i420 = I420Buffer::new(w, h);
     let (sy, su, sv) = i420.strides();
@@ -915,15 +1142,9 @@ pub fn to_i420(frame: &Frame, size: (u32, u32)) -> Option<I420Buffer> {
             }
         }
     }
-    if (w, h) == size {
-        return Some(i420);
-    }
-    Some(i420.scale(size.0 as i32, size.1 as i32))
+    i420
 }
 
-/// A share's feeder: pulls the source's newest frame at `fps` and hands it to the encoder, sized under `bound` (a window
-/// that changes its size goes on at its new size). The source's end ends the track: the source is let go at once and
-/// `ended` is told.
 /// The last buffer a feeder sent, kept for a source that sends a frame only when it changes
 /// ([`CaptureSource::repeats_when_idle`]): an idle tick sends it again. It is libwebrtc's reference-counted buffer at the
 /// sent size, so a repeat costs no copy and no conversion, only the encoder's work on an unchanged picture.
@@ -972,6 +1193,9 @@ fn first_picture(
     true
 }
 
+/// A share's feeder: hands the encoder each of the source's frames as it arrives, at most `fps` a second, sized under
+/// `bound` (a window that changes its size goes on at its new size). The source's end ends the track: the source is let
+/// go at once and `ended` is told.
 async fn feed(
     source: SharedSource,
     rtc: NativeVideoSource,
@@ -981,73 +1205,57 @@ async fn feed(
     end: EndOfShare,
     (mut self_view, resend): (SelfView, SharedResend),
 ) {
-    let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps.max(1))));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let repeats = source
+    let Some((kind, repeats)) = source
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|s| s.repeats_when_idle());
+        .map(|s| (s.kind(), s.repeats_when_idle()))
+    else {
+        return;
+    };
+    let send = |buffer: &I420Buffer| {
+        rtc.capture_frame(&VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: 0,
+            frame_metadata: None,
+            buffer,
+        });
+        sent.fetch_add(1, Ordering::Relaxed) + 1
+    };
     // After a quality change: the last picture at once, so a still share is not blank on its new track.
-    if first_picture(&resend, bound, repeats, |last| {
-        rtc.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: 0,
-            frame_metadata: None,
-            buffer: last,
-        });
-    }) {
-        sent.fetch_add(1, Ordering::Relaxed);
-    }
-    loop {
-        tick.tick().await;
-        let (kind, pulled, repeats) = {
-            let mut guard = source.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(s) = guard.as_mut() else { return };
-            (s.kind(), s.pull(), s.repeats_when_idle())
-        };
-        let frame = match pulled {
-            Pull::Frame(f) => f,
-            Pull::Idle => {
-                // A source that sends only changes (KWin's) keeps the share's rate with its last picture: at most one
-                // repeat per tick, so never above the share's frame rate.
-                let resend = resend.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(last) = resend.idle(repeats) {
-                    rtc.capture_frame(&VideoFrame {
-                        rotation: VideoRotation::VideoRotation0,
-                        timestamp_us: 0,
-                        frame_metadata: None,
-                        buffer: last,
-                    });
-                    sent.fetch_add(1, Ordering::Relaxed);
-                }
-                continue;
-            }
-            Pull::Ended => {
-                // The screen, window or camera is let go at once, then the track ends.
-                source.lock().unwrap_or_else(|p| p.into_inner()).take();
-                self_view.tap.stop();
-                end.end(kind).await;
+    first_picture(&resend, bound, repeats, |last| {
+        send(last);
+    });
+    // Each frame as it arrives, at most `fps` a second (`crate::pacing`): the source's clock is the share's only one.
+    let stop = crate::pacing::paced(&source, fps, |out| match out {
+        crate::pacing::Out::Frame(frame) => {
+            let size = fit(frame.width, frame.height, bound);
+            let Some(i420) = to_i420(&frame, size) else {
+                log::warn!("dilla-media: a malformed {kind:?} frame dropped");
                 return;
+            };
+            let frames = send(&i420);
+            self_view.offer(&i420, frames, std::time::Instant::now());
+            resend
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .sent(i420, repeats);
+        }
+        // A source that sends only changes (KWin's) keeps the share's rate with its last picture: at most one repeat
+        // per interval, so never above the share's frame rate.
+        crate::pacing::Out::Repeat => {
+            let resend = resend.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(last) = resend.idle(repeats) {
+                send(last);
             }
-        };
-        let size = fit(frame.width, frame.height, bound);
-        let Some(i420) = to_i420(&frame, size) else {
-            log::warn!("dilla-media: a malformed {kind:?} frame dropped");
-            continue;
-        };
-        rtc.capture_frame(&VideoFrame {
-            rotation: VideoRotation::VideoRotation0,
-            timestamp_us: 0,
-            frame_metadata: None,
-            buffer: &i420,
-        });
-        let frames = sent.fetch_add(1, Ordering::Relaxed) + 1;
-        self_view.offer(&i420, frames, std::time::Instant::now());
-        resend
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .sent(i420, repeats);
+        }
+    })
+    .await;
+    if stop == crate::pacing::Stop::Ended {
+        // The screen, window or camera is let go at once, then the track ends.
+        source.lock().unwrap_or_else(|p| p.into_inner()).take();
+        self_view.tap.stop();
+        end.end(kind).await;
     }
 }
 
@@ -1095,6 +1303,10 @@ pub struct Call {
     shares_ended: mpsc::UnboundedSender<ShareKind>,
     shares_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<ShareKind>>>,
     ended: watch::Receiver<Option<RoomEnd>>,
+    /// The connection paths last logged ([`Call::link`]).
+    logged_paths: LoggedPaths,
+    /// [`CallOptions::share_cap_bps`].
+    share_cap_bps: Option<u64>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -1242,9 +1454,7 @@ impl Call {
                 key_provider: KeyProvider::new(KeyProviderOptions::default()),
             });
         }
-        room_options.auto_subscribe = true;
-        room_options.adaptive_stream = false;
-        room_options.dynacast = false;
+        subscribe_settings(&mut room_options);
         room_options.rtc_config.ice_servers = token.ice_servers.clone();
 
         let apm = Apm::default();
@@ -1353,6 +1563,8 @@ impl Call {
             shares_ended,
             shares_ended_rx: Mutex::new(Some(shares_ended_rx)),
             ended,
+            logged_paths: LoggedPaths::default(),
+            share_cap_bps: options.share_cap_bps,
             tasks: Vec::new(),
         };
         match call
@@ -1784,12 +1996,31 @@ impl Call {
     /// The link's ping now (session.ts `readLink`: the publisher's connection, else the subscriber's), in ms; `None`
     /// while no round trip is measured or the stats cannot be read. It never goes to the server.
     /// One read of the link ([`LinkRead`]): the ping and the RTP byte counters, `None` when the stats could not be read.
+    /// Each read also logs a peer connection's [`LinkPath`] once it changes (type and protocol only, no address).
     pub async fn link(&self) -> Option<LinkRead> {
         let stats = self.room().get_stats().await.ok()?;
+        self.log_paths(&stats.publisher_stats, &stats.subscriber_stats);
         Some(LinkRead::of(
             &stats.publisher_stats,
             &stats.subscriber_stats,
         ))
+    }
+
+    /// Logs the publisher's and the subscriber's connection path when it changed since the last one logged.
+    fn log_paths(
+        &self,
+        publisher: &[livekit::webrtc::stats::RtcStats],
+        subscriber: &[livekit::webrtc::stats::RtcStats],
+    ) {
+        let mut logged = self.logged_paths.lock().unwrap_or_else(|p| p.into_inner());
+        for (i, (pc, report)) in [("publisher", publisher), ("subscriber", subscriber)]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(path) = path_changed(&mut logged[i], link_path_of(report)) {
+                log::info!("dilla-media: {}", link_line(pc, &path));
+            }
+        }
     }
 
     pub async fn rtt_ms(&self) -> Option<u32> {
@@ -1957,9 +2188,9 @@ impl Call {
         };
         let bound = Some(send_bound(kind, quality));
         let (width, height) = fit(width, height, bound);
-        let (slot, track_source, name) = match kind {
-            ShareKind::Camera => (Slot::Camera, TrackSource::Camera, "camera"),
-            ShareKind::Screen => (Slot::ScreenVideo, TrackSource::Screenshare, "screen"),
+        let (slot, name) = match kind {
+            ShareKind::Camera => (Slot::Camera, "camera"),
+            ShareKind::Screen => (Slot::ScreenVideo, "screen"),
         };
         let rtc =
             NativeVideoSource::new(VideoResolution { width, height }, kind == ShareKind::Screen);
@@ -1971,21 +2202,7 @@ impl Call {
             .local_participant()
             .publish_track(
                 LocalTrack::Video(track.clone()),
-                TrackPublishOptions {
-                    source: track_source,
-                    // dilla-sframe/1 has prefix rules for VP8, VP9 and H.264 only: VP8 always, whatever the SFU offers
-                    // (a sender with another codec sends nothing: transform.rs `unsupportedCodec`).
-                    video_codec: livekit::options::VideoCodec::VP8,
-                    video_encoding: Some(livekit::options::VideoEncoding {
-                        max_bitrate: quality.bitrate_bps(None),
-                        max_framerate: f64::from(quality.fps),
-                    }),
-                    simulcast: false,
-                    red: false,
-                    dtx: false,
-                    preconnect_buffer: false,
-                    ..Default::default()
-                },
+                share_publish_options(kind, quality, (width, height), self.share_cap_bps),
             )
             .await
             .map_err(|e| MediaError::Room(e.to_string()))?;
@@ -2653,6 +2870,9 @@ async fn remote_tracks(
                     continue;
                 }
                 if let RemoteTrack::Video(t) = &track {
+                    if let Some(quality) = first_quality(publication.simulcasted()) {
+                        publication.set_video_quality(quality);
+                    }
                     let key = format!("{}:{}", hex(&device), publication.sid().as_str());
                     let stream = StreamKey {
                         device: hex(&device),
@@ -2898,6 +3118,8 @@ async fn read_video(
             frames,
             stream_height: h,
         };
+        #[cfg(feature = "testing")]
+        crate::probe::decoded(&next);
         let k = key.clone();
         videos.send_modify(move |v| {
             v.insert(k, next);
@@ -3042,6 +3264,24 @@ mod retry_tests {
             ..rgba
         };
         assert!(to_i420(&short, (w, h)).is_none());
+    }
+
+    /// A 4K screen sent at 1080p, and at sizes no halving reaches, comes out at exactly the size asked.
+    #[test]
+    fn a_4k_frame_converts_at_the_size_asked() {
+        use crate::capture_source::{Frame, PixelFormat};
+        use livekit::webrtc::video_frame::VideoBuffer as _;
+        let big = Frame {
+            width: 3840,
+            height: 2160,
+            format: PixelFormat::Bgra,
+            stride: 3840 * 4,
+            data: [40u8, 40, 200, 255].repeat(3840 * 2160),
+        };
+        for size in [(1920, 1080), (1280, 720), (854, 480)] {
+            let i420 = to_i420(&big, size).unwrap();
+            assert_eq!((i420.width(), i420.height()), size);
+        }
     }
 
     #[test]
@@ -3748,6 +3988,250 @@ mod rtt_tests {
             "no pair in use"
         );
         assert_eq!(rtt_ms_of(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod link_path_tests {
+    use super::*;
+    use livekit::webrtc::stats::{
+        self as st, IceCandidateType as Type, IceServerTransportProtocol as Relay, RtcStats,
+    };
+
+    /// A report whose selected pair's local candidate is `candidate` over `protocol`, with addresses and ports in
+    /// every candidate, so a line that leaked one would show it.
+    fn report(candidate: Type, protocol: &str, relay: Option<Relay>) -> Vec<RtcStats> {
+        let mut pair = st::CandidatePairStats::default();
+        pair.rtc.id = "pair-1".into();
+        pair.candidate_pair.local_candidate_id = "local-7".into();
+        pair.candidate_pair.remote_candidate_id = "remote-9".into();
+        pair.candidate_pair.nominated = true;
+        pair.candidate_pair.state = Some(st::IceCandidatePairState::Succeeded);
+        let mut transport = st::TransportStats::default();
+        transport.transport.selected_candidate_pair_id = "pair-1".into();
+        let mut local = st::LocalCandidateStats::default();
+        local.rtc.id = "local-7".into();
+        local.local_candidate.address = "203.0.113.7".into();
+        local.local_candidate.port = 54_321;
+        local.local_candidate.protocol = protocol.into();
+        local.local_candidate.candidate_type = Some(candidate);
+        local.local_candidate.relay_protocol = relay;
+        local.local_candidate.url = "turns:turn.example:443?transport=tcp".into();
+        local.local_candidate.related_address = "192.168.1.20".into();
+        local.local_candidate.related_port = 50_000;
+        let mut remote = st::RemoteCandidateStats::default();
+        remote.rtc.id = "remote-9".into();
+        remote.remote_candidate.address = "198.51.100.4".into();
+        remote.remote_candidate.port = 7882;
+        remote.remote_candidate.candidate_type = Some(Type::Host);
+        vec![
+            RtcStats::LocalCandidate(local),
+            RtcStats::RemoteCandidate(remote),
+            RtcStats::CandidatePair(pair),
+            RtcStats::Transport(transport),
+        ]
+    }
+
+    /// Task 1 of the smooth-video plan: the call's connection is logged as its local candidate's type, its protocol and
+    /// its relay protocol only. No address, port, URL or stats id reaches the line.
+    #[test]
+    fn the_connection_line_names_type_and_protocol_only() {
+        let relayed = link_path_of(&report(Type::Relay, "tcp", Some(Relay::Tls))).unwrap();
+        assert_eq!(relayed.summary(), "relay/tls");
+        assert_eq!(relayed.to_string(), "candidate=relay proto=tcp relay=tls");
+        let direct = link_path_of(&report(Type::Host, "udp", None)).unwrap();
+        assert_eq!(direct.summary(), "host/udp");
+        assert_eq!(direct.to_string(), "candidate=host proto=udp relay=-");
+        let reflexive = link_path_of(&report(Type::Srflx, "UDP", None)).unwrap();
+        assert_eq!(reflexive.to_string(), "candidate=srflx proto=udp relay=-");
+        // A protocol the stats spell in some other way is never echoed.
+        let odd = link_path_of(&report(Type::Prflx, "203.0.113.7", None)).unwrap();
+        assert_eq!(odd.to_string(), "candidate=prflx proto=? relay=-");
+        for path in [relayed, direct, reflexive, odd] {
+            let line = link_line("publisher", &path);
+            assert!(line.starts_with("call link: "), "{line}");
+            assert!(
+                !line.chars().any(|c| c.is_ascii_digit()),
+                "no address, port or id: {line}"
+            );
+            for leak in [
+                "203.", "198.", "192.", "example", "local-", "remote-", "pair-",
+            ] {
+                assert!(!line.contains(leak), "{leak} in {line}");
+            }
+        }
+        // No pair in use, or no local candidate for it: nothing to log.
+        assert_eq!(link_path_of(&[]), None);
+        let mut no_local = report(Type::Host, "udp", None);
+        no_local.remove(0);
+        assert_eq!(link_path_of(&no_local), None);
+    }
+
+    /// The line is logged only when a connection's path changes, not on every 2 s link read.
+    #[test]
+    fn the_connection_line_is_logged_only_on_change() {
+        let host = link_path_of(&report(Type::Host, "udp", None));
+        let relay = link_path_of(&report(Type::Relay, "tcp", Some(Relay::Tls)));
+        let mut last = None;
+        assert_eq!(path_changed(&mut last, host), host);
+        assert_eq!(path_changed(&mut last, host), None, "the same path again");
+        assert_eq!(path_changed(&mut last, None), None, "a read with no pair");
+        assert_eq!(path_changed(&mut last, host), None, "still the same path");
+        assert_eq!(path_changed(&mut last, relay), relay);
+    }
+}
+
+#[cfg(test)]
+mod publish_settings_tests {
+    use super::*;
+    use crate::capture_source::ShareResolution;
+    use livekit::options::{DegradationPreference, compute_video_encodings};
+    use livekit::track::VideoQuality;
+
+    fn share(resolution: ShareResolution, fps: u32) -> ShareOptions {
+        ShareOptions { resolution, fps }
+    }
+
+    /// The encodings libwebrtc gets for a share of `kind` sent at `size`: the top layer first.
+    fn encodings(
+        kind: ShareKind,
+        quality: ShareOptions,
+        size: (u32, u32),
+        cap: Option<u64>,
+    ) -> Vec<livekit::webrtc::prelude::RtpEncodingParameters> {
+        let options = share_publish_options(kind, quality, size, cap);
+        compute_video_encodings(size.0, size.1, &options)
+    }
+
+    /// Smooth-video plan, "Publish defaults": a screen share is simulcast, with one lower layer (at most 720p, 15 fps and
+    /// 1.2 Mb/s) under the chosen one, so a congested viewer gets it instead of a freeze. A camera stays one layer.
+    #[test]
+    fn a_screen_share_publishes_a_lower_layer() {
+        for (quality, size) in [
+            (share(ShareResolution::P1080, 30), (1920, 1080)),
+            (share(ShareResolution::Source, 60), (3840, 2160)),
+            (share(ShareResolution::P1440, 60), (2560, 1440)),
+            (share(ShareResolution::P720, 15), (1280, 720)),
+            // A portrait window: its shorter side is the width.
+            (share(ShareResolution::Source, 30), (1080, 1920)),
+        ] {
+            let options = share_publish_options(ShareKind::Screen, quality, size, None);
+            assert!(options.simulcast, "{size:?}");
+            let layers = encodings(ShareKind::Screen, quality, size, None);
+            assert_eq!(
+                layers.len(),
+                2,
+                "{size:?}: the chosen layer and one under it"
+            );
+            let (top, low) = (&layers[0], &layers[1]);
+            assert_eq!(top.scale_resolution_down_by, Some(1.0), "{size:?}");
+            assert_eq!(top.max_bitrate, Some(quality.bitrate_bps(None)));
+            assert_eq!(top.max_framerate, Some(f64::from(quality.fps)));
+            let short = f64::from(size.0.min(size.1));
+            let low_short = short / low.scale_resolution_down_by.unwrap();
+            assert!(
+                low_short <= 720.0,
+                "{size:?}: the lower layer is {low_short}p"
+            );
+            assert!(low_short < short, "{size:?}: the lower layer is smaller");
+            assert!(low.max_framerate.unwrap() <= 15.0, "{size:?}");
+            assert!(low.max_bitrate.unwrap() <= 1_200_000, "{size:?}");
+            assert!(low.max_bitrate < top.max_bitrate, "{size:?}");
+        }
+        // The default 1080p share's lower layer is 720p at 15 fps.
+        let layers = encodings(
+            ShareKind::Screen,
+            share(ShareResolution::P1080, 30),
+            (1920, 1080),
+            None,
+        );
+        assert_eq!(layers[1].scale_resolution_down_by, Some(1.5));
+        assert_eq!(layers[1].max_framerate, Some(15.0));
+        assert_eq!(layers[1].max_bitrate, Some(1_200_000));
+
+        let camera = share_publish_options(
+            ShareKind::Camera,
+            share(ShareResolution::P720, 30),
+            (1280, 720),
+            None,
+        );
+        assert!(!camera.simulcast);
+        let layers = encodings(
+            ShareKind::Camera,
+            share(ShareResolution::P720, 30),
+            (1280, 720),
+            None,
+        );
+        assert_eq!(layers.len(), 1);
+        // VP8 stays (dilla-sframe/1's prefix rules; no H.264 hardware path in this batch).
+        assert_eq!(
+            share_publish_options(
+                ShareKind::Screen,
+                ShareOptions::default(),
+                (1920, 1080),
+                None
+            )
+            .video_codec,
+            livekit::options::VideoCodec::VP8
+        );
+    }
+
+    /// The top layer's bitrate is `min(estimate, instance cap)`: Source/60 no longer asks for 19.2 Mb/s on an instance
+    /// that allows 8, and the lower layer stays under the top one even under a small cap.
+    #[test]
+    fn the_bitrate_respects_the_instance_cap() {
+        let source60 = share(ShareResolution::Source, 60);
+        let top = |cap| encodings(ShareKind::Screen, source60, (3840, 2160), cap)[0].max_bitrate;
+        assert_eq!(top(None), Some(19_200_000), "no cap: the estimate");
+        assert_eq!(top(Some(8_000_000)), Some(8_000_000));
+        assert_eq!(
+            top(Some(40_000_000)),
+            Some(19_200_000),
+            "a cap over the estimate"
+        );
+        let small = encodings(ShareKind::Screen, source60, (3840, 2160), Some(1_000_000));
+        assert_eq!(small[0].max_bitrate, Some(1_000_000));
+        assert!(small[1].max_bitrate.unwrap() < 1_000_000);
+        // A camera is held to the cap too.
+        let camera = encodings(
+            ShareKind::Camera,
+            share(ShareResolution::P1080, 30),
+            (1920, 1080),
+            Some(2_000_000),
+        );
+        assert_eq!(camera[0].max_bitrate, Some(2_000_000));
+    }
+
+    /// Under pressure a camera keeps its frame rate (it loses resolution); a screen share balances the two instead of
+    /// LiveKit's default for it (keep the resolution, drop to a few fps).
+    #[test]
+    fn degradation_preference_per_source() {
+        let pref = |kind| {
+            share_publish_options(kind, ShareOptions::default(), (1920, 1080), None)
+                .degradation_preference
+        };
+        assert_eq!(
+            pref(ShareKind::Camera),
+            Some(DegradationPreference::MaintainFramerate)
+        );
+        assert_eq!(
+            pref(ShareKind::Screen),
+            Some(DegradationPreference::Balanced)
+        );
+    }
+
+    /// A viewer joins with adaptive stream and dynacast on (the SFU picks a layer per viewer, and a layer no one watches
+    /// is not encoded). The Rust SDK reports no viewport, and with adaptive stream the SFU starts a viewer on the LOW
+    /// layer: each simulcast video asks for the top one, which the SFU still lowers when the link cannot carry it.
+    #[test]
+    fn subscribers_use_adaptive_stream_and_dynacast() {
+        let mut options = RoomOptions::default();
+        subscribe_settings(&mut options);
+        assert!(options.auto_subscribe);
+        assert!(options.adaptive_stream);
+        assert!(options.dynacast);
+        assert_eq!(first_quality(true), Some(VideoQuality::High));
+        assert_eq!(first_quality(false), None, "one layer: nothing to ask");
     }
 }
 

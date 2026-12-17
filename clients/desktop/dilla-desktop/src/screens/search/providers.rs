@@ -291,11 +291,12 @@ fn messages(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
                 .collect();
                 Item {
                     id: format!("msg:{}", h.id()),
-                    label: crate::screens::messages::mentions::preview_text(
+                    label: crate::screens::messages::mentions::cut_preview_text(
                         inputs.state,
                         Some(h.channel),
                         h.community,
                         &h.snippet,
+                        dilla_client::features::search::MAX_SNIPPET_CHARS,
                     )
                     .split_whitespace()
                     .collect::<Vec<_>>()

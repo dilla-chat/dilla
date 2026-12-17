@@ -37,6 +37,7 @@ mod calls;
 mod devices;
 mod diagnostics;
 mod dms;
+pub mod emoji;
 pub mod factors;
 mod gifs;
 mod invites;
@@ -359,6 +360,7 @@ pub fn build_state(
     diagnostics::apply(world, viewer, &mut state);
     diagnostics::apply_removed(fixture, ids, &mut state);
     dms::apply(world, viewer, shift, ids, &mut state);
+    emoji::apply(fixture, ids, &mut state);
     dms::apply_trust(
         &fixture.name,
         world,
@@ -460,6 +462,7 @@ fn items_of(
             };
             TimelineItem {
                 provenance,
+                previews: emoji::previews_of(&m.previews),
                 key: m.key.clone(),
                 state: if m.gap {
                     TimelineItemState::CannotRead
@@ -481,7 +484,7 @@ fn items_of(
                 body: if m.gap || m.deleted {
                     String::new()
                 } else {
-                    m.body.clone()
+                    spec::expand_emoji(&m.body)
                 },
                 msg_id: Some(ids.message(&m.key)),
                 seq: None,
@@ -491,7 +494,7 @@ fn items_of(
                     .reactions
                     .iter()
                     .map(|r| Reaction {
-                        emoji: r.emoji.clone(),
+                        emoji: spec::expand_emoji(&r.emoji),
                         count: r.by.len() as u32,
                         mine: r.by.iter().any(|b| b == viewer),
                         // Ordered as the core orders them (P2): the viewer first, then the latest reactor first, at most

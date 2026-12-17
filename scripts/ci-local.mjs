@@ -231,6 +231,11 @@ const fmt = (ms) => {
   return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
 };
 
+/** Whether a run script calls cargo (or a cargo-* subcommand); whole-line comments do not count. */
+export function scriptUsesCargo(script) {
+  return script.split('\n').some((l) => !/^\s*#/.test(l) && /\bcargo\b/.test(l));
+}
+
 export class Runner {
   constructor(args, jobs, selection, outputs, workflowEnv) {
     this.args = args;
@@ -252,6 +257,38 @@ export class Runner {
     this.stopping = false;
     this.t0 = Date.now();
     this.stressCpus = null;
+    this.sweepDeferred = false;
+    this.sweepFn = () => { try { return runTargetCap(ROOT); } catch (e) { return `target sweep+cap: failed (${e.code ?? 'error'})`; } };
+  }
+
+  /** Whether a job's steps call cargo (so its build output may have superseded older output). */
+  usesCargo(id) {
+    const job = this.jobs.get(id);
+    for (const step of job?.steps ?? []) {
+      try {
+        const m = classifyStep(step, job);
+        if (m.kind === 'run' && scriptUsesCargo(m.script)) return true;
+      } catch { /* a step that does not classify runs no cargo we can see */ }
+    }
+    return false;
+  }
+
+  /**
+   * After a job finishes: sweeps target/ when the job ran cargo (or a sweep was deferred) and no other job is inside cargo.
+   * Otherwise the sweep is deferred to the next finish or the end of the run, which caps again.
+   */
+  afterJob(id) {
+    if (this.stopping) return;
+    if (!this.sweepDeferred && !this.usesCargo(id)) return;
+    if ([...this.running.keys()].some((r) => this.usesCargo(r))) {
+      this.sweepDeferred = true;
+      return;
+    }
+    this.sweepDeferred = false;
+    const line = this.sweepFn();
+    if (line) this.log(line);
+    // A sweep skipped because a cargo outside this run is building is still owed.
+    if (line?.includes('skipped, cargo is running')) this.sweepDeferred = true;
   }
 
   log(line) {
@@ -358,6 +395,7 @@ export class Runner {
       for (const l of info.locks ?? []) this.locks.delete(l);
       this.running.delete(id);
       this.finish(id, this.stopping && status !== 'pass' && st.cancelled ? 'cancelled' : status, reason);
+      this.afterJob(id);
       if (status === 'fail' && !this.args.keepGoing && !this.stopping) this.failFast(id);
       this.pump();
     });
@@ -959,7 +997,7 @@ async function main() {
   if (dirty !== '') console.log('ci-local: the working tree has uncommitted changes; the jobs run on it as it is (go-sqlc and the vectors checks require a clean tree, as CI sees the pushed commit)');
 
   mkdirSync(OUT, { recursive: true });
-  const capLine = () => { try { return runTargetCap(ROOT); } catch (e) { return `target cap: failed (${e.code ?? 'error'})`; } };
+  const capLine = () => { try { return runTargetCap(ROOT); } catch (e) { return `target sweep+cap: failed (${e.code ?? 'error'})`; } };
   const capNow = () => { const l = capLine(); if (l !== null) console.log(l); };
   capNow();
   mkdirSync(RUNNER_TEMP, { recursive: true });

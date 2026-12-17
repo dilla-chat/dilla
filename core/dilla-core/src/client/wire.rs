@@ -3,7 +3,7 @@
 use super::ClientError;
 use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
-use crate::envelope::Attachment;
+use crate::envelope::{Attachment, Preview};
 use crate::identity::DeviceList;
 use crate::mls::StorageError;
 use openmls::prelude::{MlsMessageIn, ProtocolMessage};
@@ -48,6 +48,22 @@ pub(crate) struct ApplyResult {
     /// `None` for every other group and for a Bot's core, whose call-group result keeps the six
     /// elements the Go Bot's `decodeApply` requires.
     pub plays: Option<Vec<AcceptedPlay>>,
+    /// Wire 10: a call group's ninth element, the accepted call states; present exactly when
+    /// `plays` is (a Bot's core reads neither).
+    pub call_states: Option<Vec<AcceptedCallState>>,
+}
+/// One accepted call state of a call group (protocol/04 § Call state payload), as `group_apply`
+/// returns it, by its kind:
+/// - kind 1, `[sender_user, sender_device, 1, stream, height, fps, seq, recv_ts]`: `stream` is the
+///   sender's own device (the owner rule held);
+/// - kind 2, `[sender_user, sender_device, 2, streams, seq, recv_ts]`: the sender's watched set.
+///
+/// `seq` is the sender's counter.
+pub(crate) struct AcceptedCallState {
+    pub sender_user: [u8; 16],
+    pub sender_device: [u8; 16],
+    pub state: crate::assets::CallState,
+    pub recv_ts: u64,
 }
 /// One accepted play or stop of a call group (protocol/04 § Play payload), as `group_apply`
 /// returns it: `[sender_user, sender_device, op, play_id, asset_id|null, recv_ts, community_id]`.
@@ -150,16 +166,20 @@ pub(crate) struct SendRequest {
     pub attachments: Vec<Attachment>,
     /// web3.7: the thread root the message joins; absent (a 4-element request) means none.
     pub thread_id: Option<[u8; 16]>,
+    /// Wire 10 (ruling R10): the sender's link previews, a type 0's only; absent (a 4- or 5-element request) means
+    /// none. `Envelope::validate` holds them to the envelope's limits.
+    pub previews: Vec<Preview>,
 }
 
 /// `[type, reply_to b16|null, body, attachments]`, or since web3.7 the same with a fifth element,
-/// `thread_id b16|null`. Any other length is malformed.
+/// `thread_id b16|null`, or since wire 10 with a sixth, `previews [[url, title, description, image b|null]]`. Any
+/// other length is malformed.
 pub(crate) fn decode_send_request(bytes: &[u8]) -> Result<SendRequest, ClientError> {
     decode_strict(bytes, |d| {
         let len = d.array_len()?;
-        if len != 4 && len != 5 {
+        if !(4..=6).contains(&len) {
             return Err(CborError::WrongArrayLen {
-                expected: 5,
+                expected: 6,
                 actual: len,
             });
         }
@@ -182,17 +202,32 @@ pub(crate) fn decode_send_request(bytes: &[u8]) -> Result<SendRequest, ClientErr
                 name: d.text()?.to_owned(),
             });
         }
-        let thread_id = if len == 5 {
+        let thread_id = if len >= 5 {
             d.opt_bytes_exact::<16>()?
         } else {
             None
         };
+        let mut previews = Vec::new();
+        if len == 6 {
+            let n = d.array_len()?;
+            previews = reserve(n, bytes.len() - d.position());
+            for _ in 0..n {
+                d.array(4)?;
+                previews.push(Preview {
+                    url: d.text()?.to_owned(),
+                    title: d.text()?.to_owned(),
+                    description: d.text()?.to_owned(),
+                    image: d.opt_bytes()?.map(<[u8]>::to_vec),
+                });
+            }
+        }
         Ok(SendRequest {
             ty,
             reply_to,
             body,
             attachments,
             thread_id,
+            previews,
         })
     })
     .map_err(|_| ClientError::new(E_CORE_INPUT, "request is malformed"))
@@ -277,6 +312,8 @@ pub(crate) struct TimelineView {
     pub provenance: u64,
     /// The sharer of a provenance-2 row; `None` otherwise.
     pub shared_by: Option<[u8; 16]>,
+    /// Wire 10: the link previews of a type 0's stored envelope, as its sender made them; empty otherwise.
+    pub previews: Vec<Preview>,
 }
 pub(crate) struct PinView {
     pub target_seq: u64,
@@ -342,11 +379,12 @@ pub(crate) fn encode_threads(rows: &[ThreadView]) -> Vec<u8> {
     e.into_vec()
 }
 
-/// One 21-element timeline row (18 before web3.7, whose 19th is the thread summary; 19 before ruling R56, whose 20th
-/// and 21st are the provenance and the sharer).
+/// One 22-element timeline row (18 before web3.7, whose 19th is the thread summary; 19 before ruling R56, whose 20th
+/// and 21st are the provenance and the sharer; 21 before wire 10, whose 22nd is the previews,
+/// `[[url, title, description, image b|null]]`).
 fn timeline_row(e: &mut Encoder, r: &TimelineView) {
     {
-        e.array(21)
+        e.array(22)
             .uint(r.seq)
             .uint(r.epoch)
             .uint(r.recv_ts)
@@ -401,6 +439,14 @@ fn timeline_row(e: &mut Encoder, r: &TimelineView) {
         }
         e.uint(r.provenance)
             .opt_bytes(r.shared_by.as_ref().map(|u| u.as_slice()));
+        e.array(r.previews.len());
+        for p in &r.previews {
+            e.array(4)
+                .text(&p.url)
+                .text(&p.title)
+                .text(&p.description)
+                .opt_bytes(p.image.as_deref());
+        }
     }
 }
 
@@ -522,8 +568,9 @@ pub(crate) fn decode_message_rows(bytes: &[u8]) -> Result<Vec<MessageRow>, Clien
                     return Err(shape("messages", format!("deleted {deleted} at seq {seq}")));
                 }
                 // Wire 8 adds classes 3 and 4 (a sound play and stop, call groups) and 5 (an
-                // asset message, assets groups); `sync` judges each against its group's kind.
-                if class.is_some_and(|c| c > 5) {
+                // asset message, assets groups), wire 10 adds 6 (a call state, call groups);
+                // `sync` judges each against its group's kind.
+                if class.is_some_and(|c| c > 6) {
                     return Err(shape("messages", format!("class {class:?} at seq {seq}")));
                 }
                 Ok(MessageRow {
@@ -615,7 +662,9 @@ pub(crate) fn decode_send_response(bytes: &[u8]) -> Result<SendResponse, ClientE
 }
 pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
     let mut e = Encoder::new();
-    let len = if r.plays.is_some() {
+    let len = if r.call_states.is_some() {
+        9
+    } else if r.plays.is_some() {
         8
     } else if r.assets.is_some() {
         7
@@ -647,6 +696,38 @@ pub(crate) fn encode_apply_result(r: &ApplyResult) -> Vec<u8> {
                 .opt_bytes(p.asset_id.as_ref().map(|a| a.as_slice()))
                 .uint(p.recv_ts)
                 .bytes(&p.community);
+        }
+    } else if r.call_states.is_some() {
+        e.array(0);
+    }
+    if let Some(states) = &r.call_states {
+        e.array(states.len());
+        for c in states {
+            use crate::assets::CallState;
+            match &c.state {
+                CallState::Quality(q) => {
+                    e.array(8)
+                        .bytes(&c.sender_user)
+                        .bytes(&c.sender_device)
+                        .uint(c.state.kind())
+                        .bytes(&q.stream)
+                        .uint(u64::from(q.height))
+                        .uint(u64::from(q.fps))
+                        .uint(q.seq)
+                        .uint(c.recv_ts);
+                }
+                CallState::Watching(w) => {
+                    e.array(6)
+                        .bytes(&c.sender_user)
+                        .bytes(&c.sender_device)
+                        .uint(c.state.kind())
+                        .array(w.streams.len());
+                    for s in &w.streams {
+                        e.bytes(s);
+                    }
+                    e.uint(w.seq).uint(c.recv_ts);
+                }
+            }
         }
     }
     e.into_vec()
@@ -982,15 +1063,15 @@ mod message_row_tests {
     }
 
     /// Wire 8: classes 3 and 4 are a sound play's and stop's (call groups), 5 an asset message's
-    /// (assets groups); 6 and up are refused.
+    /// (assets groups); wire 10: 6 a call state's (call groups); 7 and up are refused.
     #[test]
-    fn classes_three_to_five_are_wire_8_rows_and_six_is_a_shape_error() {
-        for class in [3, 4, 5] {
-            let row = &decode_message_rows(&rows(Some(Some(class)), false)).expect("wire 8")[0];
+    fn classes_three_to_six_are_rows_and_seven_is_a_shape_error() {
+        for class in [3, 4, 5, 6] {
+            let row = &decode_message_rows(&rows(Some(Some(class)), false)).expect("a row")[0];
             assert_eq!(row.class, Some(class));
         }
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
-        assert_eq!(code(rows(Some(Some(6)), false)), Some(E_CORE_INPUT));
+        assert_eq!(code(rows(Some(Some(7)), false)), Some(E_CORE_INPUT));
     }
 
     /// Part C wave 4 (wire 7, unchanged at wire 8): class 2 is a history envelope's; `sync` checks

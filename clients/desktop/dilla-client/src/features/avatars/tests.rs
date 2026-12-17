@@ -1091,7 +1091,7 @@ async fn a_missing_record_is_asked_for_in_a_shared_community() {
 
 // ---- logging ----
 
-struct Capture(Mutex<Vec<String>>);
+pub(crate) struct Capture(pub(crate) Mutex<Vec<String>>);
 
 impl log::Log for Capture {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
@@ -1103,7 +1103,7 @@ impl log::Log for Capture {
     fn flush(&self) {}
 }
 
-fn capture() -> &'static Capture {
+pub(crate) fn capture() -> &'static Capture {
     static CAPTURE: OnceLock<&'static Capture> = OnceLock::new();
     CAPTURE.get_or_init(|| {
         let c: &'static Capture = Box::leak(Box::new(Capture(Mutex::default())));

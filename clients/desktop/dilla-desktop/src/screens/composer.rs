@@ -39,11 +39,14 @@ use crate::screens::messages::mentions::{
     channel_query, encode_channels, encode_mentions, mention_options, mention_query, mention_roles,
     offered_roles,
 };
+use crate::screens::messages::previews::{self, DraftPreviews};
+use crate::screens::messages::shortcodes::{self, EmojiPicks, ShortcodeOption, shortcode_query};
 use crate::screens::messages::{slow, typing, ui};
 use crate::screens::{FocusNext, LABEL_TRACKING_WIDE};
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
 use crate::tracked_focus;
+use dilla_client::state::emoji::RecentEntry;
 
 /// Composer.css `.d-composer__input`: 20px lines, 5px above and below, at most 13.75rem (220px) high.
 const FIELD_LINE: f32 = 20.0;
@@ -118,6 +121,8 @@ pub struct Composer {
     used: usize,
     save: Option<Task<()>>,
     tick: Option<Task<()>>,
+    /// The draft's links that get a link preview card, asked for 600 ms after typing stops (or at once on a paste).
+    previews: DraftPreviews,
     /// Whether the typing sweep was drawn when the field last drew, and the timer that ends its fade-out.
     sweep_on: bool,
     sweep_out: Option<Task<()>>,
@@ -197,7 +202,9 @@ pub(crate) fn candidates(slots: &SlotCx) -> Vec<Member> {
 
 /// What `raw` is posted as from a composer aimed at `slots`' channel: the channel's members, @everyone and @here when its
 /// bits allow, and its offered roles, encoded back to their tokens. The channel's composer and a thread's both send this.
-pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
+pub(crate) fn encode_for(slots: &SlotCx, raw: &str, picks: &EmojiPicks) -> String {
+    // The custom emoji this composer inserted become their tokens first: a `:name:` the person typed by hand stays text.
+    let raw = &shortcodes::encode_emoji(raw, picks);
     let members: Vec<MentionMember> = candidates(slots)
         .iter()
         .filter(|m| !m.username.is_empty())
@@ -219,12 +226,24 @@ pub(crate) fn encode_for(slots: &SlotCx, raw: &str) -> String {
 /// What a [`MentionOption`]'s `id` starts with when it is a channel (`c-<hex>`), as `m-` marks a member.
 pub(crate) const CHANNEL_ID_PREFIX: &str = "c-";
 
-/// What the caret is on for the list: the `@` or `#` it follows, the text after it, and whether it is a `#`.
-fn list_query(value: &str, caret: usize) -> Option<(usize, String, bool)> {
-    mention_query(value, caret)
-        .map(|(start, q)| (start, q, false))
-        .or_else(|| channel_query(value, caret).map(|(start, q)| (start, q, true)))
+/// What opened the list: the `@` of a person, the `#` of a channel or the `:` of an emoji.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    At,
+    Hash,
+    Colon,
 }
+
+/// What the caret is on for the list: the `@`, `#` or `:` it follows, the text after it, and which of the three it is.
+fn list_query(value: &str, caret: usize) -> Option<(usize, String, Trigger)> {
+    mention_query(value, caret)
+        .map(|(start, q)| (start, q, Trigger::At))
+        .or_else(|| channel_query(value, caret).map(|(start, q)| (start, q, Trigger::Hash)))
+        .or_else(|| shortcode_query(value, caret).map(|(start, q)| (start, q, Trigger::Colon)))
+}
+
+/// What an emoji line's `id` starts with (`e-u` a Unicode emoji, `e-c-<hex>` a custom one of the server).
+pub(crate) const EMOJI_ID_PREFIX: &str = "e-";
 
 /// Whether the list `options` offers channels (it never mixes them with people).
 pub(crate) fn is_channel_list(options: &[MentionOption]) -> bool {
@@ -233,13 +252,69 @@ pub(crate) fn is_channel_list(options: &[MentionOption]) -> bool {
         .is_some_and(|o| o.id.starts_with(CHANNEL_ID_PREFIX))
 }
 
-/// The probe id of the list `options`: `channel-list` for channels, `mention-list` for people.
+/// Whether the list `options` offers emoji (a `:shortcode` list).
+pub(crate) fn is_emoji_list(options: &[MentionOption]) -> bool {
+    options
+        .first()
+        .is_some_and(|o| o.id.starts_with(EMOJI_ID_PREFIX))
+}
+
+/// The probe id of the list `options`: `channel-list` for channels, `emoji-list` for emoji, `mention-list` for people.
 pub(crate) fn list_probe(options: &[MentionOption]) -> &'static str {
     if is_channel_list(options) {
         "channel-list"
+    } else if is_emoji_list(options) {
+        "emoji-list"
     } else {
         "mention-list"
     }
+}
+
+/// The custom emoji of the channel's community, and the person's default skin tone.
+fn emoji_catalog(
+    slots: &SlotCx,
+) -> (
+    &[dilla_client::state::emoji::CustomEmoji],
+    Option<dilla_emoji::Tone>,
+) {
+    let community = slots
+        .channel
+        .and_then(|c| slots.state.channel(c))
+        .map(|c| c.community_id);
+    let custom = community
+        .and_then(|c| slots.state.emoji.catalogs.get(&c))
+        .map_or(&[][..], Vec::as_slice);
+    (custom, slots.state.emoji.tone)
+}
+
+/// The `:shortcode` list's lines for `query`.
+fn emoji_lines(slots: &SlotCx, query: &str) -> Vec<MentionOption> {
+    let (custom, tone) = emoji_catalog(slots);
+    shortcodes::options(query, custom, tone)
+        .into_iter()
+        .map(|o| match o {
+            ShortcodeOption::Unicode(emoji) => {
+                let entry = dilla_emoji::lookup(emoji).map(|(e, _)| e);
+                MentionOption {
+                    id: format!("{EMOJI_ID_PREFIX}u"),
+                    primary: entry
+                        .and_then(|e| e.shortcodes.first())
+                        .map_or_else(String::new, |c| format!(":{c}:")),
+                    secondary: entry.map_or_else(String::new, |e| e.name.to_owned()),
+                    insert: format!("{emoji} "),
+                }
+            }
+            ShortcodeOption::Custom { id, shown, .. } => MentionOption {
+                id: format!(
+                    "{EMOJI_ID_PREFIX}c-{}",
+                    crate::screens::messages::mentions::hex16(&id)
+                ),
+                primary: format!(":{shown}:"),
+                secondary: t("emoji.category.custom").to_owned(),
+                insert: format!(":{shown}: "),
+            },
+        })
+        .collect()
 }
 
 /// The mention list's state for one composer (the channel's, or a thread's): the chosen line and the `@` whose list the
@@ -249,6 +324,12 @@ pub(crate) fn list_probe(options: &[MentionOption]) -> &'static str {
 pub(crate) struct MentionPicker {
     active: usize,
     dismissed: Option<usize>,
+    /// The custom emoji this composer inserted, so `:name:` is sent as the right token ([`shortcodes::encode_emoji`]).
+    pub(crate) picks: EmojiPicks,
+    /// The draft's length in characters when it last changed: a `:` that completes a shortcode is one typed character.
+    chars: usize,
+    /// The client the list was last offered for: an emoji it inserts is recorded as a recent pick through it.
+    client: std::cell::RefCell<Option<std::rc::Rc<dilla_client::Client>>>,
 }
 
 impl MentionPicker {
@@ -279,19 +360,23 @@ impl MentionPicker {
         slots: &SlotCx,
         cx: &gpui::App,
     ) -> Vec<MentionOption> {
+        *self.client.borrow_mut() = slots.client.clone();
         let state = input.read(cx);
         let value = state.value();
-        if !value.contains('@') && !value.contains('#') {
+        if !value.contains('@') && !value.contains('#') && !value.contains(':') {
             return Vec::new();
         }
         let caret = chars_of_byte(&value, state.cursor());
-        let Some((start, query, hash)) = list_query(&value, caret) else {
+        let Some((start, query, trigger)) = list_query(&value, caret) else {
             return Vec::new();
         };
         if self.dismissed == Some(start) {
             return Vec::new();
         }
-        if hash {
+        if trigger == Trigger::Colon {
+            return emoji_lines(slots, &query);
+        }
+        if trigger == Trigger::Hash {
             // `#name`: the channels of this channel's community (a DM has none, so no list).
             let Some(community) = slots
                 .channel
@@ -370,7 +455,98 @@ impl MentionPicker {
         let next = format!("{}{}{}", &value[..a], option.insert, &value[b..]);
         let at = chars_of_byte(&next, a + option.insert.len());
         self.dismissed = Some(start);
+        self.picks.changed(&value);
+        let custom = option
+            .id
+            .strip_prefix(&format!("{EMOJI_ID_PREFIX}c-"))
+            .and_then(crate::screens::messages::mentions::unhex16);
+        // The line types the `shown` name (`party~2` for a later emoji whose name an earlier one has); the token carries
+        // the name before the `~`.
+        let typed = option.insert.trim().trim_matches(':').to_owned();
+        let name = typed.split('~').next().unwrap_or_default().to_owned();
+        // The `:name:` of a custom emoji is bound to the characters the line inserted; its trailing space is not part of it.
+        self.picks.replaced(start, caret, &option.insert);
+        if let Some(id) = custom {
+            self.picks.bind(
+                &typed,
+                &name,
+                id,
+                (start, start + typed.chars().count() + 2),
+            );
+        }
+        self.recorded(&option.id, option.insert.trim(), custom, cx);
+        self.chars = next.chars().count();
         set_input_text(input, &next, Some(at), window, cx);
+    }
+
+    /// Records an emoji the list inserted as a recent pick (the same off-thread path as the picker's).
+    fn recorded(&self, id: &str, emoji: &str, custom: Option<[u8; 16]>, cx: &mut gpui::App) {
+        let entry = match custom {
+            Some(id) => RecentEntry::Custom(id),
+            None if id.starts_with(EMOJI_ID_PREFIX) => RecentEntry::Unicode(emoji.to_owned()),
+            None => return,
+        };
+        if let Some(client) = self.client.borrow().as_ref() {
+            crate::screens::reactions::picker::record_recent(client, entry, cx);
+        }
+    }
+
+    /// The field changed: a colon that closes a whole `:shortcode:` (typed, not pasted) turns it into its emoji, or, for a
+    /// custom emoji, remembers which one the `:name:` is.
+    pub(crate) fn after_change(
+        &mut self,
+        input: &Entity<TextareaState>,
+        slots: &SlotCx,
+        picked: Vec<(String, [u8; 16])>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        *self.client.borrow_mut() = slots.client.clone();
+        let (value, caret) = {
+            let s = input.read(cx);
+            (s.value().to_string(), chars_of_byte(&s.value(), s.cursor()))
+        };
+        // The edit moves or drops the picks it passed or touched; what the emoji picker typed in is bound to where it landed.
+        let region = self.picks.changed(&value);
+        for (name, id) in picked {
+            self.picks.bind(&name, &name, id, region);
+        }
+        let count = value.chars().count();
+        let typed_one = count == self.chars + 1;
+        self.chars = count;
+        if !typed_one || !value.contains(':') {
+            return;
+        }
+        let (custom, tone) = emoji_catalog(slots);
+        let Some((range, found)) = shortcodes::complete_on_colon(&value, caret, custom, tone)
+        else {
+            return;
+        };
+        match found {
+            ShortcodeOption::Unicode(emoji) => {
+                let (a, b) = (
+                    byte_of_char(&value, range.start),
+                    byte_of_char(&value, range.end),
+                );
+                let next = format!("{}{emoji}{}", &value[..a], &value[b..]);
+                let at = chars_of_byte(&next, a + emoji.len());
+                self.picks.replaced(range.start, range.end, emoji);
+                self.recorded(&format!("{EMOJI_ID_PREFIX}u"), emoji, None, cx);
+                self.chars = next.chars().count();
+                set_input_text(input, &next, Some(at), window, cx);
+            }
+            ShortcodeOption::Custom { id, name, .. } => {
+                // Typed by hand, the colon completed it: its `:name:` stays where it was typed, in the case it was typed,
+                // now bound; the token carries the catalog's spelling.
+                let typed: String = value
+                    .chars()
+                    .skip(range.start + 1)
+                    .take(range.end - range.start - 2)
+                    .collect();
+                self.picks.bind(&typed, &name, id, (range.start, range.end));
+                self.recorded(&format!("{EMOJI_ID_PREFIX}c-"), &name, Some(id), cx);
+            }
+        }
     }
 }
 
@@ -430,6 +606,7 @@ impl Composer {
             used: 0,
             save: None,
             tick: None,
+            previews: DraftPreviews::default(),
             sweep_on: false,
             sweep_out: None,
             window: window.window_handle(),
@@ -502,6 +679,7 @@ impl Composer {
             return;
         }
         self.save = None;
+        self.previews.clear();
         crate::screens::reactions::picker::close_message_grid(window, cx);
         let community = |c: Option<ChannelId>| {
             c.and_then(|c| self.slots.state.channel(c))
@@ -527,6 +705,8 @@ impl Composer {
         // (`<ComposerArea key={targetId}>`, Shell.tsx:1464): what was picked in the last one never runs here.
         let field = self.input.read(cx).focus_handle(cx);
         crate::screens::commands::reset_composer(window.window_handle().window_id(), &field, cx);
+        // The stored draft is the new baseline of the preview paste check, not a paste.
+        self.previews.sync(&draft);
         self.input
             .update(cx, |s, cx| s.set_value(draft, window, cx));
     }
@@ -565,6 +745,13 @@ impl Composer {
         match event {
             InputEvent::Change => {
                 self.mentions.typed();
+                // A custom emoji the picker typed in: remembered, so its `:name:` is sent as the right token.
+                let field = input.read(cx).focus_handle(cx);
+                let picked =
+                    shortcodes::take_picker_inserts(window.window_handle().window_id(), &field, cx);
+                let slots = self.slots.clone();
+                self.mentions
+                    .after_change(input, &slots, picked, window, cx);
                 // Task 20's `/` list reads the draft the composer reports.
                 let draft = input.read(cx).value().to_string();
                 let focus = input.read(cx).focus_handle(cx);
@@ -587,6 +774,7 @@ impl Composer {
                     cx.background_executor().timer(DRAFT_DELAY).await;
                     let _ = this.update(cx, |this, cx| this.write_draft(cx));
                 }));
+                self.draft_changed_for_previews(&draft, cx);
                 cx.notify();
             }
             InputEvent::PressEnter { shift: false, .. } => {
@@ -606,6 +794,37 @@ impl Composer {
         }
     }
 
+    /// The draft changed: its links are asked for a card once it holds still for `SETTLE`, at once after a paste.
+    fn draft_changed_for_previews(&mut self, draft: &str, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        if self.previews.is_paste(draft) {
+            self.previews.settle_with(None);
+            cx.spawn(async move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.analyse_previews(cx));
+            })
+            .detach();
+            return;
+        }
+        let task = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(previews::SETTLE).await;
+            let _ = this.update(cx, |this, cx| this.analyse_previews(cx));
+        });
+        self.previews.settle_with(Some(task));
+    }
+
+    /// Asks the preview source for the links the draft holds now (nothing for a Bot command or with previews off).
+    fn analyse_previews(&mut self, cx: &mut Context<Self>) {
+        let draft = self.input.read(cx).value().to_string();
+        let source = if draft.starts_with('/') {
+            None
+        } else {
+            previews::source_for(self.slots.client.as_ref())
+        };
+        let this = cx.weak_entity();
+        self.previews.analyse(&draft, source, this, cx);
+        cx.notify();
+    }
+
     /// The mention list's lines for the field now: empty when it is closed.
     fn open_options(&self, cx: &gpui::App) -> Vec<MentionOption> {
         if self.blocked().is_some() {
@@ -622,7 +841,11 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.previews.sync(text);
         set_input_text(&self.input, text, caret, window, cx);
+        // A draft set from outside holds no pick.
+        self.mentions.picks.sync(text);
+        self.mentions.chars = text.chars().count();
     }
 
     /// Why nothing can be sent from here (a channel's or a DM's): Send, Enter, the code tool and the mention list are off
@@ -655,7 +878,7 @@ impl Composer {
 
     /// What the draft is posted as: names encoded back to their tokens (the web's `encodeMentions`).
     fn encoded(&self, raw: &str) -> String {
-        encode_for(&self.slots, raw)
+        encode_for(&self.slots, raw, &self.mentions.picks)
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,6 +966,17 @@ impl Composer {
         if raw.trim().is_empty() && attachments.is_empty() {
             return;
         }
+        // The cards ready now go with a plain post (never waited for, none for a post with files: the web's rule is one
+        // envelope kind per post); the shell's send takes them.
+        let ready = match previews::source_for(self.slots.client.as_ref()) {
+            // With the setting turned off since the card was made, nothing goes, whatever was ready.
+            Some(source) if attachments.is_empty() && source.enabled() => {
+                self.previews.for_send(&posted, &source.own_host())
+            }
+            _ => Vec::new(),
+        };
+        previews::stash_sent(window.window_handle().window_id(), ready);
+        self.previews.clear();
         self.clear_sent(window, cx);
         cx.emit(Sent(posted, attachments));
         cx.notify();
@@ -752,6 +986,7 @@ impl Composer {
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.mentions.dismissed = None;
+        self.mentions.picks.sync("");
         if let (Some(client), Some(channel)) = (&self.slots.client, self.loaded) {
             client.messages().typing(channel, false);
         }
@@ -905,11 +1140,56 @@ pub(crate) fn mention_list(
     options: &[MentionOption],
     active: usize,
     window: gpui::WindowId,
+    slots: &SlotCx,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
     for (n, o) in options.iter().enumerate() {
-        let lead = if o.id.starts_with(CHANNEL_ID_PREFIX) {
+        let lead = if let Some(custom) = o.id.strip_prefix(&format!("{EMOJI_ID_PREFIX}c-")) {
+            let picture = slots.community.and_then(|community| {
+                crate::screens::emoji_images::resolver(window, &slots.state, community, cx)(
+                    o.primary.trim_matches(':'),
+                    custom,
+                )
+                .picture
+            });
+            div()
+                .relative()
+                .size(len(22.))
+                .flex_none()
+                .child(match picture {
+                    Some(p) => crate::screens::emoji_images::inline(
+                        &crate::screens::messages::markdown::EmojiRef {
+                            id: [0; 16],
+                            shown: String::new(),
+                            picture: Some(p),
+                            fallback: None,
+                        },
+                        0.0,
+                        0.0,
+                        22.0,
+                        Some("emoji-list"),
+                    ),
+                    None => div()
+                        .size(len(22.))
+                        .rounded(radius::SM)
+                        .bg(color::SURFACE_HI)
+                        .into_any_element(),
+                })
+                .into_any_element()
+        } else if o.id.starts_with(EMOJI_ID_PREFIX) {
+            div()
+                .size(len(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dilla_desktop_ui::components::reactions::emoji_text(
+                    o.insert.trim().to_owned(),
+                    len(17.),
+                ))
+                .into_any_element()
+        } else if o.id.starts_with(CHANNEL_ID_PREFIX) {
             div()
                 .size(len(22.))
                 .flex_none()
@@ -1006,6 +1286,8 @@ pub(crate) fn mention_list(
             Role::ListBox,
             t(if is_channel_list(options) {
                 "shell.composer.channels"
+            } else if is_emoji_list(options) {
+                "emoji.suggestions"
             } else {
                 "shell.composer.mentions"
             }),
@@ -1022,6 +1304,8 @@ pub(crate) fn mention_list(
                 line(
                     t(if is_channel_list(options) {
                         "shell.composer.channelsTitle"
+                    } else if is_emoji_list(options) {
+                        "emoji.suggestions"
                     } else {
                         "shell.composer.mentionsTitle"
                     })
@@ -1100,9 +1384,25 @@ impl Render for Composer {
         // ComposerArea.tsx `top`: the reply bar, then the attachment tray, both above the box.
         let reply_bar = slots::composer_reply_bar(&ctx, window, cx);
         let tray = slots::composer_tray(&ctx, window, cx);
+        let draft_cards = {
+            let me = cx.weak_entity();
+            let enabled =
+                previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
+            self.previews.cards(enabled, &|url| {
+                let me = me.clone();
+                std::rc::Rc::new(
+                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| {
+                            this.previews.drop_card(&url);
+                            cx.notify();
+                        });
+                    },
+                )
+            })
+        };
         let leading = slots::composer_leading(&ctx, window, cx);
-        let buttons = slots::composer_buttons(&ctx, window, cx);
         let field_focus = self.input.read(cx).focus_handle(cx);
+        let buttons = slots::composer_buttons(&ctx, &field_focus, window, cx);
         let popup = slots::composer_popup(&ctx, &field_focus, window, cx);
         // A picked command's chips in place of the field (Task 20's hook, Task 28 follow-up 14).
         let (chips_bar, chips) = match slots::composer_chips(&ctx, &field_focus, window, cx) {
@@ -1141,6 +1441,7 @@ impl Render for Composer {
         let placeholder = format!("Message {}", self.target);
         let sendable = send_is_lit(&value, chips.is_some(), tray.is_some(), blocked.is_some());
         let field = div()
+            .debug_selector(|| "composer-field".to_owned())
             .relative()
             .flex_1()
             .min_w_0()
@@ -1389,6 +1690,12 @@ impl Render for Composer {
             .children(chips_bar)
             .children(reply_bar)
             .children(tray.map(|t| div().debug_selector(|| "composer-tray".to_owned()).child(t)))
+            .children(draft_cards.map(|cards| {
+                div()
+                    .debug_selector(|| "composer-previews".to_owned())
+                    .mb(len(6.))
+                    .child(cards)
+            }))
             // Composer.tsx: the notice comes after `top`, just above the box (Composer.css `d-composer__notice`).
             .children(notice.map(|n| {
                 div()
@@ -1439,25 +1746,32 @@ impl Render for Composer {
                     },
                 ))
             }))
-            // The mention list and the command picker (20) open over the composer.
+            // The mention list and the command picker (20) open over the composer, drawn deferred at a menu's priority:
+            // over a DM call box's pictures, which the window's video layer draws over the shell (smooth video round 3).
             .children((!options.is_empty()).then(|| {
-                div()
-                    .absolute()
-                    .left(len(AREA_PAD_X))
-                    .bottom_full()
-                    .mb(len(6.))
-                    .child(mention_list(&options, active, wid, cx))
-                    .child(crate::screens::messages::probe(list_probe(&options)))
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(len(AREA_PAD_X))
+                        .bottom_full()
+                        .mb(len(6.))
+                        .child(mention_list(&options, active, wid, &self.slots, cx))
+                        .child(crate::screens::messages::probe(list_probe(&options))),
+                )
+                .with_priority(crate::screens::voice::menu::layer::MENU)
             }))
             .children(popup.map(|popup| {
                 // Anchored to the composer box's side edges (the area's side padding in). Vertically it sits above the area's
                 // top, so a reply bar, tray or notice showing stays uncovered: intended.
-                div()
-                    .absolute()
-                    .left(len(AREA_PAD_X))
-                    .right(len(AREA_PAD_X))
-                    .bottom_full()
-                    .child(popup)
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(len(AREA_PAD_X))
+                        .right(len(AREA_PAD_X))
+                        .bottom_full()
+                        .child(popup),
+                )
+                .with_priority(crate::screens::voice::menu::layer::MENU)
             }))
     }
 }
@@ -1659,6 +1973,7 @@ mod tests {
                 group: ChannelGroupState::Active,
                 items: vec![TimelineItem {
                     provenance: Default::default(),
+                    previews: Vec::new(),
                     key: "s1".into(),
                     state: TimelineItemState::Ok,
                     reason: String::new(),

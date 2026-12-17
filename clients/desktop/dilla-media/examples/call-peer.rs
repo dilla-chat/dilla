@@ -21,6 +21,8 @@
 //!                                             video only); with frames it ends after that many (the source closing)
 //!   share display                             (macOS) publishes the main display, captured through ScreenCaptureKit
 //!                                             without its picker, in the screen slot (needs Screen Recording)
+//!   share counting <fps>                      publishes the counting screen ([`Counting`], 1920x1080) at 1080p and <fps>
+//!   pulls                                     prints {"event":"pulls","us":[...]}: when the counting screen was pulled
 //!   unshare camera|screen
 //!   quality <720p|1080p|1440p|source> <fps>   the running screen share's new stream quality (the same source)
 //!   ended                                     prints {"event":"shares_ended","kinds":[...]}: the shares whose source ended
@@ -103,6 +105,86 @@ fn peak_hz(samples: &[i16]) -> f64 {
         hz += 10.0;
     }
     best.0
+}
+
+/// The `share counting` screen (dilla-desktop tests/share.rs `a_60_fps_share_reaches_the_viewer_at_60_fps` reads it):
+/// 1920x1080 BGRA, its frame's number in 16 blocks of 64 px along the top edge (white a 1, black a 0, lowest bit left),
+/// and a white bar from y 128 down that moves 16 px a frame, so every frame differs. It makes its frame when pulled (no
+/// arrival signal), so the share's pacing pulls it at the share's rate; each pull's time (Unix µs) is kept.
+struct Counting {
+    fps: u32,
+    n: u64,
+    base: Vec<u8>,
+    pulls: Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+const COUNT_W: u32 = 1920;
+const COUNT_H: u32 = 1080;
+const COUNT_BLOCK: u32 = 64;
+
+impl Counting {
+    fn new(fps: u32, pulls: Arc<std::sync::Mutex<Vec<u64>>>) -> Self {
+        Self {
+            fps,
+            n: 0,
+            base: [64u8, 64, 64, 255].repeat((COUNT_W * COUNT_H) as usize),
+            pulls,
+        }
+    }
+}
+
+/// Paints the `w` x `h` box at `x0`, `y0` of a [`COUNT_W`]-wide BGRA frame with `px`.
+fn fill(data: &mut [u8], (x0, y0): (u32, u32), (w, h): (u32, u32), px: [u8; 4]) {
+    let row = px.repeat(w as usize);
+    for y in y0..y0 + h {
+        let at = ((y * COUNT_W + x0) * 4) as usize;
+        data[at..at + row.len()].copy_from_slice(&row);
+    }
+}
+
+impl dilla_media::CaptureSource for Counting {
+    fn kind(&self) -> dilla_media::ShareKind {
+        dilla_media::ShareKind::Screen
+    }
+    fn size(&self) -> (u32, u32) {
+        (COUNT_W, COUNT_H)
+    }
+    fn fps(&self) -> u32 {
+        self.fps
+    }
+    fn pull(&mut self) -> dilla_media::Pull {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64);
+        self.n += 1;
+        let mut data = self.base.clone();
+        const WHITE: [u8; 4] = [235, 235, 235, 255];
+        const BLACK: [u8; 4] = [16, 16, 16, 255];
+        for bit in 0..16 {
+            let on = (self.n >> bit) & 1 == 1;
+            fill(
+                &mut data,
+                (bit * COUNT_BLOCK, 0),
+                (COUNT_BLOCK, COUNT_BLOCK),
+                if on { WHITE } else { BLACK },
+            );
+        }
+        let x = (self.n * 16 % u64::from(COUNT_W - COUNT_BLOCK)) as u32;
+        fill(
+            &mut data,
+            (x, 2 * COUNT_BLOCK),
+            (COUNT_BLOCK, COUNT_H - 2 * COUNT_BLOCK),
+            WHITE,
+        );
+        self.pulls.lock().unwrap().push(at);
+        dilla_media::Pull::Frame(dilla_media::Frame {
+            width: COUNT_W,
+            height: COUNT_H,
+            format: dilla_media::PixelFormat::Bgra,
+            stride: COUNT_W * 4,
+            data,
+        })
+    }
 }
 
 #[tokio::main]
@@ -224,6 +306,7 @@ async fn main() {
     }
 
     let mut shares_ended = call.shares_ended();
+    let pulls = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     while let Some(line) = lines.recv().await {
         let parts: Vec<&str> = line.split_whitespace().collect();
         match parts.as_slice() {
@@ -250,6 +333,25 @@ async fn main() {
                     Err(e) => Some(e),
                 };
                 emit(json!({"event": "share", "error": error}));
+            }
+            ["share", "counting", fps] => {
+                let fps: u32 = fps.parse().unwrap_or(60);
+                let error = call
+                    .publish_video_with(
+                        Box::new(Counting::new(fps, pulls.clone())),
+                        dilla_media::ShareOptions {
+                            resolution: dilla_media::ShareResolution::P1080,
+                            fps,
+                        },
+                    )
+                    .await
+                    .err()
+                    .map(|e| e.to_string());
+                emit(json!({"event": "share", "error": error}));
+            }
+            ["pulls"] => {
+                let us = pulls.lock().unwrap().clone();
+                emit(json!({"event": "pulls", "us": us}));
             }
             ["share", kind, rest @ ..] => {
                 let kind = if *kind == "camera" {

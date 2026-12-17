@@ -319,6 +319,10 @@ pub(crate) enum Change {
     /// Wire 9: the own profile picture's record (`avatar.record`, ruling R2), or its tombstone. The core checks it
     /// when it is restored.
     AvatarRecord(Option<String>),
+    /// Wire 10: the default skin tone (`emoji.tone`, `1` to `5`); `None` for none.
+    EmojiTone(Option<dilla_emoji::Tone>),
+    /// Wire 10: the recently picked emoji (`emoji.recent`); empty for a tombstone.
+    EmojiRecent(Vec<crate::state::emoji::RecentEntry>),
 }
 
 /// A synced setting `key` at `value` as this device applies it; `None` when it does not apply here: a key this build
@@ -358,6 +362,14 @@ pub(crate) fn change_of(key: &str, value: Option<&str>) -> Option<Change> {
             Some("") => None,
             v => Some(Change::AvatarRecord(v.map(str::to_owned))),
         },
+        crate::features::emoji::runtime::KEY_TONE => Some(Change::EmojiTone(match value {
+            None => None,
+            Some(v) => Some(dilla_emoji::Tone::from_key(v)?),
+        })),
+        crate::features::emoji::runtime::KEY_RECENT => Some(Change::EmojiRecent(match value {
+            None => Vec::new(),
+            Some(v) => crate::features::emoji::decode_recent(v)?,
+        })),
         _ if favourite_key_shape(key) => match value {
             None => Some(Change::Favourite {
                 key: key.to_owned(),
@@ -884,6 +896,20 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
             drop(core);
             drop(pending);
             crate::features::avatars::runtime::on_record_synced(inner, value);
+            None
+        }
+        Change::EmojiTone(tone) => {
+            drop(core);
+            let _pending = pending;
+            crate::features::emoji::runtime::write_tone(inner, tone)
+                .map_err(|_| "E_PREFS".to_owned())?;
+            None
+        }
+        Change::EmojiRecent(list) => {
+            drop(core);
+            let _pending = pending;
+            crate::features::emoji::runtime::write_recent(inner, &list)
+                .map_err(|_| "E_PREFS".to_owned())?;
             None
         }
         Change::PttChord(chord) => {

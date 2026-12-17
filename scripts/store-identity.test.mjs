@@ -14,7 +14,7 @@ const COMMITTED = {
   familyName: 'JonasThim.Dilla_xzwwtnqghrg0p',
   appId: 'Dilla',
   productId: '9MVL8G660SP7',
-  listed: false,
+  listed: true,
 };
 const tuple = (v) => storeVersion(v).split('.').map(Number);
 /** Lexicographic comparison of two version tuples. */
@@ -83,6 +83,6 @@ test('the CLI prints versions and fields and writes the github outputs', () => {
   try {
     const out = join(dir, 'out');
     assert.equal(run(['github-output'], { GITHUB_OUTPUT: out }).status, 0);
-    assert.equal(readFileSync(out, 'utf8'), 'listed=false\nproduct_id=9MVL8G660SP7\nweb_page=https://apps.microsoft.com/detail/9MVL8G660SP7\n');
+    assert.equal(readFileSync(out, 'utf8'), 'listed=true\nproduct_id=9MVL8G660SP7\nweb_page=https://apps.microsoft.com/detail/9MVL8G660SP7\n');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

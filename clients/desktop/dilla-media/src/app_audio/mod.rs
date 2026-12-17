@@ -27,7 +27,7 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-pub use frames::{PcmFrames, app_of_window, cap_sources, in_tree};
+pub use frames::{PcmFrames, ProcFacts, app_of_window, app_of_wine_window, cap_sources, in_tree};
 
 /// 48 kHz, stereo.
 pub const RATE: u32 = 48_000;
@@ -49,6 +49,31 @@ pub struct AppSource {
     pub serial: u64,
     pub pid: u32,
     pub label: String,
+}
+
+impl AppSource {
+    /// Every application's sound but Dilla's own (a whole screen's share, Jonas 2026-12-16): no one process, so no
+    /// serial and no pid (a listed source always has both, [`cap_sources`]), and no name of its own (the UI names it).
+    /// [`start`] captures every playback stream outside Dilla's process tree, those that open later included; where
+    /// [`all_but_own_supported`] is false it is [`AppAudioError::Unsupported`].
+    pub fn all_but_own() -> Self {
+        Self {
+            serial: 0,
+            pid: 0,
+            label: String::new(),
+        }
+    }
+
+    /// Whether this is [`AppSource::all_but_own`].
+    pub fn is_all_but_own(&self) -> bool {
+        self.serial == 0 && self.pid == 0
+    }
+}
+
+/// Whether this system can capture every application's sound but Dilla's own ([`AppSource::all_but_own`]): Linux
+/// (PipeWire) only.
+pub fn all_but_own_supported() -> bool {
+    cfg!(target_os = "linux")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -173,12 +198,13 @@ pub fn window_sound(
     found_of_window(owner, &listed).ok_or(NoWindowSound::OwnerNotPlaying)
 }
 
-/// [`app_of_window`] for `owner` among `listed`, with this platform's parents.
+/// [`app_of_window`] for `owner` among `listed`, with this platform's parents; on Linux [`app_of_wine_window`], so a
+/// Wine or Proton window finds its game's sound in another Wine process of its prefix.
 fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
     let own = std::process::id();
     #[cfg(target_os = "linux")]
     {
-        app_of_window(owner, own, listed, linux::parent)
+        app_of_wine_window(owner, own, listed, linux::parent, linux::facts)
     }
     #[cfg(target_os = "windows")]
     {
@@ -196,9 +222,9 @@ fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
     }
 }
 
-/// Starts capturing `source` (its whole process: every playback stream it has or opens). Each 10 ms frame goes to
-/// `frames`; when the application goes away or the server ends the capture, `ended` is called once. Dropping the handle
-/// stops the capture.
+/// Starts capturing `source` (its whole process: every playback stream it has or opens; [`AppSource::all_but_own`]:
+/// every playback stream outside Dilla's process tree). Each 10 ms frame goes to `frames`; when the application goes
+/// away or the server ends the capture, `ended` is called once. Dropping the handle stops the capture.
 pub fn start(
     source: &AppSource,
     frames: Box<dyn FnMut(Vec<f32>) + Send>,
@@ -210,10 +236,16 @@ pub fn start(
     }
     #[cfg(target_os = "windows")]
     {
+        if source.is_all_but_own() {
+            return Err(AppAudioError::Unsupported);
+        }
         windows::start(source, std::process::id(), frames, ended)
     }
     #[cfg(target_os = "macos")]
     {
+        if source.is_all_but_own() {
+            return Err(AppAudioError::Unsupported);
+        }
         macos::start(source, std::process::id(), frames, ended)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]

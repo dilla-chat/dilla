@@ -343,7 +343,7 @@ fn load(w: WindowId, owner: PictureOwner, path: PathBuf, cx: &mut App) {
 }
 
 /// `frames` as GPUI draws them: BGRA, each with its delay.
-fn render_image(frames: &[(RgbaFrame, Duration)]) -> Option<Arc<RenderImage>> {
+pub(crate) fn render_image(frames: &[(RgbaFrame, Duration)]) -> Option<Arc<RenderImage>> {
     let all: Vec<image::Frame> = frames
         .iter()
         .filter_map(|(rgba, delay)| {

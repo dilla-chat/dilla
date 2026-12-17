@@ -40,6 +40,10 @@ for every project on the machine, not only this one; it is the intended effect, 
 `rustup self uninstall` reverses all of it. Nothing under `/usr` is modified, so a
 distribution-packaged Rust keeps working if you remove the `PATH` entry.
 
+Build with `npm run cargo -- <args>` (or run `npm run target:cap` after plain cargo): it sweeps the build output a newer
+build superseded, so `target/` stays small, and it never touches the native crates' artifacts, so nothing expensive
+rebuilds. What is pinned and why is in `docs/dev/testing.md`, "Keeping target/ small".
+
 ## Protocol changes
 
 `protocol/` is normative. A change to any document there needs, in the same pull request:

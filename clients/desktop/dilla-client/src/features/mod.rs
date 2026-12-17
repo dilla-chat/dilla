@@ -14,6 +14,7 @@ pub mod collate;
 pub mod devices;
 pub mod diagnostics;
 pub mod dms;
+pub mod emoji;
 pub mod enrol;
 pub mod factors;
 pub mod gifs;
@@ -24,6 +25,7 @@ pub mod messages;
 pub mod moderation;
 pub mod music;
 pub mod notify;
+pub mod preview;
 pub mod profile;
 pub mod reactions;
 pub mod ring;
@@ -31,6 +33,7 @@ pub mod role_panels;
 pub mod roles;
 pub mod search;
 pub mod server_admin;
+pub mod share_quality;
 pub mod signup;
 pub mod soundboard;
 pub mod sync;
@@ -40,6 +43,7 @@ pub mod utilities;
 pub mod voice;
 pub mod voice_moderation;
 pub mod voice_prefs;
+pub mod watching;
 
 /// The Wave 1 areas of the ownership map (clients/desktop/OWNERSHIP.md), one per owning task. The gateway's frames that
 /// the sync engine does not consume are routed to one of these ([`crate::sync::route`]); the desktop's slots and

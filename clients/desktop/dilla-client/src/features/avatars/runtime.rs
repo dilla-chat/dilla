@@ -1662,6 +1662,8 @@ async fn housekeeping(inner: &Arc<Inner>) {
     if let OwnPicture::Set(r) = a.own {
         named.insert(r.blob);
     }
+    // The custom emoji ride the same cache: what the catalogs named this session stays.
+    named.extend(crate::features::emoji::runtime::named_blobs(inner));
     let cache = inner.pictures().clone();
     let keep = named.clone();
     let _ = tokio::task::spawn_blocking(move || cache.retain(&keep)).await;

@@ -347,6 +347,36 @@ pub mod layout {
     pub const CROP_GAP: Pixels = px(12.0);
 }
 
+/// Custom emoji sizes (`--emoji-<name>`): inline in a message, in a reaction chip, in the picker.
+pub mod emoji {
+    use gpui::{Pixels, px};
+
+    /// `--emoji-inline`: 20px
+    pub const INLINE: Pixels = px(20.0);
+    /// `--emoji-chip`: 16px
+    pub const CHIP: Pixels = px(16.0);
+    /// `--emoji-picker`: 28px
+    pub const PICKER: Pixels = px(28.0);
+    /// `--emoji-picker-w`: 352px
+    pub const PICKER_W: Pixels = px(352.0);
+    /// `--emoji-picker-h`: 420px
+    pub const PICKER_H: Pixels = px(420.0);
+    /// `--emoji-picker-cell`: 34px
+    pub const PICKER_CELL: Pixels = px(34.0);
+}
+
+/// Link preview card sizes (`--preview-<name>`): the card's widest width, its picture's side and its left rule.
+pub mod preview {
+    use gpui::{Pixels, px};
+
+    /// `--preview-width`: 432px
+    pub const WIDTH: Pixels = px(432.0);
+    /// `--preview-image`: 80px
+    pub const IMAGE: Pixels = px(80.0);
+    /// `--preview-rule`: 3px
+    pub const RULE: Pixels = px(3.0);
+}
+
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
 pub mod font {
     use gpui::FontWeight;

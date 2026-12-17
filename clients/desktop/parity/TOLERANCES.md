@@ -60,6 +60,18 @@ twenty other voice screens at 0.30 to 0.35 %; those were not honest scores. The 
 voice panel's action row (camera and share narrowed), and their Linux goldens still showed two. Linux passed them anyway
 (the moved glyphs are 0.11 % of the frame, under its 0.3 %), and macOS's own raster difference took them over. Their
 goldens were made again with three buttons; none got a per-screen limit.
+The GPUI-only golden `native/reactions-picker-search` (made on Linux, the emoji picker filtered to "par", alpha.42) gets
+its own whole-frame limit, 1.64 %: 2x its honest macOS score, 0.8170 % (run 50041989052), from Apple Color Emoji's bitmaps
+in a grid of emoji. It sits under the 1.78 % fallback-font defect but by less than the plan's 2x margin (controller ruling,
+alpha.42). The same run found two harness gaps on macOS, both fixed rather than tolerated: CoreText shapes an emoji ZWJ
+sequence into zero-advance glyphs before the one that draws it, which the text probe dropped (it read a kiss as its last
+person; `a_zero_advance_glyph_shows_with_the_glyph_its_cluster_ends`), and text of two sizes centred on one row sat
+more than 2 px apart, so the macOS text rule groups boxes into rows within 4 px (Linux keeps 2 px;
+`another_os_reads_a_row_of_two_sizes_as_one_row`).
+With the emoji read whole, `native/reactions-emoji-grid-b` (the picker's full grid, wire 10's emoji set) reached its
+pixel gate on macOS and scored 1.1925 % (run 50063196880). It gets a whole-frame limit of 2.39 %, twice that: over the
+1.78 % fallback-font defect, so on that one screen the whole-frame gate cannot catch a fallback font on macOS; the text
+sidecar and the glyph-presence gate still do (controller ruling, alpha.42).
 
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the
@@ -181,7 +193,7 @@ and the server header's text, none of them new. Web frame and sidecar deleted, h
 looked at). No limit raised.
 
 Retired by live bug T9 (Jonas, 2026-12-04, two sound switches): `notify/settings` and `notify/settings-b`. The web section has
-one switch for the join, leave and ring sounds; the desktop now has a "Sounds" heading over two, "Join and leave sounds"
+one switch for the join, leave and ring sounds; the desktop now has a "Sounds" heading over two, "Call sounds"
 and "Ring for calls", which the scrapped web client can never show. Web frames and sidecars deleted, held to
 `native/notify-settings` and `native/notify-settings-b` (blessed, looked at). No limit raised. The GPUI-only
 `native/notify-sounds-in-call` shows the section in a call, with the close button inside the "Return to call" bar.

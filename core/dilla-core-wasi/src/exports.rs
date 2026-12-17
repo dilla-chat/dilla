@@ -743,14 +743,16 @@ fn private_message_aad(req: &[u8], _t: &mut Table) -> Result<Vec<u8>, AbiError> 
 
     let header = crate::private_message::parse(bytes)?;
     // Wire 8 (protocol/02 § Upload class): a sound play or stop carries "dilla play v1" and an
-    // asset message "dilla asset v1" in place of the commitment. The DS holds each upload class to
-    // its own value; anything else is refused here.
+    // asset message "dilla asset v1" in place of the commitment; wire 10's call-state message
+    // "dilla call state v1". The DS holds each upload class to its own value; anything else is
+    // refused here.
     if header.authenticated_data.len() != 32
         && header.authenticated_data != dilla_core::assets::AAD_PLAY_MLS
         && header.authenticated_data != dilla_core::assets::AAD_ASSET_MLS
+        && header.authenticated_data != dilla_core::assets::AAD_CALL_STATE_MLS
     {
         return Err(AbiError::shape(format!(
-            "authenticated_data is {} bytes, want exactly 32 or a wire-8 fixed string",
+            "authenticated_data is {} bytes, want exactly 32 or a fixed upload-class string",
             header.authenticated_data.len()
         )));
     }
@@ -2510,10 +2512,15 @@ mod tests {
     }
 
     /// Wire 8: a play or stop's `"dilla play v1"` and an asset message's `"dilla asset v1"` are reported
-    /// as they are, for the DS to hold each upload class to its own; a near miss is refused.
+    /// as they are, for the DS to hold each upload class to its own; so is wire 10's call-state
+    /// `"dilla call state v1"`. A near miss is refused.
     #[test]
     fn private_message_aad_reports_the_wire_8_fixed_strings() {
-        for aad in [&b"dilla play v1"[..], b"dilla asset v1"] {
+        for aad in [
+            &b"dilla play v1"[..],
+            b"dilla asset v1",
+            b"dilla call state v1",
+        ] {
             let message = crate::private_message::tests_support::message(aad, 7, 1);
             let out = dispatch(
                 "private_message_aad",
@@ -2532,7 +2539,12 @@ mod tests {
             .unwrap();
             assert_eq!(got, aad);
         }
-        for aad in [&b"dilla play v2"[..], b"dilla asset v", b""] {
+        for aad in [
+            &b"dilla play v2"[..],
+            b"dilla asset v",
+            b"",
+            b"dilla call state v2",
+        ] {
             let message = crate::private_message::tests_support::message(aad, 7, 1);
             let out = dispatch(
                 "private_message_aad",

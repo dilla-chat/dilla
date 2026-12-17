@@ -1,6 +1,7 @@
 // The native desktop app's updater (GPUI release plan Task 14b): the tray and application-menu rows and the
 // notifications after a check the person asked for. Rows and the two notification texts are beta.5's main-process copy
-// (`packages/desktop/src/main.ts`, `update.ts` at tag desktop-v0.1.0-beta.5); the rest is new copy for Jonas's approval.
+// (`packages/desktop/src/main.ts`, `update.ts` at tag desktop-v0.1.0-beta.5); the rest is new copy for Jonas's approval. The Store rows are live from alpha.42, when the Store listing went live
+// (`listed: true` in packaging/windows/store-identity.json).
 export const desktopUpdate = {
   'desktop.update.check': 'Check for updates',
   'desktop.update.checking': 'Checking for updates…',

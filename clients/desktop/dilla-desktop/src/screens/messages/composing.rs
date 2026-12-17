@@ -199,6 +199,7 @@ mod tests {
     fn item(own: bool, state: TimelineItemState, ts: u64) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("s{ts}"),
             state,
             reason: String::new(),

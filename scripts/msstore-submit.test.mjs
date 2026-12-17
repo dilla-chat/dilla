@@ -340,7 +340,38 @@ test('the package is this release\'s MSIX at a Store version above every package
     assert.equal(out.result, 1, version);
     assert.ok(out.visible.some((l) => /already has a package at or above 2\.0\.40\.0/.test(l)), out.visible.join(' | '));
     assert.ok(!mock.store().some((r) => r.startsWith('PUT')));
+    // The refused draft is deleted, so it never blocks the next release as a pending submission.
+    assert.equal(mock.store().at(-1), `DELETE ${APP}/submissions/${SUBMISSION}`);
+    assertNoLeak(out.visible, out.summary);
   }
+});
+
+test('a submission that fails before its commit deletes its draft, and a refused delete keeps the first error', async () => {
+  const update400 = { [`PUT ${APP}/submissions/${SUBMISSION}`]: () => Response.json({ code: 'InvalidParameterValue' }, { status: 400 }) };
+  for (const [over, blob, needle] of [
+    [update400, undefined, /update the submission.*400/],
+    [{}, () => new Response(null, { status: 403 }), /package upload failed \(status 403\)/],
+  ]) {
+    const mock = mockStore(happyApi({ ...over, [`DELETE ${APP}/submissions/${SUBMISSION}`]: () => new Response(null, { status: 204 }) }), blob ? { blob } : {});
+    const out = await runSubmit({ fetch: mock.fetch });
+    assert.equal(out.result, 1, String(needle));
+    assert.ok(out.visible.some((l) => l.startsWith('::error title=Microsoft Store::') && needle.test(l)), `${needle}: ${out.visible.join(' | ')}`);
+    assert.equal(mock.store().at(-1), `DELETE ${APP}/submissions/${SUBMISSION}`);
+    assert.ok(!mock.store().includes(`POST ${APP}/submissions/${SUBMISSION}/commit`));
+    assertNoLeak(out.visible, out.summary);
+  }
+  // The delete itself refused (409) or unreachable: the job still names the first failure.
+  for (const del of [() => Response.json({ code: 'InvalidState' }, { status: 409 }), () => { throw new Error('network'); }]) {
+    const mock = mockStore(happyApi({ ...update400, [`DELETE ${APP}/submissions/${SUBMISSION}`]: del }));
+    const out = await runSubmit({ fetch: mock.fetch });
+    assert.equal(out.result, 1);
+    assert.ok(out.visible.some((l) => l.startsWith('::error title=Microsoft Store::') && /update the submission.*400/.test(l)), out.visible.join(' | '));
+    assertNoLeak(out.visible, out.summary);
+  }
+  // A failed commit leaves the submission alone: it may already be committing.
+  const commit409 = mockStore(happyApi({ [`POST ${APP}/submissions/${SUBMISSION}/commit`]: () => Response.json({ code: 'InvalidState' }, { status: 409 }) }));
+  assert.equal((await runSubmit({ fetch: commit409.fetch })).result, 1);
+  assert.ok(!commit409.store().includes(`DELETE ${APP}/submissions/${SUBMISSION}`));
 });
 
 test('zipOne writes a valid stored zip of the one file', () => {
@@ -414,6 +445,6 @@ test('store-submit\'s job timeout exceeds the script\'s worst case with margin',
   const minutes = Number(/\n {4}timeout-minutes: (\d+)\n/.exec(job)?.[1]);
   assert.ok(Number.isInteger(minutes), 'store-submit has a timeout-minutes');
   // Upload (20 min) plus every poll's sleep and request (60 x 1 min) plus the requests around them.
-  assert.equal(WORST_CASE_MS, 85.5 * 60_000);
+  assert.equal(WORST_CASE_MS, 86 * 60_000);
   assert.ok(minutes * 60_000 >= WORST_CASE_MS + 10 * 60_000, `timeout-minutes ${minutes} leaves under 10 minutes of margin over ${WORST_CASE_MS / 60_000}`);
 });

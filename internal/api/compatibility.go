@@ -27,7 +27,7 @@ func requireCommunityWire(ctx context.Context, repo store.Repository, wireVersio
 	return nil
 }
 
-// requireBotWire admits a managed Bot session only on the current wire (wire 9 since profile pictures and server icons; the soundboard made it 8, Part C wave 4 7, Bot v2 6).
+// requireBotWire admits a managed Bot session only on the current wire (wire 10 since custom server emoji and token reactions; profile pictures made it 9, the soundboard 8, Part C wave 4 7, Bot v2 6).
 func requireBotWire(wireVersion uint64) error {
 	if wireVersion == auth.WireVersion {
 		return nil

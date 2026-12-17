@@ -45,23 +45,24 @@ Push to talk
 Channels
 GIFs
 PROCESSING
-Members
+Emoji
 Noise suppression
 Automatic
 Lightweight
 Off
-Self-service roles
+Members
 Lower CPU, removes less
-Welcome messages
+Self-service roles
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Join roles
+Welcome messages
 Automatic gain control
-Moderation log
+Join roles
 Evens out loud and quiet speech
+Moderation log
 Bans
-Ownership / Leave
 OVERLAY
+Ownership / Leave
 Show who’s speaking over other apps
 Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees	your whole screen, in a stream or a screen share, sees it too.
 Corner

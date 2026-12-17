@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.41"
+version = "0.2.0-alpha.42"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -25,7 +25,9 @@ testing = ["dilla-media/testing"]
 dilla-client = { path = "../dilla-client" }
 dilla-media = { path = "../dilla-media" }
 dilla-desktop-ui = { path = "../dilla-desktop-ui" }
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+# The emoji table: the picker's sections and search, the `:shortcodes:` and a received reaction's name.
+dilla-emoji = { path = "../dilla-emoji" }
+gpui ={ package = "gpui-pre", version = "=0.3.12" }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12" }
 # The composer and the sign-in fields (Task 4's proof: Textarea with submit_on_enter).
 gpui-component = "=0.9.1"

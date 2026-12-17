@@ -2,6 +2,7 @@
 //! the add dialog and every receiver share.
 
 use super::AssetError;
+use super::emoji::{ASSET_KIND_EMOJI, EmojiMeta};
 use super::picture::{
     ASSET_KIND_AVATAR, ASSET_KIND_ICON, AvatarMeta, Part, PictureMeta, PictureMime,
 };
@@ -21,13 +22,15 @@ pub const MAX_DURATION_MS: u32 = 10_000;
 /// Format 0: a WAV file, PCM 16-bit little-endian, mono, 48 kHz. Others are reserved.
 pub const FORMAT_WAV_PCM16_MONO_48K: u8 = 0;
 
-/// A record's `meta`, by asset kind: a sound (0), a server icon (1) or a profile picture (2,
-/// wire 9). A record of another kind is refused at decoding (`E_ASSET_KIND`), never carried.
+/// A record's `meta`, by asset kind: a sound (0), a server icon (1), a profile picture (2, wire 9)
+/// or a custom emoji (3, wire 10). A record of another kind is refused at decoding
+/// (`E_ASSET_KIND`), never carried.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AssetMeta {
     Sound(SoundMeta),
     Icon(PictureMeta),
     Avatar(AvatarMeta),
+    Emoji(EmojiMeta),
 }
 
 /// Sound meta (kind 0): `[name, icon, duration_ms, format]`. `name` and `icon` are the strings as
@@ -56,6 +59,7 @@ impl AssetMeta {
                 e.array(7).bytes(&m.user_id);
                 m.picture.encode_fields(e);
             }
+            Self::Emoji(m) => m.encode_into(e),
         }
     }
 
@@ -67,7 +71,7 @@ impl AssetMeta {
 
     /// A meta on its own (a stored one, as `encode` wrote it) of a record of `kind` and `size`, with
     /// every decode and limit rule of an envelope's: `E_ASSET_STRUCTURE` for the wrong shape,
-    /// `E_ASSET_KIND` for a kind wire 9 does not know, `E_ASSET_META` for a meta outside its limits.
+    /// `E_ASSET_KIND` for a kind wire 10 does not know, `E_ASSET_META` for a meta outside its limits.
     pub fn decode(kind: u8, size: u64, bytes: &[u8]) -> Result<Self, AssetError> {
         crate::cbor::decode_strict(bytes, |d| Ok(RawMeta::decode(u64::from(kind), d)))
             .map_err(|_| AssetError::Structure)??
@@ -80,6 +84,7 @@ impl AssetMeta {
             Self::Sound(m) => m.check(),
             Self::Icon(m) => m.check(size),
             Self::Avatar(m) => m.picture.check(size),
+            Self::Emoji(m) => m.check(size),
         }
     }
 
@@ -87,16 +92,25 @@ impl AssetMeta {
     pub fn sound(&self) -> Option<&SoundMeta> {
         match self {
             Self::Sound(m) => Some(m),
-            Self::Icon(_) | Self::Avatar(_) => None,
+            Self::Icon(_) | Self::Avatar(_) | Self::Emoji(_) => None,
         }
     }
 
-    /// The picture meta, when this is an icon's or a profile picture's.
+    /// The picture meta, when this is an icon's, a profile picture's or a custom emoji's.
     pub fn picture(&self) -> Option<&PictureMeta> {
         match self {
             Self::Sound(_) => None,
             Self::Icon(m) => Some(m),
             Self::Avatar(m) => Some(&m.picture),
+            Self::Emoji(m) => Some(&m.picture),
+        }
+    }
+
+    /// The emoji meta, when this is a custom emoji's.
+    pub fn emoji(&self) -> Option<&EmojiMeta> {
+        match self {
+            Self::Emoji(m) => Some(m),
+            Self::Sound(_) | Self::Icon(_) | Self::Avatar(_) => None,
         }
     }
 }
@@ -116,12 +130,13 @@ impl SoundMeta {
     }
 }
 
-/// A record's meta as it is decoded, by the record's kind; a kind wire 9 does not know has its meta
+/// A record's meta as it is decoded, by the record's kind; a kind wire 10 does not know has its meta
 /// skipped (`Other`), and is refused after the structure pass.
 pub(super) enum RawMeta {
     Sound(RawSoundMeta),
     Icon(RawPictureMeta),
     Avatar([u8; 16], RawPictureMeta),
+    Emoji(String, RawPictureMeta),
     Other,
 }
 
@@ -138,6 +153,10 @@ impl RawMeta {
             d.array(7).map_err(s)?;
             let user = d.bytes_exact::<16>().map_err(s)?;
             Self::Avatar(user, RawPictureMeta::decode(d)?)
+        } else if kind == u64::from(ASSET_KIND_EMOJI) {
+            d.array(7).map_err(s)?;
+            let name = d.text().map_err(s)?.to_owned();
+            Self::Emoji(name, RawPictureMeta::decode(d)?)
         } else {
             // Still an array, and still well-formed CBOR.
             let n = d.array_len().map_err(s)?;
@@ -157,6 +176,14 @@ impl RawMeta {
                 user_id,
                 picture: m.into_checked(size)?,
             })),
+            Self::Emoji(name, m) => {
+                let meta = EmojiMeta {
+                    name,
+                    picture: m.into_unchecked()?,
+                };
+                meta.check(size)?;
+                Ok(AssetMeta::Emoji(meta))
+            }
             Self::Other => Err(AssetError::Kind),
         }
     }
@@ -204,6 +231,13 @@ impl RawPictureMeta {
     }
 
     fn into_checked(self, size: u64) -> Result<PictureMeta, AssetError> {
+        let meta = self.into_unchecked()?;
+        meta.check(size)?;
+        Ok(meta)
+    }
+
+    /// The typed meta, before a kind's limits: a value that does not fit it is `E_ASSET_META`.
+    fn into_unchecked(self) -> Result<PictureMeta, AssetError> {
         let m = |_| AssetError::Meta;
         let part = |(offset, len): (u64, u64)| -> Result<Part, AssetError> {
             Ok(Part {
@@ -223,7 +257,6 @@ impl RawPictureMeta {
             main: part(self.main)?,
             still: self.still.map(part).transpose()?,
         };
-        meta.check(size)?;
         Ok(meta)
     }
 }

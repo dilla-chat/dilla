@@ -1692,6 +1692,9 @@ fn a_share_over_4k_reaches_a_viewer_within_4k() {
         .await
         .expect("the screen is published");
     });
+    // A screen share is simulcast (a lower layer of at most 720p beside the top one), and the SFU may start a viewer on
+    // the lower layer while its bandwidth estimate ramps up (seen on loaded CI runners: 1113x720 first). So wait for the
+    // top layer, and check that no frame on the way is ever over 4K.
     let deadline = Instant::now() + Duration::from_secs(30);
     let size = loop {
         bob.send("videos");
@@ -1702,11 +1705,16 @@ fn a_share_over_4k_reaches_a_viewer_within_4k() {
                 .map(|(_, f)| f.clone())
         });
         if let Some(f) = screen.filter(|f| f["frames"].as_u64().is_some_and(|n| n >= 1)) {
-            break (f["width"].as_u64(), f["height"].as_u64());
+            let seen = (f["width"].as_u64(), f["height"].as_u64());
+            let h = seen.1.unwrap_or(0);
+            assert!(h <= 2160, "no frame over 4K tall: {seen:?}");
+            if h == 2160 {
+                break seen;
+            }
         }
         assert!(
             Instant::now() < deadline,
-            "bob never received alice's screen: {v}"
+            "bob never received alice's screen at 4K: {v}"
         );
         std::thread::sleep(Duration::from_millis(250));
     };

@@ -260,9 +260,10 @@ pub fn decode_applied(bytes: &[u8]) -> Applied {
     decode_strict(bytes, |d| {
         // Six elements; an assets group's result (wire 8) has a seventh, which
         // `tests/client_assets.rs` reads itself, and a call group's an eighth (its plays, after a
-        // null seventh), which `tests/client_calls_play.rs` reads.
+        // null seventh), which `tests/client_calls_play.rs` reads, and a ninth (wire 10, its call
+        // states), which `tests/client_calls_state.rs` reads.
         let len = d.array_len()?;
-        if !(6..=8).contains(&len) {
+        if !(6..=9).contains(&len) {
             return Err(dilla_core::cbor::CborError::WrongArrayLen {
                 expected: 6,
                 actual: len,
@@ -314,8 +315,8 @@ pub struct AttachmentSummary {
     pub name: String,
 }
 
-/// The row of L-CORE-34 (web-2b task 2), 21 elements since ruling R56: the 19th is the thread summary (web3.7), the 20th
-/// and 21st the provenance and the sharer.
+/// The row of L-CORE-34 (web-2b task 2), 22 elements since wire 10: the 19th is the thread summary (web3.7), the 20th
+/// and 21st the provenance and the sharer (ruling R56), the 22nd the link previews.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineRow {
     pub seq: u64,
@@ -344,6 +345,8 @@ pub struct TimelineRow {
     pub provenance: u64,
     /// The sharer of a provenance-2 row, else None.
     pub shared_by: Option<[u8; 16]>,
+    /// Wire 10: `(url, title, description, image)` of each link preview of a shown post.
+    pub previews: Vec<(String, String, String, Option<Vec<u8>>)>,
 }
 
 pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
@@ -358,13 +361,14 @@ pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
     .expect("timeline shape")
 }
 
-/// One 21-element timeline row (19 before ruling R56 added the provenance and the sharer).
+/// One 22-element timeline row (19 before ruling R56 added the provenance and the sharer, 21 before wire 10 added the
+/// previews).
 pub fn decode_timeline_row(
     d: &mut dilla_core::cbor::Decoder<'_>,
 ) -> Result<TimelineRow, dilla_core::cbor::CborError> {
     {
         {
-            d.array(21)?;
+            d.array(22)?;
             let seq = d.uint()?;
             let epoch = d.uint()?;
             let recv_ts = d.uint()?;
@@ -444,6 +448,17 @@ pub fn decode_timeline_row(
             };
             let provenance = d.uint()?;
             let shared_by = d.opt_bytes_exact::<16>()?;
+            let k = d.array_len()?;
+            let mut previews = Vec::with_capacity(k);
+            for _ in 0..k {
+                d.array(4)?;
+                previews.push((
+                    d.text()?.to_owned(),
+                    d.text()?.to_owned(),
+                    d.text()?.to_owned(),
+                    d.opt_bytes()?.map(<[u8]>::to_vec),
+                ));
+            }
             Ok(TimelineRow {
                 seq,
                 epoch,
@@ -467,6 +482,7 @@ pub fn decode_timeline_row(
                 thread,
                 provenance,
                 shared_by,
+                previews,
             })
         }
     }
@@ -1767,8 +1783,8 @@ impl Relay {
         })
         .map_err(|_| "E_INVALID_REQUEST")?;
         // Classes 0 and 1 (text), 3 and 4 (a sound play and stop) and 5 (an asset message),
-        // wire 8.
-        if epoch != self.epoch() || class.is_some_and(|c| c == 2 || c > 5) {
+        // wire 8; 6 (a call state), wire 10.
+        if epoch != self.epoch() || class.is_some_and(|c| c == 2 || c > 6) {
             return Err(if epoch != self.epoch() {
                 "E_COMMIT_INVALID"
             } else {

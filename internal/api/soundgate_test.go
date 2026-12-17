@@ -164,12 +164,13 @@ func wantRetryAfter(t *testing.T, label string, err error, ms uint64) {
 
 const soundEveryone = api.PermViewChannel | api.PermConnect | api.PermSpeak | api.PermSendMessages | api.PermUseSoundboard
 
-// TestClassTable: each class 0 to 6 in each kind 0, 1, 2 and 4 gives the R2 answer; the retired kind 3
-// takes nothing; class 6 is 400 at decode (TestAnUploadOfAnyOtherShapeIsRefused, messages_test.go).
+// TestClassTable: each class 0 to 7 in each kind 0, 1, 2 and 4 gives the R2 answer; the retired kind 3
+// takes nothing; class 7 is 400 at decode (TestAnUploadOfAnyOtherShapeIsRefused, messages_test.go).
+// Class 6 (call state, wire 10) is a call group's too.
 func TestClassTable(t *testing.T) {
-	want := map[uint8][]uint8{0: {0, 1, 2}, 1: {3, 4}, 2: {0, 1, 2}, 3: {}, 4: {5}}
+	want := map[uint8][]uint8{0: {0, 1, 2}, 1: {3, 4, 6}, 2: {0, 1, 2}, 3: {}, 4: {5}}
 	for kind, classes := range want {
-		for class := uint8(0); class <= 6; class++ {
+		for class := uint8(0); class <= 7; class++ {
 			expected := false
 			for _, c := range classes {
 				expected = expected || c == class

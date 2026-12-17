@@ -182,6 +182,9 @@ impl CaptureSource for Camera {
         }
         pulled
     }
+    fn arrivals(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+        Some(self.latest.arrivals())
+    }
 }
 
 #[cfg(test)]

@@ -49,14 +49,14 @@ GIFs
 200 ms
 No key set
 Change
-Members
+Emoji
 Keeps sending this long after you let go, so word	endings aren’t cut.
 Works only while the Dilla window is active. Any key	that doesn’t type text, such as F5, Insert or	Ctrl+Space.
+Members
 Self-service roles
 Welcome messages
-Join roles
 PROCESSING
-Moderation log
+Join roles
 Noise suppression
 Automatic
 Lightweight

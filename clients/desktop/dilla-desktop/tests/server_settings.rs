@@ -1470,6 +1470,7 @@ fn keyboard_server_settings_focus_order() {
             "music",
             "channels",
             "gifs",
+            "emoji",
             "members",
             "selfRoles",
             "welcome",
@@ -2561,4 +2562,345 @@ fn overview_icon_row_shows_the_client_s_save_step(cx: &mut gpui::TestAppContext)
         cx.debug_bounds("picture-progress").is_some(),
         "the step is on the row"
     );
+}
+
+// ---- Server settings > Emoji (emoji and link previews, Task 7) ----------------------------------------------------------
+
+#[cfg(feature = "automation")]
+const EMOJI_UPLOADER: dilla_client::state::UserId = dilla_client::state::UserId([5; 16]);
+
+/// A managed server whose catalog holds `names` (each added by Mira) and whose members are read.
+#[cfg(feature = "automation")]
+fn emoji_state(names: &[String]) -> dilla_client::state::AppState {
+    use dilla_client::state::emoji::CustomEmoji;
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = managed_state(community);
+    state.members.insert(
+        community,
+        vec![dilla_client::state::Member {
+            user_id: EMOJI_UPLOADER,
+            username: "mira".to_owned(),
+            display: "Mira".to_owned(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }],
+    );
+    state.emoji.catalogs.insert(
+        community,
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let mut id = [0u8; 16];
+                id[..2].copy_from_slice(&(i as u16 + 1).to_be_bytes());
+                CustomEmoji {
+                    id,
+                    name: n.clone(),
+                    shown: n.clone(),
+                    animated: false,
+                    uploader: EMOJI_UPLOADER,
+                    ready: None,
+                    bad: false,
+                }
+            })
+            .collect(),
+    );
+    state
+}
+
+#[cfg(feature = "automation")]
+type EmojiBody<'a> = (
+    gpui::Entity<dilla_desktop::screens::server_settings::Body>,
+    &'a mut gpui::VisualTestContext,
+    std::rc::Rc<dilla_desktop::screens::server_settings::emoji::TestEmoji>,
+);
+
+/// The Emoji section over `state`, acting on a recorder in place of a client; Reduce Motion on (the test clock never moves).
+#[cfg(feature = "automation")]
+fn emoji_body(
+    cx: &mut gpui::TestAppContext,
+    state: dilla_client::state::AppState,
+) -> EmojiBody<'_> {
+    use dilla_desktop::screens::server_settings::emoji::TestEmoji;
+    let (body, cx) = body_with(cx, ServerSection::Emoji, state);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let test = std::rc::Rc::new(TestEmoji::default());
+    body.update(cx, |b, _| b.set_test_emoji(test.clone()));
+    cx.run_until_parked();
+    (body, cx, test)
+}
+
+#[cfg(feature = "automation")]
+fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// A PNG of `w` x `h`.
+#[cfg(feature = "automation")]
+fn emoji_png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        w,
+        h,
+        image::Rgba([200, 60, 90, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+    .unwrap();
+    out
+}
+
+#[cfg(feature = "automation")]
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// The rows show each emoji's name between colons and who added it, the header its count of 250, and a manager the
+/// buttons: Add emoji and a Remove on every row.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn emoji_section_lists_rows_and_counts(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::server_settings::emoji::EmojiRow;
+    let (body, cx, _) = emoji_body(cx, emoji_state(&names(&["party", "wave"])));
+    let rows = body.read_with(cx, |b, _| b.emoji_rows());
+    assert_eq!(
+        rows,
+        vec![
+            EmojiRow {
+                shown: "party".into(),
+                uploader: "Mira".into()
+            },
+            EmojiRow {
+                shown: "wave".into(),
+                uploader: "Mira".into()
+            },
+        ]
+    );
+    for id in [
+        "emoji-count",
+        "emoji-add",
+        "emoji-row-0",
+        "emoji-row-1",
+        "emoji-remove-0",
+        "emoji-remove-1",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id} is drawn");
+    }
+    assert!(cx.debug_bounds("emoji-row-2").is_none());
+    assert_eq!(
+        dilla_desktop::strings::tf("emoji.count", &[("n", "2")]),
+        "2 of 250"
+    );
+}
+
+/// Only a holder of Manage server adds or removes: a member who added an emoji themselves sees the rows and neither button
+/// (the uploader has no right of their own).
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_member_sees_no_add_and_no_remove(cx: &mut gpui::TestAppContext) {
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let mut state = emoji_state(&names(&["party"]));
+    state.account.user_id = Some(EMOJI_UPLOADER);
+    state.roles.access.insert(
+        community,
+        dilla_client::features::roles::rank::access_of(0, 0, false),
+    );
+    let (_body, cx, _) = emoji_body(cx, state);
+    assert!(cx.debug_bounds("emoji-row-0").is_some());
+    assert!(cx.debug_bounds("emoji-add").is_none());
+    assert!(cx.debug_bounds("emoji-remove-0").is_none());
+}
+
+/// Add emoji opens the file; the dialog previews the processed picture at 20, 28 and 48 px, fills the name from the file's
+/// name, and Save hands the file and the name to the client's `add`, then closes.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn add_emoji_previews_three_sizes_and_saves_through_add(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::server_settings::emoji::Op;
+    let (body, cx, test) = emoji_body(cx, emoji_state(&[]));
+    let png = emoji_png(40, 20);
+    *test.picked.borrow_mut() = Some(("party parrot!.png".to_owned(), png.clone()));
+    click(cx, "emoji-add");
+    assert!(body.read_with(cx, |b, _| b.emoji_dialog_open()));
+    let previews = ["emoji-preview-0", "emoji-preview-1", "emoji-preview-2"];
+    let sides: Vec<f32> = previews
+        .iter()
+        .map(|id| f32::from(cx.debug_bounds(id).expect("a preview is drawn").size.width))
+        .collect();
+    assert_eq!(sides, vec![20.0, 28.0, 48.0]);
+    let field = body.read_with(cx, |b, _| b.emoji_name_field());
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "party_parrot_"
+    );
+    assert!(test.ops.borrow().is_empty(), "nothing is sent before Save");
+    click(cx, "emoji-save");
+    assert_eq!(
+        *test.ops.borrow(),
+        vec![Op::Add {
+            name: "party_parrot_".to_owned(),
+            bytes: png.len()
+        }]
+    );
+    assert!(!body.read_with(cx, |b, _| b.emoji_dialog_open()));
+}
+
+/// The dialog never suggests a name the catalog holds (case-folded): a file named after one gets the next free one,
+/// `party_2`, then `party_3`.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_suggested_name_is_the_next_free_one(cx: &mut gpui::TestAppContext) {
+    let (body, cx, test) = emoji_body(cx, emoji_state(&names(&["party", "party_2"])));
+    *test.picked.borrow_mut() = Some(("PARTY.png".to_owned(), emoji_png(16, 16)));
+    click(cx, "emoji-add");
+    let field = body.read_with(cx, |b, _| b.emoji_name_field());
+    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "PARTY_3");
+    assert!(cx.debug_bounds("emoji-error").is_none());
+    assert_eq!(body.read_with(cx, |b, _| b.emoji_error()), None);
+    click(cx, "emoji-save");
+    assert_eq!(
+        *test.ops.borrow(),
+        vec![dilla_desktop::screens::server_settings::emoji::Op::Add {
+            name: "PARTY_3".to_owned(),
+            bytes: emoji_png(16, 16).len()
+        }]
+    );
+}
+
+/// A name the catalog holds already (case-folded) is refused as it is typed, on the error line with the strings' text,
+/// before any Save; a free name clears it, and a taken one is never sent.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_taken_name_is_refused_as_it_is_typed(cx: &mut gpui::TestAppContext) {
+    let (body, cx, test) = emoji_body(cx, emoji_state(&names(&["party"])));
+    *test.picked.borrow_mut() = Some(("wave.png".to_owned(), emoji_png(16, 16)));
+    click(cx, "emoji-add");
+    assert!(cx.debug_bounds("emoji-error").is_none());
+    let field = body.read_with(cx, |b, _| b.emoji_name_field());
+    cx.update(|window, cx| field.update(cx, |s, cx| s.set_value("", window, cx)));
+    paste_into(cx, &field, "PARTY");
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_error()),
+        Some("emoji.error.taken"),
+        "refused as it is typed, with no Save"
+    );
+    assert!(cx.debug_bounds("emoji-error").is_some());
+    click(cx, "emoji-save");
+    assert!(test.ops.borrow().is_empty(), "a taken name is not sent");
+    assert!(body.read_with(cx, |b, _| b.emoji_dialog_open()));
+    paste_into(cx, &field, "_time");
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "PARTY_time"
+    );
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_error()),
+        None,
+        "a free name clears it"
+    );
+}
+
+/// The client's refusal lands on the same line, and the dialog stays for another try.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_refusal_of_the_client_shows_its_line(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::emoji::EmojiError;
+    let (body, cx, test) = emoji_body(cx, emoji_state(&[]));
+    test.add.set(Err(EmojiError::Forbidden));
+    *test.picked.borrow_mut() = Some(("wave.png".to_owned(), emoji_png(16, 16)));
+    click(cx, "emoji-add");
+    click(cx, "emoji-save");
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_error()),
+        Some("emoji.error.forbidden")
+    );
+    assert!(body.read_with(cx, |b, _| b.emoji_dialog_open()));
+}
+
+/// A file the picture pipeline refuses is told at once, and Save stays disabled.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_file_that_is_no_image_shows_the_format_line(cx: &mut gpui::TestAppContext) {
+    let (body, cx, test) = emoji_body(cx, emoji_state(&[]));
+    *test.picked.borrow_mut() = Some(("notes.png".to_owned(), b"not an image".to_vec()));
+    click(cx, "emoji-add");
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_error()),
+        Some("emoji.error.format")
+    );
+    assert!(cx.debug_bounds("emoji-preview-0").is_none());
+    click(cx, "emoji-save");
+    assert!(test.ops.borrow().is_empty());
+}
+
+/// Remove asks first; confirming calls `remove` with the emoji; the row's Remove alone sends nothing.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn remove_asks_then_calls_remove(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::server_settings::emoji::Op;
+    let state = emoji_state(&names(&["party", "wave"]));
+    let second = state.emoji.catalogs[&dilla_client::state::CommunityId([1; 16])][1].id;
+    let (body, cx, test) = emoji_body(cx, state);
+    click(cx, "emoji-remove-1");
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_confirming()),
+        Some(second)
+    );
+    assert!(test.ops.borrow().is_empty(), "the press only asks");
+    click(cx, "emoji-remove-confirm");
+    assert_eq!(*test.ops.borrow(), vec![Op::Remove(second)]);
+    assert_eq!(body.read_with(cx, |b, _| b.emoji_confirming()), None);
+}
+
+/// At 250 emoji Add emoji is disabled: pressing it opens nothing and takes no file.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn add_is_disabled_at_250(cx: &mut gpui::TestAppContext) {
+    let all: Vec<String> = (0..250).map(|i| format!("e{i}")).collect();
+    let (body, cx, test) = emoji_body(cx, emoji_state(&all));
+    *test.picked.borrow_mut() = Some(("one_more.png".to_owned(), emoji_png(16, 16)));
+    click(cx, "emoji-add");
+    assert!(!body.read_with(cx, |b, _| b.emoji_dialog_open()));
+    assert!(test.picked.borrow().is_some(), "no file was taken");
+}
+
+/// Wire 10 (`native/server-settings-emoji`): Midgard's Emoji section for its owner: three emoji with their
+/// pictures, names and uploader, the count of 250 and Add emoji.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_emoji() {
+    dilla_parity::screen::assert_native_screen(&fixture("emoji"), "server-settings-emoji", |app| {
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/server-settings-emoji differs from its golden shot: {e}"));
+}
+
+/// Wire 10 (`native/server-settings-emoji-add`): Add emoji on a picked PNG (`emoji-sim pick`): the dialog
+/// with the processed picture and the name filled from the file's, "cheers".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_emoji_add() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("emoji-add"),
+        "server-settings-emoji-add",
+        |app| {
+            app.wait_idle();
+            assert_eq!(app.request("emoji-sim pick"), "ok");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("native/server-settings-emoji-add differs from its golden shot: {e}")
+    });
 }

@@ -43,7 +43,7 @@ The Bot joins this channel and can post here.
 Channels
 Permissions
 GIFs
-Members
+Emoji
 Cancel
 Save
-Self-service roles
+Members

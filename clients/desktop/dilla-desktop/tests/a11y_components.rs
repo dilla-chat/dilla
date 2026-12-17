@@ -112,7 +112,7 @@ impl Render for Host {
                     .pressed(true)
                     .on_click(|_, _, _| {}),
             )
-            .child(Toggle::new("sounds", "Join and leave sounds", false).on_change(|_, _, _| {}))
+            .child(Toggle::new("sounds", "Call sounds", false).on_change(|_, _, _| {}))
             .child(
                 Dialog::new("rename", "Rename channel", "Close")
                     .open(self.dialog)
@@ -161,7 +161,7 @@ fn components_have_their_roles_names_and_states(cx: &mut TestAppContext) {
         "a pressed toggle is on"
     );
     let sounds = tree
-        .find("Switch", "Join and leave sounds")
+        .find("Switch", "Call sounds")
         .expect("the toggle is a switch named by its label");
     assert_eq!(sounds.toggled.as_deref(), Some("False"));
     assert!(

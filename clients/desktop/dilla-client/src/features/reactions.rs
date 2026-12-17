@@ -10,8 +10,9 @@
 //! A reaction is a fold queued as an outbox row of type 3 (add) or 4 (remove) aimed at the message, its body the emoji
 //! (controller.ts `react`: "the worker does not de-duplicate reactions; the core folds them per user"). The timeline
 //! changes only when the core folds the row, so the chip's count and its `mine` flag move once the instance stored it
-//! and this device read it back; a refusal of the core (an emoji of 0 or more than 32 bytes, a group that is not
-//! active) is answered as it is.
+//! and this device read it back; a refusal of the core is answered as it is: an empty body, a Unicode emoji over 32 bytes,
+//! a body starting `<:` that is not one custom emoji token (`<:name:id>`, at most 68 bytes), or a group that is not
+//! active (`dilla_core::envelope::reaction_body_ok`).
 
 use std::sync::Arc;
 
@@ -25,8 +26,6 @@ use crate::state::{ChannelId, MessageId};
 const FOLD_REACT: u64 = 3;
 /// The fold type that removes it.
 const FOLD_UNREACT: u64 = 4;
-/// dilla-core's bound on a reaction's emoji (`emoji must be 1..=32 bytes`).
-pub const MAX_EMOJI_BYTES: usize = 32;
 
 /// The reactions area's handle for reactions: cheap to clone, no I/O on construction.
 #[derive(Clone)]
@@ -68,7 +67,8 @@ impl Reactions {
         let inner = self.inner.clone();
         let emoji = emoji.to_owned();
         self.inner.spawn_send(async move {
-            if emoji.is_empty() || emoji.len() > MAX_EMOJI_BYTES {
+            // Wire 10: a Unicode emoji of 1 to 32 bytes, or one custom `<:name:id>` token of up to 68 (the core's rule).
+            if dilla_core::envelope::reaction_body_ok(&emoji).is_err() {
                 return Err(ClientError::Sync("E_BAD_INPUT".to_owned()));
             }
             let known = inner

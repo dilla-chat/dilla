@@ -122,7 +122,11 @@ pub fn message_extras(
     cx: &mut App,
 ) -> (AnyElement, f32) {
     let slot = attachments::attachment_cards(item, ctx, window, cx);
+    // A link preview card sits under the body and its files (the sender's app made it; this draws it from the message).
+    let preview = messages::previews::message_cards(item, window, cx)
+        .map(|(element, height)| Extra { element, height });
     let parts = [
+        preview,
         bot_admin::player::music_card(item, ctx, last, window, cx),
         commands::poll_card_below_body(item, ctx, last, window, cx),
         reactions::reaction_bar(item, ctx, window, cx),
@@ -215,8 +219,14 @@ pub fn composer_reply_bar(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Op
     threads::reply_bar(ctx, window, cx)
 }
 
-/// The composer's tool buttons, in Composer.tsx's foot order: attach (12), emoji (10), then GIF (12).
-pub fn composer_buttons(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The composer's tool buttons, in Composer.tsx's foot order: attach (12), emoji (10), then GIF (12). `field` is the
+/// composer's field: what the emoji button's picks are typed into.
+pub fn composer_buttons(
+    ctx: &SlotCx,
+    field: &gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -225,7 +235,7 @@ pub fn composer_buttons(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyE
         .children(
             [
                 attachments::composer_buttons(ctx, window, cx),
-                reactions::emoji_button(ctx, window, cx),
+                reactions::emoji_button(ctx, field, window, cx),
                 attachments::gif_button(ctx, window, cx),
             ]
             .into_iter()
@@ -354,6 +364,7 @@ pub fn settings_sections() -> Vec<SettingsSection> {
             ServerSection::Overview
             | ServerSection::Channels
             | ServerSection::Gifs
+            | ServerSection::Emoji
             | ServerSection::Invites
             | ServerSection::Welcome
             | ServerSection::JoinRoles

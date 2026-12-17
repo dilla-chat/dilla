@@ -351,8 +351,8 @@ func TestRegisterEstablishAndReadTheInstanceDocument(t *testing.T) {
 	}
 	// Every element, in the ORDER protocol/09-http-api.md § Instance fixes: a
 	// transposed pair or an inverted enum passes a length check. wire_versions is the hello's
-	// [9] since wire 9, profile pictures and server icons (no older client is served).
-	for i, want := range [][]uint64{{9}, {1}, {1}} {
+	// [10] since wire 10, custom server emoji and token reactions (no older client is served).
+	for i, want := range [][]uint64{{10}, {1}, {1}} {
 		names := []string{"wire_versions", "e2ee_versions", "media_versions"}
 		if got := uints(t, doc[i], names[i]); !slices.Equal(got, want) {
 			t.Fatalf("%s = %v, want %v", names[i], got, want)

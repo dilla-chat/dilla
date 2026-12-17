@@ -8,4 +8,6 @@ export const mention = {
   'channel.unknown': '#unknown',
   // What a screen reader says for a `<#id>` pill the reader may open.
   'channel.pill.a11y': 'channel {name}',
+  // What a screen reader says for an `@person` pill or an author name that opens the person's profile card.
+  'mention.person.a11y': '{name}, open profile',
 } as const;

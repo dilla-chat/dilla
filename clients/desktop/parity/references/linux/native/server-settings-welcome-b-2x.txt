@@ -9,8 +9,8 @@ Devices
 Enable the welcome messages capability on a ready bot installation first.
 Create a text channel before configuring welcome messages.
 Sync
-Load welcome settings
 Notifications
+Load welcome settings
 Voice
 Keyboard
 Appearance
@@ -24,7 +24,7 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
 Self-service roles
 Welcome messages
-Join roles

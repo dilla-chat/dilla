@@ -161,54 +161,118 @@ pub struct Snapshot {
     pub denied: bool,
 }
 
+/// What one listing takes thumbnails of, and in which order: the picker's open tab's sources first, and after the
+/// picker's first listing only the open tab's sources whose thumbnail is old. The sources not taken come back without
+/// one (the picker keeps the thumbnail it has).
+pub struct Wanted<'a> {
+    /// The kind whose sources are taken first.
+    pub first: SourceKind,
+    /// Whether a source gets a thumbnail this time.
+    pub take: &'a dyn Fn(&DesktopSource) -> bool,
+}
+
+fn every(_: &DesktopSource) -> bool {
+    true
+}
+
+impl Wanted<'static> {
+    /// Every source, the screens first.
+    pub fn all() -> Self {
+        Self {
+            first: SourceKind::Screen,
+            take: &every,
+        }
+    }
+}
+
 /// The picker's enumeration ([`Snapshot`]). Linux and Windows: [`list`] the screens, then the windows, and take one
 /// [`thumbnail`] each; never denied. KDE Plasma on Wayland: `desktop_kde::snapshot` (one KWin stream at a time, each
 /// closed after its one frame). macOS: `desktop_mac::snapshot` (`SCScreenshotManager` thumbnails on 14+, one captured
 /// frame on 13). Empty under the portal. Blocking: call it off the UI thread.
 pub fn snapshot(max: usize, max_w: u32, max_h: u32) -> Snapshot {
-    snapshot_until(max, max_w, max_h, &|| false)
+    snapshot_until(max, max_w, max_h, &Wanted::all(), &|| false, &mut |_, _| {})
 }
 
-/// [`snapshot`] for the picker: once `cancelled` answers true (the picker closed: a pick, Cancel, the deadline) no
-/// further thumbnail is taken, and the sources not reached come back without one. macOS takes its thumbnails in one
-/// system call and does not look.
+/// [`snapshot`] for the picker: the thumbnails `wanted` asks for, in its order, each handed to `landed` as soon as it
+/// is taken (the picker shows it then, not when the whole listing is done). Once `cancelled` answers true (the picker
+/// closed: a pick, Cancel, the deadline) no further thumbnail is taken, and the sources not reached come back without
+/// one. The snapshot's sources stay in their listed order (screens, then windows). macOS takes its thumbnails in one
+/// system call and does not look at `wanted` or `cancelled`.
 pub fn snapshot_until(
     max: usize,
     max_w: u32,
     max_h: u32,
+    wanted: &Wanted<'_>,
     cancelled: &dyn Fn() -> bool,
+    landed: &mut dyn FnMut(&DesktopSource, &Frame),
 ) -> Snapshot {
     if portal() {
         return Snapshot::default();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = cancelled;
-        super::desktop_mac::snapshot(max, max_w, max_h)
+        let _ = (wanted, cancelled);
+        let snapshot = super::desktop_mac::snapshot(max, max_w, max_h);
+        for (source, frame) in &snapshot.sources {
+            if let Some(frame) = frame {
+                landed(source, frame);
+            }
+        }
+        snapshot
     }
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(target_os = "linux")]
         if kde_picker() {
-            return super::desktop_kde::snapshot(max, max_w, max_h, cancelled);
+            return super::desktop_kde::snapshot(max, (max_w, max_h), wanted, cancelled, landed);
         }
-        let mut stopped = false;
+        let sources = [SourceKind::Screen, SourceKind::Window]
+            .into_iter()
+            .flat_map(list)
+            .take(max)
+            .collect();
         Snapshot {
-            sources: [SourceKind::Screen, SourceKind::Window]
-                .into_iter()
-                .flat_map(list)
-                .take(max)
-                .map(|source| {
-                    stopped = stopped || cancelled();
-                    let thumbnail = (!stopped)
-                        .then(|| thumbnail(&source, max_w, max_h))
-                        .flatten();
-                    (source, thumbnail)
-                })
-                .collect(),
+            sources: thumbnails(
+                sources,
+                wanted,
+                cancelled,
+                |source| thumbnail(source, max_w, max_h),
+                landed,
+            ),
             denied: false,
         }
     }
+}
+
+/// The thumbnails of `sources` that `wanted` takes, one `one(source)` each, its first kind first, each handed to
+/// `landed` as it comes, until `cancelled` says the picker closed: the sources not reached (or not wanted) come back
+/// without one, and no further stream opens. The result keeps `sources`' order.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn thumbnails(
+    sources: Vec<DesktopSource>,
+    wanted: &Wanted<'_>,
+    cancelled: &dyn Fn() -> bool,
+    mut one: impl FnMut(&DesktopSource) -> Option<Frame>,
+    landed: &mut dyn FnMut(&DesktopSource, &Frame),
+) -> Vec<(DesktopSource, Option<Frame>)> {
+    let mut order: Vec<usize> = (0..sources.len()).collect();
+    // Stable: within a kind the listed order stays.
+    order.sort_by_key(|&i| sources[i].kind != wanted.first);
+    let mut taken: Vec<Option<Frame>> = sources.iter().map(|_| None).collect();
+    for i in order {
+        let source = &sources[i];
+        if !(wanted.take)(source) {
+            continue;
+        }
+        if cancelled() {
+            break;
+        }
+        if let Some(frame) = one(source) {
+            landed(source, &frame);
+            taken[i] = Some(frame);
+        }
+    }
+    sources.into_iter().zip(taken).collect()
 }
 
 /// The picker's sources without thumbnails, quickly, where taking the thumbnails is slow (KDE Plasma: one KWin stream
@@ -400,6 +464,9 @@ impl CaptureSource for DesktopCapture {
     fn pull(&mut self) -> Pull {
         self.latest.pull()
     }
+    fn arrivals(&self) -> Option<Arc<tokio::sync::Notify>> {
+        Some(self.latest.arrivals())
+    }
     fn repeats_when_idle(&self) -> bool {
         self.repeats
     }
@@ -535,14 +602,22 @@ fn run(source: Option<DesktopSource>, latest: &Latest, stop: &AtomicBool, fps: &
         Err(CaptureError::Permanent) => sink.end(),
         Err(CaptureError::Temporary) => {}
     });
+    // The share's one clock: each capture is due an interval after the last was due (not after it finished), so the
+    // rate does not sag by the capture's own time or the sleep's lateness. A capture that overran its interval starts the
+    // beat again from now, a whole interval on: never two captures back to back.
+    let mut due = Instant::now();
     while !stop.load(Ordering::Acquire) && !latest.ended() {
-        let started = Instant::now();
         #[cfg(target_os = "linux")]
         glib.pump();
         capturer.capture_frame();
         let interval =
             Duration::from_micros(1_000_000 / u64::from(fps.load(Ordering::Relaxed).max(1)));
-        if let Some(rest) = interval.checked_sub(started.elapsed()) {
+        let now = Instant::now();
+        due += interval;
+        if due <= now {
+            due = now + interval;
+        }
+        if let Some(rest) = due.checked_duration_since(now) {
             std::thread::sleep(rest);
         }
     }

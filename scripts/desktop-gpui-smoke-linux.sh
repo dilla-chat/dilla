@@ -80,7 +80,7 @@ pinned() {  # <dir> <file> <sha256>
 opt_is_gpui_only() {
   local got
   got=$(cd /opt/Dilla && find . ! -type d | LC_ALL=C sort | tr '\n' ' ')
-  [ "$got" = "./dilla-desktop ./licenses/LICENSE ./licenses/OFL-DMSerifDisplay.txt ./licenses/OFL-JetBrainsMono.txt ./licenses/THIRD-PARTY.md ./licenses/libwebrtc-LICENSE.md " ] \
+  [ "$got" = "./dilla-desktop ./licenses/LICENSE ./licenses/OFL-DMSerifDisplay.txt ./licenses/OFL-JetBrainsMono.txt ./licenses/THIRD-PARTY.md ./licenses/Unicode-LICENSE.txt ./licenses/gemoji-LICENSE.txt ./licenses/libwebrtc-LICENSE.md " ] \
     || fail "/opt/Dilla holds other files than the GPUI app's: $got"
   got=$(cd /opt/Dilla && find . -mindepth 1 -type d ! -path ./licenses | LC_ALL=C sort | tr '\n' ' ')
   [ -z "$got" ] || echo "note: empty directories left by the old package: $got"

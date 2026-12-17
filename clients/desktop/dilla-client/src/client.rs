@@ -540,6 +540,16 @@ impl SyncHooks for Hooks {
             crate::features::soundboard::on_play(&inner, group, play, source);
         }
     }
+    fn call_state(
+        &self,
+        group: [u8; 16],
+        row: crate::sync::timeline::CallStateRow,
+        _source: crate::sync::Source,
+    ) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::share_quality::on_call_state(&inner, group, row);
+        }
+    }
 }
 
 /// The gateway connection's owner: the one place a gateway is started, replaced or stopped.
@@ -587,6 +597,11 @@ pub(crate) struct Inner {
     pictures: Arc<crate::features::avatars::cache::ImageCache>,
     /// The pictures' runtime: wants, records, downloads, the decoded LRU (`features::avatars::runtime`).
     avatars: Arc<crate::features::avatars::runtime::Runtime>,
+    /// The custom emoji's runtime: wants, downloads, the decoded LRU (`features::emoji::runtime`).
+    emoji: Arc<crate::features::emoji::runtime::Runtime>,
+    /// The link previews' runtime: the 10-minute memory cache, the two fetch slots, the outcome counters
+    /// (`features::preview`).
+    previews: Arc<crate::features::preview::Runtime>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -843,6 +858,8 @@ impl Client {
             soundboard: Arc::new(crate::features::soundboard::Runtime::new(clip_store)),
             pictures: Arc::new(picture_cache),
             avatars: Arc::default(),
+            emoji: Arc::default(),
+            previews: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -940,6 +957,8 @@ impl Client {
             crate::features::soundboard::start(&inner);
             // The pictures' housekeeping.
             crate::features::avatars::runtime::start(&inner);
+            // The skin tone and the recent emoji the prefs hold.
+            crate::features::emoji::runtime::start(&inner);
         }
         if !owed {
             let _enter = runtime.enter();
@@ -1046,6 +1065,17 @@ impl Client {
         channel: ChannelId,
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        self.send_text_with_previews(channel, text, Vec::new())
+    }
+
+    /// [`Client::send_text`] with the link previews this device made for the post (wire 10; at most two, those ready
+    /// at send: send never waits for one, `features::preview`).
+    pub fn send_text_with_previews(
+        &self,
+        channel: ChannelId,
+        text: String,
+        previews: Vec<crate::features::preview::LinkPreview>,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
         let Some(rt) = &self.runtime else {
             let (tx, rx) = oneshot::channel();
@@ -1054,7 +1084,7 @@ impl Client {
         };
         spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
             let g = inner.open(channel).await?;
-            let msg = inner.engine.send_text(g, text).await?;
+            let msg = inner.engine.send_text(g, text, previews).await?;
             Ok(MessageId(msg))
         })
     }
@@ -1465,6 +1495,11 @@ impl Inner {
         self.link.socket.clone()
     }
 
+    /// A receiver of every published snapshot (coalesced), for an area's own loop.
+    pub(crate) fn states(&self) -> watch::Receiver<Arc<AppState>> {
+        self.state.clone()
+    }
+
     /// The latest published snapshot.
     pub(crate) fn snapshot(&self) -> Arc<AppState> {
         self.state.borrow().clone()
@@ -1494,12 +1529,30 @@ impl Inner {
         &self.avatars
     }
 
+    pub(crate) fn emoji(&self) -> &Arc<crate::features::emoji::runtime::Runtime> {
+        &self.emoji
+    }
+
     pub(crate) fn pictures(&self) -> &Arc<crate::features::avatars::cache::ImageCache> {
         &self.pictures
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {
         &self.prefs
+    }
+
+    pub(crate) fn previews(&self) -> &Arc<crate::features::preview::Runtime> {
+        &self.previews
+    }
+
+    /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
+    pub(crate) fn instance_host(&self) -> &str {
+        self.link.server.host_str().unwrap_or("")
+    }
+
+    /// The client's runtime, for work that answers on a channel of its own.
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.runtime
     }
 
     /// Runs `f` on the client's runtime; its answer comes on the oneshot ([`ClientError::Stopped`] if it unwinds, a

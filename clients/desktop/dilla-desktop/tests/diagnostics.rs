@@ -599,8 +599,8 @@ async fn idle_socket_no_periodic_http() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// e2e/web/version-reload.spec.ts, the desktop leg: the host is replaced by one that offers only wire 10 (newer than this
-/// client's 9). The client is refused from the hello: the phase is `VersionRefused { upgrade: true }`, the banner slot
+/// e2e/web/version-reload.spec.ts, the desktop leg: the host is replaced by one that offers only wire 11 (newer than this
+/// client's 10). The client is refused from the hello: the phase is `VersionRefused { upgrade: true }`, the banner slot
 /// shows "Update dilla to continue", no socket is opened again, and the channels are kept. The composer's draft is Task
 /// 9's; its assertion belongs to Task 28 once the composer persists drafts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -608,14 +608,14 @@ async fn idle_socket_no_periodic_http() {
 async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     let data = scratch_dir("diag-ver-data");
     let root = scratch_dir("diag-ver-root");
-    let wire9 = tokio::task::spawn_blocking({
+    let wire10 = tokio::task::spawn_blocking({
         let data = data.clone();
         move || spawn_host(&data, "127.0.0.1:0", None)
     })
     .await
     .unwrap();
-    let (alice, _community) = alice_in_a_community(&wire9, &root).await;
-    let addr = wire9.addr();
+    let (alice, _community) = alice_in_a_community(&wire10, &root).await;
+    let addr = wire10.addr();
     let listen = addr.to_string();
     let proxy = Proxy::start(addr);
     let client = start_via(&alice, proxy.url(), GatewayOptions::default()).await;
@@ -628,11 +628,11 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
         "no banner while online"
     );
 
-    // The wire-9 host goes, a wire-10 host takes its port and its data.
-    drop(wire9);
-    let wire10 = tokio::task::spawn_blocking({
+    // The wire-10 host goes, a wire-11 host takes its port and its data.
+    drop(wire10);
+    let wire11 = tokio::task::spawn_blocking({
         let (data, listen) = (data.clone(), listen.clone());
-        move || respawn_host_on(&data, &listen, Some(10))
+        move || respawn_host_on(&data, &listen, Some(11))
     })
     .await
     .unwrap();
@@ -674,7 +674,7 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     // The work stays.
     assert_eq!(now.channels.len(), channels, "the structure is kept");
     client.stop();
-    drop(wire10);
+    drop(wire11);
     let _ = std::fs::remove_dir_all(&data);
     let _ = std::fs::remove_dir_all(&root);
 }

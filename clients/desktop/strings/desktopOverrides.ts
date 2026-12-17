@@ -75,8 +75,6 @@ export const desktopOverrides = {
   'voice.micDenied': 'The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.',
   'voice.otherTab': 'Voice is open in another Dilla window.',
   'voice.why.noShare': 'not available here',
-  // The share panel's quality (Jonas 2026-11-29): the desktop sends a larger screen (Retina, 5K) scaled down to 4K.
-  'callStage.share.source': 'Source ≤4K',
   // Invites: the system clipboard, not the browser's.
   'invite.blocked': 'Dilla could not copy the link. Press Copy link to try again, or select the link and copy it yourself.',
   // The comparison's button (desktop polish 1, D11): the check box already says the blocks match, so the button says what

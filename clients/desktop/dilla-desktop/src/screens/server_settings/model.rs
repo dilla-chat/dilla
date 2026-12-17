@@ -101,7 +101,7 @@ pub fn visible(section: ServerSection, access: &Access) -> bool {
     }
     use ServerSection::*;
     match section {
-        Overview | Gifs | Bot | Welcome | Music => access.manage_community,
+        Overview | Gifs | Emoji | Bot | Welcome | Music => access.manage_community,
         Channels => access.manage_channels,
         Roles => access.manage_roles,
         Invites => access.create_invite,
@@ -127,7 +127,7 @@ pub fn wide(section: ServerSection) -> bool {
 pub fn group_key(section: ServerSection) -> &'static str {
     use ServerSection::*;
     match section {
-        Overview | Channels | Gifs => "workspace.group.server",
+        Overview | Channels | Gifs | Emoji => "workspace.group.server",
         Members | Roles | Invites | SelfRoles => "workspace.group.people",
         Bot | Welcome | JoinRoles | Music => "workspace.group.automation",
         ModerationLog | Bans => "workspace.group.moderation",
@@ -142,6 +142,7 @@ pub fn icon_of(section: ServerSection) -> IconName {
         Overview => IconName::Server,
         Channels => IconName::Hash,
         Gifs => IconName::Smile,
+        Emoji => IconName::SmilePlus,
         Members => IconName::Users,
         Roles => IconName::Shield,
         Invites => IconName::Link,
@@ -158,6 +159,9 @@ pub fn icon_of(section: ServerSection) -> IconName {
 
 /// The label of a section (`workspace.<id>`).
 pub fn label_of(section: ServerSection) -> &'static str {
+    if section == ServerSection::Emoji {
+        return t("emoji.section");
+    }
     t(&format!("workspace.{}", section.id()))
 }
 
@@ -548,12 +552,44 @@ mod tests {
         assert_eq!(active_of(None, &a), Some(ServerSection::Members));
     }
 
+    /// Ruling R6 (emoji batch): Emoji is a Manage server section, as the soundboard's and the GIFs'; no one else is offered it.
+    #[test]
+    fn emoji_section_is_for_manage_server_only() {
+        let manage = access(|a| a.manage_community = true);
+        assert!(visible(ServerSection::Emoji, &manage));
+        assert!(nav_sections(&manage).contains(&ServerSection::Emoji));
+        for others in [
+            access(|_| {}),
+            access(|a| {
+                a.manage_channels = true;
+                a.manage_roles = true;
+                a.create_invite = true;
+                a.ban_members = true;
+                a.view_audit_log = true;
+            }),
+        ] {
+            assert!(!visible(ServerSection::Emoji, &others));
+            assert!(!nav_sections(&others).contains(&ServerSection::Emoji));
+        }
+        assert!(!visible(
+            ServerSection::Emoji,
+            &Access {
+                loaded: false,
+                manage_community: true,
+                ..Access::default()
+            }
+        ));
+        assert_eq!(group_key(ServerSection::Emoji), "workspace.group.server");
+        assert_eq!(label_of(ServerSection::Emoji), "Emoji");
+    }
+
     #[test]
     fn each_permission_shows_its_own_sections() {
         let manage = access(|a| a.manage_community = true);
         for s in [
             ServerSection::Overview,
             ServerSection::Gifs,
+            ServerSection::Emoji,
             ServerSection::Bot,
             ServerSection::Welcome,
             ServerSection::Music,
@@ -608,6 +644,7 @@ mod tests {
                 "music",
                 "channels",
                 "gifs",
+                "emoji",
                 "members",
                 "selfRoles",
                 "welcome",

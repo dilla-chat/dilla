@@ -13,26 +13,26 @@ Lounge
 1
 AD
 Ada
-Windows
-Screens
 MC
+Windows
+3
+Screens
+2
 general
 AFK
-48k
+8k
 Built-in display
 DELL U2720Q
-Sound
-[ ]
+SOUND OTHERS HEAR
 No sound
-[ ]
+All apps
 Valheim
-[ ]
 Firefox
-[x]
 Spotify
+A screen is shared without sound unless you pick an app. Dilla’s own call audio is never shared.
+1080p · 30 fps
 Cancel
-Share
-Ada (you)
+Share Built-in display
 Voice connected
 Lounge
 Ada

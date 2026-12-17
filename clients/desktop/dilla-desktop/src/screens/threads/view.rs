@@ -31,7 +31,7 @@ use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::FocusNext;
 use crate::screens::composer::{MentionPicker, mention_list};
 use crate::screens::messages::composing::{self, Blocked};
-use crate::screens::messages::mentions::{ChannelLink, MentionOption};
+use crate::screens::messages::mentions::{ChannelLink, MentionOption, SpoilerMode, SpoilerPill};
 use crate::screens::messages::row_menu;
 use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
@@ -276,6 +276,8 @@ pub struct PaneView {
     row_focus: std::collections::HashMap<String, FocusHandle>,
     /// Each row's `#channel` pills' focus handles, one per link, by the message's key (kept while the row is in the pane).
     pill_focus: std::collections::HashMap<String, Vec<FocusHandle>>,
+    /// Each row's hidden spoilers' focus handles, one per spoiler, by the message's key (kept while the row is in the pane).
+    spoiler_focus: std::collections::HashMap<String, Vec<FocusHandle>>,
     /// The row that held the focus last (the roving stop while it is in the pane).
     active: Option<String>,
     /// The latch's focus-in subscription is made.
@@ -310,6 +312,7 @@ impl PaneView {
             rows_focus: cx.focus_handle(),
             row_focus: Default::default(),
             pill_focus: Default::default(),
+            spoiler_focus: Default::default(),
             active: None,
             latched: false,
             mentions: MentionPicker::default(),
@@ -356,6 +359,11 @@ impl PaneView {
         match event {
             InputEvent::Change => {
                 self.mentions.typed();
+                let at = at_thread(&ctx, open);
+                let field = input.read(cx).focus_handle(cx);
+                let picked =
+                    crate::screens::messages::shortcodes::take_picker_inserts(wid, &field, cx);
+                self.mentions.after_change(input, &at, picked, window, cx);
                 // A thread's draft is its own, apart from the channel's (`threads.draft.<root>`).
                 if !self.in_flight
                     && let Some(client) = &ctx.client
@@ -410,12 +418,16 @@ impl PaneView {
                     Some(open.root),
                     Some(&focus),
                     &draft,
-                    &|t| crate::screens::composer::encode_for(&at_thread, t),
+                    &|t| crate::screens::composer::encode_for(&at_thread, t, &self.mentions.picks),
                     wid,
                     cx,
                 ) {
                     crate::screens::commands::SendDecision::Post(text) => {
-                        crate::screens::composer::encode_for(&at_thread, &text)
+                        crate::screens::composer::encode_for(
+                            &at_thread,
+                            &text,
+                            &self.mentions.picks,
+                        )
                     }
                     crate::screens::commands::SendDecision::Handled => {
                         self.mentions.reset();
@@ -631,6 +643,7 @@ impl PaneView {
         let mut select = Vec::new();
         // One handle per `#channel` link of each readable row, made on first use and kept while the row is in the pane.
         let mut pills = std::collections::HashMap::new();
+        let mut spoiler_handles = std::collections::HashMap::new();
         for i in data
             .iter()
             .flat_map(|d| d.root.iter().chain(d.replies.iter()))
@@ -638,7 +651,9 @@ impl PaneView {
             if !keys.contains(&i.key) {
                 continue;
             }
-            let (kind, body, links) = row_text_links(i, ctx, Some(thread));
+            let revealed = revealed_of(Some(thread), &i.key, cx);
+            let (kind, body, links, spoilers) =
+                row_text_spoilers(i, ctx, Some(thread), &SpoilerMode::Reveal(&revealed));
             if editing.as_deref() != Some(i.key.as_str()) && copyable(kind, &body) {
                 select.push(i.key.clone());
             }
@@ -647,10 +662,17 @@ impl PaneView {
                 handles.resize_with(links.len(), || cx.focus_handle());
                 pills.insert(i.key.clone(), handles);
             }
+            if !spoilers.is_empty() {
+                let mut handles = self.spoiler_focus.remove(&i.key).unwrap_or_default();
+                handles.resize_with(spoilers.len(), || cx.focus_handle());
+                spoiler_handles.insert(i.key.clone(), handles);
+            }
         }
         self.pill_focus = pills.clone();
+        self.spoiler_focus = spoiler_handles.clone();
         PaneRows {
             pills: Rc::new(pills),
+            spoilers: Rc::new(spoiler_handles),
             order: Rc::new(order),
             select: Rc::new(select),
             stop,
@@ -707,7 +729,9 @@ impl PaneView {
         }
         let author = name_of(&ctx.state, ctx.community, item.sender_user);
         let bot = is_bot_row(ctx, item);
-        let (kind, body, links) = row_text_links(item, ctx, thread);
+        let revealed = revealed_of(thread, &item.key, cx);
+        let (kind, body, links, spoilers) =
+            row_text_spoilers(item, ctx, thread, &SpoilerMode::Reveal(&revealed));
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
@@ -722,7 +746,7 @@ impl PaneView {
                 .is_some_and(|e| e.key == item.key)
         });
         let selectable = rows.select.contains(&item.key);
-        let pillar = !links.is_empty() && !editing_here;
+        let pillar = (!links.is_empty() || !spoilers.is_empty()) && !editing_here;
         let underlay = match (&ui, thread, ctx.channel) {
             (Some(ui), Some(root), Some(channel)) if selectable || pillar => {
                 let map = Rc::new(TextMap::paragraph(
@@ -752,18 +776,32 @@ impl PaneView {
                     )
                 });
                 // Above the selection's press area, so a press on a name is the pill's.
-                let pills = if pillar {
+                let stop = rows.stop.as_deref() == Some(item.key.as_str());
+                let mut pills = if pillar {
                     super::pills::channel_pills(
                         ui,
                         &item.key,
                         &map,
                         &links,
                         rows.pills.get(&item.key).map_or(&[][..], Vec::as_slice),
-                        rows.stop.as_deref() == Some(item.key.as_str()),
+                        stop,
+                        ctx.community,
                     )
                 } else {
                     Vec::new()
                 };
+                if pillar {
+                    pills.extend(super::pills::spoiler_pills(
+                        ui,
+                        &item.key,
+                        &reveal_key(thread, &item.key),
+                        rows.handle(&item.key),
+                        &map,
+                        &spoilers,
+                        rows.spoilers.get(&item.key).map_or(&[][..], Vec::as_slice),
+                        stop,
+                    ));
+                }
                 Some(
                     div()
                         .size_full()
@@ -1041,6 +1079,7 @@ impl PaneView {
 /// (`messages::mentions::body_text`, not the preview's filter, which would split a joined emoji): the pane is plain text
 /// (Ruling R38), so `@name` is text, not the log's chip. The row, its text map, its height and its copy text all read this
 /// one string.
+#[cfg(test)]
 pub(super) fn row_text(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
@@ -1051,40 +1090,80 @@ pub(super) fn row_text(
 }
 
 /// [`row_text`] and the `#channel` names in it that open their channel (`mentions::body_text_links`). A note has none.
+#[cfg(test)]
 pub(super) fn row_text_links(
     item: &TimelineItem,
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> (ThreadRowKind, String, Vec<ChannelLink>) {
+    let (kind, text, links, _) = row_text_spoilers(
+        item,
+        ctx,
+        thread,
+        &SpoilerMode::Reveal(&std::collections::HashSet::new()),
+    );
+    (kind, text, links)
+}
+
+/// The spoilers of row `key` this pane has revealed.
+pub(super) fn revealed_of(
+    thread: Option<MessageId>,
+    key: &str,
+    cx: &gpui::App,
+) -> Rc<std::collections::HashSet<u16>> {
+    cx.try_global::<crate::screens::messages::spoilers::Revealed>()
+        .map(|r| r.of(&reveal_key(thread, key)))
+        .unwrap_or_default()
+}
+
+/// The key the pane keeps a row's revealed spoilers under: the thread's and the message's, so a spoiler revealed in the
+/// log, or in another thread, is not revealed here (a view's own reveal; never stored).
+pub(super) fn reveal_key(thread: Option<MessageId>, key: &str) -> String {
+    format!(
+        "thread-{}-{key}",
+        thread.map(|t| t.hex()).unwrap_or_default()
+    )
+}
+
+/// [`row_text_links`] with the row's spoilers read as `mode` says, and where the hidden ones' words sit.
+pub(super) fn row_text_spoilers(
+    item: &TimelineItem,
+    ctx: &crate::slots::SlotCx,
+    thread: Option<MessageId>,
+    mode: &SpoilerMode,
+) -> (ThreadRowKind, String, Vec<ChannelLink>, Vec<SpoilerPill>) {
     let named = |body: &str| {
-        crate::screens::messages::mentions::body_text_links(
+        crate::screens::messages::mentions::body_text_spoilers(
             &ctx.state,
             ctx.channel,
             ctx.community,
             body,
+            mode,
         )
     };
     match item.state {
         TimelineItemState::Ok => {
-            let (text, links) = named(&thread_body(item, ctx, ctx.client.is_some(), thread));
-            (ThreadRowKind::Ok, text, links)
+            let (text, links, pills) = named(&thread_body(item, ctx, ctx.client.is_some(), thread));
+            (ThreadRowKind::Ok, text, links, pills)
         }
         TimelineItemState::Pending => {
-            let (text, links) = named(&item.body);
-            (ThreadRowKind::Pending, text, links)
+            let (text, links, pills) = named(&item.body);
+            (ThreadRowKind::Pending, text, links, pills)
         }
         TimelineItemState::Failed => {
-            let (text, links) = named(&item.body);
-            (ThreadRowKind::Failed, text, links)
+            let (text, links, pills) = named(&item.body);
+            (ThreadRowKind::Failed, text, links, pills)
         }
         TimelineItemState::CannotRead => (
             ThreadRowKind::Note,
             t("shell.message.cannotRead").to_owned(),
             Vec::new(),
+            Vec::new(),
         ),
         TimelineItemState::Deleted => (
             ThreadRowKind::Note,
             t("shell.message.deleted").to_owned(),
+            Vec::new(),
             Vec::new(),
         ),
     }
@@ -1151,6 +1230,8 @@ struct PaneRows {
     select: Rc<Vec<String>>,
     /// The focus handles of each row's `#channel` pills, one per link, by the row's key.
     pills: Rc<std::collections::HashMap<String, Vec<FocusHandle>>>,
+    /// The focus handles of each row's hidden spoilers, one per spoiler, by the row's key.
+    spoilers: Rc<std::collections::HashMap<String, Vec<FocusHandle>>>,
     /// The row that is the one tab stop: the one last focused, else the newest reply, else the root.
     stop: Option<String>,
     scroll: ScrollHandle,
@@ -1287,7 +1368,7 @@ fn selection_area(
                 .selection
                 .as_ref()
                 .filter(|s| s.pane == pane)
-                .and_then(|s| pane_selection_text(s, &select, &ctx, root));
+                .and_then(|s| pane_selection_text(s, &select, &ctx, root, cx));
             match text {
                 Some(text) => selection::copy_and_announce(text, window, cx),
                 None => cx.propagate(),
@@ -1305,12 +1386,14 @@ fn selection_area(
 
 /// The pane's selection text (Decision D1, R4: the log's assembly, [`selection::selection_copy`]): the rows of `order`
 /// (the root, then the replies) the selection spans, each with its author, time, day and the text it draws
-/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38); a note row is left out.
+/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38; a spoiler it has not revealed is the word);
+/// a note row is left out.
 fn pane_selection_text(
     sel: &LogSelection,
     order: &[String],
     ctx: &crate::slots::SlotCx,
     root: MessageId,
+    cx: &gpui::App,
 ) -> Option<String> {
     let data = ctx.state.threads.threads.get(&root)?;
     selection::selection_copy(sel, order, |key| {
@@ -1323,7 +1406,12 @@ fn pane_selection_text(
             author: name_of(&ctx.state, ctx.community, item.sender_user),
             when: time_of(item.ts, ctx.clock),
             day: crate::screens::timeline::day_label(item.ts, ctx.clock),
-            text: super::pane_copy_text(item, ctx, Some(root))?,
+            text: super::pane_copy_text(
+                item,
+                ctx,
+                Some(root),
+                &revealed_of(Some(root), &item.key, cx),
+            )?,
         })
     })
 }
@@ -1967,6 +2055,7 @@ impl Render for PaneView {
                         &mention_options,
                         self.mentions.shown(mention_options.len()),
                         self.window,
+                        &at_thread(&ctx, open),
                         cx,
                     ))
                     .child(crate::screens::messages::probe(
@@ -2310,7 +2399,7 @@ fn list_row(
     let excerpt = if missing {
         t("thread.rootMissing").to_owned()
     } else {
-        super::reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
+        super::cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &entry.excerpt)
     };
     let author = ctx
         .state
@@ -2500,7 +2589,10 @@ mod tests {
         let (_, text, links) = row_text_links(&item, &ctx, None);
         assert_eq!(text, "go to #random");
         assert_eq!(links.len(), 1);
-        assert_eq!(links[0].channel, id);
+        assert_eq!(
+            links[0].target,
+            crate::screens::messages::mentions::PillTarget::Channel(id)
+        );
         assert_eq!(links[0].name, "random");
         assert_eq!(links[0].chars, 6..13);
         let (_, plain) = row_text(&item, &ctx, None);
@@ -2790,6 +2882,7 @@ mod tests {
         state.account.user_id = Some(UserId([1; 16]));
         let item = |msg: MessageId, bot: bool, body: String| TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("k{}", msg.0[0]),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -2914,6 +3007,7 @@ mod tests {
         use dilla_client::state::UserId;
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: format!("k{msg}"),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -3144,6 +3238,7 @@ mod tests {
         let members = [member(1, 0), member(9, 1)];
         let post = |sender: u8, bot: bool| TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "k".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),

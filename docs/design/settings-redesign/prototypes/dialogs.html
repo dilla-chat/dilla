@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings dialogs</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+.st{--bg:#08090B;--bg-2:#0B0D10;--surface:#0D1014;--surface-2:#0F1216;--surface-hi:#171B22;--hairline:#1A1D23;--hairline-2:#232831;--edge:#5C636E;--fg:#E4E8EE;--fg-strong:#B9BFC8;--fg-2:#8C939E;--fg-3:#767D89;--accent:#5AA8E6;--accent-2:#8CC4F0;--accent-ink:#03121E;--accent-soft:rgba(90,168,230,.12);--ok:#7CFF8E;--danger:#FF6E6E;--warn:#FFD16A;--danger-soft:rgba(255,110,110,.10);--danger-border:rgba(255,110,110,.45);
+ position:relative;height:100vh;min-height:640px;background:var(--bg);color:var(--fg);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12.5px;line-height:1.5;display:flex;justify-content:center;overflow:hidden}
+.st *{box-sizing:border-box}
+:where(.st) button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+.st button:focus-visible,.st input:focus-visible,.st select:focus-visible,.st textarea:focus-visible,.st a:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+:where(.st) h2,:where(.st) h3,:where(.st) p{margin:0}
+.frame{position:relative;width:100%;max-width:1280px;height:100%;display:grid;grid-template-columns:240px minmax(0,1fr)}
+.side{height:100%;min-height:0;border-right:1px solid var(--hairline);display:flex;flex-direction:column;gap:12px;padding:20px 12px 12px}
+.idb{display:flex;align-items:center;gap:10px;padding:0 6px;min-height:36px}
+.ava{width:32px;height:32px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.ava.srv{border-radius:9px;background:var(--accent);color:var(--accent-ink)}
+.idn{display:grid;line-height:1.3;min-width:0}
+.idn b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.idn b.srvn{font-family:'DM Serif Display',Georgia,serif;font-style:italic;font-weight:400;font-size:17px}
+.idn span{font-size:11px;color:var(--fg-2)}
+.aud{display:flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.aud button{flex:1;min-width:0;height:26px;padding:0 8px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.aud button.on{background:var(--surface-hi);color:var(--fg);font-weight:600;box-shadow:inset 0 0 0 1px var(--hairline-2)}
+.srch{position:relative;display:flex;align-items:center}
+.srch svg{position:absolute;left:10px;color:var(--fg-2);pointer-events:none}
+.srch input{width:100%;height:32px;padding:0 10px 0 32px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:12px}
+.srch input::placeholder,.inp::placeholder{color:var(--fg-3)}
+.nav{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px;margin:0 -4px;padding:0 4px}
+.ng{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3);padding:14px 10px 6px}
+.ng:first-child{padding-top:4px}
+.ni{position:relative;width:100%;height:32px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:6px;font-size:12.5px;color:var(--fg-2)}
+.ni:hover{background:var(--bg-2);color:var(--fg)}
+.ni.cur{background:var(--surface-hi);color:var(--fg);font-weight:600}
+.ni.cur::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.ni.dng{color:var(--danger)}
+.ni .cr{display:block;font-size:10.5px;font-weight:400;color:var(--fg-3)}
+.ni.res{height:auto;padding:7px 10px;align-items:flex-start;line-height:1.35}
+.nrule{height:1px;flex:none;background:var(--hairline);margin:10px 6px}
+.sfoot{flex:none;border-top:1px solid var(--hairline);padding-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--fg-3)}
+.pane{position:relative;height:100%;min-height:0;overflow-y:auto;padding:36px 96px 110px 44px}
+.close{position:absolute;right:16px;top:22px;z-index:4;display:grid;justify-items:center;gap:4px;font-size:9.5px;letter-spacing:.08em;color:var(--fg-3)}
+.close button{width:36px;height:36px;border-radius:999px;border:1px solid var(--hairline-2);display:flex;align-items:center;justify-content:center;color:var(--fg-strong);background:var(--bg)}
+.close button:hover{background:var(--surface-hi)}
+.callbar{display:flex;align-items:center;gap:10px;max-width:720px;margin-bottom:20px;padding:8px 8px 8px 12px;border:1px solid rgba(124,255,142,.25);border-radius:8px;background:rgba(124,255,142,.04);font-size:12px}
+.callbar i{width:7px;height:7px;border-radius:999px;background:var(--ok)}
+.col{max-width:720px}
+.col.wide{max-width:920px}
+.hd{display:grid;gap:4px;margin-bottom:8px}
+.crumb{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-3)}
+.hd h2{font-size:20px;line-height:28px;font-weight:700}
+.intro{font-size:12px;line-height:18px;color:var(--fg-2);max-width:560px}
+.grp{margin-top:28px}
+.hd + .grp{margin-top:22px}
+.gh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:22px;margin-bottom:8px}
+.gh h3{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2)}
+.ghr{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--fg-2)}
+.gn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin:-2px 0 10px}
+.card{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface)}
+.card + .card{margin-top:12px}
+.row{display:flex;align-items:center;gap:20px;min-height:58px;padding:13px 16px}
+.row + .row{border-top:1px solid var(--hairline)}
+.row.stack{flex-direction:column;align-items:stretch;gap:10px;padding:14px 16px 16px}
+.row.stack .rc{justify-content:flex-start}
+.rt{flex:1;min-width:0;display:grid;gap:2px}
+.rl{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rh{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:460px}
+.rh.dng{color:var(--danger)}
+.rc{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}
+.val{font-size:12px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.sv{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ok);opacity:0;transition:opacity 220ms}
+.sv.on{opacity:1}
+.tg{position:relative;width:36px;height:20px;flex:none;border-radius:999px;background:var(--hairline-2);box-shadow:inset 0 0 0 1px var(--edge);transition:background 150ms}
+.tg::after{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:999px;background:#fff;transition:transform 150ms cubic-bezier(.16,1,.3,1)}
+.tg.on{background:var(--accent);box-shadow:none}
+.tg.on::after{transform:translateX(16px)}
+.tg[disabled]{opacity:.4;cursor:default}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--hairline-2);border-radius:7px;background:var(--bg-2)}
+.seg button{height:26px;padding:0 11px;border-radius:5px;font-size:11.5px;color:var(--fg-strong);white-space:nowrap}
+.seg button:hover{color:var(--fg)}
+.seg button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.sel{height:34px;padding:0 30px 0 10px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238C939E' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center;color:var(--fg);font:inherit;font-size:12.5px;appearance:none;-webkit-appearance:none;max-width:100%}
+.inp{width:100%;height:38px;padding:0 12px;border:1px solid var(--edge);border-radius:6px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:13px}
+.inp.area{height:auto;padding:9px 12px;line-height:1.5;resize:vertical;display:block}
+.btn{height:30px;flex:none;padding:0 12px;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--hairline-2);border-radius:6px;font-size:11.5px;color:var(--fg);white-space:nowrap;background:var(--surface-2)}
+.st .btn{border:1px solid var(--hairline-2);padding:0 12px;background:var(--surface-2)}
+.btn:hover{background:var(--surface-hi)}
+.st .btn.pri{background:var(--accent);border-color:transparent;color:var(--accent-ink);font-weight:600}
+.st .btn.pri:hover{background:var(--accent-2)}
+.st .btn.ghost{background:none;border-color:transparent;color:var(--fg-strong)}
+.st .btn.ghost:hover{background:var(--surface-hi)}
+.st .btn.dng{background:none;border-color:var(--danger-border);color:var(--danger)}
+.st .btn.dng:hover{background:var(--danger-soft)}
+.st .btn.icon{width:30px;padding:0;justify-content:center;color:var(--fg-2)}
+.btn[disabled]{opacity:.45;cursor:default}
+.keys{display:inline-flex;gap:4px}
+.kbd{height:22px;min-width:22px;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #2A3038;border-bottom-width:2px;border-radius:4px;font:inherit;font-size:11px;color:var(--fg-strong);background:var(--bg-2)}
+.tag{font-size:9.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:1px 6px;border-radius:3px;border:1px solid var(--hairline-2);color:var(--fg-2)}
+.tag.acc{border-color:transparent;background:rgba(90,168,230,.14);color:var(--accent-2)}
+.tag.ok{border-color:transparent;background:rgba(124,255,142,.08);color:var(--ok)}
+.tag.dng{border-color:transparent;background:var(--danger-soft);color:var(--danger)}
+.tag.warn{border-color:transparent;background:rgba(255,209,106,.14);color:var(--warn)}
+.lnk{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.lnk:hover{color:var(--accent-2)}
+.fn{font-size:11.5px;line-height:17px;color:var(--fg-2);max-width:600px;margin-top:10px}
+.ban{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:18px;margin-top:16px;border:1px solid var(--hairline-2);background:var(--surface)}
+.ban svg{color:var(--accent)}
+.ban.warn{border-color:rgba(255,209,106,.35);background:rgba(255,209,106,.05)}.ban.warn svg{color:var(--warn)}
+.ban.danger{border-color:var(--danger-border);background:var(--danger-soft)}.ban.danger svg{color:var(--danger)}
+.rng{display:inline-flex;align-items:center;gap:10px}
+.rng input{width:180px;accent-color:#5AA8E6;margin:0}
+.rv{width:52px;text-align:right;font-size:11.5px;color:var(--fg-strong);font-variant-numeric:tabular-nums}
+.dz .gh h3{color:var(--danger)}
+.dz .card{border-color:var(--danger-border)}
+.pic{width:44px;height:44px;flex:none;border-radius:999px;background:#8A3FA0;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.pic.sq{border-radius:12px;background:var(--accent);color:var(--accent-ink)}
+.pic.sm{width:32px;height:32px;font-size:10.5px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:24px;align-items:start}
+.pcard{border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface);overflow:hidden}
+.pcard .band{height:52px;background:#5B2A6B}
+.pcard .pb{padding:0 16px 16px;display:grid;gap:3px}
+.pcard .pic{margin-top:-22px;box-shadow:0 0 0 4px var(--surface)}
+.pcard b{font-size:14px;margin-top:8px;overflow-wrap:anywhere}
+.pcard span{font-size:11.5px;color:var(--fg-2);overflow-wrap:anywhere}
+.pcard p{font-size:12px;line-height:18px;color:var(--fg-strong);margin-top:8px;white-space:pre-line;overflow-wrap:anywhere}
+.meter{display:flex;gap:2px;align-items:stretch;height:26px;position:relative}
+.meter i{flex:1;border-radius:1px;background:var(--surface-hi)}
+.meter.on i.l{background:var(--ok)}
+.meter b{position:absolute;top:-4px;bottom:-4px;left:52%;width:2px;border-radius:2px;background:#fff}
+.scale{display:flex;justify-content:space-between;font-size:10.5px;color:var(--fg-3);margin-top:6px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid var(--hairline-2);border-radius:999px;font-size:11px;color:var(--fg-2)}
+.pill i{width:6px;height:6px;border-radius:999px;background:var(--fg-3)}
+.pill.on{border-color:rgba(124,255,142,.25);color:var(--ok)}.pill.on i{background:var(--ok)}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2);text-align:left;padding:10px 16px}
+.tbl td{padding:10px 16px;border-top:1px solid var(--hairline);font-variant-numeric:tabular-nums}
+.tbl th.n,.tbl td.n{text-align:right}
+.draft{position:absolute;left:284px;right:40px;bottom:20px;z-index:5;max-width:720px;display:flex;align-items:center;gap:8px;padding:10px 10px 10px 16px;border:1px solid var(--hairline-2);border-radius:10px;background:var(--surface-2);box-shadow:0 20px 50px rgba(0,0,0,.55);font-size:12px}
+.draft i{width:7px;height:7px;border-radius:999px;background:var(--warn)}
+.scrim{position:absolute;inset:0;z-index:9;background:rgba(8,9,11,.6);display:flex;align-items:center;justify-content:center}
+.dlg{width:420px;max-width:calc(100% - 40px);padding:20px;border:1px solid #252A33;border-radius:12px;background:var(--surface-2);box-shadow:0 30px 80px rgba(0,0,0,.65);display:grid;gap:10px}
+.dlg h3{font-size:14px;font-weight:700}
+.dlg p{font-size:12px;line-height:18px;color:var(--fg-2)}
+.dlg .ft{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.inp.sm{height:32px;font-size:12.5px;padding:0 10px}
+.st .btn.icon.dngi:hover{color:var(--danger);background:var(--danger-soft)}
+.row.tight{min-height:46px;padding:8px 10px 8px 16px}
+.row.tight .rl{font-weight:400;gap:8px}
+.row.act{min-height:0;padding:12px 16px}
+.row.act .rt{display:none}.row.act .rc{flex:1;justify-content:flex-start}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid var(--hairline-2);border-radius:999px;font-size:11px;color:var(--fg-strong);white-space:nowrap}
+.chip i{width:8px;height:8px;border-radius:999px}
+.st button.chip{padding:0 9px;border:1px solid var(--hairline-2);color:var(--accent-2);margin-left:4px}
+.st button.chip:hover{background:var(--surface-hi)}
+.mw{position:relative;display:inline-flex}
+.menu{position:absolute;right:0;top:34px;z-index:6;min-width:190px;padding:6px;border:1px solid #252A33;border-radius:8px;background:var(--surface-2);box-shadow:0 8px 20px rgba(0,0,0,.4);display:grid;gap:1px}
+.mi{height:30px;padding:0 10px;border-radius:5px;font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.mi:hover{background:var(--surface-hi)}
+.mi.dng{color:var(--danger)}
+.mrule{height:1px;background:var(--hairline);margin:4px 2px}
+.emo{width:32px;height:32px;flex:none;border-radius:8px;background:var(--surface-hi);color:var(--accent-2);display:flex;align-items:center;justify-content:center}
+.rolesg{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start}
+.rolesg .grp{margin-top:22px}
+.rli{width:100%;height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:12.5px;color:var(--fg-2)}
+.rli + .rli{border-top:1px solid var(--hairline)}
+.rli i{width:9px;height:9px;border-radius:999px;flex:none}
+.rli:hover{color:var(--fg)}
+.rli.on{background:var(--surface-hi);color:var(--fg);font-weight:600;box-shadow:inset 2px 0 0 var(--accent)}
+.sw{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg-2)}
+.sw.none{border:1px solid var(--edge)}
+.sw.on{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent)}
+.inv .row{min-height:46px;padding:10px 16px}
+.inv .rl{font-weight:400}
+.from{font-size:11px;color:var(--accent-2)}
+@media (max-width:860px){.pane{padding:28px 64px 110px 24px}.two{grid-template-columns:minmax(0,1fr)}.draft{left:264px;right:20px}.row{flex-wrap:wrap}.rc{flex-wrap:wrap;justify-content:flex-start}}
+@media (prefers-reduced-motion:reduce){.st *{transition-duration:0ms!important;animation:none!important}}
+
+.cap{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-2);margin-bottom:10px;display:block}
+.cell{break-inside:avoid;margin-bottom:32px}
+.dlg{width:100%;max-width:none}
+.dlg label{font-size:11px;color:var(--fg-2);display:grid;gap:6px}
+.dlg .hint{font-size:11px;color:var(--fg-2)}
+.dlg .subj{font-size:12px;color:var(--fg);font-weight:600}
+.sk{height:10px;border-radius:4px;background:var(--surface-hi)}
+.emp{padding:26px 16px;text-align:center;font-size:12px;line-height:18px;color:var(--fg-2)}
+.note{font-size:11.5px;line-height:17px;color:var(--fg-2);margin-top:8px}
+.rh.warnt{color:var(--warn)}.tg[disabled]{opacity:.4}</style>
+</head>
+<body>
+<div id="dc-root"></div>
+<template id="dc-tpl">
+<div class="st" style="height: auto; min-height: 0; width: 1924px; display: block; box-sizing: border-box; padding: 40px; overflow: hidden"><h1 style="margin: 0 0 6px; font-size: 20px; line-height: 28px; font-weight: 700">Settings: dialogs</h1><p style="font-size: 12px; color: var(--fg-2); margin-bottom: 20px">Wording is today’s unless a note under the dialog says what changed.</p><div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 36px"><div class="card" style="padding: 14px 16px"><b style="font-size: 12.5px">One confirm per destructive action</b><p class="note" style="margin-top: 4px">Remove, Revoke, Delete, Disable, Leave, Kick and Ban all ask first. The confirm is red and never has first focus.</p></div><div class="card" style="padding: 14px 16px"><b style="font-size: 12.5px">Blue for things you can undo</b><p class="note" style="margin-top: 4px">Warn, Text timeout, Unban, Stop release posts and Make private are blue.</p></div><div class="card" style="padding: 14px 16px"><b style="font-size: 12.5px">The other button is always “Cancel”</b><p class="note" style="margin-top: 4px">Except the unsaved-changes prompt, where it is “Keep editing”.</p></div><div class="card" style="padding: 14px 16px"><b style="font-size: 12.5px">Titles are questions that name the thing</b><p class="note" style="margin-top: 4px">“Remove :partyglenn:?”, never just “Remove”.</p></div></div><div style="columns: 4; column-gap: 28px"><div class="cell"><span class="cap">Leaving with unsaved text</span><div class="dlg" role="dialog" aria-label="Discard unsaved changes?"><h3>Discard unsaved changes?</h3><p>What you typed in this section has not been saved.</p><div class="ft"><button class="btn ghost">Keep editing</button><button class="btn dng">Discard changes</button></div></div></div><div class="cell"><span class="cap">Devices · Remove</span><div class="dlg" role="dialog" aria-label="Remove this device?"><h3>Remove this device?</h3><span class="subj">Dilla on macOS · b81e02c4</span><p>The device is signed out everywhere and leaves every conversation. Enter your recovery key to confirm.</p><label>Recovery key<input class="inp" value="K7QD-M2XA-9FTR-C4LP-8WZN-3HBE-V6" placeholder="" readonly></label><span class="hint">31 of 52 characters</span><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng" disabled style="opacity: .45; cursor: default">Remove</button></div></div><p class="note">The confirm button stays off until all 52 characters are in.</p></div><div class="cell"><span class="cap">Devices · Sign out</span><div class="dlg" role="dialog" aria-label="Sign out and remove this device?"><h3>Sign out and remove this device?</h3><p>This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm.</p><label>Recovery key<input class="inp" value="K7QD-M2XA-9FTR-C4LP-8WZN-3HBE-V6" placeholder="" readonly></label><span class="hint">31 of 52 characters</span><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng" disabled style="opacity: .45; cursor: default">Sign out</button></div></div></div><div class="cell"><span class="cap">Devices · Rename (now a visible button)</span><div class="dlg" role="dialog" aria-label="Name this device"><h3>Name this device</h3><label>Device name<input class="inp" value="Dilla on Linux" placeholder="" readonly></label><span class="hint">The server can read this, like your display name. Check a device by its id before you remove it.</span><div class="ft"><button class="btn ghost">Cancel</button><button class="btn pri">Save</button></div></div></div><div class="cell"><span class="cap">Devices & sync · Turn on sync</span><div class="dlg" role="dialog" aria-label="Turn on sync"><h3>Turn on sync</h3><p>Enter your recovery key once to turn on sync on this device.</p><label>Recovery key<input class="inp" value="K7QD-M2XA-9FTR-C4LP-8WZN-3HBE-V6" placeholder="" readonly></label><span class="hint">31 of 52 characters</span><div class="ft"><button class="btn ghost">Cancel</button><button class="btn pri" disabled style="opacity: .45; cursor: default">Turn on sync</button></div></div></div><div class="cell"><span class="cap">Sign-in · before any change</span><div class="dlg" role="dialog" aria-label="Confirm it is you"><h3>Confirm it is you</h3><p>Type your password to change how you sign in.</p><label>Password<input class="inp" value="••••••••••••" placeholder="" readonly></label><div class="ft"><button class="btn ghost">Cancel</button><button class="btn pri">Confirm</button></div></div><p class="note">Always first, for add, remove, new codes and change password alike.</p></div><div class="cell"><span class="cap">Sign-in · New codes</span><div class="dlg" role="dialog" aria-label="Make new backup codes?"><h3>Make new backup codes?</h3><p>Your 8 remaining codes stop working at once.</p><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Make new codes</button></div></div><p class="note">Was blue. It ends the old codes, so it is red.</p></div><div class="cell"><span class="cap">Invites · Revoke (new)</span><div class="dlg" role="dialog" aria-label="Revoke this invite link?"><h3>Revoke this invite link?</h3><p>Nobody can join with it any more. People who already joined stay.</p><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Revoke</button></div></div></div><div class="cell"><span class="cap">Bot · Disable (new)</span><div class="dlg" role="dialog" aria-label="Disable Glenn?"><h3>Disable Glenn?</h3><p>Its commands stop working in Midgard Crew until you enable it again.</p><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Disable</button></div></div><p class="note">Then asks to confirm it is you, like saving capabilities.</p></div><div class="cell"><span class="cap">Emoji & GIFs · Remove</span><div class="dlg" role="dialog" aria-label="Remove :partyglenn:?"><h3>Remove :partyglenn:?</h3><p>Messages that use it will show its name instead.</p><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Remove</button></div></div><p class="note">Was titled just “Remove”. The key’s Remove gets the same kind of confirm.</p></div><div class="cell"><span class="cap">Members · Text timeout</span><div class="dlg" role="dialog" aria-label="Text timeout for Sven"><h3>Text timeout for Sven</h3><p>Sven can still read, join voice, and use direct messages. They cannot post, react, edit, or pin in Midgard Crew while timed out.</p><label>Length<select class="sel" aria-label="Length" style="width: 240px"><option>10 minutes</option><option>1 hour</option><option>1 day</option><option>Clear the timeout</option></select></label><div class="ft"><button class="btn ghost">Cancel</button><button class="btn pri">Apply</button></div></div><p class="note">Blue, not red: it is undone with one click. Warn and Unban are blue too.</p></div><div class="cell"><span class="cap">Members · Ban</span><div class="dlg" role="dialog" aria-label="Ban Sven from Midgard Crew?"><h3>Ban Sven from Midgard Crew?</h3><p>Sven leaves every channel and call at once and cannot join again until the ban ends or is lifted.</p><label>Reason (optional)<input class="inp" value="" placeholder="Shown to moderators only" readonly></label><label>Ban length<select class="sel" aria-label="Ban length" style="width: 240px"><option>1 day</option><option>1 hour</option><option>7 days</option><option>30 days</option><option>Until lifted</option></select></label><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Ban</button></div></div></div><div class="cell"><span class="cap">Leave server</span><div class="dlg" role="dialog" aria-label="Leave Midgard Crew?"><h3>Leave Midgard Crew?</h3><p>You leave every channel and call of Midgard Crew. To come back you need an invite.</p><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng">Leave</button></div></div></div><div class="cell"><span class="cap">Ownership · Hand over</span><div class="dlg" role="dialog" aria-label="Hand Midgard Crew to another member"><h3>Hand Midgard Crew to another member</h3><p>The member you choose becomes the owner, with every permission. You stay as a member and can no longer delete the server. You cannot undo this.</p><label>New owner<select class="sel" aria-label="New owner" style="width: 240px"><option>Björn</option><option>Lin</option><option>Mira</option></select></label><label>Type the server name to confirm<input class="inp" value="" placeholder="Midgard Crew" readonly></label><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng" disabled style="opacity: .45; cursor: default">Hand over</button></div></div></div><div class="cell"><span class="cap">Ownership · Delete</span><div class="dlg" role="dialog" aria-label="Delete Midgard Crew?"><h3>Delete Midgard Crew?</h3><p>Every channel, message and file of Midgard Crew is removed for everyone, and every call in it ends. This cannot be undone.</p><label>Type the server name to confirm<input class="inp" value="Midgard" placeholder="" readonly></label><span class="hint" style="color: var(--danger)">That is not the server name.</span><div class="ft"><button class="btn ghost">Cancel</button><button class="btn dng" disabled style="opacity: .45; cursor: default">Delete server</button></div></div></div><div class="cell"><span class="cap">Channels · Edit (one Save for everything in it)</span><div class="dlg" role="dialog" aria-label="Edit #design"><h3>Edit #design</h3><label>Channel name<input class="inp" value="design" placeholder="" readonly></label><label>Topic<input class="inp" value="Mockups and critique" placeholder="" readonly></label><div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px"><label>Category<select class="sel" aria-label="Category" style="width: 120px"><option>Text</option><option>No category</option><option>Voice</option></select></label><label>Slow mode<select class="sel" aria-label="Slow mode" style="width: 120px"><option>Off</option><option>5 seconds</option><option>1 minute</option></select></label><label>History for new members<select class="sel" aria-label="History" style="width: 120px"><option>Last 30 days</option><option>Off</option><option>Last 7 days</option><option>All</option></select></label></div><label>Who can access #design<span style="display: flex; flex-wrap: wrap; gap: 6px"><span class="chip">Owner and admins · always</span><span class="chip"><i style="background: #5AA8E6"></i>crew · 4</span><span class="chip">Lin</span><button class="chip">+ Add role or person</button></span></label><span class="hint">Only the roles and people you add can see it. The host still knows who is in it.</span><div style="display: flex; align-items: center; gap: 12px"><span style="flex: 1; font-size: 12px">Bot channel<br><span class="hint">The Bot joins this channel and can post here.</span></span><button role="switch" aria-checked="false" class="tg"></button></div><div class="ft"><button class="btn ghost">Cancel</button><button class="btn pri">Save</button></div></div><p class="note">Bot channel and Advanced permissions used to save at once inside a dialog that also had Save. Now everything waits for Save.</p></div></div></div>
+</template>
+<script>window.DC_PROPS = {};</script>
+<script>
+// Minimal stand-in for the canvas runtime, so a .dc.html artboard runs as one plain HTML file.
+// It renders the <template id="dc-tpl"> with the values Component.renderVals() returns, and renders again on setState.
+(function () {
+  const tpl = document.getElementById('dc-tpl');
+  const mount = document.getElementById('dc-root');
+  const EV = { onClick: 'click', onChange: 'input', onKeyDown: 'keydown' };
+  let comp;
+
+  window.DCLogic = class {
+    constructor() { this.props = window.DC_PROPS || {}; }
+    setState(patch) { this.state = Object.assign({}, this.state, patch); schedule(); }
+    forceUpdate() { schedule(); }
+  };
+
+  function look(scope, path) {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), scope);
+  }
+  const WHOLE = /^\{\{\s*([\w.$]+)\s*\}\}$/;
+  const PART = /\{\{\s*([\w.$]+)\s*\}\}/g;
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) {
+      out.appendChild(document.createTextNode(node.nodeValue.replace(PART, (m, p) => { const x = look(scope, p); return x == null ? '' : x; })));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      const m = WHOLE.exec(node.getAttribute('value') || '');
+      if (m && look(scope, m[1])) node.childNodes.forEach((c) => build(c, scope, out));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const m = WHOLE.exec(node.getAttribute('list') || '');
+      const as = node.getAttribute('as') || 'item';
+      (m ? look(scope, m[1]) || [] : []).forEach((item, i) => {
+        const inner = Object.assign({}, scope, { [as]: item, $index: i });
+        node.childNodes.forEach((c) => build(c, inner, out));
+      });
+      return;
+    }
+    const el = document.createElementNS(node.namespaceURI, node.tagName.toLowerCase() === node.tagName ? node.tagName : node.localName);
+    for (const a of Array.from(node.attributes)) {
+      const name = a.name, key = Object.keys(EV).find((k) => k.toLowerCase() === name);
+      const m = WHOLE.exec(a.value);
+      if (key) { const fn = m && look(scope, m[1]); if (typeof fn === 'function') el.addEventListener(EV[key], fn); continue; }
+      let val = m ? look(scope, m[1]) : a.value.replace(PART, (mm, p) => { const x = look(scope, p); return x == null ? '' : x; });
+      if (name === 'value' && (tag === 'input' || tag === 'textarea')) { el.value = val == null ? '' : val; if (tag === 'input') el.setAttribute('value', el.value); continue; }
+      if (name === 'disabled') { if (val !== false && val != null) el.setAttribute('disabled', ''); continue; }
+      if (val === undefined || val === null) continue;
+      el.setAttribute(name, String(val));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    out.appendChild(el);
+  }
+
+  function pathOf(el) {
+    const p = [];
+    while (el && el !== mount) { const par = el.parentNode; if (!par) return null; p.unshift(Array.prototype.indexOf.call(par.children, el)); el = par; }
+    return el === mount ? p : null;
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; render(); }); }
+
+  function render() {
+    const act = document.activeElement, path = act && mount.contains(act) ? pathOf(act) : null;
+    const sel = act && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+    const scrolls = Array.from(mount.querySelectorAll('.pane,.nav')).map((e) => e.scrollTop);
+    const frag = document.createDocumentFragment();
+    tpl.content.childNodes.forEach((c) => build(c, comp.renderVals(), frag));
+    mount.replaceChildren(frag);
+    mount.querySelectorAll('.pane,.nav').forEach((e, i) => { e.scrollTop = scrolls[i] || 0; });
+    if (path) {
+      let el = mount;
+      for (const i of path) { el = el && el.children[i]; }
+      if (el && el.focus) { el.focus(); if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+    }
+  }
+
+  window.DC_START = function (Component) { comp = new Component(); window.DC = comp; if (comp.componentDidMount) comp.componentDidMount(); render(); };
+})();
+
+</script>
+<script>
+
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+
+DC_START(Component);
+</script>
+</body>
+</html>

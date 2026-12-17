@@ -8,16 +8,21 @@
 //! newest remote frames.
 
 pub mod afk;
+pub mod badge;
 pub mod cues;
+pub mod frames;
 pub mod keys;
+pub mod layer;
 pub mod menu;
 pub mod panel;
 pub mod session;
+mod stage;
+pub mod watching;
+mod your_share;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use dilla_client::Client;
@@ -27,9 +32,9 @@ use dilla_client::features::avatars::FetchPriority;
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, DeviceId, UserId};
-use dilla_media::{
-    LocalVideos, RemoteFrame, RemoteVideos, ShareKind, ShareOptions, ShareResolution, StreamKey,
-};
+#[cfg(feature = "test-hooks")]
+use dilla_media::{LocalVideos, RemoteVideos};
+use dilla_media::{ShareKind, ShareOptions, StreamKey};
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, Global, ImageSource, InteractiveElement,
     IntoElement, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, WindowId,
@@ -38,6 +43,7 @@ use gpui::{
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
+use dilla_desktop_ui::components::share_badge::{BadgeLook, ShareBadge as ShareBadgePill};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
 use dilla_desktop_ui::metrics::{OPACITY_MUTED, focus_ring};
 use dilla_desktop_ui::text::{Face, chromium_baseline, line, line_height};
@@ -48,6 +54,12 @@ use crate::strings::{t, tf};
 use crate::{tracked, tracked_box};
 
 use session::MediaSession;
+use stage::{refresh_images, repaint_on_video};
+pub use your_share::{
+    YourShareAt, change_share, choose_share_sound, close_your_share, open_your_share,
+    set_share_quality, share_dialog_closed, sound_unsupported, stop_share, toggle_your_share,
+    your_share_sounds,
+};
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
 const OWN_CODEC: (&str, &str) = ("opus", "48");
@@ -148,12 +160,19 @@ mod m {
     pub const BAR_GLYPH: f32 = 16.0;
     pub const KEYCAP_OPACITY: f32 = 0.6;
     pub const BAR_WORDS_MIN_W: f32 = 1240.0;
-    /// The live share's Stream quality chevron: 30 x 40, 2px after Share (`margin-left: calc(2px - 0.375rem)`), a 14px
-    /// glyph, its left edge the 1px ink seam.
+    /// share-stop.html: the live share's label part is at least 164px wide (its "Stop sharing" fits in it), and a long
+    /// name gives way with an ellipsis past 240px.
+    pub const SHARE_LABEL_MIN_W: f32 = 164.0;
+    pub const SHARE_LABEL_MAX_W: f32 = 240.0;
+    /// share-stop.html: the live share's arrow, 30px wide, 1px after the label (`margin-left: 1px`: the bar shows between
+    /// them, and neither overlaps the other's presses), a 13px glyph.
     pub const QUALITY_W: f32 = 30.0;
-    pub const QUALITY_SEAM: f32 = 2.0 - CONTROLS_GAP;
-    pub const QUALITY_GLYPH: f32 = 14.0;
-    pub const SEAM: f32 = 1.0;
+    pub const QUALITY_SEAM: f32 = 1.0;
+    pub const QUALITY_GLYPH: f32 = 13.0;
+    /// share-stop.html, "The arrow opens your share": while "Your share" is open the arrow is ringed,
+    /// `box-shadow: 0 0 0 2px #0B0D10, 0 0 0 3.5px #8CC4F0`: 2px of the bar's ground, then 1.5px of `--accent-2`.
+    pub const RING_GAP: f32 = 2.0;
+    pub const RING_EDGE: f32 = 3.5;
     /// `.d-call-stage__preview`: 10px in, 16px between the faces, the text and Join voice, 4px between the text's lines;
     /// `__face`: 48px faces 10px over the one before, a 3px `--bg` ring and a 5px `--ok` ring on whoever speaks;
     /// `__join`: 40px, 18px in, the 15px phone glyph 8px before the word.
@@ -184,17 +203,14 @@ mod m {
     /// apart; each tool 28px; Grid 9px in, its 13px glyph 6px before the word; full screen's glyph 14px.
     pub const TOOLS_INSET: f32 = 10.0;
     pub const TOOLS_GAP: f32 = 4.0;
+    /// Share quality badge Task 3: a row of a share's watchers list, 2px over and under its 20px avatar.
+    pub const WATCHER_ROW_PAD_Y: f32 = 2.0;
     pub const TOOL: f32 = 28.0;
     pub const GRID_TOOL_PAD_X: f32 = 9.0;
     pub const GRID_TOOL_GAP: f32 = 6.0;
     pub const GRID_GLYPH: f32 = 13.0;
     pub const FULLSCREEN_GLYPH: f32 = 14.0;
     pub const STAT_TOP: f32 = 7.0;
-    /// The stream-quality menu: 320px wide, 72px over the stage's foot (the bar and its gap), 12px in, 8px gaps.
-    pub const MENU_BOTTOM: f32 = 72.0;
-    pub const MENU_W: f32 = 320.0;
-    pub const MENU_PAD: f32 = 12.0;
-    pub const MENU_GAP: f32 = 8.0;
     /// ChannelHeader.css: the bar 20px in on the left and 10px on the right, 10px between title and topic, the 14px
     /// glyph 6px before the name.
     pub const HEADER_LEFT: f32 = 20.0;
@@ -237,8 +253,9 @@ mod m {
 
 /// What the screen share's sound is, and who chose it (Task 44, D21). It belongs to one share (Jonas 2026-11-25): every
 /// share starts `Unset`, so a window brings its own application's sound, and a choice in the live panel holds until that
-/// share (or the call) ends. #37 (Jonas 2026-12-04): a whole screen, and a portal share, start from the person's choice
-/// made before the share (`Person`); a window may start from one too.
+/// share (or the call) ends. Share flow (2026-12-16): the share dialog's sound pills choose before a share; a window's
+/// default is its own (`Unset`, then `Window` once found), anything else is the person's (`Person`): a screen's
+/// default No sound, "All apps" (`AppSource::all_but_own`) or an application, and the system-picks form's choice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ShareSound {
     /// Nothing chosen: a shared window brings its application's sound.
@@ -247,7 +264,8 @@ pub enum ShareSound {
     /// The person's choice in the live panel's sound row for this share: an application, or switched off (`None`). The
     /// window's lookup landing late never replaces it.
     Person(Option<dilla_media::app_audio::AppSource>),
-    /// The shared window's application. It goes when that share ends or another share starts.
+    /// What the shared window brings by itself: its application, found by the lookup. It goes when that share ends or
+    /// another share starts.
     Window(dilla_media::app_audio::AppSource),
 }
 
@@ -280,10 +298,12 @@ impl ShareSound {
     }
 }
 
-/// #37: how often a window share whose application was not found is looked up again, and for how long after the share
-/// started (the first lookup, then one every 2 s up to 20 s: eleven in all).
+/// #37: how often a window share whose application was not found is looked up again: the first lookup, then one every
+/// 2 s up to 20 s (eleven in all), then (Jonas 2026-12-16: a game may play only once it has loaded) one every 10 s for
+/// as long as the share runs with nothing found or chosen.
 pub const SOUND_RETRY: Duration = Duration::from_secs(2);
 pub const SOUND_RETRY_FOR: Duration = Duration::from_secs(20);
+pub const SOUND_RETRY_LATE: Duration = Duration::from_secs(10);
 
 /// #37: what your own live share that sends no sound says (on its tile's caption and in the share panel's sound row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,16 +356,46 @@ pub struct VoiceUi {
     /// its ring only on `:focus-visible`).
     pub pointer: bool,
     stage_focus: Option<FocusHandle>,
-    /// #37: the Tab stops of Add sound, on the own share tile's caption and in the share panel's sound row.
-    add_sound_focus: Option<(FocusHandle, FocusHandle)>,
+    /// #37: the Tab stop of Add sound on the own share tile's caption.
+    add_sound_focus: Option<FocusHandle>,
+    /// Share quality badge Task 3: each share's watch count's Tab stop (its keyboard focus lists the watchers).
+    watch_focus: HashMap<DeviceId, FocusHandle>,
+    /// The share whose watch count holds the keyboard focus, as of the stage's last draw.
+    watch_focused: Option<DeviceId>,
+    /// The watchers each share shows, and when that last changed ([`watch_focus_handles`]).
+    watch_shown: HashMap<DeviceId, (Vec<UserId>, std::time::Instant)>,
+    /// The redraw that shows a held watchers change.
+    watch_refresh: Option<gpui::Task<()>>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
-    /// Each stream's frame rate, measured over the last second: `(at, frames then, fps)`.
-    rates: HashMap<StreamKey, (std::time::Instant, u64, u32)>,
-    /// The frame height of each stream whose tile says its frames (every one but the own camera, whose tile says its
-    /// codec as the old client's did).
-    heights: HashMap<StreamKey, u32>,
-    /// The stream-quality menu (the share button's split half, or the picker before a share) is open.
-    pub share_menu: bool,
+    /// "Your share" (share flow, 2026-12-16): the live share's popover is open, above the call bar's Share control or
+    /// the voice panel's share button. It closes when the share ends.
+    pub your_share: Option<YourShareAt>,
+    /// The control that opened "Your share": the focus goes back to it when it closes.
+    your_share_back: Option<FocusHandle>,
+    /// "Your share"'s first Tab stop (Change): the focus goes there as it opens.
+    your_share_focus: Option<FocusHandle>,
+    /// The share dialog that "Your share"'s Change opened gives the focus back here when it closes.
+    share_dialog_back: Option<FocusHandle>,
+    /// "Your share" itself (not a Tab stop): whether the focus is inside it.
+    your_share_panel: Option<FocusHandle>,
+    /// The applications that play, for a screen share's pills in "Your share"; `None` while they are read.
+    your_share_apps: Option<Vec<dilla_media::app_audio::AppSource>>,
+    /// What the running screen share shows, as the share dialog named it ("Sharing {name}"); `None` where the system's
+    /// own dialog chose ("your screen").
+    pub share_name: Option<gpui::SharedString>,
+    /// The shared window, for a window share: its application's sound can be looked up again from "Your share".
+    share_window: Option<dilla_media::sources::desktop::DesktopSource>,
+    /// The call bar's Share label is under the pointer: it reads "Stop sharing".
+    share_hover: bool,
+    /// The label read "Stop sharing" since the share began: going back, its red fades out (a label never red does not).
+    share_was_red: bool,
+    /// The own share tile's Add sound, as last drawn: a press on it is its own, not one outside "Your share".
+    add_sound_at: Option<gpui::Bounds<gpui::Pixels>>,
+    /// The call bar's Share label and its arrow (while sharing): Tab stops "Your share" gives the focus back to.
+    share_bar_focus: Option<(FocusHandle, FocusHandle)>,
+    /// The voice panel's share button: its focus, and its bounds as last drawn ("Your share" hangs above it).
+    dock_share_focus: Option<FocusHandle>,
+    dock_share_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The stream quality the next (or the running) screen share uses.
     pub share_options: ShareOptions,
     /// What the screen share's sound is, and who chose it: the sound section's choice, or the shared window's own.
@@ -354,12 +404,16 @@ pub struct VoiceUi {
     share_seq: u64,
     /// The Share control's bounds (with its quality half while sharing), as last drawn: the share panel hangs from it.
     share_anchor: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    /// The share (its `share_seq`) the system portal's dialog was opened for: when it goes live, the share panel opens
-    /// by itself with the sound row (the portal's pick comes first, then the sound).
-    share_panel_after: Option<u64>,
     video_seq: u64,
     /// A stage or DM call box drew video since the last repaint for a frame ([`video_tick`]).
     video_drawn: bool,
+    /// Wakes the repaint loop for something other than a frame: a sync (the call may have ended) or the window closing.
+    wake: Arc<tokio::sync::Notify>,
+    /// The views that drew this window's video since the last repaint ([`stage::refresh_images`]): a new frame notifies
+    /// them alone.
+    video_views: std::collections::HashSet<gpui::EntityId>,
+    /// When a stage last drew video: a while after, frames stop being built ([`stage::VIDEO_IDLE`]).
+    video_draw_at: Option<std::time::Instant>,
     /// What the ring area (18) was last told: where this device's call is, and the roster of the outgoing ring's call.
     told_in_call: Option<Option<String>>,
     told_roster: Option<(ChannelId, Vec<UserId>)>,
@@ -397,12 +451,16 @@ pub struct VoiceUi {
     /// The DM box's call code disclosure is open (CallStage.tsx's `<details>`), and its summary's focus.
     pub code_open: bool,
     code_focus: Option<FocusHandle>,
+    /// How many times a stage or DM call box drew its video (feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    video_draws: u64,
     /// A test's remote frames, drawn while there is no media session (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
     test_frames: HashMap<StreamKey, Arc<RenderImage>>,
-    /// A test's remote and sent frames, drawn as a media session's are while there is none (feature `test-hooks`).
+    /// A test's remote and sent frames, drawn as a media session's are while there is none (feature `test-hooks`): built
+    /// into images as the session builds them.
     #[cfg(feature = "test-hooks")]
-    test_videos: (RemoteVideos, LocalVideos),
+    test_feed: Arc<frames::FrameFeed>,
     /// What `voice-sim` made up over the state: devices whose media "is there" and who is heard speaking, applied on top
     /// of every state the shell syncs (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
@@ -439,6 +497,14 @@ struct Sim {
     phase: Option<CallPhase>,
     /// This device's ping in ms, with a loss of 0 and a rate of (2, 56) (`voice-sim link <own person> <ms>`, R12).
     link: Option<u32>,
+    /// A share's quality badge, held still (`voice-sim quality <person> <setting>[/<live>]`, share quality badge Task 2):
+    /// the simulated pictures come from no feed, which would measure them.
+    badges: HashMap<StreamKey, frames::ShareBadge>,
+    /// Who watches whose share: (watcher, their device, the sharer's device) (`voice-sim watching <person> <sharer>`,
+    /// share quality badge Task 3).
+    watching: Vec<(UserId, DeviceId, DeviceId)>,
+    /// The share whose watchers list is held open (`voice-sim watchers-open <sharer>`).
+    watchers_open: Option<DeviceId>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -451,6 +517,7 @@ impl Sim {
             && !self.own_share
             && self.phase.is_none()
             && self.link.is_none()
+            && self.watching.is_empty()
     }
 
     /// `state` with the simulated devices in the call's roster, SFU room, verified set and screen streams, and the
@@ -479,6 +546,18 @@ impl Sim {
         }
         s.voice.verified_peers.extend(self.verified.iter().copied());
         s.voice.screen_streams.extend(self.screens.iter().copied());
+        for (user, device, share) in &self.watching {
+            s.voice
+                .watching
+                .entry(*device)
+                .or_insert_with(|| dilla_client::state::voice::WatchedSet {
+                    user: *user,
+                    streams: std::collections::BTreeSet::new(),
+                    seq: 1,
+                })
+                .streams
+                .insert(*share);
+        }
         s.voice.share.screen |= self.own_share;
         if let Some(phase) = self.phase {
             s.voice.call.phase = phase;
@@ -632,6 +711,8 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     {
         drop(client.voice().leave());
     }
+    // Its repaint loop finds the area gone and ends.
+    ui.wake.notify_one();
     drop(ui);
     // A call never outlives its window (it is left above), so with the last window gone system-wide shortcuts stop
     // observing until a window opens again (#161, I3).
@@ -1103,13 +1184,6 @@ fn compare_changed(user: UserId, window: &mut Window, cx: &mut App) {
 }
 
 impl VoiceUi {
-    /// A screen share whose source the system portal's dialog chooses was started and is not live yet (#37: it starts
-    /// only after the sound pre-step's choice; tests).
-    #[cfg(feature = "test-hooks")]
-    pub fn awaits_portal_pick(&self) -> bool {
-        self.share_panel_after.is_some()
-    }
-
     /// `next` becomes the state the stage draws from: the person's own choice of focus goes when the call does, and a new
     /// remote share takes the focus ([`auto_focus`]).
     fn take_state(&mut self, next: Arc<AppState>) {
@@ -1136,9 +1210,32 @@ impl VoiceUi {
         self.stage_focus.clone()
     }
 
-    /// #37: Add sound's focus handles (the own share tile's, the sound row's), once the stage drew.
-    pub fn add_sound_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+    /// #37: Add sound's focus handle (the own share tile's), once the stage drew.
+    pub fn add_sound_focus(&self) -> Option<FocusHandle> {
         self.add_sound_focus.clone()
+    }
+
+    /// Share quality badge Task 3: the watch count's focus handle on the share of `device`, once the stage drew it.
+    pub fn watch_focus(&self, device: DeviceId) -> Option<FocusHandle> {
+        self.watch_focus.get(&device).cloned()
+    }
+
+    /// Test hook: how many watchers the share of `device` shows now, as its tile's count draws it.
+    #[cfg(feature = "test-hooks")]
+    pub fn watchers_shown(&self, device: DeviceId) -> usize {
+        self.watch_shown
+            .get(&device)
+            .map_or(0, |(list, _)| list.len())
+    }
+
+    /// The call bar's Share label and its arrow, once the stage drew.
+    pub fn share_bar_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+        self.share_bar_focus.clone()
+    }
+
+    /// The voice panel's share button, once the panel drew.
+    pub fn dock_share_focus(&self) -> Option<FocusHandle> {
+        self.dock_share_focus.clone()
     }
 
     /// Test hook: `image` is the newest frame of `stream`, drawn while this window has no media session.
@@ -1147,16 +1244,48 @@ impl VoiceUi {
         self.test_frames.insert(stream, image);
     }
 
+    /// A test's prebuilt frame of `key`, drawn while there is no media session (as [`stage`] draws them).
+    #[cfg(feature = "test-hooks")]
+    fn test_frame(&self, key: &StreamKey) -> Option<Arc<RenderImage>> {
+        if self.session.is_some() {
+            return None;
+        }
+        self.test_frames.get(key).cloned()
+    }
+
     /// Test hook: the remote streams' newest frames, drawn as a media session's are while this window has none.
     #[cfg(feature = "test-hooks")]
     pub fn set_test_videos(&mut self, videos: RemoteVideos) {
-        self.test_videos.0 = videos;
+        self.test_feed.set_remote(&videos);
+    }
+
+    /// Test hook: [`Self::set_test_videos`] as they land at `now` (a fake clock drives the badges' once-a-second measure).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_videos_at(&mut self, videos: RemoteVideos, now: std::time::Instant) {
+        self.test_feed.set_remote_at(&videos, now);
     }
 
     /// Test hook: what this device sends ([`session::MediaSession::local_videos`]), while this window has no media session.
     #[cfg(feature = "test-hooks")]
     pub fn set_test_local_videos(&mut self, videos: LocalVideos) {
-        self.test_videos.1 = videos;
+        self.test_feed.set_local(&videos);
+    }
+
+    /// Test hook: the quality the sharer of `stream` chose, as the call's word on it sets it ([`frames::FrameFeed`]),
+    /// while this window has no media session.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_share_setting(
+        &mut self,
+        stream: &StreamKey,
+        setting: Option<frames::ShareQuality>,
+    ) {
+        self.test_feed.set_share_setting(stream, setting);
+    }
+
+    /// Test hook: the quality this device's own screen share runs at, while this window has no media session.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_own_setting(&mut self, options: ShareOptions) {
+        self.test_feed.set_own_setting(options);
     }
 
     /// Test hook: the image a stream's tile draws now, if any.
@@ -1165,11 +1294,79 @@ impl VoiceUi {
         self.images.get(stream).map(|(_, i)| i.clone())
     }
 
-    /// Test hook: the frame height a stream's tile stat says, if any.
-    #[cfg(feature = "test-hooks")]
-    pub fn stat_height_for_tests(&self, stream: &StreamKey) -> Option<u32> {
-        self.heights.get(stream).copied()
+    /// Where this window's video comes from: its media session's feed (a test's while it has none).
+    fn feed(&self) -> Option<Arc<frames::FrameFeed>> {
+        match self.session.as_ref() {
+            Some(s) => Some(s.feed().clone()),
+            #[cfg(feature = "test-hooks")]
+            None => Some(self.test_feed.clone()),
+            #[cfg(not(feature = "test-hooks"))]
+            None => None,
+        }
     }
+
+    /// Test hook: how many times a stage or DM call box drew its video.
+    #[cfg(feature = "test-hooks")]
+    pub fn video_draws_for_tests(&self) -> u64 {
+        self.video_draws
+    }
+
+    /// Test hook: the frame counter of the image a stream's tile draws now, if any.
+    #[cfg(feature = "test-hooks")]
+    pub fn drawn_frames_for_tests(&self, stream: &StreamKey) -> Option<u64> {
+        self.images.get(stream).map(|(n, _)| *n)
+    }
+
+    /// Test hook: the image built for a remote stream's newest frame, before any draw.
+    #[cfg(feature = "test-hooks")]
+    pub fn built_image_for_tests(&self, stream: &StreamKey) -> Option<Arc<RenderImage>> {
+        let feed = self.feed()?;
+        let images = feed.images();
+        images.remote.get(stream).map(|v| v.image.clone())
+    }
+}
+
+/// `voice-sim quality`'s badge: `1080p60` (the setting), `1080p60/720p15` (the setting and a lower live value),
+/// `/720p15` (the live value only).
+#[cfg(feature = "test-hooks")]
+fn sim_badge(spec: &str) -> Option<frames::ShareBadge> {
+    let quality = |q: &str| {
+        let (height, fps) = q.split_once('p')?;
+        Some(frames::ShareQuality {
+            height: height.parse().ok()?,
+            fps: fps.parse().ok()?,
+        })
+    };
+    let (setting, live) = match spec.split_once('/') {
+        Some(("", live)) => (None, Some(quality(live)?)),
+        Some((setting, live)) => (Some(quality(setting)?), Some(quality(live)?)),
+        None => (Some(quality(spec)?), None),
+    };
+    Some(frames::ShareBadge {
+        setting,
+        live,
+        lower: setting.is_some() && live.is_some(),
+    })
+}
+
+/// The person in a call named `person` (a name or a username), as `voice-sim` finds them.
+#[cfg(feature = "test-hooks")]
+fn sim_person(state: &AppState, person: &str) -> Option<(UserId, DeviceId)> {
+    state
+        .voice
+        .calls
+        .iter()
+        .flat_map(|(ch, c)| c.participants.iter().map(move |p| (*ch, p)))
+        .find(|(ch, p)| {
+            let name = name_of(state, state.channel(*ch), p.user_id);
+            name.eq_ignore_ascii_case(person)
+                || state
+                    .members
+                    .values()
+                    .flatten()
+                    .any(|m| m.user_id == p.user_id && m.username.eq_ignore_ascii_case(person))
+        })
+        .map(|(_, p)| (p.user_id, p.device_id))
 }
 
 /// The colour bars of `voice-sim`'s test pattern: eight vertical bars over a grey ramp, 320x180, as a frame gpui draws.
@@ -1238,6 +1435,40 @@ pub fn simulate(
         .map(|(_, p)| (p.user_id, p.device_id))
         .ok_or_else(|| format!("nobody called `{person}` is in a call"))?;
     let (user, found) = found;
+    if what == "quality" {
+        // A share's badge: `voice-sim quality <person> 1080p60` (the setting), `.. 1080p60/720p15` (the setting and a
+        // lower live value), `.. /720p15` (an older sharer: the live value only).
+        let badge = pattern.and_then(sim_badge).ok_or_else(|| {
+            "`voice-sim quality <person> <setting>[/<live>]`, e.g. 1080p60/720p15".to_owned()
+        })?;
+        ui.sim.badges.insert(
+            StreamKey {
+                device: found.hex(),
+                kind: ShareKind::Screen,
+            },
+            badge,
+        );
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        // The layer draws the badge with the picture.
+        layer::redraw(window, cx);
+        return Ok(());
+    }
+    if what == "watching" || what == "watchers-open" {
+        // Who watches a share: `voice-sim watching <person> <sharer>`; its list held open: `voice-sim watchers-open
+        // <sharer>` (share quality badge Task 3).
+        if what == "watchers-open" {
+            ui.sim.watchers_open = Some(found);
+        } else {
+            let sharer = pattern
+                .and_then(|p| sim_person(&state, p))
+                .ok_or_else(|| "`voice-sim watching <person> <sharer>`".to_owned())?;
+            ui.sim.watching.push((user, found, sharer.1));
+        }
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        return Ok(());
+    }
     if what == "share" && pattern == Some("test-pattern") {
         // This device shares its screen, a static test pattern on its tile: `voice-sim share <own person> test-pattern`.
         if own_device(&state) != Some(found) {
@@ -1518,35 +1749,35 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         ui.share_sound = std::mem::take(&mut ui.share_sound).ended();
     }
     let live = state.voice.call.phase != CallPhase::Idle;
-    if panel_after_pick(
-        ui.state.voice.share.screen,
-        state.voice.share.screen,
-        ui.share_panel_after,
-        ui.share_seq,
-    ) {
-        // The portal's pick is live: the panel opens with its sound row.
-        ui.share_menu = true;
-    }
-    if state.voice.share.screen || !live {
-        ui.share_panel_after = None;
-    }
     if ui.state.voice.share.screen && !state.voice.share.screen {
         // The share ended: a window's sound goes with it, and a lookup still running is dropped.
         ui.share_sound = std::mem::take(&mut ui.share_sound).ended();
         ui.share_seq += 1;
     }
+    // However it ended (stopped here, by the system, a portal revoke, the call): "Your share" goes with it, and the focus
+    // it held goes back to the bar's label (which reads Share again) or to what opened it.
+    let refocus = (!state.voice.share.screen || state.voice.call.phase != CallPhase::In)
+        .then(|| your_share::ended(ui))
+        .flatten();
     #[cfg(feature = "test-hooks")]
     let state = ui.sim.over(state);
     let now = cx.background_executor().now();
     let ui = ui_mut(window, cx);
     ui.connected.observe(&state.voice.call, now);
     ui.take_state(state);
+    // The loop looks again: the call may have ended, or its session changed.
+    ui.wake.notify_one();
     if live && !ui.repainting {
         ui.repainting = true;
         repaint_on_video(window, cx);
     }
+    // A picture that may no longer be shown (the call left or paused, a device unverified) goes at once.
+    layer::follow(window, cx);
     follow_afk(window, cx);
     follow_notice(window, cx);
+    if let Some(focus) = refocus {
+        your_share::focus_later(window, focus, cx);
+    }
     // The overlay follows the call's phase and who speaks in it.
     crate::screens::overlay::controller::OverlayController::sync(cx);
 }
@@ -1658,69 +1889,16 @@ enum Tick {
     Repaint(u64),
 }
 
-/// A repaint loop's tick: the session's frame counter is at `seq`, the window last repainted for `seen`, and `drawn`
-/// says whether a stage or DM call box drew video since then. Only then does a new frame repaint the whole window (gpui
-/// has no narrower notify for the voice area: it is a global drawn inside the shell's view). A window showing a text
-/// channel is not repainted per frame (self-view review m1); its next draw of the stage takes the newest frame.
+/// A repaint loop's tick: the feed's frame counter is at `seq`, the window last repainted for `seen`, and `drawn` says
+/// whether a stage or DM call box drew video since then. Only then does a new frame repaint (at most one repaint per
+/// draw, so per display frame). A window showing a text channel is not repainted per frame (self-view review m1); its
+/// next draw of the stage takes the newest frame.
 fn video_tick(seq: u64, seen: u64, drawn: bool) -> Tick {
     if seq == seen || !drawn {
         Tick::Wait
     } else {
         Tick::Repaint(seq)
     }
-}
-
-/// Repaints `window` while new video frames arrive (at most 30 times a second) and video is drawn ([`video_tick`]), for
-/// as long as its call is live and the window is open; then the loop ends.
-fn repaint_on_video(window: WindowId, cx: &mut App) {
-    cx.default_global::<VoiceAreas>().loops += 1;
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(33))
-                .await;
-            let tick = cx.update(|cx| {
-                let open = cx.windows().iter().any(|w| w.window_id() == window);
-                let Some(ui) = ui_of(window, cx) else {
-                    return Tick::Stop;
-                };
-                if !open || ui.state.voice.call.phase == CallPhase::Idle {
-                    ui_mut(window, cx).repainting = false;
-                    return Tick::Stop;
-                }
-                match ui.session.as_ref() {
-                    Some(s) => video_tick(
-                        s.video_seq.load(Ordering::Relaxed),
-                        ui.video_seq,
-                        ui.video_drawn,
-                    ),
-                    None => Tick::Wait,
-                }
-            });
-            if !matches!(tick, Tick::Stop) {
-                cx.update(|cx| afk_speech(window, cx));
-            }
-            match tick {
-                Tick::Stop => break,
-                Tick::Wait => {}
-                Tick::Repaint(seq) => cx.update(|cx| {
-                    let ui = ui_mut(window, cx);
-                    ui.video_seq = seq;
-                    // The draw sets it again while it still shows video; a window that moved on stops repainting.
-                    ui.video_drawn = false;
-                    if let Some(handle) = cx.windows().into_iter().find(|w| w.window_id() == window)
-                    {
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
-                    }
-                }),
-            }
-        }
-        cx.update(|cx| {
-            let a = cx.default_global::<VoiceAreas>();
-            a.loops = a.loops.saturating_sub(1);
-        });
-    })
-    .detach();
 }
 
 /// The plain name of where this device's call is (Shell.tsx `whereOf`: the voice channel's or the DM's name) while it
@@ -2782,8 +2960,8 @@ pub fn toggle_deafen_in(window: WindowId, cx: &mut App) {
 
 /// The camera or Share button of `window`'s call: stops a running share, or starts one. A start needs a press on the
 /// focused window (beta.5: "screen capture without a real user gesture is refused without opening a picker"); a screen
-/// share opens the picker (Dilla's own on X11, Windows, macOS and KDE Plasma; elsewhere on Wayland the system portal's
-/// dialog), and the chosen source is shared ([`share_source`]).
+/// share opens the share dialog (its grid on X11, Windows, macOS and KDE Plasma; elsewhere on Wayland its system-picks
+/// form, before the system portal's own dialog), and the chosen source is shared ([`share_source`], [`share_portal`]).
 pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
     let w = wid(window);
     let Some(ui) = ui_of(w, cx) else { return };
@@ -2795,8 +2973,8 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
         ShareKind::Screen => !ui.state.voice.share.screen,
     };
     let (options, session) = (ui.share_options, ui.session.clone());
-    // Without the window's media session (it could not start, and does not come later) nothing can be shared: no picker
-    // or sound pre-step opens whose choice would start nothing.
+    // Without the window's media session (it could not start, and does not come later) nothing can be shared: no dialog
+    // opens whose choice would start nothing.
     let Some(session) = session else { return };
     // The call the press is for: the session runs a start in that call only (once it has taken the call up). A stop
     // applies to whatever share runs, call or no call.
@@ -2809,27 +2987,85 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
     if !window.is_window_active() || ui.state.voice.call.phase != CallPhase::In || call.is_none() {
         return;
     }
-    if kind == ShareKind::Screen && !crate::screens::share_picker::portal(cx) {
-        crate::screens::share_picker::open(options, window, cx);
-        return;
-    }
     if kind == ShareKind::Screen {
-        // #37 (Jonas 2026-12-04): the system's own dialog chooses and Dilla never learns the window, so the sound is
-        // chosen first, in a pre-step (an application that plays, or No sound); its choice starts the share
-        // ([`share_portal`]). Where application audio does not exist there is nothing to choose.
-        if crate::screens::share_picker::apps::available(cx) {
-            crate::screens::share_picker::apps::open_before_share(options, window, cx);
-        } else {
-            share_portal(w, options, None, cx);
-        }
+        // Share flow (2026-12-16): one dialog for both share buttons. Where the system's own dialog chooses (Dilla never
+        // learns the window), it opens as the system-picks form: the sound and quality first, then Continue.
+        crate::screens::share_picker::open(options, window, cx);
         return;
     }
     session.share(kind, true, options, call);
 }
 
-/// #37: the portal pre-step's choice: `window`'s call starts a screen share at `options` whose source the system's own
-/// dialog chooses, with the sound `chosen` (an application, or `None`: No sound) from the start. Nothing is looked up:
-/// Dilla never learns the window. Once the pick is live, the share panel opens by itself with the sound row.
+/// The call bar's Share: before a share it opens the share dialog, as the voice panel's share button does; while sharing
+/// (its label reads "Stop sharing" under the pointer and with focus) one press stops the share, with a toast.
+pub fn press_bar_share(window: &mut Window, cx: &mut App) {
+    if sharing_screen(wid(window), cx) {
+        stop_share(window, cx);
+    } else if ui_of(wid(window), cx).is_some() {
+        toggle_share(ShareKind::Screen, window, cx);
+    }
+}
+
+/// The voice panel's share button: before a share it opens the share dialog; while sharing it opens "Your share" above
+/// the panel (an icon alone cannot say "stop"), and never stops the share.
+pub fn press_dock_share(window: &mut Window, cx: &mut App) {
+    if sharing_screen(wid(window), cx) {
+        toggle_your_share(YourShareAt::Panel, window, cx);
+    } else {
+        toggle_share(ShareKind::Screen, window, cx);
+    }
+}
+
+/// The voice panel's share button's focus and where its bounds go as it is drawn, made on the first draw.
+fn dock_share(
+    w: WindowId,
+    cx: &mut App,
+) -> (
+    FocusHandle,
+    Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+) {
+    let made = ui_of(w, cx).and_then(|u| u.dock_share_focus.clone());
+    let focus = match made {
+        Some(f) => f,
+        None => {
+            let f = cx.focus_handle().tab_stop(true);
+            ui_mut(w, cx).dock_share_focus = Some(f.clone());
+            f
+        }
+    };
+    (focus, ui_mut(w, cx).dock_share_bounds.clone())
+}
+
+/// Whether `window` shares its screen now.
+pub fn sharing_screen(window: WindowId, cx: &App) -> bool {
+    ui_of(window, cx).is_some_and(|ui| ui.state.voice.share.screen)
+}
+
+/// The quality chosen in the share dialog: `window` remembers it for its next share (in memory, as before).
+pub fn remember_share_options(window: WindowId, options: ShareOptions, cx: &mut App) {
+    if ui_of(window, cx).is_some() {
+        ui_mut(window, cx).share_options = options;
+    }
+}
+
+/// The instance's share cap of `window`'s call (`CallStarted::max_share_bitrate_bps`): an estimate stays under it.
+pub fn share_cap(window: WindowId, cx: &App) -> Option<u64> {
+    ui_of(window, cx).and_then(share_cap_of)
+}
+
+fn share_cap_of(ui: &VoiceUi) -> Option<u64> {
+    ui.client.as_ref().and_then(|c| {
+        c.voice()
+            .media()
+            .borrow()
+            .as_ref()
+            .and_then(|l| l.max_share_bitrate_bps)
+    })
+}
+
+/// The system-picks form's Continue: `window`'s call starts a screen share at `options` whose source the system's own
+/// dialog chooses, with the sound `chosen` (an application, All apps, or `None`: No sound) from the start. Nothing is
+/// looked up: Dilla never learns the window.
 pub fn share_portal(
     window: WindowId,
     options: ShareOptions,
@@ -2837,7 +3073,7 @@ pub fn share_portal(
     cx: &mut App,
 ) {
     let Some(ui) = ui_of(window, cx) else { return };
-    // The call the pre-step was opened for may have ended meanwhile: nothing starts outside a live call.
+    // The call the dialog was opened for may have ended meanwhile: nothing starts outside a live call.
     if ui.state.voice.call.phase != CallPhase::In {
         return;
     }
@@ -2860,8 +3096,12 @@ pub fn share_portal(
     }
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
-    ui.share_panel_after = Some(ui.share_seq);
+    ui.share_options = options;
     ui.share_sound = sound;
+    // Dilla never learns what the system's dialog shares: it is "your screen".
+    ui.share_name = None;
+    ui.share_window = None;
+    session.feed().set_own_setting(options);
     session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
 }
 
@@ -2905,9 +3145,11 @@ pub fn set_share_app(
     }
 }
 
-/// The picker's choice: `window`'s call shares `source` at `options` (only that window's media session). `chosen` is
-/// the picker's sound row (#37): `Some` is the person's choice (an application, or `None`: No sound), which the share
-/// carries from its start and no window lookup replaces; `None` (nothing chosen: a window) brings the window's own sound.
+/// The share dialog's choice: `window`'s call shares `source` at `options` (only that window's media session), and
+/// remembers `options` for the next share. `chosen`: `Some` is a sound the person chose before the start (an
+/// application, All apps, or `None`: No sound), which the share carries from its start and nothing replaces; `None` (a
+/// window's default pill) lets the window bring its own application's sound, looked up now and again while it is
+/// silent. A screen with `None` carries none.
 pub fn share_source(
     window: WindowId,
     source: dilla_media::sources::desktop::DesktopSource,
@@ -2927,8 +3169,13 @@ pub fn share_source(
     let Some(session) = ui.session.clone() else {
         return;
     };
+    let is_window = source.kind == dilla_media::sources::desktop::SourceKind::Window;
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
+    ui.share_options = options;
+    session.feed().set_own_setting(options);
+    ui.share_name = Some(source.title.clone().into());
+    ui.share_window = is_window.then(|| source.clone());
     let seq = ui.share_seq;
     ui.share_sound = match chosen {
         Some(chosen) => ShareSound::Person(chosen),
@@ -2938,25 +3185,50 @@ pub fn share_source(
         sound_code("no_sound_chosen");
     }
     let ui_sound = ui.share_sound.clone();
-    let look_up = (source.kind == dilla_media::sources::desktop::SourceKind::Window
-        && ui.share_sound == ShareSound::Unset)
+    let look_up = (is_window && ui.share_sound == ShareSound::Unset)
         .then(|| crate::screens::share_picker::apps::window_sound(cx))
         .flatten();
     // The start carries its sound (the sound section's choice, or none until the window's is found): the session gives
     // the new share exactly that once it is up, and the running share keeps its own until then.
     session.share_screen(Some(source.clone()), options, seq, ui_sound, call);
     // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
-    // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
-    // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
+    // application that starts playing later is found too (Jonas 2026-12-16: a game that plays only once it has loaded):
+    // while nothing is found and nothing chosen, the lookup runs again every `SOUND_RETRY` for `SOUND_RETRY_FOR`, then
+    // every `SOUND_RETRY_LATE` for as long as the share runs, and stops with this share, a choice or the call.
     let Some(find) = look_up else { return };
+    look_up_window_sound(window, seq, source, find, false, cx);
+}
+
+/// Looks up the application the shared window `source` of share `seq` plays, off the UI thread, while nothing is found or
+/// chosen (see [`share_source`]); found, it becomes the share's sound. `again`: "Your share" asked for the window's own
+/// sound after it was switched off, so the session hears it as the person's choice.
+fn look_up_window_sound(
+    window: WindowId,
+    seq: u64,
+    source: dilla_media::sources::desktop::DesktopSource,
+    find: crate::screens::share_picker::apps::WindowSound,
+    again: bool,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let tries = SOUND_RETRY_FOR.as_millis() / SOUND_RETRY.as_millis();
-        for attempt in 0..=tries {
+        for attempt in 0u128.. {
             if attempt > 0 {
-                cx.background_executor().timer(SOUND_RETRY).await;
+                let wait = if attempt <= tries {
+                    SOUND_RETRY
+                } else {
+                    SOUND_RETRY_LATE
+                };
+                cx.background_executor().timer(wait).await;
             }
-            // Still this share, in the call, with nothing found or chosen: else no lookup runs.
-            let wanted = cx.update(|cx| ui_of(window, cx).is_some_and(|ui| looking(ui, seq)));
+            // Still this share, in the call, with nothing found or chosen: else no lookup runs. Past the fast tries the
+            // share must be live: a start that failed (or never came up) never bumps `share_seq`, and must not be looked
+            // up for ever.
+            let wanted = cx.update(|cx| {
+                ui_of(window, cx).is_some_and(|ui| {
+                    looking(ui, seq) && (attempt <= tries || ui.state.voice.share.screen)
+                })
+            });
             if !wanted {
                 return;
             }
@@ -2968,7 +3240,7 @@ pub fn share_source(
             let app = match found {
                 Ok(app) => app,
                 Err(why) => {
-                    // The last try says why the share goes without sound (its code only).
+                    // The last fast try says why the share goes without sound for now (its code only, once).
                     if attempt == tries {
                         sound_code(why.code());
                     }
@@ -2983,11 +3255,13 @@ pub fn share_source(
                 if attempt > 0 {
                     log::info!("app audio: window sound found after retry");
                 }
-                let session = ui.session.clone();
+                let (session, call) = (ui.session.clone(), ui.state.voice.call.call_id);
                 let ui = ui_mut(window, cx);
                 ui.share_sound = std::mem::take(&mut ui.share_sound).found(Some(app.clone()));
-                if let Some(s) = session {
-                    s.window_sound(seq, Some(app));
+                match session {
+                    Some(s) if again => s.app_audio(Some(app), call),
+                    Some(s) => s.window_sound(seq, Some(app)),
+                    None => {}
                 }
                 crate::screens::share_picker::refresh(window, cx);
             });
@@ -3342,9 +3616,6 @@ fn live_tag() -> Div {
 
 use gpui::prelude::FluentBuilder as _;
 
-/// The gap in a shared screen's application-audio row.
-const AUDIO_APP_GAP: f32 = 10.0;
-
 // ---- the dock -----------------------------------------------------------------------------------------------------
 
 /// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping once one is read, then what this device
@@ -3469,12 +3740,26 @@ pub fn dock(
     } else {
         Vec::new()
     };
+    // "Your share", when the panel's share button opened it, hangs above that button.
+    let yours = live
+        .then(|| {
+            let anchor = ui_of(w, cx)?.dock_share_bounds.get();
+            your_share::popover(
+                w,
+                YourShareAt::Panel,
+                anchor,
+                window.viewport_size().width,
+                cx,
+            )
+        })
+        .flatten();
     Some(
         div()
             .relative()
             .flex()
             .flex_col()
             .children(sounds)
+            .children(yours)
             .child(tracked_box(
                 "voice-dock",
                 dilla_desktop_ui::motion::clipped_height(region, frame.height).w_full(),
@@ -4014,30 +4299,18 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         ui_mut(w, cx).stage_focus = Some(handle);
     }
     if ui_of(w, cx)?.add_sound_focus.is_none() {
-        let handles = (
-            cx.focus_handle().tab_stop(true),
-            cx.focus_handle().tab_stop(true),
-        );
-        ui_mut(w, cx).add_sound_focus = Some(handles);
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).add_sound_focus = Some(handle);
     }
+    watch_focus_handles(window, cx);
+    // Add sound notes where it is as it is drawn again.
+    ui_mut(w, cx).add_sound_at = None;
     let images = refresh_images(window, cx);
-    let stats: HashMap<StreamKey, (u32, u32)> = ui_of(w, cx)
-        .map(|u| {
-            u.rates
-                .iter()
-                .filter_map(|(k, (_, _, fps))| Some((k.clone(), (*u.heights.get(k)?, *fps))))
-                .collect()
-        })
-        .unwrap_or_default();
     let viewport_w = window.viewport_size().width;
-    let menu = ui_of(w, cx).and_then(|ui| share_menu(ui, viewport_w));
-    let share_anchor = ui_of(w, cx)?.share_anchor.clone();
+    let anchor = ui_of(w, cx)?.share_anchor.get();
+    let menu = your_share::popover(w, YourShareAt::Bar, anchor, viewport_w, cx);
     let sound = screen_sound_of(w, cx);
-    let own_hint = own_sound_hint(w, cx).zip(
-        ui_of(w, cx)
-            .and_then(|u| u.add_sound_focus.as_ref())
-            .map(|(tile, _)| tile.clone()),
-    );
+    let own_hint = own_sound_hint(w, cx).zip(ui_of(w, cx).and_then(|u| u.add_sound_focus.clone()));
     let person_menu = menu::person_menu(w, channel, menu::Origin::Stage, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
@@ -4116,7 +4389,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     focused.as_ref(),
                     false,
                 ),
-                (&images, &stats),
+                &images,
                 (values.as_ref(), &bounds),
                 (silent(&state, k, &sound), own_hint.clone()),
                 (&fading_meters, wid(window), cx),
@@ -4132,7 +4405,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             channel,
             &k,
             (false, Some(&k), true),
-            (&images, &stats),
+            &images,
             (values.as_ref(), &bounds),
             (silent(&state, &k, &sound), own_hint.clone()),
             (&fading_meters, wid(window), cx),
@@ -4298,6 +4571,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let title = stage_title(channel, IconName::Volume2, topic);
     let n = keys.len();
     let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
+    let share_control = share_control(w, wide, window, cx);
     let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
@@ -4356,7 +4630,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 .child(body),
         )
         .when(in_call, |d| {
-            d.child(call_bar(&state, channel, wide, share_anchor.clone()))
+            d.child(call_bar(&state, channel, wide, share_control))
         })
         .children(menu)
         .children(person_menu)
@@ -4436,9 +4710,9 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
             }
         }
         "escape" => {
-            // Back to the grid is the person's choice too; an Escape that only closes the share menu is none.
+            // Back to the grid is the person's choice too; an Escape that only closes "Your share" is none.
             ui.user_focused |= ui.focused.take().is_some();
-            ui.share_menu = false;
+            ui.your_share = None;
         }
         _ => {}
     }
@@ -4463,15 +4737,14 @@ fn own_device(state: &AppState) -> Option<DeviceId> {
 }
 
 /// The stage's frames: every remote stream's, and what this device sends under its own id, the own tiles' self-view
-/// (session.ts `localCamera` / `localScreen`: a local view, never a received stream). The own camera is the one stream
-/// drawn mirrored (VoiceView.tsx `mirrorCamera: true`); its key is returned with them.
+/// (session.ts `localCamera` / `localScreen`: a local view, never a received stream).
 fn stage_videos(
     state: &AppState,
-    remote: RemoteVideos,
-    local: LocalVideos,
-) -> (RemoteVideos, Option<StreamKey>) {
+    remote: HashMap<StreamKey, frames::VideoImage>,
+    local: HashMap<ShareKind, frames::VideoImage>,
+) -> HashMap<StreamKey, frames::VideoImage> {
     let Some(own) = own_device(state).map(|d| d.hex()) else {
-        return (remote, None);
+        return remote;
     };
     let mut videos = remote;
     for (kind, frame) in local {
@@ -4483,117 +4756,12 @@ fn stage_videos(
             frame,
         );
     }
-    let mirrored = StreamKey {
-        device: own,
-        kind: ShareKind::Camera,
-    };
-    (videos, Some(mirrored))
-}
-
-/// One stream's frame rate `(since, frames then, fps)` at `now`, its counter at `frames`: measured over a second or
-/// more. A counter that went back (a quality change starts the share's sent counter again) is measured afresh from
-/// here, and the last rate is kept until then (self-view review m5).
-fn measure_rate(rate: &mut (std::time::Instant, u64, u32), frames: u64, now: std::time::Instant) {
-    if frames < rate.1 {
-        *rate = (now, frames, rate.2);
-        return;
-    }
-    let dt = now.duration_since(rate.0).as_secs_f32();
-    if dt >= 1.0 {
-        let fps = ((frames - rate.1) as f32 / dt).round() as u32;
-        *rate = (now, frames, fps);
-    }
-}
-
-/// `frame`'s BGRA rows (dilla-media converts to the order gpui draws, so nothing is swapped), mirrored left to right
-/// with `mirror` (the own camera's self-view only: what is sent is never mirrored). The bytes are taken over when
-/// nobody else holds them; while the call's frame maps still hold them they are copied once (a memcpy, no per-pixel
-/// pass), and the producer's buffer is free again for its next frame (final review I1).
-fn bgra_of(frame: RemoteFrame, mirror: bool) -> Vec<u8> {
-    let row = frame.width as usize * 4;
-    let mut bgra = Arc::unwrap_or_clone(frame.bgra);
-    if mirror && row != 0 {
-        for line in bgra.chunks_exact_mut(row) {
-            line.as_chunks_mut::<4>().0.reverse();
-        }
-    }
-    bgra
-}
-
-/// The newest frames as images (the remote streams' and this device's own, [`stage_videos`]), rebuilt only for streams
-/// with a new frame. A replaced or ended stream's image leaves the GPU atlas (`drop_image`): without that every frame
-/// would stay there. A share that stops takes its own tile's picture with it.
-fn refresh_images(window: &mut Window, cx: &mut App) -> HashMap<StreamKey, Arc<RenderImage>> {
-    let w = wid(window);
-    let Some(ui) = ui_of(w, cx) else {
-        return HashMap::new();
-    };
-    let (remote, local) = match ui.session.as_ref() {
-        Some(s) => (s.videos(), s.local_videos()),
-        // No media session: a test's frames, else none.
-        #[cfg(feature = "test-hooks")]
-        None => ui.test_videos.clone(),
-        #[cfg(not(feature = "test-hooks"))]
-        None => Default::default(),
-    };
-    let (videos, mirrored) = stage_videos(&ui.state, remote, local);
-    let mut stale: Vec<Arc<RenderImage>> = Vec::new();
-    let ui = ui_mut(w, cx);
-    let now = std::time::Instant::now();
-    // Video was drawn: the repaint loop goes on repainting for new frames ([`video_tick`]).
-    ui.video_drawn = true;
-    ui.rates.retain(|k, _| videos.contains_key(k));
-    for (k, f) in &videos {
-        let rate = ui.rates.entry(k.clone()).or_insert((now, f.frames, 0));
-        measure_rate(rate, f.frames, now);
-    }
-    ui.heights = videos
-        .iter()
-        .filter(|(k, _)| Some(*k) != mirrored.as_ref())
-        // The stream's own height, what its stat says (a self-view frame is the sent frame at its own size).
-        .map(|(k, f)| (k.clone(), f.stream_height))
-        .collect();
-    ui.images.retain(|k, (_, image)| {
-        let keep = videos.contains_key(k);
-        if !keep {
-            stale.push(image.clone());
-        }
-        keep
-    });
-    for (k, f) in videos {
-        if ui.images.get(&k).is_some_and(|(n, _)| *n == f.frames) {
-            continue;
-        }
-        let (width, height, frames) = (f.width, f.height, f.frames);
-        let bgra = bgra_of(f, Some(&k) == mirrored.as_ref());
-        // gpui's RenderImage holds BGRA bytes in an RgbaImage's buffer.
-        if let Some(buf) = image::RgbaImage::from_raw(width, height, bgra) {
-            let frame = image::Frame::new(buf);
-            if let Some((_, old)) = ui
-                .images
-                .insert(k, (frames, Arc::new(RenderImage::new(vec![frame]))))
-            {
-                stale.push(old);
-            }
-        }
-    }
-    let images = ui.images.iter().map(|(k, (_, i))| (k.clone(), i.clone()));
-    // A test's prebuilt frames ([`VoiceUi::put_test_frame`]), drawn while there is no media session.
-    #[cfg(feature = "test-hooks")]
-    let images = images.chain(if ui.session.is_none() {
-        ui.test_frames.clone()
-    } else {
-        HashMap::new()
-    });
-    let out: HashMap<StreamKey, Arc<RenderImage>> = images.collect();
-    for image in stale {
-        cx.drop_image(image, Some(window));
-    }
-    out
+    videos
 }
 
 type TileImages = HashMap<StreamKey, Arc<RenderImage>>;
-type TileStats = HashMap<StreamKey, (u32, u32)>;
+/// What a tile draws in its picture's corner (a share's badge, the own tile's codec), drawn with the picture.
+type TileCorner = Rc<dyn Fn(&App) -> Option<AnyElement>>;
 type TileBounds = Rc<std::cell::RefCell<HashMap<TileKey, gpui::Bounds<gpui::Pixels>>>>;
 
 /// CallTile.tsx `voiceStateWords`'s stream state word: "connecting" with the dashed pending dot, "not heard yet" with
@@ -4660,13 +4828,48 @@ fn meter(device: &DeviceId, cx: &App) -> gpui::Div {
     ))
 }
 
+/// The room a tile's meter takes, drawn nothing: a silent tile's, and a speaking one's in place while the video layer
+/// draws its meter.
+fn meter_room() -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(px(m::METER_GAP))
+        .h(px(m::METER_H))
+        .invisible()
+        .children((0..3).map(|_| div().w(px(m::METER_W)).h(px(m::METER_H)).bg(color::OK)))
+        .into_any_element()
+}
+
+/// A tile's meter while its person speaks (it fades in as the web's meter does, `opacity: 0` to 1 over
+/// `--duration-fast`, while it bounces) or, `fading`, once they went quiet (it fades out while it still bounces, then the
+/// next draw leaves its room empty).
+fn bouncing(device: &DeviceId, fading: bool, cx: &App) -> AnyElement {
+    if fading {
+        dilla_desktop_ui::motion::transition_out(
+            meter(device, cx),
+            format!("voice-tile-meter-out-{}", device.hex()),
+            dilla_desktop_ui::tokens::motion::FAST,
+            cx,
+        )
+    } else {
+        dilla_desktop_ui::motion::transition_in(
+            meter(device, cx),
+            format!("voice-tile-meter-in-{}", device.hex()),
+            dilla_desktop_ui::tokens::motion::FAST,
+            cx,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tile(
     state: &AppState,
     channel: &Channel,
     k: &TileKey,
     (selected, focused, full): (bool, Option<&TileKey>, bool),
-    (images, stats): (&TileImages, &TileStats),
+    images: &TileImages,
     (values, bounds): (
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
         &TileBounds,
@@ -4701,30 +4904,41 @@ fn tile(
         .filter(|_| shows_media(state, channel.id, tile_state));
     let has_media = video.is_some();
     let own = p.is_some_and(|p| p.own);
-    // VoiceView.tsx `withTileStats`: a screen says its frames; the own person tile what its microphone sends (this
-    // client's capture is always Opus at 48 kHz: `dilla_media`), once the call is up.
-    let stat = video
-        .is_some()
-        .then(|| stats.get(&stream))
-        .flatten()
-        .map(|(h, fps)| frame_stat(*h, *fps))
-        .or_else(|| {
-            // VoiceView.tsx: no stats are read while the call is paused (`useTileStats(.., !paused)` gives `null`,
-            // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
-            (own && !k.screen
-                && !media_hidden(state, channel.id)
-                && state.voice.call.phase == CallPhase::In)
-                .then(|| {
-                    tf(
-                        "callStage.stat.codec",
-                        &[("codec", OWN_CODEC.0), ("khz", OWN_CODEC.1)],
-                    )
-                })
+    // VoiceView.tsx `withTileStats`: a screen says its frames (here its quality badge, share quality badge Task 2,
+    // drawn with its picture); the own person tile what its microphone sends (this client's capture is always Opus at
+    // 48 kHz: `dilla_media`), once the call is up. Another person's camera says nothing.
+    // VoiceView.tsx: no stats are read while the call is paused (`useTileStats(.., !paused)` gives `null`,
+    // tile-stats.ts :17), so `withTileStats` leaves even the own tile's codec off.
+    let codec = (own
+        && !k.screen
+        && !media_hidden(state, channel.id)
+        && state.voice.call.phase == CallPhase::In)
+        .then(|| {
+            tf(
+                "callStage.stat.codec",
+                &[("codec", OWN_CODEC.0), ("khz", OWN_CODEC.1)],
+            )
         });
     // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
     let (title, live) = tile_caption(state, channel, k);
     // #37: your own share that sends no sound says so after "Your screen", with Add sound.
     let own_share = k.screen && own_device(state) == Some(k.device);
+    // A share tile's accessible name says its quality badge ("Ada’s screen, 1080p 60 frames per second"), as of this
+    // draw: the badge itself is drawn by the window's video layer and is no node of its own.
+    // Share quality badge Task 3: who watches the share (as the stage shows it), counted in its name too.
+    let watchers = if k.screen {
+        shown_watchers(win, k.device, cx)
+    } else {
+        Vec::new()
+    };
+    let screen_name = k.screen.then(|| {
+        let screen = if own_share {
+            t("callStage.screenYours").to_owned()
+        } else {
+            tf("stage.screen", &[("name", &name)])
+        };
+        watching_name(badge::tile_name(screen, win, &stream, cx), watchers.len())
+    });
     let hint = hint.filter(|_| own_share);
     // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
     let silent = silent && !own_share;
@@ -4760,6 +4974,100 @@ fn tile(
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
     let (edge, edge_color) = tile_edge(speaking, selected);
+    // With the window's video layer the picture and the meter are the layer's; the full-screen view is itself drawn
+    // deferred (`FULL_SCREEN_VIEW`), so its tile's picture and meter go to the layer's late pass at that priority, and
+    // what sits over them is drawn deferred at it too.
+    let layered = layer::active(win, cx);
+    let over = if full { layer::late::FULL_SCREEN } else { 0 };
+    // `.d-call-stage__tile[data-focused] .d-call-tile__stat`: the focused tile's stat sits 10px over its bottom right in
+    // 10px, under the tools.
+    let stat_chip = move |stat: String| {
+        let at = div().absolute();
+        let at = if is_focused {
+            at.bottom(px(m::TOOLS_INSET - edge))
+                .right(px(m::TOOLS_INSET - edge))
+        } else {
+            at.top(px(m::STAT_TOP - edge))
+                .right(px(m::STAT_RIGHT - edge))
+        };
+        let size = if is_focused { text::MICRO } else { text::CHIP };
+        at.child(line(
+            stat,
+            size,
+            dilla_desktop_ui::text::root_line_height(size),
+            color::FG_3,
+        ))
+        .into_any_element()
+    };
+    // Share quality badge Task 2: a share's badge, in the caption's chip, in the corner the stat had: the top right, 8px
+    // in as the caption is; the focused tile's bottom right, under its tools, 10px in as they are. Task 3: the watch
+    // count sits at the row's outer end (drawn over the picture by the shell); the layer leaves its room beside the badge.
+    let badge_id = format!("voice-tile-{}-screen-badge", k.device.hex());
+    let watch_room = watchers.len();
+    let badge_at = move |text: String| {
+        // The row spans the tile inside its insets, the badge at its right end: in a narrow tile the badge is cut there.
+        let at = div().absolute().flex().justify_end();
+        let (at, look) = if is_focused {
+            (
+                at.bottom(px(m::TOOLS_INSET - edge))
+                    .right(px(m::TOOLS_INSET - edge))
+                    .left(px(m::TOOLS_INSET - edge)),
+                BadgeLook::Focused,
+            )
+        } else {
+            (
+                at.top(px(m::CAPTION_INSET - edge))
+                    .right(px(m::CAPTION_INSET - edge))
+                    .left(px(m::CAPTION_INSET - edge)),
+                BadgeLook::Tile,
+            )
+        };
+        at.child(watch_row(
+            ShareBadgePill::new(badge_id.clone(), text, look),
+            watch_room,
+            look,
+        ))
+        .into_any_element()
+    };
+    let (watch_look, watch_top, watch_inset) = if is_focused {
+        (BadgeLook::Focused, false, m::TOOLS_INSET - edge)
+    } else {
+        (BadgeLook::Tile, true, m::CAPTION_INSET - edge)
+    };
+    let watch = watch_pill(
+        state,
+        Some(channel),
+        (
+            k.device,
+            &format!("voice-tile-{}-screen", k.device.hex()),
+            true,
+        ),
+        &watchers,
+        (
+            watch_look,
+            watch_top,
+            watch_inset,
+            if full {
+                layer::late::FULL_SCREEN + 1
+            } else {
+                2
+            },
+        ),
+        win,
+        cx,
+    );
+    // With the window's video layer, what sits in a picture's corner (a share's badge, which changes once a second at
+    // most, and the own tile's codec) is drawn with the picture, by the layer: neither a frame nor a badge change redraws
+    // the stage. A share's badge is drawn with its picture in place too (no badge without a picture).
+    let layer_stat = layered && video.is_some();
+    let stat = codec.clone().filter(|_| !layer_stat);
+    let corner: TileCorner = if k.screen {
+        let key = stream.clone();
+        Rc::new(move |cx: &App| badge::of(win, &key, cx).map(&badge_at))
+    } else {
+        let codec = codec.clone().filter(|_| layer_stat);
+        Rc::new(move |_: &App| codec.clone().map(stat_chip))
+    };
     let media = match video {
         Some(image) => {
             let selector = format!(
@@ -4770,7 +5078,23 @@ fn tile(
             div()
                 .debug_selector(move || selector.clone())
                 .size_full()
-                .child(stage_video(image, edge))
+                // The window's video layer draws it (fix round 2: a frame redraws the picture alone).
+                .child(
+                    layer::slot(
+                        stream.clone(),
+                        Some(channel.id),
+                        image,
+                        Rc::new(move |i, cx: &App| {
+                            div()
+                                .size_full()
+                                .relative()
+                                .child(stage_video(i, edge))
+                                .children(corner(cx))
+                                .into_any_element()
+                        }),
+                    )
+                    .late_at(full.then_some(layer::late::FULL_SCREEN)),
+                )
                 .into_any_element()
         }
         None if k.screen => div()
@@ -4879,32 +5203,20 @@ fn tile(
         )
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
-        .child(if speaking {
-            // It fades in as the web's meter does (`opacity: 0` to 1 over `--duration-fast`) while it bounces.
-            dilla_desktop_ui::motion::transition_in(
-                meter(&k.device, cx),
-                format!("voice-tile-meter-in-{}", k.device.hex()),
-                dilla_desktop_ui::tokens::motion::FAST,
-                cx,
-            )
-        } else if meters_fading.contains(&k.device) {
-            // Quiet: it fades out while it still bounces, then the next draw leaves its room empty.
-            dilla_desktop_ui::motion::transition_out(
-                meter(&k.device, cx),
-                format!("voice-tile-meter-out-{}", k.device.hex()),
-                dilla_desktop_ui::tokens::motion::FAST,
-                cx,
-            )
+        // With the window's video layer, the layer draws and animates it (fix round 3: its frames redraw the layer alone).
+        .child(if speaking || meters_fading.contains(&k.device) {
+            let device = k.device;
+            let fading = !speaking;
+            let make: layer::MakeElement = Rc::new(move |cx: &App| bouncing(&device, fading, cx));
+            if layered {
+                let hold: layer::MakeElement = Rc::new(|_: &App| meter_room());
+                layer::element(make, hold, if full { over } else { layer::late::METER })
+                    .into_any_element()
+            } else {
+                make(cx)
+            }
         } else {
-            div()
-                .flex_none()
-                .flex()
-                .items_end()
-                .gap(px(m::METER_GAP))
-                .h(px(m::METER_H))
-                .invisible()
-                .children((0..3).map(|_| div().w(px(m::METER_W)).h(px(m::METER_H)).bg(color::OK)))
-                .into_any_element()
+            meter_room()
         })
         .children(state_word(
             format!("voice-tile-state-{}", k.device.hex()),
@@ -4959,6 +5271,7 @@ fn tile(
             )
             .into(),
         ))
+        .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
         .relative()
         .size_full()
         .overflow_hidden()
@@ -5029,27 +5342,21 @@ fn tile(
             }
         })
         .child(media)
-        .child(caption)
+        // Over the picture, which the window's video layer draws over the shell: drawn after it.
+        .child(layer::overlay_at(caption, layered, over))
         .when_some(stat, |d, stat| {
-            // `.d-call-stage__tile[data-focused] .d-call-tile__stat`: the focused tile's stat sits 10px over its bottom
-            // right in 10px, under the tools.
-            let at = div().absolute();
-            let at = if is_focused {
-                at.bottom(px(m::TOOLS_INSET - edge))
-                    .right(px(m::TOOLS_INSET - edge))
-            } else {
-                at.top(px(m::STAT_TOP - edge))
-                    .right(px(m::STAT_RIGHT - edge))
-            };
-            let size = if is_focused { text::MICRO } else { text::CHIP };
-            d.child(at.child(line(
-                stat,
-                size,
-                dilla_desktop_ui::text::root_line_height(size),
-                color::FG_3,
-            )))
+            d.child(layer::overlay_at(stat_chip(stat), layered, over))
         })
-        .when(is_focused, |d| d.child(tile_tools(edge, k.clone(), full)))
+        .when(is_focused, |d| {
+            d.child(layer::overlay_at(
+                tile_tools(edge, k.clone(), full),
+                layered,
+                over,
+            ))
+        })
+        .when_some(watch, |d, watch| {
+            d.child(layer::overlay_at(watch, layered, over))
+        })
         .children(probe)
         .into_any_element()
 }
@@ -5258,6 +5565,7 @@ pub fn dm_call_box(channel: &Channel, window: &mut Window, cx: &mut App) -> Opti
     }
     let images = refresh_images(window, cx);
     let sound = screen_sound_of(w, cx);
+    watch_focus_handles(window, cx);
     // Before the grid's first layout its width is not measured yet: the window's width less the rail, the default
     // sidebar and the stage's padding stands in, so the first frame does not draw one tall column (review minor).
     let grid_w = match ui_of(w, cx).map_or(0.0, |u| u.dm_grid_w) {
@@ -5270,7 +5578,7 @@ pub fn dm_call_box(channel: &Channel, window: &mut Window, cx: &mut App) -> Opti
     let keys = dm_tiles(&state, channel.id);
     let cards: Vec<AnyElement> = keys
         .iter()
-        .map(|k| card(&state, k, &images, silent(&state, k, &sound)))
+        .map(|k| card(&state, k, &images, silent(&state, k, &sound), (w, cx)))
         .collect();
     let measure = gpui::canvas(
         move |bounds, window, cx| {
@@ -5498,6 +5806,7 @@ fn card(
     k: &TileKey,
     images: &HashMap<StreamKey, Arc<RenderImage>>,
     silent: bool,
+    (win, cx): (WindowId, &App),
 ) -> AnyElement {
     let channel = state.voice.call.channel;
     let p = channel.and_then(|c| {
@@ -5509,7 +5818,7 @@ fn card(
     });
     let own = p.is_some_and(|p| p.own);
     let name = dm_name_of(state, k.user);
-    let title = if k.screen {
+    let title_name = if k.screen {
         tf("stage.screen", &[("name", name.as_str())])
     } else if own {
         tf("callStage.tile.you", &[("name", name.as_str())])
@@ -5582,9 +5891,14 @@ fn card(
         .min_w_0()
         .child(
             div().min_w_0().overflow_hidden().child(
-                line(title, text::XS, line_height(text::XS, 1.3), color::FG)
-                    .weight(font::WEIGHT_LABEL)
-                    .ellipsis(),
+                line(
+                    title_name.clone(),
+                    text::XS,
+                    line_height(text::XS, 1.3),
+                    color::FG,
+                )
+                .weight(font::WEIGHT_LABEL)
+                .ellipsis(),
             ),
         )
         // The mute and deafen glyphs are named images, as on a channel tile and in the sidebar (ruling R37).
@@ -5612,8 +5926,35 @@ fn card(
     );
     let selector = id.clone();
     let media_selector = format!("{id}-media");
+    let badge_id = format!("{id}-badge");
+    let badge_key = k.screen.then(|| stream.clone());
+    let watchers = if k.screen {
+        shown_watchers(win, k.device, cx)
+    } else {
+        Vec::new()
+    };
+    let watch_room = watchers.len();
+    // A share card's accessible name says its quality badge, as of this draw (the badge is no node of its own), and how
+    // many watch it.
+    let screen_name = k.screen.then(|| {
+        watching_name(
+            badge::tile_name(title_name.clone(), win, &stream, cx),
+            watchers.len(),
+        )
+    });
+    let watch = watch_pill(
+        state,
+        None,
+        (k.device, &id, true),
+        &watchers,
+        (BadgeLook::Tile, true, m::CAPTION_INSET, 2),
+        win,
+        cx,
+    );
+    let layered = layer::active(win, cx);
     div()
         .id(ElementId::Name(id.into()))
+        .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
         .debug_selector(move || selector.clone())
         .min_w_0()
         .flex()
@@ -5635,10 +5976,326 @@ fn card(
                 .rounded(radius::MD)
                 .overflow_hidden()
                 .bg(color::BG)
-                .child(dm_video(image))
+                .relative()
+                // Share quality badge Task 2: a share's badge sits over its picture's top right, 8px in, drawn with the
+                // picture by the window's video layer (a badge change redraws the layer alone).
+                .child(layer::slot(
+                    stream.clone(),
+                    channel,
+                    image,
+                    Rc::new(move |i, cx: &App| {
+                        div()
+                            .size_full()
+                            .relative()
+                            .child(dm_video(i))
+                            .children(
+                                badge_key
+                                    .as_ref()
+                                    .and_then(|key| badge::of(win, key, cx))
+                                    .map(|text| {
+                                        div()
+                                            .absolute()
+                                            .flex()
+                                            .justify_end()
+                                            .top(px(m::CAPTION_INSET))
+                                            .right(px(m::CAPTION_INSET))
+                                            .left(px(m::CAPTION_INSET))
+                                            .child(watch_row(
+                                                ShareBadgePill::new(
+                                                    badge_id.clone(),
+                                                    text,
+                                                    BadgeLook::Tile,
+                                                ),
+                                                watch_room,
+                                                BadgeLook::Tile,
+                                            ))
+                                    }),
+                            )
+                            .into_any_element()
+                    }),
+                ))
+                .when_some(watch, |d, watch| d.child(layer::overlay(watch, layered)))
         }))
         .child(caption)
         .into_any_element()
+}
+
+/// A share tile's accessible name with how many watch it ("{screen}, 3 watching"); unchanged while nobody does.
+fn watching_name(screen: String, count: usize) -> String {
+    if count == 0 {
+        return screen;
+    }
+    tf(
+        "callStage.tile.screenWatching",
+        &[
+            ("screen", &screen),
+            (
+                "watching",
+                &tf(
+                    "callStage.watching.spoken",
+                    &[("count", &count.to_string())],
+                ),
+            ),
+        ],
+    )
+}
+
+/// The badge's row as the video layer draws it: the badge, then (while `count` people watch) the room the watch count
+/// takes, which the shell draws over the picture there ([`watch_pill`]).
+fn watch_row(badge: ShareBadgePill, count: usize, look: BadgeLook) -> Div {
+    use dilla_desktop_ui::components::share_badge::{WATCH_GAP, WatchCount};
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap(px(WATCH_GAP))
+        .child(badge)
+        .when(count > 0, |d| {
+            d.child(WatchCount::new("", count, look).ghost())
+        })
+}
+
+/// Share quality badge Task 3: a watch count's Tab stop for each share in the call (one that ended goes with it).
+fn watch_focus_handles(window: &Window, cx: &mut App) {
+    let w = wid(window);
+    // The remote shares, and this device's own while it shares its screen (fix round 1: the sharer sees who watches).
+    let Some(shares) = ui_of(w, cx).map(|u| {
+        let mut shares = u.state.voice.screen_streams.clone();
+        if u.state.voice.share.screen
+            && let Some(own) = own_device(&u.state)
+        {
+            shares.insert(own);
+        }
+        shares
+    }) else {
+        return;
+    };
+    let missing: Vec<DeviceId> = {
+        let ui = ui_mut(w, cx);
+        ui.watch_focus.retain(|d, _| shares.contains(d));
+        shares
+            .iter()
+            .filter(|d| !ui.watch_focus.contains_key(d))
+            .copied()
+            .collect()
+    };
+    for d in missing {
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).watch_focus.insert(d, handle);
+    }
+    let ui = ui_mut(w, cx);
+    ui.watch_focused = ui
+        .watch_focus
+        .iter()
+        .find(|(_, h)| h.is_focused(window))
+        .map(|(d, _)| *d);
+    // The watchers each share shows: a change is shown at once after a quiet [`watching::STEADY`], else held until
+    // then (a count, and the tile's accessible name with it, changes at most once every 2 s).
+    let now = cx.background_executor().now();
+    let told = watching::told_set(w, cx);
+    let ui = ui_mut(w, cx);
+    ui.watch_shown.retain(|d, _| shares.contains(d));
+    // `voice-sim watching` (a screenshot's state) is shown at once.
+    #[cfg(feature = "test-hooks")]
+    let sim_unheld = !ui.sim.watching.is_empty();
+    #[cfg(not(feature = "test-hooks"))]
+    let sim_unheld = false;
+    let mut due: Option<std::time::Instant> = None;
+    for d in &shares {
+        let list = watching::watchers_with_you(&ui.state, *d, &told);
+        match ui.watch_shown.get_mut(d) {
+            None => {
+                ui.watch_shown.insert(*d, (list, now));
+            }
+            Some((shown, at)) if *shown != list => {
+                let free = *at + watching::STEADY;
+                if now >= free || sim_unheld {
+                    *shown = list;
+                    *at = now;
+                } else {
+                    due = Some(due.map_or(free, |t| t.min(free)));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    let Some(due) = due else {
+        ui.watch_refresh = None;
+        return;
+    };
+    let wait = due.saturating_duration_since(now);
+    let handle = window.window_handle();
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        // The views that drew the shares' tiles draw again (as a lower flip does); with no video layer, the window.
+        let _ = handle.update(cx, |_, window, cx| {
+            if !layer::notify_share_owners(wid(window), cx) {
+                window.refresh();
+            }
+        });
+    });
+    ui_mut(w, cx).watch_refresh = Some(task);
+}
+
+/// "Your share"'s count (fix round 1): who watches the own share, over its thumbnail's top right (the own tile holds the
+/// count's Tab stop; this one shows the list on hover). `None` while nobody watches or nothing is shared.
+pub(super) fn own_watch_pill(win: WindowId, priority: usize, cx: &App) -> Option<AnyElement> {
+    let ui = ui_of(win, cx)?;
+    let own = own_device(&ui.state).filter(|_| ui.state.voice.share.screen)?;
+    let channel = ui
+        .state
+        .voice
+        .call
+        .channel
+        .and_then(|c| ui.state.channel(c));
+    watch_pill(
+        &ui.state,
+        channel,
+        (own, "voice-your-share", false),
+        &shown_watchers(win, own, cx),
+        (BadgeLook::Tile, true, m::CAPTION_INSET, priority),
+        win,
+        cx,
+    )
+}
+
+/// The watchers the share of `device` shows now (held as [`watch_focus_handles`] holds them).
+fn shown_watchers(win: WindowId, device: DeviceId, cx: &App) -> Vec<UserId> {
+    ui_of(win, cx)
+        .and_then(|u| u.watch_shown.get(&device))
+        .map(|(list, _)| list.clone())
+        .unwrap_or_default()
+}
+
+/// Share quality badge Task 3: the count of people watching the share of `device` (the sharer never counts), an eye and
+/// a number in the badge's chip, at the tile's top right (`top`; else its bottom right) `inset` in: one Tab stop whose
+/// keyboard focus (or the pointer resting on it) lists the watchers, [`watching::MAX_ROWS`] of them, then "+N more".
+/// `None` while nobody watches. Its tooltip is drawn at `priority` (over a full-screen view).
+fn watch_pill(
+    state: &AppState,
+    channel: Option<&Channel>,
+    (device, prefix, tab): (DeviceId, &str, bool),
+    watchers: &[UserId],
+    (look, top, inset, priority): (BadgeLook, bool, f32, usize),
+    win: WindowId,
+    cx: &App,
+) -> Option<AnyElement> {
+    use dilla_desktop_ui::components::share_badge::WatchCount;
+    use dilla_desktop_ui::components::tooltip::WithTooltip;
+    if watchers.is_empty() {
+        return None;
+    }
+    let count = watchers.len();
+    let spoken = tf(
+        "callStage.watching.spoken",
+        &[("count", &count.to_string())],
+    );
+    let handle = ui_of(win, cx)
+        .and_then(|u| u.watch_focus(device))
+        .filter(|_| tab);
+    let mut names = Vec::new();
+    let rows =
+        watchers
+            .iter()
+            .take(watching::MAX_ROWS)
+            .enumerate()
+            .map(|(i, user)| {
+                let name = match channel {
+                    Some(c) => name_of(state, Some(c), *user),
+                    None => dm_name_of(state, *user),
+                };
+                let bot = is_bot(state, channel, *user);
+                names.push(name.clone());
+                let row_selector = format!("{prefix}-watchers-row-{i}");
+                div()
+                    .debug_selector(move || row_selector.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(m::CAPTION_GAP))
+                    .py(px(m::WATCHER_ROW_PAD_Y))
+                    .child(
+                        Avatar::new(
+                            ElementId::Name(format!("{prefix}-watcher-{i}").into()),
+                            name.clone(),
+                        )
+                        .size(AvatarSize::Sm)
+                        .picture(crate::screens::avatars::person_picture(
+                            win,
+                            *user,
+                            bot,
+                            FetchPriority::Call,
+                            cx,
+                        ))
+                        .shape(if bot {
+                            AvatarShape::Bot
+                        } else {
+                            AvatarShape::Circle
+                        }),
+                    )
+                    .child(div().min_w_0().overflow_hidden().child(
+                        line(name, text::XS, line_height(text::XS, 1.3), color::FG).ellipsis(),
+                    ))
+            })
+            .collect::<Vec<_>>();
+    let more = (count > watching::MAX_ROWS).then(|| {
+        let more_selector = format!("{prefix}-watchers-more");
+        div()
+            .debug_selector(move || more_selector.clone())
+            .py(px(m::WATCHER_ROW_PAD_Y))
+            .child(line(
+                tf(
+                    "callStage.watching.more",
+                    &[("count", &(count - watching::MAX_ROWS).to_string())],
+                ),
+                text::XS,
+                line_height(text::XS, 1.3),
+                color::FG_2,
+            ))
+    });
+    // The count is no button (it does nothing): a group named "3 watching", its list as its description.
+    let more_said = (count > watching::MAX_ROWS).then(|| {
+        tf(
+            "callStage.watching.more",
+            &[("count", &(count - watching::MAX_ROWS).to_string())],
+        )
+    });
+    let description = names
+        .into_iter()
+        .chain(more_said)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let list = div().flex().flex_col().children(rows).children(more);
+    let pill_id = format!("{prefix}-watching");
+    let focused = ui_of(win, cx).is_some_and(|u| u.watch_focused == Some(device));
+    #[cfg(feature = "test-hooks")]
+    let held_open = ui_of(win, cx).is_some_and(|u| u.sim.watchers_open == Some(device));
+    #[cfg(not(feature = "test-hooks"))]
+    let held_open = false;
+    let control = div()
+        .id(ElementId::Name(format!("{pill_id}-control").into()))
+        .a11y(Role::Group, spoken)
+        .node_props(move |n| n.set_description(description))
+        .rounded(radius::ROW)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .when_some(handle, |d, h| d.track_focus(&h))
+        .child(WatchCount::new(pill_id.clone(), count, look));
+    let tip = WithTooltip::new(
+        ElementId::Name(format!("{pill_id}-tip").into()),
+        "",
+        &[],
+        control,
+    )
+    .content(list)
+    .priority(priority)
+    .focus(focused)
+    .open(held_open);
+    let at = div().absolute().right(px(inset));
+    let at = if top {
+        at.top(px(inset))
+    } else {
+        at.bottom(px(inset))
+    };
+    Some(at.child(tip).into_any_element())
 }
 
 /// A stage tile's video, filling the tile inside its `edge` (a border of 1 or 2px). It carries the tile's rounded corners
@@ -5661,6 +6318,35 @@ fn dm_video(image: Arc<RenderImage>) -> dilla_desktop_ui::picture::RoundedPictur
         gpui::Pixels::ZERO,
         gpui::ObjectFit::Contain,
     )
+}
+
+/// The quality badge of the screen share whose tile is `key` in `window` (share quality badge Task 1): the own share's
+/// preview reads its chosen setting only, a remote share what this window receives of it. `None` for a camera, a
+/// stream with no frame yet, or no call.
+pub fn share_badge(window: WindowId, key: &StreamKey, cx: &App) -> Option<frames::ShareBadge> {
+    let ui = ui_of(window, cx)?;
+    if key.kind != ShareKind::Screen {
+        return None;
+    }
+    #[cfg(feature = "test-hooks")]
+    if let Some(held) = ui.sim.badges.get(key) {
+        return Some(*held);
+    }
+    let feed = ui.feed()?;
+    if own_device(&ui.state).is_some_and(|d| d.hex() == key.device) {
+        return feed.own_badge();
+    }
+    feed.badge(key)
+}
+
+/// A counter that moves when any of `window`'s share badges changes (once a second at most for the live values, never
+/// per frame): await `changed()` and read [`share_badge`] again. It belongs to the window's current media session, so
+/// a new session (a new call) needs a new subscription.
+pub fn share_badge_changes(
+    window: WindowId,
+    cx: &App,
+) -> Option<tokio::sync::watch::Receiver<u64>> {
+    Some(ui_of(window, cx)?.feed()?.badge_changes())
 }
 
 /// The DM call box's controls (CallControls without the call bar's words): mute, deafen, camera, share, then leave set
@@ -6136,6 +6822,24 @@ fn bar_control(
     wide: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    tracked_box(
+        id,
+        bar_button(id, glyph, word, keycap, tint, toggle, wide)
+            .tab_index(0)
+            .on_click(on_click),
+    )
+}
+
+/// [`bar_control`]'s button, without its Tab stop and its press.
+fn bar_button(
+    id: &'static str,
+    glyph: IconName,
+    word: &str,
+    keycap: Option<&'static str>,
+    tint: Tint,
+    toggle: Option<(bool, bool)>,
+    wide: bool,
+) -> gpui::Stateful<Div> {
     let (fg, bg, edge) = match tint {
         Tint::Idle => (color::FG, color::SURFACE_TILE, Some(color::HAIRLINE_2)),
         Tint::Danger => (
@@ -6149,10 +6853,9 @@ fn bar_control(
     let leave = tint == Tint::Leave;
     let words = wide || leave;
     let opening = toggle.is_some_and(|(_, opening)| opening);
-    let button = div()
+    div()
         .id(id)
         .a11y(Role::Button, word.to_owned())
-        .tab_index(0)
         .flex_none()
         .h(px(m::BAR_BUTTON_H))
         .min_w(px(m::BAR_BUTTON_MIN_W))
@@ -6209,20 +6912,13 @@ fn bar_control(
                 },
             )))
         })
-        .on_click(on_click);
-    tracked_box(id, button)
 }
 
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
 /// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
-/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). The share
-/// control's bounds go to `share_anchor` as it is drawn: the share panel hangs from them ([`share_menu`]).
-fn call_bar(
-    state: &AppState,
-    channel: &Channel,
-    wide: bool,
-    share_anchor: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-) -> AnyElement {
+/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). `share` is the Share
+/// control ([`share_control`]).
+fn call_bar(state: &AppState, channel: &Channel, wide: bool, share: AnyElement) -> AnyElement {
     let v = &state.voice;
     let muted = v.self_mute || v.self_deaf;
     // Task 14: a moderator's server mute or deafen locks the microphone or the speaker: the button says so, in place of
@@ -6269,97 +6965,6 @@ fn call_bar(
             )
             .ellipsis(),
         );
-    let sharing = v.share.screen;
-    let share = div()
-        .debug_selector(|| "voice-share-anchor".to_owned())
-        .relative()
-        .flex()
-        .items_center()
-        .child(
-            gpui::canvas(
-                move |b, window, _| {
-                    // Review m2: the control changed (the chevron came with a share going live in the same frame as the
-                    // panel opening): the next frame hangs the panel from where the control is now.
-                    if share_anchor.replace(Some(b)) != Some(b) {
-                        window.request_animation_frame();
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child(bar_control(
-            "voice-share",
-            IconName::MonitorUp,
-            t(if sharing {
-                "callStage.bar.stopShare"
-            } else {
-                "callStage.bar.share"
-            }),
-            None,
-            if sharing { Tint::Accent } else { Tint::Idle },
-            None,
-            wide,
-            move |_, window, cx| {
-                // CallControls.tsx: before a share Share opens the picker; while sharing it stops the share.
-                let w = wid(window);
-                if sharing {
-                    toggle_share(ShareKind::Screen, window, cx);
-                } else if ui_of(w, cx).is_some() {
-                    let ui = ui_mut(w, cx);
-                    ui.share_menu = !ui.share_menu;
-                    window.refresh();
-                }
-            },
-        ))
-        .when(sharing, |d| {
-            d.child(tracked_box(
-                "voice-share-quality",
-                div()
-                    .id("voice-share-quality-b")
-                    .a11y(Role::Button, t("callStage.share.quality"))
-                    .tab_index(0)
-                    .w(px(m::QUALITY_W))
-                    .h(px(m::BAR_BUTTON_H))
-                    .ml(px(m::QUALITY_SEAM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(color::ACCENT)
-                    .border_1()
-                    .border_color(color::ACCENT)
-                    .rounded_r(radius::SEG)
-                    .relative()
-                    // The left edge is the 0.25 ink seam (`border-left-color: var(--accent-split)`).
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(m::SEAM))
-                            .bg(color::ACCENT_SPLIT),
-                    )
-                    .cursor_pointer()
-                    .focus_visible(|s| s.shadow(focus_ring()))
-                    .child(
-                        Icon::new(IconName::ChevronUp)
-                            .size(px(m::QUALITY_GLYPH))
-                            .color(color::ACCENT_INK),
-                    )
-                    .on_click(|_, window, cx| {
-                        let w = wid(window);
-                        if ui_of(w, cx).is_some() {
-                            let ui = ui_mut(w, cx);
-                            ui.share_menu = !ui.share_menu;
-                            window.refresh();
-                        }
-                    }),
-            ))
-        });
     div()
         .id("voice-call-bar")
         .landmark(Role::Region, t("voice.controls.region"))
@@ -6443,176 +7048,269 @@ fn call_bar(
         .into_any_element()
 }
 
+/// The call bar's Share control (share flow, 2026-12-16; share-stop.html). Before a share: Share, which opens the share
+/// dialog. While sharing, two parts on `--accent`: the label "Sharing {name}", which under the pointer or with keyboard
+/// focus turns `--danger` and reads "Stop sharing" (over [`motion::PRESS`], keeping its width so nothing in the bar
+/// moves) and stops the share in one press, its name and tooltip always "Stop sharing {name}"; and the arrow, which
+/// opens "Your share" and reports pressed while it is open. The control's bounds go to `share_anchor` as it is drawn:
+/// "Your share" hangs from them.
+///
+/// [`motion::PRESS`]: dilla_desktop_ui::tokens::motion::PRESS
+fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    if ui_of(w, cx).is_some_and(|u| u.share_bar_focus.is_none()) {
+        let handles = (
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        );
+        ui_mut(w, cx).share_bar_focus = Some(handles);
+    }
+    let Some(ui) = ui_of(w, cx) else {
+        return div().into_any_element();
+    };
+    let Some((label_focus, arrow_focus)) = ui.share_bar_focus.clone() else {
+        return div().into_any_element();
+    };
+    let sharing = ui.state.voice.share.screen;
+    let share_anchor = ui.share_anchor.clone();
+    let open = ui.your_share == Some(YourShareAt::Bar);
+    // `:hover` or `:focus-visible`: the pointer, or the keyboard's focus (a press's focus is not a keyboard's).
+    let stop = sharing
+        && (ui.share_hover || (label_focus.is_focused(window) && window.last_input_was_keyboard()));
+    let name = your_share::share_name_of(ui);
+    let was_red = ui.share_was_red;
+    if stop && !was_red {
+        ui_mut(w, cx).share_was_red = true;
+    }
+    let label = if sharing {
+        share_label(&name, (stop, was_red), wide, &label_focus, cx)
+    } else {
+        tracked_box(
+            "voice-share",
+            bar_button(
+                "voice-share",
+                IconName::MonitorUp,
+                t("callStage.bar.share"),
+                None,
+                Tint::Idle,
+                None,
+                wide,
+            )
+            .track_focus(&label_focus)
+            .on_click(|_, window, cx| press_bar_share(window, cx)),
+        )
+        .into_any_element()
+    };
+    div()
+        .debug_selector(|| "voice-share-anchor".to_owned())
+        .relative()
+        .flex()
+        .items_center()
+        .child(
+            gpui::canvas(
+                move |b, window, _| {
+                    // Review m2: the control changed (the arrow came with a share going live in the same frame as the
+                    // popover opening): the next frame hangs the popover from where the control is now.
+                    if share_anchor.replace(Some(b)) != Some(b) {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .child(label)
+        .when(sharing, |d| {
+            d.child(tracked_box(
+                "voice-share-quality",
+                div()
+                    .relative()
+                    .flex_none()
+                    .ml(px(m::QUALITY_SEAM))
+                    // Pressed while "Your share" is open: share-stop.html's ring, drawn as the CSS shadows are. A spread
+                    // shadow's corners grow with it (the arrow's square left corners stay square, its 6px right ones are
+                    // 8px at the gap and 9.5px at the edge), where GPUI's keep the element's own radius; so the ring is
+                    // two boxes behind the arrow, over the label's edge as the web's shadow is.
+                    .when(open, |d| {
+                        let layer = |inset: f32, fill: gpui::Hsla| {
+                            div()
+                                .absolute()
+                                .top(px(-inset))
+                                .left(px(-inset))
+                                .w(px(m::QUALITY_W + 2.0 * inset))
+                                .h(px(m::BAR_BUTTON_H + 2.0 * inset))
+                                .rounded_r(radius::MD + px(inset))
+                                .bg(fill)
+                        };
+                        d.child(layer(m::RING_EDGE, color::ACCENT_2))
+                            .child(layer(m::RING_GAP, color::BG_2))
+                    })
+                    .child(
+                        div()
+                            .id("voice-share-quality-b")
+                            .a11y(Role::Button, t("callStage.share.yours"))
+                            .toggled(open)
+                            .track_focus(&arrow_focus)
+                            .relative()
+                            .w(px(m::QUALITY_W))
+                            .h(px(m::BAR_BUTTON_H))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(color::ACCENT)
+                            .rounded_r(radius::MD)
+                            .cursor_pointer()
+                            .focus_visible(|s| s.shadow(focus_ring()))
+                            .child(
+                                Icon::new(IconName::ChevronUp)
+                                    .size(px(m::QUALITY_GLYPH))
+                                    .color(color::ACCENT_INK),
+                            )
+                            .on_click(|_, window, cx| {
+                                // The arrow's press is its own: it never reaches the label beside it.
+                                cx.stop_propagation();
+                                toggle_your_share(YourShareAt::Bar, window, cx);
+                            }),
+                    ),
+            ))
+        })
+        .into_any_element()
+}
+
+/// The live share's label part: "Sharing {name}" on `--accent`, or "Stop sharing" on `--danger` while `stop`. Both are
+/// laid out, so the part keeps the width of the wider; the one showing fades in over `motion::PRESS`.
+fn share_label(
+    name: &str,
+    (stop, was_red): (bool, bool),
+    wide: bool,
+    focus: &FocusHandle,
+    cx: &App,
+) -> AnyElement {
+    use dilla_desktop_ui::motion::transition_in;
+    use dilla_desktop_ui::tokens::motion;
+    let stop_name = tf("callStage.share.stopName", &[("name", name)]);
+    let words = |glyph: IconName, word: String, fg: gpui::Hsla| {
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap(px(m::BAR_BUTTON_GAP))
+            .child(
+                div()
+                    .flex_none()
+                    .child(Icon::new(glyph).size(px(m::BAR_GLYPH)).color(fg)),
+            )
+            .when(wide, |d| {
+                d.child(
+                    line(
+                        word,
+                        text::BTN,
+                        dilla_desktop_ui::text::root_line_height(text::BTN),
+                        fg,
+                    )
+                    .weight(font::WEIGHT_LABEL)
+                    .ellipsis(),
+                )
+            })
+    };
+    let sharing = words(
+        IconName::MonitorUp,
+        tf("callStage.share.sharingName", &[("name", name)]),
+        color::ACCENT_INK,
+    )
+    .debug_selector(|| "voice-share-sharing".to_owned());
+    let sharing = if stop {
+        sharing.opacity(0.0).into_any_element()
+    } else {
+        transition_in(sharing, "voice-share-sharing-in", motion::PRESS, cx)
+    };
+    let w_min = if wide {
+        m::SHARE_LABEL_MIN_W
+    } else {
+        m::BAR_BUTTON_MIN_W
+    };
+    // `.stopb { transition: background 120ms, color 120ms }`: "Stop sharing" on `--danger` lies over the label and
+    // fades in; going back, it fades out (once it was shown: a label that never was red does not flash red).
+    let danger = |selector: Option<&'static str>| {
+        div()
+            .when_some(selector, |d, s| d.debug_selector(move || s.to_owned()))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded_l(radius::MD)
+            .bg(color::DANGER)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(words(
+                IconName::X,
+                t("callStage.bar.stopShare").to_owned(),
+                color::DANGER_INK,
+            ))
+    };
+    let red = if stop {
+        Some(transition_in(
+            danger(Some("voice-share-stop")),
+            "voice-share-stop-in",
+            motion::PRESS,
+            cx,
+        ))
+    } else {
+        was_red.then(|| {
+            dilla_desktop_ui::motion::transition_out(
+                danger(None),
+                "voice-share-stop-out",
+                motion::PRESS,
+                cx,
+            )
+        })
+    };
+    let part = div()
+        .id("voice-share")
+        .a11y(Role::Button, stop_name.clone())
+        .track_focus(focus)
+        .relative()
+        .flex_none()
+        .h(px(m::BAR_BUTTON_H))
+        .min_w(px(w_min))
+        .max_w(px(m::SHARE_LABEL_MAX_W))
+        .px(px(m::BAR_BUTTON_PAD_X))
+        .flex()
+        .items_center()
+        .justify_center()
+        // share-stop.html: `border-radius: 6px 0 0 6px`, the arrow's corners close the control.
+        .rounded_l(radius::MD)
+        .bg(color::ACCENT)
+        .cursor_pointer()
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_hover(move |on, window, cx| {
+            let id = wid(window);
+            if ui_of(id, cx).is_some_and(|u| u.share_hover != *on) {
+                ui_mut(id, cx).share_hover = *on;
+                window.refresh();
+            }
+        })
+        .on_click(|_, window, cx| press_bar_share(window, cx))
+        .child(sharing)
+        .children(red);
+    // share-stop.html frame 2: the tooltip sits above the control, centred (GPUI's own tooltip hangs from the pointer,
+    // over the bar at the window's foot).
+    let part = dilla_desktop_ui::components::tooltip::WithTooltip::new(
+        "voice-share-tip",
+        stop_name,
+        &[],
+        part,
+    );
+    tracked_box("voice-share", part).into_any_element()
+}
+
 use dilla_desktop_ui::popover::{
     POPOVER_EDGE as SHARE_PANEL_EDGE, corner_above_right as share_panel_corner,
 };
-
-/// Whether the share panel opens by itself now: the share the system portal's dialog was opened for (`asked`, its
-/// share number) went live (`was` to `now`) and is still the current one (`seq`). Dilla's own picker asks nothing.
-pub(crate) fn panel_after_pick(was: bool, now: bool, asked: Option<u64>, seq: u64) -> bool {
-    !was && now && asked == Some(seq)
-}
-
-/// The stream-quality menu (SharePicker's options on a desktop: resolution and frame rate, with the upload estimate;
-/// no surface choice, share-options.ts `shareSupport` with `desktop`). Before a share its button goes live; while
-/// sharing a change applies to the running share. It hangs from the Share control ([`share_panel_corner`]).
-///
-/// The sound row is in the live panel only (KDE share picker plan): Dilla's picker brings a shared window's sound by
-/// itself (D21), so nothing is asked before the pick, and after the portal's pick the panel opens again with the row.
-fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
-    if !ui.share_menu {
-        return None;
-    }
-    let o = ui.share_options;
-    let sharing = ui.state.voice.share.screen;
-    let (mbps, heavy) = o.estimate(None);
-    let estimate = tf(
-        if heavy {
-            "callStage.share.estimateHeavy"
-        } else {
-            "callStage.share.estimate"
-        },
-        &[("mbps", &mbps)],
-    );
-    let resolutions: Vec<(&str, &str)> = ShareResolution::ALL
-        .iter()
-        .map(|r| {
-            (
-                r.name(),
-                if *r == ShareResolution::Source {
-                    t("callStage.share.source")
-                } else {
-                    r.name()
-                },
-            )
-        })
-        .collect();
-    let pick = move |next: ShareOptions, window: &mut Window, cx: &mut App| {
-        let w = wid(window);
-        if ui_of(w, cx).is_none() {
-            return;
-        }
-        // SharePicker.tsx: a choice is the draft; Go live starts the share at it, Apply (while sharing) sends it to the
-        // running share.
-        ui_mut(w, cx).share_options = next;
-        window.refresh();
-    };
-    let label = |key: &'static str| line(t(key), text::XS, 14.0, color::FG_2);
-    let panel = div()
-        .id("voice-share-menu")
-        .debug_selector(|| "voice-share-menu".to_owned())
-        .occlude()
-        .w(px(m::MENU_W))
-        .p(px(m::MENU_PAD))
-        .flex()
-        .flex_col()
-        .gap(px(m::MENU_GAP))
-        .bg(color::SURFACE_2)
-        .border_1()
-        .border_color(color::LINE_STRONG)
-        .rounded(radius::MENU)
-        .child(
-            line(
-                t(if sharing {
-                    "callStage.share.titleSharing"
-                } else {
-                    "callStage.share.title"
-                }),
-                text::UI,
-                line_height(text::UI, 1.3),
-                color::FG,
-            )
-            .weight(font::WEIGHT_LABEL),
-        )
-        .child(label("callStage.share.resolution"))
-        .child(
-            dilla_desktop_ui::components::segmented::Segmented::new(
-                "voice-share-resolution",
-                &resolutions,
-                o.resolution.name(),
-            )
-            .on_change(move |v, window, cx| {
-                if let Some(resolution) = ShareResolution::from_name(v) {
-                    pick(ShareOptions { resolution, ..o }, window, cx);
-                }
-            }),
-        )
-        .child(label("callStage.share.frameRate"))
-        .child(
-            dilla_desktop_ui::components::segmented::Segmented::new(
-                "voice-share-fps",
-                &[("15", "15"), ("30", "30"), ("60", "60")],
-                o.fps.to_string(),
-            )
-            .on_change(move |v, window, cx| {
-                if let Ok(fps) = v.parse() {
-                    pick(ShareOptions { fps, ..o }, window, cx);
-                }
-            }),
-        )
-        .when(sharing, |d| {
-            d.when_some(sound_row(ui), |d, row| d.child(row))
-        })
-        .child(line(
-            estimate,
-            text::XS,
-            14.0,
-            if heavy { color::WARN } else { color::FG_3 },
-        ))
-        .child(tracked_box(
-            "voice-share-go",
-            dilla_desktop_ui::components::Button::new(
-                "voice-share-go-b",
-                t(if sharing {
-                    "callStage.share.apply"
-                } else {
-                    "callStage.share.go"
-                }),
-            )
-            .on_click(move |_, window, cx| {
-                let w = wid(window);
-                let Some(ui) = ui_of(w, cx) else { return };
-                let (options, session) = (ui.share_options, ui.session.clone());
-                let call = ui.state.voice.call.call_id;
-                ui_mut(w, cx).share_menu = false;
-                if sharing {
-                    // Apply: the running share goes on at the new quality, from the same source.
-                    if let (Some(s), Some(call)) = (session, call) {
-                        s.quality(options, call);
-                    }
-                    window.refresh();
-                } else {
-                    toggle_share(ShareKind::Screen, window, cx);
-                }
-            }),
-        ));
-    let Some(control) = ui.share_anchor.get() else {
-        // The Share control was not drawn yet: over the controls' middle until the next draw finds it.
-        return Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(m::MENU_BOTTOM))
-                .flex()
-                .justify_center()
-                .child(panel)
-                .into_any_element(),
-        );
-    };
-    let corner = share_panel_corner(control, viewport_w, px(m::MENU_W));
-    Some(
-        deferred(
-            anchored()
-                .anchor(gpui::Anchor::BottomRight)
-                .position(corner)
-                .snap_to_window_with_margin(px(SHARE_PANEL_EDGE))
-                .child(panel),
-        )
-        .with_priority(1)
-        .into_any_element(),
-    )
-}
 
 /// Tests: [`own_sound_hint`], what `window`'s own share tile says of its sound.
 #[cfg(feature = "test-hooks")]
@@ -6733,8 +7431,9 @@ fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement>
 /// first (to their ellipsis) and "Your screen" gives way only after them.
 const HINT_WORDS_SHRINK: f32 = 1000.0;
 
-/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens the application
-/// chooser (and nothing under it: the tile's own press focuses it).
+/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens "Your share" (share
+/// flow: its sound pills), which gives the focus back here when it closes (and nothing under it: the tile's own press
+/// focuses it).
 fn add_sound_button(
     id: &'static str,
     focus: &FocusHandle,
@@ -6751,112 +7450,33 @@ fn add_sound_button(
             .rounded(radius::SM)
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
-            .on_click(|_, window, cx| {
-                cx.stop_propagation();
-                crate::screens::share_picker::apps::open(window, cx);
-                window.refresh();
+            .on_click({
+                let back = focus.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    open_your_share(YourShareAt::Bar, Some(back.clone()), window, cx);
+                }
             })
+            .relative()
+            .child(
+                gpui::canvas(
+                    |b, window, cx| {
+                        let w = wid(window);
+                        if ui_of(w, cx).is_some() {
+                            ui_mut(w, cx).add_sound_at = Some(b);
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(
                 line(t("callStage.share.addSound"), size, line_h, color::ACCENT)
                     .weight(font::WEIGHT_LABEL),
             ),
-    )
-}
-
-/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
-/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
-/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+); #37:
-/// a live share without sound says "Sharing without sound" with Add sound there, and elsewhere only the "can't" line.
-fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
-    let supported = crate::screens::share_picker::apps::available_now();
-    let sharing = ui.state.voice.share.screen;
-    let shown = shown_sound(ui);
-    // #37: a live share that sends no sound says so here too.
-    let hint = sound_hint(supported, sharing, shown.as_ref());
-    if !supported {
-        // No application audio here: only the line, with no action.
-        return hint.map(|_| {
-            div()
-                .debug_selector(|| "voice-share-sound".to_owned())
-                .child(line(
-                    t("callStage.share.soundUnsupported"),
-                    text::META,
-                    line_height(text::META, 1.35),
-                    color::WARN,
-                ))
-                .into_any_element()
-        });
-    }
-    let on = shown.is_some();
-    let (note, note_color) = match (&shown, hint) {
-        (Some(app), _) => (
-            tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
-            color::FG_3,
-        ),
-        (None, Some(_)) => (t("callStage.share.noSound").to_owned(), color::WARN),
-        (None, None) => (t("callStage.share.audioAppNote").to_owned(), color::FG_3),
-    };
-    let note = div()
-        .flex()
-        .items_center()
-        .gap(px(AUDIO_APP_GAP))
-        .child(line(
-            note,
-            text::META,
-            line_height(text::META, 1.35),
-            note_color,
-        ))
-        .when_some(
-            ui.add_sound_focus
-                .as_ref()
-                .filter(|_| hint == Some(SoundHint::AddSound)),
-            |d, (_, focus)| {
-                d.child(add_sound_button(
-                    "voice-share-add-sound",
-                    focus,
-                    text::META,
-                    line_height(text::META, 1.35),
-                ))
-            },
-        );
-    Some(
-        div()
-            .debug_selector(|| "voice-share-sound".to_owned())
-            .flex()
-            .items_center()
-            .gap(px(AUDIO_APP_GAP))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(line(
-                        t("callStage.share.audioApp"),
-                        text::UI,
-                        line_height(text::UI, 1.35),
-                        color::FG,
-                    ))
-                    .child(note),
-            )
-            .child(
-                dilla_desktop_ui::components::toggle::Toggle::new(
-                    "voice-share-audio",
-                    t("callStage.share.audioApp"),
-                    on,
-                )
-                .show_label(false)
-                .on_change(|next, window, cx| {
-                    let w = wid(window);
-                    if next {
-                        crate::screens::share_picker::apps::open(window, cx);
-                    } else {
-                        set_share_app(w, None, cx);
-                    }
-                    window.refresh();
-                }),
-            )
-            .into_any_element(),
     )
 }
 
@@ -6871,14 +7491,6 @@ fn screen_sound_of(window: WindowId, cx: &App) -> std::collections::BTreeSet<Str
 /// VoiceView.tsx `remoteScreen: { screenAudio }`: another device's screen tile whose share carries no sound.
 pub fn silent(state: &AppState, k: &TileKey, sound: &std::collections::BTreeSet<String>) -> bool {
     k.screen && Some(k.device) != state.account.device_id && !sound.contains(&k.device.hex())
-}
-
-/// The tile stats (tile-stats.ts `frameStat`): the stream's height and its frame rate over the last second.
-pub fn frame_stat(height: u32, fps: u32) -> String {
-    tf(
-        "callStage.stat.frame",
-        &[("height", &height.to_string()), ("fps", &fps.to_string())],
-    )
 }
 
 #[allow(
@@ -6993,21 +7605,6 @@ mod tests {
         assert_eq!(got, dilla_desktop_ui::tokens::radius::MD, "DM");
     }
 
-    /// The portal's order (KDE share picker plan, Task 2): the panel before a share asks no sound question; once the
-    /// system dialog's pick is live, the panel opens by itself, once, for the share it was asked for only.
-    #[test]
-    fn the_panel_opens_after_the_portal_s_pick() {
-        use super::panel_after_pick as after;
-        assert!(after(false, true, Some(4), 4), "the asked share went live");
-        assert!(!after(false, true, None, 4), "own picker: nothing asked");
-        assert!(!after(false, true, Some(3), 4), "an older share's ask");
-        assert!(!after(true, true, Some(4), 4), "it was live already");
-        assert!(
-            !after(false, false, Some(4), 4),
-            "not live (yet, or cancelled)"
-        );
-    }
-
     /// Final review I1: a frame's bytes are already BGRA (dilla-media converts to libyuv's ARGB), so the stage passes
     /// them through as they are; only the own camera is mirrored, pixel by pixel, never channel-swapped. Synthetic
     /// two-pixel rows only.
@@ -7020,34 +7617,12 @@ mod tests {
             frames: 1,
             stream_height: 1,
         };
-        assert_eq!(super::bgra_of(frame(), false), vec![1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(super::bgra_of(frame(), true), vec![5, 6, 7, 8, 1, 2, 3, 4]);
-        // Nobody else holds the bytes: taken over, not copied.
-        let only = frame();
-        let at = only.bgra.as_ptr();
-        let taken = super::bgra_of(only, false);
-        assert_eq!(taken.as_ptr(), at, "the very bytes");
-    }
-
-    /// Self-view review m5: a stream's counter that starts again (a quality change gives the share a new sent counter)
-    /// keeps the last measured rate until a new one is measured, never "0 fps" for a second.
-    #[test]
-    fn a_rate_is_kept_while_its_counter_starts_again() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let s = Duration::from_secs(1);
-        let mut rate = (t0, 0, 0);
-        super::measure_rate(&mut rate, 15, t0 + s);
-        assert_eq!(rate.2, 15);
-        // The counter went back (a new share counter): the rate stays, measured afresh from here.
-        super::measure_rate(&mut rate, 2, t0 + s + Duration::from_millis(100));
-        assert_eq!(rate.2, 15, "kept while the new counter is measured");
-        super::measure_rate(&mut rate, 7, t0 + s + Duration::from_millis(600));
-        assert_eq!(rate.2, 15, "less than a second measured");
-        super::measure_rate(&mut rate, 17, t0 + s * 2 + Duration::from_millis(100));
-        assert_eq!(rate.2, 15, "the new counter's own rate");
-        super::measure_rate(&mut rate, 17, t0 + s * 3 + Duration::from_millis(100));
-        assert_eq!(rate.2, 0, "a stream that stopped sending reads 0");
+        let bytes = |mirror: bool| {
+            super::frames::image_of(&frame(), mirror)
+                .and_then(|i| i.as_bytes(0).map(<[u8]>::to_vec))
+        };
+        assert_eq!(bytes(false), Some(vec![1, 2, 3, 4, 5, 6, 7, 8]));
+        assert_eq!(bytes(true), Some(vec![5, 6, 7, 8, 1, 2, 3, 4]));
     }
 
     /// Self-view review m1: a new frame repaints the window only while a stage or DM call box drew video since the
@@ -7135,6 +7710,12 @@ mod tests {
         assert_eq!(Window(a).ended(), Unset);
         assert_eq!(Person(None).ended(), Unset);
         assert_eq!(Person(Some(m)).ended(), Unset);
+        // Jonas 2026-12-16: a whole screen brings every application's sound but Dilla's, and a choice still wins.
+        let all = AppSource::all_but_own();
+        assert_eq!(Unset.found(Some(all.clone())), Window(all.clone()));
+        assert_eq!(Window(all.clone()).app(), Some(&all));
+        assert_eq!(Person(None).found(Some(all.clone())), Person(None));
+        assert_eq!(Window(all).on_share(), Unset);
     }
 
     /// #37: your own live share that sends no sound says so, with Add sound where application audio exists and the
@@ -7719,11 +8300,6 @@ mod tests {
             shows_speaking(&s, ch.id, DeviceId([2; 16])),
         );
         assert_eq!(resumed, running);
-    }
-
-    #[test]
-    fn a_tile_stat_names_height_and_rate() {
-        assert_eq!(frame_stat(720, 30), "720p · 30 fps");
     }
 
     #[test]

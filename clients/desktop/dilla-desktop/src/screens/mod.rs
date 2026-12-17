@@ -5,9 +5,13 @@
 pub mod activity;
 pub mod avatars;
 pub mod channel_list;
+pub mod emoji_images;
 pub mod header;
 pub mod rail;
+#[cfg(feature = "test-hooks")]
+pub mod redraws;
 pub mod shell;
+pub mod shell_parts;
 pub mod titlebar;
 pub mod user_panel;
 // Task 9 (messages).

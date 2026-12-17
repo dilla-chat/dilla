@@ -35,6 +35,15 @@ function avatarRecordEnvelope(): Envelope {
   };
 }
 
+/** Wire 10: a reaction add whose body is one custom emoji token, `<:name:id>`. */
+const CUSTOM_TOKEN = '<:party_blob:0123456789abcdef0123456789abcdef>';
+function customReactionEnvelope(): Envelope {
+  return {
+    v: 1, msgId: fill(16, 0x91), type: EnvelopeType.ReactionAdd, threadId: null, replyTo: fill(16, 0x92),
+    body: CUSTOM_TOKEN, attachments: [], previews: [], kf: fill(32, 0x96),
+  };
+}
+
 export async function envelopeVectors() {
   const att = await attachmentVectors();
   const cases: Array<{ name: string; envelope: Envelope }> = [
@@ -71,6 +80,8 @@ export async function envelopeVectors() {
       body: 'r'.repeat(16000), attachments: [], previews: [], kf: fill(32, 0x76) } },
     // Wire 9: a DM's avatar record (type 9), an asset envelope op of kind 2 in unpadded base64url.
     { name: 'an avatar record carrying a profile-picture remove', envelope: avatarRecordEnvelope() },
+    // Wire 10: a reaction whose body is one custom emoji token (it folds by the token's id).
+    { name: 'a reaction add of a custom emoji token', envelope: customReactionEnvelope() },
   ];
   const out = [];
   for (const c of cases) {
@@ -118,6 +129,11 @@ export async function envelopeVectors() {
     rejectCase('an avatar record with a reply_to', { ...avatarRecordEnvelope(), replyTo: fill(16, 0x01) }, 'E_ENVELOPE_SHAPE'),
     rejectCase('an avatar record whose body is padded', { ...avatarRecordEnvelope(), body: 'Zg==' }, 'E_ENVELOPE_SHAPE'),
     rejectCase('an avatar record body one byte over 1024', { ...avatarRecordEnvelope(), body: 'A'.repeat(1025) }),
+    // Wire 10: a reaction body is a Unicode emoji of 1 to 32 bytes or one token of at most 68.
+    rejectCase('a reaction body of 69 bytes', { ...customReactionEnvelope(), body: `<:${'n'.repeat(33)}:0123456789abcdef0123456789abcdef>` }),
+    rejectCase('a reaction token with upper-case hex', { ...customReactionEnvelope(), body: '<:party_blob:0123456789ABCDEF0123456789abcdef>' }, 'E_ENVELOPE_SHAPE'),
+    rejectCase('a reaction token with a one-byte name', { ...customReactionEnvelope(), body: '<:p:0123456789abcdef0123456789abcdef>' }, 'E_ENVELOPE_SHAPE'),
+    rejectCase('a reaction with an empty body', { ...customReactionEnvelope(), body: '' }, 'E_ENVELOPE_SHAPE'),
   ];
   // 04 § Envelope limits, the sender rule: [sender_kind, type, body_len, accepted]. A type-0 body
   // over 4000 bytes is accepted only from a Bot (kind 1), up to 16000; an edit stays at 4000.

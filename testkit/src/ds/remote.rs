@@ -29,9 +29,9 @@ use super::{
 
 /// The gateway subprotocol `internal/gateway.Handler` negotiates.
 const SUBPROTOCOL: &str = "dilla.v1";
-/// The one wire version this client identifies with (wire 9, the only wire the instance offers;
+/// The one wire version this client identifies with (wire 10, the only wire the instance offers;
 /// human upload and media shapes are unchanged since wire 2).
-const WIRE_VERSION: u64 = 9;
+const WIRE_VERSION: u64 = 10;
 /// How long a pump waits on an empty socket before it returns. Short, because `drain` is called
 /// once per scenario step and the harness runs every step against loopback.
 const PUMP_WAIT: Duration = Duration::from_millis(50);

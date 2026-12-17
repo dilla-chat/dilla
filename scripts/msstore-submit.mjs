@@ -15,7 +15,8 @@
 //   4. PUT  .../submissions/<id>                                every existing package PendingDelete, plus
 //      {fileName: "dilla-<v>-win-x64.msix", fileStatus: "PendingUpload"}; refused when the Store already has a package
 //      at or above this release's Store version (store-identity.mjs storeVersion, the MSIX's own Identity Version)
-//   5. PUT  <fileUploadUrl>                                     a zip with that one file, x-ms-blob-type: BlockBlob
+//   5. PUT  <fileUploadUrl>                                     a zip with that one file, x-ms-blob-type: BlockBlob; a
+//      failure in 4 or 5 (or the checks before them) DELETEs the new draft (its answer ignored), then fails the job
 //   6. POST .../submissions/<id>/commit                          then GET .../status every 30 s until it leaves
 //      committing (CommitStarted, PendingCommit or None; at most 30 minutes); CommitFailed, any other *Failed status or
 //      Canceled, an unknown status or the bound is a red job (store-submit is continue-on-error, so the run stays green)
@@ -45,9 +46,10 @@ const UPLOAD_TIMEOUT_MS = 20 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /**
  * The script's worst case, which desktop-sign.yml's store-submit timeout-minutes must exceed with margin (pinned by
- * msstore-submit.test.mjs): at most 10 requests before the commit, the upload, and every poll's sleep plus its request.
+ * msstore-submit.test.mjs): at most 11 requests before the commit (the last a draft's delete after a failure), the
+ * upload, and every poll's sleep plus its request.
  */
-export const WORST_CASE_MS = 10 * REQUEST_TIMEOUT_MS + UPLOAD_TIMEOUT_MS + REQUEST_TIMEOUT_MS + POLL_LIMIT * (POLL_INTERVAL_MS + REQUEST_TIMEOUT_MS);
+export const WORST_CASE_MS = 11 * REQUEST_TIMEOUT_MS + UPLOAD_TIMEOUT_MS + REQUEST_TIMEOUT_MS + POLL_LIMIT * (POLL_INTERVAL_MS + REQUEST_TIMEOUT_MS);
 /**
  * Partner Center's submission statuses (Microsoft's documented list) after the commit: still committing (poll on),
  * failed, or past the commit (submitted). Anything else is refused as unknown.
@@ -181,34 +183,43 @@ export async function submit({ env, msix, fetch, sleep = sleepFor, out = default
 
   const created = await call(token, fetch, 'create the submission', 'POST', `${app}/submissions`, { ok: [200, 201] });
   const id = idOf(created.id, 'new submission', out);
-  const uploadUrl = created.fileUploadUrl;
-  let upload;
-  try { upload = new URL(uploadUrl); } catch { /* refused below */ }
-  if (typeof uploadUrl !== 'string' || !upload || upload.protocol !== 'https:' || !BLOB_HOST.test(upload.hostname) || upload.username || upload.password) {
-    throw new Error('Store API: the new submission has no fileUploadUrl on Azure blob storage (https)');
-  }
-  mask(uploadUrl, out);
-  if (!Array.isArray(created.applicationPackages) || !created.applicationPackages.every(isObject)) throw new Error('Store API: the new submission\'s applicationPackages is not a list of packages');
-  const ours = quad(packageVersion);
-  if (created.applicationPackages.some((p) => typeof p.version === 'string' && quad(p.version) && atOrAbove(quad(p.version), ours))) {
-    throw new Error(`the Store already has a package at or above ${packageVersion}; each submission must be higher than the last`);
-  }
-  const update = {
-    ...created,
-    applicationPackages: [
-      ...created.applicationPackages.map((p) => ({ ...p, fileStatus: 'PendingDelete' })),
-      { fileName, fileStatus: 'PendingUpload' },
-    ],
-  };
-  await call(token, fetch, 'update the submission', 'PUT', `${app}/submissions/${id}`, { ok: [200], body: update });
-
-  let uploaded;
   try {
-    uploaded = await fetch(uploadUrl, { method: 'PUT', headers: { 'x-ms-blob-type': 'BlockBlob', 'Content-Type': 'application/zip' }, body: zipOne(fileName, bytes), signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+    const uploadUrl = created.fileUploadUrl;
+    let upload;
+    try { upload = new URL(uploadUrl); } catch { /* refused below */ }
+    if (typeof uploadUrl !== 'string' || !upload || upload.protocol !== 'https:' || !BLOB_HOST.test(upload.hostname) || upload.username || upload.password) {
+      throw new Error('Store API: the new submission has no fileUploadUrl on Azure blob storage (https)');
+    }
+    mask(uploadUrl, out);
+    if (!Array.isArray(created.applicationPackages) || !created.applicationPackages.every(isObject)) throw new Error('Store API: the new submission\'s applicationPackages is not a list of packages');
+    const ours = quad(packageVersion);
+    if (created.applicationPackages.some((p) => typeof p.version === 'string' && quad(p.version) && atOrAbove(quad(p.version), ours))) {
+      throw new Error(`the Store already has a package at or above ${packageVersion}; each submission must be higher than the last`);
+    }
+    const update = {
+      ...created,
+      applicationPackages: [
+        ...created.applicationPackages.map((p) => ({ ...p, fileStatus: 'PendingDelete' })),
+        { fileName, fileStatus: 'PendingUpload' },
+      ],
+    };
+    await call(token, fetch, 'update the submission', 'PUT', `${app}/submissions/${id}`, { ok: [200], body: update });
+
+    let uploaded;
+    try {
+      uploaded = await fetch(uploadUrl, { method: 'PUT', headers: { 'x-ms-blob-type': 'BlockBlob', 'Content-Type': 'application/zip' }, body: zipOne(fileName, bytes), signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+    } catch (error) {
+      throw new Error(`package upload failed (network error${error?.name === 'TimeoutError' ? ' timeout' : ''})`);
+    }
+    if (uploaded.status !== 201) throw new Error(`package upload failed (status ${uploaded.status})`);
   } catch (error) {
-    throw new Error(`package upload failed (network error${error?.name === 'TimeoutError' ? ' timeout' : ''})`);
+    // The draft would block the next release as a pending submission: delete it, whatever that answers, and report the
+    // failure that stopped this one. A failed commit is left alone: it may already be committing.
+    try {
+      await storeRequest(token, 'DELETE', `${app}/submissions/${id}`, fetch);
+    } catch { /* the next run deletes a stale PendingCommit draft itself */ }
+    throw error;
   }
-  if (uploaded.status !== 201) throw new Error(`package upload failed (status ${uploaded.status})`);
 
   const commit = await call(token, fetch, 'commit the submission', 'POST', `${app}/submissions/${id}/commit`, { ok: [200, 202] });
   const committed = statusOf(commit, 'commit');

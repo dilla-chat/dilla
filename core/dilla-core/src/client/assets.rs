@@ -3,8 +3,8 @@
 //! The core keeps one catalog per community: the records it accepted, with their keys. A record is
 //! accepted only by `accept_record`, which applies every part of receiver rule 2 against two facts
 //! the caller supplies, because the core does no I/O:
-//! - the community's reference list (`asset_refs_ingest`, from `GET …/assets?kind=0`), the
-//!   authority on what a sound may be;
+//! - the community's reference lists (`asset_refs_ingest`, from `GET …/assets?kind=0`, `?kind=1`
+//!   and `?kind=3`), the authority on what a sound, the icon or a custom emoji may be;
 //! - the uploader's signed device-list history (`asset_history_ingest`), when the cached list does
 //!   not settle the add-time key validity.
 //!
@@ -18,10 +18,10 @@ use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_NOT_FOUND, E_CORE_STATE, E
 use super::groups::{STATE_ACTIVE, checked};
 use super::{ClientCore, ClientError, schema, wire};
 use crate::assets::{
-    AAD_ASSET_MLS, ASSET_KIND_AVATAR, ASSET_KIND_ICON, ASSET_KIND_SOUND, AssetError, AssetMeta,
-    AssetOp, AssetRecord, AssetScope, MAX_DURATION_MS, MAX_ICON_BYTES, MAX_SOUND_STORED, SoundMeta,
-    UPLOAD_CLASS_ASSET, check_asset_id, decode_op, derive_asset_id, encode_op, name_key,
-    normalise_name, record_verifies, record_verifies_in, seal_sound,
+    AAD_ASSET_MLS, ASSET_KIND_AVATAR, ASSET_KIND_EMOJI, ASSET_KIND_ICON, ASSET_KIND_SOUND,
+    AssetError, AssetMeta, AssetOp, AssetRecord, AssetScope, MAX_DURATION_MS, MAX_ICON_BYTES,
+    MAX_SOUND_STORED, SoundMeta, UPLOAD_CLASS_ASSET, check_asset_id, decode_op, derive_asset_id,
+    encode_op, name_key, normalise_name, record_verifies, record_verifies_in, seal_sound,
 };
 use crate::cbor::{Encoder, decode_strict};
 use crate::identity::{DeviceList, Kind};
@@ -71,7 +71,7 @@ const WAIT_HISTORY: i64 = 1;
 pub(super) const WAIT_LIST: i64 = 2;
 
 /// The catalog's tables. Additive, with no schema bump: an older client ignores them.
-/// - `app_asset_refs`: the community's reference list as last read (kind 0).
+/// - `app_asset_refs`: the community's reference lists as last read (kinds 0, 1 and 3).
 /// - `app_asset_catalog`: the accepted records, one per `asset_id` and one per `blob_id` (rule 4).
 /// - `app_asset_parked`: records waiting for a reference list or a device-list history.
 /// - `app_asset_outbox`: this device's own records, from `asset_prepare_sound` until confirmed.
@@ -141,10 +141,11 @@ struct Reference {
     kind: u8,
 }
 
-/// The community-authored kinds a reference list and the catalog hold: sounds and the icon.
-/// Profile pictures (kind 2) are user-authored and never enter them (`client::avatars`).
+/// The community-authored kinds a reference list and the catalog hold: sounds, the icon and, from
+/// wire 10, custom emoji. Profile pictures (kind 2) are user-authored and never enter them
+/// (`client::avatars`).
 fn catalog_kind(kind: u8) -> bool {
-    kind == ASSET_KIND_SOUND || kind == ASSET_KIND_ICON
+    kind == ASSET_KIND_SOUND || kind == ASSET_KIND_ICON || kind == ASSET_KIND_EMOJI
 }
 
 fn decode_refs(bytes: &[u8], kind: u8) -> Result<Vec<Reference>, ClientError> {
@@ -894,20 +895,21 @@ fn report(
 }
 
 /// Spec § 4: the catalog holds an accepted entry for every live, confirmed reference of the lists
-/// as last read, sounds and the icon alike (`snapshot::judged_complete` adds that a list read
-/// since the join backs it).
+/// as last read, sounds, the icon and the emoji alike (`snapshot::judged_complete` adds that a list
+/// read since the join backs it).
 pub(super) fn complete(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<bool, StorageError> {
     let missing: i64 = c.query_row(
-        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3) \
+        "SELECT COUNT(*) FROM app_asset_refs r WHERE r.community_id=?1 AND r.kind IN (?2,?3,?4) \
          AND r.confirmed<>0 AND NOT EXISTS (SELECT 1 FROM app_asset_catalog a \
          WHERE a.community_id=r.community_id AND a.blob_id=r.blob_id)",
         params![
             community.as_slice(),
             i64::from(ASSET_KIND_SOUND),
-            i64::from(ASSET_KIND_ICON)
+            i64::from(ASSET_KIND_ICON),
+            i64::from(ASSET_KIND_EMOJI)
         ],
         |r| r.get(0),
     )?;
@@ -994,10 +996,11 @@ fn entry_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<(AssetRecord, [u8; 16
     ))
 }
 
-/// A stored entry's meta: a sound's as it always was read, a server icon's with every rule of the
-/// wire (it passed them on the way in). The catalog never holds another kind.
+/// A stored entry's meta: a sound's as it always was read, a server icon's or a custom emoji's
+/// with every rule of the wire (it passed them on the way in). The catalog never holds another
+/// kind.
 fn decode_meta(kind: u8, size: u64, bytes: &[u8]) -> Option<AssetMeta> {
-    if kind == ASSET_KIND_ICON {
+    if kind == ASSET_KIND_ICON || kind == ASSET_KIND_EMOJI {
         return AssetMeta::decode(kind, size, bytes).ok();
     }
     if kind != ASSET_KIND_SOUND {
@@ -1021,7 +1024,7 @@ const ENTRY_COLUMNS: &str = "a.asset_id,a.kind,a.blob_id,a.key,a.nonce,a.size,a.
 
 /// The catalog of `community` in reference-list order (`created_ts`, then `blob_id`); an entry
 /// whose reference this device has not read yet (its own, just confirmed) comes last.
-fn catalog_entries(
+pub(super) fn catalog_entries(
     c: &rusqlite::Connection,
     community: &[u8; 16],
 ) -> Result<Vec<(AssetRecord, [u8; 16], u64)>, StorageError> {
@@ -1032,6 +1035,25 @@ fn catalog_entries(
     ))?;
     let rows = stmt.query_map([community.as_slice()], entry_record)?;
     rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
+/// The catalog's entry `asset_id` of `community` when it is of `kind`.
+pub(super) fn catalog_entry(
+    c: &rusqlite::Connection,
+    community: &[u8; 16],
+    asset_id: &[u8; 16],
+    kind: u8,
+) -> Result<Option<AssetRecord>, StorageError> {
+    Ok(c.query_row(
+        &format!(
+            "SELECT {ENTRY_COLUMNS} FROM app_asset_catalog a \
+             WHERE a.community_id=?1 AND a.asset_id=?2 AND a.kind=?3"
+        ),
+        params![community.as_slice(), asset_id.as_slice(), i64::from(kind)],
+        entry_record,
+    )
+    .optional()?
+    .map(|(record, _, _)| record))
 }
 
 /// The catalog entry of the community's current icon: `current_icon` over the kind-1 references
@@ -1146,13 +1168,13 @@ impl ClientCore {
     }
 
     /// Stores the community's reference list of `kind` (`GET …/assets?kind=0` for sounds,
-    /// `?kind=1` for the server icon), drops every catalog entry of that kind whose `blob_id` has no
-    /// live, confirmed reference in it (spec rule 3), and re-checks the parked records of that kind
-    /// against it: one whose reference is still missing or unconfirmed is dropped now. The other
-    /// kind's references, entries and parked records are left as they are. Answers
-    /// `[dropped_asset_ids, needs_history_users, complete]`; `complete` needs both kinds' lists read
-    /// since the join, prune or gap. A kind other than 0 or 1 is `E_ASSET_KIND` (profile pictures have
-    /// their own list, `avatar_refs_ingest`).
+    /// `?kind=1` for the server icon, `?kind=3` for custom emoji), drops every catalog entry of that
+    /// kind whose `blob_id` has no live, confirmed reference in it (spec rule 3), and re-checks the
+    /// parked records of that kind against it: one whose reference is still missing or unconfirmed
+    /// is dropped now. The other kinds' references, entries and parked records are left as they
+    /// are. Answers `[dropped_asset_ids, needs_history_users, complete]`; `complete` needs all three
+    /// kinds' lists read since the join, prune or gap. A kind other than 0, 1 or 3 is
+    /// `E_ASSET_KIND` (profile pictures have their own list, `avatar_refs_ingest`).
     pub fn asset_refs_ingest(
         &mut self,
         community: &[u8; 16],
@@ -1468,8 +1490,9 @@ impl ClientCore {
 
     /// Drops this device's catalog entry for `asset_id` and encrypts the remove hint (op 1) into
     /// the community's assets group: `[group_id, upload_body]`. The caller deletes the reference
-    /// first (spec § 3, removing a sound). `kind` is the entry's, 0 for a sound or 1 for the server
-    /// icon; a profile picture's remove is `avatar_send` (`E_ASSET_KIND` here).
+    /// first (spec § 3, removing a sound). `kind` is the entry's: 0 for a sound, 1 for the server
+    /// icon or 3 for a custom emoji; a profile picture's remove is `avatar_send` (`E_ASSET_KIND`
+    /// here).
     pub fn asset_send_remove(
         &mut self,
         community: &[u8; 16],
@@ -1526,7 +1549,7 @@ impl ClientCore {
     /// rule 5).
     pub fn assets_catalog(&self, community: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         let entries = self.read(|c| catalog_entries(c, community))?;
-        // The sound catalog: a picture's entry (wire 9) is not a sound.
+        // The sound catalog: a picture's entry (wire 9) or an emoji's (wire 10) is not a sound.
         let sounds: Vec<_> = entries
             .iter()
             .filter_map(|(r, user, ts)| r.meta.sound().map(|m| (r, m, user, ts)))

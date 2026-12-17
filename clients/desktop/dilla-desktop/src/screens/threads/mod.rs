@@ -80,6 +80,23 @@ fn reply_quote(
     ))
 }
 
+/// [`reply_quote`] of an excerpt the sender's client already cut (a reply's, a thread root's): a spoiler the cut left open
+/// is closed first, so none of its text shows.
+pub(super) fn cut_reply_quote(
+    state: &AppState,
+    channel: Option<ChannelId>,
+    community: Option<CommunityId>,
+    excerpt_text: &str,
+) -> String {
+    excerpt(&super::messages::mentions::cut_preview_text(
+        state,
+        channel,
+        community,
+        excerpt_text,
+        dilla_client::features::notify::CORE_EXCERPT_CHARS,
+    ))
+}
+
 /// One window's part of the area: its shell's view, its thread pane and the original a reply line in it asked for.
 /// Keyed by window, so with two instances open a thread reply typed in one window is never sent through the other's
 /// client or into its thread.
@@ -541,7 +558,7 @@ pub fn reply_chip(
     };
     let author = name_of(&ctx.state, ctx.community, reply.sender_user);
     let text = match state {
-        ReplyState::Ok => reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
+        ReplyState::Ok => cut_reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
         ReplyState::Missing => t("shell.message.replyMissing").to_owned(),
         ReplyState::Deleted => t("shell.message.replyDeleted").to_owned(),
     };
@@ -741,9 +758,26 @@ pub(crate) fn pane_copy_text(
     item: &TimelineItem,
     ctx: &SlotCx,
     thread: Option<MessageId>,
+    revealed: &std::collections::HashSet<u16>,
 ) -> Option<String> {
-    let (kind, body) = view::row_text(item, ctx, thread);
+    // Hidden until revealed (Jonas, 2026-12-17): a copy keeps a spoiler's `||` markers, with its text once this pane
+    // revealed it and the word "spoiler" until then.
+    let (kind, body, _, _) = view::row_text_spoilers(
+        item,
+        ctx,
+        thread,
+        &crate::screens::messages::mentions::SpoilerMode::Copy(revealed),
+    );
     view::copyable(kind, &body).then_some(body)
+}
+
+/// The spoilers of the pane row `item` of `thread` that the pane has revealed.
+pub(crate) fn pane_revealed(
+    thread: Option<MessageId>,
+    item: &TimelineItem,
+    cx: &gpui::App,
+) -> Rc<std::collections::HashSet<u16>> {
+    view::revealed_of(thread, &item.key, cx)
 }
 
 /// The pane row's context menu entries (Decision D11): **Copy text** when the row has text, then the toolbar's own
@@ -762,14 +796,15 @@ pub(crate) fn pane_entries(
         run,
     };
     let mut out = Vec::new();
-    if pane_copy_text(item, ctx, thread).is_some() {
+    if pane_copy_text(item, ctx, thread, &Default::default()).is_some() {
         let (item, ctx) = (item.clone(), ctx.clone());
         out.push(entry(
             actions::COPY_TEXT,
             "messages.menu.copyText",
             false,
             Rc::new(move |window, cx| {
-                if let Some(text) = pane_copy_text(&item, &ctx, thread) {
+                let revealed = pane_revealed(thread, &item, cx);
+                if let Some(text) = pane_copy_text(&item, &ctx, thread, &revealed) {
                     crate::screens::messages::selection::copy_and_announce(text, window, cx);
                 }
             }),
@@ -833,6 +868,34 @@ mod tests {
     use gpui::TestAppContext;
     use std::sync::Arc;
 
+    /// Fix round 1 (I1): a reply's or a thread root's excerpt cut inside a spoiler, and the search snippet the same, show none
+    /// of it; the sender's own cut (names first, then the excerpt) hides it before it is cut.
+    #[test]
+    fn a_cut_excerpt_hides_the_spoilers_start() {
+        use crate::screens::messages::mentions::cut_preview_text;
+        let s = AppState::default();
+        let body = "x".repeat(110) + "||secret||";
+        let cut = excerpt(&body);
+        assert!(cut.contains("sec"));
+        assert!(!cut_reply_quote(&s, None, None, &cut).contains("sec"));
+        let max = dilla_client::features::notify::CORE_EXCERPT_CHARS;
+        assert!(!cut_preview_text(&s, None, None, &cut, max).contains("sec"));
+        let snippet: String = body.chars().take(160).collect();
+        assert!(!cut_preview_text(&s, None, None, &snippet, 160).contains("sec"));
+        assert!(!reply_quote(&s, None, None, &body).contains("sec"));
+        assert_eq!(
+            cut_preview_text(&s, None, None, "a ||b|| c", max),
+            "a spoiler c"
+        );
+        // Not cut (shorter than the cap): a literal `||` stays, on the excerpt, snippet and quote paths.
+        for short in ["run a || b", "`x || y`"] {
+            assert_eq!(excerpt(short), short);
+            assert_eq!(cut_preview_text(&s, None, None, short, max), short);
+            assert_eq!(cut_preview_text(&s, None, None, short, 160), short);
+            assert_eq!(cut_reply_quote(&s, None, None, short), short);
+        }
+    }
+
     /// The reply quote and the reply bar show a mention as a name, an unknown one as "@unknown user".
     #[test]
     fn a_reply_quote_shows_a_mention_as_a_name() {
@@ -856,6 +919,7 @@ mod tests {
     fn item(state: TimelineItemState, body: &str) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "s1".into(),
             state,
             reason: String::new(),
@@ -1002,7 +1066,7 @@ mod tests {
         );
         // Copy text is the row's text; a pending row offers only that.
         assert_eq!(
-            pane_copy_text(&other, &ctx, Some(root)).as_deref(),
+            pane_copy_text(&other, &ctx, Some(root), &Default::default()).as_deref(),
             Some("hello there")
         );
         let pending = item(TimelineItemState::Pending, "on its way");
@@ -1012,18 +1076,38 @@ mod tests {
         );
     }
 
+    /// Final fixes D7 (Jonas, 2026-12-17): the pane's copy of a row takes a hidden spoiler as `||spoiler||` and a revealed
+    /// one as its text with its markers.
+    #[test]
+    fn a_pane_copy_keeps_a_hidden_spoiler_hidden() {
+        let (ctx, _) = channel_ctx(None);
+        let root = Some(MessageId([9; 16]));
+        let row = item(TimelineItemState::Pending, "a ||secret|| b");
+        assert_eq!(
+            pane_copy_text(&row, &ctx, root, &Default::default()).as_deref(),
+            Some("a ||spoiler|| b")
+        );
+        assert_eq!(
+            pane_copy_text(&row, &ctx, root, &std::collections::HashSet::from([0])).as_deref(),
+            Some("a ||secret|| b")
+        );
+    }
+
     #[test]
     fn a_note_row_offers_no_copy_text() {
         let (ctx, _) = channel_ctx(None);
         let root = Some(MessageId([9; 16]));
         for state in [TimelineItemState::Deleted, TimelineItemState::CannotRead] {
             let note = item(state, "");
-            assert_eq!(pane_copy_text(&note, &ctx, root), None);
+            assert_eq!(pane_copy_text(&note, &ctx, root, &Default::default()), None);
             assert!(pane_entries(&note, &ctx, root).is_empty());
         }
         // A stored row with no text has nothing to copy either.
         let blank = item(TimelineItemState::Ok, "  ");
-        assert_eq!(pane_copy_text(&blank, &ctx, root), None);
+        assert_eq!(
+            pane_copy_text(&blank, &ctx, root, &Default::default()),
+            None
+        );
     }
 
     fn channel_ctx(bits: Option<u64>) -> (SlotCx, ChannelId) {
@@ -2036,11 +2120,13 @@ mod tests {
 
     /// Task 8: a reply with a reaction has a bar in the pane: its chips are named as the log names them, and the bar's
     /// height is counted in the row's extra height, in the pane's narrower column.
-    #[test]
-    fn a_reply_with_reactions_has_a_bar_counted_in_its_row() {
+    #[gpui::test]
+    fn a_reply_with_reactions_has_a_bar_counted_in_its_row(cx: &mut gpui::TestAppContext) {
         let (_, reply) = thread_with_reaction(ChannelId([3; 16]), MessageId([9; 16]));
         let (ctx, _) = channel_ctx(None);
-        let chips = crate::screens::reactions::chips_of(&reply, &ctx);
+        let window = cx.add_empty_window();
+        let chips = window
+            .update(|window, cx| crate::screens::reactions::chips_of(&reply, &ctx, window, cx));
         assert_eq!(chips.len(), 1);
         assert_eq!(chips[0].count, 2);
         assert!(chips[0].mine);

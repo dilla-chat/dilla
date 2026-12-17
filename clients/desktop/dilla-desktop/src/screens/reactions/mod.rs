@@ -1,6 +1,6 @@
 //! Area **reactions** (Task 10): the reaction bar, the emoji grid and the who-reacted tooltip.
 //!
-//! Ports: packages/ui/src/{ReactionBar,ReactionTooltip,EmojiGrid}, packages/web/src/emoji.ts and the reaction parts of
+//! Ports: packages/ui/src/{ReactionBar,ReactionTooltip}, packages/web/src/emoji.ts and the reaction parts of
 //! `screens/conversation/{MessageItem,Conversation,ComposerArea}.tsx`. The hooks below are where `crate::slots` draws this
 //! area inside another area's view.
 //!
@@ -24,8 +24,8 @@ use dilla_client::state::messages::Reaction;
 use dilla_client::state::{AppState, CommunityId, Member, TimelineItem, TimelineItemState, UserId};
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::reactions::{
-    Chip, ReactionBar, Slot, bar_height, chip_width, tooltip::tooltip as reaction_tooltip,
-    wrap_lines,
+    Chip, ChipPicture, ReactionBar, Slot, bar_height, chip_width,
+    tooltip::tooltip as reaction_tooltip, wrap_lines,
 };
 use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
 use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
@@ -79,6 +79,34 @@ pub(super) fn tag(id: String, handle: &gpui::FocusHandle, element: impl IntoElem
     };
     drop(guard);
     tracked_focus(interned, handle, element).into_any_element()
+}
+
+/// Gives `element` the automation id `id` without a focus handle (a picker's cell: the picker keeps the focus itself). A
+/// shipping build draws `element` as it is.
+#[cfg(feature = "automation")]
+pub(super) fn tag_box(id: String, element: impl IntoElement) -> AnyElement {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    // App-wide by design: interned automation ids (element names, never a client handle).
+    static IDS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut guard = IDS.lock().expect("id registry");
+    let set = guard.get_or_insert_with(HashSet::new);
+    let interned: &'static str = match set.get(id.as_str()) {
+        Some(known) => known,
+        None => {
+            let leaked: &'static str = Box::leak(id.into_boxed_str());
+            set.insert(leaked);
+            leaked
+        }
+    };
+    drop(guard);
+    crate::tracked_box(interned, element).into_any_element()
+}
+
+/// See the automation build's [`tag_box`].
+#[cfg(not(feature = "automation"))]
+pub(super) fn tag_box(_id: String, element: impl IntoElement) -> AnyElement {
+    element.into_any_element()
 }
 
 /// See the automation build's [`tag`].
@@ -202,28 +230,71 @@ fn reacted_with(who: &str, display: &str) -> String {
 
 /// A chip's accessible name: the emoji's spoken name, the count and who reacted ("thumbs up, 5 reactions, Mira, Ana and
 /// 3 others"). With nobody known by name it is the plain `{name}, {count}`.
-fn chip_name(emoji: &str, count: u32, who: &str) -> String {
-    let name = reaction_name(emoji);
+fn chip_name(name: &str, count: u32, who: &str) -> String {
     let count_text = count.to_string();
     if who.is_empty() {
         tf(
             "shell.message.reaction",
-            &[("name", name.as_str()), ("count", count_text.as_str())],
+            &[("name", name), ("count", count_text.as_str())],
         )
     } else if count == 1 {
         tf(
             "shell.message.reactionWho.one",
-            &[("name", name.as_str()), ("who", who)],
+            &[("name", name), ("who", who)],
         )
     } else {
         tf(
             "shell.message.reactionWho.n",
-            &[
-                ("name", name.as_str()),
-                ("count", count_text.as_str()),
-                ("who", who),
-            ],
+            &[("name", name), ("count", count_text.as_str()), ("who", who)],
         )
+    }
+}
+
+/// What a reaction's chip draws and says.
+struct Face {
+    /// The text drawn when there is no picture (and in the tooltip's sentence).
+    display: String,
+    /// The spoken name.
+    name: String,
+    picture: Option<ChipPicture>,
+}
+
+/// The face of reaction body `emoji`: a Unicode emoji as itself under its table name; a custom emoji of this conversation's
+/// server as its picture (an empty box while it decodes) under `custom emoji {name}`; one that cannot be shown (another
+/// server's, a removed one's, any in a DM) as its `:name:`.
+fn face_of(emoji: &str, ctx: &SlotCx, window: &Window, cx: &App) -> Face {
+    let Some(token) = dilla_client::features::emoji::parse_token(emoji) else {
+        return Face {
+            display: chip_display(emoji),
+            name: reaction_name(emoji),
+            picture: None,
+        };
+    };
+    let resolved = ctx.community.map(|community| {
+        crate::screens::emoji_images::resolver(
+            window.window_handle().window_id(),
+            &ctx.state,
+            community,
+            cx,
+        )(
+            token.name,
+            &crate::screens::messages::mentions::hex16(&token.id),
+        )
+    });
+    match resolved {
+        Some(found) if found.fallback.is_none() => Face {
+            name: tf("emoji.custom", &[("name", found.shown.as_str())]),
+            display: format!(":{}:", found.shown),
+            picture: Some(match found.picture {
+                Some(picture) => ChipPicture::Ready(picture),
+                None => ChipPicture::Pending,
+            }),
+        },
+        _ => Face {
+            name: tf("emoji.custom", &[("name", token.name)]),
+            display: format!(":{}:", token.name),
+            picture: None,
+        },
     }
 }
 
@@ -277,18 +348,20 @@ impl Surface {
 }
 
 /// The chips of a message's reactions, named as the log names them.
-pub(crate) fn chips_of(item: &TimelineItem, ctx: &SlotCx) -> Vec<Chip> {
+pub(crate) fn chips_of(item: &TimelineItem, ctx: &SlotCx, window: &Window, cx: &App) -> Vec<Chip> {
     item.reactions
         .iter()
         .map(|r| {
             let members = members_of(&ctx.state, ctx.community);
             let who = reactor_phrase(&reactor_names(&ctx.state, members, &r.reactors), r.count);
+            let face = face_of(&r.emoji, ctx, window, cx);
             Chip {
-                display: chip_display(&r.emoji).into(),
+                display: face.display.into(),
                 count: r.count,
                 mine: r.mine,
-                name: chip_name(&r.emoji, r.count, &who).into(),
+                name: chip_name(&face.name, r.count, &who).into(),
                 emoji: r.emoji.clone().into(),
+                picture: face.picture,
             }
         })
         .collect()
@@ -353,12 +426,21 @@ fn bar_in(
     if item.reactions.is_empty() && grid.is_none() {
         return None;
     }
-    let chips = chips_of(item, ctx);
+    let chips = chips_of(item, ctx, window, cx);
 
-    // The height: the chips and the add button wrapped in the column, as `flex-wrap` does.
+    // The height: the chips and the add button wrapped in the column, as `flex-wrap` does. A custom emoji's picture is
+    // `--emoji-chip` wide.
+    let picture_width = f32::from(dilla_desktop_ui::tokens::emoji::CHIP);
     let widths: Vec<f32> = chips
         .iter()
-        .map(|c| chip_width(emoji_width(window, &c.display), c.count))
+        .map(|c| {
+            let glyph = if c.picture.is_some() {
+                picture_width
+            } else {
+                emoji_width(window, &c.display)
+            };
+            chip_width(glyph, c.count)
+        })
         .collect();
     let height = extent(&widths, width);
 
@@ -426,6 +508,7 @@ fn bar_in(
         column = column.child(
             deferred(div().absolute().top_0().left_0().child(hang(
                 &grid,
+                ctx,
                 Pixels::ZERO,
                 false,
                 window,
@@ -468,21 +551,26 @@ fn react_actions(item: &TimelineItem, surface: Surface) -> Vec<MessageAction> {
     }]
 }
 
-/// The composer's emoji button: 26 x 24, the smile, accent while its grid is open (`aria-expanded`).
-pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The composer's emoji button: 26 x 24, the smile, accent while its grid is open (`aria-expanded`). A pick is typed into
+/// the composer's `field`, wherever the focus was when the button was pressed (final fixes D5: pressed with the focus
+/// elsewhere, or reached by Tab, the pick used to go to the button and was lost).
+pub fn emoji_button(
+    ctx: &SlotCx,
+    field: &gpui::FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let handle = window
         .use_keyed_state("composer-emoji-focus", cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
-    let from = window.use_keyed_state("composer-emoji-from", cx, |_, _| None::<gpui::FocusHandle>);
     let open = picker::is_open(&Target::Composer, window, cx);
     let (fg, bg) = if open {
         (color::ACCENT, color::ACCENT_SOFT)
     } else {
         (color::FG_3, gpui::transparent_black())
     };
-    let (toggle_ctx, toggle_handle, toggle_from) = (ctx.clone(), handle.clone(), from.clone());
-    let remember = from.clone();
+    let (toggle_ctx, toggle_handle, field) = (ctx.clone(), handle.clone(), field.clone());
     let button = div()
         .id("composer-emoji-button")
         .a11y(Role::Button, t("shell.composer.emoji"))
@@ -509,24 +597,16 @@ pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
             .absolute()
             .size_full(),
         )
-        // The press moves the focus onto the button; the field the person came from is where the emoji is typed.
-        .capture_any_mouse_down(move |_, window, cx| {
-            let focused = window.focused(cx);
-            remember.update(cx, |from, _| *from = focused);
-        })
         .on_click(move |_, window, cx| {
             if picker::is_open(&Target::Composer, window, cx) {
                 picker::close(window, cx, true);
                 return;
             }
-            let came_from = toggle_from
-                .update(cx, |from, _| from.take())
-                .filter(|h| h != &toggle_handle);
             picker::open(
                 Target::Composer,
                 &toggle_ctx,
                 Some(toggle_handle.clone()),
-                came_from,
+                Some(field.clone()),
                 window,
                 cx,
             );
@@ -536,10 +616,10 @@ pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
 
 /// The composer's grid, where the web draws `.d-composer-pop`: on the composer box's left (the popup slot's own inset), 6px
 /// above it.
-pub fn emoji_popup(_ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn emoji_popup(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let grid = picker::grid_for(&Target::Composer, window, cx)?;
     // The popup slot's box ends at the composer area's top: the grid hangs 6px above it, kept inside the window.
-    let placed = hang(&grid, px(-POP_BOTTOM), true, window, cx);
+    let placed = hang(&grid, ctx, px(-POP_BOTTOM), true, window, cx);
     Some(
         deferred(div().absolute().top_0().left_0().child(placed))
             .with_priority(GRID_PRIORITY)
@@ -551,7 +631,8 @@ pub fn emoji_popup(_ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
 /// preferred, on the other side when that overflows the window less, then moved inside the window by [`POP_MARGIN`]
 /// (GPUI's `anchored` flips and snaps). A window shorter than the grid shrinks its cells, which scroll.
 fn hang(
-    grid: &gpui::Entity<dilla_desktop_ui::components::reactions::EmojiGrid>,
+    grid: &gpui::Entity<dilla_desktop_ui::components::reactions::EmojiPicker>,
+    ctx: &SlotCx,
     y: gpui::Pixels,
     above: bool,
     window: &Window,
@@ -559,6 +640,24 @@ fn hang(
 ) -> impl IntoElement {
     let room = f32::from(window.viewport_size().height) - 2.0 * POP_MARGIN;
     grid.update(cx, |g, _| g.set_max_height(Some(room)));
+    // The cells follow what the client knows now (a recent pick, a picture that decoded).
+    picker::sync(grid, ctx, window, cx);
+    // Tab walks the picker's own four zones, not the window's focus order.
+    let (next, previous) = (grid.clone(), grid.clone());
+    let framed = div()
+        .capture_action(
+            move |_: &crate::screens::FocusNext, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                next.update(cx, |p, cx| p.tab(true, window, cx));
+            },
+        )
+        .capture_action(
+            move |_: &crate::screens::FocusPrevious, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                previous.update(cx, |p, cx| p.tab(false, window, cx));
+            },
+        )
+        .child(tracked_box("emoji-grid", grid.clone()));
     let edge = gpui::Bounds::new(
         gpui::point(Pixels::ZERO, y),
         gpui::size(Pixels::ZERO, Pixels::ZERO),
@@ -573,7 +672,7 @@ fn hang(
         .attach(edge, corner)
         .anchor(anchor)
         .snap_to_window_with_margin(px(POP_MARGIN))
-        .child(tracked_box("emoji-grid", grid.clone()))
+        .child(framed)
 }
 
 #[cfg(test)]
@@ -584,6 +683,7 @@ mod tests {
     fn item(reactions: &[(&str, u32, bool)]) -> TimelineItem {
         TimelineItem {
             provenance: Default::default(),
+            previews: Vec::new(),
             key: "s1".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -644,19 +744,19 @@ mod tests {
     fn the_chip_is_named_with_its_reactors() {
         let phrase = reactor_phrase(&names(&["Mira", "Ana", "Kim"]), 5);
         assert_eq!(
-            chip_name("👍", 5, &phrase),
+            chip_name(&reaction_name("👍"), 5, &phrase),
             format!(
                 "{}, 5 reactions, Mira, Ana and 3 others",
                 reaction_name("👍")
             )
         );
         assert_eq!(
-            chip_name("👍", 1, "Mira"),
+            chip_name(&reaction_name("👍"), 1, "Mira"),
             format!("{}, 1 reaction, Mira", reaction_name("👍"))
         );
         // Nobody known by name: the chip keeps its old name.
         assert_eq!(
-            chip_name("👍", 2, ""),
+            chip_name(&reaction_name("👍"), 2, ""),
             format!("{}, 2", reaction_name("👍"))
         );
     }
@@ -681,6 +781,56 @@ mod tests {
         assert_eq!(got[0], "You");
         assert_eq!(got[1], "Mira");
         assert_eq!(got[2], stranger.hex()[..8]);
+    }
+
+    /// A custom reaction chip draws its picture (an empty box while it decodes) when this server holds the emoji, and its
+    /// `:name:` when it does not (another server's, or any in a DM).
+    #[gpui::test]
+    fn a_custom_reaction_chip_draws_its_picture_or_name(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::emoji::CustomEmoji;
+        cx.update(crate::install);
+        let community = dilla_client::state::CommunityId([1; 16]);
+        let id = [7u8; 16];
+        let token = format!("<:blob:{}>", crate::screens::messages::mentions::hex16(&id));
+        let mut state = AppState::default();
+        state.emoji.catalogs.insert(
+            community,
+            vec![CustomEmoji {
+                id,
+                name: "blob".into(),
+                shown: "blob".into(),
+                animated: false,
+                uploader: UserId([2; 16]),
+                ready: None,
+                bad: false,
+            }],
+        );
+        let row = item(&[(token.as_str(), 2, false)]);
+        let here = SlotCx {
+            state: std::sync::Arc::new(state.clone()),
+            community: Some(community),
+            ..SlotCx::default()
+        };
+        let elsewhere = SlotCx {
+            state: std::sync::Arc::new(state),
+            community: None,
+            ..SlotCx::default()
+        };
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let chips = chips_of(&row, &here, window, cx);
+            assert!(
+                matches!(chips[0].picture, Some(ChipPicture::Pending)),
+                "its picture, an empty box until decoded"
+            );
+            assert_eq!(
+                chips[0].name.to_string(),
+                chip_name(&tf("emoji.custom", &[("name", "blob")]), 2, "")
+            );
+            let chips = chips_of(&row, &elsewhere, window, cx);
+            assert!(chips[0].picture.is_none(), "no catalog here: no picture");
+            assert_eq!(chips[0].display.to_string(), ":blob:");
+        });
     }
 
     #[test]

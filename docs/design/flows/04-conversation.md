@@ -29,8 +29,8 @@ below is offered only there; a channel in any other state shows web-1's states a
 
 | the person | the page | the worker command (L-TS-35) |
 |---|---|---|
-| activates `react` on a row, or the `+` of its reaction bar | opens the emoji grid next to the control | — |
-| picks an emoji in the grid | closes the grid, focus back to the control that opened it | `react` with `on` = not already `mine` |
+| activates `react` on a row, or the `+` of its reaction bar | opens the emoji picker next to the control | — |
+| picks an emoji in the picker | closes the picker, focus back to the control that opened it | `react` with `on` = not already `mine` (a custom emoji is sent as its `<:name:id>` token) |
 | activates a reaction chip | toggles it | `react` with `on` = not `mine` |
 | activates `reply` | shows the reply chip above the composer, focus to the composer | — (the next `send` carries `replyTo`) |
 | activates `edit` on an own row, or presses `ArrowUp` in an empty composer | replaces the body by the editor, focus in it | — |
@@ -88,15 +88,23 @@ The main pane of the shell (rail, channel list and status bar as web-1). The sec
 +------------------------------------------------------------------------------------------------------------+
 ```
 
-The emoji grid, opened from `react` (a popover beside the control, 8 columns of 32):
+The emoji picker, opened from `react` or the composer's smile (a popover beside the control, 9 columns, 352 x 420):
 
 ```
-                                   +-------------------------------------------+
-                                   | 👍  👎  ❤️  😄  😂  😢  😡  😍            |
-                                   | 🎉  🔥  💯  ✨  🙏  👀  🤔  😴            |
-                                   | 🛠  🚀  ✅  ❌  💡  📌  🐛  📦            |
-                                   | ☕  🍕  🌮  🎨  🎵  🌙  ☀️  🦀            |
-                                   +-------------------------------------------+
+                                   +-------------------------------------------------+
+                                   | [ search emoji                                ] |
+                                   | 🕘  ★  🙂  ✋  🐾  🍴  ✈  🏆  💡  ◆  ⚑            |
+                                   |-------------------------------------------------|
+                                   | RECENT                                          |
+                                   | 👍  🎉  ❤️  😂  🔥  👀  🙏  💯  ✅                |
+                                   | SERVER EMOJI                                    |
+                                   | [ ] [ ] [ ]                                     |
+                                   | SMILEYS AND EMOTION                             |
+                                   | 😀  😃  😄  😁  😆  😅  🤣  😂  🙂                |
+                                   |-------------------------------------------------|
+                                   | 😄 grinning face with smiling eyes   👋👋👋👋👋👋 |
+                                   | :smile:                              skin tone  |
+                                   +-------------------------------------------------+
 ```
 
 Editing in place (the body replaced by the editor):
@@ -227,7 +235,7 @@ No single-character key anywhere (WCAG 2.1.4) and no new modifier shortcut (Q14)
 - The log is one tab stop. Entering it focuses the active row (initially the newest). `ArrowUp` / `ArrowDown` move the active row; `Home` / `End` go to the first and last loaded row; `Escape` on a row goes to the composer.
 - Inside the active row, after the row itself: the toolbar (one stop; `ArrowLeft` / `ArrowRight`, `Home` / `End`), the reply line's button, each attachment card's button, the reaction bar (one stop; `ArrowLeft` / `ArrowRight` across the chips and `+`). `Escape` inside any of them returns focus to the row. The controls of every other row are not in the tab order; pointers still reach them.
 - The toolbar is hidden while the person types in the composer (it never floats over the row above). Shift+Tab from the composer enters the active row at its last visible stop; the toolbar appears once focus is in the log.
-- The emoji grid: 8 columns; arrows in two dimensions, `Home` / `End`; `Enter` or `Space` picks; `Escape` closes; focus returns to the control that opened it.
+- The emoji picker: opens in its search field; `Tab` walks search, the category bar, the grid and the skin-tone row; in the grid the arrows move in two dimensions (9 columns, no wrapping), `Home` / `End` go to the ends, `Enter` or `Space` picks, and typing goes to the search; the category bar and the tone row take `ArrowLeft` / `ArrowRight`; `Escape` closes; focus returns to the control that opened it. A search says how many emoji it found.
 - The editor: `Enter` saves, `Shift+Enter` breaks the line, `Escape` cancels; never during an IME composition; focus returns to the row.
 - The composer: `ArrowUp` with an empty value and no open mention list edits the newest own sent message. With the mention list open, `ArrowUp` / `ArrowDown` move, `Enter` or `Tab` picks, `Escape` closes it; with no list open and a reply chip, `Escape` cancels the reply.
 - The composer's textarea keeps its `textbox` role and its name at all times. While the mention list is open it carries `aria-controls` (the list's id), `aria-activedescendant` (the active option) and `aria-autocomplete="list"`; the list is a `listbox` of `option`s and none of them takes focus.
@@ -244,14 +252,14 @@ When the focused control goes away, focus never falls to the page:
 - `unpin` in the pins dialog: the dialog stays open and focus moves to the next item's `unpin`, else to `Close`;
 - dismissing the `shell.message.replyNotLoaded` banner → the log's active row;
 - `discard` on the `shell.message.attachmentGone` line (the message leaves the log) → the row web-1 hands focus on to (`handOnFromRow(1)`);
-- focus leaving the emoji grid (Tab out, or a click elsewhere) closes it without moving focus.
+- a click outside the emoji picker closes it without moving focus.
 
 ## Announcements
 
 - The log is `role="log"`, polite, with `aria-relevant="additions"` (web-1 plus this flow): a new message is announced;
   a changed reaction count, a pin or an edit's text change is not (they are reflected in the row). A newly inserted node
   inside a row — a first reaction chip, the inline editor, a pending-action line — may be read once as an addition. The
-  emoji grid is a popover outside the log and is never read as log content.
+  emoji picker is a popover outside the log and is never read as log content.
 - A tray entry's phase is a polite live region: `reading`, `preparing`, `uploading`, `ready`, `failed ({code})`; a failed
   entry adds `Remove it and attach it again.`
 - A tray refusal (`shell.tray.tooMany`) is an alert (`role="alert"`) above the tray in the
@@ -273,7 +281,7 @@ When the focused control goes away, focus never falls to the page:
 - Threads, quote reply, forward, "mark unread", "save message", "copy link", a right-click menu: later cards (the toolbar's five actions only).
   - Desktop (native GPUI client), Jonas 2026-12-04: a click on a link in a message opens it in the browser at once, and only an address the link parser gives back unchanged at the click (the one the link shows). A right-click on a link, or the menu key or Shift+F10 on it, opens **Open link** and **Copy link**. A code block's **Copy** copies the code and says "Copied" for a moment, read out to a screen reader. While focus is in the row, Tab reaches each link and the code block's Copy; Enter opens a link, and Enter or Space copies. A link's press is not the row's. Every rule of "Markdown in message bodies" above still holds.
 - Edit history: only the latest edit, marked `edited`.
-- A free emoji picker, custom emoji, emoji in the composer: the fixed 32 reactions. Message bodies show a small markdown subset (below), never raw HTML; there is no formatting toolbar, and `[text](url)` links are not links.
+- Message bodies show a small markdown subset (below), never raw HTML; there is no formatting toolbar, and `[text](url)` links are not links.
 - Byte progress for uploads: `fetch` reports none; the tray shows phases.
 - Deleting someone else's message: only its author can.
 - Files over 25 MB in a browser: retained as a failed tray card without reading or uploading bytes; shown as too large on receipt.
@@ -307,39 +315,19 @@ the mention list): they are not keys of `en.ts` and have no row in this table.
 | `shell.message.notSaved` | `not saved` | row state text, a fold failed |
 | `shell.message.mentionUnknown` | `@{id}` | a mention of an id this device cannot name |
 | `shell.message.mentionRole` | `@role` | a role mention |
-| `shell.emoji.label` | `pick a reaction` | the emoji grid's name |
-| `shell.emoji.01` | `thumbs up` | 👍 |
-| `shell.emoji.02` | `thumbs down` | 👎 |
-| `shell.emoji.03` | `joy` | 😂 |
-| `shell.emoji.04` | `heart` | ❤️ |
-| `shell.emoji.05` | `fire` | 🔥 |
-| `shell.emoji.06` | `tada` | 🎉 |
-| `shell.emoji.07` | `open mouth` | 😮 |
-| `shell.emoji.08` | `cry` | 😢 |
-| `shell.emoji.09` | `rage` | 😡 |
-| `shell.emoji.10` | `pray` | 🙏 |
-| `shell.emoji.11` | `eyes` | 👀 |
-| `shell.emoji.12` | `100` | 💯 |
-| `shell.emoji.13` | `check` | ✅ |
-| `shell.emoji.14` | `x` | ❌ |
-| `shell.emoji.15` | `shield` | 🛡️ |
-| `shell.emoji.16` | `crossed swords` | ⚔️ |
-| `shell.emoji.17` | `bow and arrow` | 🏹 |
-| `shell.emoji.18` | `axe` | 🪓 |
-| `shell.emoji.19` | `beers` | 🍻 |
-| `shell.emoji.20` | `pizza` | 🍕 |
-| `shell.emoji.21` | `video game` | 🎮 |
-| `shell.emoji.22` | `music` | 🎵 |
-| `shell.emoji.23` | `wave` | 🌊 |
-| `shell.emoji.24` | `sailboat` | ⛵ |
-| `shell.emoji.25` | `dragon` | 🐉 |
-| `shell.emoji.26` | `crown` | 👑 |
-| `shell.emoji.27` | `skull` | 💀 |
-| `shell.emoji.28` | `handshake` | 🤝 |
-| `shell.emoji.29` | `sunglasses` | 😎 |
-| `shell.emoji.30` | `thinking` | 🤔 |
-| `shell.emoji.31` | `salute` | 🫡 |
-| `shell.emoji.32` | `compass` | 🧭 |
+| `emoji.picker.label` | `Pick an emoji` | the emoji picker's name |
+| `emoji.picker.search` | `Search emoji` | the picker's search field |
+| `emoji.picker.empty` | `No emoji found` | the grid when a search finds nothing |
+| `emoji.picker.count` | `{n} emoji` | read out after a search |
+| `emoji.picker.tone` | `Skin tone` | the tone row's name |
+| `emoji.tone.none` | `No skin tone` | the tone row, no tone |
+| `emoji.tone.1` to `emoji.tone.5` | `Light`, `Medium-light`, `Medium`, `Medium-dark`, `Dark` | the tone row's five tones |
+| `emoji.toned` | `{name}: {tone} skin tone` | a cell's name for an emoji with a tone |
+| `emoji.custom` | `custom emoji {name}` | a custom emoji's name (a cell, a chip) |
+| `emoji.category.recent` | `Recent` | the first category |
+| `emoji.category.custom` | `Server emoji` | this server's custom emoji |
+| `emoji.category.smileys` to `emoji.category.flags` | `Smileys and emotion`, `People and body`, `Animals and nature`, `Food and drink`, `Travel and places`, `Activities`, `Objects`, `Symbols`, `Flags` | the nine Unicode groups |
+| `emoji.suggestions` | `Emoji` | the composer's `:shortcode` list |
 | `shell.delete.title` | `Delete this message?` | delete dialog heading |
 | `shell.delete.body` | `It is removed for everyone in this conversation, with its reactions and files. Copies someone already saved stay with them. This cannot be undone.` | delete dialog body |
 | `shell.delete.confirm` | `Delete` | delete dialog, danger button |

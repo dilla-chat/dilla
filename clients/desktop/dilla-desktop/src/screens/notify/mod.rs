@@ -2,7 +2,7 @@
 //!
 //! Port of `packages/web/src/screens/settings/Notifications.tsx`: the prototype's rows. The selected server's mode and its
 //! @everyone switch (absent with no server) and desktop notifications on this device; then, under "Sounds", two switches
-//! (live bug T9, Jonas 2026-12-04, as docs/user/voice.md describes): "Join and leave sounds" and "Ring for calls", where
+//! (live bug T9, Jonas 2026-12-04, as docs/user/voice.md describes): "Call sounds" and "Ring for calls", where
 //! the web has one for both. Every value is written through [`dilla_client::features::notify::Notify`], which keeps it in the
 //! instance's preferences; the section keeps no copy and draws what the settings hold on every redraw.
 //!
@@ -53,7 +53,7 @@ pub struct SectionModel {
     pub desktop_on: bool,
     /// The OS permission blocks the switch (denied or unsupported): the hint says why.
     pub desktop_blocked: Option<&'static str>,
-    /// "Join and leave sounds".
+    /// "Call sounds".
     pub voice_sounds_on: bool,
     /// "Ring for calls".
     pub ring_sound_on: bool,
@@ -110,7 +110,7 @@ pub enum Change {
     /// Whether the server's @everyone and @here notify.
     EveryoneNotifies(CommunityId, bool),
     Desktop(bool),
-    /// "Join and leave sounds".
+    /// "Call sounds".
     VoiceSounds(bool),
     /// "Ring for calls".
     RingSound(bool),

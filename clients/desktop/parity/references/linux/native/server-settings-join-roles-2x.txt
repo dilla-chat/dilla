@@ -1,0 +1,28 @@
+Sign-in
+Join role
+Devices
+ESC
+Sync
+Open Bot settings
+Notifications
+Join role
+A ready bot assigns this role on future joins. Existing members are unchanged.
+Voice
+A ready bot installation is required to configure this setting.
+Keyboard
+Appearance
+Privacy
+Diagnostics
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Emoji
+Members
+Self-service roles
+Welcome messages
+Join roles

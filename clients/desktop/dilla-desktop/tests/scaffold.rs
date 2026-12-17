@@ -17,6 +17,7 @@ use gpui::{Context, IntoElement, Render, TestAppContext, Window};
 fn item() -> TimelineItem {
     TimelineItem {
         provenance: Default::default(),
+        previews: Vec::new(),
         key: "s1".into(),
         state: TimelineItemState::Ok,
         reason: String::new(),
@@ -82,7 +83,7 @@ struct Buttons {
 impl Render for Buttons {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(true);
-        slots::composer_buttons(&SlotCx::default(), window, cx)
+        slots::composer_buttons(&SlotCx::default(), &cx.focus_handle(), window, cx)
     }
 }
 
@@ -135,6 +136,10 @@ fn settings_registry_covers_every_section_once() {
             Area::ServerSettings,
         ),
         (SectionId::Server(ServerSection::Gifs), Area::ServerSettings),
+        (
+            SectionId::Server(ServerSection::Emoji),
+            Area::ServerSettings,
+        ),
         (SectionId::Server(ServerSection::Members), Area::Members),
         (SectionId::Server(ServerSection::Roles), Area::Members),
         (

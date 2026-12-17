@@ -403,7 +403,7 @@ impl FromBody for TicketAnswer {
 
 /// The versions this client offers in `POST /v1/sessions/negotiate`: `[[wire], [e2ee], [media]]`
 /// (`WIRE_VERSION` in `negotiate-session.ts`, and 1 and 1).
-pub const NEGOTIATE_OFFER: (u64, u64, u64) = (9, 1, 1);
+pub const NEGOTIATE_OFFER: (u64, u64, u64) = (10, 1, 1);
 
 /// The body of `POST /v1/sessions/negotiate`.
 pub fn negotiate_body() -> Raw {
@@ -587,6 +587,7 @@ routes! {
     ListBans { "list_bans", GET, "/v1/communities/{community_id}/bans", None, Body, true, [], None, Socket, NoBody => Raw }
     ListBotWebhooks { "list_bot_webhooks", GET, "/v1/communities/{community_id}/bot/webhooks", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
     ListIcons { "list_icons", GET, "/v1/communities/{community_id}/assets?kind=1", None, Body, true, [], None, Socket, NoBody => Raw }
+    ListEmoji { "list_emoji", GET, "/v1/communities/{community_id}/assets?kind=3", None, Body, true, [], None, Socket, NoBody => Raw }
     ListChannels { "list_channels", GET, "/v1/communities/{community_id}/channels", None, Body, true, [], None, Socket, NoBody => Raw }
     ListCommunities { "list_communities", GET, "/v1/communities", None, Body, true, [], None, Socket, NoBody => Raw }
     ListDevices { "list_devices", GET, "/v1/devices", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -636,6 +637,7 @@ routes! {
     PutAvatar { "put_avatar", PUT, "/v1/accounts/me/avatar/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutBlob { "put_blob", PUT, "/v1/channels/{channel_id}/blobs/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
+    PutEmoji { "put_emoji", PUT, "/v1/communities/{community_id}/assets/{blob_id}?kind=3", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutHistoryBlob { "put_history_blob", PUT, "/v1/channels/{channel_id}/history-blobs/{blob_id}?request={request}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutIcon { "put_icon", PUT, "/v1/communities/{community_id}/assets/{blob_id}?kind=1", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutMemberTimeout { "put_member_timeout", PUT, "/v1/communities/{community_id}/members/{user_id}/timeout", Cbor, Body, true, [], None, Socket, Raw => Raw }

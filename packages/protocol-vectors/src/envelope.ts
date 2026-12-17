@@ -22,7 +22,8 @@ function assertLen(b: Uint8Array, n: number, what: string) { if (b.length !== n)
 // Limits (04-envelope-and-franking.md, "Envelope").
 const MAX_BODY_LONG = 4000; // type 1, and type 0 from anyone but a Bot (senderAllows), UTF-8 bytes
 const MAX_BODY_BOT = 16000; // type 0 from a Bot: the envelope admits this much (04 § Envelope, the sender rule)
-const MAX_BODY_SHORT = 32; // type 3/4, UTF-8 bytes
+const MAX_BODY_SHORT = 32; // type 3/4, a Unicode emoji, UTF-8 bytes
+export const MAX_BODY_REACTION_TOKEN = 68; // type 3/4 (wire 10): one custom token, `<:name:id>`
 const MAX_BODY_NONE = 0; // type 2/5/6: a tombstone, pin or unpin carries no body at all
 const MAX_BODY_HISTORY = 160; // type 7, ASCII: "v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>"
 const MAX_BODY_OPT_IN = 3; // type 8: "on" or "off"
@@ -48,8 +49,8 @@ export function senderAllows(type: EnvelopeType, bodyLen: number, kind: number):
     [EnvelopeType.Message]: kind === 1 ? MAX_BODY_BOT : MAX_BODY_LONG,
     [EnvelopeType.Edit]: MAX_BODY_LONG,
     [EnvelopeType.Delete]: MAX_BODY_NONE,
-    [EnvelopeType.ReactionAdd]: MAX_BODY_SHORT,
-    [EnvelopeType.ReactionRemove]: MAX_BODY_SHORT,
+    [EnvelopeType.ReactionAdd]: MAX_BODY_REACTION_TOKEN,
+    [EnvelopeType.ReactionRemove]: MAX_BODY_REACTION_TOKEN,
     [EnvelopeType.Pin]: MAX_BODY_NONE,
     [EnvelopeType.Unpin]: MAX_BODY_NONE,
     [EnvelopeType.History]: MAX_BODY_HISTORY,
@@ -75,6 +76,28 @@ export function isHistoryBody(body: string): boolean {
   if (!nums.every(x => DEC.test(x))) return false;
   const [lo, hi, entries] = nums.map(x => BigInt(x)) as [bigint, bigint, bigint];
   return lo <= U64_MAX && hi <= U64_MAX && entries <= U64_MAX && lo <= hi && entries >= 1n;
+}
+
+// Wire 10 (04 § Custom emoji): a custom emoji token, matched literally: `<:`, a name of 2 to 32 of
+// [A-Za-z0-9_], `:`, the 32 lower-case hex digits of its asset_id and `>`. Any other spelling is text.
+const EMOJI_TOKEN = /^<:[A-Za-z0-9_]{2,32}:[0-9a-f]{32}>$/;
+export function isEmojiToken(s: string): boolean {
+  return EMOJI_TOKEN.test(s);
+}
+
+/**
+ * A reaction body (type 3/4), in the core's order (`reaction_body_ok`): over 68 bytes is a limit; a
+ * body starting `<:` that is no token is a shape; any other body over 32 bytes is a limit; an empty
+ * body is a shape. `null` when the body is a reaction's.
+ */
+export function reactionBodyProblem(body: string): 'limit' | 'shape' | null {
+  const len = utf8(body).length;
+  if (len > MAX_BODY_REACTION_TOKEN) return 'limit';
+  const token = isEmojiToken(body);
+  if (body.startsWith('<:') && !token) return 'shape';
+  if (len > MAX_BODY_SHORT && !token) return 'limit';
+  if (len === 0) return 'shape';
+  return null;
 }
 
 // A type-9 body: non-empty unpadded base64url (RFC 4648 § 5) whose unused bits are zero, so it is
@@ -128,7 +151,7 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   const bodyLen = utf8(body).length;
   if (type === EnvelopeType.Message) assertLimit(bodyLen <= MAX_BODY_BOT, 'body over 16000 bytes for type 0');
   if (type === EnvelopeType.Edit) assertLimit(bodyLen <= MAX_BODY_LONG, 'body over 4000 bytes for type 1');
-  if (type === EnvelopeType.ReactionAdd || type === EnvelopeType.ReactionRemove) assertLimit(bodyLen <= MAX_BODY_SHORT, 'body over 32 bytes for type 3/4');
+  if (type === EnvelopeType.ReactionAdd || type === EnvelopeType.ReactionRemove) assertLimit(bodyLen <= MAX_BODY_REACTION_TOKEN, 'body over 68 bytes for type 3/4');
   // A delete, pin or unpin is contentless: any body there is unrenderable by a conforming client
   // and is a covert channel, so the limit is 0 and the envelope is rejected rather than trimmed.
   if (type === EnvelopeType.Delete || type === EnvelopeType.Pin || type === EnvelopeType.Unpin) assertLimit(bodyLen <= MAX_BODY_NONE, 'body on type 2/5/6');
@@ -154,6 +177,14 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
     if (image) assertLimit(image.length <= MAX_PREVIEW_IMAGE, 'preview image over 16384 bytes');
     return { url, title, description, image };
   });
+  // Wire 10: a reaction body is a Unicode emoji of 1 to 32 bytes or one custom token of at most 68.
+  // Which limit applies depends on its form, so this rule runs after every other limit and before
+  // the type's shape.
+  if (type === EnvelopeType.ReactionAdd || type === EnvelopeType.ReactionRemove) {
+    const problem = reactionBodyProblem(body);
+    assertLimit(problem !== 'limit', 'a reaction body over 32 bytes that is not one custom token');
+    if (problem === 'shape') throw new Error('envelope: shape: a reaction body is an emoji or one custom token');
+  }
   if (type >= EnvelopeType.Edit && type <= EnvelopeType.Unpin) {
     if (replyTo === null) throw new Error(`envelope: shape: type ${type} names its target in reply_to`);
     if (decodedAttachments.length > 0 || decodedPreviews.length > 0) throw new Error(`envelope: shape: type ${type} carries no attachments or previews`);

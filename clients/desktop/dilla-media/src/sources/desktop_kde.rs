@@ -41,7 +41,7 @@ use wayland_protocols_plasma::screencast::v1::client::{
 };
 
 use super::Latest;
-use super::desktop::{DesktopSource, Snapshot, SourceKind, fit_rgba};
+use super::desktop::{DesktopSource, Snapshot, SourceKind, Wanted, fit_rgba, thumbnails};
 use crate::capture_source::{Frame, PixelFormat};
 
 /// KWin's window list.
@@ -263,24 +263,6 @@ impl Newest {
     pub(crate) fn take(&mut self) -> Option<Frame> {
         self.0.take()
     }
-}
-
-/// The thumbnails of `sources`, one `one(source)` each, in order, until `cancelled` says the picker closed: the sources
-/// not reached then come back without one, and no further stream opens.
-pub(crate) fn thumbnails(
-    sources: Vec<DesktopSource>,
-    cancelled: &dyn Fn() -> bool,
-    mut one: impl FnMut(&DesktopSource) -> Option<Frame>,
-) -> Vec<(DesktopSource, Option<Frame>)> {
-    let mut stopped = false;
-    sources
-        .into_iter()
-        .map(|source| {
-            stopped = stopped || cancelled();
-            let thumbnail = if stopped { None } else { one(&source) };
-            (source, thumbnail)
-        })
-        .collect()
 }
 
 /// KWin's answer to one request for a stream.
@@ -1094,9 +1076,10 @@ pub(super) fn titles(max: usize) -> Snapshot {
 /// Once `cancelled` answers true (the picker closed) no further stream opens, and a stream waiting for its frame stops.
 pub(super) fn snapshot(
     max: usize,
-    max_w: u32,
-    max_h: u32,
+    (max_w, max_h): (u32, u32),
+    wanted: &Wanted<'_>,
     cancelled: &dyn Fn() -> bool,
+    landed: &mut dyn FnMut(&DesktopSource, &Frame),
 ) -> Snapshot {
     let Some(mut session) = Session::open() else {
         return Snapshot::default();
@@ -1106,10 +1089,16 @@ pub(super) fn snapshot(
     if pipe.is_none() {
         log::warn!("dilla-media: no PipeWire for the share picker's thumbnails");
     }
-    let sources = thumbnails(sources, cancelled, |source| {
-        pipe.as_ref()
-            .and_then(|pipe| one_frame(&mut session, pipe, source, (max_w, max_h), cancelled))
-    });
+    let sources = thumbnails(
+        sources,
+        wanted,
+        cancelled,
+        |source| {
+            pipe.as_ref()
+                .and_then(|pipe| one_frame(&mut session, pipe, source, (max_w, max_h), cancelled))
+        },
+        landed,
+    );
     log::debug!(
         "dilla-media: KWin offered {} screens and windows, {} with a thumbnail",
         sources.len(),
@@ -1499,15 +1488,78 @@ mod tests {
             })
             .collect();
         let opened = Cell::new(0);
-        let listed = thumbnails(sources.clone(), &|| opened.get() >= 2, |_| {
-            opened.set(opened.get() + 1);
-            Some(Frame::rgba(1, 1, vec![0; 4]))
-        });
+        let listed = thumbnails(
+            sources.clone(),
+            &Wanted::all(),
+            &|| opened.get() >= 2,
+            |_| {
+                opened.set(opened.get() + 1);
+                Some(Frame::rgba(1, 1, vec![0; 4]))
+            },
+            &mut |_, _| {},
+        );
         assert_eq!(opened.get(), 2, "no stream after the cancel");
         assert_eq!(listed.len(), 5);
         assert_eq!(listed.iter().filter(|(_, t)| t.is_some()).count(), 2);
-        let none = thumbnails(sources, &|| true, |_| panic!("a stream after the cancel"));
+        let none = thumbnails(
+            sources,
+            &Wanted::all(),
+            &|| true,
+            |_| panic!("a stream after the cancel"),
+            &mut |_, _| panic!("a thumbnail after the cancel"),
+        );
         assert!(none.iter().all(|(_, t)| t.is_none()));
+    }
+
+    /// Share flow Task 1: the open tab's sources are taken first, only the wanted ones are taken, and each thumbnail
+    /// reaches the picker as it is taken (before the next stream opens), while the listing keeps its order.
+    #[test]
+    fn the_open_tab_is_listed_first() {
+        let source = |kind, id| DesktopSource {
+            kind,
+            id,
+            title: String::new(),
+            owner: None,
+        };
+        let sources = vec![
+            source(SourceKind::Screen, 1),
+            source(SourceKind::Screen, 2),
+            source(SourceKind::Window, 11),
+            source(SourceKind::Window, 12),
+            source(SourceKind::Window, 13),
+        ];
+        let events: RefCell<Vec<String>> = RefCell::default();
+        let skip_12 = |s: &DesktopSource| s.id != 12;
+        let listed = thumbnails(
+            sources.clone(),
+            &Wanted {
+                first: SourceKind::Window,
+                take: &skip_12,
+            },
+            &|| false,
+            |s| {
+                events.borrow_mut().push(format!("open {}", s.id));
+                (s.id != 13).then(|| Frame::rgba(1, 1, vec![0; 4]))
+            },
+            &mut |s, _| events.borrow_mut().push(format!("landed {}", s.id)),
+        );
+        assert_eq!(
+            events.into_inner(),
+            [
+                "open 11",
+                "landed 11",
+                "open 13",
+                "open 1",
+                "landed 1",
+                "open 2",
+                "landed 2"
+            ]
+        );
+        let ids: Vec<(u64, bool)> = listed.iter().map(|(s, t)| (s.id, t.is_some())).collect();
+        assert_eq!(
+            ids,
+            [(1, true), (2, true), (11, true), (12, false), (13, false)]
+        );
     }
 
     /// Review m1: a removal of KWin's node counts only once Dilla linked to it, so a removal of the same id that was an

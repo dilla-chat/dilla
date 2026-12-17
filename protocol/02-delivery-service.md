@@ -761,7 +761,7 @@ read the envelope, so the class is what lets it enforce a channel's posting rule
 encrypted messages without throttling the folds. It stores the class with the message and relays
 it as the 9th element of a `GET /v1/groups/{id}/messages` row and the 7th of `message.ct`, `null`
 for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0
-to 5 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
+to 6 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
 the two-element body is refused, and so is every other length. A client reads a row of eight
 elements and a `message.ct` of six, from an instance before the class, as carrying a null class; a
 class other than 0, 1 or null is a shape error (`E_FRAME_SHAPE` for the frame).
@@ -816,16 +816,18 @@ group kind takes these classes:
 | 3 | sound play | `call` of a community voice channel only |
 | 4 | sound stop | `call` of a community voice channel only |
 | 5 | asset message | `assets` only |
+| 6 | call state (wire 10) | every `call` group: a community voice channel's, a DM's, a group DM's |
 
 Any other class in a group of a given kind, and a class 3 or 4 in the call of a DM or group DM, is
 `403 E_FORBIDDEN`; so a class 0, 1 or 2 into a `call` group is refused too (no client sends one).
 `pairing` groups keep taking classes 0 to 2 unchecked, because device pairing sends application
 messages in them. The same table is `GET /v1/instance`'s `upload_classes`
 (`09` § Instance); `hello` does not carry it. Every upload of class 3 or 4 carries the MLS `authenticated_data` `"dilla play
-v1"` and every upload of class 5 `"dilla asset v1"` (`04`), in place of a franking commitment:
-invariant 8's 32-byte rule applies to classes 0 to 2, and the instance holds an upload of class 3
-to 5 to its fixed string instead (`422 E_COMMITMENT_INVALID` otherwise). Such a message is never
-franked for a report.
+v1"`, every upload of class 5 `"dilla asset v1"` and every upload of class 6 `"dilla call state
+v1"` (`04`), in place of a franking commitment: invariant 8's 32-byte rule applies to classes 0 to
+2, and the instance holds an upload of class 3 to 6 to its fixed string instead (`422
+E_COMMITMENT_INVALID` otherwise), so no class passes for another. Such a message is never franked
+for a report.
 
 The instance reads no content of these classes. It decides them under the group's lock, after the
 current-leaf check, and stores and relays nothing it refuses:
@@ -846,6 +848,15 @@ current-leaf check, and stores and relays nothing it refuses:
   past it. Every op of the asset envelope is class 5, wire 9's ops 4 (records request) and 5
   (records) included, and they count against the same limiter. "Manage sounds" is enforced on the reference routes (`09` § Server assets), and receivers
   bind every record to a reference (`04`), so the class needs no permission of its own.
+- **Class 6** (wire 10, a call state, `04` § Call state payload): the group is the `call` group of
+  a live call, of a community voice channel, a DM or a group DM; the uploader is not a Bot (`403
+  E_FORBIDDEN`); its ciphertext is at most 1024 bytes (`413 E_TOO_LARGE`, before any other check);
+  a per-device limiter of 4 messages per 10 s answers `429 E_RATE_LIMITED` past it, with
+  `retry_after_ms`. Mute, deafen and timeout do not apply: the message describes a share, or
+  which shares a device watches, it is not sound. A share's quality and a watched set share the
+  one limiter. Whether the sender owns the stream it describes is the receivers' rule; the
+  instance reads no content, so it never learns who watches. Migration 00071 lets the store hold
+  it.
 
 Class-3 and class-4 rows are stored like any call-group message and go with the call group;
 receivers never play a stale one (`04` § Play payload). Receivers drop a play payload whose class

@@ -49,7 +49,7 @@ Owner and admins · always
 Everyone · 3
 GIFs
 Add role or person
-Members
+Emoji
 Cancel
 Save
-Self-service roles
+Members

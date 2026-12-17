@@ -20,7 +20,7 @@ Blocked by the system. Allow notifications for Dilla in the	system settings.
 Keyboard
 SOUNDS
 Appearance
-Join and leave sounds
+Call sounds
 Privacy
 A sound when you or someone else joins or leaves your call
 Diagnostics
@@ -34,8 +34,8 @@ Bot
 Music
 Channels
 GIFs
+Emoji
 Members
 Self-service roles
 Welcome messages
 Join roles
-Moderation log

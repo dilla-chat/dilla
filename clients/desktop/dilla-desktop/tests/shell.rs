@@ -886,6 +886,33 @@ fn members_opens_over_an_open_thread() {
     );
 }
 
+/// Jonas 2026-12-17: after a visit to Settings the member list was gone and its button dead (Settings was a shell
+/// history entry the app's Close never took off).
+#[test]
+fn the_member_list_survives_a_visit_to_settings() {
+    let mut app = launch("shell/categories");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "open by default");
+    app.press("secondary-comma");
+    app.wait_idle();
+    assert!(
+        app.element("members-pane").is_none(),
+        "settings cover the shell"
+    );
+    app.press("escape");
+    app.wait_idle();
+    assert!(
+        app.element("members-pane").is_some(),
+        "the member list is back with the channel"
+    );
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_none(), "Members closes it");
+    app.click("header-members");
+    app.wait_idle();
+    assert!(app.element("members-pane").is_some(), "and opens it again");
+}
+
 /// The member list is open by default: its button closes it, then opens it again.
 #[test]
 fn members_toggles_closed_and_open() {

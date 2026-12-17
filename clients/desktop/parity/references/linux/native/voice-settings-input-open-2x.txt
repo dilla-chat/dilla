@@ -46,17 +46,17 @@ Push to talk
 Channels
 GIFs
 PROCESSING
-Members
+Emoji
 Noise suppression
 Automatic
 Lightweight
 Off
-Self-service roles
+Members
 Lower CPU, removes less
-Welcome messages
+Self-service roles
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Join roles
+Welcome messages
 Automatic gain control
-Moderation log
+Join roles
 Evens out loud and quiet speech

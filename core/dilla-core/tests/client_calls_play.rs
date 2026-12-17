@@ -29,7 +29,8 @@ struct Play {
     community: [u8; 16],
 }
 
-/// A call-group apply result: the six common elements, a null seventh, and the plays.
+/// A call-group apply result: the six common elements, a null seventh, the plays, and (wire 10)
+/// the call states, empty here.
 struct CallApplied {
     next_seq: u64,
     new_seqs: Vec<u64>,
@@ -39,7 +40,7 @@ struct CallApplied {
 
 fn decode_call_applied(bytes: &[u8]) -> CallApplied {
     decode_strict(bytes, |d| {
-        d.array(8)?;
+        d.array(9)?;
         d.uint()?;
         d.uint()?;
         let next_seq = d.uint()?;
@@ -62,6 +63,7 @@ fn decode_call_applied(bytes: &[u8]) -> CallApplied {
                 community: d.bytes_exact::<16>()?,
             });
         }
+        assert_eq!(d.array_len()?, 0, "no call state here");
         Ok(CallApplied {
             next_seq,
             new_seqs,
@@ -69,7 +71,7 @@ fn decode_call_applied(bytes: &[u8]) -> CallApplied {
             plays,
         })
     })
-    .expect("an eight-element call-group apply result")
+    .expect("a nine-element call-group apply result")
 }
 
 fn apply_raw(core: &mut ClientCore, from: u64, relay: &Relay) -> Vec<u8> {

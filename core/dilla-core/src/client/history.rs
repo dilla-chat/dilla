@@ -1575,7 +1575,7 @@ fn merge_gaps(
 
 /// The gap rows of `group` for one timeline page, newest first: each stored gap whose `hi` is
 /// above `floor` and below `before` (0 = no bound) and at whose `hi` no row is held, as one row of
-/// the 21-element shape at `seq = hi` (`ClientCore::timeline`). Its `recv_ts` is the next held
+/// the 22-element shape at `seq = hi` (`ClientCore::timeline`). Its `recv_ts` is the next held
 /// row's after it, else the last one's before it, else 0, so it sorts with its neighbours.
 pub(super) fn gap_views(
     c: &rusqlite::Connection,
@@ -1622,6 +1622,7 @@ pub(super) fn gap_views(
             thread: None,
             provenance: 2,
             shared_by: None,
+            previews: Vec::new(),
         });
     }
     Ok(out)

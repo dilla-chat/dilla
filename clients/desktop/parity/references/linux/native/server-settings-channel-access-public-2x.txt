@@ -48,15 +48,16 @@ Permissions
 GIFs
 Owner and admins · always
 Everyone · 3
-Members
+Emoji
 Add role or person
-Self-service roles
+Members
 Add exception
-Welcome messages
+Self-service roles
 Advanced permissions
+Welcome messages
 Join roles
-Moderation log
 Cancel
 Save
+Moderation log
 Bans
 Ownership / Leave
