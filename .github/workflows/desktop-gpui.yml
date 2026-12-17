@@ -592,7 +592,9 @@ jobs:
           export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"
           cargo test -p dilla-parity --locked -- --ignored
           cargo test -p dilla-desktop --features automation --locked --test members
-          cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_
+          cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_ --skip a_60_fps_share_reaches_the_viewer_at_60_fps --skip a_30_fps_share_reaches_the_viewer_at_30_fps
+          # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): measured one at a time, not beside the other ignored tests.
+          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps a_30_fps_share_reaches_the_viewer_at_30_fps
           cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_
           cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored
           cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored
