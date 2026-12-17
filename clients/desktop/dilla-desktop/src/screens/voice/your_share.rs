@@ -550,6 +550,9 @@ pub(super) fn popover(
                 .child(
                     Segmented::new("voice-share-resolution", &resolutions, o.resolution.name())
                         .label(t("callStage.share.resolution"))
+                        // share-stop.html: 28px segments stretched across the row.
+                        .tall(true)
+                        .stretch(true)
                         .on_change(move |v, _, cx| {
                             if let Some(resolution) = ShareResolution::from_name(v) {
                                 set_share_quality(w, ShareOptions { resolution, ..o }, cx);
@@ -561,6 +564,8 @@ pub(super) fn popover(
             div().debug_selector(|| "voice-share-fps".to_owned()).child(
                 Segmented::new("voice-share-fps", &rates, o.fps.to_string())
                     .label(t("callStage.share.frameRate"))
+                    .tall(true)
+                    .stretch(true)
                     .on_change(move |v, _, cx| {
                         if let Ok(fps) = v.parse() {
                             set_share_quality(w, ShareOptions { fps, ..o }, cx);

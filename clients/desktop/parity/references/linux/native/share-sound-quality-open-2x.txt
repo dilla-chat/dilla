@@ -13,27 +13,27 @@ Lounge
 1
 AD
 Ada
+MC
 Windows
 3
 Screens
 2
-MC
 general
 AFK
 8k
 RESOLUTION
-x — dilla.chat
-Terminal
 720p
 1080p
 1440p
 Source
+x — dilla.chat
+Terminal
 FRAME RATE
 15
 30
 60
+About 4.5 Mb/s up. Dilla remembers this	for next time.
 audio is never shared.
-About 4.5 Mb/s up
 1080p · 30 fps
 Cancel
 Share Valheim

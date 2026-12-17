@@ -29,6 +29,7 @@ use gpui::{
 
 use super::button::{Button, ButtonSize, ButtonVariant};
 use super::dialog::{Dialog, InitialFocus};
+use super::icon_button::{IconButton, IconButtonSize};
 use super::quality_popover::QualityButton;
 use super::sound_pills::SoundPills;
 use crate::a11y::{Accessible, Role};
@@ -123,6 +124,8 @@ pub struct PickerLabels {
     pub primary: PrimaryLabel,
     pub primary_texts: PrimaryTexts,
     pub cancel: SharedString,
+    /// The header's close button's name ("Close").
+    pub close: SharedString,
     pub empty: SharedString,
     /// The sound pills under the grid; `None` draws none.
     pub sound: Option<SoundPills>,
@@ -671,6 +674,23 @@ impl RenderOnce for SharePicker {
         };
         let (primary_action, click_action) = (action.clone(), action);
         let cancel = self.on_cancel.clone();
+        // share.html: the header's 28px close button, `aria-label="Close"`; it closes as Cancel and Escape do.
+        let close_press = self.on_cancel.clone();
+        let close = div()
+            .debug_selector(|| "share-picker-close".to_owned())
+            .child(
+                IconButton::new(
+                    (id.clone(), "close"),
+                    IconName::X,
+                    self.labels.close.clone(),
+                )
+                .size(IconButtonSize::S28)
+                .on_click(move |_, window, cx| {
+                    if let Some(f) = &close_press {
+                        f(window, cx);
+                    }
+                }),
+            );
         let quality_focus = window
             .use_keyed_state((id.clone(), "quality-focus"), cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -747,6 +767,9 @@ impl RenderOnce for SharePicker {
         // SharePicker.css:8: `d-modal` over `--duration-popover`, not the dialog's `--duration-dialog`.
         .enter_run(crate::tokens::motion::POPOVER)
         .initial_focus(initial)
+        // The title centred beside the 28px close button, as share.html's header row aligns them.
+        .heading_min(28.0)
+        .trail(close)
         .body(body)
         .when_some(lead, |d, lead| d.footer_lead(lead))
         .on_enter(move |window, cx| press(&primary_action, window, cx))
@@ -835,6 +858,7 @@ mod tests {
             primary: PrimaryLabel::Choose,
             primary_texts: texts(),
             cancel: "".into(),
+            close: "Close".into(),
             empty: "".into(),
             sound: None,
             quality: None,
@@ -1050,6 +1074,54 @@ mod tests {
             }
             assert_eq!(focused(vcx).as_deref(), Some("Firefox"), "late: {late}");
         }
+    }
+
+    /// share.html's header holds a 28px close button named "Close"; its press closes the dialog as Cancel does.
+    #[gpui::test]
+    fn the_header_close_button_cancels(cx: &mut gpui::TestAppContext) {
+        struct Host(Box<dyn Fn() -> gpui::AnyElement>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                (self.0)()
+            }
+        }
+        let cancelled = Rc::new(Cell::new(0));
+        let seen = cancelled.clone();
+        let (_host, vcx) = cx.add_window_view(move |_, _| {
+            let seen = seen.clone();
+            Host(Box::new(move || {
+                let seen = seen.clone();
+                SharePicker::new("share", labels())
+                    .on_cancel(move |_, _| seen.set(seen.get() + 1))
+                    .into_any_element()
+            }))
+        });
+        vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        vcx.run_until_parked();
+        let close = vcx
+            .debug_bounds("share-picker-close")
+            .expect("the header's close button");
+        assert_eq!(f32::from(close.size.width), 28.0);
+        assert_eq!(f32::from(close.size.height), 28.0);
+        let panel = vcx.debug_bounds("dialog-panel").expect("the dialog");
+        assert!(
+            close.top() < panel.top() + px(60.0),
+            "the close button is in the header"
+        );
+        let named = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            u.nodes.iter().any(|(_, n)| {
+                n.role() == gpui::accesskit::Role::Button && n.label() == Some("Close")
+            })
+        });
+        assert!(named, "the button is named Close");
+        vcx.simulate_click(close.center(), gpui::Modifiers::none());
+        assert_eq!(cancelled.get(), 1);
     }
 
     /// A disabled primary stays in the accessibility tree under its name, disabled; with a tile it reads "Share {name}".

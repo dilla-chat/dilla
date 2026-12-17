@@ -90,9 +90,14 @@ impl RenderOnce for QualityButton {
             .items_center()
             .gap(px(8.0))
             .border_1()
-            .border_color(color::CONTROL_EDGE)
+            // share.html, "Quality, from the button at the bottom left": while its popover is open the button is pressed,
+            // its edge `--accent`.
+            .border_color(if self.expanded {
+                color::ACCENT
+            } else {
+                color::CONTROL_EDGE
+            })
             .rounded(radius::MD)
-            .when(self.expanded, |b| b.bg(color::HOVER))
             .cursor_pointer()
             .hover(|s| s.bg(color::HOVER))
             .focus_visible(|s| s.shadow(focus_ring()))
@@ -188,6 +193,9 @@ pub fn quality_popover(
                 options.resolution.clone(),
             )
             .label(options.resolution_label.clone())
+            // share.html: 28px segments stretched across the row.
+            .tall(true)
+            .stretch(true)
             .on_change(move |v, window, cx| {
                 on_res(QualityChange::Resolution(v.to_owned().into()), window, cx);
             }),
@@ -200,16 +208,19 @@ pub fn quality_popover(
                 options.frame_rate.to_string(),
             )
             .label(options.frame_rate_label.clone())
+            .tall(true)
+            .stretch(true)
             .on_change(move |v, window, cx| {
                 if let Ok(fps) = v.parse() {
                     on_rate(QualityChange::FrameRate(fps), window, cx);
                 }
             }),
         )
-        .child(line(
+        // share.html: the estimate wraps in the popover, 15px lines.
+        .child(crate::text::flow_paragraph(
             options.estimate.clone(),
             text::META,
-            line_height(text::META, 1.4),
+            15.0,
             if options.heavy {
                 color::WARN
             } else {
@@ -288,6 +299,40 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert!(groups.contains(&"Resolution".to_owned()));
         assert!(groups.contains(&"Frame rate".to_owned()));
+        // share.html: each group's segments stretch across the row (`flex: 1`), one width each, 28px tall.
+        for (group, values) in [
+            ("q-resolution", vec!["720p", "1080p", "1440p", "Source"]),
+            ("q-frame-rate", vec!["15", "30", "60"]),
+        ] {
+            let bounds: Vec<_> = values
+                .iter()
+                .map(|v| {
+                    // `debug_bounds` takes a `'static` selector.
+                    vcx.debug_bounds(format!("segmented-{group}-{v}").leak())
+                        .or_else(|| {
+                            vcx.debug_bounds(format!("segmented-{group}-{v}-checked").leak())
+                        })
+                        .expect("a segment")
+                })
+                .collect();
+            let w = f32::from(bounds[0].size.width);
+            for b in &bounds {
+                // 258px in four: the box edges snap to whole px, so a width is 64 or 65.
+                assert!(
+                    (f32::from(b.size.width) - w).abs() <= 1.0,
+                    "{group}: one width"
+                );
+                assert_eq!(f32::from(b.size.height), 28.0, "{group}: 28px");
+            }
+            // The panel's 1px edge and 14px padding, the group's 1px edge and 2px padding: 18px in on each side.
+            let left = f32::from(bounds[0].left() - panel.left());
+            let right = f32::from(panel.right() - bounds.last().expect("a segment").right());
+            assert!((left - 18.0).abs() < 0.01, "{group}: from the left, {left}");
+            assert!(
+                (right - 18.0).abs() < 0.01,
+                "{group}: to the right, {right}"
+            );
+        }
         let seg = vcx
             .debug_bounds("segmented-q-frame-rate-60")
             .expect("the 60 fps segment");

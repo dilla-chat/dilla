@@ -158,15 +158,16 @@ impl Panel {
         }
     }
 
-    /// The name field's text changed: the dialog's last refusal no longer holds.
-    pub(super) fn typed(&mut self) -> bool {
-        match self.dialog.as_mut() {
-            Some(d) if d.error.is_some() => {
-                d.error = None;
-                true
-            }
-            _ => false,
-        }
+    /// The name field's text changed: the dialog's last refusal no longer holds, and a name the catalog holds is refused
+    /// at once (`taken`), before any Save. True when the line changed.
+    pub(super) fn typed(&mut self, taken: bool) -> bool {
+        let Some(d) = self.dialog.as_mut() else {
+            return false;
+        };
+        let next = taken.then(|| EmojiError::Taken.key());
+        let changed = d.error != next;
+        d.error = next;
+        changed
     }
 
     /// Another section is shown: the dialogs go.
@@ -216,12 +217,38 @@ pub fn name_problem(name: &str, held: &[CustomEmoji]) -> Option<&'static str> {
     if !emoji_name_ok(name) {
         return Some(EmojiError::BadName.key());
     }
-    let folded = name.to_lowercase();
-    if held.iter().any(|e| e.name.to_lowercase() == folded) {
+    if is_taken(name, held) {
         return Some(EmojiError::Taken.key());
     }
     None
 }
+
+/// Whether the catalog holds `name` already, case-folded.
+pub fn is_taken(name: &str, held: &[CustomEmoji]) -> bool {
+    let folded = name.to_lowercase();
+    held.iter().any(|e| e.name.to_lowercase() == folded)
+}
+
+/// The name the add dialog suggests for `base` (the file's name as an emoji name): `base` while the catalog does not hold
+/// it, else the next free `base_2`, `base_3`, cut so the name stays within 32 characters.
+pub fn free_name(base: &str, held: &[CustomEmoji]) -> String {
+    if !is_taken(base, held) {
+        return base.to_owned();
+    }
+    // Of `held.len() + 1` suffixes one is free.
+    (2..)
+        .map(|n| {
+            let suffix = format!("_{n}");
+            // `default_name` gives ASCII alone, so a byte cut is a character cut.
+            let keep = base.len().min(MAX_NAME.saturating_sub(suffix.len()));
+            format!("{}{suffix}", &base[..keep])
+        })
+        .find(|name| !is_taken(name, held))
+        .unwrap_or_default()
+}
+
+/// An emoji name's longest length (`dilla_core::assets::emoji_name_ok`).
+const MAX_NAME: usize = 32;
 
 /// `frames` as GPUI draws them.
 fn images_of(picture: &Picture) -> Option<(Arc<RenderImage>, Option<Arc<RenderImage>>)> {
@@ -289,6 +316,13 @@ impl Body {
     /// The name field (tests type into it).
     pub fn emoji_name_field(&self) -> Entity<InputState> {
         self.emoji.name.clone()
+    }
+
+    /// The name field changed: its line follows, a held name refused as it is typed. True when the line changed.
+    pub(super) fn emoji_typed(&mut self, cx: &mut Context<Self>) -> bool {
+        let name = self.emoji.name.read(cx).value().trim().to_owned();
+        let taken = is_taken(&name, self.emoji_held());
+        self.emoji.typed(taken)
     }
 
     /// Tests (feature `test-hooks`): the section acts on `test` instead of a client.
@@ -381,7 +415,7 @@ impl Body {
     ) {
         self.emoji.seq += 1;
         let seq = self.emoji.seq;
-        let suggested = default_name(&file_name);
+        let suggested = free_name(&default_name(&file_name), self.emoji_held());
         self.emoji
             .name
             .update(cx, |s, cx| s.set_value(suggested, window, cx));
@@ -857,6 +891,18 @@ mod tests {
                 bad: false,
             })
             .collect()
+    }
+
+    /// The suggestion is never a held name: the next free `_<n>`, case-folded, within 32 characters.
+    #[test]
+    fn the_suggested_name_is_free() {
+        assert_eq!(free_name("party", &held(&["wave"])), "party");
+        assert_eq!(free_name("party", &held(&["PARTY"])), "party_2");
+        assert_eq!(free_name("party", &held(&["party", "party_2"])), "party_3");
+        let long = "a".repeat(32);
+        let next = free_name(&long, &held(&[&long]));
+        assert_eq!(next, format!("{}_2", "a".repeat(30)));
+        assert!(emoji_name_ok(&next));
     }
 
     #[test]

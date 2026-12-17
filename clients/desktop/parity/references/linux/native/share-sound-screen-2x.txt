@@ -13,11 +13,11 @@ Lounge
 1
 AD
 Ada
+MC
 Windows
 3
 Screens
 2
-MC
 general
 AFK
 8k

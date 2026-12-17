@@ -169,6 +169,10 @@ mod m {
     pub const QUALITY_W: f32 = 30.0;
     pub const QUALITY_SEAM: f32 = 1.0;
     pub const QUALITY_GLYPH: f32 = 13.0;
+    /// share-stop.html, "The arrow opens your share": while "Your share" is open the arrow is ringed,
+    /// `box-shadow: 0 0 0 2px #0B0D10, 0 0 0 3.5px #8CC4F0`: 2px of the bar's ground, then 1.5px of `--accent-2`.
+    pub const RING_GAP: f32 = 2.0;
+    pub const RING_EDGE: f32 = 3.5;
     /// `.d-call-stage__preview`: 10px in, 16px between the faces, the text and Join voice, 4px between the text's lines;
     /// `__face`: 48px faces 10px over the one before, a 3px `--bg` ring and a 5px `--ok` ring on whoever speaks;
     /// `__join`: 40px, 18px in, the 15px phone glyph 8px before the word.
@@ -7122,32 +7126,54 @@ fn share_control(w: WindowId, wide: bool, window: &mut Window, cx: &mut App) -> 
             d.child(tracked_box(
                 "voice-share-quality",
                 div()
-                    .id("voice-share-quality-b")
-                    .a11y(Role::Button, t("callStage.share.yours"))
-                    .toggled(open)
-                    .track_focus(&arrow_focus)
-                    .w(px(m::QUALITY_W))
-                    .h(px(m::BAR_BUTTON_H))
+                    .relative()
+                    .flex_none()
                     .ml(px(m::QUALITY_SEAM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(color::ACCENT)
-                    .rounded_r(radius::MD)
-                    .cursor_pointer()
-                    .focus_visible(|s| s.shadow(focus_ring()))
-                    // Pressed while "Your share" is open (share-stop.html's ring).
-                    .when(open, |d| d.shadow(focus_ring()))
+                    // Pressed while "Your share" is open: share-stop.html's ring, drawn as the CSS shadows are. A spread
+                    // shadow's corners grow with it (the arrow's square left corners stay square, its 6px right ones are
+                    // 8px at the gap and 9.5px at the edge), where GPUI's keep the element's own radius; so the ring is
+                    // two boxes behind the arrow, over the label's edge as the web's shadow is.
+                    .when(open, |d| {
+                        let layer = |inset: f32, fill: gpui::Hsla| {
+                            div()
+                                .absolute()
+                                .top(px(-inset))
+                                .left(px(-inset))
+                                .w(px(m::QUALITY_W + 2.0 * inset))
+                                .h(px(m::BAR_BUTTON_H + 2.0 * inset))
+                                .rounded_r(radius::MD + px(inset))
+                                .bg(fill)
+                        };
+                        d.child(layer(m::RING_EDGE, color::ACCENT_2))
+                            .child(layer(m::RING_GAP, color::BG_2))
+                    })
                     .child(
-                        Icon::new(IconName::ChevronUp)
-                            .size(px(m::QUALITY_GLYPH))
-                            .color(color::ACCENT_INK),
-                    )
-                    .on_click(|_, window, cx| {
-                        // The arrow's press is its own: it never reaches the label beside it.
-                        cx.stop_propagation();
-                        toggle_your_share(YourShareAt::Bar, window, cx);
-                    }),
+                        div()
+                            .id("voice-share-quality-b")
+                            .a11y(Role::Button, t("callStage.share.yours"))
+                            .toggled(open)
+                            .track_focus(&arrow_focus)
+                            .relative()
+                            .w(px(m::QUALITY_W))
+                            .h(px(m::BAR_BUTTON_H))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(color::ACCENT)
+                            .rounded_r(radius::MD)
+                            .cursor_pointer()
+                            .focus_visible(|s| s.shadow(focus_ring()))
+                            .child(
+                                Icon::new(IconName::ChevronUp)
+                                    .size(px(m::QUALITY_GLYPH))
+                                    .color(color::ACCENT_INK),
+                            )
+                            .on_click(|_, window, cx| {
+                                // The arrow's press is its own: it never reaches the label beside it.
+                                cx.stop_propagation();
+                                toggle_your_share(YourShareAt::Bar, window, cx);
+                            }),
+                    ),
             ))
         })
         .into_any_element()

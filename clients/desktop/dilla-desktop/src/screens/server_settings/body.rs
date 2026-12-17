@@ -484,7 +484,7 @@ impl Body {
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    if this.emoji.typed() {
+                    if this.emoji_typed(cx) {
                         cx.notify();
                     }
                 }

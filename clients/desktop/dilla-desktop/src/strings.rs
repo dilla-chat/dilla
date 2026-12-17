@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2566] = [
+pub static STRINGS: [(&str, &str); 2567] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -540,6 +540,7 @@ pub static STRINGS: [(&str, &str); 2566] = [
     ("callStage.share.estimate", "About {mbps} Mb/s up"),
     ("callStage.share.estimateAtOnce", "{estimate}. Changes apply at once."),
     ("callStage.share.estimateHeavy", "About {mbps} Mb/s up · may drop frames on your link"),
+    ("callStage.share.estimateRemembers", "{estimate}. Dilla remembers this for next time."),
     ("callStage.share.fps", "{fps} fps"),
     ("callStage.share.frameRate", "Frame rate"),
     ("callStage.share.noSound", "Sharing without sound"),

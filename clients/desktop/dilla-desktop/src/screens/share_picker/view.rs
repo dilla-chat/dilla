@@ -85,6 +85,17 @@ pub fn quality_options(o: ShareOptions, cap: Option<u64>) -> QualityOptions {
     }
 }
 
+/// The dialog's quality popover: [`quality_options`], its estimate saying the choice is kept for next time.
+pub fn dialog_quality_options(o: ShareOptions, cap: Option<u64>) -> QualityOptions {
+    let mut options = quality_options(o, cap);
+    options.estimate = tf(
+        "callStage.share.estimateRemembers",
+        &[("estimate", &options.estimate)],
+    )
+    .into();
+    options
+}
+
 /// A sound choice's pill. `own` names the window whose sound [`Sound::Own`] is.
 pub(super) fn pill(sound: &Sound, own: &str) -> SoundChoice {
     match sound {
@@ -141,7 +152,7 @@ fn popover(id: WindowId, picker: &Picker, cx: &App) -> AnyElement {
     let cap = crate::screens::voice::share_cap(id, cx);
     quality_popover(
         "share-quality-popover",
-        quality_options(picker.options, cap),
+        dialog_quality_options(picker.options, cap),
         move |change, _, cx| {
             let Some(o) = super::picker_of(id, cx).map(|p| p.options) else {
                 return;
@@ -199,6 +210,7 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         sound: Some(sound_pills(id, picker, cx)),
         quality: Some(quality),
         cancel: t("callStage.share.pickerCancel").into(),
+        close: t("dialog.close").into(),
         // macOS without Screen Recording (Task 45, D22): the same empty state, saying how to allow it.
         empty: t(if picker.denied {
             "callStage.share.pickerPermission"
@@ -241,4 +253,25 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .on_cancel(move |_, cx| super::cancel(id, cx))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// share.html's quality popover says the choice is kept: "About 4 Mb/s up. Dilla remembers this for next time."
+    #[test]
+    fn the_dialogs_estimate_says_it_is_remembered() {
+        let o = ShareOptions::default();
+        let plain = quality_options(o, None).estimate;
+        let shown = dialog_quality_options(o, None).estimate;
+        assert_eq!(
+            shown.as_ref(),
+            tf("callStage.share.estimateRemembers", &[("estimate", &plain)])
+        );
+        assert!(
+            shown.ends_with(". Dilla remembers this for next time."),
+            "{shown}"
+        );
+    }
 }

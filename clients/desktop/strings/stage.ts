@@ -86,6 +86,8 @@ export const stage = {
   'callStage.share.yoursQuality': 'Quality',
   'callStage.share.fps': '{fps} fps',
   'callStage.share.estimateAtOnce': '{estimate}. Changes apply at once.',
+  // share.html: the share dialog's quality popover says the choice is kept.
+  'callStage.share.estimateRemembers': '{estimate}. Dilla remembers this for next time.',
   // Tile stats (the prototype's): the own microphone's codec and rate (a screen's quality is its badge's, below).
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.

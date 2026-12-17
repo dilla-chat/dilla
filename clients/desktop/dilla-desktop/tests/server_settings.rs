@@ -2750,22 +2750,59 @@ fn add_emoji_previews_three_sizes_and_saves_through_add(cx: &mut gpui::TestAppCo
     assert!(!body.read_with(cx, |b, _| b.emoji_dialog_open()));
 }
 
-/// A name the catalog holds already (case-folded) is refused by the dialog itself, on its error line; nothing is sent.
+/// The dialog never suggests a name the catalog holds (case-folded): a file named after one gets the next free one,
+/// `party_2`, then `party_3`.
 #[cfg(feature = "automation")]
 #[gpui::test]
-fn a_taken_name_shows_its_error_line(cx: &mut gpui::TestAppContext) {
-    let (body, cx, test) = emoji_body(cx, emoji_state(&names(&["party"])));
+fn the_suggested_name_is_the_next_free_one(cx: &mut gpui::TestAppContext) {
+    let (body, cx, test) = emoji_body(cx, emoji_state(&names(&["party", "party_2"])));
     *test.picked.borrow_mut() = Some(("PARTY.png".to_owned(), emoji_png(16, 16)));
     click(cx, "emoji-add");
+    let field = body.read_with(cx, |b, _| b.emoji_name_field());
+    assert_eq!(field.read_with(cx, |s, _| s.value().to_string()), "PARTY_3");
     assert!(cx.debug_bounds("emoji-error").is_none());
+    assert_eq!(body.read_with(cx, |b, _| b.emoji_error()), None);
     click(cx, "emoji-save");
     assert_eq!(
+        *test.ops.borrow(),
+        vec![dilla_desktop::screens::server_settings::emoji::Op::Add {
+            name: "PARTY_3".to_owned(),
+            bytes: emoji_png(16, 16).len()
+        }]
+    );
+}
+
+/// A name the catalog holds already (case-folded) is refused as it is typed, on the error line with the strings' text,
+/// before any Save; a free name clears it, and a taken one is never sent.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_taken_name_is_refused_as_it_is_typed(cx: &mut gpui::TestAppContext) {
+    let (body, cx, test) = emoji_body(cx, emoji_state(&names(&["party"])));
+    *test.picked.borrow_mut() = Some(("wave.png".to_owned(), emoji_png(16, 16)));
+    click(cx, "emoji-add");
+    assert!(cx.debug_bounds("emoji-error").is_none());
+    let field = body.read_with(cx, |b, _| b.emoji_name_field());
+    cx.update(|window, cx| field.update(cx, |s, cx| s.set_value("", window, cx)));
+    paste_into(cx, &field, "PARTY");
+    assert_eq!(
         body.read_with(cx, |b, _| b.emoji_error()),
-        Some("emoji.error.taken")
+        Some("emoji.error.taken"),
+        "refused as it is typed, with no Save"
     );
     assert!(cx.debug_bounds("emoji-error").is_some());
+    click(cx, "emoji-save");
     assert!(test.ops.borrow().is_empty(), "a taken name is not sent");
     assert!(body.read_with(cx, |b, _| b.emoji_dialog_open()));
+    paste_into(cx, &field, "_time");
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "PARTY_time"
+    );
+    assert_eq!(
+        body.read_with(cx, |b, _| b.emoji_error()),
+        None,
+        "a free name clears it"
+    );
 }
 
 /// The client's refusal lands on the same line, and the dialog stays for another try.
