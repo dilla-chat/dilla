@@ -5407,6 +5407,10 @@ fn native_voice_screen_tile() {
 // setting only). Their goldens were made with the share flow's screenshot task (Task 5) and looked at by eye.
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_badge_setting() {
     shoot_group(
         "share-badge-setting",
@@ -5419,6 +5423,10 @@ fn native_share_badge_setting() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_badge_lower() {
     shoot_group(
         "share-badge-lower",
@@ -5431,6 +5439,10 @@ fn native_share_badge_lower() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_badge_live_only() {
     shoot_group(
         "share-badge-live-only",
@@ -5443,6 +5455,10 @@ fn native_share_badge_live_only() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_badge_own() {
     shoot_fixture(
         "share-no-sound",
@@ -5457,6 +5473,10 @@ fn native_share_badge_own() {
 // The DM card's has no fixture yet: `voice/dm-call` holds Ada alone in the call.
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_watching_count() {
     shoot_group(
         "share-watching-count",
@@ -5474,6 +5494,10 @@ fn native_share_watching_count() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_watching_list() {
     shoot_group(
         "share-watching-list",
@@ -5494,6 +5518,10 @@ fn native_share_watching_list() {
 
 /// Fix round 1: Ada's own share tile ("Your screen") with who watches it: Mira and Lin, "2".
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_watching_own() {
     shoot_group(
         "share-watching-own",
@@ -5511,6 +5539,10 @@ fn native_share_watching_own() {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_share_badge_strip() {
     shoot_group(
         "share-badge-strip",
