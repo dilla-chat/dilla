@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { capTarget, sweepTarget, targetCapBytes, runTargetCap } from './ci-local-fs.mjs';
 
 // The sweep and the cap, driven against fake target/ trees in a temp directory. Never the real target/.
@@ -17,10 +17,17 @@ const H3 = '3333333333333333';
 function tree(files, { cargoToml } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
   if (cargoToml) writeFileSync(join(root, 'Cargo.toml'), cargoToml);
-  for (const [rel, age, kib = 4] of files) {
+  for (const [rel, age, kib = 4, crate = 'crates/a'] of files) {
     const p = join(root, 'target', rel);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, Buffer.alloc(kib * KIB, 1));
+    // A deps/<stem>-<hash>.d lists the test's root source first, as rustc writes it; its crate dir holds a Cargo.toml.
+    const m = /deps\/(.*)-[0-9a-f]{16}\.d$/.exec(rel);
+    if (m !== null) {
+      mkdirSync(join(root, crate, 'tests'), { recursive: true });
+      writeFileSync(join(root, crate, 'Cargo.toml'), '[package]\nname = "x"\n');
+      writeFileSync(p, `${join(root, 'target/debug/deps', basename(p).replace(/\.d$/, ''))}: ${join(root, crate, 'tests', `${m[1]}.rs`)} ${join(root, crate, 'src/lib.rs')}\n`);
+    }
     const t = new Date(Date.now() - age * 1000);
     utimesSync(p, t, t);
   }
@@ -33,10 +40,11 @@ test('the_sweep_keeps_the_newest_of_each_stem', () => {
   const root = tree([
     [`debug/deps/dilla_ui-${H1}`, 300], [`debug/deps/dilla_ui-${H2}`, 200], [`debug/deps/dilla_ui-${H3}`, 100],
     [`debug/deps/other_test-${H1}`, 50],
+    [`debug/deps/dilla_ui-${H1}.d`, 300], [`debug/deps/dilla_ui-${H2}.d`, 200], [`debug/deps/dilla_ui-${H3}.d`, 100], [`debug/deps/other_test-${H1}.d`, 50],
     ['debug/incremental/a/x.bin', 10],
   ]);
   const r = sweepTarget({ root, busy: idle });
-  assert.deepEqual(names(root, 'debug/deps'), [`dilla_ui-${H3}`, `other_test-${H1}`]);
+  assert.deepEqual(names(root, 'debug/deps'), [`dilla_ui-${H3}`, `dilla_ui-${H3}.d`, `other_test-${H1}`, `other_test-${H1}.d`]);
   assert.equal(names(root, 'debug').includes('incremental'), false);
   assert.ok(r.removed >= 3 && r.after < r.before);
   rmSync(root, { recursive: true, force: true });
@@ -134,10 +142,10 @@ test('a_busy_cargo_skips_the_sweep', () => {
 });
 
 test('the_log_line_names_the_sweep_and_the_cap', () => {
-  const root = tree([[`debug/deps/store-${H1}`, 200], [`debug/deps/store-${H2}`, 100], ['debug/incremental/a/x.bin', 10]]);
+  const root = tree([[`debug/deps/store-${H1}`, 200], [`debug/deps/store-${H1}.d`, 200], [`debug/deps/store-${H2}`, 100], [`debug/deps/store-${H2}.d`, 100], ['debug/incremental/a/x.bin', 10]]);
   const line = runTargetCap(root, { DILLA_TARGET_CAP_GB: '100' }, idle);
-  assert.deepEqual(names(root, 'debug/deps'), [`store-${H2}`]);
-  assert.match(line, /^target sweep\+cap 100G \(logical bytes; btrfs zstd stores about a third\): \dG -> \dG \(swept 2 files, capped 0 files\)$/);
+  assert.deepEqual(names(root, 'debug/deps'), [`store-${H2}`, `store-${H2}.d`]);
+  assert.match(line, /^target sweep\+cap 100G \(logical bytes; btrfs zstd stores about a third\): \dG -> \dG \(swept 3 files, capped 0 files\)$/);
   assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '0' }, idle), null);
   rmSync(root, { recursive: true, force: true });
 });
@@ -203,5 +211,30 @@ test('a_hard_link_between_debug_bin_and_deps_is_counted_once_and_kept', () => {
   assert.equal(r.removed, 0);
   assert.ok(existsSync(join(root, 'target/debug/app')));
   assert.deepEqual(names(root, 'debug/deps'), [`app-${H1}`]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('same_named_tests_of_two_crates_are_told_apart_and_each_keeps_its_newest', () => {
+  const root = tree([
+    [`debug/deps/voice-${H1}`, 400], [`debug/deps/voice-${H1}.d`, 400, 4, 'clients/client'],
+    [`debug/deps/voice-${H2}`, 300], [`debug/deps/voice-${H2}.d`, 300, 4, 'clients/client'],
+    [`debug/deps/voice-${H3}`, 200], [`debug/deps/voice-${H3}.d`, 200, 4, 'clients/desktop'],
+  ]);
+  // clients/client has two builds (H1 older, H2 newer); clients/desktop has one (H3), which is older than H2 yet live.
+  utimesSync(join(root, 'target/debug/deps', `voice-${H3}`), new Date(Date.now() - 100 * 1000), new Date(Date.now() - 100 * 1000));
+  sweepTarget({ root, busy: idle });
+  assert.deepEqual(names(root, 'debug/deps'), [`voice-${H2}`, `voice-${H2}.d`, `voice-${H3}`, `voice-${H3}.d`].sort());
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('an_executable_without_a_d_file_survives_the_sweep', () => {
+  const root = tree([
+    [`debug/deps/solo-${H1}`, 400], [`debug/deps/solo-${H2}`, 100],
+    [`debug/deps/odd-${H1}`, 400], [`debug/deps/odd-${H1}.d`, 400], [`debug/deps/odd-${H2}`, 100], [`debug/deps/odd-${H2}.d`, 100],
+  ]);
+  // odd's .d cannot be parsed: no owner, so nothing of it is swept either.
+  for (const h of [H1, H2]) writeFileSync(join(root, 'target/debug/deps', `odd-${h}.d`), 'garbage');
+  sweepTarget({ root, busy: idle });
+  assert.equal(names(root, 'debug/deps').length, 6);
   rmSync(root, { recursive: true, force: true });
 });

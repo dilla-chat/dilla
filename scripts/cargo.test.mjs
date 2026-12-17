@@ -15,6 +15,9 @@ test('npm_run_cargo_runs_cargo_with_the_same_args_then_sweeps_and_passes_the_exi
   writeFileSync(join(deps, `store-${H1}`), 'a');
   utimesSync(join(deps, `store-${H1}`), new Date(Date.now() - 5000), new Date(Date.now() - 5000));
   writeFileSync(join(deps, `store-${H2}`), 'b');
+  mkdirSync(join(root, 'crate'));
+  writeFileSync(join(root, 'crate', 'Cargo.toml'), '[package]\n');
+  for (const h of [H1, H2]) writeFileSync(join(deps, `store-${h}.d`), `${join(deps, `store-${h}`)}: ${join(root, 'crate/tests/store.rs')}\n`);
   const calls = [];
   const out = [];
   const spawn = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 101 }; };

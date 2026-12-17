@@ -328,15 +328,32 @@ function supersededDeps(root, debug, fs) {
   };
   const isExec = (ext) => ext === '' || ext === '.exe';
   const execStems = new Set(hashed.filter((h) => isExec(h.ext)).map((h) => h.stem));
-  const full = new Set(hashed.filter((h) => isExec(h.ext) || h.ext === '.rlib').map((h) => `${h.stem} ${h.hash}`));
-  const sweepable = hashed.filter(({ stem, ext }) => {
+  const full = new Set(hashed.filter((h) => isExec(h.ext) || h.ext === '.rlib').map((h) => `${h.stem}\0${h.hash}`));
+  // Test executables are named after the test file, so two crates can share a stem. The owning crate is read from the
+  // executable's own .d (its first rule lists the test's root source); without a readable one the executable is never swept.
+  const ownerOf = (h) => {
+    try {
+      const d = fs.readFileSync(join(deps, `${h.stem}-${h.hash}.d`), 'utf8');
+      const first = /^[^\n]*?:\s+(\S+)/.exec(d)?.[1];
+      if (first === undefined || !first.startsWith('/')) return null;
+      for (let dir = dirname(first); dir !== dirname(dir); dir = dirname(dir)) {
+        if (fs.existsSync(join(dir, 'Cargo.toml'))) return dir;
+      }
+    } catch { /* no .d: no owner */ }
+    return null;
+  };
+  const owner = new Map();
+  const execLike = (h) => isExec(h.ext) || (h.ext === '.d' && execStems.has(h.stem));
+  for (const h of hashed) if (execLike(h)) owner.set(h, ownerOf(h));
+  const sweepable = hashed.filter((h) => {
+    const { stem, ext } = h;
     if (stemPinned(stem, big)) return false;
-    if (isExec(ext)) return true;
+    if (execLike(h)) return owner.get(h) !== null;
     if (ext === '.rlib' || ext === '.rmeta') return isWorkspace(stem);
-    if (ext === '.d') return isWorkspace(stem) || execStems.has(stem);
+    if (ext === '.d') return isWorkspace(stem);
     return false;
   });
-  const classOf = (h) => `${h.stem} ${h.ext} ${full.has(`${h.stem} ${h.hash}`) ? 'full' : 'light'}`;
+  const classOf = (h) => `${h.stem}\0${h.ext}\0${owner.get(h) ?? ''}\0${full.has(`${h.stem}\0${h.hash}`) ? 'full' : 'light'}`;
   const newest = new Map();
   for (const h of sweepable) {
     const k = classOf(h);
