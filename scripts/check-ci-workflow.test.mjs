@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -523,7 +523,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -3335,7 +3335,7 @@ test('the pinned github.com host keys have GitHub\'s published SHA256 fingerprin
 // Security re-review of the deploy key: any job in desktop-release receives every secret of that environment.
 test('only the listed jobs enter desktop-release, by a literal name, and no workflow reads secrets by expression', () => {
   assert.deepEqual(checkSecretsReach(REPO_ROOT), []);
-  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages', 'store-auth-check.yml:check', 'desktop-sign.yml:store-submit']);
+  assert.deepEqual(DESKTOP_RELEASE_JOBS, ['desktop-sign.yml:build-mac', 'desktop-sign.yml:sign', 'desktop-sign.yml:feed', 'releases-feed.yml:sign', 'releases-feed.yml:pages', 'store-auth-check.yml:check', 'desktop-sign.yml:store-submit', 'store-submit.yml:submit']);
   const reach = (edits) => checkSecretsReach(workflowsRoot(edits));
   const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
   // Another job entering desktop-release, as a string, as { name }, or in another case.
@@ -3387,15 +3387,57 @@ test('store-auth-check.yml: a dispatch in desktop-release with contents: read an
   assertReported(auth(sub('actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1', 'actions/setup-node@v7')), 'must use a 40-hex commit SHA');
   // It is one of the jobs that may enter desktop-release, and the CLI runs both checks.
   assert.ok(DESKTOP_RELEASE_JOBS.includes('store-auth-check.yml:check'));
-  assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkStoreAuthCheckWorkflow\(root\), \.\.\.checkStoreCredentialsReach\(root\)/);
+  assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkStoreAuthCheckWorkflow\(root\), \.\.\.checkStoreSubmitWorkflow\(root\), \.\.\.checkStoreCredentialsReach\(root\)/);
+});
+
+// The hand-run Store submission of a published desktop release (store-submit.yml).
+test('store-submit.yml: a tag dispatch in desktop-release that submits the attested MSIX of the tag\'s desktop-sign run', () => {
+  assert.deepEqual(checkStoreSubmitWorkflow(REPO_ROOT), []);
+  const submit = (edit) => checkStoreSubmitWorkflow(workflowsRoot({ 'store-submit.yml': edit }));
+  const sub = (from, to) => (t) => { assert.ok(t.includes(from), from); return t.replace(from, to); };
+  // The trigger and its one input.
+  assertReported(submit(sub('on:\n  workflow_dispatch:\n', 'on:\n  push:\n  workflow_dispatch:\n')), 'must trigger only on workflow_dispatch');
+  assertReported(submit(sub('        required: true\n', '        required: false\n')), 'must trigger only on workflow_dispatch');
+  assertReported(submit(sub('        required: true\n', '        required: true\n      dry:\n        type: boolean\n')), 'must trigger only on workflow_dispatch');
+  assertReported(submit(sub("run-name: store submit ${{ inputs.tag }}\n", 'run-name: store submit\n')), 'run-name must be exactly');
+  // The input never reaches a run command, nor another step's env.
+  assertReported(submit(sub('          test "$GITHUB_REF" = refs/heads/main\n', '          test "$GITHUB_REF" = refs/heads/main\n          echo "${{ inputs.tag }}"\n')), 'interpolates an expression inline');
+  assertReported(submit(sub('          RUN_ID: ${{ steps.run.outputs.run }}\n', '          RUN_ID: ${{ steps.run.outputs.run }}\n          T: ${{ inputs.tag }}\n')), 'inputs.tag appears exactly twice');
+  assertReported(submit(sub("          re='^desktop-v", "          re='^desktop-(gpui-)?v")), 'the first step, "The tag"');
+  // Workflow and job shape.
+  assertReported(submit(sub('permissions: {}\n', 'permissions: write-all\n')), 'the workflow permissions must be exactly {}');
+  assertReported(submit(sub('      attestations: read\n', '')), 'job "submit" permissions must be exactly');
+  assertReported(submit(sub('      contents: read\n', '      contents: write\n')), 'job "submit" permissions must be exactly');
+  assertReported(submit(sub('    environment: desktop-release\n', '')), 'job "submit" runs in environment: desktop-release');
+  assertReported(submit(sub('    timeout-minutes: 100\n', '    timeout-minutes: 30\n')), 'timeout-minutes: 100');
+  assertReported(submit(sub('    timeout-minutes: 100\n', '    timeout-minutes: 100\n    continue-on-error: true\n')), 'job "submit" has no continue-on-error');
+  assertReported(submit(sub('jobs:\n', 'jobs:\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n')), 'must have exactly one job, submit');
+  // The run, the artifact and its provenance.
+  assertReported(submit(sub('select(.conclusion == "success" and ', 'select(')), '"The tag\'s desktop-sign run"');
+  assertReported(submit(sub(' --json isDraft --jq .isDraft)" = false', ' --json isDraft --jq .isDraft)" = true')), '"The tag\'s desktop-sign run"');
+  assertReported(submit(sub('          digest-mismatch: error\n', '')), '"Fetch the MSIX" downloads with exactly');
+  assertReported(submit(sub('          run-id: ${{ steps.run.outputs.run }}\n', '          run-id: ${{ github.run_id }}\n')), '"Fetch the MSIX" downloads with exactly');
+  assertReported(submit(sub(' --source-ref refs/heads/main', '')), '"The MSIX is the one that run built"');
+  assertReported(submit(sub('/actions/runs/$RUN_ID/', '/actions/runs/')), '"The MSIX is the one that run built"');
+  assertReported(submit(sub('      - name: The MSIX is the one that run built\n', '      - name: The MSIX\n')), 'has exactly the steps');
+  // main's sparse checkout, and the one submission step.
+  assertReported(submit(sub('            scripts/msstore-submit.mjs\n', '            scripts/\n')), 'it checks out exactly main\'s');
+  assertReported(submit(sub("          STORE_LISTED: 'true'\n", '')), 'the last step, "Submit to the Microsoft Store"');
+  assertReported(submit(sub('        run: node scripts/msstore-submit.mjs --msix', '        run: env; node scripts/msstore-submit.mjs --msix')), 'the last step, "Submit to the Microsoft Store"');
+  assertReported(submit(sub('          GH_TOKEN: ${{ github.token }}\n          RUN_ID:', '          GH_TOKEN: ${{ github.token }}\n          MS_STORE_TENANT_ID: ${{ vars.MS_STORE_TENANT_ID }}\n          RUN_ID:')), 'MS_STORE_* appears only in');
+  assertReported(submit(sub('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333', 'actions/download-artifact@v8')), 'must use a 40-hex commit SHA');
+  assert.deepEqual(STORE_SUBMIT_HAND_ENV, { STORE_LISTED: 'true', MS_STORE_TENANT_ID: '${{ vars.MS_STORE_TENANT_ID }}', MS_STORE_CLIENT_ID: '${{ vars.MS_STORE_CLIENT_ID }}', MS_STORE_PRODUCT_ID: '${{ vars.MS_STORE_PRODUCT_ID }}', MS_STORE_SELLER_ID: '${{ vars.MS_STORE_SELLER_ID }}', MS_STORE_CLIENT_SECRET: '${{ secrets.MS_STORE_CLIENT_SECRET }}' });
+  // It may enter desktop-release, and the CLI runs the check.
+  assert.ok(DESKTOP_RELEASE_JOBS.includes('store-submit.yml:submit'));
+  assert.match(readFileSync(SCRIPT_PATH, 'utf8'), /\.\.\.checkStoreSubmitWorkflow\(root\)/);
 });
 
 test('Store credentials: id-token only in the listed jobs, the secret only in one step, the names and the audience pinned', () => {
   assert.deepEqual(checkStoreCredentialsReach(REPO_ROOT), []);
-  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
-  assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth', 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store' });
+  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
+  assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth', 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store', 'store-submit.yml:submit': 'Submit to the Microsoft Store' });
   // Task 5 carry: the two Store jobs REQUIRE id-token: write (ID_TOKEN_REQUIRED_JOBS), not merely may hold it.
-  assert.deepEqual(ID_TOKEN_REQUIRED_JOBS, ['desktop-sign.yml:store-submit', 'store-auth-check.yml:check']);
+  assert.deepEqual(ID_TOKEN_REQUIRED_JOBS, ['desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
   assert.deepEqual(MS_STORE_VARS, ['MS_STORE_TENANT_ID', 'MS_STORE_CLIENT_ID', 'MS_STORE_PRODUCT_ID', 'MS_STORE_SELLER_ID']);
   assert.equal(MS_STORE_SECRET, 'MS_STORE_CLIENT_SECRET');
   assert.equal(STORE_OIDC_AUDIENCE, 'api://AzureADTokenExchange');
@@ -3423,6 +3465,8 @@ test('Store credentials: id-token only in the listed jobs, the secret only in on
   // Each Store job must hold id-token: write (its OIDC token is what Entra exchanges first).
   assertReported(reach({ 'desktop-sign.yml': inJob('store-submit', '      id-token: write\n', '') }), 'desktop-sign.yml: job "store-submit" must grant id-token: write');
   assertReported(reach({ 'store-auth-check.yml': (t) => t.replace('      id-token: write\n', '') }), 'store-auth-check.yml: job "check" must grant id-token: write');
+  assertReported(reach({ 'store-submit.yml': (t) => t.replace('      id-token: write\n', '') }), 'store-submit.yml: job "submit" must grant id-token: write');
+  assertReported(reach({ 'store-submit.yml': (t) => t.replace('      - name: Fetch the MSIX\n', `      - name: Fetch the MSIX\n        env:\n${secretEnv}`) }), 'store-submit.yml: job "submit" step "Fetch the MSIX" names MS_STORE_CLIENT_SECRET');
   // store-submit's secret is named only in "Submit to the Microsoft Store".
   assertReported(reach({ 'desktop-sign.yml': inJob('store-submit', '      - name: Fetch the MSIX\n', `      - name: Fetch the MSIX\n        env:\n${secretEnv}`) }), 'desktop-sign.yml: job "store-submit" step "Fetch the MSIX" names MS_STORE_CLIENT_SECRET');
   // The audience the script requests.

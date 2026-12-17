@@ -166,8 +166,8 @@ A desktop release has no server change, so no server upgrade follows it.
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | "desktop sign", job `build-mac`: "Package, sign and notarize" |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | the same step |
 | `GH_PAGES_DEPLOY_KEY` | `desktop-release` environment | "desktop sign", job `feed`, and "releases feed", job `pages`: "Push gh-pages with the deploy key" |
-| `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID`, `MS_STORE_SELLER_ID` | vars, `desktop-release` environment | "desktop sign", job `store-submit`: "Submit to the Microsoft Store", and `store-auth-check.yml` |
-| `MS_STORE_CLIENT_SECRET` | secret, `desktop-release` environment (fallback only) | the same two steps |
+| `MS_STORE_TENANT_ID`, `MS_STORE_CLIENT_ID`, `MS_STORE_PRODUCT_ID`, `MS_STORE_SELLER_ID` | vars, `desktop-release` environment | "desktop sign", job `store-submit`: "Submit to the Microsoft Store", the same step of `store-submit.yml`, and `store-auth-check.yml` |
+| `MS_STORE_CLIENT_SECRET` | secret, `desktop-release` environment (fallback only) | the same three steps |
 
 The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
 policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. Planned,
@@ -219,6 +219,16 @@ uses GitHub's immutable subject, so the credential `github-dilla-desktop-release
 **A release's `store-submit` deletes any pending draft submission in Partner Center**, including one someone is
 editing by hand. Finish or submit a manual draft before you tag a release, or it is lost.
 
+**Submit a published release by hand: `store-submit.yml`.** Never drag the MSIX into Partner Center. Run **Actions,
+"store submit", Run workflow** on `main` and type the release's tag (for example `desktop-v0.2.0-alpha.41`). It
+checks the tag is a `desktop-v<x.y.z>-alpha.<n>` tag whose release is published, finds that tag's newest successful
+"desktop sign" run, downloads its `desktop-gpui-win-msix` artifact, checks it is exactly `dilla-<v>-win-x64.msix` and
+that `gh attestation verify` ties it to `build-win`'s build-provenance attestation in that very run, then runs
+`scripts/msstore-submit.mjs` like `store-submit` does. Running it is your decision that the app is listed: it submits
+even while `store-identity.json` still says `"listed": false`. Like `store-submit`, it deletes a pending draft
+submission first and refuses a version at or below what the Store already has, so a re-run is safe. It works while the
+artifact lasts (30 days after the release). Use it for a release whose `store-submit` skipped or failed.
+
 **`store-auth-check.yml`** (Run workflow, on `main`) proves the credentials without submitting anything: it makes one
 read-only call and prints `token: federated` (or `token: secret`) and `app: readable`. It fails unless auth is
 proven, meaning a token and a readable app. Run it after any change to the Entra app, the vars or the secret. A
@@ -229,9 +239,9 @@ the job's status line.
 
 **If certification fails:**
 1. Read the certification report in Partner Center.
-2. Fix it in the next desktop release, or download that release run's `desktop-gpui-win-msix` artifact (kept 30
-   days) and submit it by hand in Partner Center. Re-running `store-submit` does not work: it refuses a re-run, like
-   every desktop sign job except `feed`.
+2. Fix it in the next desktop release, or run "store submit" (`store-submit.yml`, above) with the release's tag
+   while its `desktop-gpui-win-msix` artifact lasts (30 days). Re-running `store-submit` in "desktop sign" does not
+   work: it refuses a re-run, like every desktop sign job except `feed`; "store submit" is the retry.
 3. A failed submission never blocks the GitHub release or the feed.
 
 **A skipped submission** (the previous one is still in certification) catches up with the next release.
