@@ -2516,7 +2516,11 @@ mod tests {
     /// `"dilla call state v1"`. A near miss is refused.
     #[test]
     fn private_message_aad_reports_the_wire_8_fixed_strings() {
-        for aad in [&b"dilla play v1"[..], b"dilla asset v1", b"dilla call state v1"] {
+        for aad in [
+            &b"dilla play v1"[..],
+            b"dilla asset v1",
+            b"dilla call state v1",
+        ] {
             let message = crate::private_message::tests_support::message(aad, 7, 1);
             let out = dispatch(
                 "private_message_aad",
@@ -2535,7 +2539,12 @@ mod tests {
             .unwrap();
             assert_eq!(got, aad);
         }
-        for aad in [&b"dilla play v2"[..], b"dilla asset v", b"", b"dilla call state v2"] {
+        for aad in [
+            &b"dilla play v2"[..],
+            b"dilla asset v",
+            b"",
+            b"dilla call state v2",
+        ] {
             let message = crate::private_message::tests_support::message(aad, 7, 1);
             let out = dispatch(
                 "private_message_aad",

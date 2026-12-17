@@ -895,7 +895,10 @@ fn the_member_list_survives_a_visit_to_settings() {
     assert!(app.element("members-pane").is_some(), "open by default");
     app.press("secondary-comma");
     app.wait_idle();
-    assert!(app.element("members-pane").is_none(), "settings cover the shell");
+    assert!(
+        app.element("members-pane").is_none(),
+        "settings cover the shell"
+    );
     app.press("escape");
     app.wait_idle();
     assert!(

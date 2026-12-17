@@ -4191,17 +4191,32 @@ mod tests {
         cx.update(crate::install);
         let state = world();
         let (shell, vcx) = cx.add_window_view(move |window, cx| {
-            ShellView::new(state, None, None, Clock::Fixed { now: 0, utc: true }, window, cx)
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
         });
         let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = asked.clone();
         vcx.update(|_, cx| {
-            cx.subscribe(&shell, move |_, e: &OpenSettings, _| log.borrow_mut().push(e.0.clone()))
-                .detach();
+            cx.subscribe(&shell, move |_, e: &OpenSettings, _| {
+                log.borrow_mut().push(e.0.clone())
+            })
+            .detach();
         });
         vcx.run_until_parked();
         let at = shell.read_with(vcx, |s, _| s.route().clone());
-        assert!(matches!(at, Route::Channel { channel: Some(_), .. }));
+        assert!(matches!(
+            at,
+            Route::Channel {
+                channel: Some(_),
+                ..
+            }
+        ));
         let server = Route::ServerSettings {
             community: CommunityId([1; 16]),
             section: None,
@@ -4312,8 +4327,10 @@ mod tests {
         let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = asked.clone();
         vcx.update(|_, cx| {
-            cx.subscribe(&shell, move |_, e: &OpenSettings, _| log.borrow_mut().push(e.0.clone()))
-                .detach();
+            cx.subscribe(&shell, move |_, e: &OpenSettings, _| {
+                log.borrow_mut().push(e.0.clone())
+            })
+            .detach();
         });
         let width = vcx.update(|window, _| f32::from(window.viewport_size().width));
         // The settings button is the fourth from the right: settings, minimise, maximise, close (28 wide, 8 apart, 12
