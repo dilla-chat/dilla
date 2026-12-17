@@ -2,7 +2,7 @@
 
 This page continues [Getting started](getting-started.md). It describes voice channels, calls in direct messages,
 camera and screen share, push to talk, sounds, AFK channels, and audio and video files in the desktop app (updated
-2026-11-26).
+2026-12-17).
 Every quoted line is the text the screen shows; `{name}` stands for a person's display name (or username), and
 `{where}` for the voice channel or the direct message the call is in.
 
@@ -305,41 +305,65 @@ call panel as well as on the stage's toolbar, and show in green while they are o
 your camera, mirrored as a mirror shows you (the others see it the right way round). The camera button turns on as
 soon as you press it, dimmed until your camera's first picture, which takes about half a second on a USB webcam; your
 own tile shows the camera from that first picture while the others are still being connected to it. Pressed again
-while it is still starting, it stops the camera. In a voice channel, **Share** opens the share picker above it:
+while it is still starting, it stops the camera.
 
-- **Resolution**: 720p, 1080p, 1440p or Source ≤4K: your screen's or window's own size, and a larger one, like a
-  Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
-- **Sound**, where the system can share an application's sound: with a screen selected, choose **No sound** or one of the
-  applications playing sound now before you press Share (the Share button waits for your choice). With a window
-  selected the window's own application is used unless you choose otherwise (see below).
-- The estimate, like "≈ 4.5 Mb/s up": what the stream will send. It is never above the server's share cap (8 Mb/s
-  unless the server's operator changed it; a share also sends a small lower-quality copy on top). Above 9 Mb/s, which
-  only Source and 1440p at 60 fps can ask for, and only a server whose cap its operator raised can send, it turns amber
-  and warns that your link may drop frames.
-- **Go live** starts the share ("You’re live"). While you share, **Share** reads **Stop sharing** and ends it at once, and the small
-  arrow beside it opens the same picker as **Stream quality**: **Apply** changes resolution and frame rate without
-  stopping ("Stream set to 1080p · 30 fps"); a new source or sound choice asks again, and if you cancel the
-  picker the running share goes on unchanged.
+### Sharing your screen
 
-In the desktop app on macOS, Windows and Linux with X11, **Go live** opens a picker of your own: thumbnails of your
-windows and screens, one tile each, under **Windows** and **Screens** tabs; it opens on **Windows**. Choose a tile with the pointer or the arrow keys, then press
-Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker for what to share; before it opens, a short step titled "Sound for your share" asks which application's sound to share, with **No sound** first and **Continue** to go on. Cancelling it shares nothing.
+**Share** on the call bar and **share screen** in the call panel open the same dialog, **Share your screen**. It opens
+on the **Windows** tab, with **Screens** beside it; each tab says how many it holds, and each window or screen is a tile
+with a live thumbnail and its name. Choose a tile with the pointer or the arrow keys. Until you do, the main button
+reads **Choose what to share** and cannot be pressed.
 
-![The share picker with a screen selected: the Sound row offers No sound and the applications playing sound now](screenshots/share-sound-choice.png)
+![The share dialog with nothing selected: the Windows tab, No sound, and Choose what to share](screenshots/share-dialog-nothing.png)
 
-![The same picker after an application is chosen](screenshots/share-sound-chosen.png)
+Below the tiles, **Sound others hear** is a row of choices, one always picked:
 
-![The sound step before the system's dialog opens, with an application chosen](screenshots/share-sound-portal.png)
+- **A window** shares its own sound: "Valheim’s sound" is picked, with **No sound** beside it. The button reads
+  **Share Valheim** and starts the share at once.
+- **A screen** shares no sound unless you pick an application: **No sound** is picked, then **All apps** (Linux only for now)
+  and each application playing sound now. The button reads **Share** and the screen's name.
 
-In a DM call, **share screen** starts at once with your last choices. Pressed again it ends the share. A share is its own tile, "{name}’s screen",
-beside the person's own tile, so with the camera and a share both on, a person has two tiles
-([The stage](#the-stage)). A share carries sound where the system allows it. Your own share tile and the sound row say "Sharing without sound",
-with **Add sound**, when it has none. A window share looks for its application's sound for 20 seconds; a whole-screen
-share has sound only from an application you choose, and sound from outside the window's process tree is not found
-automatically. Choose "No sound" or an application in the picker's Sound row before you share. dilla leaves the call's own sound out of a shared screen. If a
-share has no sound, dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each
-person's stream also gets its own volume and mute. dilla never sends your microphone or another audio input as a
-stream's sound.
+Dilla never shares its own call audio, and never your microphone or another audio input.
+
+![A window selected: its sound is on and Share Valheim starts the share](screenshots/share-dialog-window.png)
+
+![A screen selected with All apps chosen as the sound](screenshots/share-dialog-screen.png)
+
+The button at the bottom left shows the quality, "1080p · 30 fps". It opens **Resolution** (720p, 1080p, 1440p or
+Source: your screen's or window's own size, a larger one scaled down to fit 4K) and **Frame rate** (15, 30 or 60), with
+what the share will send, like "About 4.5 Mb/s up". Dilla remembers your choice for the next share. The stream is never
+above the server's share cap (8 Mb/s unless the server's operator changed it; a share also sends a small
+lower-quality copy on top). Above 9 Mb/s, which only Source and 1440p at 60 fps can ask for, and only a server whose
+cap its operator raised can send, the line turns amber and warns that your link may drop frames. Escape closes the
+quality first, then the dialog; **Cancel** closes it without sharing.
+
+![The quality, opened from the button at the bottom left](screenshots/share-dialog-quality.png)
+
+On Linux with Wayland the system picks the window or screen: the dialog says "Your system picks the
+window or screen" and has no tiles: set the sound and the quality, then **Continue**, and the system's own dialog opens
+next. The system does not tell Dilla which window you pick, so the sound row lists **All apps** and the applications playing now. Cancelling either dialog shares nothing.
+
+![Where the system picks: sound and quality first, then Continue](screenshots/share-system-picks.png)
+
+While you share, the bar's control turns blue and reads "Sharing Valheim" ("Sharing your screen" where the system
+picked). Under the pointer, or with the keyboard's focus, it turns red and reads **Stop sharing**, at the same width so
+nothing in the bar moves; one press stops the share, and the control goes back to **Share**. Its tooltip is always
+"Stop sharing Valheim".
+
+![The bar under the pointer while sharing: Stop sharing, with its tooltip above](screenshots/share-bar-stop.png)
+
+The small arrow beside it (and **share screen** in the call panel while you share) opens **Your share**: the live
+picture of what you send, its name with **Change** (the dialog again, to share something else), the sound others hear,
+the quality (changes apply at once, without stopping the share) and **Stop sharing**.
+
+![Your share: the live picture, Change, the sound, the quality and Stop sharing](screenshots/share-your-share.png)
+
+A share is its own tile, "{name}’s screen", beside the person's
+own tile, so with the camera and a share both on, a person has two tiles ([The stage](#the-stage)). Your own share tile
+says "Sharing without sound", with **Add sound**, when it has none. A window share looks for its application's sound
+for 20 seconds, and sound from outside the window's process tree is not found automatically. If a share has no sound,
+Dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each person's stream also
+gets its own volume and mute.
 
 A Share or camera press right after you join a call or move to another one is no longer lost, a stop always applies at
 once, and leaving the call cancels a share press that had not started yet. The preview of your own share is shown at

@@ -338,14 +338,17 @@ pub fn choose_share_sound(w: WindowId, sound: Sound, cx: &mut App) {
 }
 
 /// The newest frame of the own screen share, as the stage built it.
+/// A test's prebuilt frame stands in while there is no media session, as on the stage (`voice-sim share`).
 fn own_screen(ui: &VoiceUi) -> Option<Arc<RenderImage>> {
     let device = own_device(&ui.state)?.hex();
-    ui.images
-        .get(&StreamKey {
-            device,
-            kind: ShareKind::Screen,
-        })
-        .map(|(_, image)| image.clone())
+    let key = StreamKey {
+        device,
+        kind: ShareKind::Screen,
+    };
+    let built = ui.images.get(&key).map(|(_, image)| image.clone());
+    #[cfg(feature = "test-hooks")]
+    let built = built.or_else(|| ui.test_frame(&key));
+    built
 }
 
 /// The thumbnail's picture of the own screen share: the window's video layer draws it, in its late pass over this
@@ -391,6 +394,12 @@ pub(super) fn popover(
     let anchor = anchor?;
     let o = ui.share_options;
     let name = share_name_of(ui);
+    // A share the system picked has no name: the heading reads "Your screen", not the running text's "your screen".
+    let shown_name = ui
+        .share_name
+        .as_ref()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| t("callStage.screenYours").to_owned());
     let window_share = ui.share_window.is_some();
     // The instance's share cap (the call's `CallStarted::max_share_bitrate_bps`): what is sent stays under it.
     let (mbps, heavy) = o.estimate(share_cap_of(ui));
@@ -498,14 +507,9 @@ pub(super) fn popover(
         )
         .child(
             div().flex_1().min_w_0().child(
-                line(
-                    name.clone(),
-                    text::UI,
-                    line_height(text::UI, 1.3),
-                    color::FG,
-                )
-                .weight(font::WEIGHT_LABEL)
-                .ellipsis(),
+                line(shown_name, text::UI, line_height(text::UI, 1.3), color::FG)
+                    .weight(font::WEIGHT_LABEL)
+                    .ellipsis(),
             ),
         )
         .child(change);

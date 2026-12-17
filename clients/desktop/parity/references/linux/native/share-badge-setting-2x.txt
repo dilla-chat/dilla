@@ -3,33 +3,44 @@ Search or jump to…
 Ctrl K
 D
 Lounge
-1 in voice
+5 in voice
 Midgard Crew
 1 online
 ·
-1 in voice
-Share your screen
+5 in voice
+LIVE
+Sam · screen
+Grid
 Lounge
-1
+5
+MI
+Mira
+MC
+SA
+Sam
+LIVE
+BJ
+Björn
+LI
+Lin
 AD
 Ada
-Windows
-Screens
-MC
 general
 AFK
-48k
-Built-in display
-DELL U2720Q
-Sound
-[ ]
-No sound
-No app is playing sound right now.
-Cancel
-Share
-Ada (you)
+1080p60
+opus 4
 Voice connected
+MI
+SA
+BJ
+LI
+AD
 Lounge
+Mira
+Sam
+Björn
+Lin
+Ada (you)
 Ada
 Lounge
 AD

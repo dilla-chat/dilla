@@ -5380,11 +5380,9 @@ fn native_voice_screen_tile() {
 
 // Share quality badge Task 2: one GPUI-only golden per badge state, over Sam's shared screen in the group call (the
 // setting; the setting with a lower live value; an older sharer's live value only) and over this device's own share (the
-// setting only). Their goldens are made with the share flow's screenshot task (Task 5): `DILLA_PARITY_BLESS=1`, then
-// looked at by eye, and the ignores go.
+// setting only). Their goldens were made with the share flow's screenshot task (Task 5) and looked at by eye.
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_setting() {
     shoot_group(
         "share-badge-setting",
@@ -5397,7 +5395,6 @@ fn native_share_badge_setting() {
 }
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_lower() {
     shoot_group(
         "share-badge-lower",
@@ -5410,7 +5407,6 @@ fn native_share_badge_lower() {
 }
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_live_only() {
     shoot_group(
         "share-badge-live-only",
@@ -5423,7 +5419,6 @@ fn native_share_badge_live_only() {
 }
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_own() {
     shoot_fixture(
         "share-no-sound",
@@ -5434,11 +5429,10 @@ fn native_share_badge_own() {
 
 // Share quality badge Task 3: who watches Sam's share, beside its badge (Mira and Lin: "2"), and the list of them held
 // open; and Task 2's follow-up, a lower badge on a narrow film-strip tile (Mira's share beside Sam's focused one), cut
-// at its end, with its watch count. Made as Task 2's are: `DILLA_PARITY_BLESS=1`, looked at by eye, then the ignores go.
+// at its end, with its watch count. Made as Task 2's are, with the share flow's Task 5.
 // The DM card's has no fixture yet: `voice/dm-call` holds Ada alone in the call.
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_watching_count() {
     shoot_group(
         "share-watching-count",
@@ -5456,7 +5450,6 @@ fn native_share_watching_count() {
 }
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_watching_list() {
     shoot_group(
         "share-watching-list",
@@ -5477,7 +5470,6 @@ fn native_share_watching_list() {
 
 /// Fix round 1: Ada's own share tile ("Your screen") with who watches it: Mira and Lin, "2".
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_watching_own() {
     shoot_group(
         "share-watching-own",
@@ -5495,15 +5487,15 @@ fn native_share_watching_own() {
 }
 
 #[test]
-#[ignore = "share flow Task 5 makes its golden (DILLA_PARITY_BLESS=1)"]
 fn native_share_badge_strip() {
     shoot_group(
         "share-badge-strip",
         &[
             ALL_MEDIA,
             &[
-                "screen sam test-pattern",
+                // Mira's share first: the newest share takes the stage, so Sam's is focused and hers goes to the strip.
                 "screen mira test-pattern",
+                "screen sam test-pattern",
                 "quality mira 1080p60/720p15",
                 "watching lin mira",
             ],
@@ -6101,7 +6093,7 @@ fn native_voice_share_no_sound() {
     );
 }
 
-/// Live bugs #37 (Jonas 2026-12-04): the share picker (no sound row since 2026-12-16) and the portal's sound pre-step
+/// Share flow: the share dialog and its system-picks form
 /// over Ada's call (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
 fn shoot_share(golden: &str, state: &str) {
     dilla_parity::screen::assert_native_screen(
@@ -6129,15 +6121,60 @@ macro_rules! share_shots {
 }
 
 share_shots! {
-    // Jonas 2026-12-16: a whole screen selected, and a window: no sound row, Share is on.
-    native_share_sound_screen_quiet => "share-sound-screen-quiet", "screen-quiet";
+    // Share flow (docs/design/signal/share/share.html, frames 1-3): the dialog opens on the Windows tab with nothing
+    // selected; a window selected (its own sound, Share at once); a screen selected (No sound), and with All apps chosen.
+    native_share_sound_nothing => "share-sound-nothing", "nothing";
     native_share_sound_window => "share-sound-window", "window";
-    // The portal's pre-step: with applications, with none, and while its list is read (No sound at once).
-    native_share_sound_portal_apps => "share-sound-portal-apps", "portal-apps";
-    // A choice made in the pre-step: Continue is on.
-    native_share_sound_portal_chosen => "share-sound-portal-chosen", "portal-chosen";
-    native_share_sound_portal_empty => "share-sound-portal-empty", "portal-empty";
-    native_share_sound_portal_loading => "share-sound-portal-loading", "portal-loading";
+    native_share_sound_screen => "share-sound-screen", "screen";
+    native_share_sound_screen_all_apps => "share-sound-screen-all-apps", "screen-all-apps";
+    // The quality popover, from the button at the bottom left.
+    native_share_sound_quality_open => "share-sound-quality-open", "quality-open";
+    // Where the system picks (GNOME on Wayland): sound and quality first, then Continue.
+    native_share_system_picks => "share-system-picks", "system-picks";
+}
+
+/// Share flow (docs/design/signal/share/share-stop.html, frames 2 and 4; frame 1 is `voice-share-no-sound`): Ada shares
+/// (`voice/share-no-sound`, `voice-sim share ada test-pattern`), then `prepare` points at the bar or opens Your share.
+/// The pointer is not rested before the frame.
+fn shoot_sharing(golden: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+    dilla_parity::screen::assert_native_screen_focused(
+        &parity_fixture("share-no-sound"),
+        golden,
+        |driver| {
+            let reply = driver.request("voice-sim share ada test-pattern");
+            assert_eq!(reply, "ok", "voice-sim share: {reply}");
+            driver.wait_idle();
+            prepare(driver);
+            driver.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// share-stop.html frame 2: under the pointer the bar's label turns red and reads "Stop sharing", at the same width.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_bar_hover() {
+    shoot_sharing("voice-share-bar-hover", |driver| {
+        driver.hover("voice-share");
+        driver.wait_idle();
+        driver.advance(1000);
+    });
+}
+
+/// share-stop.html frame 4: the arrow beside the label opens Your share (the live picture, the sound, the quality, Stop).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_live_popover() {
+    shoot_sharing("voice-share-live-popover", |driver| {
+        driver.click("voice-share-quality");
+    });
 }
 
 /// Moves the focus with Tab (from no focus, the pointer rested) to the element the accessibility tree names `name`;
@@ -6203,14 +6240,14 @@ fn shoot_focused(golden: &str, sim: Option<&str>, name: &str) {
     .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
 }
 
-/// A clear toggle (the share picker's unpressed Valheim, with Spotify chosen beside it): a ring, no fill.
+/// A sound pill (the share picker's chosen No sound, a screen selected; the pills are one tab stop): a ring, no fill.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
 fn focus_never_fills_a_clear_button() {
-    shoot_focused("focus-ring-sound-toggle", Some("screen-app"), "Valheim");
+    shoot_focused("focus-ring-sound-toggle", Some("screen"), "No sound");
 }
 
 /// A clear icon button (the channel list's New channel) and a clear call-bar control (Camera): a ring, no fill.

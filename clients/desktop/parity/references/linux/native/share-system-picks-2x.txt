@@ -1,0 +1,49 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+1 in voice
+Midgard Crew
+1 online
+·
+1 in voice
+Share your screen
+Lounge
+1
+AD
+Ada
+MC
+general
+AFK
+Your system picks the window or screen
+On this desktop the choice is made in the system’s own	dialog, which opens next. Set the sound and quality here	first.
+8k
+SOUND OTHERS HEAR
+No sound
+All apps
+Valheim
+Firefox
+Spotify
+The system does not tell Dilla which window you pick, so choose the app whose sound others hear.
+1080p · 30 fps
+Cancel
+Continue
+Ada (you)
+Voice connected
+Lounge
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+in Lounge

@@ -61,6 +61,13 @@
     "server-settings-invites.png": { "test": "server_settings::parity_server_settings_invites", "frame": "server-settings-invites-gpui-2x.png" },
     "server-settings-overview-icon.png": { "test": "server_settings::native_server_settings_overview_icon", "frame": "native-server-settings-overview-icon-gpui-2x.png" },
     "server-settings-releases.png": { "test": "server_settings::parity_server_settings_releases", "frame": "server-settings-releases-gpui-2x.png" },
+    "share-bar-stop.png": { "test": "voice::native_voice_share_bar_hover", "frame": "native-voice-share-bar-hover-gpui-2x.png" },
+    "share-dialog-nothing.png": { "test": "voice::native_share_sound_nothing", "frame": "native-share-sound-nothing-gpui-2x.png" },
+    "share-dialog-quality.png": { "test": "voice::native_share_sound_quality_open", "frame": "native-share-sound-quality-open-gpui-2x.png" },
+    "share-dialog-screen.png": { "test": "voice::native_share_sound_screen_all_apps", "frame": "native-share-sound-screen-all-apps-gpui-2x.png" },
+    "share-dialog-window.png": { "test": "voice::native_share_sound_window", "frame": "native-share-sound-window-gpui-2x.png" },
+    "share-system-picks.png": { "test": "voice::native_share_system_picks", "frame": "native-share-system-picks-gpui-2x.png" },
+    "share-your-share.png": { "test": "voice::native_voice_share_live_popover", "frame": "native-voice-share-live-popover-gpui-2x.png" },
     "shell-categories.png": { "test": "shell::parity_shell_categories", "frame": "shell-categories-gpui-2x.png" },
     "shell-header-tooltip.png": { "test": "shell::parity_shell_header_tooltip", "frame": "shell-header-tooltip-gpui-2x.png" },
     "shell-panes-resized.png": { "test": "shell::parity_shell_panes_resized", "frame": "shell-panes-resized-gpui-2x.png" },
@@ -90,9 +97,5 @@
     "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
     "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }
   },
-  "manual": {
-    "share-sound-choice.png": { "note": "the share picker with a screen selected and the Sound row listing the apps that play sound" },
-    "share-sound-chosen.png": { "note": "the same picker after an application is chosen" },
-    "share-sound-portal.png": { "note": "the application chooser that opens before the system dialog, where the system picks what to share" }
-  }
+  "manual": {}
 }

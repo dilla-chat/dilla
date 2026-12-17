@@ -52,6 +52,6 @@ Ctrl
 ⇧
 D
 Camera
-Stop sharing
+Sharing your screen
 Leave
 in Lounge

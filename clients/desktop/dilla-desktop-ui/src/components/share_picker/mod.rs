@@ -733,7 +733,8 @@ impl RenderOnce for SharePicker {
                                 })
                                 .child(popover),
                         )
-                        .with_priority(1),
+                        // Above the dialog's own layer (10): at a lower priority it is painted under the panel.
+                        .with_priority(super::POPOVER_PRIORITY),
                     )
                 })
         });

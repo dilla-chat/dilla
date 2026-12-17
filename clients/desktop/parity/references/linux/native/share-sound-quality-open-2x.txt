@@ -8,30 +8,35 @@ Midgard Crew
 1 online
 ·
 1 in voice
-Sound for your share
+Share your screen
 Lounge
 1
 AD
 Ada
-Choose what others hear. Then pick what to share.
+Windows
+3
+Screens
+2
 MC
 general
-Sound
 AFK
-[ ]
-No sound
-[x]
-Valheim
-[ ]
-Firefox
-[ ]
-Spotify
-Dilla’s own call audio is excluded.
+8k
+RESOLUTION
+x — dilla.chat
+Terminal
+720p
+1080p
+1440p
+Source
+FRAME RATE
+15
+30
+60
+audio is never shared.
+About 4.5 Mb/s up
+1080p · 30 fps
 Cancel
-Continue
-opus 48k
-AD
-Ada (you)
+Share Valheim
 Voice connected
 Lounge
 Ada

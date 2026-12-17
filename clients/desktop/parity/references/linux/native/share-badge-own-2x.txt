@@ -8,23 +8,20 @@ Midgard Crew
 1 online
 ·
 1 in voice
-Sound for your share
 Lounge
 1
 AD
 Ada
-Choose what others hear. Then pick what to share.
 MC
 general
-Sound
 AFK
-[ ]
-No sound
-No app is playing sound right now.
-Cancel
-Continue
 opus 48k
+1080p60
 AD
+LIVE
+Your screen
+Sharing without sound
+Add sound
 Ada (you)
 Voice connected
 Lounge
@@ -40,6 +37,6 @@ Ctrl
 ⇧
 D
 Camera
-Share
+Sharing your screen
 Leave
 in Lounge

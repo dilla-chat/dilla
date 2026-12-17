@@ -1240,6 +1240,15 @@ impl VoiceUi {
         self.test_frames.insert(stream, image);
     }
 
+    /// A test's prebuilt frame of `key`, drawn while there is no media session (as [`stage`] draws them).
+    #[cfg(feature = "test-hooks")]
+    fn test_frame(&self, key: &StreamKey) -> Option<Arc<RenderImage>> {
+        if self.session.is_some() {
+            return None;
+        }
+        self.test_frames.get(key).cloned()
+    }
+
     /// Test hook: the remote streams' newest frames, drawn as a media session's are while this window has none.
     #[cfg(feature = "test-hooks")]
     pub fn set_test_videos(&mut self, videos: RemoteVideos) {
@@ -7252,10 +7261,6 @@ fn share_label(
         .bg(color::ACCENT)
         .cursor_pointer()
         .focus_visible(|s| s.shadow(focus_ring()))
-        .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
-            stop_name,
-            &[],
-        ))
         .on_hover(move |on, window, cx| {
             let id = wid(window);
             if ui_of(id, cx).is_some_and(|u| u.share_hover != *on) {
@@ -7266,6 +7271,14 @@ fn share_label(
         .on_click(|_, window, cx| press_bar_share(window, cx))
         .child(sharing)
         .children(red);
+    // share-stop.html frame 2: the tooltip sits above the control, centred (GPUI's own tooltip hangs from the pointer,
+    // over the bar at the window's foot).
+    let part = dilla_desktop_ui::components::tooltip::WithTooltip::new(
+        "voice-share-tip",
+        stop_name,
+        &[],
+        part,
+    );
     tracked_box("voice-share", part).into_any_element()
 }
 
