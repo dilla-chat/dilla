@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(id.family_name, FAMILY);
         assert_eq!(id.app_id, "Dilla");
         assert_eq!(id.product_id, "9MVL8G660SP7");
-        assert!(!id.listed, "nothing in the Store plan flips listed");
+        assert!(id.listed, "alpha.42 lists the Store page");
         assert_eq!(id.aumid(), "JonasThim.Dilla_xzwwtnqghrg0p!Dilla");
         assert_eq!(
             id.store_page(),

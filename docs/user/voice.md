@@ -559,10 +559,10 @@ you hear the join only; if that join fails or never starts, you hear the leave i
 moment and resumes makes no sound, and neither does a call that restarts into the same channel after the connection
 gave up. If it is not restarted, you hear the leave. They never play for your mute or deafen, nor for your other devices or the
 people already in a call when you join it, nor while you are deafened. A muted direct message rings without sound, and
-so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have "join and leave sounds" off. The Bot joins and leaves without a sound. The sounds play on
+so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have "call sounds" off. The Bot joins and leaves without a sound. The sounds play on
 the speaker chosen in Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
 
-To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds" (which also covers the share and camera sounds), "ring
+To turn them off, open **Settings → notifications** and, under "sounds", switch off "call sounds" (joins, leaves, shares and cameras), "ring
 for calls", or both.
 
 ## Audio and video files

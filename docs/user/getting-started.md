@@ -1220,7 +1220,7 @@ It is named after its members, "A, B, C +n" when the names do not fit.
 Settings → **Notifications** ("What reaches you, and how.") has a row for the server you are in, "Notify me for" with
 **All**, **Mentions** or **Nothing**; **@everyone and @here** ("Notify when someone allowed to use them"); **Desktop
 notifications** on this device, which says "Blocked by the system. Allow notifications for dilla in the system
-settings." while the operating system blocks them; and, under **Sounds**, **Join and leave sounds** and **Ring for
+settings." while the operating system blocks them; and, under **Sounds**, **Call sounds** (joins, leaves, shares and cameras) and **Ring for
 calls** (silent while your status is do not disturb). A channel's own notify mode is
 in its row menu in the channel list. A muted channel still shows its mention badge ([Notifications for a
 server](#notifications-for-a-server)).
