@@ -140,6 +140,19 @@ impl Pile {
         if !(prev_y <= s && y >= s) || (y - prev_y).abs() > MAX_LAND_STEP {
             return Landing::Missed;
         }
+        self.add(c, r, rng)
+    }
+
+    /// A flake that reached this ledge's top at its end (a corner hit, not a crossing of the surface) lands at `x`
+    /// (clamped into the ledge); `Missed` if the ledge does not span it.
+    pub fn deposit(&mut self, x: f32, r: f32, rng: &mut EffectsRng) -> Landing {
+        let g = &self.geom;
+        let x = x.clamp(g.x, g.x + g.w - 0.01);
+        let c = (((x - g.x) / self.col_w()) as usize).min(self.h.len() - 1);
+        self.add(c, r, rng)
+    }
+
+    fn add(&mut self, c: usize, r: f32, rng: &mut EffectsRng) -> Landing {
         if self.h[c] >= self.cap(c) {
             return if rng.chance(PASS_CHANCE) {
                 Landing::PassThrough
@@ -320,6 +333,25 @@ impl Piles {
         Self {
             entries: Vec::new(),
         }
+    }
+
+    /// The pile whose ledge has its top at `top` and spans `x` (within `reach`) takes a flake that landed on a corner of it.
+    /// `Missed` when there is none (the flake is then absorbed).
+    pub fn deposit(
+        &mut self,
+        x: f32,
+        top: f32,
+        reach: f32,
+        r: f32,
+        rng: &mut EffectsRng,
+    ) -> Landing {
+        for e in &mut self.entries {
+            let g = e.pile.geom;
+            if (g.top - top).abs() <= 1.0 && x >= g.x - reach && x <= g.x + g.w + reach {
+                return e.pile.deposit(x, r, rng);
+            }
+        }
+        Landing::Missed
     }
 
     /// The first pile whose surface the piece crossed decides.

@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use dilla_desktop_ui::ledge::{self, LedgeRect, LedgeShape};
 use gpui::{
-    Bounds, Context, Hsla, IntoElement, Path, PathBuilder, Pixels, Render, Rgba, Styled, Window,
-    WindowId, canvas, deferred, linear_color_stop, linear_gradient, point, px, quad, rgb, size,
-    transparent_black,
+    Bounds, ContentMask, Context, Hsla, IntoElement, Path, PathBuilder, Pixels, Render, Rgba,
+    Styled, Window, WindowId, canvas, deferred, linear_color_stop, linear_gradient, point, px,
+    quad, rgb, size, transparent_black,
 };
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
@@ -65,7 +65,11 @@ pub struct EffectsLayer {
     solid_boxes: Vec<Bounds<Pixels>>,
     /// A viewer (the lightbox, a video full screen) is open in the window: nothing of the snow is drawn.
     blank: bool,
-    loose: Vec<Piece>,
+    /// The loose snow of piles that moved or went away: the only thing the field's capped reflow throw reads. (A shake's
+    /// loose snow must come in its own buffer, never this one: the cap is for reflows only.)
+    reflow_loose: Vec<Piece>,
+    /// Whether a box covers the window below the top bar (a full-screen card): nothing of the snow is seen.
+    covered: bool,
     outline: Vec<(f32, f32)>,
     /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
     thick: Vec<f32>,
@@ -77,6 +81,9 @@ pub struct EffectsLayer {
     /// What the last pass painted: the flakes' boxes and the piles' (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     painted: Painted,
+    /// The fragments of broken flakes the last pass painted (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    painted_frags: Vec<Bounds<Pixels>>,
     /// Flakes a picture hid, over the whole run (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     hidden: usize,
@@ -203,7 +210,8 @@ impl EffectsLayer {
             ),
             piles: Piles::new(),
             ledges: Vec::with_capacity(LEDGES_CAP),
-            loose: Vec::with_capacity(MAX_PIECES),
+            reflow_loose: Vec::with_capacity(MAX_PIECES),
+            covered: false,
             outline: Vec::with_capacity(OUTLINE_CAP),
             solids: Solids::with_capacity(SOLIDS_CAP),
             solid_boxes: Vec::with_capacity(SOLIDS_CAP),
@@ -212,6 +220,8 @@ impl EffectsLayer {
             over: Vec::with_capacity(PICTURES_CAP),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             painted: (Vec::new(), Vec::new()),
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            painted_frags: Vec::new(),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             hidden: 0,
             thick: Vec::with_capacity(OUTLINE_CAP),
@@ -254,6 +264,8 @@ impl EffectsLayer {
             {
                 return;
             }
+            // (A repaint of the window, as the full-screen card goes, runs the layer again.)
+            Some(PauseReason::Covered) if self.covered => return,
             _ => {}
         }
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -296,6 +308,16 @@ impl EffectsLayer {
         }
     }
 
+    /// Whether one box covers the whole window below the top bar (a full-screen card): the snow is nowhere to be seen.
+    fn solids_cover(&self, bounds: Bounds<Pixels>) -> bool {
+        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let ceiling = self.solids.ceiling();
+        self.solids
+            .boxes()
+            .iter()
+            .any(|b| b.x0 <= 0.0 && b.x1 >= w && b.y0 <= ceiling && b.y1 >= h)
+    }
+
     fn low_power(cx: &gpui::App) -> bool {
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
         if let Some(on) = super::hooks::low_power(cx) {
@@ -313,7 +335,7 @@ impl EffectsLayer {
         if mode != self.mode {
             self.mode = mode;
             self.piles.clear();
-            self.loose.clear();
+            self.reflow_loose.clear();
             self.last_frame = None;
             if mode == Mode::Still {
                 self.field.clear_falling();
@@ -334,6 +356,10 @@ impl EffectsLayer {
         } else if self.inactive_since.is_none() {
             self.inactive_since = Some(now);
         }
+        self.blank = crate::screens::attachments::viewer_open(self.window, cx);
+        ledge::visible(self.window, cx, &mut self.ledges);
+        self.fill_solids(cx);
+        self.covered = self.solids_cover(bounds);
         self.paused = pause_reason(&PauseInputs {
             visible: window.is_visible(),
             inactive_for_ms: self
@@ -341,21 +367,19 @@ impl EffectsLayer {
                 .map(|t| now.saturating_duration_since(t).as_millis() as u64),
             low_power: Self::low_power(cx),
             own_media_full: crate::screens::voice::own_media_shown_full(self.window, cx),
-            viewer_open: crate::screens::attachments::viewer_open(self.window, cx),
+            viewer_open: self.blank,
+            covered: self.covered,
         });
-        self.blank = crate::screens::attachments::viewer_open(self.window, cx);
-        ledge::visible(self.window, cx, &mut self.ledges);
-        self.fill_solids(cx);
         self.piles.sync(
             self.ledges.iter().map(|l| (l.key, geom(l))),
             &mut self.rng,
-            &mut self.loose,
+            &mut self.reflow_loose,
         );
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
             // Still: a pile with nothing yet is drawn at its still height. Paused: what settled stays, and an empty
             // pile stays empty (snow does not appear from nothing).
-            self.loose.clear();
+            self.reflow_loose.clear();
             self.last_frame = None;
             if mode == Mode::Still {
                 for pile in self.piles.iter_mut() {
@@ -373,9 +397,9 @@ impl EffectsLayer {
         });
         // The first frame after a start or a resume is not measured, nor one after a real stall.
         let measured = self.last_frame.is_some() && dt <= RESTART_MS;
-        if !self.loose.is_empty() {
-            self.field.throw_capped(&self.loose, THROW_CAP);
-            self.loose.clear();
+        if !self.reflow_loose.is_empty() {
+            self.field.throw_capped(&self.reflow_loose, THROW_CAP);
+            self.reflow_loose.clear();
         }
         self.field
             .step_in(dt, &mut self.piles, &self.solids, &mut self.rng);
@@ -405,6 +429,7 @@ impl EffectsLayer {
             {
                 self.painted.0.clear();
                 self.painted.1.clear();
+                self.painted_frags.clear();
             }
             return;
         }
@@ -472,33 +497,79 @@ impl EffectsLayer {
             }
         }
         if self.flakes {
-            for p in self.field.pieces() {
-                let bounds = Bounds {
-                    origin: point(px(p.x - p.r), px(p.y - p.r)),
-                    size: size(px(p.r * 2.0), px(p.r * 2.0)),
-                };
-                // The top bar is no place for snow: nothing is drawn in it (a flake there is just above the edge, in wait).
-                if f32::from(bounds.origin.y) < self.solids.ceiling() {
-                    continue;
-                }
-                // The call's pictures are over the snow: a flake behind one is not drawn.
-                if self.hides(&bounds) {
-                    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-                    {
-                        self.hidden += 1;
+            // Nothing is drawn in the top bar: the flakes are clipped at its bottom edge (they come out of it, not pop in).
+            let ceiling = self.solids.ceiling();
+            let mask = ContentMask {
+                bounds: Bounds {
+                    origin: point(px(0.0), px(ceiling)),
+                    size: size(px(1.0e5), px(1.0e5)),
+                },
+            };
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            let mut painted = std::mem::take(&mut self.painted.0);
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            let mut painted_frags = std::mem::take(&mut self.painted_frags);
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            painted_frags.clear();
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            let mut hidden = 0;
+            let this = &*self;
+            window.with_content_mask(Some(mask), |window| {
+                for p in this.field.pieces() {
+                    let bounds = Bounds {
+                        origin: point(px(p.x - p.r), px(p.y - p.r)),
+                        size: size(px(p.r * 2.0), px(p.r * 2.0)),
+                    };
+                    if p.y + p.r <= ceiling {
+                        continue; // wholly in the bar: nothing to clip
                     }
-                    continue;
+                    // The call's pictures are over the snow: a flake behind one is not drawn.
+                    if this.hides(&bounds) {
+                        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                        {
+                            hidden += 1;
+                        }
+                        continue;
+                    }
+                    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                    if p.y >= ceiling {
+                        painted.push(bounds);
+                    }
+                    window.paint_quad(quad(
+                        bounds,
+                        px(p.r),
+                        color(FLAKE, p.alpha),
+                        0.0,
+                        transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
                 }
-                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-                self.painted.0.push(bounds);
-                window.paint_quad(quad(
-                    bounds,
-                    px(p.r),
-                    color(FLAKE, p.alpha),
-                    0.0,
-                    transparent_black(),
-                    gpui::BorderStyle::default(),
-                ));
+                // What a flake that hit a wall broke into: small, white, fading (snow, not sparks).
+                for f in this.field.frags() {
+                    let bounds = Bounds {
+                        origin: point(px(f.x - f.r), px(f.y - f.r)),
+                        size: size(px(f.r * 2.0), px(f.r * 2.0)),
+                    };
+                    if f.y + f.r <= ceiling || this.hides(&bounds) {
+                        continue;
+                    }
+                    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                    painted_frags.push(bounds);
+                    window.paint_quad(quad(
+                        bounds,
+                        px(f.r),
+                        color(FLAKE, f.alpha()),
+                        0.0,
+                        transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
+                }
+            });
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            {
+                self.painted.0 = painted;
+                self.painted_frags = painted_frags;
+                self.hidden += hidden;
             }
         }
     }
@@ -580,18 +651,21 @@ mod probes {
     }
 
     /// The capacities of the piece buffer, the ledge, outline, loose, thickness, glow, picture and occluder scratch.
-    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 8]> {
+    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 11]> {
         let l = layer(window, cx)?;
         let l = l.read(cx);
         Some([
             l.field.capacity(),
             l.ledges.capacity(),
             l.outline.capacity(),
-            l.loose.capacity(),
+            l.reflow_loose.capacity(),
             l.thick.capacity(),
             l.glow.capacity(),
             l.pictures.capacity(),
             l.over.capacity(),
+            l.solids.capacity(),
+            l.solid_boxes.capacity(),
+            l.field.frag_capacity(),
         ])
     }
 
@@ -614,6 +688,22 @@ mod probes {
     /// The boxes of the flakes and of the piles the last pass painted.
     pub fn painted(window: WindowId, cx: &App) -> Option<Painted> {
         Some(layer(window, cx)?.read(cx).painted.clone())
+    }
+
+    /// Whether a picture hides a flake at `at` (the last frame's pictures, and what is drawn over them).
+    pub fn hides_at(window: WindowId, at: gpui::Point<Pixels>, cx: &App) -> bool {
+        layer(window, cx).is_some_and(|l| {
+            let bounds = Bounds {
+                origin: point(at.x - px(0.5), at.y - px(0.5)),
+                size: size(px(1.0), px(1.0)),
+            };
+            l.read(cx).hides(&bounds)
+        })
+    }
+
+    /// The boxes of the fragments the last pass painted.
+    pub fn fragments(window: WindowId, cx: &App) -> Vec<Bounds<Pixels>> {
+        layer(window, cx).map_or_else(Vec::new, |l| l.read(cx).painted_frags.clone())
     }
 
     /// How many flakes a picture hid so far.
@@ -652,8 +742,8 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    capacities, flake_target, frames, heights, hidden, motion, painted, paused, pieces, piles,
-    requests, seed, woken,
+    capacities, flake_target, fragments, frames, heights, hidden, hides_at, motion, painted,
+    paused, pieces, piles, requests, seed, woken,
 };
 
 #[cfg(test)]

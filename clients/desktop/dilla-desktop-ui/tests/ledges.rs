@@ -11,6 +11,7 @@ use gpui::{
 enum Item {
     Ledge(f32, f32, f32, f32, usize),
     Occluder(f32, f32, f32, f32, usize),
+    Region(f32, f32, f32, f32, ledge::RegionKind),
 }
 
 /// A view that draws boxes with ledges, optionally inside a clipping box at `(0, 100, 300, 200)`.
@@ -53,6 +54,9 @@ impl Render for Scene {
                 ),
                 Item::Occluder(x, y, w, h, layer) => {
                     (x, y, w, h, ledge::occluder(layer).into_any_element())
+                }
+                Item::Region(x, y, w, h, kind) => {
+                    (x, y, w, h, ledge::region(kind).into_any_element())
                 }
             };
             inner = inner.child(
@@ -535,4 +539,79 @@ fn a_host_is_a_solid_box_unless_something_covers_it(cx: &mut TestAppContext) {
     );
     assert!(visible(vcx, id).is_empty(), "no snow room above the window");
     assert_eq!(solids_of(vcx, id).len(), 1, "but it is a box");
+}
+
+/// I1: a host whose top is scrolled out of its clip is still a box, as the part that shows.
+#[gpui::test]
+fn a_host_scrolled_past_its_top_is_a_box_as_far_as_it_shows(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(vec![Item::Ledge(10.0, -20.0, 100.0, 100.0, 0)]);
+    scene.clipped = true;
+    let (_, vcx, id) = open_scene(cx, scene);
+    assert!(
+        visible(vcx, id).is_empty(),
+        "its top edge is out of view: no snow"
+    );
+    // The scene's clip box is (0, 100)-(300, 300); the host spans window y 80..180: 100..180 shows.
+    assert_eq!(
+        solids_of(vcx, id),
+        vec![Bounds::new(
+            point(px(10.0), px(100.0)),
+            size(px(100.0), px(80.0))
+        )]
+    );
+}
+
+/// I2: an overlay over only the top strip of a host leaves the rest of it solid.
+#[gpui::test]
+fn an_overlay_over_a_top_strip_leaves_the_host_solid(cx: &mut TestAppContext) {
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![
+            Item::Ledge(10.0, 40.0, 100.0, 100.0, 0),
+            Item::Occluder(0.0, 20.0, 300.0, 40.0, 1),
+        ]),
+    );
+    assert!(visible(vcx, id).is_empty(), "its edge is covered: no snow");
+    assert_eq!(solids_of(vcx, id).len(), 1, "the card is still a box");
+}
+
+/// M8: the rail is a wall: a ledge at its edge is kept, one in it is dropped.
+#[gpui::test]
+fn a_ledge_in_the_rail_is_dropped_and_one_at_its_edge_kept(cx: &mut TestAppContext) {
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![
+            Item::Region(0.0, 0.0, 56.0, 800.0, ledge::RegionKind::Rail),
+            Item::Ledge(56.0, 100.0, 100.0, 30.0, 0),
+            Item::Ledge(55.0, 200.0, 100.0, 30.0, 0),
+        ]),
+    );
+    let kept = visible(vcx, id);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(f32::from(kept[0].bounds.origin.x), 56.0);
+    assert_eq!(
+        vcx.update(|_, cx| ledge::exclusions(id, cx)),
+        (0.0, Some(56.0))
+    );
+}
+
+/// I3: a window-wide overlay covers the bar and the rail: no ceiling and no wall, and a ledge in the overlay's own layer
+/// keeps its snow where the rail would be.
+#[gpui::test]
+fn a_window_wide_overlay_leaves_no_ghost_rail_or_bar(cx: &mut TestAppContext) {
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![
+            Item::Region(0.0, 0.0, 56.0, 800.0, ledge::RegionKind::Rail),
+            Item::Region(0.0, 0.0, 1280.0, 44.0, ledge::RegionKind::TopBar),
+            Item::Occluder(0.0, 0.0, 5000.0, 5000.0, 1),
+            Item::Ledge(10.0, 100.0, 100.0, 30.0, 1),
+        ]),
+    );
+    assert_eq!(vcx.update(|_, cx| ledge::exclusions(id, cx)), (0.0, None));
+    assert_eq!(
+        visible(vcx, id).len(),
+        1,
+        "the settings ledge keeps its snow"
+    );
 }

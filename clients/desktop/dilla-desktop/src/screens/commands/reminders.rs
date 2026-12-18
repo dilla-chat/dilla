@@ -464,7 +464,15 @@ pub fn popover(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyEle
                 close(wid, cx);
             }
         })
-        .child(panel);
+        .child(panel)
+        // Seasonal effects: the popover is over the page, and a box for the snow.
+        .child(dilla_desktop_ui::ledge::occluder(4))
+        .child(dilla_desktop_ui::ledge::ledge(
+            dilla_desktop_ui::ledge::LedgeKind::Popover,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(dilla_desktop_ui::tokens::radius::XL),
+            px(0.0),
+            4,
+        ));
     #[cfg(feature = "automation")]
     let root = root
         .relative()

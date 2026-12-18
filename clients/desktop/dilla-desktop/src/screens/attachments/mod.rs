@@ -827,6 +827,14 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
             .border_color(color::LINE_STRONG)
             .rounded(radius::XL)
             .occlude()
+            // Seasonal effects: the notice is over the page, and a box for the snow.
+            .child(dilla_desktop_ui::ledge::occluder(2))
+            .child(dilla_desktop_ui::ledge::ledge(
+                dilla_desktop_ui::ledge::LedgeKind::Popover,
+                dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
+                px(0.0),
+                2,
+            ))
             .child(dilla_desktop_ui::text::line(
                 t("gif.dm.title"),
                 text::MD,
@@ -869,9 +877,19 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     if let Some(picker) = gif_overlay(here, window, cx) {
         out.push(
             deferred(
-                anchored()
-                    .snap_to_window()
-                    .child(div().mb(px(m::PICKER_LIFT)).child(picker)),
+                anchored().snap_to_window().child(
+                    div()
+                        .mb(px(m::PICKER_LIFT))
+                        .child(picker)
+                        // Seasonal effects: the picker is over the page, and a box for the snow.
+                        .child(dilla_desktop_ui::ledge::occluder(2))
+                        .child(dilla_desktop_ui::ledge::ledge(
+                            dilla_desktop_ui::ledge::LedgeKind::Popover,
+                            dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
+                            px(0.0),
+                            2,
+                        )),
+                ),
             )
             .with_priority(2)
             .into_any_element(),

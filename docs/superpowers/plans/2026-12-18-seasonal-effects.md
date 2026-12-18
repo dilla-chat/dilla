@@ -452,7 +452,7 @@ pub fn scene_for(gate: EffectsGate, today: jiff::civil::Date, test_build: bool) 
     - `screens/voice/panel.rs`: VoicePanel;
     - `screens/messages/body.rs`: CodeBlock;
     - `screens/timeline.rs`: MessageAvatar;
-    - `screens/rail.rs`: ServerIcon;
+    - `screens/rail.rs`: ServerIcon;  (Removed 2026-12-18: the rail is a no-snow region and `LedgeKind::ServerIcon` is gone, see the spec.)
     - `screens/members/mod.rs`: owner `begin` only, if it is the owning view;
     - `screens/voice/mod.rs`: the full-screen tile's occluder at `FULL_SCREEN_VIEW`;
     - `screens/shell.rs`: `ledge::forget` when the members aside or the thread pane stops drawing;
@@ -465,7 +465,7 @@ pub fn scene_for(gate: EffectsGate, today: jiff::civil::Date, test_build: bool) 
 ```rust
 // dilla-desktop-ui/src/ledge.rs
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LedgeKind { VoicePanel, Composer, Embed, CodeBlock, Dialog, Popover, ServerIcon, MessageAvatar, MemberAvatar, ReactionChip }
+pub enum LedgeKind { VoicePanel, Composer, Embed, CodeBlock, Dialog, Popover, ServerIcon, MessageAvatar, MemberAvatar, ReactionChip }  // (ServerIcon was removed 2026-12-18: the rail holds no snow.)
 impl LedgeKind { pub const fn max(self) -> f32; } // 8, 9, 7, 6, 8, 8, 6, 5, 4, 4 (spec §5; Popover = Dialog row)
 #[derive(Clone, Copy, Debug, PartialEq)] pub enum LedgeShape { Rounded(Pixels), Circle }
 #[derive(Clone, Copy, Debug, PartialEq)]

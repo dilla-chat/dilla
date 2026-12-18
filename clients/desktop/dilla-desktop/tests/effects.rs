@@ -1391,7 +1391,8 @@ fn a_late_pass_picture_is_over_the_snow_and_one_that_goes_leaves_no_box(cx: &mut
         .find(|p| p.layer == full)
         .expect("the full-screen picture has a late box");
     let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
-    assert!(!flakes.is_empty());
+    // The full-screen card covers the window: the snow is paused and nothing is over its picture.
+    assert_eq!(paused(vcx, id), Some(PauseReason::Covered));
     for f in &flakes {
         assert!(!late.bounds.intersects(f), "a flake {f:?} over {late:?}");
     }
@@ -1749,4 +1750,206 @@ fn a_focused_card_leaves_its_margins_snowy_and_full_screen_is_solid(cx: &mut Tes
             );
         }
     }
+}
+
+// ---- Fix round 5: breaks, overlays, wakes -----------------------------------------------------------------------------
+
+fn woken(vcx: &mut VisualTestContext, id: WindowId) -> u64 {
+    vcx.update(|_, cx| layer::woken(id, cx)).expect("a layer")
+}
+
+fn solid_boxes(vcx: &mut VisualTestContext, id: WindowId) -> Vec<Bounds<Pixels>> {
+    let mut out = Vec::new();
+    vcx.update(|_, cx| ledge::solids(id, cx, &mut out));
+    out
+}
+
+/// M1: closing the lightbox wakes the layer at once (before any redraw); a wake while a viewer is open does nothing.
+#[gpui::test]
+fn the_lightbox_wakes_the_snow_when_it_closes_and_not_while_open(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 20);
+    open_viewer(vcx, id);
+    redraw(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
+    let before = woken(vcx, id);
+    vcx.update(|_, cx| effects::wake(id, cx));
+    assert_eq!(
+        woken(vcx, id),
+        before,
+        "a wake under an open viewer is nothing"
+    );
+    vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
+    assert_eq!(woken(vcx, id), before + 1, "closing wakes the layer");
+}
+
+/// Flakes that hit a wall break into fragments, which are painted, never inside a box, and never in the bar.
+#[gpui::test]
+fn flakes_break_on_the_sides_of_the_boxes(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let ceiling = vcx.update(|_, cx| ledge::exclusions(id, cx)).0;
+    let mut seen = 0;
+    for _ in 0..800 {
+        frames(vcx, 16, 1);
+        let boxes = solid_boxes(vcx, id);
+        let frags = vcx.update(|_, cx| layer::fragments(id, cx));
+        for f in &frags {
+            seen += 1;
+            assert!(
+                !boxes.iter().any(|b| b.contains(&f.center())),
+                "inside a box: {f:?}"
+            );
+            assert!(f32::from(f.center().y) >= ceiling, "in the bar: {f:?}");
+            assert!(f.size.width < px(2.0), "smaller than a flake: {f:?}");
+        }
+    }
+    assert!(seen > 0, "something broke");
+}
+
+/// M2: a full-screen card covers the window below the bar: the layer is paused, not drawing at the display's rate.
+#[gpui::test]
+fn a_full_screen_card_pauses_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    let tiles = stage_tiles(vcx, id);
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 10);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Covered));
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 20);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "no frame is asked for"
+    );
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 10);
+    assert_eq!(paused(vcx, id), None, "back out of it, the snow runs again");
+}
+
+/// M7: a picture hides the snow over it, except under what is drawn over it (a menu): the check itself.
+#[gpui::test]
+fn a_picture_hides_the_snow_except_under_a_menu(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    frames(vcx, 16, 60);
+    let share = boxes(vcx, id).0.first().expect("a picture").bounds;
+    assert!(
+        vcx.update(|_, cx| layer::hides_at(id, share.center(), cx)),
+        "a picture hides its snow"
+    );
+    let key = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| k.screen)
+        .expect("the share");
+    vcx.update(|_, cx| {
+        let channel = voice::ui_of(id, cx)
+            .expect("ui")
+            .state
+            .voice
+            .call
+            .channel
+            .expect("call");
+        voice::menu::open(
+            id,
+            key,
+            share.center(),
+            (channel, voice::menu::Origin::Stage),
+            cx,
+        );
+    });
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 60);
+    let share = boxes(vcx, id).0.first().expect("a picture").bounds;
+    let (_, over) = boxes(vcx, id);
+    let menu = over
+        .iter()
+        .find(|(l, b)| *l > 0 && b.intersects(&share))
+        .map(|(_, b)| b.intersect(&share))
+        .expect("the menu is over the picture");
+    assert!(
+        !vcx.update(|_, cx| layer::hides_at(id, menu.center(), cx)),
+        "under the menu the snow shows"
+    );
+    let outside = gpui::point(share.origin.x + px(1.0), share.origin.y + px(1.0));
+    if !over.iter().any(|(_, b)| b.contains(&outside)) {
+        assert!(vcx.update(|_, cx| layer::hides_at(id, outside, cx)));
+    }
+}
+
+/// I4: with the search palette open, the only box is its panel (the scrim covers the page).
+#[gpui::test]
+fn the_search_palette_is_the_only_solid_box(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "search/palette", dec(24), true);
+    vcx.update(|_, cx| dilla_desktop::screens::search::request_open_in(id, cx));
+    redraw(vcx, &app);
+    frames(vcx, 16, 5);
+    let boxes = solid_boxes(vcx, id);
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    assert!(boxes[0].size.width > px(300.0) && boxes[0].size.width <= px(640.0));
+}
+
+/// I4: the members list's profile card is a box and covers what is under it.
+#[gpui::test]
+fn the_members_profile_card_is_a_box_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "members/profile-card", dec(24), true);
+    frames(vcx, 16, 5);
+    let row = visible(vcx, id)
+        .into_iter()
+        .find(|r| r.kind == LedgeKind::MemberAvatar)
+        .expect("a member row")
+        .bounds;
+    vcx.simulate_click(row.center(), gpui::Modifiers::none());
+    redraw(vcx, &app);
+    frames(vcx, 16, 5);
+    let card = vcx
+        .debug_bounds("members-profile-card")
+        .expect("the profile card");
+    let boxes = solid_boxes(vcx, id);
+    assert!(
+        boxes
+            .iter()
+            .any(|b| (b.size.width - card.size.width).abs() < px(2.0)
+                && (b.size.height - card.size.height).abs() < px(2.0)),
+        "the card is a box: {boxes:?} {card:?}"
+    );
+    let (_, over) = boxes_of(vcx, id);
+    assert!(over.iter().any(|(l, b)| *l == 1 && b.intersects(&card)));
+}
+
+fn boxes_of(
+    vcx: &mut VisualTestContext,
+    id: WindowId,
+) -> (Vec<ledge::PictureBox>, Vec<(usize, Bounds<Pixels>)>) {
+    boxes(vcx, id)
+}
+
+/// M10: the add dialog's icon popover is an occluder at priority 6.
+#[gpui::test]
+fn the_add_icon_popover_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    vcx.update(|window, cx| {
+        let community = voice::ui_of(id, cx).expect("ui").state.voice.call.community;
+        dilla_desktop::screens::soundboard::add::open(
+            id,
+            community.expect("community"),
+            window,
+            cx,
+        );
+        if let Some(d) = dilla_desktop::screens::soundboard::ui_mut(id, cx)
+            .add
+            .as_mut()
+        {
+            d.step = dilla_desktop::screens::soundboard::add::Step::Trim;
+            d.icon_open = true;
+        }
+    });
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    let (_, over) = boxes(vcx, id);
+    assert!(
+        over.iter().any(|(l, b)| *l == 6 && b.size.width > px(50.0)),
+        "the popover is an occluder: {over:?}"
+    );
 }

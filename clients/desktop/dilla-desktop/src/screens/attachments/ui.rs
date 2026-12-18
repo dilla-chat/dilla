@@ -828,11 +828,12 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
     let u = ui(cx);
     u.targets
         .retain(|_, t| !t.client.as_ref().is_some_and(|c| Rc::ptr_eq(c, client)));
+    let mut closed_in = None;
     if u.lightbox
         .as_ref()
         .is_some_and(|l| l.client.as_ref().is_some_and(|c| Rc::ptr_eq(c, client)))
     {
-        u.lightbox = None;
+        closed_in = u.lightbox.take().map(|l| l.owner);
     }
     let picker = u
         .gif
@@ -869,6 +870,10 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
         .is_some_and(|f| !u.players.contains_key(&f.key));
     if gone {
         end_video_fullscreen(cx);
+    }
+    // The lightbox that went with the client: the snow in its window comes back.
+    if let Some(window) = closed_in {
+        crate::screens::effects::wake(window, cx);
     }
 }
 
@@ -1837,6 +1842,12 @@ pub fn open_lightbox(
     cx: &mut App,
 ) {
     let owner = window_id(window);
+    // This one replaces another window's lightbox: the snow there comes back.
+    let replaced = ui(cx)
+        .lightbox
+        .as_ref()
+        .map(|l| l.owner)
+        .filter(|w| *w != owner);
     let at = images.iter().position(|(i, _, _)| *i == index).unwrap_or(0);
     let close_focus = cx.focus_handle();
     window.focus(&close_focus, cx);
@@ -1849,6 +1860,9 @@ pub fn open_lightbox(
         client,
         owner,
     });
+    if let Some(was) = replaced {
+        crate::screens::effects::wake(was, cx);
+    }
     crate::screens::effects::wake(owner, cx);
     cx.refresh_windows();
 }

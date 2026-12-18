@@ -27,12 +27,18 @@ the way of reading, clicking or a call, and one switch turns it off.
 
 Rules decided by Jonas on 2026-12-18:
 
-- **Boxes are solid.** The host box of every ledge kind (not the sidebar, member list or chat column) is solid. A
-  flake that drifts into a side stops at the wall and slides down it; one that cannot land on a full top rolls off
-  the nearer end and falls on outside; none is ever inside a box. A box under a higher overlay is not solid. A flake
-  found inside a box that appears is removed and comes again at the top. Loose pieces bounce off boxes.
+- **Boxes are solid.** The host box of every ledge kind (not the sidebar, member list or chat column) is solid, so
+  snow is never inside one. Flakes landing near a corner settle on the top; flakes hitting a side break (Jonas,
+  2026-12-18): one that reaches the top, or a wall within a few px below it, lands there (a full pile absorbs it
+  quietly); one that hits a wall lower breaks into 2 to 3 small, white, gravity-driven fragments that drift out and
+  down a few px and fade in about 300 ms. Nothing slides or rolls along a box or a wall. A flake that is gone, or
+  found inside a box that appears or moves, comes again at the top, off-screen, at a random x after a random delay.
+  A box under a higher overlay is not solid. Loose pieces bounce off boxes. The budget is unchanged and flakes are
+  never reduced for this. A scroll removes the flakes it moves into a box, it never drags them. Snow keeps falling in
+  the margins around a focused tile. A card shown full screen covers the window: the snow pauses.
 - **No snow in the top bar.** Nothing is drawn, spawned or piled there, and it is the ceiling for loose pieces.
-- **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall; it has no ledges.
+- **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall (a flake that
+  hits it breaks); it has no ledges. The channel sidebar is not included. With no top bar or rail, behaviour is as before.
 - **An image or video shown full screen is always on top:** no snow is drawn while it is open, and frames stop.
 
 ## 2. Calendar

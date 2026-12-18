@@ -759,6 +759,13 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             t("layout.search.hint.move"),
             t("layout.search.hint.open"),
             t("search.note"),
+        ))
+        // Seasonal effects: the panel is a box (and a ledge) over the page, and the scrim covers what is under it.
+        .child(dilla_desktop_ui::ledge::ledge(
+            dilla_desktop_ui::ledge::LedgeKind::Dialog,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(dilla_desktop_ui::tokens::radius::XL),
+            gpui::px(dilla_desktop_ui::components::search::top_offset(vh)),
+            OVERLAY_PRIORITY,
         ));
 
     // A press on the scrim closes the palette.
@@ -771,6 +778,7 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     Some(
         deferred(
             ui::scrim("search-palette", vh, cx)
+                .child(dilla_desktop_ui::ledge::occluder(OVERLAY_PRIORITY))
                 .on_mouse_down(MouseButton::Left, scrim_close)
                 // SearchPalette.css:10: the panel's `d-modal` over `--duration-normal`, `backwards`.
                 .child(dilla_desktop_ui::motion::modal_in(

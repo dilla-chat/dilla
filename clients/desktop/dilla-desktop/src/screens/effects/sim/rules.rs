@@ -24,6 +24,8 @@ pub enum PauseReason {
     OwnMediaFull,
     /// An image or video is shown full screen in the window: it is always on top, and nothing of the snow is drawn.
     ViewerOpen,
+    /// A box covers the whole window below the top bar (a full-screen card): no flake can be seen, none is moved.
+    Covered,
 }
 
 pub struct PauseInputs {
@@ -32,6 +34,7 @@ pub struct PauseInputs {
     pub low_power: bool,
     pub own_media_full: bool,
     pub viewer_open: bool,
+    pub covered: bool,
 }
 
 pub const INACTIVE_MS: u64 = 30_000;
@@ -47,6 +50,8 @@ pub fn pause_reason(p: &PauseInputs) -> Option<PauseReason> {
         Some(PauseReason::OwnMediaFull)
     } else if p.viewer_open {
         Some(PauseReason::ViewerOpen)
+    } else if p.covered {
+        Some(PauseReason::Covered)
     } else {
         None
     }
@@ -113,6 +118,7 @@ mod tests {
             low_power: false,
             own_media_full: false,
             viewer_open: false,
+            covered: false,
         }
     }
 
@@ -136,6 +142,15 @@ mod tests {
             Some(PauseReason::OwnMediaFull)
         );
         assert_eq!(p(&|i| i.viewer_open = true), Some(PauseReason::ViewerOpen));
+        assert_eq!(p(&|i| i.covered = true), Some(PauseReason::Covered));
+        // A viewer outranks a cover.
+        assert_eq!(
+            p(&|i| {
+                i.covered = true;
+                i.viewer_open = true;
+            }),
+            Some(PauseReason::ViewerOpen)
+        );
     }
 
     #[test]

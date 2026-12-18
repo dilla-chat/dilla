@@ -440,6 +440,13 @@ fn exclusions_of(s: &Store) -> (f32, Option<f32>) {
     let mut ceiling = 0.0_f32;
     let mut wall: Option<f32> = None;
     for r in &s.regions {
+        // A window-wide overlay (the settings frame, a full-screen view) is over the bar and the rail: they are not there.
+        if s.occluders
+            .iter()
+            .any(|o| o.layer > 0 && covers(&o.bounds, &r.bounds))
+        {
+            continue;
+        }
         match r.kind {
             RegionKind::TopBar => ceiling = ceiling.max(f32::from(r.bounds.bottom())),
             RegionKind::Rail => {
@@ -451,22 +458,35 @@ fn exclusions_of(s: &Store) -> (f32, Option<f32>) {
     (ceiling, wall)
 }
 
+/// Whether `outer` contains all of `inner`.
+fn covers(outer: &Bounds<Pixels>, inner: &Bounds<Pixels>) -> bool {
+    outer.origin.x <= inner.origin.x
+        && outer.origin.y <= inner.origin.y
+        && outer.right() >= inner.right()
+        && outer.bottom() >= inner.bottom()
+}
+
 /// The boxes of the ledge hosts drawn now (the visible part of each, in the window), into `out` (cleared first): what the
-/// snow cannot enter. A ledge counts as it does for [`visible`], but with no snow of its own it is a box all the same (a
-/// full-screen card at the window's top); one under an occluder of a higher layer is not.
+/// snow cannot enter. Whatever part of a host is inside its clip and the window is a box, though its top edge is scrolled
+/// out, or it holds no snow of its own (a full-screen card at the window's top). A host is not one only when an
+/// occluder of a higher layer covers all of that part.
 pub fn solids(window: WindowId, cx: &App, out: &mut Vec<Bounds<Pixels>>) {
     out.clear();
     let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) else {
         return;
     };
     for (_, l) in &s.ledges {
-        if !on_screen(s, l) {
+        let b = l.bounds.intersect(&l.clip).intersect(&s.viewport);
+        if b.size.width <= px(0.0) || b.size.height <= px(0.0) {
             continue;
         }
-        let b = l.bounds.intersect(&l.clip).intersect(&s.viewport);
-        if b.size.width > px(0.0) && b.size.height > px(0.0) {
-            out.push(b);
+        if s.occluders
+            .iter()
+            .any(|o| o.layer > l.layer && covers(&o.bounds, &b))
+        {
+            continue;
         }
+        out.push(b);
     }
 }
 

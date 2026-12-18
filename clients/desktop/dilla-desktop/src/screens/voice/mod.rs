@@ -5330,16 +5330,21 @@ fn tile(
             window.refresh();
         })
         // The padding box's corner (tests: a selected card's wider border moves it, the outer box does not).
-        .child(div().absolute().top_0().left_0().debug_selector({
-            let (device, screen) = (k.device, k.screen);
-            move || {
-                format!(
-                    "voice-tile-inner-{}{}",
-                    device.hex(),
-                    if screen { "-screen" } else { "" }
-                )
-            }
-        }))
+        .when(
+            cfg!(any(test, feature = "automation", feature = "test-hooks")),
+            |tile| {
+                tile.child(div().absolute().top_0().left_0().debug_selector({
+                    let (device, screen) = (k.device, k.screen);
+                    move || {
+                        format!(
+                            "voice-tile-inner-{}{}",
+                            device.hex(),
+                            if screen { "-screen" } else { "" }
+                        )
+                    }
+                }))
+            },
+        )
         // Seasonal effects: snow piles on the card's top edge, its outer box (a speaking ring's border does not move it).
         .child(dilla_desktop_ui::ledge::ledge_outset(
             dilla_desktop_ui::ledge::LedgeKind::VoiceTile,

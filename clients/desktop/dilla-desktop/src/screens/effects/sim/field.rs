@@ -22,6 +22,35 @@ pub struct Piece {
     pub loose: bool,
 }
 
+/// A fragment of a flake that broke on a box's side: small, white, drifting out and down a few px and fading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frag {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    vx: f32,
+    vy: f32,
+    age_ms: f32,
+}
+
+impl Frag {
+    /// 0.65 at the start, none at the end of its life.
+    pub fn alpha(&self) -> f32 {
+        FRAG_ALPHA * (1.0 - self.age_ms / FRAG_LIFE_MS).max(0.0)
+    }
+}
+
+/// The most fragments alive at once (they count against the piece budget).
+pub const MAX_FRAGS: usize = 96;
+/// How long a fragment lives, ms.
+pub const FRAG_LIFE_MS: f32 = 300.0;
+const FRAG_ALPHA: f32 = 0.65;
+const FRAG_GRAVITY: f32 = 0.012;
+/// A flake that hits a wall within this many px below the top lands on the top, at that end.
+pub const CORNER_BAND: f32 = 5.0;
+/// A flake that left through a box comes back at the top after up to this many px more of fall (a random delay).
+const LATE_Y: f32 = 110.0;
+
 /// A solid box of the interface (a ledge's host, [`Solids`]), in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
@@ -115,6 +144,7 @@ impl Solids {
 
 pub struct Field {
     pieces: Vec<Piece>,
+    frags: Vec<Frag>,
     t_ms: f64,
     target: usize,
     w: f32,
@@ -143,8 +173,6 @@ const DEAD_ABOVE: f32 = -44.0;
 const DEAD_BELOW: f32 = 40.0;
 const LOOSE_GRAVITY: f32 = 0.14;
 const LOOSE_DRAG: f32 = 0.985;
-/// How far a flake that cannot land on a box's top rolls along it per frame, px (towards the nearer end).
-const ROLL: f32 = 3.0;
 /// A flake held on a top edge sits this far above it.
 const HOLD: f32 = 0.01;
 const EDGE_EPS: f32 = 0.01;
@@ -157,6 +185,7 @@ impl Field {
         let target = target.min(MAX_PIECES);
         let mut f = Self {
             pieces: Vec::with_capacity(MAX_PIECES),
+            frags: Vec::with_capacity(MAX_FRAGS),
             t_ms: 0.0,
             target,
             w,
@@ -231,8 +260,8 @@ impl Field {
             };
         }
         if solids.contains(x, y) {
-            // Crowded: the top is always free.
-            y = ceiling + SPAWN_Y.0;
+            // Crowded: above the window is always free (a dialog may reach over the bar).
+            y = ceiling.min(0.0) + SPAWN_Y.0;
         }
         Piece {
             x,
@@ -247,9 +276,47 @@ impl Field {
         }
     }
 
+    /// A flake that left through a box (it landed, broke, or was found inside one): a new one at the top after a random
+    /// delay (more fall above the window) and at a random x, so many at once do not come back as a row.
+    fn spawn_late(&self, rng: &mut EffectsRng, solids: &Solids) -> Piece {
+        let mut p = self.spawn(false, rng, solids);
+        p.y -= rng.range(0.0, LATE_Y);
+        p
+    }
+
+    /// 2-3 small fragments of a flake that broke on the wall at `x` (`out` is the way away from the box).
+    fn burst(&mut self, x: f32, y: f32, out: f32, rng: &mut EffectsRng, solids: &Solids) {
+        let n = 2 + usize::from(rng.chance(0.5));
+        for _ in 0..n {
+            if self.frags.len() >= MAX_FRAGS || self.pieces.len() + self.frags.len() >= MAX_PIECES {
+                return;
+            }
+            let r = rng.range(0.4, 0.8);
+            let f = Frag {
+                x: x + out * (r + 0.3),
+                y: y + rng.range(-1.5, 1.5),
+                r,
+                vx: out * rng.range(0.25, 0.7),
+                vy: rng.range(0.05, 0.3),
+                age_ms: 0.0,
+            };
+            if !solids.contains(f.x, f.y) {
+                self.frags.push(f);
+            }
+        }
+    }
+
+    pub fn frag_capacity(&self) -> usize {
+        self.frags.capacity()
+    }
+
+    pub fn frags(&self) -> &[Frag] {
+        &self.frags
+    }
+
     fn is_dead(&self, p: &Piece, ceiling: f32) -> bool {
         p.y > self.h + DEAD_BELOW
-            || p.y < ceiling + DEAD_ABOVE
+            || (p.loose && p.y < ceiling + DEAD_ABOVE)
             || p.x < -DEAD_MARGIN_X
             || p.x > self.w + DEAD_MARGIN_X
     }
@@ -258,9 +325,11 @@ impl Field {
         self.step_in(dt_ms, piles, &Solids::default(), rng);
     }
 
-    /// One step with `solids` in the way: a flake that meets a box's side stops there and slides down it; one that cannot
-    /// land on a top rolls off its nearer end; none is ever inside a box (one found inside, because a box appeared or
-    /// moved, is replaced at the top, out of view); loose pieces bounce off boxes and never go over the ceiling.
+    /// One step with `solids` in the way. A flake that reaches a top, or a wall within `CORNER_BAND` of it, lands there
+    /// (and is absorbed quietly if the pile is full); one that hits a wall lower breaks into a few fragments. Both come
+    /// back at the top, later, elsewhere. Nothing slides, rolls or rests on a box, and none is ever inside one (a flake
+    /// found inside, because a box appeared or moved, is replaced the same way). Loose pieces bounce off boxes, and
+    /// are dropped if boxes close them in; none goes over the ceiling.
     pub fn step_in(
         &mut self,
         dt_ms: f32,
@@ -286,13 +355,19 @@ impl Field {
             live += 1;
         }
         let drag = LOOSE_DRAG.powf(k);
+        self.step_frags(dt, k, solids);
         let mut i = 0;
         while i < self.pieces.len() {
             let mut p = self.pieces[i];
-            if !p.loose && solids.contains(p.x, p.y) {
-                // A box appeared (or moved, or the window resized) over it: it goes, and comes again at the top.
-                self.pieces[i] = self.spawn(false, rng, solids);
-                i += 1;
+            if solids.contains(p.x, p.y) {
+                if p.loose {
+                    // Thrown into a box (or boxed in by one that moved): gone.
+                    self.pieces.swap_remove(i);
+                } else {
+                    // A box appeared (or moved, or the window resized) over it: it comes again at the top, out of view.
+                    self.pieces[i] = self.spawn_late(rng, solids);
+                    i += 1;
+                }
                 continue;
             }
             let (prev_x, prev_y) = (p.x, p.y);
@@ -301,7 +376,10 @@ impl Field {
                 p.vx *= drag;
                 p.x += p.vx * k;
                 p.y += p.vy * k;
-                bounce(&mut p, solids);
+                if !push_out(&mut p, (prev_x, prev_y), solids) {
+                    self.pieces.swap_remove(i);
+                    continue;
+                }
             } else {
                 let sway = (t * SWAY_RATE * f64::from(p.s) + f64::from(p.phase)).sin() as f32;
                 p.x += (breeze + sway * SWAY_AMOUNT) * k;
@@ -314,8 +392,23 @@ impl Field {
                     Landing::Settled | Landing::Absorbed
                 );
             }
+            let mut late = false;
             if !dead && !p.loose {
-                slide(&mut p, prev_x, k, solids);
+                match contact(&p, prev_y, solids) {
+                    // (A flake that overlaps any box, overlapping hosts included, is always one of the other two: it is
+                    // never left inside one.)
+                    Contact::None => {}
+                    Contact::Top { x, y } => {
+                        // A full (or no) pile takes it quietly.
+                        piles.deposit(x, y, EDGE_EPS, p.r, rng);
+                        late = true;
+                    }
+                    Contact::Side { x, y, out } => {
+                        self.burst(x, y, out, rng, solids);
+                        late = true;
+                    }
+                }
+                dead |= late;
             }
             if !dead && !p.loose && grow_share > 0.0 && rng.unit() < grow_share {
                 p = self.spawn(true, rng, solids);
@@ -328,11 +421,25 @@ impl Field {
                     self.pieces.swap_remove(i);
                     continue;
                 }
-                p = self.spawn(respread, rng, solids);
+                p = if late {
+                    self.spawn_late(rng, solids)
+                } else {
+                    self.spawn(respread, rng, solids)
+                };
             }
             self.pieces[i] = p;
             i += 1;
         }
+    }
+
+    fn step_frags(&mut self, dt: f32, k: f32, solids: &Solids) {
+        self.frags.retain_mut(|f| {
+            f.age_ms += dt;
+            f.vy += FRAG_GRAVITY * k;
+            f.x += f.vx * k;
+            f.y += f.vy * k;
+            f.age_ms < FRAG_LIFE_MS && !solids.contains(f.x, f.y)
+        });
     }
 
     /// Moves the falling pieces by exactly `(dx, dy)`. A window that moves by `m` passes `-m`, so the snow stays put in
@@ -368,74 +475,88 @@ impl Field {
 
     /// Still mode: nothing falls.
     pub fn clear_falling(&mut self) {
+        self.frags.clear();
         self.pieces.retain(|p| p.loose);
     }
 }
 
-/// A falling flake that ended a move over a box: from above it is held on the top and rolls to the nearer end; from a
-/// side it is put outside that wall (its drift into the wall stops, its fall goes on: it slides down the wall).
-fn slide(p: &mut Piece, prev_x: f32, k: f32, solids: &Solids) {
-    for _ in 0..2 {
-        let mut moved = false;
-        for s in solids.boxes() {
-            if p.y <= s.y0 || p.y >= s.y1 + p.r || p.x <= s.x0 - p.r || p.x >= s.x1 + p.r {
-                continue;
-            }
-            moved = true;
-            if prev_x > s.x0 - p.r + EDGE_EPS && prev_x < s.x1 + p.r - EDGE_EPS {
-                p.y = s.y0 - HOLD;
-                let dir = if p.x - s.x0 < s.x1 - p.x { -1.0 } else { 1.0 };
-                p.x += dir * ROLL * k;
-            } else if prev_x <= s.x0 - p.r + EDGE_EPS {
-                p.x = s.x0 - p.r;
-            } else {
-                p.x = s.x1 + p.r;
-            }
-        }
-        if !moved {
-            break;
-        }
-    }
+/// What a falling flake met this step.
+enum Contact {
+    None,
+    /// It came down on the top (or hit the wall within the corner band below it): it lands there, at `x` of the top at `y`.
+    Top {
+        x: f32,
+        y: f32,
+    },
+    /// It hit a side, below the band: it breaks, at `(x, y)` on the wall of a box, `out` (-1 or 1) being the way away.
+    Side {
+        x: f32,
+        y: f32,
+        out: f32,
+    },
 }
 
-/// A loose piece is pushed out of any box by its nearest side and bounces off it (a top gives it a nudge towards the
-/// nearer end, so it slides off); it never goes over the ceiling.
-fn bounce(p: &mut Piece, solids: &Solids) {
+/// The first box that a falling flake (moved from `(prev_x, prev_y)`) overlaps, and how. Nothing slides: every contact
+/// ends the flake, so none is ever left against a wall (or between two close ones).
+fn contact(p: &Piece, prev_y: f32, solids: &Solids) -> Contact {
+    for s in solids.boxes() {
+        if p.y <= s.y0 || p.y >= s.y1 || p.x <= s.x0 - p.r || p.x >= s.x1 + p.r {
+            continue;
+        }
+        let end_x = p.x.clamp(s.x0 + EDGE_EPS, s.x1 - EDGE_EPS);
+        if prev_y <= s.y0 || p.y - s.y0 <= CORNER_BAND {
+            return Contact::Top { x: end_x, y: s.y0 };
+        }
+        let left = p.x - s.x0 < s.x1 - p.x;
+        return Contact::Side {
+            x: if left { s.x0 } else { s.x1 },
+            y: p.y,
+            out: if left { -1.0 } else { 1.0 },
+        };
+    }
+    Contact::None
+}
+
+fn inside_box(p: &Piece, s: &Solid) -> bool {
+    p.x > s.x0 && p.x < s.x1 && p.y > s.y0 && p.y < s.y1
+}
+
+/// A loose piece that moved from `prev` into a box is put back out on the side it came from (up to three passes, for
+/// boxes that touch or overlap), bouncing a little; one that cannot be (it started inside, or boxes close it in) is
+/// dropped: `false`. It never goes over the ceiling.
+fn push_out(p: &mut Piece, prev: (f32, f32), solids: &Solids) -> bool {
     if p.y < solids.ceiling() {
         p.y = solids.ceiling();
         p.vy = p.vy.abs() * 0.3;
     }
-    for s in solids.boxes() {
-        if !(p.x > s.x0 && p.x < s.x1 && p.y > s.y0 && p.y < s.y1) {
-            continue;
-        }
-        let pens = [p.x - s.x0, s.x1 - p.x, p.y - s.y0, s.y1 - p.y];
-        let mut side = 0;
-        for (i, d) in pens.iter().enumerate() {
-            if *d < pens[side] {
-                side = i;
+    for _ in 0..3 {
+        let mut moved = false;
+        for s in solids.boxes() {
+            if !inside_box(p, s) {
+                continue;
             }
-        }
-        match side {
-            0 => {
-                p.x = s.x0 - HOLD;
-                p.vx = -p.vx.abs() * 0.3;
-            }
-            1 => {
-                p.x = s.x1 + HOLD;
-                p.vx = p.vx.abs() * 0.3;
-            }
-            2 => {
+            moved = true;
+            if prev.1 <= s.y0 {
                 p.y = s.y0 - HOLD;
                 p.vy = -p.vy.abs() * 0.2;
-                p.vx += if p.x - s.x0 < s.x1 - p.x { -0.4 } else { 0.4 };
-            }
-            _ => {
+            } else if prev.1 >= s.y1 {
                 p.y = s.y1 + HOLD;
                 p.vy = p.vy.abs() * 0.3;
+            } else if prev.0 <= s.x0 {
+                p.x = s.x0 - HOLD;
+                p.vx = -p.vx.abs() * 0.3;
+            } else if prev.0 >= s.x1 {
+                p.x = s.x1 + HOLD;
+                p.vx = p.vx.abs() * 0.3;
+            } else {
+                return false;
             }
         }
+        if !moved {
+            return true;
+        }
     }
+    !solids.contains(p.x, p.y)
 }
 
 #[cfg(test)]

@@ -1109,7 +1109,17 @@ fn card_overlay_of(
                             }
                             close_card(w, window, cx);
                         })
-                        .child(view);
+                        .child(view)
+                        // Seasonal effects: the card is over the page, and a box for the snow.
+                        .child(dilla_desktop_ui::ledge::occluder(1))
+                        .child(dilla_desktop_ui::ledge::ledge(
+                            dilla_desktop_ui::ledge::LedgeKind::Popover,
+                            dilla_desktop_ui::ledge::LedgeShape::Rounded(
+                                dilla_desktop_ui::tokens::radius::XL,
+                            ),
+                            gpui::Pixels::ZERO,
+                            1,
+                        ));
                     #[cfg(feature = "automation")]
                     let wrap = wrap.child(crate::automation::bounds_probe("members-profile-card"));
                     wrap
