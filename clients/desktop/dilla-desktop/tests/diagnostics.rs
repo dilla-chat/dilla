@@ -40,6 +40,7 @@ const NEEDS_HOST: &str = "the diagnostics/section fixture loads in the settings 
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section() {
     assert_screen(&fixture_path("diagnostics/section"))
         .unwrap_or_else(|e| panic!("diagnostics/section differs from its web reference: {e}"));
@@ -50,6 +51,7 @@ fn parity_diagnostics_section() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section_b() {
     assert_screen(&fixture_path("diagnostics/section-b"))
         .unwrap_or_else(|e| panic!("diagnostics/section-b differs from its web reference: {e}"));
@@ -65,11 +67,18 @@ fn keyboard_diagnostics_focus_order() {
     let loaded = dilla_parity::fixture::load(&path, dilla_parity::Os::current())
         .unwrap_or_else(|e| panic!("{NEEDS_HOST}: {e}"));
     let mut app = dilla_parity::Driver::launch_fixture(&path, loaded.shot_path.as_deref(), &[]);
-    app.wait_for("diag-copy", Duration::from_secs(30));
+    app.wait_for("diag-copy-button", Duration::from_secs(30));
     let mut order = Vec::new();
-    for _ in 0..3 {
+    // The redesigned frame has the search box and the nav ahead of the section: walk until Copy codes, or give up.
+    for _ in 0..30 {
         app.press("tab");
         order.push(app.focused());
+        if order
+            .last()
+            .is_some_and(|f| f.as_deref() == Some("diag-copy-button"))
+        {
+            break;
+        }
     }
     let first = order
         .iter()

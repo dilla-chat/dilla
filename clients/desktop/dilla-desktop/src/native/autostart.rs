@@ -26,8 +26,10 @@ use gpui::{App, SharedString, SystemNotification};
 use super::{NativeShell, TrayItem, TraySection, TraySlot, packaging};
 use crate::strings::t;
 
-/// The tray row (beta.5 `refreshMenu`).
-pub const START_AT_LOGIN: &str = "Start Dilla at login";
+/// The tray row's label and the About & updates row's (the settings redesign: one string for both).
+pub fn start_at_login_label() -> &'static str {
+    t("settingsRedesign.about.startAtLogin")
+}
 /// The flag a login start passes.
 pub const HIDDEN: &str = "--hidden";
 /// The Store package's startup task (`AppxManifest.xml.in`, `desktop:StartupTask TaskId`).
@@ -293,6 +295,11 @@ pub fn enabled() -> bool {
     }
 }
 
+/// Whether Dilla may change the login start (a packaged copy whose task Windows Settings or a policy holds may not).
+pub fn changeable() -> bool {
+    !uses_startup_task() || StartupCache::get().is_none_or(|s| startup_toggle(s).1)
+}
+
 /// Turns the login start on or off. For the package this blocks on WinRT: call it on the background executor.
 pub fn set_enabled(on: bool) -> Result<(), String> {
     if uses_startup_task() {
@@ -329,7 +336,7 @@ fn set_startup_task(on: bool) -> Result<(), StartupError> {
 }
 
 /// beta.5 `setAutostart`: only an installed build changes it.
-fn toggle(cx: &mut App) {
+pub fn toggle(cx: &mut App) {
     if cfg!(debug_assertions) {
         log::warn!("dilla-desktop: autostart is available in installed builds");
         return;
@@ -350,7 +357,7 @@ fn toggle(cx: &mut App) {
                     if e == StartupError::NotChangeable {
                         cx.show_system_notification(SystemNotification {
                             tag: SharedString::new_static("dilla-autostart"),
-                            title: SharedString::new_static(START_AT_LOGIN),
+                            title: SharedString::new_static(start_at_login_label()),
                             body: SharedString::from(e.to_string()),
                             actions: Vec::new(),
                         });
@@ -384,7 +391,7 @@ pub fn install(cx: &mut App) {
     NativeShell::add_tray_section(
         TraySection::new(TraySlot::Autostart, |_| {
             vec![TrayItem::Check {
-                label: START_AT_LOGIN.into(),
+                label: start_at_login_label().into(),
                 checked: enabled(),
                 run: std::rc::Rc::new(toggle),
             }]
