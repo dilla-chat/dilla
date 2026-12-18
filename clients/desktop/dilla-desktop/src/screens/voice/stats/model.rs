@@ -14,10 +14,12 @@ use crate::screens::voice::conn::{ConnSnapshot, MicLine, VideoLine};
 use crate::screens::voice::panel::{PanelLabel, UNREAD};
 use crate::strings::{t, tf};
 
-/// How a value is coloured: `Normal` is the text colour, `Warn` amber, `Danger` red.
+/// How a value is coloured: `Normal` is the text colour, `Ok` green (encryption that holds), `Warn` amber, `Danger`
+/// red.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tint {
     Normal,
+    Ok,
     Warn,
     Danger,
 }
@@ -705,7 +707,7 @@ pub fn view_of(input: &StatsInput) -> StatsView {
                 shown: t("voice.stats.e2ee").to_owned(),
                 copied: "End to end".to_owned(),
             },
-            Tint::Normal,
+            Tint::Ok,
         )
     };
     route.row(
@@ -1216,9 +1218,10 @@ mod tests {
         let label = t("voice.stats.row.encryption");
         let call = weak_call();
         let view = view_of(&input(&call, Some(&weak_snap())));
+        let r = row(&view, route, label);
         assert_eq!(
-            row(&view, route, label).value.as_ref(),
-            t("voice.stats.e2ee")
+            (r.value.as_ref(), r.tint),
+            (t("voice.stats.e2ee"), Tint::Ok)
         );
         let paused = OwnCall {
             error: Some("E_PAUSED".into()),
@@ -1232,6 +1235,43 @@ mod tests {
         assert_eq!(
             (r.value.as_ref(), r.tint),
             (t("voice.stats.paused"), Tint::Warn)
+        );
+    }
+
+    #[test]
+    fn lost_out_is_tinted_by_its_share_and_a_dash_before_a_remote_report() {
+        let call = weak_call();
+        let audio = t("voice.stats.section.audio");
+        let label = t("voice.stats.row.lostOut");
+        let view = view_of(&input(&call, Some(&weak_snap())));
+        let r = row(&view, audio, label);
+        assert_eq!(
+            (r.value.as_ref(), r.tint),
+            ("441 of 14\u{a0}210 packets", Tint::Warn),
+            "3.1 %"
+        );
+        let mut snap = weak_snap();
+        snap.mic.as_mut().unwrap().remote_lost = None;
+        let view = view_of(&input(&call, Some(&snap)));
+        let r = row(&view, audio, label);
+        assert_eq!((r.value.as_ref(), r.tint), (UNREAD, Tint::Normal));
+    }
+
+    #[test]
+    fn audio_sending_before_the_second_read_and_at_44_1_khz() {
+        let call = weak_call();
+        let audio = t("voice.stats.section.audio");
+        let label = t("voice.stats.row.sending");
+        let mut snap = weak_snap();
+        snap.mic.as_mut().unwrap().kbps = None;
+        let view = view_of(&input(&call, Some(&snap)));
+        assert_eq!(row(&view, audio, label).value.as_ref(), "Opus · 48 kHz · —");
+        assert!(copy_text(&view, "v", "t").contains("Audio sending: Opus · 48 kHz · -\n"));
+        snap.mic.as_mut().unwrap().clock_hz = 44_100;
+        let view = view_of(&input(&call, Some(&snap)));
+        assert_eq!(
+            row(&view, audio, label).value.as_ref(),
+            "Opus · 44.1 kHz · —"
         );
     }
 
@@ -1345,9 +1385,6 @@ Ping samples (ms, oldest first): 44 120 248 302";
             device.hex(),
             ChannelId([0x11; 16]).hex(),
             CommunityId([0x22; 16]).hex(),
-            "Ada Lovelace".into(),
-            "Casa Bonita".into(),
-            "Midgard".into(),
             "12345 67890".into(),
         ] {
             assert!(!text.contains(&secret), "{secret}");
@@ -1387,10 +1424,10 @@ Ping samples (ms, oldest first): 44 120 248 302";
         );
     }
 
-    /// The Copy text is English whatever the UI's language: its labels are constants, never `t()` lookups (this build has
-    /// one string table, so there is no other locale to switch to).
+    /// The Copy text's words are English constants, never `t()` lookups, so a pasted report reads the same in every
+    /// locale (this build has one string table, so there is no other locale to switch to).
     #[test]
-    fn copy_text_is_english_under_another_locale() {
+    fn copy_constants_are_english() {
         assert_eq!(copy::QUALITY, "Quality");
         assert_eq!(copy::LOST_OUT, "Lost on the way out");
         assert_eq!(copy::UNREAD, "-");

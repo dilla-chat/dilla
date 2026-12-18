@@ -40,6 +40,8 @@ use livekit::webrtc::peer_connection_factory::IceServer;
 use livekit::webrtc::prelude::{
     AudioFrame, I420Buffer, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
 };
+/// The ICE types a [`LinkPath`] holds, so a caller can match on a path without depending on livekit.
+pub use livekit::webrtc::stats::{IceCandidateType, IceServerTransportProtocol};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::sync::{mpsc, watch};
@@ -499,9 +501,6 @@ fn pair_in_use(
             })
         })
 }
-
-/// The ICE types a [`LinkPath`] holds, so a caller can match on a path without depending on livekit.
-pub use livekit::webrtc::stats::{IceCandidateType, IceServerTransportProtocol};
 
 /// The transport protocol of a local candidate, as the stats spell it (`udp`, `tcp`); anything else is `Other`, so a
 /// stats string is never echoed into a log.
