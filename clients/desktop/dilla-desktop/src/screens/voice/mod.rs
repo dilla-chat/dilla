@@ -113,6 +113,10 @@ mod m {
     pub const LINK_BAR_GAP: f32 = 2.0;
     pub const LINK_BAR_RADIUS: f32 = 1.0;
     pub const LINK_BAR_HEIGHTS: [f32; 3] = [5.0, 9.0, 13.0];
+    /// Connection stats spec, "The bars as a button": the button's 24px box (the smallest target the a11y lint allows)
+    /// around the 16x14 bars, and its -4px side margin that keeps the bars and the status row where they were.
+    pub const BARS_BUTTON: f32 = 24.0;
+    pub const BARS_BUTTON_BLEED: f32 = 4.0;
     /// Voice panel spec, Status block: the label's and the place line's 16px line height.
     pub const PANEL_LINE_H: f32 = 16.0;
     /// Voice panel spec, Layout: the panel at rest, 1px hairline + 10 + 34 + 8 + 32 + 10.
@@ -446,6 +450,10 @@ pub struct VoiceUi {
     open_route: Option<OpenRoute>,
     /// The call panel's name's focus: a Tab stop, a button that opens the call.
     dock_name_focus: Option<FocusHandle>,
+    /// The call panel's signal bars: the Connection details button's focus, a Tab stop before the name's.
+    dock_bars_focus: Option<FocusHandle>,
+    /// The connection statistics popover's state ([`stats::StatsUi`]).
+    pub stats: stats::StatsUi,
     /// The voice panel's timeline: its grow, rows, music section and exit ([`panel::PanelLife`]).
     panel: panel::PanelLife,
     /// When this window first saw the call connect (R8), for the panel's label swap, bar pop and line.
