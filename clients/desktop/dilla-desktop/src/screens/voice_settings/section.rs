@@ -148,7 +148,8 @@ pub struct VoiceSection {
     overlay_corner: OverlayCorner,
     /// The sounds' preferences while there is no client (a fixture's window), written as the client's would be.
     pub local_prefs: HashMap<String, String>,
-    /// A test's way to make every write fail (a device's prefs that cannot be written).
+    /// Tests (feature `test-hooks`): every write fails, as a device's prefs that cannot be written do.
+    #[cfg(feature = "test-hooks")]
     pub refuse_writes: bool,
 }
 
@@ -211,6 +212,7 @@ impl VoiceSection {
             overlay_on,
             overlay_corner,
             local_prefs: HashMap::new(),
+            #[cfg(feature = "test-hooks")]
             refuse_writes: false,
             capturing: false,
             refused: None,
@@ -475,6 +477,7 @@ impl VoiceSection {
         setting: Setting,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        #[cfg(feature = "test-hooks")]
         if self.refuse_writes {
             return Err("E_UNAVAILABLE");
         }
@@ -778,6 +781,7 @@ impl Render for VoiceSection {
             let report = report.clone();
             let before: SharedString = format!("{value}%").into();
             Slider::new(id, value as i32, 0, 200)
+                .reverts_on_commit(true)
                 .label(t(if input {
                     "settingsRedesign.voice.inputVolume"
                 } else {
@@ -1062,6 +1066,7 @@ impl Render for VoiceSection {
                 let report = report.clone();
                 let before: SharedString = format!("{} ms", v.ptt_release_ms).into();
                 Slider::new("voice-release-range", v.ptt_release_ms as i32, 0, 1000)
+                    .reverts_on_commit(true)
                     .label(t("signalSettings.voice.release"))
                     .step(20)
                     .page(100)

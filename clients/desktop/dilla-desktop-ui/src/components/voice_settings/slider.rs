@@ -5,6 +5,11 @@
 //! `on_change(value, commit)`: every move previews (`commit` false) and the pointer let go, or a key step, commits (`commit`
 //! true), as `useRangeCommit` does on the web. While it moves the range shows its draft; once the stored value caught up
 //! with the draft it shows the stored one again (a write that lands late never snaps the thumb back).
+//!
+//! Two behaviours after a commit. By default the draft stays until the stored value arrives (a caller whose write lands a
+//! tick later). A caller whose writes are synchronous and can be refused opts in with [`Slider::reverts_on_commit`]: the
+//! draft is let go as soon as the commit's handler returned, so the next frame draws the stored value and a refused write
+//! puts the thumb back (the Voice section, README section 4).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,6 +25,16 @@ use crate::metrics::focus_ring;
 use crate::tokens::{color, radius};
 
 type ChangeHandler = Rc<dyn Fn(i32, bool, &mut Window, &mut App) + 'static>;
+
+/// Whether a change lets the draft go at once: a commit of a range that reverts on commit.
+fn let_go_after(reverts: bool, commit: bool) -> bool {
+    reverts && commit
+}
+
+/// Whether the stored value caught up with the draft (and nothing drags): the range shows the stored one again.
+fn caught_up(draft: Option<i32>, stored: i32, dragging: bool) -> bool {
+    draft == Some(stored) && !dragging
+}
 
 /// `.d-voice-settings__range`: 20px tall, 2px of margin either side.
 const HEIGHT: f32 = 20.0;
@@ -130,6 +145,8 @@ pub struct Slider {
     disabled: bool,
     focus: Option<FocusHandle>,
     on_change: Option<ChangeHandler>,
+    /// The draft is let go once a commit's handler returned ([`Slider::reverts_on_commit`]).
+    reverts: bool,
     /// The range's accessible name (the label beside it on the web, `aria-labelledby`).
     label: SharedString,
 }
@@ -146,6 +163,7 @@ impl Slider {
             disabled: false,
             focus: None,
             on_change: None,
+            reverts: false,
             label: SharedString::default(),
         }
     }
@@ -177,6 +195,13 @@ impl Slider {
         self
     }
 
+    /// The handler's writes are synchronous: after a commit the range draws the stored value at once, so a write that was
+    /// refused puts the thumb back. Without it the draft stays until the stored value arrives.
+    pub fn reverts_on_commit(mut self, reverts: bool) -> Self {
+        self.reverts = reverts;
+        self
+    }
+
     pub fn on_change(
         mut self,
         handler: impl Fn(i32, bool, &mut Window, &mut App) + 'static,
@@ -204,7 +229,7 @@ impl RenderOnce for Slider {
         });
         let focus = self.focus.clone().unwrap_or(own_focus);
         // Hand back to the stored value once it caught up with the draft.
-        if draft.get() == Some(self.value) && !dragging.get() {
+        if caught_up(draft.get(), self.value, dragging.get()) {
             draft.set(None);
         }
         let shown = draft.get().unwrap_or(self.value).clamp(self.min, self.max);
@@ -212,6 +237,7 @@ impl RenderOnce for Slider {
         let (min, max, step, page) = (self.min, self.max, self.step, self.page);
         let disabled = self.disabled;
         let on_change = self.on_change;
+        let reverts = self.reverts;
 
         let set: SetFn = {
             let (draft, on_change, memory) = (draft.clone(), on_change.clone(), memory.clone());
@@ -224,7 +250,7 @@ impl RenderOnce for Slider {
                     }
                     // A commit ends the move and the writes here are synchronous: the next frame draws the stored value, so a write
                     // that was refused puts the control back (README section 4).
-                    if commit {
+                    if let_go_after(reverts, commit) {
                         draft.set(None);
                         memory.update(cx, |_, cx| cx.notify());
                     }
@@ -342,6 +368,23 @@ impl RenderOnce for Slider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn by_default_the_dragged_value_stays_after_a_commit_until_the_stored_one_arrives() {
+        // A commit does not let the draft go: a write that lands a tick later never snaps the thumb back.
+        assert!(!let_go_after(false, true));
+        assert!(!let_go_after(false, false));
+        // The stored value is still the old one: the draft is kept, and let go only once it equals the draft.
+        assert!(!caught_up(Some(40), 100, false));
+        assert!(caught_up(Some(40), 40, false));
+        assert!(!caught_up(Some(40), 40, true), "never while it drags");
+    }
+
+    #[test]
+    fn a_range_that_reverts_lets_the_draft_go_on_a_commit_only() {
+        assert!(let_go_after(true, true));
+        assert!(!let_go_after(true, false), "a preview keeps its draft");
+    }
 
     #[test]
     fn the_ends_are_reachable_and_the_middle_is_the_middle() {

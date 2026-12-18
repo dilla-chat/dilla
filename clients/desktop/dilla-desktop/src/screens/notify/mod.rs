@@ -348,7 +348,19 @@ fn sink_of(write: Writer, model: SectionModel) -> Sink {
 
 /// The footnote's link: Voice & audio, as the settings nav asks for it (an unsaved draft asks first).
 fn open_voice(window: &mut Window, cx: &mut App) {
-    crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx);
+    if crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx) {
+        return;
+    }
+    // No user settings host in this window: the app's own route, so the link never does nothing.
+    if let Some(Some(app)) = window.root::<crate::app::AppView>() {
+        app.update(cx, |app, cx| {
+            app.open_route(
+                &crate::router::Route::Settings(Some(UserSection::Voice)),
+                window,
+                cx,
+            );
+        });
+    }
 }
 
 /// Writes `change` into `prefs` under the keys and values the client's notify handle writes (desktop notifications ask
