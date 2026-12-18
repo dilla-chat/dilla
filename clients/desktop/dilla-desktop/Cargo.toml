@@ -108,6 +108,9 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # as ashpd does; no GTK, no libappindicator), and the launcher badge's Unity LauncherEntry signal on the same zbus.
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# The global menu (src/native/global_menu/register.rs): the window's X11 id or Wayland surface from GPUI's window handle,
+# to register it with KDE's global menu. Already in the lock (through GPUI's platforms).
+raw-window-handle = "0.6"
 
 # Printing on macOS (src/print.rs): AppKit's print operation, run on the main thread. All already in the lock (through
 # GPUI's macOS platform and cpal).
@@ -126,7 +129,7 @@ block2 = "0.6.2"
 # Linux backends (Linux uses ksni above).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.26.1", default-features = false }
-# The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its NSView or HWND
+# The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its HWND
 # (src/native/popup_menu.rs: the title bar's native menu) from GPUI's window handle. Already in the lock (through GPUI's
 # platforms).
 raw-window-handle = "0.6"
@@ -180,3 +183,8 @@ serde_json = "1.0.151"
 url = "2"
 hmac = "0.13"
 sha1 = "0.11"
+
+# The global menu's unit tests (src/native/global_menu): zbus's in-process peer-to-peer channel, an object server without
+# any bus. A feature only; zbus and uuid are in the lock already.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }

@@ -17,8 +17,8 @@
 //! GPUI draws a menu bar on macOS only; on Linux and Windows the same rows are in the tray.
 
 use gpui::{
-    Action, App, Application, KeyBinding, Menu, MenuItem, OsAction, SharedString, SystemMenuType,
-    actions,
+    Action, AnyWindowHandle, App, Application, Global, KeyBinding, Menu, MenuItem, OsAction,
+    SharedString, SystemMenuType, actions,
 };
 
 use super::{NativeShell, TrayItem};
@@ -36,6 +36,8 @@ actions!(
         CloseWindow,
         /// Window → Bring All to Front (macOS).
         BringAllToFront,
+        /// F10 (Linux, Windows): opens the window menu, as the title bar's ☰ does.
+        OpenWindowMenu,
         /// Dilla → About Dilla (macOS: the system's About panel).
         About,
         /// Dilla → Hide Dilla (macOS).
@@ -63,24 +65,44 @@ pub fn prepare(app: &Application) {
     app.on_reopen(NativeShell::show_app);
 }
 
-fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window) + 'static) {
-    if let Some(window) = cx.active_window() {
-        let _ = window.update(cx, |_, window, _| f(window));
-    }
+/// The window a Global Menu click names, set just before its action is dispatched. A window action takes it, and the
+/// click clears what is left, so a stale one never reaches a later key press.
+#[derive(Default)]
+pub struct MenuTarget(pub Option<AnyWindowHandle>);
+
+impl Global for MenuTarget {}
+
+/// Runs `f` on the window a Global Menu click named, else the window in front (a key press). An action runs inside that
+/// window's own key dispatch, which holds the window, so a direct update would fail: `f` waits for the effect cycle,
+/// when the window is free again. The target is taken as the action runs, before the click clears what is left.
+pub(super) fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window, &mut App) + 'static) {
+    let target = if cx.has_global::<MenuTarget>() {
+        cx.global_mut::<MenuTarget>().0.take()
+    } else {
+        None
+    };
+    cx.defer(move |cx| {
+        if let Some(window) = target.or_else(|| cx.active_window()) {
+            let _ = window.update(cx, |_, window, cx| f(window, cx));
+        }
+    });
 }
 
 /// Called once by [`super::install`]: the actions, their keys and the menu bar.
 pub fn install(cx: &mut App) {
     cx.on_action(|row: &TrayRow, cx| super::tray::choose(row.generation, row.path.clone(), cx));
-    cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w| w.toggle_fullscreen()));
-    cx.on_action(|_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
-    cx.on_action(|_: &ZoomWindow, cx| on_window(cx, |w| w.zoom_window()));
-    cx.on_action(|_: &CloseWindow, cx| on_window(cx, |w| w.remove_window()));
+    cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+    cx.on_action(|_: &Minimize, cx| on_window(cx, |w, _| w.minimize_window()));
+    cx.on_action(|_: &ZoomWindow, cx| on_window(cx, |w, _| w.zoom_window()));
+    cx.on_action(|_: &CloseWindow, cx| on_window(cx, |w, _| w.remove_window()));
     // Quit with no window in front (the app in the tray, the menu bar still up); a window's root takes it first.
     cx.on_action(|_: &super::Quit, cx| NativeShell::request_quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenWindowMenu, cx| {
+        on_window(cx, crate::screens::titlebar::press_window_menu)
+    });
     cx.on_action(|_: &About, _| mac::about());
     cx.on_action(|_: &BringAllToFront, _| mac::bring_all_to_front());
     cx.bind_keys(key_bindings(cfg!(target_os = "macos")));
@@ -88,8 +110,8 @@ pub fn install(cx: &mut App) {
 }
 
 /// The application menu's keys: full screen everywhere (Control-⌘-F on macOS, F11 elsewhere); on macOS also Quit ⌘Q,
-/// Hide ⌘H, Hide Others ⌥⌘H and Minimize ⌘M, as an AppKit app has them. Settings ⌘, is the shell's own binding
-/// (`screens::shell::keys`).
+/// Hide ⌘H, Hide Others ⌥⌘H and Minimize ⌘M, as an AppKit app has them. Elsewhere F10 opens the window menu (macOS has
+/// the system's menu bar and no ☰). Settings ⌘, is the shell's own binding (`screens::shell::keys`).
 pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
     if mac {
         vec![
@@ -100,7 +122,10 @@ pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("cmd-m", Minimize, None),
         ]
     } else {
-        vec![KeyBinding::new("f11", ToggleFullScreen, None)]
+        vec![
+            KeyBinding::new("f11", ToggleFullScreen, None),
+            KeyBinding::new("f10", OpenWindowMenu, None),
+        ]
     }
 }
 
@@ -223,6 +248,8 @@ pub fn menus(cx: &App) -> Vec<Menu> {
 pub fn refresh(cx: &mut App) {
     let menus = menus(cx);
     cx.set_menus(menus);
+    #[cfg(target_os = "linux")]
+    super::global_menu::update(cx);
 }
 
 /// The menu bar's names, as drawn (tests).
@@ -297,7 +324,7 @@ mod tests {
         assert!(action.partial_eq(&super::super::Quit), "the guarded quit");
     }
 
-    /// macOS: ⌘Q is the quit action (through the quit guards), with ⌘H, ⌥⌘H and ⌘M; Linux and Windows bind only F11.
+    /// macOS: ⌘Q is the quit action (through the quit guards), with ⌘H, ⌥⌘H and ⌘M; Linux and Windows bind F11 and F10.
     #[test]
     fn the_mac_keymap_binds_cmd_q_to_quit() {
         let mac = key_bindings(true);
@@ -313,7 +340,41 @@ mod tests {
         assert!(bound("cmd-m").is_some_and(|a| a.partial_eq(&Minimize)));
         assert!(bound("ctrl-cmd-f").is_some_and(|a| a.partial_eq(&ToggleFullScreen)));
         let other = key_bindings(false);
-        assert_eq!(other.len(), 1);
+        assert_eq!(other.len(), 2);
         assert!(other[0].action().partial_eq(&ToggleFullScreen));
+    }
+
+    /// A key's action runs inside the window's own key dispatch; F11 still reaches the window in front.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn f11_toggles_full_screen_on_a_key_press(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(key_bindings(false));
+            cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+        });
+        let window = cx.add_empty_window();
+        window.update(|window, _| window.activate_window());
+        assert!(!window.update(|window, _| window.is_fullscreen()));
+        window.simulate_keystrokes("f11");
+        assert!(window.update(|window, _| window.is_fullscreen()));
+        window.simulate_keystrokes("f11");
+        assert!(!window.update(|window, _| window.is_fullscreen()));
+    }
+
+    /// Jonas 2026-12-18: F10 opens the window menu on Linux and Windows; macOS has the system's menu bar.
+    #[test]
+    fn f10_opens_the_window_menu_off_macos() {
+        let f10 = gpui::Keystroke::parse("f10").unwrap();
+        let on = |mac: bool| {
+            key_bindings(mac)
+                .into_iter()
+                .filter(|b| matches!(b.keystrokes(), [k] if *k.inner() == f10))
+                .map(|b| b.action().boxed_clone())
+                .collect::<Vec<_>>()
+        };
+        let other = on(false);
+        assert_eq!(other.len(), 1);
+        assert!(other[0].partial_eq(&OpenWindowMenu));
+        assert!(on(true).is_empty());
     }
 }
