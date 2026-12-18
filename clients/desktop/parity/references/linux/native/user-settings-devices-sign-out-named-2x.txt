@@ -1,36 +1,46 @@
-Devices
-YOU
+Ada
+AD
+ACCOUNT
+@ada
+Devices & sync
 ESC
-Every device that holds your keys.
-Profile
-Sign-in
+You
+Every device th
 Sign out and remove this device?
-Dilla
-Sign out
-active
-Devices
+Search settings
+THIS DEVICE
+ACCOUNT
 This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
-Sync
-Ada's
+Dilla on Li
+Sign out
+Profile
+Active now
+Sign-in
+Recovery key
+Devices & sync
+OTHER DEVICES
+Removing a dev
+APP
+0 of 52 characters
+Ada's lapto
+Notifications
 Remove
 5048c3
-Notifications
-Recovery key
-Voice
-Keyboard
-0 of 52 characters
-Appearance
 Close
 Sign out
+Voice & audio
+Keyboard
+SYNC
+Appearance
+Sync
+OFF
+Turn on sync
+Your settings, read positions, blocks and verifications stay on	this device.
+PRIVACY & SAFETY
 Privacy
+Audio devices, window layout and system-wide shortcuts stay on this device.
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Dilla 0.2.0-alpha.43

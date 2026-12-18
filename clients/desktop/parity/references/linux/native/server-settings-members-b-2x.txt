@@ -1,58 +1,57 @@
+The Long Fellowshi…
+TL
+PEOPLE
+Server settings · Moder…
 Members
-YOU
 ESC
-Profile
+You
+The Long Fell…
+Everyone in The Long Fellowship of the Northern Harbour. The menu on each row	holds what you are allowed to do.
+Search settings
+Search members
+12 members
+PEOPLE
+Members
 ONLINE — 1
-Sign-in
+Roles
 Ada Lovelace-Byron of the Analytical Engine
+YOU
 AL
 idle
-Devices
+Self-service roles
+Invites
 OFFLINE — 11
+MODERATION
 Astrid
-Sync
 AS
+Bans
 offline
-Notifications
 Björn
 BJ
+Leave server
 offline
-Voice
 Freya
 FR
 offline
-Keyboard
 Gunnar
 GU
-Appearance
 offline
 Ingrid
-Privacy
 IN
 offline
-Diagnostics
 Leif
 LE
 offline
-THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
 Mira
+OWNER
 MI
 offline
-Roles
 Ragnar
 RA
 offline
-Invites
 Sigrid
 SI
 offline
-Members
 Tove
 TO
 offline
-Self-service roles
-Ulf
-UL
-Bans
-offline
-Ownership / Leave

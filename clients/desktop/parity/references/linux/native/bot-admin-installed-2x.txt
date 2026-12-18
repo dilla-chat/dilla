@@ -1,64 +1,56 @@
+Midgard Crew
+MC
+BOT
+Server settings · Owner
 Bot
-YOU
 ESC
-Glenn runs commands for Midgard Crew. Switch off what you don’t use and its commands leave the	picker.
-Profile
-Sign-in
+You
+Midgard Crew
+Glenn runs commands for Midgard Crew.
+Search settings
+GLENN
+SERVER
 Glenn
 BOT
-Devices
-⋯
 Restart
+Overview
 Managed bot · online
-Sync
+Channels
+Commands are working
+Emoji & GIFs
+PEOPLE
+CAPABILITIES
+Switch off what you don’t use and its commands leave the picker. Changes are saved	together, and saving asks for your second factor.
+Members
+Roles
 Music
-Notifications
+Self-service roles
 Play, queue, skip and volume in voice channels
-Voice
+Invites
 Polls
-Keyboard
+BOT
 Poll cards with named voters, 2–10 answers
-Appearance
+Bot
 Reminders
+Music
 Private one-time reminders for each member
-Privacy
+New members
 Welcome messages
-Diagnostics
 Greet new members in a channel you pick
-MIDGARD CREW
+MODERATION
+Bans
 Roles
 Join roles and self-service role panels
-Overview
-Announcements
-Roles
-Scheduled posts in announcement channels
-Invites
-Warnings and timeouts
-Warn and timeout, logged in modlog
-Bot
-Message removal
-Music
-Remove messages, logged in modlog
-Channels
-Kick
-Kick members, logged in modlog
-GIFs
-Ban
-Emoji
-Ban members, logged in modlog
-Members
-Voice access
-Roles
-Glenn can connect and speak. It can’t hear microphones or see screens.
-Self-service roles
-Welcome messages
-Commands are working
-Join roles
-BOT CHANNELS
 Moderation log
-Bans
-#bot-log
-BOT
-Ownership / Leave
-Webhooks
-Create webhook
+Announcements
+Ownership
+Scheduled posts in announcement channels
+Warnings and timeouts
+Warn and timeout, logged in the moderation log
+Message removal
+Remove messages, logged in the moderation log
+Kick
+Kick members, logged in the moderation log
+Ban
+Ban members, logged in the moderation log
+VOICE

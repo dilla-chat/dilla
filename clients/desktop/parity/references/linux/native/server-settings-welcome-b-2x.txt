@@ -1,30 +1,44 @@
-Welcome messages
-YOU
+Midgard Crew of th…
+MC
+BOT
+Server settings · Owner
+New members
 ESC
-Profile
-Open Bot settings
-Sign-in
-Choose a text channel and the message the bot posts when a member joins.
-Devices
-Enable the welcome messages capability on a ready bot installation first.
-Create a text channel before configuring welcome messages.
-Sync
-Notifications
-Load welcome settings
-Voice
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
+You
+Midgard Crew …
+What Glenn does when someone joins.
+Search settings
+Glenn is not ready, so these can’t be changed yet.
+SERVER
+Open Bot
 Overview
+Channels
+WELCOME MESSAGE
+Emoji & GIFs
+Welcome channel
+Choose a text ch…
+A Bot channel
+PEOPLE
+Members
+Message
+Up to 2,000 characters. Insert a placeholder:
 Roles
+{member}
+{server}
+{channel}
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
+New members
+Create a text channel before configuring welcome messages.
+MODERATION
+JOIN ROLE
+Bans
+Needs the Bot’s Roles capability.
+Moderation log
+Role given to new members
+No role
+Existing members are unchanged.
+Ownership

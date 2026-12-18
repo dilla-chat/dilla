@@ -1,25 +1,25 @@
+The Long Fellowshi…
+TL
+MODERATION
+Server settings · Moder…
 Bans
-YOU
 ESC
-Profile
-Björn
-Sign-in
-banned by Ada Lovelace-Byron of the Analytical Engine on Nov 12, 2026
-unban
-until lifted
-Devices
-no reason given
-Sync
-Notifications
-Voice
-Keyboard
-Appearance
-Privacy
-Diagnostics
-THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
-Roles
-Invites
+You
+The Long Fell…
+People who cannot join The Long Fellowship of the Northern Harbour. Ban	someone from their menu in Members.
+Search settings
+Search bans
+1 ban
+PEOPLE
 Members
+BANNED
+Roles
+Björn
+UNTIL LIFTED
+Unban
 Self-service roles
+banned by Ada Lovelace-Byron of the Analytical Engine on Nov 12,	2026 · no reason given
+Invites
+MODERATION
 Bans
-Ownership / Leave
+Leave server

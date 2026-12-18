@@ -1,29 +1,34 @@
-Notifications
-delete server
-Voice
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
+Ownership
 ESC
-You own Midgard Crew, so you cannot leave it. Hand it to	another member or delete it.
-Keyboard
-Appearance
-hand over server
-hand over server
-Privacy
-Diagnostics
-delete server
-delete server
-MIDGARD CREW
+You
+Midgard Crew
+You own Midgard Crew, so you cannot leave it. Hand it to another member or	delete it.
+Search settings
+DANGER ZONE
+SERVER
 Overview
+Hand over server
+Hand over
+The member you choose becomes the owner, with every permission.	You stay as a member.
+Channels
+Emoji & GIFs
+Delete server
+Delete server
+Every channel, message and file is removed for everyone. This	cannot be undone.
+PEOPLE
+Members
 Roles
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
-Moderation log
+New members
+MODERATION
 Bans
-Ownership / Leave
+Moderation log
+Ownership

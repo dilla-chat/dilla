@@ -1,32 +1,33 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
+You
+Midgard Crew
+Categories and channels, in the order people see them. Moves apply at once.
+Search settings
 New category
-Sign-in
-Devices
-Releases channel
-releases
-The Bot posts dilla’s release notes here. Nobody else can	write in it.
-Sync
-Notifications
-No category
-Voice
-Lounge
-Keyboard
-Appearance
-#general
-Privacy
-#releases
-Diagnostics
-AFK
-MIDGARD CREW
+SERVER
 Overview
+NO CATEGORY
+Channels
+Lounge
+Emoji & GIFs
+#general
+PEOPLE
+#releases
+Members
 Roles
+AFK
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

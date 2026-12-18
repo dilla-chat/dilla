@@ -1,33 +1,41 @@
-GIFs
-YOU
+Midgard Crew of th…
+MC
+SERVER
+Server settings · Owner
+Emoji & GIFs
 ESC
-Profile
-GIFs (Giphy)
-Sign-in
-Members can search and send GIFs in this server’s channels.	The key stays on this instance, is never shown again and is	used only to ask Giphy for GIFs. Direct-message GIFs use a	shared server only after a privacy notice and consent.
-Devices
-Sync
-get a key at developers.giphy.com
-Notifications
-a giphy key is set
-replace
-remove
-Voice
-Keyboard
-rating
-Appearance
-r
-Privacy
-Diagnostics
-MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
+You
+Midgard Crew …
+Custom emoji for this server, and GIF search in its channels.
+Search settings
+CUSTOM EMOJI
+0 of 250
+Add emoji
+SERVER
+Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or	GIF image up to 2 MB.
 Overview
+Channels
+This server has no custom emoji yet.
+Emoji & GIFs
+PEOPLE
+GIFS
+Members
+Members can search and send GIFs in this server’s channels. The key is used only to	ask Giphy for GIFs. Get a key at developers.giphy.com.
 Roles
+Giphy key
+Self-service roles
+Replace
+Remove
+A key is set. It stays on this instance and is never shown again.
 Invites
+Rating
+r
+BOT
+The highest rating members can find
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

@@ -1,29 +1,34 @@
-Sync
+Midgard Crew
+MC
+MODERATION
+Server settings · Owner
 Bans
-Notifications
 ESC
-Voice
-Björn
-banned by Ada on Nov 12, 2026
-Keyboard
-unban
-ends Nov 13, 2026, 11:08
-spam
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
+You
+Midgard Crew
+People who cannot join Midgard Crew. Ban someone from their menu in Members.
+Search settings
+Search bans
+1 ban
+SERVER
+BANNED
 Overview
+Björn
+ENDS NOV 13, 2026, 11:08
+Channels
+Unban
+banned by Ada on Nov 12, 2026 · spam
+Emoji & GIFs
+PEOPLE
+Members
 Roles
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
-Moderation log
+New members
+MODERATION
 Bans
+Moderation log
+Ownership

@@ -626,7 +626,6 @@ fn privacy_text_is_masked() {
 /// `.SystemUIFont` fallback (Adwaita Sans on the machine that blessed them, DejaVu Sans on the CI runner): their width
 /// moved every control column and the goldens failed on CI only.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_trust_screens_do_not_depend_on_system_fonts() {
     let conf = dilla_parity::screen::one_system_font();
     let env = [("FONTCONFIG_FILE", conf.as_str())];
@@ -665,7 +664,6 @@ fn native_trust_screens_do_not_depend_on_system_fonts() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_privacy_section() {
     native_trust("trust/privacy", "privacy-section");
 }
@@ -677,7 +675,6 @@ fn native_privacy_section() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_privacy_changed() {
     native_trust("trust/privacy-changed", "privacy-changed");
 }
@@ -733,7 +730,6 @@ fn compare_opens_from_settings_privacy() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_privacy_compare() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/trust/privacy-compare.json");

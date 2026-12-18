@@ -1,30 +1,33 @@
+Ada
+AD
+PRIVACY & SAFETY
+@ada
 Privacy
-YOU
 ESC
-People you share conversations with. Compare safety numbers	with someone to verify them.
-Profile
-Sign-in
-Devices
+You
+What leaves this device, and who you have blocked.
+Search settings
 BLOCKED PEOPLE
-Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this	device only.
-Sync
-Notifications
+Blocked people can’t ring you, and their messages don’t notify you or count as unread.	They are not told. This list is kept on this device only.
+ACCOUNT
+Profile
+LI
 Lin
 Unblock
-Voice
-Keyboard
+Sign-in
+Devices & sync
+MI
 Mira
 Unblock
+APP
+Notifications
+Voice & audio
+Keyboard
 Appearance
+PRIVACY & SAFETY
 Privacy
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Dilla 0.2.0-alpha.43

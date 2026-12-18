@@ -1,40 +1,44 @@
-Overview
-YOU
-ESC
 Midgard Crew
-Profile
-Sign-in
-Crop the server icon
-Serve
-Change
-Devices
-Sync
-Serve
-Up to	the se
-Notifications
-Voice
-Inact
-30m
-1h
-Idle c
-Keyboard
-Leave
-Appearance
-Leave
-You ca
-Privacy
-Diagnostics
-MIDGARD CREW
-Zoom
+MC
+SERVER
+Server settings · Owner
 Overview
-Drag or use the arrow keys to move. + and − zoom.
+ESC
+You
+Midgard Crew
+The name and ic
+Crop the server icon
+Search settings
+IDENTITY
+SERVER
+Se
+MC
+Change
+Overview
+PN
+Channels
+Server name
+Emoji & GIFs
+Up to 255 c	server, and
+PEOPLE
+Members
+VOICE
 Roles
+Inactive ti
+Self-service roles
+n
+1 hour
+Idle comput
 Invites
-Cancel
-Save
+Zoom
+BOT
+Drag or use the arrow keys to move. + and − zoom.
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
+Cancel
+Save
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

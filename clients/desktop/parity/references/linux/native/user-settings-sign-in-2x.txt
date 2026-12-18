@@ -1,38 +1,42 @@
+Ada
+AD
+ACCOUNT
+@ada
 Sign-in
-YOU
 ESC
-Profile
+You
 Password and second factors for new devices.
-Sign-in
-Devices
+Search settings
+PASSWORD
+ACCOUNT
 Password
 Change
+Profile
 Changed Sep 28, 2026, 11:08
-Sync
+Sign-in
+Devices & sync
+SECOND FACTORS
+You need at least one. Changing any of these asks you to confirm it is you first.
+APP
 Authenticator app
-Remove
 Notifications
+Remove
 Added Oct 13, 2026
-Voice
+Voice & audio
 Passkeys
 Add passkey
 Keyboard
+Appearance
 Work laptop
 Remove
-Appearance
 Oct 31, 2026
+PRIVACY & SAFETY
 Privacy
 Backup codes
 New codes
+Safety numbers
 8 of 10 left
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Dilla 0.2.0-alpha.43

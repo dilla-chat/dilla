@@ -1,55 +1,56 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
-New category
-Sign-in
+You
+Midgard Crew
+Categories and
 Edit #dev
-Devices
-Releases ch
-releases
-Release posts
+Search settings
+New categ
+SERVER
 Channel name
-Sync
-dev
-Notifications
-No category
-Lowercase letters, numbers, - and _. Spaces become -.
-Voice
-Topic
-#ship-talk
-Keyboard
-#general
-Appearance
-Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
-Privacy
-AFK
-Category
-Diagnostics
-Text
-Text
-MIDGARD CREW
-Slow mode
 Overview
-Off
-#dev
-Roles
-How long each person waits between messages. People who may	bypass slow mode do not wait.
-#design
-Invites
-Bot
-Bot channel
-Voice
-The Bot joins this channel and can post here.
-Music
-Permissions
-Lounge
+NO CATEGORY
+dev
 Channels
+#ship-talk
+Lowercase letters, numbers, - and _. Spaces become -.
+Emoji & GIFs
+Topic
+#general
+PEOPLE
+AFK
+Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
+Members
+Roles
+Category
+TEXT
+Self-service roles
+Text
+Invites
+#dev
+Slow mode
+BOT
+Off
+#design
+Bot
+How long each person waits between messages. People who may	bypass slow mode do not wait.
+Music
+VOICE
+New members
+Bot channel
+The Bot joins this channel and can post here.
+Lounge
+MODERATION
+Permissions
+Bans
+Moderation log
 Owner and admins · always
 Everyone · 3
-GIFs
 Add role or person
-Emoji
+Ownership
 Cancel
 Save
-Members

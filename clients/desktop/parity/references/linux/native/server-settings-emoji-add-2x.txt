@@ -1,42 +1,54 @@
-Emoji
-YOU
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
+Emoji & GIFs
 ESC
-Members use these in messages and reactions in this server	only. A PNG, JP
-Profile
-Sign-in
+You
+Midgard Crew
+Custom emoji fo
 Add emoji
-3 of 250
+Search settings
+CUSTOM EMOJI
 Add emoji
-Devices
+SERVER
 cheers.png
-Sync
-:party
-da
+Members use th	GIF image up t
+Overview
+:par
+Channels
 Remove
-Notifications
-:blob:
-da
-Remove
-Voice
+Adde
 Name
-:wave:
-da
-Remove
+Emoji & GIFs
+:blo
 cheers
-Keyboard
+PEOPLE
+Remove
+Adde
 Members type it between colons.
-Appearance
-Privacy
+Members
+:wav
+Roles
+Remove
+Adde
 Cancel
 Save
-Diagnostics
-MIDGARD CREW
-Overview
-Roles
+Self-service roles
 Invites
+GIFS
+Members can search and send GIFs in this server’s channels. The key is used only to	ask Giphy for GIFs. Get a key at developers.giphy.com.
+BOT
 Bot
+Giphy key
 Music
-Channels
-GIFs
-Emoji
-Members
+giphy api key
+New members
+save
+MODERATION
+Bans
+Rating
+pg-13
+The highest rating members can find
+Moderation log
+Ownership

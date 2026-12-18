@@ -1085,14 +1085,14 @@ parity! {
     parity_members_context_menu_b => "members/context-menu-b";
     parity_members_moderation_dialog => "members/moderation-dialog";
     parity_members_moderation_dialog_b => "members/moderation-dialog-b";
-    parity_server_settings_members => "server-settings/members", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_members_b => "server-settings/members-b", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_roles => "server-settings/roles", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_roles_b => "server-settings/roles-b", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_bans => "server-settings/bans", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_bans_b => "server-settings/bans-b", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_moderation_log => "server-settings/moderation-log", "settings redesign: golden re-shot in Task 22";
-    parity_server_settings_moderation_log_b => "server-settings/moderation-log-b", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_members => "server-settings/members";
+    parity_server_settings_members_b => "server-settings/members-b";
+    parity_server_settings_roles => "server-settings/roles", "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from shots/server-05b-roles-all-open.png)";
+    parity_server_settings_roles_b => "server-settings/roles-b", "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from shots/server-05b-roles-all-open.png)";
+    parity_server_settings_bans => "server-settings/bans";
+    parity_server_settings_bans_b => "server-settings/bans-b";
+    parity_server_settings_moderation_log => "server-settings/moderation-log";
+    parity_server_settings_moderation_log_b => "server-settings/moderation-log-b";
 }
 
 /// Server settings -> Self-service roles (settings redesign Task 19, superseding Task 18's check lists): the roles
@@ -1130,13 +1130,13 @@ fn shoot_self_roles(fixture: &str, golden: &str) {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[ignore = "settings redesign: Linux golden refused in Task 22 (stray Leave empty to skip this role hint, no per-role reaction rows)"]
 fn parity_server_settings_self_roles() {
     shoot_self_roles("server-settings/self-roles", "server-settings-self-roles");
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[ignore = "settings redesign: Linux golden refused in Task 22 (stray Leave empty to skip this role hint, no per-role reaction rows)"]
 fn parity_server_settings_self_roles_b() {
     shoot_self_roles(
         "server-settings/self-roles-b",

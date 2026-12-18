@@ -1,27 +1,31 @@
-Devices
+Midgard Crew
+MC
+MODERATION
+Server settings · Owner
 Moderation log
-Sync
 ESC
-Notifications
-Load automatic cases
-Load manual evidence
-Load voice actions
+You
+Midgard Crew
+What moderators and the Bot did. Cases are private to moderators and kept for	90 days.
+Search settings
+Automatic
+Manual
 Voice
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
+SERVER
 Overview
+Channels
+Emoji & GIFs
+PEOPLE
+Members
 Roles
+The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+New members
+MODERATION
+Bans
 Moderation log
+Ownership

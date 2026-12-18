@@ -1,31 +1,32 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
+You
+Midgard Crew
+Categories and channels, in the order people see them. Moves apply at once.
+Search settings
 New category
-Sign-in
-Devices
-Releases channel
-releases
-Install the Bot in this server to turn this on.
-Sync
-Notifications
-No category
-Voice
-Lounge
-Keyboard
-#general
-Appearance
-Privacy
-AFK
-Diagnostics
-MIDGARD CREW
+SERVER
 Overview
+NO CATEGORY
+Channels
+Lounge
+Emoji & GIFs
+#general
+PEOPLE
+AFK
+Members
 Roles
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

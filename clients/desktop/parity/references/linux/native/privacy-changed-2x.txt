@@ -1,39 +1,39 @@
-Privacy
-YOU
+Ada
+AD
+PRIVACY & SAFETY
+@ada
+Safety numbers
 ESC
-People you share conversations with. Compare safety numbers	with someone to verify them.
+You
+People you share conversations with. Compare safety numbers with someone, in	person or on a call you started, to verify them.
+Search settings
+PEOPLE
+3 people
+ACCOUNT
 Profile
-Sign-in
-Björn
-Devices
 BJ
-Compare safety numbers with Björn
-Verified
-Sync
-Lin
+Björn
+Compare
+VERIFIED
+Sign-in
 LI
-Compare safety numbers with Lin
-Not compared yet
-Notifications
-Voice
-Mira
+Lin
+Compare
+Devices & sync
+NOT COMPARED YET
+APP
 MI
-Compare safety numbers with Mira
-Safety number changed
+Mira
+Compare
+SAFETY NUMBER CHANGED
+Notifications
+Voice & audio
 Keyboard
-BLOCKED PEOPLE
 Appearance
-Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this	device only.
+PRIVACY & SAFETY
 Privacy
-You haven’t blocked anyone.
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Dilla 0.2.0-alpha.43

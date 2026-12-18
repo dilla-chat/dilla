@@ -1,72 +1,63 @@
-Voice
-YOU
+Ada
+AD
+APP
+@ada
+Voice & audio
 ESC
-Input, output and processing.
-Profile
-Sign-in
+You
+Your microphone and speakers, how your voice is sent, and the sounds calls	make.
+Search settings
 DEVICES
-Devices
+ACCOUNT
+Profile
 Input device
-Output device
-Sync
 System default
+Your microphone
+Sign-in
+Devices & sync
+Input volume
+100%
+APP
+Output device
 System default
 Notifications
-Volume
+Your speakers or headphones. Dilla’s sounds play here too.
+Voice & audio
+Output volume
 100%
-Volume
-100%
-Voice
 Keyboard
-MIC TEST
-Let’s check
 Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
+MICROPHONE
+PRIVACY & SAFETY
 Privacy
+Microphone test
+Not testing
+Let’s check
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+Safety numbers
 -48 dB
-Diagnostics
+SUPPORT
+About & updates
 -100 dB
 -50
 0 dB
-MIDGARD CREW
-Not testing
+Diagnostics
 level —
 threshold -48 dB
-Overview
-Roles
+Dilla 0.2.0-alpha.43
 Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
-Invites
-Bot
-INPUT MODE
-Music
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+Input mode
 Voice activity
 Push to talk
-Channels
-GIFs
+How Dilla knows you are talking
 PROCESSING
-Emoji
 Noise suppression
 Automatic
 Lightweight
 Off
-Members
 Lower CPU, removes less
-Self-service roles
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Welcome messages
 Automatic gain control
-Join roles
 Evens out loud and quiet speech
-Moderation log
-Bans
-OVERLAY
-Ownership / Leave
-Show who’s speaking over other apps
-Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees	your whole screen, in a stream or a screen share, sees it too.
-Corner
-Top left
-Top right
-Bottom left
-Bottom right

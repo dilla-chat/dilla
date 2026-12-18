@@ -1,50 +1,49 @@
+Midgard Crew
+MC
+PEOPLE
+Server settings · Owner
 Invites
-YOU
 ESC
+You
+Midgard Crew
 Anyone with a link can join Midgard Crew.
-Profile
-Sign-in
+Search settings
+MAKE A LINK
+SERVER
 Expires after
-Uses
-Devices
 1 hour
 1 day
 7 days
 never
+Overview
+Channels
+Uses
 1
 10
 ∞
-Sync
+Emoji & GIFs
 Make invite link
-Notifications
-Voice
-ACTIVE LINKS — 3
-Keyboard
-expires in 1	hour
-127.0.0.1:45525/i/••••
-10 / 64 uses
-Revoke
-Appearance
-expires in 7	days
-Privacy
-127.0.0.1:45525/i/••••
-0 / 10 uses
-Revoke
-Diagnostics
-expires in 1	hour
-127.0.0.1:45525/i/••••
-0 / 1 uses
-Revoke
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
+PEOPLE
 Members
+Roles
+ACTIVE LINKS — 3
+A link is shown in full only once, when it is made.
 Self-service roles
-Welcome messages
-Join roles
+127.0.0.1:45525/i/••••
+Invites
+Revoke
+10 of 64 uses · expires in 1 hour · made by Ada
+BOT
+127.0.0.1:45525/i/••••
+Bot
+Revoke
+0 of 10 uses · expires in 7 days · made by Ada
+Music
+127.0.0.1:45525/i/••••
+New members
+Revoke
+0 of 1 uses · expires in 1 hour · made by Ada
+MODERATION
+Bans
+Moderation log
+Ownership

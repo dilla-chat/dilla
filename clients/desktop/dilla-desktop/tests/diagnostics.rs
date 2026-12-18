@@ -40,7 +40,6 @@ const NEEDS_HOST: &str = "the diagnostics/section fixture loads in the settings 
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section() {
     assert_screen(&fixture_path("diagnostics/section"))
         .unwrap_or_else(|e| panic!("diagnostics/section differs from its web reference: {e}"));
@@ -51,7 +50,6 @@ fn parity_diagnostics_section() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section_b() {
     assert_screen(&fixture_path("diagnostics/section-b"))
         .unwrap_or_else(|e| panic!("diagnostics/section-b differs from its web reference: {e}"));

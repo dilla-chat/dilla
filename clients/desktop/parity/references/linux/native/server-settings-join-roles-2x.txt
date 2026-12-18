@@ -1,28 +1,44 @@
-Sign-in
-Join role
-Devices
+Midgard Crew
+MC
+BOT
+Server settings · Owner
+New members
 ESC
-Sync
-Open Bot settings
-Notifications
-Join role
-A ready bot assigns this role on future joins. Existing members are unchanged.
-Voice
-A ready bot installation is required to configure this setting.
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
+You
+Midgard Crew
+What Glenn does when someone joins.
+Search settings
+Glenn is not ready, so these can’t be changed yet.
+SERVER
+Open Bot
 Overview
+Channels
+WELCOME MESSAGE
+Emoji & GIFs
+Welcome channel
+Choose a text ch…
+A Bot channel
+PEOPLE
+Members
+Message
+Up to 2,000 characters. Insert a placeholder:
 Roles
+{member}
+{server}
+{channel}
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+New members
+Create a text channel before configuring welcome messages.
+MODERATION
+JOIN ROLE
+Bans
+Needs the Bot’s Roles capability.
+Moderation log
+Role given to new members
+No role
+Existing members are unchanged.
+Ownership

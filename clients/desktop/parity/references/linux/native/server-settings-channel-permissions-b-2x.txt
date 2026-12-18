@@ -1,56 +1,54 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
-New category
-Sign-in
+You
+Midgard Crew
+Categories and channels, in the order people see them. Moves apply at once.
+Search settings
 Edit Lounge
-Devices
-Releases ch
-releases
-Release posts
+New categ
+SERVER
 Channel name
-Sync
+Overview
+NO CATEGORY
 Lounge
-Notifications
-No category
+Channels
+#announceme
 Up to 100 characters (fewer for some letters).
-Voice
-#announcem
+Emoji & GIFs
 Category
-Keyboard
-Voice
 #general
-Appearance
-Permissions
-Privacy
+PEOPLE
+Voice
 AFK
+Members
+Permissions
+Roles
 Owner and admins · always
 Everyone · 3
-Diagnostics
+TEXT CHANNELS
+Self-service roles
 Add role or person
-Text channel
-MIDGARD CREW
-Add exception
-Overview
-#dev
-Advanced permissions
-Roles
-#design
 Invites
-Cancel
-Save
+#dev
+Add exception
+BOT
+#design
+Advanced permissions
 Bot
 #qa
 Music
-Voice
-Channels
-GIFs
+Cancel
+Save
+New members
+VOICE
+MODERATION
+Bans
 Lounge
-Emoji
+Moderation log
 Daily standup
-Members
-Self-service roles
-Archive
-Welcome messages
-Join roles
+Ownership
+ARCHIVE

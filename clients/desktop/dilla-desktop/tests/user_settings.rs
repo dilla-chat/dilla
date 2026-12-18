@@ -89,7 +89,6 @@ macro_rules! parity {
         #[test]
         // Every fixture of this list: the redesign's frame (plan 2026-12-17 Task 3) moves the shots. (An entry's own
         // `$why` would be a second ignore; Task 22 brings it back with the re-shot.)
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_screen(&fixture_path($name))
                 .unwrap_or_else(|e| panic!("{} differs from its web reference: {e}", $name));
@@ -113,7 +112,6 @@ parity! {
 /// web shooter's `data-density` leaves it). A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the copy pass's
 /// "Self-service roles" in the settings list differs from the web frame's "Self-assignable roles".
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_user_settings_appearance_compact() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("appearance-compact"),
@@ -221,7 +219,6 @@ fn crop_dialog_takes_the_keyboard_in_the_app() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_profile_picture() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -234,7 +231,6 @@ fn native_user_settings_profile_picture() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_crop_dialog() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("crop-dialog"),
@@ -245,7 +241,6 @@ fn native_user_settings_crop_dialog() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_crop_dialog_zoomed() {
     dilla_parity::screen::assert_native_screen_focused(
         &picture_fixture("crop-dialog"),
@@ -273,7 +268,6 @@ fn native_user_settings_crop_dialog_zoomed() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_profile_picture_error() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -295,7 +289,6 @@ fn native_user_settings_profile_picture_error() {
 /// app, one passkey and eight backup codes left, from the factors slice the fixture fills (`fixture::factors`); the
 /// web's world has no reference of it.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_sign_in() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/user-settings/sign-in.json");
@@ -321,7 +314,6 @@ macro_rules! native_keyboard {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
         // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -347,7 +339,6 @@ native_keyboard! {
 /// Settings -> Privacy with two people blocked (a GPUI-only reference, batch 4): "Blocked people" with its note, and a row
 /// each for Lin and Mira with Unblock.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_privacy_blocked() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("privacy-blocked"),
@@ -603,7 +594,6 @@ async fn appearance_density_saves_on_a_real_instance() {
 /// itself as the native app does ("Dilla on <os>") and the sign-up device is "Ada's laptop" (`fixture::devices`); the web
 /// references name the shooter's browser.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-named"),
@@ -622,7 +612,6 @@ macro_rules! native_sync {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
         // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -650,7 +639,6 @@ native_sync! {
 /// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
 /// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out"),
@@ -665,7 +653,6 @@ fn native_user_settings_devices_sign_out() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-b"),
@@ -682,7 +669,6 @@ fn native_user_settings_devices_sign_out_b() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-named"),
@@ -1032,7 +1018,7 @@ fn search_settings(app: &mut Driver, query: &str) {
 
 /// About & updates (`docs/design/settings-redesign/shots/you-10-about.png`): the version, updates and startup rows.
 #[test]
-#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+#[ignore = "settings redesign: Linux golden refused in Task 22 (Version row layout differs from shots/you-10-about.png)"]
 fn native_user_settings_about() {
     redesign_native("about", "user-settings-about", |_| {});
 }
@@ -1040,7 +1026,6 @@ fn native_user_settings_about() {
 /// Narrow width (`shots/states.png`, the narrow frame; `shots/you-01-profile.png` for the section): Profile at 800 wide,
 /// under the frame's 860 breakpoint, so the narrow padding.
 #[test]
-#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
 fn native_user_settings_profile_narrow() {
     redesign_native("profile-narrow", "user-settings-profile-narrow", |_| {});
 }
@@ -1048,7 +1033,7 @@ fn native_user_settings_profile_narrow() {
 /// Search results (`shots/states.png`, search): "ring" typed into Search settings, the nav listing the results under
 /// their count.
 #[test]
-#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+#[ignore = "settings redesign: Linux golden refused in Task 22 (typed query is drawn in a near-black colour)"]
 fn native_user_settings_search_results() {
     redesign_native("search-results", "user-settings-search-results", |app| {
         search_settings(app, "ring");
@@ -1057,7 +1042,7 @@ fn native_user_settings_search_results() {
 
 /// No results (`shots/states.png`, search): a query nothing matches, the nav saying so.
 #[test]
-#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+#[ignore = "settings redesign: Linux golden refused in Task 22 (typed query is drawn in a near-black colour)"]
 fn native_user_settings_search_empty() {
     redesign_native("search-empty", "user-settings-search-empty", |app| {
         search_settings(app, "zzqx");

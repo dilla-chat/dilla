@@ -1,60 +1,54 @@
-Voice
-YOU
+Ada
+AD
+APP
+@ada
+Voice & audio
 ESC
-Input, output and processing.
-Profile
-Sign-in
+You
+Your microphone and speakers, how your voice is sent, and the sounds calls	make.
+Search settings
 DEVICES
-Devices
+ACCOUNT
+Profile
 Input device
-Output device
-Sync
 System default
+Your microphone
+Sign-in
+Devices & sync
+Input volume
+100%
+APP
+Output device
 System default
 Notifications
-Volume
+Your speakers or headphones. Dilla’s sounds play here too.
+Voice & audio
+Output volume
 100%
-Volume
-100%
-Voice
 Keyboard
-MIC TEST
-Let’s check
 Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
+MICROPHONE
+PRIVACY & SAFETY
 Privacy
-Echo cancellation is off: use headphones, or your speakers will feed back into the mic.
-Diagnostics
+Microphone test
+Not testing
+Let’s check
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+Safety numbers
 -48 dB
-MIDGARD CREW
+SUPPORT
+About & updates
 -100 dB
 -50
 0 dB
-Overview
-Not testing
+Diagnostics
 level —
 threshold -48 dB
-Roles
-Invites
+Dilla 0.2.0-alpha.43
 Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
-Bot
-Music
-INPUT MODE
-Channels
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+Input mode
 Voice activity
 Push to talk
-GIFs
-Emoji
+How Dilla knows you are talking
 PROCESSING
-Members
-Noise suppression
-Automatic
-Lightweight
-Off
-Picks the best processor this device can run. Falls back to	RNNoise.
-Self-service roles
-Welcome messages
-Echo cancellation
-Stops your speakers from feeding back into the mic
-Join roles
