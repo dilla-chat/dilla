@@ -871,8 +871,8 @@ fn a_knock_with_a_room_between_snow_and_flake_count_is_shared() {
     }
 }
 
-/// A flake meets an over-cap column at the drawn (capped) surface, not at the stored one above it: it is not absorbed in the
-/// air over the visible pile, and it ends within a step of the drawn surface.
+/// A flake meets an over-cap column at the drawn (capped) surface, not at the stored one above it: it is not absorbed in
+/// the air over the visible pile, and it ends within a step of the drawn surface (and makes no snow).
 #[test]
 fn a_flake_lands_on_the_drawn_surface_of_an_over_cap_column() {
     let mut rng = EffectsRng::new(31);
@@ -901,6 +901,63 @@ fn a_flake_lands_on_the_drawn_surface_of_an_over_cap_column() {
     assert!(
         matches!(hit, Landing::Absorbed | Landing::PassThrough),
         "{hit:?}"
+    );
+    assert_eq!(pile.h[c], cap + 10.0, "no snow was made or taken");
+}
+
+/// Never thinned: a flake that settles beside a column over its cap (snow waiting to fall after a narrowing) does not cut
+/// that column down to the cap.
+#[test]
+fn a_flake_beside_an_over_cap_column_leaves_it_whole() {
+    let mut rng = EffectsRng::new(32);
+    let g = LedgeGeom {
+        x: 0.0,
+        top: 100.0,
+        w: 400.0,
+        max: 14.0,
+        room: 1000.0,
+        outline: Outline::Rounded(8.0),
+    };
+    let mut pile = Pile::new(g);
+    let c = pile.h.len() / 2;
+    pile.h[c + 1] = pile.cap(c + 1) + 10.0;
+    let over = pile.h[c + 1];
+    assert_eq!(land_on(&mut pile, c, 1.0, &mut rng), Landing::Settled);
+    assert_eq!(pile.h[c + 1], over);
+}
+
+/// The piled total is conserved when a flake lands beside the columns a narrowing left over their cap.
+#[test]
+fn a_landing_after_a_narrowing_conserves_the_piled_snow() {
+    let mut rng = EffectsRng::new(33);
+    let g = LedgeGeom {
+        x: 0.0,
+        top: 100.0,
+        w: 400.0,
+        max: 14.0,
+        room: 1000.0,
+        outline: Outline::Rounded(8.0),
+    };
+    let mut pile = Pile::new(g);
+    for c in 0..pile.h.len() {
+        pile.h[c] = 0.9 * pile.cap(c);
+    }
+    let narrow = LedgeGeom { w: 200.0, ..g };
+    pile.reshape(narrow, &mut Vec::new());
+    let total = |p: &Pile| p.h.iter().sum::<f32>();
+    let mid = pile.h.len() / 2;
+    // One bare column among them: the flake settles there, and its neighbours are over their cap.
+    pile.h[mid - 5] = 0.0;
+    let before = total(&pile);
+    assert!(
+        (0..pile.h.len()).any(|c| pile.h[c] > pile.cap(c) + 1.0),
+        "some columns are over"
+    );
+    assert_eq!(land_on(&mut pile, mid - 5, 1.0, &mut rng), Landing::Settled);
+    assert!(
+        total(&pile) >= before - 1e-3,
+        "{before} -> {}",
+        total(&pile)
     );
 }
 

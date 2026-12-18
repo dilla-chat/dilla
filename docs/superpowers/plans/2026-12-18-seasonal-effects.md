@@ -85,8 +85,9 @@ Every task follows these. A task's own text never relaxes them.
 - **No frames are requested** while off, paused or under reduced motion. Paused means: hidden or minimised; inactive
   for 30 s (superseded 2026-12-18: dropped, an inactive window keeps snowing); `cx.power_mode() == PowerMode::LowPower`;
   your own camera or share shown full in the stage. While paused, settled things stay drawn, still (§13.4).
-- Reduced motion (`cx.reduce_motion()`) gives still piles at 40 % of each tapered maximum. Nothing falls, and there is
-  no shake, brush or command.
+- Reduced motion (`cx.reduce_motion()`) hides the season entirely (superseded 2026-12-18, Jonas: "reduced motion hides
+  the season entirely, so normal mode"): `mode` gives Off, so there is no layer, no still piles, nothing falls and there
+  is no shake, brush or command. Turning it on clears the snow; turning it off starts fresh.
 - Shake works only where `cx.compositor_name() != "Wayland"` (§13.5). It is never guessed from the pointer, and no
   KDE protocol is used.
 - At most 900 pieces exist at once. Three consecutive frames over 20 ms halve the falling pieces for the session.
@@ -208,8 +209,9 @@ both register as `LedgeKind::Embed`. The snow heights ("most snow") are kept as 
      - two new confirmations, worded by Jonas.
 3. **Reduced motion and the shared toast.**
    - §9 says reduced motion shows "no toast". The sounds toast has no such rule.
-   - **Proposed:** under reduced motion the shared toast names sounds only, as if effects were off. Effects stay
-     drawn still, as the setting says.
+   - **Proposed:** under reduced motion the shared toast names sounds only, as if effects were off. (Superseded
+     2026-12-18: Reduce motion hides the effects entirely, no still form. The toast still shows, because it is a sound,
+     not motion.)
 4. **The toast gate.**
    - Sounds shows its toast only if "Call sounds" is on for the instance.
    - The "effects only" and winter toasts need no such gate. Phase B gates each half separately.
@@ -227,7 +229,7 @@ both register as `LedgeKind::Embed`. The snow heights ("most snow") are kept as 
 | `dilla-desktop/src/screens/effects/sim/mod.rs` | `Scene`, re-exports |
 | `…/effects/sim/rng.rs` | `EffectsRng` (SplitMix64) |
 | `…/effects/sim/field.rs` | `Piece`, `Field`: falling and loose pieces, drift motion, 900 cap, shift, throw |
-| `…/effects/sim/pile.rs` | `Outline`, `LedgeGeom`, `Pile`, `Piles` (columns, cap, dip, land, knock, brush, still, outline, sync) |
+| `…/effects/sim/pile.rs` | `Outline`, `LedgeGeom`, `Pile`, `Piles` (columns, cap, dip, land, knock, brush, outline, sync; `fill_still` is test-only) |
 | `…/effects/sim/shake.rs` | `ShakeDetector`, `Knock`, `knock_share` |
 | `…/effects/sim/rules.rs` | `Mode`, `PauseInputs`, `pause_reason`, `FrameBudget`, `shake_supported` |
 | `dilla-desktop/src/screens/effects/layer.rs` | `EffectsLayer`: frame loop, paint, pauses, budget |
@@ -275,11 +277,11 @@ impl Field {
   pub fn shift(&mut self, dx: f32, dy: f32);          // falling pieces only (moving through the snow)
   pub fn throw(&mut self, loose: &[Piece]);           // never past MAX_PIECES (fragments count; a reflow throws all, no cap: 2026-12-18)
   pub fn pieces(&self) -> &[Piece];
-  pub fn clear_falling(&mut self);                     // still mode
+  pub fn clear_falling(&mut self);                     // test-only (Still is gone)
 }
 
 // sim/pile.rs
-pub const COLUMN_PX: f32 = 2.0; pub const STILL_SHARE: f32 = 0.4; pub const MIN_LEDGE_W: f32 = 20.0;
+pub const COLUMN_PX: f32 = 2.0; pub const MIN_LEDGE_W: f32 = 20.0;
 #[derive(Clone, Copy, Debug, PartialEq)] pub enum Outline { Rounded(f32), Circle }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LedgeGeom { pub x: f32, pub top: f32, pub w: f32, pub max: f32, pub room: f32, pub outline: Outline }
@@ -292,7 +294,7 @@ impl Pile {
   pub fn land(&mut self, x: f32, prev_y: f32, y: f32, r: f32, rng: &mut EffectsRng) -> Landing;
   pub fn knock(&mut self, share: f32, push: f32, near: Option<(f32, f32)>, rng: &mut EffectsRng, out: &mut Vec<Piece>);
   pub fn drop_all(&mut self, rng: &mut EffectsRng, out: &mut Vec<Piece>);
-  pub fn fill_still(&mut self);
+  pub fn fill_still(&mut self);                        // test-only
   pub fn outline(&self, out: &mut Vec<(f32, f32)>) -> bool; // smoothed 1-2-3-2-1; lower edge ≤ 1.2 px under; false if all ≤ 0.3
   pub fn heights(&self) -> &[f32];
 }
@@ -390,7 +392,7 @@ impl ShakeDetector {
 }
 
 // sim/rules.rs
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Mode { Off, Still, Moving }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Mode { Off, Moving } // (Still removed 2026-12-18: Reduce motion gives Off)
 pub fn mode(scene: Option<Scene>, reduce_motion: bool) -> Mode;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PauseReason { Hidden, Inactive, BatterySaver, OwnMediaFull } // superseded 2026-12-18: Inactive and inactive_for_ms were dropped
 pub struct PauseInputs { pub visible: bool, pub inactive_for_ms: Option<u64>, pub low_power: bool, pub own_media_full: bool }
@@ -416,7 +418,7 @@ pub fn scene_for(gate: EffectsGate, today: jiff::civil::Date, test_build: bool) 
   - `vertical_movement_alone_does_nothing`.
   - `the_push_is_the_way_the_window_was_going`.
   - `three_fast_reversals_leave_each_column_under_5_percent_or_half_a_pixel`: uses A1's `Piles` and a full pile.
-  - `mode_table`: None → Off, Winter + reduce → Still, Winter → Moving.
+  - `mode_table`: None → Off, Winter + reduce → Off (2026-12-18, was Still), Winter → Moving.
   - `each_pause_reason`: 29 999 ms is not inactive and 30 000 is. (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
   - `the_budget_halves_after_three_slow_frames_not_two`: 21, 21, 15, 21, 21 → never. 21, 21, 21 → true once.
   - `wayland_cannot_shake`: "Wayland" → false; "X11" and "" (macOS, Windows) → true.
@@ -580,7 +582,7 @@ pub fn own_media_shown_full(window: WindowId, cx: &App) -> bool;
   5. Each flake is one `paint_quad`: a round quad of radius r, white, at its alpha.
   6. A frame is requested only while Moving and not paused.
 - The scene is read in paint (spec §2), so it changes at midnight with no timer.
-- **Still:** `fill_still` on each new pile; drawn once; no frame request.
+- **Still:** removed 2026-12-18. Reduce motion gives Off: no layer, no piles, no frame request.
 - **Paused:** the piles are drawn still, with no flakes and no frame. `wake` resumes the layer, with its state kept.
 - **Budget:** it measures intervals between consecutive running frames, excluding the first frame after a start or a
   resume. On halving, `set_target(WINTER_FLAKES / 2)` holds for the session.
@@ -725,7 +727,7 @@ Outline only. It is detailed into a plan when seasonal sounds is on `main`.
 - **B4: the shared toast.**
   - Extend the sounds toast with the both, effects-only and winter texts. The rule is pure:
     `toast_text(sounds_on, effects_on, scene) -> Option<Key>`. The winter toast shows once per winter.
-  - Reduced motion and the call-sounds gate follow "For Jonas" items 3 and 4.
+  - Reduced motion (hides the effects entirely; the toast still shows) and the call-sounds gate follow "For Jonas" items 3 and 4.
 - **B5: the title-bar seasonal button and the command.**
   - The button is shown only while a scene is active. Its icon matches the scene (Lucide `snowflake` for winter,
     with the icon per holiday in each Phase C slice). It toggles effects like the switch.

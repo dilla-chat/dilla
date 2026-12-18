@@ -4,14 +4,14 @@ use super::Scene;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
-    Still,
     Moving,
 }
 
 pub fn mode(scene: Option<Scene>, reduce_motion: bool) -> Mode {
     match (scene, reduce_motion) {
         (None, _) => Mode::Off,
-        (Some(_), true) => Mode::Still,
+        // Reduce motion hides the season entirely (Jonas, 2026-12-18): no still piles, the app looks normal.
+        (Some(_), true) => Mode::Off,
         (Some(_), false) => Mode::Moving,
     }
 }
@@ -101,7 +101,7 @@ mod tests {
     fn mode_table() {
         assert_eq!(mode(None, false), Mode::Off);
         assert_eq!(mode(None, true), Mode::Off);
-        assert_eq!(mode(Some(Scene::Winter), true), Mode::Still);
+        assert_eq!(mode(Some(Scene::Winter), true), Mode::Off);
         assert_eq!(mode(Some(Scene::Winter), false), Mode::Moving);
     }
 

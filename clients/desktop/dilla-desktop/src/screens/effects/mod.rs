@@ -19,7 +19,7 @@ pub mod sim;
 pub mod hooks;
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-pub use hooks::{set_hidden, set_low_power};
+pub use hooks::{force_motion, set_hidden, set_low_power};
 
 use gate::EffectsGate;
 pub use layer::{EFFECTS_PRIORITY, EffectsLayer};
@@ -53,8 +53,9 @@ pub fn install(cx: &mut App) {
     cx.set_global(Layers::default());
 }
 
-/// The gate a start gives: `DILLA_EFFECTS=off` turns the effects off in a debug build (to measure what they cost); a release
-/// build ignores the variable, as does any other value. (Pure, so a test can prove that without building a release.)
+/// The gate a start gives: `DILLA_EFFECTS=off` turns the effects off in a debug build (to measure what they cost); a
+/// release build ignores the variable, as does any other value. (Pure, so a test can prove that without building a
+/// release.)
 pub fn gate_from_env(is_debug: bool, value: Option<&str>) -> EffectsGate {
     if is_debug && value == Some("off") {
         EffectsGate::Off
@@ -90,9 +91,13 @@ pub fn scene(cx: &App) -> Option<Scene> {
     scene_at(gate, || today(cx), cfg!(any(test, feature = "test-hooks")))
 }
 
-/// What the layer does now: nothing, still piles, or snow falling.
+/// What the layer does now: nothing (no scene, or Reduce motion on), or snow falling.
 pub fn mode(cx: &App) -> Mode {
-    rules::mode(scene(cx), cx.reduce_motion())
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    let reduce = cx.reduce_motion() && !hooks::motion_forced(cx);
+    #[cfg(not(any(test, feature = "automation", feature = "test-hooks")))]
+    let reduce = cx.reduce_motion();
+    rules::mode(scene(cx), reduce)
 }
 
 pub(crate) fn halved(cx: &App) -> bool {
@@ -192,7 +197,6 @@ mod tests {
     use super::*;
     use jiff::civil::date;
 
-    /// The real clock is not asked, and nothing snows, in a test build on a December day.
     #[test]
     fn the_debug_env_only_turns_effects_off() {
         assert_eq!(gate_from_env(true, Some("off")), EffectsGate::Off);
@@ -210,6 +214,7 @@ mod tests {
         assert_eq!(gate_from_env(true, Some("OFF")), EffectsGate::Auto);
     }
 
+    /// The real clock is not asked, and nothing snows, in a test build on a December day.
     #[test]
     fn scene_at_never_reads_the_clock_in_a_test_build() {
         let dec = date(2026, 12, 18);

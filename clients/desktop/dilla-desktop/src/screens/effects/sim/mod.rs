@@ -11,7 +11,7 @@ pub use field::{
     CORNER_BAND, FRAG_LIFE_MS, Field, Frag, MAX_DT_MS, MAX_FRAGS, MAX_PIECES, Piece, Solid, Solids,
     WINTER_FLAKES,
 };
-pub use pile::{COLUMN_PX, Landing, LedgeGeom, MIN_LEDGE_W, Outline, Pile, Piles, STILL_SHARE};
+pub use pile::{COLUMN_PX, Landing, LedgeGeom, MIN_LEDGE_W, Outline, Pile, Piles};
 pub use rng::EffectsRng;
 
 /// Which scene is drawn. Phase C adds one variant per holiday.

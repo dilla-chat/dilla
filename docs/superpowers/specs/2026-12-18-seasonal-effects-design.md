@@ -43,17 +43,17 @@ Rules decided by Jonas on 2026-12-18:
   where it lay, with no cap but the 900-piece budget (fragments count). A piece that would start inside a box is
   lifted just above its top and arcs off, ignoring that box until it has passed its span or 600 ms; no piece vanishes
   at the start. Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while a viewer is
-  open or a full-screen card covers the layer, or on Still. A flake that a box moves onto (the box moved, not the
+  open or a full-screen card covers the layer. A flake that a box moves onto (the box moved, not the
   flake) is replaced quietly, with no burst. Snow is never thinned: what cannot fall at once stays (Jonas,
   2026-12-18). The room in the 900 budget is shared by the piles that shed, the same share of each. The rest stays
   piled on its box until the next reflow, following the ledge (only snow over the cap falls as room frees). Snow from
   a view that is gone falls over the next seconds as room frees up; none is lost (Jonas, 2026-12-18; not counting a
   residue under 0.4 px a column, and pieces boxed in by new content): a gone pile is kept (up to 256 gone piles, the
   oldest released first beyond that, the only way snow is ever lost), not drawn, and sheds from where it lay; the
-  frames run until it is down (four piles at their still height, about 3 100 flakes, take about 8 s). A pile whose box
+  frames run until it is down (four full piles, about 3 100 flakes, take about 8 s). A pile whose box
   changes width keeps the same amount of snow: narrower piles grow taller, and what goes over the cap falls (follows
   "never thinned", 2026-12-18). Nothing is shed under a viewer or a covering card, whatever else pauses the layer: the
-  piles follow their boxes and the gone ones wait for the resume (under Still they are dropped). Under battery saver
+  piles follow their boxes and the gone ones wait for the resume. Under battery saver
   or your own media full screen the piled snow falls right away (only it moves, the layer is idle again when it is
   gone); a hidden window throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
   Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas,
@@ -311,7 +311,7 @@ ledges, and knocked-off snow falls upward and leaves at the top. Nothing else di
    (A5, 2026-12-18: three fast reversals leave under 5% of each column, or under half a pixel; a deep pile ends under
    8%. A knock sheds only as much as the 900-piece budget has room for, the rest stays piled and is never
    thinned; knocked snow is loose, so it never lands. A column under 0.4 px is not knocked. While the layer is paused for
-   any reason (hidden, battery saver, own camera or share full screen, a viewer, a covering card) or reduced motion is on
+   any reason (hidden, battery saver, own camera or share full screen, a viewer, a covering card) or Reduce motion is on
    or the effects are off, a shake, a move and a brush do nothing at all and nothing is kept for later. Moving the window
    by a different size is a resize, not a shake.)
 2. **Brush.** A pointer moving within 26 px above or 22 px below a ledge's top takes 80 % of the pile or the
@@ -335,11 +335,11 @@ pointer.
 
 ## 9. Care
 
-- **Reduced motion** (the signal `motion.rs` follows): nothing moves and no toast. If the setting is on:
-  snow themes show still piles at 40 % of their maximum; the others show a few pieces lying on the edges
-  (a third of a ledge's capacity); hats, crowns, eggs, pumpkins and the arch are there, still; candles, bulbs
-  and the fire are drawn steady; webs are drawn full; no fireworks, hearts, embers, balloons or spider; no
-  shake, brush or command.
+- **Reduce motion hides the season entirely** (the signal `motion.rs` follows; Jonas, 2026-12-18: "reduced motion hides
+  the season entirely, so normal mode"). With it on there is no layer: nothing falls, nothing is piled, nothing is
+  drawn, nothing reacts (no shake, brush or command), and the app looks as it does with the effects off. There are no
+  still forms any more (no still piles, hats, eggs and the like). Turning it on clears the snow at once, with nothing
+  thrown; turning it off starts fresh. The seasonal sounds' toast still shows, because it is a sound, not motion.
 - **Paused** (no drawing, no timer) while: the window is hidden or minimised; it has not been the active
   window for 30 s (dropped 2026-12-18, for now: an inactive window keeps snowing); the system is in battery saver, where the platform says so; your own camera or share is
   shown full in the call stage. On resume everything is as it was.
@@ -375,8 +375,8 @@ holidays. Never covers what you read."; `.offUntil` "off until {date}";
 - Pure, seeded, **random**: two different seeds give different egg sets (place, colour, pattern); an egg that
   returns differs from the one that left in place; no two eggs on a ledge are within 28 px.
 - Pure: a ledge that moves or disappears drops what it holds.
-- Client: setting off creates no layer and requests no frames; reduced motion draws the still form and
-  requests no frames.
+- Client: setting off creates no layer and requests no frames; Reduce motion does the same (no still form); turning
+  it off again starts fresh.
 - Client: the layer takes no pointer events (a button under a flake, a pile, a hat and a balloon still presses).
 - Client: each pause condition stops frames; leaving it resumes with the same state.
 - Client: the command exists only while an effect is on.

@@ -863,6 +863,8 @@ impl Session {
                     cx,
                 )
             });
+            // (The session is held with motion reduced, which hides the season: a driver that asks for it sees it.)
+            session.cx.update(crate::screens::effects::force_motion);
         }
         let window = session.window;
         session.activate(window);

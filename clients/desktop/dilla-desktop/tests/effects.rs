@@ -484,38 +484,51 @@ fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
     );
 }
 
+/// Jonas, 2026-12-18: Reduce motion hides the season entirely, so the app looks normal. (Before it drew still piles.) There is
+/// no layer: nothing is drawn, nothing is piled, no frame is asked for.
 #[gpui::test]
-fn reduced_motion_draws_still_piles_and_requests_no_frames(cx: &mut TestAppContext) {
+fn reduced_motion_hides_the_season_entirely(cx: &mut TestAppContext) {
     let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
-    let first = count(vcx, id).expect("the layer exists");
-    assert_eq!(first, 0, "still piles are drawn without a running frame");
-    assert_eq!(
-        pending(vcx),
-        0,
-        "no frame is requested after the first draw"
-    );
+    assert_eq!(count(vcx, id), None, "no layer is made");
+    assert_eq!(pending(vcx), 0, "no frame is requested");
     frames(vcx, 16, 10);
-    assert_eq!(count(vcx, id), Some(first), "no frame after the first draw");
+    assert_eq!(count(vcx, id), None);
+    assert_eq!(vcx.update(|_, cx| layer::pieces(id, cx)), None);
+    assert!(heights(vcx, id).is_empty(), "nothing is piled");
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
+}
+
+/// Turning Reduce motion on clears the snow at once, with nothing thrown; turning it off starts fresh, as on a first
+/// install.
+#[gpui::test]
+fn reduce_motion_toggles_the_season_off_and_on(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    let before = piled(vcx, id);
+    assert!(before > 4.0);
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    redraw_screen(vcx, &app);
+    assert_eq!(count(vcx, id), None, "the layer is gone");
+    assert!(heights(vcx, id).is_empty(), "nothing is piled");
+    frames(vcx, 16, 5);
     assert_eq!(
-        vcx.update(|_, cx| layer::pieces(id, cx)),
-        Some(0),
-        "nothing falls"
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        0,
+        "nothing was thrown"
     );
-    let piles = heights(vcx, id);
-    assert!(!piles.is_empty(), "the ledges hold still piles");
-    for (kind, h) in &piles {
-        let top = h.iter().copied().fold(0.0, f32::max);
-        assert!(
-            top > 0.0 && top <= 0.4 * kind.max() + 1e-3,
-            "{kind:?}: {top}"
-        );
-    }
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 2);
+    assert!(count(vcx, id).is_some(), "the season is back");
     assert!(
-        piles
-            .iter()
-            .any(|(k, h)| { (h.iter().copied().fold(0.0, f32::max) - 0.4 * k.max()).abs() < 1e-3 }),
-        "a ledge with room holds exactly 0.4 of its maximum"
+        piled(vcx, id) < 0.1 * before,
+        "fresh: {} of {before}",
+        piled(vcx, id)
     );
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
+    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 1.0, "it snows again");
 }
 
 /// The layer has no hitbox: a click inside a pile's outline goes to the control under it, as with the layer off.
@@ -2050,9 +2063,9 @@ fn a_resize_throws_all_the_piled_snow(cx: &mut TestAppContext) {
 }
 
 /// A3, I-A: nothing falls under a viewer, and nothing is deleted either: the snow of the old view waits and falls on the
-/// resume. And none on Still.
+/// resume.
 #[gpui::test]
-fn nothing_falls_under_a_viewer_but_none_is_lost_or_on_still(cx: &mut TestAppContext) {
+fn nothing_falls_under_a_viewer_but_none_is_lost(cx: &mut TestAppContext) {
     let (app, vcx, id) = two_card_stage(cx, false);
     frames(vcx, 16, 900);
     let before = piled(vcx, id);
@@ -2081,15 +2094,6 @@ fn nothing_falls_under_a_viewer_but_none_is_lost_or_on_still(cx: &mut TestAppCon
     // And it all falls, then the queue is empty.
     frames(vcx, 16, 900);
     assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
-    // Still: reduced motion draws no moving snow at all.
-    let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
-    frames(vcx, 16, 30);
-    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
-    assert_eq!(
-        vcx.update(|_, cx| layer::pieces(id, cx)),
-        Some(0),
-        "Still has no flakes"
-    );
 }
 
 /// I2: under battery saver (visible, paused) a view change lets the piled snow fall right away: only the thrown pieces
@@ -2369,17 +2373,6 @@ fn a_covering_card_stops_shedding_under_battery_saver(cx: &mut TestAppContext) {
     assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
 }
 
-/// m1: a view change under Still leaves no gone pile behind.
-#[gpui::test]
-fn a_view_change_under_still_keeps_no_orphans(cx: &mut TestAppContext) {
-    let (app, vcx, id) = two_card_stage_with(cx, false, true);
-    frames(vcx, 16, 5);
-    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
-    redraw_screen(vcx, &app);
-    frames(vcx, 16, 5);
-    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
-}
-
 // ---- A5: shaking the window, moving through the snow, brushing ---------------------------------------------------------
 
 /// The window's own bounds changes reach the layer as well, so a test starts with samples of its own: the first has another
@@ -2620,24 +2613,23 @@ fn brushing_a_pile_takes_80_percent_near_the_pointer(cx: &mut TestAppContext) {
     );
 }
 
-/// Nothing reacts under reduced motion or with the effects off.
+/// Nothing reacts under reduced motion (the season is hidden: there is no layer to react).
 #[gpui::test]
 fn nothing_reacts_under_reduced_motion(cx: &mut TestAppContext) {
     let (_, vcx, id) = two_card_stage_with(cx, false, true);
     frames(vcx, 16, 5);
-    let before = pile_heights(vcx, id);
-    assert!(before.iter().flatten().any(|v| *v > 0.5), "still piles");
     shake_window(vcx, id, "X11", 2.0, 3);
-    let (rect, h) = vcx.update(|_, cx| layer::piles(id, cx))[0].clone();
-    let x = f32::from(rect.bounds.origin.x) + f32::from(rect.bounds.size.width) / 2.0;
-    let top = f32::from(rect.bounds.origin.y);
-    for y in [top - 100.0, top + 4.0] {
-        vcx.simulate_mouse_move(gpui::point(px(x), px(y)), None, gpui::Modifiers::default());
+    for y in [100.0, 300.0] {
+        vcx.simulate_mouse_move(
+            gpui::point(px(400.0), px(y)),
+            None,
+            gpui::Modifiers::default(),
+        );
     }
     vcx.run_until_parked();
-    assert_eq!(pile_heights(vcx, id), before);
+    assert_eq!(count(vcx, id), None);
+    assert!(heights(vcx, id).is_empty());
     assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
-    assert!(h.iter().any(|v| *v > 0.0));
 }
 
 #[gpui::test]

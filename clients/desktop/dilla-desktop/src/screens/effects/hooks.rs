@@ -18,6 +18,22 @@ pub fn low_power(cx: &App) -> Option<bool> {
     cx.try_global::<LowPowerOverride>().map(|o| o.0)
 }
 
+/// The automation session that pinned a date draws the season whatever Reduce motion says (it holds motion reduced for the
+/// whole session, and the season is hidden under Reduce motion).
+pub struct ForceMotion;
+
+impl Global for ForceMotion {}
+
+/// Tests and automation: the season is drawn even with Reduce motion on.
+pub fn force_motion(cx: &mut App) {
+    cx.set_global(ForceMotion);
+}
+
+/// Whether [`force_motion`] was called.
+pub fn motion_forced(cx: &App) -> bool {
+    cx.has_global::<ForceMotion>()
+}
+
 /// Pins "the window is hidden" for the layer's pause check (the test platform cannot hide a window).
 pub struct HiddenOverride(pub bool);
 

@@ -4,7 +4,8 @@ use super::field::Piece;
 use super::rng::EffectsRng;
 
 pub const COLUMN_PX: f32 = 2.0;
-pub const STILL_SHARE: f32 = 0.4;
+#[cfg(test)]
+const STILL_SHARE: f32 = 0.4;
 pub const MIN_LEDGE_W: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,8 +136,8 @@ impl Pile {
         self.geom.top + self.dip(c) - self.h[c]
     }
 
-    /// Where column `c`'s snow is drawn: stored snow over the column's cap is not drawn (a pile reshaped narrower keeps its
-    /// amount, and what is over the cap falls as room frees), so a flake meets the pile at the drawn surface.
+    /// Where column `c`'s snow is drawn: stored snow over the column's cap is not drawn (a pile reshaped narrower keeps
+    /// its amount, and what is over the cap falls as room frees), so a flake meets the pile at the drawn surface.
     fn drawn_surface(&self, c: usize) -> f32 {
         self.geom.top + self.dip(c) - self.h[c].min(self.cap(c))
     }
@@ -176,7 +177,8 @@ impl Pile {
             let Some(j) = c.checked_add_signed(d).filter(|j| *j < self.h.len()) else {
                 continue;
             };
-            self.h[j] = self.cap(j).min(self.h[j] + r * LAND_GAIN * w);
+            // (Snow already over the cap, waiting to fall after a narrowing, is never cut down to it: nothing is thinned.)
+            self.h[j] = self.h[j].max(self.cap(j).min(self.h[j] + r * LAND_GAIN * w));
         }
         Landing::Settled
     }
@@ -266,7 +268,8 @@ impl Pile {
         self.h.fill(0.0);
     }
 
-    /// Reduced motion and pauses: a still pile at `STILL_SHARE` of each tapered maximum.
+    /// Tests: a pile at `STILL_SHARE` of each tapered maximum.
+    #[cfg(test)]
     pub fn fill_still(&mut self) {
         for c in 0..self.h.len() {
             self.h[c] = STILL_SHARE * self.cap(c);
@@ -515,7 +518,8 @@ impl Piles {
         self.entries.iter().filter(|e| e.orphan).count()
     }
 
-    /// Forgets the snow of gone piles (Still, Off: nothing falls).
+    /// Forgets the snow of gone piles.
+    #[cfg(test)]
     pub fn drop_orphans(&mut self) {
         self.entries.retain(|e| !e.orphan);
     }

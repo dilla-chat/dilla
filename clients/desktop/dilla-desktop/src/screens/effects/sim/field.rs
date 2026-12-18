@@ -559,7 +559,8 @@ impl Field {
         &self.pieces
     }
 
-    /// Still mode: nothing falls.
+    /// Tests: nothing falls but what was thrown.
+    #[cfg(test)]
     pub fn clear_falling(&mut self) {
         self.frags.clear();
         self.pieces.retain(|p| p.loose);

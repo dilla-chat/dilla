@@ -431,9 +431,6 @@ impl EffectsLayer {
             self.piles.clear();
             self.reflow_loose.clear();
             self.last_frame = None;
-            if mode == Mode::Still {
-                self.field.clear_falling();
-            }
         }
         self.flakes = false;
         self.falling_only = false;
@@ -457,7 +454,7 @@ impl EffectsLayer {
             covered: self.covered,
         });
         // Whether snow may fall this frame: running, falling (battery saver, own media) or hidden (held for the resume).
-        // Under a viewer, a covering card or Still nothing is shed at all: the piles follow their boxes with all their snow.
+        // Under a viewer or a covering card nothing is shed at all: the piles follow their boxes with all their snow.
         // (A viewer or a covering card blocks it whatever else pauses the layer: `paused` holds only one reason.)
         let blocked = self.blank || self.covered;
         let sheds = mode == Mode::Moving
@@ -477,8 +474,7 @@ impl EffectsLayer {
         );
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
-            // Still: a pile with nothing yet is drawn at its still height. Paused: what settled stays, and an empty
-            // pile stays empty (snow does not appear from nothing).
+            // Paused: what settled stays, and an empty pile stays empty (snow does not appear from nothing).
             let falls = mode == Mode::Moving
                 && !blocked
                 && matches!(
@@ -514,18 +510,11 @@ impl EffectsLayer {
                 }
                 return;
             }
-            // Paused: what was thrown waits for the resume (Hidden), or nothing was shed (limit 0). Still has none.
+            // Paused: what was thrown waits for the resume (Hidden), or nothing was shed (limit 0).
             if mode != Mode::Moving {
                 self.reflow_loose.clear();
             }
             self.last_frame = None;
-            if mode == Mode::Still {
-                // (Still piles are drawn at their still height, wherever their ledges are now; gone ones are dropped.)
-                self.piles.drop_orphans();
-                for pile in self.piles.iter_mut() {
-                    pile.fill_still();
-                }
-            }
             self.idle = true;
             return;
         }
@@ -790,9 +779,6 @@ mod probes {
                 let target = l.field.target();
                 let (w, h) = l.field.size();
                 l.field = Field::new(target, w, h, &mut l.rng);
-                if l.mode == Mode::Still {
-                    l.field.clear_falling();
-                }
             });
         }
     }
