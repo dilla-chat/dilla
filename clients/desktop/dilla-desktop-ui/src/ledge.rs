@@ -33,7 +33,7 @@ pub const MIN_WIDTH: f32 = 20.0;
 const EDGE_STRIP: f32 = 2.0;
 /// How far an edge may sit above its clip and still count as inside it (a fractional scale puts it an ulp off).
 const EDGE_TOLERANCE: f32 = 0.5;
-/// A ledge with less room than this above it holds no snow.
+/// A ledge with less of the window above it than this holds no snow.
 const MIN_ROOM: f32 = 1.0;
 
 /// What a ledge is (spec §5).
@@ -288,11 +288,24 @@ fn register(
 
 /// `room` bounded by the `above` the edge has over its clip's top; within [`EDGE_TOLERANCE`] of it counts as at the clip (the
 /// host's own box), which says nothing of the room.
-fn room_under_clip(room: Pixels, above: Pixels) -> Pixels {
-    if above > px(EDGE_TOLERANCE) {
+///
+/// "At the clip" holds only where the clip is the host's own box (its left and width match the ledge's): a scroll
+/// container's top, wider than the ledge, bounds the room however near the edge is to it.
+fn room_under_clip(
+    room: Pixels,
+    above: Pixels,
+    clip: Bounds<Pixels>,
+    bounds: Bounds<Pixels>,
+) -> Pixels {
+    let tol = px(EDGE_TOLERANCE);
+    let hosts = (clip.origin.x - bounds.origin.x).abs() <= tol
+        && (clip.size.width - bounds.size.width).abs() <= tol;
+    if above > tol {
         room.min(above)
-    } else {
+    } else if hosts {
         room
+    } else {
+        room.min(above.max(Pixels::ZERO))
     }
 }
 
@@ -331,7 +344,7 @@ pub fn ledge_outset(
                 // A clip that starts above the edge bounds the room. One that starts at the edge is most often the
                 // host's own overflow box (a card that clips its picture), which says nothing of the room above.
                 // (Within half a pixel counts as at the edge: at a fractional scale the clip is an ulp off.)
-                let room = room_under_clip(room, bounds.origin.y - clip.origin.y);
+                let room = room_under_clip(room, bounds.origin.y - clip.origin.y, clip, bounds);
                 window.with_global_id("ledge".into(), |gid, _| {
                     let mut key = key_of(owner, gid, kind);
                     while !s.keys.insert(key) {
@@ -366,6 +379,8 @@ pub fn ledge_outset(
 pub fn occluder(layer: usize) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
+            // What the occluder's own clip hides of it is no cover.
+            let bounds = bounds.intersect(&window.content_mask().bounds);
             register(window, cx, |s, owner, _| {
                 s.occluders.push(Occluder {
                     owner,
@@ -429,11 +444,13 @@ pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
         }
         // The room above is the window's own at most: a card at the window's top has none, and its pile would be drawn
         // out of the window (swallowing the snow that lands on it).
-        let mut l = *l;
-        l.room = l.room.min(top - viewport.origin.y);
-        if l.room < px(MIN_ROOM) {
+        // (A ledge whose own room is none, a popover hung against its opener, is kept: it simply holds no snow.)
+        let window_room = top - viewport.origin.y;
+        if window_room < px(MIN_ROOM) {
             continue;
         }
+        let mut l = *l;
+        l.room = l.room.min(window_room);
         out.push(l);
     }
 }
@@ -454,14 +471,22 @@ mod tests {
                     !edge_above_clip(px(top), px(clip)),
                     "scale {scale} off {off}"
                 );
+                let host = Bounds::new(point(px(10.0), px(top)), size(px(100.0), px(30.0)));
+                let mask = Bounds::new(point(px(10.0), px(clip)), size(px(100.0), px(200.0)));
                 assert_eq!(
-                    room_under_clip(px(12.0), px(top - clip)),
+                    room_under_clip(px(12.0), px(top - clip), mask, host),
                     px(12.0),
                     "scale {scale} off {off}"
                 );
             }
         }
         assert!(edge_above_clip(px(99.0), px(100.0)), "a real scroll-out");
-        assert_eq!(room_under_clip(px(12.0), px(5.0)), px(5.0));
+        let host = Bounds::new(point(px(10.0), px(105.0)), size(px(100.0), px(30.0)));
+        let mask = Bounds::new(point(px(10.0), px(100.0)), size(px(100.0), px(200.0)));
+        assert_eq!(room_under_clip(px(12.0), px(5.0), mask, host), px(5.0));
+        // A scroll container wider than the ledge: a ledge resting just under its top has that much room, not all of it.
+        let list = Bounds::new(point(px(0.0), px(100.0)), size(px(300.0), px(200.0)));
+        let host = Bounds::new(point(px(10.0), px(100.3)), size(px(100.0), px(30.0)));
+        assert_eq!(room_under_clip(px(12.0), px(0.3), list, host), px(0.3));
     }
 }

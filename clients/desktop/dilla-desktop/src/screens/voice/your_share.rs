@@ -651,7 +651,9 @@ pub(super) fn popover(
         .child(name_row)
         .child(sound)
         .child(quality)
-        .child(stop);
+        .child(stop)
+        // Seasonal effects: the panel is over the snow (and the call's pictures), at its deferred priority.
+        .child(dilla_desktop_ui::ledge::occluder(1));
     let corner = share_panel_corner(anchor, viewport_w, px(m::W));
     Some(
         deferred(

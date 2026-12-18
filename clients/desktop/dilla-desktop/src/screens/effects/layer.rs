@@ -12,7 +12,9 @@ use gpui::{
 };
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
-use super::sim::{EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, WINTER_FLAKES};
+use super::sim::{
+    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, THROW_CAP, WINTER_FLAKES,
+};
 
 /// The layer is drawn over everything, dialogs and menus included.
 pub const EFFECTS_PRIORITY: usize = usize::MAX;
@@ -335,7 +337,7 @@ impl EffectsLayer {
         // The first frame after a start or a resume is not measured, nor one after a real stall.
         let measured = self.last_frame.is_some() && dt <= RESTART_MS;
         if !self.loose.is_empty() {
-            self.field.throw(&self.loose);
+            self.field.throw_capped(&self.loose, THROW_CAP);
             self.loose.clear();
         }
         self.field.step(dt, &mut self.piles, &mut self.rng);
@@ -527,8 +529,8 @@ mod probes {
         Some(layer(window, cx)?.read(cx).field.pieces().len())
     }
 
-    /// The capacities of the piece buffer, the ledge, outline, loose, thickness and glow scratch.
-    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 6]> {
+    /// The capacities of the piece buffer, the ledge, outline, loose, thickness, glow, picture and occluder scratch.
+    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 8]> {
         let l = layer(window, cx)?;
         let l = l.read(cx);
         Some([
@@ -538,6 +540,8 @@ mod probes {
             l.loose.capacity(),
             l.thick.capacity(),
             l.glow.capacity(),
+            l.pictures.capacity(),
+            l.over.capacity(),
         ])
     }
 

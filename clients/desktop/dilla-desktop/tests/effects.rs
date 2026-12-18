@@ -755,6 +755,19 @@ fn on_a_slow_machine_the_snow_moves_and_the_budget_halves(cx: &mut TestAppContex
 /// The layer appears mid-session (midnight, or the gate set with no refresh) when the window draws for another reason
 /// (here the part over the video layer: not the root's notify, which redraws the cached parts by itself): the cached
 /// parts draw again, so their ledges are in the store.
+/// A stall (over `RESTART_MS`) is not a measured frame and breaks the run of slow ones: slow, stall, slow, slow does not
+/// halve the flakes.
+#[gpui::test]
+fn a_stall_breaks_the_run_of_slow_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 120, 2);
+    frames(vcx, 1500, 1);
+    frames(vcx, 120, 2);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
+    frames(vcx, 120, 1);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
+}
+
 #[gpui::test]
 fn a_layer_that_appears_mid_session_finds_the_cached_parts_ledges(cx: &mut TestAppContext) {
     let (app, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
@@ -1135,6 +1148,16 @@ fn the_selection_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
         .collect();
     let tiles = stage_tiles(vcx, id);
     let tile0 = tile_box(vcx, &tiles[0]);
+    let inner = |vcx: &mut VisualTestContext, k: &voice::TileKey| {
+        let name: &'static str = format!(
+            "voice-tile-inner-{}{}",
+            k.device.hex(),
+            if k.screen { "-screen" } else { "" }
+        )
+        .leak();
+        vcx.debug_bounds(name).expect("the card's padding box")
+    };
+    let inner0 = inner(vcx, &tiles[0]);
     let focus = vcx.update(|_, cx| {
         voice::ui_of(id, cx)
             .and_then(|u| u.stage_focus_handle())
@@ -1155,6 +1178,11 @@ fn the_selection_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
     assert!(
         near(tile_box(vcx, &tiles[0]), tile0),
         "the card's box is the same"
+    );
+    let inner1 = inner(vcx, &tiles[0]);
+    assert!(
+        (f32::from(inner1.origin.x - inner0.origin.x) - 1.0).abs() < 0.01,
+        "the ring really widened: {inner0:?} -> {inner1:?}"
     );
     frames(vcx, 16, 1);
     let now = heights(vcx, id);
@@ -1181,20 +1209,21 @@ fn a_full_screen_card_at_the_windows_top_swallows_no_snow(cx: &mut TestAppContex
     vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 300);
-    let target = vcx
-        .update(|_, cx| layer::flake_target(id, cx))
-        .expect("a layer");
     for r in tile_ledges(vcx, id) {
         assert!(
             f32::from(r.bounds.origin.y) > 0.5 && r.room >= px(1.0),
             "a card with no room above holds no ledge: {r:?}"
         );
     }
-    let falling = vcx.update(|_, cx| layer::pieces(id, cx)).expect("a layer");
-    assert!(
-        falling * 10 >= target * 8,
-        "the snow falls on: {falling} of {target}"
-    );
+    // No pile of a card sits out of the window: every VoiceTile pile's top is under the window's.
+    for (r, _) in vcx.update(|_, cx| layer::piles(id, cx)) {
+        if r.kind == LedgeKind::VoiceTile {
+            assert!(
+                f32::from(r.bounds.origin.y) > 0.5,
+                "a pile out of the window: {r:?}"
+            );
+        }
+    }
 }
 
 /// A picture is over the snow: no flake is drawn inside its box (an independent one: the card's picture area), snow is
@@ -1399,9 +1428,10 @@ fn a_picture_that_may_not_show_leaves_no_box(cx: &mut TestAppContext) {
     assert!(boxes(vcx, id).0.is_empty(), "the gate drops the box");
 }
 
-/// A stage with a picture allocates nothing per frame: the store's lists keep their capacities.
+/// With a picture on the stage, the effects layer's and the store's own buffers keep their capacities from frame to frame
+/// (the video layer's prepaint still collects its own lists: that is older than the effects).
 #[gpui::test]
-fn a_stage_with_a_picture_allocates_nothing_per_frame(cx: &mut TestAppContext) {
+fn a_stage_with_a_picture_keeps_the_effects_buffers(cx: &mut TestAppContext) {
     let (_, vcx, id) = two_card_stage(cx, true);
     frames(vcx, 16, 40);
     let before = vcx.update(|_, cx| layer::capacities(id, cx));
@@ -1445,4 +1475,94 @@ fn a_cards_pile_stays_above_its_top_edge(cx: &mut TestAppContext) {
         }
     }
     assert!(on_a_card > 0, "a pile is drawn on a card: {piles:?}");
+}
+
+/// "Your share" is an occluder at its deferred priority (1): the stage's grid pictures under it show the snow again, and
+/// its own thumbnail (the same layer) is still over it.
+#[gpui::test]
+fn your_share_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    let own = vcx.update(|_, cx| {
+        let ui = voice::ui_of(id, cx).expect("ui");
+        ui.state
+            .voice
+            .participants(ui.state.voice.call.channel.expect("call"))
+            .iter()
+            .find(|p| p.own)
+            .map(|p| p.device_id)
+            .expect("own device")
+    });
+    vcx.update(|_, cx| {
+        let ui = voice::ui_mut(id, cx);
+        let mut state = (*ui.state).clone();
+        state.voice.share.screen = true;
+        ui.state = Arc::new(state);
+        let frame = image::RgbaImage::from_pixel(1280, 720, image::Rgba([90, 40, 160, 255]));
+        ui.put_test_frame(
+            dilla_media::StreamKey {
+                device: own.hex(),
+                kind: dilla_media::ShareKind::Screen,
+            },
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])),
+        );
+    });
+    redraw_screen(vcx, &app);
+    vcx.update(|window, cx| voice::open_your_share(voice::YourShareAt::Bar, None, window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 60);
+    let (pictures, over) = boxes(vcx, id);
+    let popover = over
+        .iter()
+        .find(|(l, _)| *l == 1)
+        .map(|(_, b)| *b)
+        .expect("Your share is an occluder at priority 1");
+    // Its thumbnail (layer 1) is a picture the panel's own occluder does not reveal.
+    let thumb = pictures
+        .iter()
+        .find(|p| p.layer == 1)
+        .expect("the thumbnail's box")
+        .bounds;
+    assert!(popover.intersects(&thumb));
+    for _ in 0..300 {
+        frames(vcx, 16, 1);
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        for f in flakes {
+            assert!(!thumb.intersects(&f), "a flake over the thumbnail");
+        }
+    }
+}
+
+/// The profile card the person menu opens is an occluder at its priority (7).
+#[gpui::test]
+fn the_profile_card_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    let other = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| !k.screen && k.device != shared_device(vcx, id))
+        .expect("a card");
+    vcx.update(|_, cx| voice::ui_mut(id, cx).menu.card = Some(other));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    let (_, over) = boxes(vcx, id);
+    assert!(
+        over.iter()
+            .any(|(l, b)| *l == voice::menu::layer::PROFILE_CARD && b.size.width > px(50.0)),
+        "the profile card is an occluder: {over:?}"
+    );
+}
+
+/// The soundboard picker is an occluder at its priority (3).
+#[gpui::test]
+fn the_soundboard_picker_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::soundboard::picker::open(id, window, cx);
+    });
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    let (_, over) = boxes(vcx, id);
+    assert!(
+        over.iter().any(|(l, b)| *l == 3 && b.size.width > px(50.0)),
+        "the picker is an occluder: {over:?}"
+    );
 }

@@ -76,10 +76,7 @@ fn the_count_never_passes_900() {
     let loose: Vec<Piece> = (0..2000)
         .map(|i| piece(i as f32 % 400.0, 10.0, true))
         .collect();
-    // One throw adds at most the cap; frame after frame it reaches the maximum and stops there.
-    for _ in 0..20 {
-        f.throw(&loose);
-    }
+    f.throw(&loose);
     assert_eq!(f.pieces().len(), MAX_PIECES);
     f.set_target(5000);
     let mut piles = Piles::new();
@@ -220,13 +217,30 @@ fn a_nan_dt_moves_nothing() {
     );
 }
 
+/// A reflow's throw is capped at the call site, thinned evenly: every pile keeps its share, none is dropped whole. The
+/// plain throw (a shake) takes them all, up to the maximum.
 #[test]
-fn a_reflow_throws_at_most_the_cap_of_loose_pieces_at_once() {
+fn a_capped_throw_is_even_across_the_piles() {
     let mut rng = EffectsRng::new(3);
     let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    // 700 pieces from 4 piles, in key order: x ranges 0-100, 100-200, 200-300, 300-400.
     let loose: Vec<Piece> = (0..700)
-        .map(|i| piece(i as f32 % 400.0, 10.0, true))
+        .map(|i| {
+            piece(
+                (i / 175) as f32 * 100.0 + (i % 175) as f32 * 100.0 / 175.0,
+                10.0,
+                true,
+            )
+        })
         .collect();
-    f.throw(&loose);
+    f.throw_capped(&loose, THROW_CAP);
     assert_eq!(f.pieces().len(), THROW_CAP);
+    for range in 0..4 {
+        let (lo, hi) = (range as f32 * 100.0, (range + 1) as f32 * 100.0);
+        let n = f.pieces().iter().filter(|p| p.x >= lo && p.x < hi).count();
+        assert!(n >= THROW_CAP / 4 - 2, "range {range} kept {n}");
+    }
+    let mut g = Field::new(0, 400.0, 300.0, &mut rng);
+    g.throw(&loose);
+    assert_eq!(g.pieces().len(), 700, "a plain throw takes every piece");
 }

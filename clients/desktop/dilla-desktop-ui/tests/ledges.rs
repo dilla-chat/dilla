@@ -438,41 +438,51 @@ fn a_live_emoji_picker_registers_without_a_panic(cx: &mut TestAppContext) {
         count: Rc::new(|n| format!("{n} emoji")),
         custom: Rc::new(|n| format!("custom {n}").into()),
     };
-    let (view, vcx) = cx.add_window_view(|window, cx| {
-        EmojiPicker::new(
-            "picker",
-            labels,
-            None,
-            Rc::new(|_, _| Vec::new()),
-            Rc::new(|_, _, _| Vec::new()),
-            window,
-            cx,
-        )
+    /// The picker under a 40 px bar, as it sits in the shell (at the window's top it has no room above it).
+    struct Under(Entity<EmojiPicker>);
+    impl Render for Under {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().pt(px(40.0)).child(self.0.clone())
+        }
+    }
+    let (host, vcx) = cx.add_window_view(|window, cx| {
+        let picker = cx.new(|cx| {
+            EmojiPicker::new(
+                "picker",
+                labels,
+                None,
+                Rc::new(|_, _| Vec::new()),
+                Rc::new(|_, _, _| Vec::new()),
+                window,
+                cx,
+            )
+        });
+        Under(picker)
     });
+    let view = host.read_with(vcx, |h, _| h.0.clone());
     vcx.simulate_resize(size(px(1280.0), px(800.0)));
     let id = window_id(vcx);
     vcx.update(|_, cx| ledge::open(id, cx));
     vcx.update(|_, cx| cx.notify(view.entity_id()));
     draw(vcx);
-    // The picker is the window's own root, at its top: it has no room above it, so it is held but not visible.
+    let got = visible(vcx, id);
     assert!(
-        vcx.update(|_, cx| ledge::held(id, cx)) > 0,
-        "the picker's panel registers a popover ledge"
+        got.iter().any(|l| l.kind == LedgeKind::Popover),
+        "the picker's panel is a popover ledge: {got:?}"
     );
 }
 
-/// At a fractional scale a ledge's edge is an ulp off its clip's: it still counts as at the edge, with its full room (not
-/// ~0), and is not dropped as scrolled out.
+/// A ledge resting just under the top of a scroll container wider than itself has next to no room (its pile would grow
+/// over the header), not its whole room. (The host's own clip, as wide as the ledge, is another matter: unit-tested in
+/// `ledge.rs`.)
 #[gpui::test]
-fn an_edge_an_ulp_off_its_clip_is_at_the_edge(cx: &mut TestAppContext) {
-    for dy in [-1e-4_f32, 1e-4, 0.0] {
-        let mut scene = Scene::new(vec![Item::Ledge(10.0, dy, 100.0, 30.0, 0)]);
-        scene.clipped = true;
-        let (_, vcx, id) = open_scene(cx, scene);
-        let got = visible(vcx, id);
-        assert_eq!(got.len(), 1, "dy {dy}: {got:?}");
-        assert!(got[0].room >= px(50.0), "dy {dy}: room {:?}", got[0].room);
-    }
+fn a_ledge_just_under_a_lists_top_has_no_room(cx: &mut TestAppContext) {
+    let mut scene = Scene::new(vec![Item::Ledge(10.0, 0.3, 100.0, 30.0, 0)]);
+    scene.clipped = true;
+    let (_, vcx, id) = open_scene(cx, scene);
+    let got = visible(vcx, id);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].room <= px(0.5), "room {:?}", got[0].room);
 }
 
 /// A ledge at the window's top has no room above it for snow: it is not a ledge, and one with a few pixels is clamped.

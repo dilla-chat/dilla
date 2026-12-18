@@ -1266,7 +1266,13 @@ pub fn overlay(
                         anchored()
                             .anchor(gpui::Anchor::BottomLeft)
                             .offset(point(px(m::PICKER_INSET), -px(m::PICKER_INSET)))
-                            .child(panel),
+                            // Seasonal effects: the picker is over the snow, at its deferred priority.
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(panel)
+                                    .child(dilla_desktop_ui::ledge::occluder(3)),
+                            ),
                     )
                     .with_priority(3),
                 )

@@ -904,7 +904,8 @@ pub fn profile_card(
                                 close(cx);
                             }
                         })
-                        .child(card),
+                        .child(card)
+                        .child(dilla_desktop_ui::ledge::occluder(layer::PROFILE_CARD)),
                 ),
         )
         .with_priority(layer::PROFILE_CARD)

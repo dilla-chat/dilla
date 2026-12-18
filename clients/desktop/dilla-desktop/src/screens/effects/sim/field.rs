@@ -203,12 +203,22 @@ impl Field {
         }
     }
 
-    /// Adds loose pieces, never past `MAX_PIECES` and at most [`THROW_CAP`] at once: a reflow that moves every pile
-    /// would otherwise throw up a blizzard (the rest simply vanish).
+    /// Adds loose pieces, never past `MAX_PIECES`.
     pub fn throw(&mut self, loose: &[Piece]) {
-        let room = (MAX_PIECES - self.pieces.len()).min(THROW_CAP);
+        let room = MAX_PIECES - self.pieces.len();
         self.pieces
             .extend(loose.iter().take(room).map(|p| Piece { loose: true, ..*p }));
+    }
+
+    /// [`Field::throw`] of at most `cap` of `loose`, thinned evenly (every n-th) so every pile keeps its share of snow: a
+    /// reflow that moves every pile would otherwise throw up a blizzard. Allocates nothing.
+    pub fn throw_capped(&mut self, loose: &[Piece], cap: usize) {
+        let n = loose.len().min(cap).min(MAX_PIECES - self.pieces.len());
+        // The k-th of `n` evenly spaced indices over the whole list: no pile is dropped whole.
+        self.pieces.extend((0..n).map(|k| Piece {
+            loose: true,
+            ..loose[k * loose.len() / n]
+        }));
     }
 
     pub fn pieces(&self) -> &[Piece] {
