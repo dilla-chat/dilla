@@ -101,55 +101,48 @@ pub fn visible(section: ServerSection, access: &Access) -> bool {
     }
     use ServerSection::*;
     match section {
-        Overview | Gifs | Emoji | Bot | Welcome | Music => access.manage_community,
+        // New members (the redesign's Welcome messages and Join roles) is Manage server's; its join-role group also
+        // needs Manage roles (`body::join_role_permitted`), as Join roles did.
+        Overview | Emoji | Bot | NewMembers | Music => access.manage_community,
         Channels => access.manage_channels,
         Roles => access.manage_roles,
         Invites => access.create_invite,
-        JoinRoles => access.manage_community && access.manage_roles,
         ModerationLog => access.view_audit_log,
         Bans => access.ban_members,
         Members | SelfRoles | Danger => true,
     }
 }
 
-/// registry.ts `wide`: the sections that use the 1024px column.
+/// The sections that use the wide column: the settings map's ([`crate::screens::settings_map::wide`]).
 pub fn wide(section: ServerSection) -> bool {
-    matches!(
-        section,
-        ServerSection::Channels
-            | ServerSection::Members
-            | ServerSection::ModerationLog
-            | ServerSection::Bans
-    )
+    crate::screens::settings_map::wide(crate::slots::SectionId::Server(section))
 }
 
 /// The group a section's nav row sits under (`workspace.group.*`).
 pub fn group_key(section: ServerSection) -> &'static str {
     use ServerSection::*;
     match section {
-        Overview | Channels | Gifs | Emoji => "workspace.group.server",
+        Overview | Channels | Emoji => "workspace.group.server",
         Members | Roles | Invites | SelfRoles => "workspace.group.people",
-        Bot | Welcome | JoinRoles | Music => "workspace.group.automation",
+        Bot | NewMembers | Music => "workspace.group.automation",
         ModerationLog | Bans => "workspace.group.moderation",
         Danger => "workspace.group.actions",
     }
 }
 
-/// settings/registry.ts `SETTINGS_ICONS`.
+/// settings/registry.ts `SETTINGS_ICONS`; the redesign's merged sections take the settings map's.
 pub fn icon_of(section: ServerSection) -> IconName {
     use ServerSection::*;
     match section {
         Overview => IconName::Server,
         Channels => IconName::Hash,
-        Gifs => IconName::Smile,
-        Emoji => IconName::SmilePlus,
+        Emoji => IconName::Smile,
         Members => IconName::Users,
         Roles => IconName::Shield,
         Invites => IconName::Link,
         SelfRoles => IconName::User,
         Bot => IconName::Bot,
-        Welcome => IconName::Megaphone,
-        JoinRoles => IconName::UserPlus,
+        NewMembers => IconName::UserPlus,
         Music => IconName::Music,
         ModerationLog => IconName::ScrollText,
         Bans => IconName::Ban,
@@ -157,12 +150,16 @@ pub fn icon_of(section: ServerSection) -> IconName {
     }
 }
 
-/// The label of a section (`workspace.<id>`).
+/// The label of a section (`workspace.<id>`); the redesign's merged sections take the settings map's ("Emoji & GIFs",
+/// "New members").
 pub fn label_of(section: ServerSection) -> &'static str {
-    if section == ServerSection::Emoji {
-        return t("emoji.section");
+    use crate::screens::settings_map;
+    match section {
+        ServerSection::Emoji | ServerSection::NewMembers => {
+            settings_map::label(crate::slots::SectionId::Server(section), false)
+        }
+        _ => t(&format!("workspace.{}", section.id())),
     }
-    t(&format!("workspace.{}", section.id()))
 }
 
 /// SettingsNavigation.tsx `navigationSections('server')`: the prototype's order first (Overview, Roles, Invites, Bot, Music),
@@ -580,7 +577,8 @@ mod tests {
             }
         ));
         assert_eq!(group_key(ServerSection::Emoji), "workspace.group.server");
-        assert_eq!(label_of(ServerSection::Emoji), "Emoji");
+        // The settings redesign: Emoji & GIFs.
+        assert_eq!(label_of(ServerSection::Emoji), "Emoji & GIFs");
     }
 
     #[test]
@@ -588,21 +586,19 @@ mod tests {
         let manage = access(|a| a.manage_community = true);
         for s in [
             ServerSection::Overview,
-            ServerSection::Gifs,
             ServerSection::Emoji,
             ServerSection::Bot,
-            ServerSection::Welcome,
+            ServerSection::NewMembers,
             ServerSection::Music,
         ] {
             assert!(visible(s, &manage), "{s:?}");
         }
-        // Join roles need both.
-        assert!(!visible(ServerSection::JoinRoles, &manage));
+        // New members is Manage server's alone (its join-role group also needs Manage roles, inside the section).
         let both = access(|a| {
             a.manage_community = true;
             a.manage_roles = true;
         });
-        assert!(visible(ServerSection::JoinRoles, &both));
+        assert!(visible(ServerSection::NewMembers, &both));
         assert!(visible(ServerSection::Roles, &both));
         assert!(!visible(ServerSection::Channels, &both));
         assert!(visible(
@@ -643,14 +639,12 @@ mod tests {
                 "bot",
                 "music",
                 "channels",
-                "gifs",
                 "emoji",
                 "members",
                 "selfRoles",
-                "welcome",
-                "joinRoles",
-                "moderationLog",
+                "newMembers",
                 "bans",
+                "moderationLog",
                 "danger"
             ]
         );

@@ -1,4 +1,5 @@
-//! Settings -> Sync (Part C wave 2, Task 10) and the one-time prompt over the shell to turn sync on.
+//! Settings -> Sync (Part C wave 2, Task 10; part of Devices & sync since the settings redesign) and the one-time prompt
+//! over the shell to turn sync on.
 //!
 //! The section draws from the app state (`AppState::account.sync`, ruling R22), never by polling:
 //!
@@ -26,7 +27,7 @@ use dilla_client::state::restore::ArchiveUsage;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::settings::frame::{Section, section_header};
-use dilla_desktop_ui::components::settings::row::SettingsRow;
+use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::icon_names::IconName;
 use dilla_desktop_ui::text::flow_paragraph;
 use dilla_desktop_ui::tokens::{color, text};
@@ -124,9 +125,9 @@ pub fn banner(ctx: &SlotCx, open: OpenSync) -> Option<AnyElement> {
     )
 }
 
-/// Where the prompt's Turn on sync takes the person: Settings -> Sync.
+/// Where the prompt's Turn on sync takes the person: Settings -> Devices & sync (its Sync rows, the settings redesign).
 pub fn open_route() -> crate::router::Route {
-    crate::router::Route::Settings(Some(crate::router::UserSection::Sync))
+    crate::router::Route::Settings(Some(crate::router::UserSection::Devices))
 }
 
 /// [`banner`] for this device's sync state and instance prefs (`None`: no client) and the composer to hand the focus to.
@@ -177,7 +178,8 @@ impl UserSettings {
         };
         let row = SettingsRow::new("sync-status-row", line_of(&sync, self.ctx.clock.now()))
             .icon(IconName::Repeat)
-            .child(button);
+            .child(button)
+            .position(GroupPosition::Only);
         let mut section =
             Section::new(section_header(t("sync.section"), Some(t("sync.intro")))).block(row);
         let footnote = flow_paragraph(
@@ -191,12 +193,12 @@ impl UserSettings {
             // that card sits under the status row.
             section = section
                 .block(
-                    SettingsRow::new("sync-archive-row", t("sync.archive")).hint(
-                        match archive_line(self.ctx.state.archive_usage) {
+                    SettingsRow::new("sync-archive-row", t("sync.archive"))
+                        .hint(match archive_line(self.ctx.state.archive_usage) {
                             Some(usage) => format!("{} {usage}", t("sync.archiveIntro")),
                             None => t("sync.archiveIntro").to_owned(),
-                        },
-                    ),
+                        })
+                        .position(GroupPosition::Only),
                 )
                 .block(footnote);
         } else {
@@ -357,7 +359,7 @@ mod tests {
         cx.update(crate::install);
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let mut v = UserSettings::new(window, cx);
-            v.which = crate::router::UserSection::Sync;
+            v.which = crate::router::UserSection::Devices;
             v
         });
         view.update_in(vcx, |v, window, cx| {
@@ -457,8 +459,9 @@ mod tests {
         }
     }
 
-    /// T10 review fix 3: the prompt's wiring. Turn on sync runs the shell's opener, which goes to `/settings/sync`; Not now
-    /// keeps the dismissal in this device's prefs and the prompt is gone; a device that syncs never shows it.
+    /// T10 review fix 3: the prompt's wiring. Turn on sync runs the shell's opener, which goes to `/settings/devices`
+    /// (Devices & sync since the settings redesign); Not now keeps the dismissal in this device's prefs and the prompt is
+    /// gone; a device that syncs never shows it.
     #[gpui::test]
     fn the_banner_opens_sync_and_not_now_dismisses_it(cx: &mut gpui::TestAppContext) {
         use std::cell::Cell;
@@ -476,7 +479,8 @@ mod tests {
             open,
         });
         vcx.run_until_parked();
-        assert_eq!(open_route().path(), "/settings/sync");
+        // The settings redesign: Sync is part of Devices & sync.
+        assert_eq!(open_route().path(), "/settings/devices");
         let turn_on = vcx
             .debug_bounds("banner-sync-line-action")
             .expect("Turn on sync");

@@ -100,6 +100,58 @@ impl Section for WelcomeSection {
     }
 }
 
+/// What each of New members' two drafts holds, as of the last frame: whether it can be saved now and whether it is a
+/// change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NewMembersParts {
+    welcome_save: bool,
+    join_save: bool,
+    welcome_dirty: bool,
+    join_dirty: bool,
+}
+
+impl NewMembersParts {
+    /// The footer's Save: something to save, and no part holding a change it cannot save (nothing is half saved).
+    fn can_save(self) -> bool {
+        (self.welcome_save || self.join_save)
+            && (!self.welcome_dirty || self.welcome_save)
+            && (!self.join_dirty || self.join_save)
+    }
+}
+
+/// New members (the settings redesign: Welcome messages and Join roles in one section) as the workspace's one section:
+/// each part keeps its own draft and its own save, as when they were two sections. Save sends each part that can be
+/// saved; Reset puts back the parts as their sections' Reset did.
+struct NewMembersSection {
+    welcome: WelcomeSection,
+    join: JoinRoleSection,
+    parts: Rc<std::cell::Cell<NewMembersParts>>,
+}
+
+impl Section for NewMembersSection {
+    fn save(&mut self) -> bool {
+        let p = self.parts.get();
+        if p.welcome_save {
+            self.welcome.save();
+        }
+        if p.join_save {
+            self.join.save();
+        }
+        true
+    }
+
+    fn reset(&mut self) {
+        let p = self.parts.get();
+        // The Welcome page resets as its own section's Reset did, unless only the join role is a change (its reset
+        // would put an unsaved default form back to unread).
+        if p.welcome_dirty || !p.join_dirty {
+            self.welcome.reset();
+        }
+        // The saved role again, as Join roles' Reset did (nothing changes for an untouched pick).
+        self.join.reset();
+    }
+}
+
 pub struct ServerSettingsView {
     community: CommunityId,
     state: Arc<AppState>,
@@ -112,6 +164,8 @@ pub struct ServerSettingsView {
     attached: Option<ServerSection>,
     /// The first Bot channel, for the Welcome page's reset.
     welcome_fallback: Rc<std::cell::Cell<Option<ChannelId>>>,
+    /// New members' two drafts as of the last frame (its workspace section reads them).
+    new_members: Rc<std::cell::Cell<NewMembersParts>>,
     /// The settings' root: it holds the focus when they open, so Tab and Escape reach them.
     focus: gpui::FocusHandle,
     /// The section on show at the last state (ServerSettings.tsx `previousActive`), and the requested section whose loss
@@ -166,15 +220,8 @@ impl gpui::Focusable for ServerSettingsView {
 /// SettingsNavigation.tsx's order of the person's own sections: the prototype's six, then the rest.
 fn user_sections() -> Vec<UserSection> {
     use UserSection::*;
-    let first = [
-        Profile,
-        Signin,
-        Devices,
-        Sync,
-        Notifications,
-        Voice,
-        Keyboard,
-    ];
+    // Sync was the fourth; it is part of Devices since the settings redesign.
+    let first = [Profile, Signin, Devices, Notifications, Voice, Keyboard];
     first
         .iter()
         .copied()
@@ -231,6 +278,7 @@ impl ServerSettingsView {
             workspace: Workspace::new(),
             attached: None,
             welcome_fallback: Rc::default(),
+            new_members: Rc::default(),
             focus: cx.focus_handle(),
             last_active,
             announced_loss: None,
@@ -512,7 +560,7 @@ impl Render for ServerSettingsView {
             );
         }
         let active = self.active();
-        // The Overview and Join roles keep drafts: each registers with the workspace while it is open.
+        // The Overview and New members keep drafts: each registers with the workspace while it is open.
         if self.attached.is_some() && self.attached != active {
             self.workspace.detach();
             self.attached = None;
@@ -533,30 +581,24 @@ impl Render for ServerSettingsView {
                     offer_save: false,
                 });
             }
-            Some(ServerSection::JoinRoles) => {
-                let draft = self.body.read(cx).join_role.clone();
-                if self.attached.is_none() {
-                    self.workspace
-                        .attach(Box::new(JoinRoleSection(draft.clone())));
-                    self.attached = active;
-                }
-                let d = draft.borrow();
-                self.workspace.publish(Flags {
-                    dirty: d.dirty(),
-                    busy: d.busy,
-                    can_save: d.can_save(),
-                    offer_save: false,
-                });
-            }
-            Some(ServerSection::Welcome) => {
-                let draft = self.body.read(cx).welcome.clone();
+            // New members: the Welcome page's draft and the Join role page's, each as its section had it, in one
+            // workspace section ([`NewMembersSection`]).
+            Some(ServerSection::NewMembers) => {
+                let (welcome, join) = {
+                    let b = self.body.read(cx);
+                    (b.welcome.clone(), b.join_role.clone())
+                };
                 let (enabled, can_manage, channels, name) =
                     welcome_inputs(&self.state, self.community);
                 self.welcome_fallback.set(channels.first().map(|c| c.0));
                 if self.attached.is_none() {
-                    self.workspace.attach(Box::new(WelcomeSection {
-                        draft: draft.clone(),
-                        fallback: self.welcome_fallback.clone(),
+                    self.workspace.attach(Box::new(NewMembersSection {
+                        welcome: WelcomeSection {
+                            draft: welcome.clone(),
+                            fallback: self.welcome_fallback.clone(),
+                        },
+                        join: JoinRoleSection(join.clone()),
+                        parts: self.new_members.clone(),
                     }));
                     self.attached = active;
                 }
@@ -566,12 +608,19 @@ impl Render for ServerSettingsView {
                     channels: &channels,
                     server_name: &name,
                 };
-                let d = draft.borrow();
+                let (w, j) = (welcome.borrow(), join.borrow());
+                let parts = NewMembersParts {
+                    welcome_save: w.can_save(&inputs),
+                    join_save: j.can_save(),
+                    welcome_dirty: w.dirty(&name),
+                    join_dirty: j.dirty(),
+                };
+                self.new_members.set(parts);
                 self.workspace.publish(Flags {
-                    dirty: d.dirty(&name),
-                    busy: d.pending.is_some(),
-                    can_save: d.can_save(&inputs),
-                    offer_save: d.offers_save(&inputs),
+                    dirty: parts.welcome_dirty || parts.join_dirty,
+                    busy: w.pending.is_some() || j.busy,
+                    can_save: parts.can_save(),
+                    offer_save: w.offers_save(&inputs) && !parts.join_dirty,
                 });
             }
             _ => {}
@@ -650,11 +699,71 @@ fn owned(section: ServerSection) -> bool {
         section,
         ServerSection::Overview
             | ServerSection::Channels
-            | ServerSection::Gifs
             | ServerSection::Emoji
             | ServerSection::Invites
-            | ServerSection::Welcome
-            | ServerSection::JoinRoles
+            | ServerSection::NewMembers
             | ServerSection::Danger
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Parts = (
+        NewMembersSection,
+        Rc<RefCell<WelcomeDraft>>,
+        Rc<RefCell<JoinRoleDraft>>,
+    );
+
+    fn section(parts: NewMembersParts) -> Parts {
+        let welcome: Rc<RefCell<WelcomeDraft>> = Rc::default();
+        let join: Rc<RefCell<JoinRoleDraft>> = Rc::default();
+        let s = NewMembersSection {
+            welcome: WelcomeSection {
+                draft: Rc::clone(&welcome),
+                fallback: Rc::default(),
+            },
+            join: JoinRoleSection(Rc::clone(&join)),
+            parts: Rc::new(std::cell::Cell::new(parts)),
+        };
+        (s, welcome, join)
+    }
+
+    /// The settings redesign's New members holds the Welcome and Join role drafts: Save sends each part that can be
+    /// saved, as its own section did, and nothing while a changed part cannot be (no half save).
+    #[test]
+    fn new_members_saves_each_part_on_its_own_draft() {
+        let join_only = NewMembersParts {
+            join_save: true,
+            join_dirty: true,
+            ..NewMembersParts::default()
+        };
+        assert!(join_only.can_save());
+        let (mut s, welcome, join) = section(join_only);
+        assert!(s.save());
+        assert!(join.borrow().save_requested, "the join role is sent");
+        assert!(
+            !welcome.borrow().save_requested,
+            "the untouched Welcome is not"
+        );
+
+        let both = NewMembersParts {
+            welcome_save: true,
+            welcome_dirty: true,
+            ..join_only
+        };
+        let (mut s, welcome, join) = section(both);
+        s.save();
+        assert!(welcome.borrow().save_requested && join.borrow().save_requested);
+
+        // A changed Welcome that cannot be saved (no channel, say) holds Save for both.
+        let held = NewMembersParts {
+            welcome_save: false,
+            welcome_dirty: true,
+            ..join_only
+        };
+        assert!(!held.can_save());
+        assert!(!NewMembersParts::default().can_save(), "nothing to save");
+    }
 }

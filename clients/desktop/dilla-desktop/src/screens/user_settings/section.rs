@@ -966,14 +966,24 @@ impl Render for UserSettings {
         }
         let body = match self.which {
             UserSection::Profile => self.profile_view(window.window_handle().window_id(), cx),
-            UserSection::Devices => self.devices_view(cx),
+            // Devices & sync (the settings redesign): the devices, then the Sync rows (once their own section), each as
+            // it was drawn (the redesign's groups come later).
+            UserSection::Devices => div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(self.devices_view(cx))
+                .child(div().pt(gpui::px(SECTION_GAP)).child(self.sync_view(cx)))
+                .into_any_element(),
             UserSection::Appearance => self.appearance_view(cx),
-            UserSection::Sync => self.sync_view(cx),
             _ => div().into_any_element(),
         };
         let dialogs = match self.which {
-            UserSection::Devices => self.dialogs(window, cx),
-            UserSection::Sync => vec![self.sync_dialog(window, cx)],
+            UserSection::Devices => {
+                let mut all = self.dialogs(window, cx);
+                all.push(self.sync_dialog(window, cx));
+                all
+            }
             _ => Vec::new(),
         };
         div()

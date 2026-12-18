@@ -2,7 +2,7 @@
 //!
 //! Every file under `screens/dms/` is Task 13's. What the area draws inside other areas' views:
 //!
-//! - [`settings_section`]: the Privacy section (`slots::settings_sections` points here);
+//! - [`settings_section`]: the Privacy and Safety numbers sections (`slots::settings_sections` points here);
 //! - [`compare_overlay`]: the safety-number comparison dialog, drawn over the window (to join `slots::overlays`);
 //! - [`picker_overlay`]: the DM picker dialog (likewise);
 //! - [`conversation::banners`]: a conversation's trust alerts, the removed note and the own-account banner (to join
@@ -20,6 +20,7 @@ pub mod home;
 pub mod keys;
 pub mod picker;
 pub mod privacy;
+pub mod safety_numbers;
 
 use std::rc::Rc;
 
@@ -67,14 +68,19 @@ pub fn navigate(to: Nav, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Draws one of this area's settings sections (`slots::settings_sections` points here): Privacy.
+/// Draws one of this area's settings sections (`slots::settings_sections` points here): Privacy, or Safety numbers.
 pub fn settings_section(
-    _section: SectionId,
+    section: SectionId,
     ctx: &SlotCx,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    privacy::section(ctx, window, cx)
+    match section {
+        SectionId::User(crate::router::UserSection::SafetyNumbers) => {
+            safety_numbers::section(ctx, window, cx)
+        }
+        _ => privacy::section(ctx, window, cx),
+    }
 }
 
 #[cfg(test)]

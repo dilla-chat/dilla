@@ -279,7 +279,7 @@ fn body_with(
 /// the draft holds the cut value.
 #[gpui::test]
 fn the_welcome_template_stops_at_2000_utf16_units(cx: &mut gpui::TestAppContext) {
-    let (body, cx) = body_in(cx, ServerSection::Welcome);
+    let (body, cx) = body_in(cx, ServerSection::NewMembers);
     // The form shows once the page is loaded; the textarea is then in the window to take the focus.
     let (draft, field) = body.read_with(cx, |b, _| (b.welcome.clone(), b.welcome_template.clone()));
     draft.borrow_mut().loaded = true;
@@ -1469,14 +1469,13 @@ fn keyboard_server_settings_focus_order() {
             "bot",
             "music",
             "channels",
-            "gifs",
+            // Plan 2026-12-17-settings-redesign Task 4: the merged sections, in the redesign's section order.
             "emoji",
             "members",
             "selfRoles",
-            "welcome",
-            "joinRoles",
-            "moderationLog",
+            "newMembers",
             "bans",
+            "moderationLog",
             "danger"
         ]
     );
@@ -2158,7 +2157,7 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
 #[gpui::test]
 fn welcome_is_clean_after_load(cx: &mut gpui::TestAppContext) {
     use dilla_client::features::bot_admin::WelcomeAnswer;
-    let (body, cx) = body_in(cx, ServerSection::Welcome);
+    let (body, cx) = body_in(cx, ServerSection::NewMembers);
     let draft = body.read_with(cx, |b, _| b.welcome.clone());
     let first = dilla_client::state::ChannelId([7; 16]);
     draft.borrow_mut().answer(

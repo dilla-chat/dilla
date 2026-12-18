@@ -338,19 +338,20 @@ pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElemen
     out
 }
 
-/// The user and server settings registries, in settings/registry.ts's order; each entry points into its area's module.
+/// The user and server settings registries, in the sections' order (the settings redesign's, `router`); each entry points
+/// into its area's module.
 pub fn settings_sections() -> Vec<SettingsSection> {
     let user = |section: UserSection| {
         let (area, view): (Area, SectionView) = match section {
             UserSection::Profile
             | UserSection::Devices
-            | UserSection::Sync
             | UserSection::Appearance
-            | UserSection::Keyboard => (Area::UserSettings, user_settings::settings_section),
+            | UserSection::Keyboard
+            | UserSection::About => (Area::UserSettings, user_settings::settings_section),
             UserSection::Signin => (Area::Factors, factor::settings_section),
             UserSection::Notifications => (Area::Notify, notify::settings_section),
             UserSection::Voice => (Area::VoiceSettings, voice_settings::settings_section),
-            UserSection::Privacy => (Area::Dms, dms::settings_section),
+            UserSection::Privacy | UserSection::SafetyNumbers => (Area::Dms, dms::settings_section),
             UserSection::Diagnostics => (Area::Diagnostics, diagnostics::settings_section),
         };
         SettingsSection {
@@ -363,11 +364,9 @@ pub fn settings_sections() -> Vec<SettingsSection> {
         let (area, view): (Area, SectionView) = match section {
             ServerSection::Overview
             | ServerSection::Channels
-            | ServerSection::Gifs
             | ServerSection::Emoji
             | ServerSection::Invites
-            | ServerSection::Welcome
-            | ServerSection::JoinRoles
+            | ServerSection::NewMembers
             | ServerSection::Danger => (Area::ServerSettings, server_settings::settings_section),
             ServerSection::Members
             | ServerSection::Roles

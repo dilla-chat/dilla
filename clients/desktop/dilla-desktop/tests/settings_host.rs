@@ -87,12 +87,14 @@ fn the_nav_lists_the_registry_in_order_under_you() {
             "profile",
             "signin",
             "devices",
-            "sync",
             "notifications",
             "voice",
             "keyboard",
             "appearance",
             "privacy",
+            // Plan 2026-12-17-settings-redesign Task 4: Sync is part of Devices; Safety numbers and About are new.
+            "safetyNumbers",
+            "about",
             "diagnostics"
         ]
     );
@@ -286,12 +288,11 @@ fn two_windows_have_two_guards(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_a_nav_row_selects_it(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Profile), None);
-    // Side column: 14px in, 28px down; the group heading takes 35px, each 34px row 36px with its gap: row 3 is Devices.
-    let left = panel_left(vcx);
-    vcx.simulate_click(
-        gpui::point(left + gpui::px(114.0), gpui::px(152.0)),
-        Default::default(),
-    );
+    // The Devices row where the side column draws it (the redesign's 32px rows; plan 2026-12-17 Task 3).
+    let devices = vcx
+        .debug_bounds("nav-item-devices")
+        .expect("the Devices row is drawn");
+    vcx.simulate_click(devices.center(), Default::default());
     vcx.run_until_parked();
     assert_eq!(section(&host, vcx), UserSection::Devices);
     assert_eq!(

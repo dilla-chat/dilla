@@ -29,6 +29,7 @@ use dilla_desktop_ui::components::{Button, ButtonVariant};
 use crate::edit_state::{Nav, Workspace};
 use crate::router::{Route, ServerSection, UserSection};
 use crate::screens::server_settings::model;
+use crate::screens::settings_map;
 use crate::slots::{self, SectionId, SlotCx};
 use crate::strings::t;
 
@@ -60,12 +61,14 @@ pub fn icon(section: UserSection) -> IconName {
         UserSection::Profile => IconName::User,
         UserSection::Signin => IconName::Lock,
         UserSection::Devices => IconName::MonitorSmartphone,
-        UserSection::Sync => IconName::Repeat,
         UserSection::Notifications => IconName::Bell,
         UserSection::Voice => IconName::Mic,
         UserSection::Keyboard => IconName::Keyboard,
         UserSection::Appearance => IconName::Palette,
         UserSection::Privacy => IconName::Fingerprint,
+        // The settings redesign's new sections (design §2's icons, as `settings_map`).
+        UserSection::SafetyNumbers => IconName::ShieldCheck,
+        UserSection::About => IconName::Info,
         UserSection::Diagnostics => IconName::Activity,
     }
 }
@@ -76,12 +79,15 @@ pub fn label(section: UserSection) -> &'static str {
         UserSection::Profile => t("workspace.profile"),
         UserSection::Signin => t("workspace.signin"),
         UserSection::Devices => t("workspace.devices"),
-        UserSection::Sync => t("sync.section"),
         UserSection::Notifications => t("workspace.notifications"),
         UserSection::Voice => t("workspace.voice"),
         UserSection::Keyboard => t("workspace.keyboard"),
         UserSection::Appearance => t("workspace.appearance"),
         UserSection::Privacy => t("workspace.privacy"),
+        // The settings redesign's new sections take the settings map's.
+        UserSection::SafetyNumbers | UserSection::About => {
+            settings_map::label(SectionId::User(section), false)
+        }
         UserSection::Diagnostics => t("workspace.diagnostics"),
     }
 }
@@ -314,10 +320,8 @@ impl Render for UserSettingsHost {
         let mut frame = SettingsFrame::new("user-settings", t("settings.close"))
             .title(title)
             .nav(nav)
-            .wide(matches!(
-                section,
-                UserSection::Privacy | UserSection::Diagnostics
-            ))
+            // The settings redesign: no You section is wide (Privacy and Diagnostics no longer are).
+            .wide(settings_map::wide(SectionId::User(section)))
             .on_close({
                 let this = this.clone();
                 move |_, cx| this.update(cx, |h, cx| h.request(Dest::Close, cx))

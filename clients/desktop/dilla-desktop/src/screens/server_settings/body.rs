@@ -602,8 +602,10 @@ impl Body {
             self.client = client;
             self.load_access(cx);
         }
-        // The permissions came while Join roles is open (w2-fix1 re-review): it reads again, as the web's effect does.
-        if self.section == ServerSection::JoinRoles && self.join_role.borrow().needs_read(&access) {
+        // The permissions came while Join roles (New members' join-role group since the settings redesign) is open
+        // (w2-fix1 re-review): it reads again, as the web's effect does.
+        if self.section == ServerSection::NewMembers && self.join_role.borrow().needs_read(&access)
+        {
             self.load_join_role(cx);
         }
         let mut d = self.overview.borrow_mut();
@@ -724,7 +726,8 @@ impl Body {
         let admin = client.server_admin();
         let community = self.community;
         match section {
-            ServerSection::Gifs => {
+            // Emoji & GIFs (the settings redesign): the GIFs part's read, as the GIFs section's was.
+            ServerSection::Emoji => {
                 let reply = admin.load_gifs(community);
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
@@ -749,9 +752,10 @@ impl Body {
                 let reply = admin.load_releases(community);
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
-            ServerSection::JoinRoles => self.load_join_role(cx),
-            // The Welcome page reads on its Load button; what it depends on is the installation and the catalog.
-            ServerSection::Welcome => drop(client.bot_admin().refresh_installation(community)),
+            // New members (the settings redesign): the Welcome page reads on its Load button (what it depends on is the
+            // installation, which this read refreshes, and the catalog); the join-role group reads at once, as Join roles
+            // did (only with Manage server and Manage roles, `load_join_role`'s own gate).
+            ServerSection::NewMembers => self.load_join_role(cx),
             _ => {}
         }
     }
@@ -2202,10 +2206,15 @@ impl Render for Body {
         let content: Vec<AnyElement> = match section {
             ServerSection::Overview => self.overview_section(window, cx),
             ServerSection::Channels => self.channels_section(window, cx),
-            ServerSection::Gifs => self.gifs_section(window, cx),
-            ServerSection::Emoji => self.emoji_section(window, cx),
+            // Emoji & GIFs (the settings redesign): the custom emoji, then the GIFs body, each as it was drawn (the
+            // redesign's groups come later).
+            ServerSection::Emoji => {
+                let mut parts = self.emoji_section(window, cx);
+                parts.extend(self.gifs_section(window, cx));
+                parts
+            }
             ServerSection::Invites => self.invites_section(window, cx),
-            ServerSection::Welcome | ServerSection::JoinRoles => self.bot_page(section, window, cx),
+            ServerSection::NewMembers => self.new_members_page(window, cx),
             ServerSection::Danger => self.danger_section(window, cx),
             // Other areas' sections: their own hooks draw them.
             _ => Vec::new(),

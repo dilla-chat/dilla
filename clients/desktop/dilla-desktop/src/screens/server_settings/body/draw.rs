@@ -531,7 +531,8 @@ impl Body {
                                     .gap(layout::INVITE_GAP)
                                     .child(framed)
                                     .child(switch),
-                            ),
+                            )
+                            .position(GroupPosition::Only),
                     ),
                 ),
             )
@@ -787,7 +788,8 @@ impl Body {
                         .on_change(act_bool(cx, move |this, on, cx| {
                             this.mark_bot_channel(id, on, cx)
                         })),
-                    ),
+                    )
+                    .position(GroupPosition::Only),
             );
         }
         if afk {
@@ -1545,6 +1547,7 @@ impl Body {
                 .hint(t("gif.settings.hint"))
                 .layout(Layout::Stacked)
                 .child(inner)
+                .position(GroupPosition::Only)
                 .into_any_element(),
         );
         out
@@ -1677,6 +1680,7 @@ impl Body {
                 SettingsRow::new("invite-link", t("serverSettings.invites.link"))
                     .hint(made.note.clone())
                     .layout(Layout::Stacked)
+                    .position(GroupPosition::Only)
                     // InvitePanel.css:16: the made link rises in (`d-invite-up` over `--duration-slow`, `--ease-out`).
                     .child(dilla_desktop_ui::motion::invite_up_in(
                         div()
@@ -1835,27 +1839,24 @@ impl Body {
         out
     }
 
-    // ---- Welcome and Join roles ----
+    // ---- New members (Welcome messages and Join roles) ----
 
-    pub(super) fn bot_page(
+    /// New members (the settings redesign): the section's header and the way to the Bot's setup once, then the Welcome
+    /// page and the Join role page, each as its own section drew it, on its own draft. The join-role group needs Manage
+    /// roles besides the section's Manage server ([`super::join_role_permitted`]): without it the group is not drawn, as
+    /// Join roles was not offered (the reason it shows instead comes later).
+    pub(super) fn new_members_page(
         &mut self,
-        section: ServerSection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let title = if section == ServerSection::Welcome {
-            t("admin.bot.welcomeSettings.title")
-        } else {
-            t("admin.bot.joinRole.title")
-        };
-        // The Welcome panel carries its own heading; Join roles has the section's.
+        // Each panel carries its own heading.
         let mut out: Vec<AnyElement> = vec![
             section_header(
-                if section == ServerSection::Welcome {
-                    t("workspace.welcome")
-                } else {
-                    title
-                },
+                crate::screens::settings_map::label(
+                    crate::slots::SectionId::Server(ServerSection::NewMembers),
+                    false,
+                ),
                 None,
             )
             .into_any_element(),
@@ -1884,10 +1885,14 @@ impl Body {
                     .into_any_element(),
             );
         }
-        if section == ServerSection::Welcome {
-            out.push(self.welcome_panel(window, cx));
-        } else {
-            out.push(self.join_role_panel(cx));
+        out.push(self.welcome_panel(window, cx));
+        if super::join_role_permitted(&self.access()) {
+            out.push(
+                div()
+                    .pt(layout::SECTION_GAP)
+                    .child(self.join_role_panel(cx))
+                    .into_any_element(),
+            );
         }
         out
     }
@@ -1980,7 +1985,9 @@ impl Body {
                 .relative()
                 .child(crate::automation::bounds_probe("join-role-select"));
             panel = panel.child(
-                SettingsRow::new("join-role-row", t("admin.bot.joinRole.label")).child(control),
+                SettingsRow::new("join-role-row", t("admin.bot.joinRole.label"))
+                    .child(control)
+                    .position(GroupPosition::Only),
             );
         }
         panel.into_any_element()
@@ -2068,7 +2075,8 @@ impl Body {
                                 this.dialogue_error = None;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .position(GroupPosition::Only),
             );
         }
         out.push(rows.into_any_element());

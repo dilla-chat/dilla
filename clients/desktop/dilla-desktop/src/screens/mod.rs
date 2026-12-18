@@ -31,6 +31,8 @@ pub mod ring;
 pub mod search;
 pub mod server_settings;
 pub mod settings_host;
+// The settings redesign's section map (plan 2026-12-17 Task 4).
+pub mod settings_map;
 // The screen-share picker (GPUI parity plan Package 2).
 pub mod picture_flow;
 pub mod share_picker;

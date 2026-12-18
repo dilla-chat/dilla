@@ -55,8 +55,6 @@ enum Need {
     CreateInvite,
     BanMembers,
     ViewAuditLog,
-    /// Manage the community and manage roles.
-    JoinRoles,
 }
 
 impl Need {
@@ -70,7 +68,6 @@ impl Need {
                 Self::CreateInvite => a.create_invite,
                 Self::BanMembers => a.ban_members,
                 Self::ViewAuditLog => a.view_audit_log,
-                Self::JoinRoles => a.manage_community && a.manage_roles,
             }
     }
 }
@@ -194,9 +191,10 @@ static REGISTRY: &[Entry] = &[
             ),
         ],
     ),
+    // Devices & sync (the settings redesign): the words of Devices and of Sync, the section it took in.
     user(
         UserSection::Devices,
-        "workspace.devices",
+        "settingsRedesign.nav.devicesSync",
         &[
             "rename",
             "revoke",
@@ -204,15 +202,8 @@ static REGISTRY: &[Entry] = &[
             "sign out",
             "forget",
             "sessions",
-        ],
-        &[],
-    ),
-    user(
-        UserSection::Sync,
-        "sync.section",
-        &[
+            "sync",
             "other devices",
-            "recovery key",
             "read positions",
             "blocks",
             "verifications",
@@ -322,6 +313,19 @@ static REGISTRY: &[Entry] = &[
         ],
         &[],
     ),
+    // The settings redesign's own sections (their rows' anchors come with their content).
+    user(
+        UserSection::SafetyNumbers,
+        "settingsRedesign.nav.safetyNumbers",
+        &["verify", "verification", "compare", "contacts", "people"],
+        &[],
+    ),
+    user(
+        UserSection::About,
+        "settingsRedesign.nav.about",
+        &["version", "update", "updates", "start at login", "release"],
+        &[],
+    ),
     user(
         UserSection::Diagnostics,
         "workspace.diagnostics",
@@ -344,20 +348,16 @@ static REGISTRY: &[Entry] = &[
         &["category", "text", "voice", "order", "permissions"],
         &[],
     ),
-    server(
-        ServerSection::Gifs,
-        "workspace.group.server",
-        "workspace.gifs",
-        Need::ManageCommunity,
-        &["giphy", "provider", "key", "rating"],
-        &[],
-    ),
+    // Emoji & GIFs (the settings redesign): the words of Emoji and of GIFs, the section it took in.
     server(
         ServerSection::Emoji,
         "workspace.group.server",
-        "emoji.section",
+        "settingsRedesign.nav.emojiGifs",
         Need::ManageCommunity,
-        &["emoji", "custom", "reaction", "upload", "animated"],
+        &[
+            "emoji", "custom", "reaction", "upload", "animated", "gifs", "giphy", "provider",
+            "key", "rating",
+        ],
         &[],
     ),
     server(
@@ -406,20 +406,23 @@ static REGISTRY: &[Entry] = &[
         ],
         &[],
     ),
+    // New members (the settings redesign): the words of Welcome messages and of Join roles, the sections it took in. It
+    // is Manage server's; its join-role group's own need (Manage roles too) comes with the group's anchor.
     server(
-        ServerSection::Welcome,
+        ServerSection::NewMembers,
         "workspace.group.automation",
-        "workspace.welcome",
+        "settingsRedesign.nav.newMembers",
         Need::ManageCommunity,
-        &["greeting", "destination", "preview", "join message"],
-        &[],
-    ),
-    server(
-        ServerSection::JoinRoles,
-        "workspace.group.automation",
-        "workspace.joinRoles",
-        Need::JoinRoles,
-        &["automatic", "new member", "join role"],
+        &[
+            "welcome",
+            "greeting",
+            "destination",
+            "preview",
+            "join message",
+            "automatic",
+            "new member",
+            "join role",
+        ],
         &[],
     ),
     server(
@@ -579,14 +582,31 @@ mod tests {
         );
     }
 
-    /// Part C wave 2: "sync" finds the Sync section first ("You / Sync"), as does what it keeps the same everywhere.
+    /// Part C wave 2: "sync" finds Sync first, as does what it keeps the same everywhere; since the settings redesign Sync
+    /// is part of Devices & sync ("You / Devices & sync").
     #[test]
     fn sync_finds_the_sync_section() {
         let found = search(false, "sync", &Access::default());
-        assert_eq!(found[0].breadcrumb, "You / Sync");
-        assert_eq!(found[0].section, Section::User(UserSection::Sync));
+        assert_eq!(found[0].breadcrumb, "You / Devices & sync");
+        assert_eq!(found[0].section, Section::User(UserSection::Devices));
         let found = search(false, "read positions", &Access::default());
-        assert_eq!(found[0].section, Section::User(UserSection::Sync));
+        assert_eq!(found[0].section, Section::User(UserSection::Devices));
+    }
+
+    /// The settings redesign: the merged sections are found by the words of the sections they took in, under the access
+    /// the section needs.
+    #[test]
+    fn merged_sections_keep_their_words() {
+        let gifs = search(true, "giphy", &everything());
+        assert_eq!(gifs[0].section, Section::Server(ServerSection::Emoji));
+        let join = search(true, "join role", &everything());
+        assert_eq!(join[0].section, Section::Server(ServerSection::NewMembers));
+        let member = Access {
+            loaded: true,
+            ..Access::default()
+        };
+        assert!(search(true, "giphy", &member).is_empty());
+        assert!(search(true, "greeting", &member).is_empty());
     }
 
     #[test]

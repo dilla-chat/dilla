@@ -36,43 +36,80 @@ macro_rules! sections {
 }
 
 sections!(
-    /// settings/registry.ts `SettingsSection` (scope `user`).
+    /// settings/registry.ts `SettingsSection` (scope `user`), in the settings redesign's nav order (design §2). Sync is
+    /// part of Devices & sync since the redesign; its old id is an alias ([`UserSection::resolve`]).
     UserSection {
         Profile = "profile",
         Signin = "signin",
         Devices = "devices",
-        // Part C wave 2 (account sync): the desktop's own; the retired web client has no Sync section.
-        Sync = "sync",
         Notifications = "notifications",
         Voice = "voice",
         Keyboard = "keyboard",
         Appearance = "appearance",
         Privacy = "privacy",
+        // The settings redesign: the desktop's own; the retired web client has neither.
+        SafetyNumbers = "safetyNumbers",
+        About = "about",
         Diagnostics = "diagnostics",
     }
 );
 
 sections!(
-    /// settings/registry.ts `ServerSettingsSection` (scope `server`).
+    /// settings/registry.ts `ServerSettingsSection` (scope `server`), in the settings redesign's nav order (design §2).
+    /// GIFs is part of Emoji & GIFs, Welcome and Join roles of New members; their old ids are aliases
+    /// ([`ServerSection::resolve`]).
     ServerSection {
         Overview = "overview",
         Channels = "channels",
-        Gifs = "gifs",
         // Wire 10 (emoji batch): the desktop's own; the retired web client has no Emoji section.
         Emoji = "emoji",
         Members = "members",
         Roles = "roles",
-        Invites = "invites",
         SelfRoles = "selfRoles",
+        Invites = "invites",
         Bot = "bot",
-        Welcome = "welcome",
-        JoinRoles = "joinRoles",
         Music = "music",
-        ModerationLog = "moderationLog",
+        // The settings redesign: the desktop's own (Welcome messages and Join roles in one section).
+        NewMembers = "newMembers",
         Bans = "bans",
+        ModerationLog = "moderationLog",
         Danger = "danger",
     }
 );
+
+/// Ruling R6 (settings redesign): the ids of the sections merged into another, with the section that took each in and
+/// the anchor of its group there. Saved links and old routes open the merged section at that group.
+const USER_ALIASES: &[(&str, UserSection, &str)] = &[("sync", UserSection::Devices, "sync")];
+const SERVER_ALIASES: &[(&str, ServerSection, &str)] = &[
+    ("gifs", ServerSection::Emoji, "gifs"),
+    ("welcome", ServerSection::NewMembers, "welcome"),
+    ("joinRoles", ServerSection::NewMembers, "join-role"),
+];
+
+impl UserSection {
+    /// A path's section id: a section's own (no anchor), or an old id merged into one (with the anchor of its group
+    /// there, ruling R6).
+    pub fn resolve(id: &str) -> Option<(Self, Option<&'static str>)> {
+        Self::from_id(id).map(|s| (s, None)).or_else(|| {
+            USER_ALIASES
+                .iter()
+                .find(|(old, ..)| *old == id)
+                .map(|&(_, s, anchor)| (s, Some(anchor)))
+        })
+    }
+}
+
+impl ServerSection {
+    /// [`UserSection::resolve`] for the server sections.
+    pub fn resolve(id: &str) -> Option<(Self, Option<&'static str>)> {
+        Self::from_id(id).map(|s| (s, None)).or_else(|| {
+            SERVER_ALIASES
+                .iter()
+                .find(|(old, ..)| *old == id)
+                .map(|&(_, s, anchor)| (s, Some(anchor)))
+        })
+    }
+}
 
 /// router.ts `Route`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -157,7 +194,10 @@ impl Route {
                 if let Some(community) = hex32(c) {
                     return Route::ServerSettings {
                         community: CommunityId(community),
-                        section: rest.first().and_then(|s| ServerSection::from_id(s)),
+                        section: rest
+                            .first()
+                            .and_then(|s| ServerSection::resolve(s))
+                            .map(|(s, _)| s),
                     };
                 }
             }
@@ -188,11 +228,27 @@ impl Route {
             ["", "settings"] => return Route::Settings(None),
             // `/settings/<section>`: an unknown section is the settings' first; `/settings/` is no route.
             ["", "settings", section] if !section.is_empty() => {
-                return Route::Settings(UserSection::from_id(section));
+                return Route::Settings(UserSection::resolve(section).map(|(s, _)| s));
             }
             _ => {}
         }
         Route::Root
+    }
+
+    /// [`Route::parse`], with the anchor an old settings id carries (ruling R6: `/settings/sync` is Devices & sync at its
+    /// `sync` group). `None` for every other path, a section's own id included.
+    pub fn parse_with_anchor(path: &str) -> (Route, Option<&'static str>) {
+        let route = Self::parse(path);
+        let bare = path.split('?').next().unwrap_or_default();
+        let last = bare.rsplit('/').next().unwrap_or_default();
+        let anchor = match &route {
+            Route::Settings(Some(_)) => UserSection::resolve(last).and_then(|(_, a)| a),
+            Route::ServerSettings {
+                section: Some(_), ..
+            } => ServerSection::resolve(last).and_then(|(_, a)| a),
+            _ => None,
+        };
+        (route, anchor)
     }
 
     /// router.ts `routePath`.
@@ -399,9 +455,10 @@ mod tests {
                 "/settings/devices".into(),
                 Route::Settings(Some(UserSection::Devices)),
             ),
+            // Ruling R6 (settings redesign): the old Sync id opens Devices & sync.
             (
                 "/settings/sync".into(),
-                Route::Settings(Some(UserSection::Sync)),
+                Route::Settings(Some(UserSection::Devices)),
             ),
             (
                 "/settings/notifications".into(),
@@ -556,7 +613,10 @@ mod tests {
         }
     }
 
-    /// The section ids are exactly settings/registry.ts's, in its order.
+    /// The section ids are settings/registry.ts's, but for the desktop's own changes. Since the settings redesign (plan
+    /// 2026-12-17) the sections follow the redesign's nav order, not the registry's, so the ids are compared as sets; the
+    /// registry ids the redesign merged into another section (`gifs`, `welcome`, `joinRoles`) are `removed` (each still
+    /// parses, as an alias, ruling R6), and the desktop's own sections are `desktop_only`.
     #[test]
     fn sections_match_the_web_registry() {
         let registry = std::fs::read_to_string(
@@ -574,25 +634,48 @@ mod tests {
                 }
             }
         }
-        let ids = |all: Vec<&'static str>| all.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        // The desktop's own sections, which the retired web client never gained.
-        let desktop_only = [UserSection::Sync];
+        let sorted = |mut all: Vec<String>| {
+            all.sort();
+            all
+        };
+        let kept = |registry: Vec<String>, removed: &[&str]| {
+            sorted(
+                registry
+                    .into_iter()
+                    .filter(|id| !removed.contains(&id.as_str()))
+                    .collect(),
+            )
+        };
+        // The registry's user ids are all kept; the desktop's own: Safety numbers and About (the redesign; Sync, the
+        // desktop's own since Part C wave 2, is part of Devices now).
+        let desktop_only = [UserSection::SafetyNumbers, UserSection::About];
         assert_eq!(
-            user,
-            ids(UserSection::ALL
-                .iter()
-                .filter(|s| !desktop_only.contains(s))
-                .map(|s| s.id())
-                .collect())
+            kept(user, &[]),
+            sorted(
+                UserSection::ALL
+                    .iter()
+                    .filter(|s| !desktop_only.contains(s))
+                    .map(|s| s.id().to_owned())
+                    .collect()
+            )
         );
-        let desktop_only_server = [ServerSection::Emoji];
+        // Removed: GIFs (into Emoji & GIFs), Welcome and Join roles (into New members). The desktop's own: Emoji (wire 10)
+        // and New members (the redesign).
+        let removed_server = ["gifs", "welcome", "joinRoles"];
+        for id in removed_server {
+            assert!(server.iter().any(|s| s == id), "{id} is in the registry");
+            assert!(ServerSection::resolve(id).is_some(), "{id} still parses");
+        }
+        let desktop_only_server = [ServerSection::Emoji, ServerSection::NewMembers];
         assert_eq!(
-            server,
-            ids(ServerSection::ALL
-                .iter()
-                .filter(|s| !desktop_only_server.contains(s))
-                .map(|s| s.id())
-                .collect())
+            kept(server, &removed_server),
+            sorted(
+                ServerSection::ALL
+                    .iter()
+                    .filter(|s| !desktop_only_server.contains(s))
+                    .map(|s| s.id().to_owned())
+                    .collect()
+            )
         );
     }
 
