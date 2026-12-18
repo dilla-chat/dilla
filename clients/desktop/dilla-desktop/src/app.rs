@@ -757,13 +757,11 @@ impl AppView {
                 Route::Settings(section) => Some(Dest::Section(SectionId::User(
                     section.unwrap_or(UserSection::Profile),
                 ))),
-                Route::ServerSettings { community, section } => {
-                    let here = view.read(cx).community() == *community;
-                    Some(match section {
-                        Some(s) if here => Dest::Section(SectionId::Server(*s)),
-                        _ => Dest::Server(*community),
-                    })
-                }
+                // The route names its server: another server's section is kept (review finding 4).
+                Route::ServerSettings { community, section } => Some(match section {
+                    Some(s) => Dest::ServerSection(*community, *s),
+                    None => Dest::Server(*community),
+                }),
                 _ => None,
             };
             if let Some(dest) = dest {
@@ -774,8 +772,9 @@ impl AppView {
         if let Route::ServerSettings { community, section } = route {
             // Over the user settings the route goes through their guard, which hands it on to the app.
             if let Screen::Settings { host, .. } = &self.screen {
+                // The route's own server, not the one the settings were opened over (review finding 4).
                 let dest = match section {
-                    Some(s) => Dest::Section(SectionId::Server(*s)),
+                    Some(s) => Dest::ServerSection(*community, *s),
                     None => Dest::Server(*community),
                 };
                 host.update(cx, |host, cx| host.request(dest, cx));

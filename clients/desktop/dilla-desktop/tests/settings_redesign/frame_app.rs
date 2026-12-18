@@ -519,7 +519,7 @@ fn place(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> (&'static str, O
 /// Review focus 1: in a Profile draft and in an Overview draft, every way out — a nav item, the close button, Escape,
 /// the audience switch and a settings route from the app — opens "Discard unsaved changes?" with "Keep editing" and
 /// "Discard changes". Keep editing leaves the draft, the section and the focus where they were (the field, unless a
-/// pointer click moved it to the control clicked); Discard goes to the destination.
+/// pointer click focused the control it pressed first); Discard goes to the destination.
 #[gpui::test]
 fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
     for host in [Host::You, Host::Server] {
@@ -551,23 +551,16 @@ fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
             click_node(vcx, "Button", "Keep editing");
             assert!(ws.borrow().prompt().is_none(), "{host:?} {way:?}");
             assert_eq!(place(&app, vcx), at, "{host:?} {way:?}: the section stays");
-            let tree = tree_now(vcx);
             assert!(
-                support::says(&tree, " draft") || ws.borrow().flags().is_some(),
+                ws.borrow().flags().is_some_and(|f| f.dirty),
                 "{host:?} {way:?}: the draft stays"
             );
-            let back = focused(vcx);
-            match way {
-                // A key or the app's route never moved the focus: it is back on the field.
-                Way::Escape | Way::Route => {
-                    assert_eq!(back, before, "{host:?} {way:?}: the field keeps the focus")
-                }
-                // A pointer click focused the control it clicked before the prompt opened: the focus goes back there.
-                Way::NavItem | Way::CloseButton | Way::Switch => assert!(
-                    back.is_some(),
-                    "{host:?} {way:?}: the focus is back in the settings, not lost"
-                ),
-            }
+            // Every way, a click on a nav item, the close button or a tab included: the focus is back on the field.
+            assert_eq!(
+                focused(vcx),
+                before,
+                "{host:?} {way:?}: the field has the focus again"
+            );
 
             // Again, and Discard: the destination.
             take_way(&app, vcx, host, way);
@@ -618,13 +611,33 @@ fn draft_bar_shows_unsaved_then_saving_then_saved_then_hides(cx: &mut TestAppCon
     ws.borrow_mut().publish(Flags::default());
     redraw(vcx);
     let tree = tree_now(vcx);
-    assert!(tree.has("Status", "Saved"));
     assert!(!tree.has("Button", "Save"), "Saved has no buttons");
-    let (seq, text) = announced(vcx);
-    assert_eq!(text.as_deref(), Some("Saved"));
-    assert_eq!(seq, before.map(|s| s + 1).or(Some(1)), "said once");
+    // Said once, by one channel (review finding 3): the bar's status is a polite live region that now names "Saved";
+    // nothing else announces it.
+    // (`tree_now` leaves `live` out: read it from the frame's own update.)
+    let saved: Vec<_> = vcx.update(|window, _| {
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.role() == gpui::accesskit::Role::Status && n.label() == Some("Saved")
+            })
+            .map(|(_, n)| n.live())
+            .collect()
+    });
+    assert_eq!(
+        saved,
+        [Some(gpui::accesskit::Live::Polite)],
+        "one Saved status, a polite live region"
+    );
+    assert_eq!(announced(vcx).0, before, "no second announcement");
     redraw(vcx);
-    assert_eq!(announced(vcx).0, seq, "a later frame says nothing again");
+    assert_eq!(
+        announced(vcx).0,
+        before,
+        "a later frame says nothing either"
+    );
 
     vcx.executor()
         .advance_clock(dilla_desktop_ui::components::settings::states::SAVED_SHOWN);
@@ -834,6 +847,107 @@ fn losing_access_moves_on_with_one_banner(cx: &mut TestAppContext) {
         view.read_with(vcx, |v, _| v.active()),
         Some(ServerSection::Danger)
     );
+}
+
+/// Review finding 2: settings opened from the server menu or the switch request no section; the one on show (Overview)
+/// is lost when Manage server is revoked. That is said as a requested loss is: the banner once, the sentence once, the
+/// draft gone without a prompt.
+#[gpui::test]
+fn losing_an_unrequested_section_is_said_too(cx: &mut TestAppContext) {
+    let moderator = CommunityAccess {
+        loaded: true,
+        manage_roles: true,
+        manage_community: true,
+        ..CommunityAccess::default()
+    };
+    let demoted = CommunityAccess {
+        manage_community: false,
+        ..moderator.clone()
+    };
+    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, None, server_with(moderator));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Overview)
+    );
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    // Overview's own draft: its name, typed.
+    type_into(vcx, t("admin.overview.name"), " draft");
+    redraw(vcx);
+    assert!(
+        ws.borrow().flags().is_some_and(|f| f.dirty),
+        "a dirty draft on Overview"
+    );
+    let sentence = t("settingsRedesign.access.changed");
+    let (before, _) = announced(vcx);
+
+    view.update(vcx, |v, cx| {
+        v.set_state(Arc::new(server_with(demoted.clone())), cx)
+    });
+    vcx.run_until_parked();
+    redraw(vcx);
+    let active = view.read_with(vcx, |v, _| v.active());
+    assert!(
+        active.is_some_and(|s| s != ServerSection::Overview),
+        "moved on: {active:?}"
+    );
+    let banners = tree_now(vcx)
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Status" && n.name() == Some(sentence))
+        .count();
+    assert_eq!(banners, 1, "one banner");
+    let (seq, text) = announced(vcx);
+    assert_eq!(text.as_deref(), Some(sentence));
+    assert_eq!(seq, before.map(|s| s + 1).or(Some(1)), "said exactly once");
+    assert!(ws.borrow().footer().is_none(), "the draft is gone");
+    assert!(ws.borrow().prompt().is_none(), "no prompt");
+    assert!(
+        ws.borrow().flags().is_none_or(|f| !f.dirty),
+        "nothing dirty is held"
+    );
+
+    view.update(vcx, |v, cx| {
+        v.set_state(Arc::new(server_with(demoted.clone())), cx)
+    });
+    redraw(vcx);
+    assert_eq!(announced(vcx).0, seq, "the same access says nothing again");
+}
+
+// ---- routes ----
+
+/// Review finding 4: a route to a server's section names its server. Over the person's own settings (opened over
+/// Midgard Crew) and over Midgard Crew's settings, a route to another server's Channels opens that server's settings
+/// on Channels: not Midgard Crew's, and not that server's first section.
+#[gpui::test]
+fn a_route_to_another_servers_section_keeps_its_server_and_section(cx: &mut TestAppContext) {
+    const OTHER: CommunityId = CommunityId([0x42; 16]);
+    let route = Route::ServerSettings {
+        community: OTHER,
+        section: Some(ServerSection::Channels),
+    };
+    for over in [Host::You, Host::Server] {
+        let (app, vcx) = shell_app(cx);
+        match over {
+            Host::You => ctrl_comma(vcx),
+            Host::Server => {
+                click_selector(vcx, "server-settings-open");
+                click_selector(vcx, "menu-item-settings");
+                assert_ne!(
+                    server_view(&app, vcx).read_with(vcx, |v, _| v.community()),
+                    OTHER
+                );
+            }
+        }
+        app.update_in(vcx, |a, window, cx| a.open_route(&route, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(screen(&app, vcx), "server-settings", "{over:?}");
+        let view = server_view(&app, vcx);
+        assert_eq!(
+            view.read_with(vcx, |v, _| (v.community(), v.requested())),
+            (OTHER, Some(ServerSection::Channels)),
+            "{over:?}: that server, on that section"
+        );
+    }
 }
 
 // ---- call bar and identity ----

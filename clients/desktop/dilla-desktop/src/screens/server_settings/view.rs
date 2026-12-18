@@ -180,6 +180,7 @@ pub struct ServerSettingsView {
     /// The access-changed info banner at the top of the first allowed section, until the next navigation.
     access_banner: bool,
     saved: SavedFlash,
+    pointer: host::FocusMemory,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -277,6 +278,7 @@ impl ServerSettingsView {
             pending_announce: false,
             access_banner: false,
             saved: SavedFlash::default(),
+            pointer: host::FocusMemory::default(),
             _subscriptions: vec![subscription],
         }
     }
@@ -296,12 +298,10 @@ impl ServerSettingsView {
     /// says `settingsRedesign.access.changed` once, politely (ruling F8).
     fn follow_access(&mut self, cx: &mut Context<Self>) {
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
-        let change = access_change(
-            self.last_active,
-            self.requested,
-            self.announced_loss,
-            &access,
-        );
+        // Settings opened from the server menu or the switch requested no section: the one on show is what the person
+        // is in, and losing it is said as loudly as losing a requested one (review finding 2).
+        let open = self.requested.or(self.last_active);
+        let change = access_change(self.last_active, open, self.announced_loss, &access);
         if change.clear {
             let mut ws = self.workspace.borrow_mut();
             ws.clear();
@@ -311,17 +311,14 @@ impl ServerSettingsView {
         }
         if change.announce {
             if access.loaded {
-                self.announced_loss = self.requested;
+                self.announced_loss = open;
                 // The person is moved on, not shown a fallback: access given back later changes nothing here.
                 self.requested = model::active_of(None, &access);
                 self.access_banner = true;
             }
             self.pending_announce = true;
             cx.notify();
-        } else if self
-            .requested
-            .is_none_or(|r| model::active_of(Some(r), &access) == Some(r))
-        {
+        } else if open.is_none_or(|r| model::active_of(Some(r), &access) == Some(r)) {
             self.announced_loss = None;
         }
         self.last_active = access
@@ -339,6 +336,11 @@ impl ServerSettingsView {
     pub fn active(&self) -> Option<ServerSection> {
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
         model::active_of(self.requested, &access)
+    }
+
+    /// The section asked for (a route's, or a nav item's), before the access says whether it shows.
+    pub fn requested(&self) -> Option<ServerSection> {
+        self.requested
     }
 
     /// Close, as the frame's close button and Escape ask it (an unsaved draft asks first).
@@ -368,6 +370,14 @@ impl ServerSettingsView {
             Nav::Go(to) => self.go(to, cx),
             Nav::Prompt => cx.notify(),
         }
+    }
+
+    /// A way out the frame offers (nav, switch, close, call bar): `request`, and when the prompt holds it, the focus the
+    /// click took goes back to where the person was editing (`host::FocusMemory`).
+    fn ask(&mut self, to: Dest, window: &mut Window, cx: &mut Context<Self>) {
+        self.request(to, cx);
+        let held = self.workspace.borrow().prompt().is_some();
+        self.pointer.answered(held, window, cx);
     }
 
     /// Discard changes (the prompt's confirm): the draft resets and the oldest waiting way out goes through.
@@ -413,6 +423,17 @@ impl ServerSettingsView {
                     section: None,
                 }));
             }
+            Dest::ServerSection(community, section) if community == self.community => {
+                self.let_go();
+                self.requested = Some(section);
+            }
+            Dest::ServerSection(community, section) => {
+                self.let_go();
+                cx.emit(SettingsEvent::Navigate(Route::ServerSettings {
+                    community,
+                    section: Some(section),
+                }));
+            }
             Dest::Call => {
                 if let Some(route) = crate::screens::voice::call_route(&self.state) {
                     self.let_go();
@@ -441,19 +462,18 @@ impl ServerSettingsView {
             active_id,
         )
         .label(t("settings.nav.label"))
-        .on_select(move |id: &str, _window: &mut Window, app: &mut App| {
+        .on_select(move |id: &str, window: &mut Window, app: &mut App| {
             if let Some(to) = host::section_of(id) {
-                let _ = view.update(app, |this, cx| this.request(Dest::Section(to), cx));
+                let _ = view.update(app, |this, cx| this.ask(Dest::Section(to), window, cx));
             }
         })
         .into_any_element()
     }
 
-    fn draft_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draft_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let saved = {
             let ws = self.workspace.borrow();
-            self.saved
-                .follow(&ws, |v: &mut Self| &mut v.saved, window, cx)
+            self.saved.follow(&ws, |v: &mut Self| &mut v.saved, cx)
         };
         let (state, not_saved_yet) = {
             let ws = self.workspace.borrow();
@@ -655,7 +675,7 @@ impl Render for ServerSettingsView {
 
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
         let nav = self.nav(active, cx);
-        let draft = self.draft_bar(window, cx);
+        let draft = self.draft_bar(cx);
         let view = cx.entity().downgrade();
         let (close_view, switch_view, call_view) = (view.clone(), view.clone(), view);
         let server = host::server_name(&self.state, self.community);
@@ -673,17 +693,18 @@ impl Render for ServerSettingsView {
             .audience(host::audience_switch(
                 server,
                 Audience::Server,
-                move |a, _window, app| {
-                    let _ = switch_view.update(app, |this, cx| this.request(Dest::Audience(a), cx));
+                move |a, window, app| {
+                    let _ =
+                        switch_view.update(app, |this, cx| this.ask(Dest::Audience(a), window, cx));
                 },
             ))
             .nav(nav)
             .wide(active.is_some_and(model::wide))
-            .on_close(move |_window, app| {
-                let _ = close_view.update(app, |this, cx| this.request(Dest::Close, cx));
+            .on_close(move |window, app| {
+                let _ = close_view.update(app, |this, cx| this.ask(Dest::Close, window, cx));
             });
-        if let Some(bar) = host::call_bar(&self.state, move |_window, app| {
-            let _ = call_view.update(app, |this, cx| this.request(Dest::Call, cx));
+        if let Some(bar) = host::call_bar(&self.state, move |window, app| {
+            let _ = call_view.update(app, |this, cx| this.ask(Dest::Call, window, cx));
         }) {
             frame = frame.call_bar(bar);
         }
@@ -743,6 +764,10 @@ impl Render for ServerSettingsView {
             .id("server-settings-root")
             .track_focus(&self.focus)
             .size_full()
+            .child(host::FocusMemory::watch(cx.entity(), |v: &mut Self| {
+                &mut v.pointer
+            }))
+            .capture_key_down(cx.listener(|v, _: &gpui::KeyDownEvent, _, _| v.pointer.key_down()))
             // Tab and Shift+Tab walk the settings as they walk the shell (`crate::screens::bind_keys`).
             .on_action(|_: &crate::screens::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &crate::screens::FocusPrevious, window, cx| window.focus_prev(cx))

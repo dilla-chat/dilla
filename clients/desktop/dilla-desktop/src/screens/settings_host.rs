@@ -52,6 +52,8 @@ pub enum Dest {
     Close,
     /// That server's settings, on its first allowed section.
     Server(CommunityId),
+    /// That server's settings, on this section (a route from the app names its server).
+    ServerSection(CommunityId, ServerSection),
     /// Out of the settings, to this device's call (`screens::voice::call_route`).
     Call,
     /// The audience switch: the other host, on its audience's first allowed section.
@@ -60,6 +62,59 @@ pub enum Dest {
 
 /// The guard of the open settings host, as the sections see it.
 pub type SettingsWorkspace = Rc<RefCell<Workspace<Dest>>>;
+
+/// Where Keep editing hands the focus back (review focus 1). A key or the app's route leaves the focus where it was, and
+/// the prompt gives it back itself when it closes. A pointer click moves the focus to what it pressed (a nav item, the
+/// close button, a tab) before its handler asks to leave, so a host remembers what had the focus when the pointer went
+/// down and, when the request opens the prompt, focuses that again at once: the prompt then opens over the field the
+/// person was typing in, and Keep editing hands the focus back to it.
+#[derive(Default)]
+pub struct FocusMemory {
+    /// What had the focus when the pointer last went down; a key press forgets it (that way out moved nothing).
+    pressed: Option<gpui::FocusHandle>,
+}
+
+impl FocusMemory {
+    /// A window-level watch of pointer presses for `host`'s memory (`get` finds it), as a `canvas` for the host's root to
+    /// add. Window-level, not the root's `capture_any_mouse_down`: the frame occludes the root, whose hitbox is then never
+    /// hovered.
+    pub fn watch<V: 'static>(
+        host: gpui::Entity<V>,
+        get: fn(&mut V) -> &mut FocusMemory,
+    ) -> impl IntoElement {
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let host = host.clone();
+                window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let focused = window.focused(cx);
+                        host.update(cx, |h, _| get(h).pressed = focused);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
+    }
+
+    /// A key went down: no press is in progress.
+    pub fn key_down(&mut self) {
+        self.pressed = None;
+    }
+
+    /// A request from the frame was answered: when the prompt holds it, the focus goes back to what the press took it
+    /// from, before the prompt opens and remembers its opener.
+    pub fn answered(&mut self, prompt_open: bool, window: &mut Window, cx: &mut App) {
+        if let Some(handle) = self.pressed.take()
+            && prompt_open
+        {
+            window.focus(&handle, cx);
+        }
+    }
+}
 
 /// What the host asks of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,13 +372,14 @@ pub struct SavedFlash {
 }
 
 impl SavedFlash {
-    /// Follows the guard each frame: a save that landed with nothing left to save shows "Saved" for [`SAVED_SHOWN`] and
-    /// says it once; an edit after it hides it. `get` finds this flash in the host, for the timer that ends it.
+    /// Follows the guard each frame: a save that landed with nothing left to save shows "Saved" for [`SAVED_SHOWN`]; an
+    /// edit after it hides it. `get` finds this flash in the host, for the timer that ends it. Nothing is announced here:
+    /// the draft bar's status is a polite live region, and its change to "Saved" is the one time a reader says it
+    /// (review finding 3).
     pub fn follow<V: 'static>(
         &mut self,
         ws: &Workspace<Dest>,
         get: fn(&mut V) -> &mut SavedFlash,
-        window: &mut Window,
         cx: &mut Context<V>,
     ) -> bool {
         if ws.footer().is_some() {
@@ -335,7 +391,6 @@ impl SavedFlash {
         {
             self.seen = Some(at);
             self.showing = true;
-            dilla_desktop_ui::a11y::announce(t("settingsRedesign.draft.saved"), window, cx);
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SAVED_SHOWN).await;
                 let _ = this.update(cx, |host, cx| {
@@ -403,6 +458,7 @@ pub struct UserSettingsHost {
     /// The server the settings were opened over, if any: the switch's other audience.
     opened_over: Option<CommunityId>,
     saved: SavedFlash,
+    pointer: FocusMemory,
 }
 
 impl EventEmitter<SettingsEvent> for UserSettingsHost {}
@@ -431,6 +487,7 @@ impl UserSettingsHost {
             handed: None,
             opened_over: None,
             saved: SavedFlash::default(),
+            pointer: FocusMemory::default(),
         }
     }
 
@@ -465,6 +522,14 @@ impl UserSettingsHost {
             Nav::Go(dest) => self.go(dest, cx),
             Nav::Prompt => cx.notify(),
         }
+    }
+
+    /// A way out the frame offers (nav, switch, close, call bar): `request`, and when the prompt holds it, the focus the
+    /// click took goes back to where the person was editing.
+    fn ask(&mut self, dest: Dest, window: &mut Window, cx: &mut Context<Self>) {
+        self.request(dest, cx);
+        let held = self.workspace.borrow().prompt().is_some();
+        self.pointer.answered(held, window, cx);
     }
 
     /// Leaves for another host: the section's draft is let go and the app opens `route`.
@@ -506,6 +571,13 @@ impl UserSettingsHost {
                 Route::ServerSettings {
                     community,
                     section: None,
+                },
+                cx,
+            ),
+            Dest::ServerSection(community, section) => self.leave_for(
+                Route::ServerSettings {
+                    community,
+                    section: Some(section),
                 },
                 cx,
             ),
@@ -557,9 +629,9 @@ impl Render for UserSettingsHost {
             .label(t("settings.nav.label"))
             .on_select({
                 let this = this.clone();
-                move |id, _, cx| {
+                move |id, window, cx| {
                     if let Some(s) = section_of(id) {
-                        this.update(cx, |h, cx| h.request(Dest::Section(s), cx));
+                        this.update(cx, |h, cx| h.ask(Dest::Section(s), window, cx));
                     }
                 }
             });
@@ -577,8 +649,7 @@ impl Render for UserSettingsHost {
 
         let saved = {
             let ws = self.workspace.borrow();
-            self.saved
-                .follow(&ws, |h: &mut Self| &mut h.saved, window, cx)
+            self.saved.follow(&ws, |h: &mut Self| &mut h.saved, cx)
         };
         let (draft, not_saved_yet) = {
             let ws = self.workspace.borrow();
@@ -595,18 +666,18 @@ impl Render for UserSettingsHost {
             .identity(person_identity(&self.ctx.state, window, cx))
             .audience(audience_switch(server, Audience::You, {
                 let this = this.clone();
-                move |a, _, cx| this.update(cx, |h, cx| h.request(Dest::Audience(a), cx))
+                move |a, window, cx| this.update(cx, |h, cx| h.ask(Dest::Audience(a), window, cx))
             }))
             .nav(nav)
             .version_line(version_line())
             .wide(settings_map::wide(SectionId::User(section)))
             .on_close({
                 let this = this.clone();
-                move |_, cx| this.update(cx, |h, cx| h.request(Dest::Close, cx))
+                move |window, cx| this.update(cx, |h, cx| h.ask(Dest::Close, window, cx))
             });
         if let Some(bar) = call_bar(&self.ctx.state, {
             let this = this.clone();
-            move |_, cx| this.update(cx, |h, cx| h.request(Dest::Call, cx))
+            move |window, cx| this.update(cx, |h, cx| h.ask(Dest::Call, window, cx))
         }) {
             frame = frame.call_bar(bar);
         }
@@ -649,6 +720,10 @@ impl Render for UserSettingsHost {
             .id("user-settings-host")
             .track_focus(&self.focus)
             .size_full()
+            .child(FocusMemory::watch(cx.entity(), |h: &mut Self| {
+                &mut h.pointer
+            }))
+            .capture_key_down(cx.listener(|h, _: &gpui::KeyDownEvent, _, _| h.pointer.key_down()))
             // Tab and Shift+Tab walk the settings as they walk the shell (`crate::screens::bind_keys`).
             .on_action(|_: &crate::screens::FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &crate::screens::FocusPrevious, window, cx| window.focus_prev(cx))
