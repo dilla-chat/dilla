@@ -13,7 +13,6 @@ use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
 use dilla_desktop::screens::server_settings::ServerSettingsView;
 use dilla_desktop::screens::server_settings::seam::{AdminCall, TestAdmin};
 use dilla_desktop::strings::t;
-use dilla_desktop_ui::components::confirm_dialog::Tone;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use crate::frame_app::{
@@ -251,24 +250,98 @@ fn invites_active_heading_counts_and_empty_state(cx: &mut TestAppContext) {
     assert_eq!(
         names_of(vcx, "Button")
             .iter()
-            .filter(|n| *n == t("serverSettings.invites.revoke"))
+            .filter(|n| n.starts_with("revoke the link by Viewer"))
             .count(),
-        2
+        2,
+        "each Revoke is named for its link"
     );
+}
+
+/// Each link is a standard row: the masked link, one hint line ("3 of 10 uses · expires in 6 days · made by Ada"),
+/// Revoke at its right, named for the link.
+#[gpui::test]
+fn invite_rows_say_uses_expiry_and_maker(cx: &mut TestAppContext) {
+    // The test views' fixed clock.
+    let now = 1_800_000_000;
+    let limited = Invite {
+        created_by: Some(ADA),
+        expires: now + 6 * 86_400 + 60,
+        ..invite(1)
+    };
+    let open_ended = Invite {
+        max_uses: 0,
+        uses: 4,
+        ..invite(2)
+    };
+    let (_view, vcx, _test) = open(
+        cx,
+        ServerSection::Invites,
+        midgard(true, vec![limited, open_ended]),
+    );
+    assert!(described(
+        vcx,
+        "3 of 10 uses · expires in 6 days · made by Ada"
+    ));
+    assert!(described(
+        vcx,
+        "4 uses, no limit · never expires · made by Viewer"
+    ));
+    let tree = tree_now(vcx);
+    assert!(tree.has("Button", "revoke the link by Ada that expires in 6 days"));
+    assert!(tree.has("Button", "revoke the link by Viewer that expires never"));
+    // A standard row, not Tight: taller than 46.
+    let row = tree
+        .find("Button", "revoke the link by Ada that expires in 6 days")
+        .and_then(|b| {
+            tree.ancestors(b.id)
+                .into_iter()
+                .find(|a| a.bounds.is_some_and(|r| r[2] > 300.0))
+                .and_then(|a| a.bounds)
+        })
+        .expect("the row");
+    assert!(row[3] >= 57.5, "a standard row: {row:?}");
+}
+
+/// While the members (who made each link) or the links are unread, the group shows a skeleton, not "— 0" over the empty
+/// state.
+#[gpui::test]
+fn invites_wait_for_members_and_links(cx: &mut TestAppContext) {
+    let mut unread_members = midgard(true, vec![invite(1)]);
+    unread_members.members.remove(&COMMUNITY);
+    let mut unread_links = midgard(true, Vec::new());
+    unread_links.server_admin.invites.remove(&COMMUNITY);
+    for state in [unread_members, unread_links] {
+        let (_view, vcx, _test) = open(cx, ServerSection::Invites, state);
+        let tree = tree_now(vcx);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|n| n.name().is_some_and(|l| l.starts_with("Active links —")))
+        );
+        assert!(!says(&tree, t("settingsRedesign.invites.empty")));
+        assert!(described(vcx, t("settingsRedesign.state.loading.invites")));
+        assert!(says(
+            &tree_now(vcx),
+            t("settingsRedesign.invites.group.active")
+        ));
+    }
 }
 
 /// README §7: Revoke asks first. The confirm is danger, its focus starts on Cancel, its copy is the new one; Cancel
 /// sends nothing and Revoke sends the revoke.
 #[gpui::test]
 fn revoke_asks_first_danger_with_focus_on_cancel(cx: &mut TestAppContext) {
-    assert_eq!(
-        dilla_desktop::screens::server_settings::body::REVOKE_TONE,
-        Tone::Danger
-    );
     let (_view, vcx, test) = open(cx, ServerSection::Invites, midgard(true, vec![invite(1)]));
-    click_node(vcx, "Button", t("serverSettings.invites.revoke"));
+    let revoke = "revoke the link by Viewer that expires never";
+    click_node(vcx, "Button", revoke);
     redraw(vcx);
     assert!(test.calls.borrow().is_empty(), "nothing sent yet");
+    assert!(
+        vcx.debug_bounds("confirm-tone-revoke-dialog-danger")
+            .is_some(),
+        "the confirm is danger"
+    );
     let tree = tree_now(vcx);
     assert!(says(&tree, "Revoke this invite link?"));
     assert_eq!(
@@ -281,7 +354,7 @@ fn revoke_asks_first_danger_with_focus_on_cancel(cx: &mut TestAppContext) {
     assert!(test.calls.borrow().is_empty(), "Cancel sends nothing");
     assert!(!says(&tree_now(vcx), "Revoke this invite link?"));
 
-    click_node(vcx, "Button", t("serverSettings.invites.revoke"));
+    click_node(vcx, "Button", revoke);
     redraw(vcx);
     assert!(
         says(&tree_now(vcx), "Revoke this invite link?"),
@@ -313,6 +386,20 @@ fn owner_sees_ownership_danger_zone(cx: &mut TestAppContext) {
     assert!(tree.has("Button", "Hand over"));
     assert!(tree.has("Button", "Delete server"));
     assert!(!tree.has("Button", "Leave server"));
+}
+
+/// With nobody else in the server, Hand over is shown but off, with its reason.
+#[gpui::test]
+fn hand_over_is_off_with_its_reason_when_alone(cx: &mut TestAppContext) {
+    let mut alone = midgard(true, Vec::new());
+    alone.members.insert(COMMUNITY, vec![member(ME, "Viewer")]);
+    let (_view, vcx, _test) = open(cx, ServerSection::Danger, alone);
+    let tree = tree_now(vcx);
+    let hand = tree
+        .find("Button", "Hand over")
+        .expect("Hand over is shown");
+    assert!(hand.disabled, "and off");
+    assert!(described(vcx, t("admin.transfer.none")));
 }
 
 /// Everyone else's Leave server: a Danger zone with "Leave {server}" and its button.
@@ -356,12 +443,33 @@ fn leave_and_delete_keep_today_confirms(cx: &mut TestAppContext) {
     click_node(vcx, "Button", "Delete server");
     redraw(vcx);
     assert!(says(&tree_now(vcx), "Delete Midgard?"));
+    assert!(
+        vcx.debug_bounds("confirm-tone-delete-server-dialog-danger")
+            .is_some()
+    );
     click_in_dialog(vcx, "Button", t("admin.delete.confirm"));
     assert!(
         test.calls.borrow().is_empty(),
         "no name typed, nothing sent"
     );
-    // The field has the focus as the confirm opens (README §7 rule 3).
+    // The field has the focus as the confirm opens (README §7 rule 3). A wrong name keeps the confirm off.
+    vcx.simulate_input("Midgrad");
+    vcx.run_until_parked();
+    let confirm_off = |vcx: &mut VisualTestContext| {
+        let tree = tree_now(vcx);
+        tree.nodes
+            .iter()
+            .rev()
+            .find(|n| n.role == "Button" && n.name() == Some(t("admin.delete.confirm")))
+            .expect("the confirm")
+            .disabled
+    };
+    assert!(confirm_off(vcx), "a wrong name keeps confirm off");
+    click_in_dialog(vcx, "Button", t("admin.delete.confirm"));
+    assert!(test.calls.borrow().is_empty(), "a wrong name sends nothing");
+    for _ in 0.."Midgrad".len() {
+        press(vcx, "backspace");
+    }
     vcx.simulate_input("Midgard");
     vcx.run_until_parked();
     click_in_dialog(vcx, "Button", t("admin.delete.confirm"));
@@ -372,6 +480,10 @@ fn leave_and_delete_keep_today_confirms(cx: &mut TestAppContext) {
     click_node(vcx, "Button", "Hand over");
     redraw(vcx);
     assert!(says(&tree_now(vcx), "Hand Midgard to another member"));
+    assert!(
+        vcx.debug_bounds("confirm-tone-transfer-dialog-danger")
+            .is_some()
+    );
     vcx.simulate_input("Midgard");
     vcx.run_until_parked();
     click_in_dialog(vcx, "Button", t("admin.transfer.confirm"));
@@ -382,6 +494,10 @@ fn leave_and_delete_keep_today_confirms(cx: &mut TestAppContext) {
     click_node(vcx, "Button", "Leave server");
     redraw(vcx);
     assert!(says(&tree_now(vcx), "Leave Midgard?"));
+    assert!(
+        vcx.debug_bounds("confirm-tone-leave-dialog-danger")
+            .is_some()
+    );
     assert!(test.calls.borrow().is_empty());
     click_in_dialog(vcx, "Button", t("admin.leave.confirm"));
     redraw(vcx);
@@ -418,11 +534,12 @@ fn overview_invites_a11y_lint_clean(cx: &mut TestAppContext) {
     }
     assert_eq!(walk.len(), 3);
     assert_eq!(walk[0], "1 day");
+    assert_eq!(walk[1], "10", "then the chosen use limit");
     assert_eq!(walk[2], t("serverSettings.invites.make"));
     press(vcx, "tab");
     assert_eq!(
         focused(vcx).map(|(_, n)| n).as_deref(),
-        Some(t("serverSettings.invites.revoke"))
+        Some("revoke the link by Viewer that expires never")
     );
 
     for owner in [true, false] {

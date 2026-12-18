@@ -272,31 +272,52 @@ pub fn category_slots(categories: &[&Channel], c: &Channel) -> (bool, bool) {
 /// 6½ days are left, instead of turning to "in 6 days" a second after it was made. A count that rounds up to the next unit
 /// is said in that unit (23 h 40 min is "in 1 day"), so the text never goes back up as time passes.
 pub fn in_time(expires: u64, now: u64) -> String {
+    match left_of(expires, now) {
+        Left::Minutes(m) => tf(
+            "serverSettings.invites.in.minutes",
+            &[("n", &m.to_string())],
+        ),
+        Left::Hours(1) => t("serverSettings.invites.in.hour").to_owned(),
+        Left::Hours(h) => tf("serverSettings.invites.in.hours", &[("n", &h.to_string())]),
+        Left::Days(1) => t("serverSettings.invites.in.day").to_owned(),
+        Left::Days(d) => tf("serverSettings.invites.in.days", &[("n", &d.to_string())]),
+    }
+}
+
+/// The time left as [`in_time`] rounds it, without its "in": "6 days", "3 hours", "12 minutes" (an invite row's
+/// "expires in {when}"). The words are the app's existing duration labels.
+pub fn time_left(expires: u64, now: u64) -> String {
+    match left_of(expires, now) {
+        Left::Minutes(m) => tf("admin.afk.minutes", &[("n", &m.to_string())]),
+        Left::Hours(1) => t("poll.hour").to_owned(),
+        Left::Hours(h) => tf("poll.hours", &[("count", &h.to_string())]),
+        Left::Days(1) => t("serverSettings.invites.ttl.day").to_owned(),
+        Left::Days(d) => tf("poll.days", &[("count", &d.to_string())]),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    Minutes(u64),
+    Hours(u64),
+    Days(u64),
+}
+
+fn left_of(expires: u64, now: u64) -> Left {
     let left = expires.saturating_sub(now);
     let rounded = |unit: u64| (left + unit / 2) / unit;
-    let (days, hours) = if left >= 86_400 {
-        (rounded(86_400), 0)
+    if left >= 86_400 {
+        Left::Days(rounded(86_400))
     } else if left >= 3600 {
         match rounded(3600) {
-            24 => (1, 0),
-            h => (0, h),
+            24 => Left::Days(1),
+            h => Left::Hours(h),
         }
     } else {
         match rounded(60).max(1) {
-            60 => (0, 1),
-            m => {
-                return tf(
-                    "serverSettings.invites.in.minutes",
-                    &[("n", &m.to_string())],
-                );
-            }
+            60 => Left::Hours(1),
+            m => Left::Minutes(m),
         }
-    };
-    match (days, hours) {
-        (1, _) => t("serverSettings.invites.in.day").to_owned(),
-        (0, 1) => t("serverSettings.invites.in.hour").to_owned(),
-        (0, h) => tf("serverSettings.invites.in.hours", &[("n", &h.to_string())]),
-        (d, _) => tf("serverSettings.invites.in.days", &[("n", &d.to_string())]),
     }
 }
 
@@ -374,14 +395,33 @@ pub fn made_note(max_uses: u64, ttl_seconds: u64) -> String {
     )
 }
 
-/// One live link's texts: the masked code, the uses and the expiry.
+/// One live link's texts: the masked code, its one hint line ("3 of 10 uses · expires in 6 days · made by Ada") and
+/// its Revoke button's accessible name.
 pub struct InviteTexts {
     pub code: String,
-    pub uses: String,
-    pub expires: String,
+    pub meta: String,
+    pub revoke: String,
 }
 
-pub fn invite_texts(invite: &Invite, host: &str, now: u64) -> InviteTexts {
+/// `maker` is the name of who made the link, as the members list names them.
+pub fn invite_texts(invite: &Invite, host: &str, now: u64, maker: &str) -> InviteTexts {
+    let used = invite.uses.to_string();
+    let uses = if invite.max_uses == 0 {
+        tf("settingsRedesign.invites.usesUnlimited", &[("used", &used)])
+    } else {
+        tf(
+            "settingsRedesign.invites.usesOf",
+            &[("used", &used), ("max", &invite.max_uses.to_string())],
+        )
+    };
+    let expires = if invite.expires == 0 {
+        t("settingsRedesign.invites.neverExpires").to_owned()
+    } else {
+        tf(
+            "settingsRedesign.invites.expiresIn",
+            &[("when", &time_left(invite.expires, now))],
+        )
+    };
     let date = if invite.expires == 0 {
         t("serverSettings.invites.ttl.never").to_owned()
     } else {
@@ -389,25 +429,14 @@ pub fn invite_texts(invite: &Invite, host: &str, now: u64) -> InviteTexts {
     };
     InviteTexts {
         code: tf("serverSettings.invites.code", &[("host", host)]),
-        uses: tf(
-            "serverSettings.invites.uses.row",
-            &[
-                ("used", &invite.uses.to_string()),
-                (
-                    "max",
-                    &if invite.max_uses == 0 {
-                        t("serverSettings.invites.uses.unlimited").to_owned()
-                    } else {
-                        invite.max_uses.to_string()
-                    },
-                ),
-            ],
+        meta: tf(
+            "settingsRedesign.invites.meta",
+            &[("uses", &uses), ("expires", &expires), ("name", maker)],
         ),
-        expires: if invite.expires == 0 {
-            t("serverSettings.invites.expires.never").to_owned()
-        } else {
-            tf("serverSettings.invites.expires.row", &[("date", &date)])
-        },
+        revoke: tf(
+            "admin.invites.revokeLabel",
+            &[("name", maker), ("date", &date)],
+        ),
     }
 }
 
@@ -718,6 +747,10 @@ mod tests {
         assert_eq!(in_time(1000 + 3600, 1000), "in 1 hour");
         assert_eq!(in_time(1000 + 3 * 3600, 1000), "in 3 hours");
         assert_eq!(in_time(1000 + 12 * 60, 1000), "in 12 minutes");
+        assert_eq!(time_left(1000 + 6 * 86_400, 1000), "6 days");
+        assert_eq!(time_left(1000 + 86_400, 1000), "1 day");
+        assert_eq!(time_left(1000 + 3 * 3600, 1000), "3 hours");
+        assert_eq!(time_left(1000 + 12 * 60, 1000), "12 minutes");
     }
 
     #[test]
@@ -789,17 +822,17 @@ mod tests {
             created: 0,
             expires: 1000 + 2 * 86_400,
         };
-        let t = invite_texts(&invite, "d.example", 1000);
+        let t = invite_texts(&invite, "d.example", 1000, "Ada");
         assert_eq!(t.code, "d.example/i/••••");
-        assert_eq!(t.uses, "3 / 10 uses");
-        assert_eq!(t.expires, "expires in 2 days");
+        assert_eq!(t.meta, "3 of 10 uses · expires in 2 days · made by Ada");
+        assert_eq!(t.revoke, "revoke the link by Ada that expires in 2 days");
         let forever = Invite {
             max_uses: 0,
             expires: 0,
             ..invite
         };
-        let t = invite_texts(&forever, "d.example", 1000);
-        assert_eq!(t.uses, "3 / ∞ uses");
-        assert_eq!(t.expires, "expires never");
+        let t = invite_texts(&forever, "d.example", 1000, "Ada");
+        assert_eq!(t.meta, "3 uses, no limit · never expires · made by Ada");
+        assert_eq!(t.revoke, "revoke the link by Ada that expires never");
     }
 }

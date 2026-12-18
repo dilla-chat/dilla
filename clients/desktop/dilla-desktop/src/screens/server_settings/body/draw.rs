@@ -24,7 +24,7 @@ use dilla_desktop_ui::components::server_settings::permission_grid::{
 use dilla_desktop_ui::components::settings::frame::{Section, section_head, section_header};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, Leading, SettingsRow};
-use dilla_desktop_ui::components::settings::states::{CouldNotLoad, EmptyCard};
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, EmptyCard, Skeleton};
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::trailing_slot::TrailingSlot;
@@ -141,9 +141,6 @@ fn slow_label(seconds: u32) -> &'static str {
         _ => "slow.h6",
     })
 }
-
-/// The revoke confirm's tone (README §7: revoking ends the link, so the confirm is `danger`).
-pub const REVOKE_TONE: Tone = Tone::Danger;
 
 /// The inactive timeout's option label, with its unit ("1 min" to "1 hour").
 fn timeout_label(seconds: u64) -> &'static str {
@@ -402,6 +399,7 @@ impl Body {
             t("admin.leave.busy"),
             t("admin.cancel"),
         )
+        .tone(Tone::Danger)
         .open(self.dialogue == Dialogue::Leave)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
@@ -1765,94 +1763,121 @@ impl Body {
             .server_admin
             .invites
             .get(&self.community)
-            .cloned()
-            .unwrap_or_default();
+            .cloned();
         let me = self.state.account.user_id;
         let members = self.state.members.get(&self.community).cloned();
-        // Until the members are read a maker cannot be named, so no row is listed rather than naming one wrongly.
-        let shown: Vec<_> = if members.is_none() {
-            Vec::new()
-        } else {
-            invites
-        };
         let host = if self.state.server_admin.host.is_empty() {
             self.host.clone()
         } else {
             self.state.server_admin.host.clone()
         };
-        let active = SettingsGroup::new(
-            "invites-active",
-            tf(
-                "settingsRedesign.invites.activeCount",
-                &[("n", &shown.len().to_string())],
-            ),
-        )
-        .note(t("settingsRedesign.invites.note"));
         let mut active_block = div().flex().flex_col();
-        if let Some(e) = &self.invite_load_error {
-            active_block =
-                active_block
-                    .child(active)
-                    .child(div().mt(settings::NOTE_TO_CARD).child(CouldNotLoad::new(
-                        "invites-load",
-                        e.clone(),
-                        t("settingsRedesign.state.retry"),
-                        act(cx, |this, window, cx| {
-                            this.load_for(ServerSection::Invites, window, cx)
-                        }),
-                    )));
-        } else if shown.is_empty() {
-            active_block =
-                active_block
-                    .child(active)
-                    .child(div().mt(settings::NOTE_TO_CARD).child(EmptyCard::new(
-                        "invites-empty",
-                        t("settingsRedesign.invites.empty"),
-                    )));
-        } else {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            for invite in shown {
-                let texts = model::invite_texts(&invite, &host, now);
-                let may_revoke = manager || (me.is_some() && invite.created_by == me);
-                let id = invite.id;
-                let mut row = SettingsRow::new(
-                    SharedString::from(format!("invite-row-{}", id.hex())),
-                    texts.code,
-                )
-                .layout(Layout::Tight)
-                .hint(texts.uses)
-                .child(line(
-                    texts.expires,
-                    text::XS,
-                    dilla_desktop_ui::text::root_line_height(text::XS),
-                    color::FG_2,
-                ));
-                if may_revoke {
-                    row = row.child(
-                        Button::new(
-                            SharedString::from(format!("revoke-{}", id.hex())),
-                            t("serverSettings.invites.revoke"),
+        let below = |e: AnyElement| div().mt(settings::NOTE_TO_CARD).child(e);
+        // The heading counts the real list; while the links or the members (who made each link) are unread, the
+        // heading is the plain group name over a skeleton, never "— 0" over "No active links".
+        match (&self.invite_load_error, invites, members) {
+            (Some(_), _, _) => {
+                active_block = active_block
+                    .child(
+                        SettingsGroup::new(
+                            "invites-active",
+                            t("settingsRedesign.invites.group.active"),
                         )
-                        .variant(ButtonVariant::Danger)
-                        .size(ButtonSize::SettingsRow)
-                        .disabled(self.busy_invite.is_some())
-                        .on_click(act_click(cx, move |this, _, cx| this.ask_revoke(id, cx))),
-                    );
-                }
-                // InvitePanel.css:27: each row rises in (`d-invite-up` over `--duration-slow`, `--ease-out`) when it joins
-                // the list.
-                rows.push(
-                    dilla_desktop_ui::motion::invite_up_in(
-                        div().w_full().child(row),
-                        SharedString::from(format!("invite-row-enter-{}", id.hex())),
-                        dilla_desktop_ui::tokens::motion::SLOW,
-                        dilla_desktop_ui::tokens::motion::EASE_OUT,
-                        cx,
+                        .note(t("settingsRedesign.invites.note")),
                     )
-                    .into_any_element(),
-                );
+                    .child(below(
+                        CouldNotLoad::new(
+                            "invites-load",
+                            t("settingsRedesign.state.couldNotLoad.invites"),
+                            t("settingsRedesign.state.retry"),
+                            act(cx, |this, window, cx| {
+                                this.load_for(ServerSection::Invites, window, cx)
+                            }),
+                        )
+                        .into_any_element(),
+                    ));
             }
-            active_block = active_block.child(active.card(rows));
+            (None, Some(invites), Some(members)) => {
+                let active = SettingsGroup::new(
+                    "invites-active",
+                    tf(
+                        "settingsRedesign.invites.activeCount",
+                        &[("n", &invites.len().to_string())],
+                    ),
+                )
+                .note(t("settingsRedesign.invites.note"));
+                if invites.is_empty() {
+                    active_block = active_block.child(active).child(below(
+                        EmptyCard::new("invites-empty", t("settingsRedesign.invites.empty"))
+                            .into_any_element(),
+                    ));
+                } else {
+                    let mut rows: Vec<AnyElement> = Vec::new();
+                    for invite in invites {
+                        let maker = invite
+                            .created_by
+                            .and_then(|by| members.iter().find(|m| m.user_id == by))
+                            .map_or_else(
+                                || t("admin.bans.unknownUser").to_owned(),
+                                crate::screens::access_chips::member_name,
+                            );
+                        let texts = model::invite_texts(&invite, &host, now, &maker);
+                        let may_revoke = manager || (me.is_some() && invite.created_by == me);
+                        let id = invite.id;
+                        let mut row = SettingsRow::new(
+                            SharedString::from(format!("invite-row-{}", id.hex())),
+                            texts.code,
+                        )
+                        .hint(texts.meta);
+                        if may_revoke {
+                            row = row.child(
+                                Button::new(
+                                    SharedString::from(format!("revoke-{}", id.hex())),
+                                    t("serverSettings.invites.revoke"),
+                                )
+                                .a11y_name(texts.revoke)
+                                .variant(ButtonVariant::Danger)
+                                .size(ButtonSize::SettingsRow)
+                                .disabled(self.busy_invite.is_some())
+                                .on_click(act_click(cx, move |this, _, cx| {
+                                    this.ask_revoke(id, cx)
+                                })),
+                            );
+                        }
+                        // InvitePanel.css:27: each row rises in (`d-invite-up` over `--duration-slow`, `--ease-out`)
+                        // when it joins the list.
+                        rows.push(
+                            dilla_desktop_ui::motion::invite_up_in(
+                                div().w_full().child(row),
+                                SharedString::from(format!("invite-row-enter-{}", id.hex())),
+                                dilla_desktop_ui::tokens::motion::SLOW,
+                                dilla_desktop_ui::tokens::motion::EASE_OUT,
+                                cx,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                    active_block = active_block.child(active.card(rows));
+                }
+            }
+            _ => {
+                active_block = active_block
+                    .child(
+                        SettingsGroup::new(
+                            "invites-active",
+                            t("settingsRedesign.invites.group.active"),
+                        )
+                        .note(t("settingsRedesign.invites.note")),
+                    )
+                    .child(below(
+                        Skeleton::new(
+                            "invites-loading",
+                            2,
+                            t("settingsRedesign.state.loading.invites"),
+                        )
+                        .into_any_element(),
+                    ));
+            }
         }
         blocks = blocks.child(active_block);
 
@@ -1882,7 +1907,7 @@ impl Body {
             t("settingsRedesign.invites.revoke.confirm"),
             t("admin.cancel"),
         )
-        .tone(REVOKE_TONE)
+        .tone(Tone::Danger)
         .open(open.is_some())
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
@@ -2186,6 +2211,7 @@ impl Body {
             t("admin.delete.busy"),
             t("admin.cancel"),
         )
+        .tone(Tone::Danger)
         .open(self.dialogue == Dialogue::DeleteServer)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
@@ -2249,6 +2275,7 @@ impl Body {
             t("admin.transfer.busy"),
             t("admin.cancel"),
         )
+        .tone(Tone::Danger)
         .open(self.dialogue == Dialogue::Transfer)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())

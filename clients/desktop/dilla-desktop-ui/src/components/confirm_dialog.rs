@@ -219,13 +219,27 @@ impl RenderOnce for ConfirmDialog {
 
         // The body is the head's 12px --fg-2 line; its measure is the panel less the 18px sides and the avatar.
         let measure = 440.0 - 36.0 - if self.person.is_some() { 54.0 } else { 0.0 };
-        let description = div().flex().flex_col().children(paragraph(
-            &self.body,
-            text::UI,
-            crate::text::root_line_height(text::UI),
-            color::FG_2,
-            measure,
-        ));
+        let tone = match self.tone {
+            Tone::Danger => "danger",
+            Tone::Accent => "accent",
+            Tone::Neutral => "neutral",
+        };
+        let description = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .children(paragraph(
+                &self.body,
+                text::UI,
+                crate::text::root_line_height(text::UI),
+                color::FG_2,
+                measure,
+            ))
+            // A test can read the confirm's tone (`confirm-tone-{id}-danger`); the marker takes no room.
+            .child(div().absolute().debug_selector({
+                let selector = format!("confirm-tone-{}-{tone}", self.id);
+                move || selector.clone()
+            }));
 
         let mut dialog = Dialog::new(self.id.clone(), self.title, self.cancel_label)
             .open(self.open)

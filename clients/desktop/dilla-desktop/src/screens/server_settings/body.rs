@@ -38,7 +38,6 @@ use crate::router::ServerSection;
 use crate::screens::messages::actions::failure_text;
 use crate::screens::shell::Clock;
 use crate::strings::{t, tf};
-pub use draw::REVOKE_TONE;
 
 /// What a section tells its host.
 #[derive(Clone, Debug, PartialEq, Eq)]

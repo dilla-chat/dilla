@@ -58,7 +58,8 @@ impl Admin {
         match self {
             Self::Client(admin) => {
                 drop((call, ok));
-                // A dialog's action waits in the dialog's scope (`dilla_client::waited`), as it did before the seam.
+                // A confirm dialog's action (leave, delete, hand over, revoke) runs under `dilla_client::waited`, which is meant
+                // for a confirm dialog's request; an immediate control's (rename, AFK) does not.
                 let reply = if dialog {
                     dilla_client::waited(|| real(admin))
                 } else {
