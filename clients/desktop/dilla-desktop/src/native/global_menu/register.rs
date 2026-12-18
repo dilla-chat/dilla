@@ -76,13 +76,17 @@ impl X11 {
             return false;
         };
         let [(_, service), (_, path)] = x11_properties(service, path);
-        let set = |atom: Atom, value: &str| {
+        // Both requests go out before either answer is read: one round trip.
+        let send = |atom: Atom, value: &str| {
             conn.change_property8(PropMode::REPLACE, xid, atom, atoms.utf8, value.as_bytes())
                 .ok()
-                .and_then(|cookie| cookie.check().ok())
-                .is_some()
         };
-        let done = set(atoms.service, &service) && set(atoms.path, &path);
+        let done = {
+            let (first, second) = (send(atoms.service, &service), send(atoms.path, &path));
+            let first = first.is_some_and(|c| c.check().is_ok());
+            let second = second.is_some_and(|c| c.check().is_ok());
+            first && second
+        };
         if !done {
             self.link = None;
         }

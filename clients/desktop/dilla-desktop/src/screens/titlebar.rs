@@ -63,13 +63,14 @@ mod css {
 }
 
 /// The bar's left padding: 80px on macOS, where the traffic lights sit in the bar and there is no menu button; with
-/// window controls elsewhere the menu button's 46px; else TopBar.css's 14px. A fixture (no window controls) draws the
-/// web's bar on every platform.
-pub fn left_inset(mac: bool, controls: bool) -> f32 {
-    match (controls, mac) {
-        (false, _) => css::LEFT,
-        (true, true) => css::DARWIN_LEFT,
-        (true, false) => css::DESKTOP_LEFT,
+/// window controls elsewhere the menu button's 46px, or TopBar.css's 14px when the button is hidden (KDE's global menu
+/// has the window); else 14px. A fixture (no window controls) draws the web's bar on every platform.
+pub fn left_inset(mac: bool, controls: bool, menu_button: bool) -> f32 {
+    match (controls, mac, menu_button) {
+        (false, _, _) => css::LEFT,
+        (true, true, _) => css::DARWIN_LEFT,
+        (true, false, true) => css::DESKTOP_LEFT,
+        (true, false, false) => css::LEFT,
     }
 }
 
@@ -358,6 +359,9 @@ pub struct TitlebarModel {
     pub bell_focus: Option<FocusHandle>,
     /// The title-bar menu is open ([`window_menu_open`]).
     pub menu_open: bool,
+    /// Draws the menu button ([`crate::native::menu_button_shown`]): off on macOS, and on KDE while the global menu
+    /// has the window. F10 opens the menu either way.
+    pub menu_button: bool,
     /// The window's instance, the menu button's tooltip (beta.5 `info.instance`).
     pub instance: String,
 }
@@ -712,6 +716,7 @@ pub fn render(
         .pl(Pixels::from(left_inset(
             cfg!(target_os = "macos"),
             model.controls,
+            model.menu_button,
         )))
         .pr(Pixels::from(css::RIGHT))
         .gap(Pixels::from(css::GAP))
@@ -719,7 +724,7 @@ pub fn render(
         .child(search)
         .child(end)
         .relative()
-        .when(model.controls && !cfg!(target_os = "macos"), |bar| {
+        .when(model.controls && model.menu_button, |bar| {
             bar.child(menu_button(model.menu_open, model.instance.clone().into()))
         })
         .when(model.controls, |bar| bar.children(menu));
@@ -817,12 +822,22 @@ mod tests {
     /// fixture without window controls, TopBar.css's 14px.
     #[test]
     fn the_bar_leaves_room_for_the_traffic_lights_on_macos() {
-        assert_eq!(left_inset(true, true), 80.0);
+        assert_eq!(left_inset(true, true, false), 80.0);
         // The traffic lights end at 66px, and 14px of space follow.
         assert!(80.0 >= crate::MAC_TRAFFIC_LIGHTS.0 + crate::MAC_TRAFFIC_LIGHTS.2 + 14.0);
-        assert_eq!(left_inset(true, false), 14.0);
-        assert_eq!(left_inset(false, true), 46.0);
-        assert_eq!(left_inset(false, false), 14.0);
+        assert_eq!(left_inset(true, false, false), 14.0);
+        assert_eq!(left_inset(false, true, true), 46.0);
+        assert_eq!(left_inset(false, false, true), 14.0);
+    }
+
+    #[test]
+    fn left_inset_follows_the_menu_button() {
+        assert_eq!(left_inset(false, true, true), 46.0);
+        assert_eq!(left_inset(false, true, false), 14.0);
+        assert_eq!(left_inset(false, false, true), 14.0);
+        assert_eq!(left_inset(false, false, false), 14.0);
+        assert_eq!(left_inset(true, true, true), 80.0);
+        assert_eq!(left_inset(true, true, false), 80.0);
     }
 
     /// DesktopTitlebar.css:9-10 and main.ts:123: the menu button at 6px, its menu at (8, 32); the brand starts 8px right
@@ -834,7 +849,7 @@ mod tests {
         // The brand clears the button: 8px after it (6 + 32 + 8 = 46).
         assert_eq!(
             menu_button_left() + css::MENU_W + 8.0,
-            left_inset(false, true)
+            left_inset(false, true, true)
         );
     }
 
@@ -912,6 +927,7 @@ mod tests {
                     reminders_open: false,
                     bell_focus: None,
                     menu_open: false,
+                    menu_button: crate::native::menu_button_shown(window, cx),
                     instance: String::new(),
                 },
                 &TitlebarHandlers {
@@ -1005,6 +1021,108 @@ mod tests {
             assert!(!window_menu_open(window, cx));
             assert!(field.is_focused(window), "the field has the focus again");
         });
+    }
+
+    /// The menu button's nodes (name "Dilla menu") in the window's tree, after two draws.
+    #[cfg(target_os = "linux")]
+    fn menu_buttons(vcx: &mut gpui::VisualTestContext) -> Vec<gpui::accesskit::Node> {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            u.nodes
+                .into_iter()
+                .filter(|(_, n)| n.label() == Some(MENU))
+                .map(|(_, n)| n)
+                .collect()
+        })
+    }
+
+    /// A bar window in a session where the global menu is `registrar` / `exported` and has the window if `registered`.
+    #[cfg(target_os = "linux")]
+    fn bar_in_session(
+        cx: &mut gpui::TestAppContext,
+        registrar: bool,
+        exported: bool,
+        registered: bool,
+    ) -> (&mut gpui::VisualTestContext, gpui::AnyWindowHandle) {
+        cx.update(|cx| {
+            crate::install(cx);
+            crate::native::menus::install(cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| BarHost {
+            renders: 0,
+            controls: true,
+            field: None,
+        });
+        let handle = vcx.update(|window, _| window.window_handle());
+        vcx.update(|_, cx| {
+            cx.set_global(crate::native::global_menu::fake(
+                registrar,
+                exported,
+                registered.then_some(handle),
+            ))
+        });
+        (vcx, handle)
+    }
+
+    /// KDE's global menu shows Dilla's menu: the button leaves the tree and the brand moves to 14px; when the registrar
+    /// goes (the pump's `NameOwnerChanged`) the button is back, named, expandable and a tab stop.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_menu_button_goes_when_the_global_menu_has_the_window(cx: &mut gpui::TestAppContext) {
+        let (vcx, handle) = bar_in_session(cx, true, true, true);
+        assert!(
+            menu_buttons(vcx).is_empty(),
+            "the global menu has the window"
+        );
+        #[cfg(feature = "automation")]
+        {
+            let brand =
+                crate::automation::probed(handle.window_id(), "topbar-brand-box").expect("brand");
+            assert_eq!(f32::from(brand.left()), css::LEFT, "the brand is at 14px");
+        }
+
+        vcx.update(|_, cx| crate::native::global_menu::set_registrar(false, cx));
+        let buttons = menu_buttons(vcx);
+        assert_eq!(buttons.len(), 1, "the button is back");
+        let node = &buttons[0];
+        assert_eq!(node.role(), gpui::accesskit::Role::Button);
+        assert_eq!(node.is_expanded(), Some(false));
+        assert_eq!(node.has_popup(), Some(gpui::accesskit::HasPopup::Menu));
+        assert!(
+            node.supports_action(gpui::accesskit::Action::Focus),
+            "a tab stop"
+        );
+        #[cfg(feature = "automation")]
+        {
+            let brand =
+                crate::automation::probed(handle.window_id(), "topbar-brand-box").expect("brand");
+            assert_eq!(f32::from(brand.left()), css::DESKTOP_LEFT);
+        }
+        let _ = handle;
+    }
+
+    /// A failed export leaves the button: no window is ever without a menu.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn export_failure_keeps_the_button(cx: &mut gpui::TestAppContext) {
+        let (vcx, _) = bar_in_session(cx, true, false, true);
+        assert_eq!(menu_buttons(vcx).len(), 1);
+    }
+
+    /// D2: with the button hidden the window still draws the menu, so F10 opens it.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn f10_still_opens_the_menu_without_the_button(cx: &mut gpui::TestAppContext) {
+        let (vcx, _) = bar_in_session(cx, true, true, true);
+        assert!(menu_buttons(vcx).is_empty());
+        vcx.update(|window, _| window.activate_window());
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| assert!(window_menu_open(window, cx), "F10 opened the menu"));
     }
 
     /// A window that draws no menu (the compact sign-in and start windows) ignores F10.

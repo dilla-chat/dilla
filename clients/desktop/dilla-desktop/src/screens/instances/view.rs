@@ -741,6 +741,8 @@ impl Render for ManagerView {
             crate::screens::shell::resize::render(f32::from(size.width), f32::from(size.height))
         });
         crate::screens::titlebar::note_menu_window(window, cx);
+        crate::native::attach_menu_later(window, cx);
+        let menu_button = crate::native::menu_button_shown(window, cx);
         let menu_open = crate::screens::titlebar::window_menu_open(window, cx);
         div()
             .id("instances")
@@ -752,7 +754,7 @@ impl Render for ManagerView {
             .bg(color::BG)
             .flex()
             .flex_col()
-            .child(manager_titlebar(menu_open))
+            .child(manager_titlebar(menu_open, menu_button))
             .child(
                 div()
                     .id("instances-scroll")
@@ -797,9 +799,9 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 
 /// The manager's own title bar (beta.5 manager.html `<header class="titlebar">`): "☰ dilla", the window menu's button,
 /// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). On macOS
-/// the system's menu bar has every row, so "dilla" is plain text there: no button, no tab stop. The bar is the
+/// the system's menu bar has every row, so "dilla" is plain text there, and on KDE while the global menu has the window: no button, no tab stop. The bar is the
 /// window's drag region (a double click maximises).
-fn manager_titlebar(menu_open: bool) -> impl IntoElement {
+fn manager_titlebar(menu_open: bool, menu_button: bool) -> impl IntoElement {
     use crate::screens::titlebar::{
         CLOSE, DragPress, MAXIMIZE, MINIMIZE, OS_CAPTION, drag_press, press_window_menu,
         window_button,
@@ -815,7 +817,7 @@ fn manager_titlebar(menu_open: bool) -> impl IntoElement {
         )
     };
     let name = || small(copy::TITLEBAR_NAME, color::FG_2).weight(font::WEIGHT_DISPLAY);
-    let menu = if mac {
+    let menu = if !menu_button {
         div().id("instances-name").child(name()).into_any_element()
     } else {
         div()

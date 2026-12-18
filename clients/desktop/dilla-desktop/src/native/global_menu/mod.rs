@@ -223,6 +223,59 @@ pub fn update(cx: &mut App) {
     }
 }
 
+/// The session is up and `window` is not attached yet: a render asks, then defers [`attach`].
+pub fn wants_attach(window: &Window, cx: &App) -> bool {
+    cx.try_global::<GlobalMenu>().is_some_and(|menu| {
+        menu.conn.is_some()
+            && !menu
+                .windows
+                .contains_key(&window.window_handle().window_id())
+    })
+}
+
+/// A session for tests, with no bus work. `exported` stands for a live export (a peer-to-peer connection);
+/// `registered` is the window the desktop knows.
+#[cfg(test)]
+pub(crate) fn fake(
+    registrar: bool,
+    exported: bool,
+    registered: Option<AnyWindowHandle>,
+) -> GlobalMenu {
+    let mut menu = GlobalMenu {
+        registrar,
+        conn: exported.then(|| p2p().0),
+        ..GlobalMenu::default()
+    };
+    if let Some(handle) = registered {
+        menu.windows.insert(
+            handle.window_id(),
+            Registration {
+                handle,
+                slot: 1,
+                path: "/MenuBar/1".to_owned(),
+                registered: true,
+                xid: None,
+            },
+        );
+    }
+    menu
+}
+
+/// Two ends of an in-process peer-to-peer D-Bus connection: an object server without any bus.
+#[cfg(test)]
+pub(crate) fn p2p() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
+    let (a, b) = zbus::connection::socket::Channel::pair();
+    let guid = zbus::Guid::generate();
+    let end = |socket| {
+        zbus::blocking::connection::Builder::authenticated_socket(socket, guid.clone())
+            .unwrap()
+            .p2p()
+            .build()
+            .unwrap()
+    };
+    (end(a), end(b))
+}
+
 /// Serves `window`'s path (`/MenuBar/<slot>`) and registers it with the desktop, once per window.
 pub fn attach(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
@@ -332,7 +385,7 @@ fn activate(a: Activation, cx: &mut App) {
 
 /// The registrar appeared or went: remember it and let every window's title bar ask [`shown`] again. One that appears
 /// is told about every registered X11 window (`RegisterWindow`, off the UI thread).
-fn set_registrar(present: bool, cx: &mut App) {
+pub(crate) fn set_registrar(present: bool, cx: &mut App) {
     let handles: Vec<AnyWindowHandle> = {
         let menu = cx.global_mut::<GlobalMenu>();
         menu.registrar = present;
@@ -487,20 +540,6 @@ mod tests {
         assert!(hit(cx));
     }
 
-    /// Two ends of an in-process peer-to-peer D-Bus connection: an object server without any bus.
-    fn p2p() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
-        let (a, b) = zbus::connection::socket::Channel::pair();
-        let guid = zbus::Guid::generate();
-        let end = |socket| {
-            zbus::blocking::connection::Builder::authenticated_socket(socket, guid.clone())
-                .unwrap()
-                .p2p()
-                .build()
-                .unwrap()
-        };
-        (end(a), end(b))
-    }
-
     /// A session on `conn`, as `install` makes one.
     fn on(conn: &zbus::blocking::Connection) -> GlobalMenu {
         GlobalMenu {
@@ -536,7 +575,7 @@ mod tests {
             assert_eq!(entry.path, "/MenuBar/1");
             assert!(
                 !entry.registered,
-                "the test platform has no native handle to register"
+                "a p2p connection has no unique name, so registering returns Failed"
             );
         });
         assert!(served(&conn, "/MenuBar/1"));

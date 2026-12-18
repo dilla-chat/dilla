@@ -2532,6 +2532,8 @@ impl Render for ShellView {
         let bell_focus = crate::screens::commands::reminders::bell_focus(wid, cx);
         if self.controls {
             titlebar::note_menu_window(window, cx);
+            // After this frame, outside the borrows GPUI holds while it draws (the Wayland patch needs them free).
+            crate::native::attach_menu_later(window, cx);
         }
         let titlebar = titlebar::render(
             &titlebar::TitlebarModel {
@@ -2541,6 +2543,7 @@ impl Render for ShellView {
                 reminders_open,
                 bell_focus: Some(bell_focus),
                 menu_open: titlebar::window_menu_open(window, cx),
+                menu_button: crate::native::menu_button_shown(window, cx),
                 instance: self
                     .client
                     .as_ref()

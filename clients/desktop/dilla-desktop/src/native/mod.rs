@@ -751,6 +751,17 @@ pub fn menu_button_shown(_window: &gpui::Window, _cx: &App) -> bool {
     !cfg!(target_os = "macos")
 }
 
+/// Registers `window` with the desktop's global menu once, after the current frame (the Wayland patch borrows the
+/// client and window state that GPUI holds while it draws). Linux only; a no-op elsewhere and once attached.
+pub fn attach_menu_later(window: &mut gpui::Window, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if global_menu::wants_attach(window, cx) {
+        window.defer(cx, global_menu::attach);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (window, cx);
+}
+
 /// Before the run loop: the platform callbacks that only the `Application` takes (`on_open_urls`, `on_reopen`).
 pub fn prepare(app: &Application) {
     links::prepare(app);
