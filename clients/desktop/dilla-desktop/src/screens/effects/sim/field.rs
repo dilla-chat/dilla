@@ -355,8 +355,8 @@ impl Field {
     /// One step with `solids` in the way. A flake that reaches a top, or a wall within `CORNER_BAND` of it, lands there
     /// (and is absorbed quietly if the pile is full); one that hits a wall lower breaks into a few fragments. Both come
     /// back at the top, later, elsewhere. Nothing slides, rolls or rests on a box, and none is ever inside one (a flake
-    /// found inside, because a box appeared or moved, is replaced the same way). Loose pieces bounce off the sides and bottoms of boxes, and
-    /// are dropped if boxes close them in; none goes over the ceiling.
+    /// found inside, because a box appeared or moved, is replaced the same way). Loose pieces break on the sides and bottoms of boxes like flakes, end on a top
+    /// and are dropped if boxes close them in; none goes over the ceiling.
     pub fn step_in(
         &mut self,
         dt_ms: f32,
@@ -446,9 +446,18 @@ impl Field {
                 p.vx *= drag;
                 p.x += p.vx * k;
                 p.y += p.vy * k;
-                if !push_out(&mut p, (prev_x, prev_y), solids) {
-                    self.pieces.swap_remove(i);
-                    continue;
+                match push_out(&mut p, (prev_x, prev_y), solids) {
+                    Pushed::Keep => {}
+                    Pushed::Gone => {
+                        self.pieces.swap_remove(i);
+                        continue;
+                    }
+                    Pushed::Break { x, y, out } => {
+                        // (Over the budget it makes no fragments, as for a flake: the piece is gone all the same.)
+                        self.pieces.swap_remove(i);
+                        self.burst(x, y, out, rng, solids);
+                        continue;
+                    }
                 }
             } else {
                 let sway = (t * SWAY_RATE * f64::from(p.s) + f64::from(p.phase)).sin() as f32;
@@ -681,42 +690,59 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
     !solids.boxes().iter().any(|s| overlaps(p.x, p.y, p.r, s))
 }
 
-/// A loose piece that moved from `prev` into a box bounces off its sides and bottom (up to three passes, for boxes that
-/// touch or overlap). One that reaches a top ends there, quietly: loose snow never lands, rests or slides on a box (except
-/// the box it was lifted onto, in its grace). One that cannot be put back (it started inside, or boxes close it in) is
-/// dropped: `false`. It never goes over the ceiling.
-fn push_out(p: &mut Piece, prev: (f32, f32), solids: &Solids) -> bool {
+/// What a loose piece that moved from `prev` came to.
+#[derive(Debug, PartialEq)]
+enum Pushed {
+    /// It is where it may be (outside every box, or in its own box's grace).
+    Keep,
+    /// It reached a top (it ends there, quietly), started inside, or boxes close it in.
+    Gone,
+    /// It hit a side or a bottom: it breaks there, like a flake (`out` is the way away from the box), and is gone.
+    Break { x: f32, y: f32, out: f32 },
+}
+
+/// A loose piece that moved from `prev` into a box breaks on its side or bottom, like a falling flake (Jonas, 2026-12-18),
+/// and one that reaches a top ends there, quietly: loose snow never lands, rests, slides or bounces on a box (except the box
+/// it was lifted onto, in its grace). One that cannot be put back (it started inside, or boxes close it in) is gone. It never
+/// goes over the ceiling.
+fn push_out(p: &mut Piece, prev: (f32, f32), solids: &Solids) -> Pushed {
     if p.y < solids.ceiling() {
         p.y = solids.ceiling();
         p.vy = p.vy.abs() * 0.3;
     }
-    for _ in 0..3 {
-        let mut moved = false;
-        for s in solids.boxes() {
-            if !inside_box(p, s) || graced(p, s) {
-                continue;
-            }
-            moved = true;
-            if prev.1 <= s.y0 {
-                return false;
-            } else if prev.1 >= s.y1 {
-                p.y = s.y1 + HOLD;
-                p.vy = p.vy.abs() * 0.3;
-            } else if prev.0 <= s.x0 {
-                p.x = s.x0 - HOLD;
-                p.vx = -p.vx.abs() * 0.3;
-            } else if prev.0 >= s.x1 {
-                p.x = s.x1 + HOLD;
-                p.vx = p.vx.abs() * 0.3;
-            } else {
-                return false;
-            }
+    for s in solids.boxes() {
+        if !inside_box(p, s) || graced(p, s) {
+            continue;
         }
-        if !moved {
-            return true;
-        }
+        return if prev.1 <= s.y0 {
+            Pushed::Gone
+        } else if prev.1 >= s.y1 {
+            Pushed::Break {
+                x: p.x,
+                y: s.y1 + HOLD,
+                out: if p.x < (s.x0 + s.x1) / 2.0 { -1.0 } else { 1.0 },
+            }
+        } else if prev.0 <= s.x0 {
+            Pushed::Break {
+                x: s.x0 - HOLD,
+                y: p.y,
+                out: -1.0,
+            }
+        } else if prev.0 >= s.x1 {
+            Pushed::Break {
+                x: s.x1 + HOLD,
+                y: p.y,
+                out: 1.0,
+            }
+        } else {
+            Pushed::Gone
+        };
     }
-    !still_inside(p, solids)
+    if still_inside(p, solids) {
+        Pushed::Gone
+    } else {
+        Pushed::Keep
+    }
 }
 
 #[cfg(test)]

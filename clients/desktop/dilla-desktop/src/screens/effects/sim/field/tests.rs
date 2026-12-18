@@ -651,6 +651,18 @@ fn nothing_is_ever_inside_a_box_over_2000_frames() {
         for fr in f.frags() {
             assert!(!solids.contains(fr.x, fr.y), "frame {n}: fragment inside");
         }
+        // Loose snow breaks on a wall, it is never put back beside it (a bounce leaves it a hair outside the wall).
+        for p in f.pieces().iter().filter(|p| p.loose) {
+            for b in solids.boxes() {
+                let beside = p.y > b.y0 && p.y < b.y1;
+                assert!(
+                    !(beside
+                        && ((p.x - (b.x0 - 0.01)).abs() < 0.005
+                            || (p.x - (b.x1 + 0.01)).abs() < 0.005)),
+                    "frame {n}: bounced off a wall: {p:?}"
+                );
+            }
+        }
     }
 }
 
@@ -777,16 +789,29 @@ fn a_loose_piece_boxes_pushed_between_is_dropped() {
         y1: 99.995,
     });
     let mut p = piece(150.0, 100.001, true);
-    assert!(!push_out(&mut p, (150.0, 100.0), &solids));
+    assert_eq!(push_out(&mut p, (150.0, 100.0), &solids), Pushed::Gone);
     // One that has an honest way out is put on the side it came from.
     let mut p = piece(150.0, 105.0, true);
     let one = boxed(100.0, 100.0, 200.0, 200.0);
-    assert!(!push_out(&mut p, (150.0, 50.0), &one), "a top ends it");
-    // A side bounces it back out.
+    assert_eq!(
+        push_out(&mut p, (150.0, 50.0), &one),
+        Pushed::Gone,
+        "a top ends it"
+    );
+    // A side breaks it, outside the wall (it never bounces).
     let mut p = piece(101.0, 150.0, true);
     p.vx = 1.0;
-    assert!(push_out(&mut p, (99.0, 150.0), &one));
-    assert!(p.x < 100.0 && !inside(&p, &one));
+    let Pushed::Break { x, out, .. } = push_out(&mut p, (99.0, 150.0), &one) else {
+        panic!("a side breaks it");
+    };
+    assert!(x < 100.0 && out < 0.0);
+    // A bottom breaks it too.
+    let mut p = piece(150.0, 199.0, true);
+    p.vy = -1.0;
+    assert!(matches!(
+        push_out(&mut p, (150.0, 201.0), &boxed(100.0, 100.0, 200.0, 200.0)),
+        Pushed::Break { .. }
+    ));
 }
 
 // ---- Fix round 6 ---------------------------------------------------------------------------------------------------
@@ -1252,5 +1277,51 @@ fn a_gone_views_snow_drains_within_the_budget() {
     eprintln!(
         "drain: {frames} frames = {:.1} s",
         frames as f32 * 16.7 / 1000.0
+    );
+}
+
+/// Jonas, 2026-12-18: loose snow that meets the side of a box breaks into fragments there, like a falling flake: it is gone in
+/// a few steps, 2-3 fragments appear outside the wall, and it never turns back (its vx never reverses).
+#[test]
+fn a_loose_piece_hitting_a_side_breaks_into_fragments() {
+    let mut rng = EffectsRng::new(21);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(0, 400.0, 400.0, &mut rng);
+    let mut p = piece(80.0, 200.0, true);
+    p.vx = 6.0;
+    f.throw(&[p]);
+    let mut piles = Piles::new();
+    for step in 0..20 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        for p in f.pieces() {
+            assert!(p.vx > 0.0, "step {step}: it turned back: {p:?}");
+            assert!(p.x < 100.0, "step {step}: it is past the wall: {p:?}");
+        }
+    }
+    assert!(f.pieces().is_empty(), "it broke: {:?}", f.pieces());
+    assert!((2..=3).contains(&f.frags().len()), "{}", f.frags().len());
+    for fr in f.frags() {
+        assert!(fr.x < 100.0 && !solids.contains(fr.x, fr.y), "{fr:?}");
+    }
+}
+
+/// With the field full a side hit makes no more fragments than the budget has room for (as for a flake) and the piece is gone
+/// all the same: the budget holds.
+#[test]
+fn a_side_hit_over_the_budget_still_removes_the_piece() {
+    let mut rng = EffectsRng::new(22);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(0, 400.0, 400.0, &mut rng);
+    let mut hit = piece(80.0, 200.0, true);
+    hit.vx = 30.0;
+    let mut all = vec![hit];
+    all.extend((0..MAX_PIECES - 1).map(|i| piece(300.0 + (i % 80) as f32, 5.0, true)));
+    f.throw(&all);
+    assert_eq!(f.pieces().len(), MAX_PIECES);
+    f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
+    assert!(f.pieces().len() + f.frags().len() <= MAX_PIECES);
+    assert!(
+        f.pieces().iter().all(|p| p.x > 150.0 || p.vx < 29.0),
+        "the piece that hit the wall is gone"
     );
 }

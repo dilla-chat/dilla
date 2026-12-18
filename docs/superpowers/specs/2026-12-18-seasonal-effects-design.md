@@ -33,7 +33,7 @@ Rules decided by Jonas on 2026-12-18:
   quietly); one that hits a wall lower breaks into 2 to 3 small, white, gravity-driven fragments that drift out and
   down a few px and fade in about 300 ms. Nothing slides or rolls along a box or a wall. A flake that is gone, or
   found inside a box that appears or moves, comes again at the top, off-screen, at a random x after a random delay.
-  A box under a higher overlay is not solid. Loose pieces bounce off the sides and bottoms of boxes. The budget is unchanged and flakes are
+  A box under a higher overlay is not solid. Loose and knocked pieces break on the sides and bottoms of boxes, into fragments like a falling flake (a ruling of 2026-12-18), and end quietly on a top; none bounces. The budget is unchanged and flakes are
   never reduced for this. A scroll removes the flakes it moves into a box, it never drags them. Snow keeps falling in
   the margins around a focused tile. A card shown full screen covers the window: the snow pauses.
 - **Piled snow falls off whenever the layout or the view changes, all of it (Jonas, 2026-12-18).** On a resize, a
