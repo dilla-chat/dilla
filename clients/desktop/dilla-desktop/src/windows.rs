@@ -757,6 +757,7 @@ pub fn on_closed(cx: &mut App, id: WindowId) {
     crate::screens::factor::window_closed(id, cx);
     crate::screens::attachments::ui::window_closed(id, cx);
     crate::per_window::window_closed(id, cx);
+    crate::screens::titlebar::forget_window(id, cx);
 }
 
 fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {

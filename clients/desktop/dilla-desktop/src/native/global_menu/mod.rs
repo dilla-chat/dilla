@@ -141,13 +141,16 @@ pub fn install(cx: &mut App) {
     match zbus::blocking::Connection::session() {
         Ok(conn) => {
             let (events, mut activations) = unbounded_channel::<Activation>();
-            let (registrar_tx, mut registrar) = unbounded_channel::<bool>();
+            let (registrar_tx, registrar) = unbounded_channel::<bool>();
             let watcher = conn.clone();
             let spawned = std::thread::Builder::new()
                 .name("dilla-appmenu-watch".to_owned())
                 .spawn(move || {
-                    // A failed watch leaves the registrar absent, so the title bar keeps its button.
+                    // A watch that ends (the bus dropped, a bad signal) leaves no registrar to trust: say it is gone,
+                    // so the title bar gets its button back.
+                    let ended = registrar_tx.clone();
                     let _ = watch_registrar(&watcher, registrar_tx);
+                    let _ = ended.send(false);
                 });
             if spawned.is_ok() {
                 menu.conn = Some(conn);
@@ -157,13 +160,9 @@ pub fn install(cx: &mut App) {
                         cx.update(|cx| activate(activation, cx));
                     }
                 }));
-                menu._pumps.push(cx.spawn(async move |cx| {
-                    while let Some(present) = registrar.recv().await {
-                        cx.update(|cx| set_registrar(present, cx));
-                    }
-                }));
+                menu._pumps.push(follow_registrar(registrar, cx));
             } else {
-                log::warn!("dilla-desktop: no global menu (the session bus is unavailable)");
+                log::warn!("dilla-desktop: no global menu (the watch could not start)");
             }
         }
         Err(_) => log::warn!("dilla-desktop: no global menu (the session bus is unavailable)"),
@@ -171,6 +170,19 @@ pub fn install(cx: &mut App) {
     menu._closed = Some(cx.on_window_closed(close_window));
     cx.set_global(menu);
     update(cx);
+}
+
+/// Applies each registrar message on the UI thread. The channel closing means the watcher is gone: no registrar.
+fn follow_registrar(
+    mut registrar: tokio::sync::mpsc::UnboundedReceiver<bool>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Some(present) = registrar.recv().await {
+            cx.update(|cx| set_registrar(present, cx));
+        }
+        cx.update(|cx| set_registrar(false, cx));
+    })
 }
 
 /// The menu changed (called by `menus::refresh`): rebuild. When the tree differs the revision goes up and every path
@@ -305,9 +317,8 @@ fn set_registrar(present: bool, cx: &mut App) {
     }
 }
 
-/// A window closed: its path and entry go, and so do the title bar's records of it.
+/// A window closed: its path and entry go.
 fn close_window(cx: &mut App, id: WindowId) {
-    crate::screens::titlebar::forget_window(id, cx);
     let Some(menu) = cx.try_global::<GlobalMenu>() else {
         return;
     };
@@ -367,6 +378,23 @@ mod tests {
                 .track_focus(&self.focus)
                 .on_action(cx.listener(|this, _: &Probe, _, _| this.hit = true))
         }
+    }
+
+    #[gpui::test]
+    fn the_watch_ending_brings_the_button_back(cx: &mut TestAppContext) {
+        let (tx, rx) = unbounded_channel::<bool>();
+        let _pump = cx.update(|cx| {
+            cx.set_global(GlobalMenu::default());
+            follow_registrar(rx, cx)
+        });
+        tx.send(true).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.global::<GlobalMenu>().registrar));
+        drop(tx);
+        cx.run_until_parked();
+        let registrar = cx.update(|cx| cx.global::<GlobalMenu>().registrar);
+        assert!(!registrar);
+        assert!(menu_button_shown(Platform::Linux, registrar, true, true));
     }
 
     #[gpui::test]

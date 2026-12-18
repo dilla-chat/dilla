@@ -143,7 +143,6 @@ pub fn note_menu_window(window: &Window, cx: &mut App) {
 }
 
 /// `id` closed: drop what the title bar kept of it (the open list's focus, the menu-window mark).
-#[cfg(target_os = "linux")]
 pub(crate) fn forget_window(id: gpui::WindowId, cx: &mut App) {
     if cx.has_global::<WindowMenus>() {
         let menus = cx.global_mut::<WindowMenus>();

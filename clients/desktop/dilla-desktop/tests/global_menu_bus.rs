@@ -78,7 +78,7 @@ fn the_menu_and_the_registrar_over_a_private_bus() {
     assert_eq!(
         reply.body().signature().to_string(),
         "(u(ia{sv}av))",
-        "the body is one structure"
+        "two out-args: u and (ia{{sv}}av)"
     );
     let (revision, root): (u32, LayoutItem) = reply.body().deserialize().unwrap();
     assert_eq!(revision, 1);
@@ -145,7 +145,12 @@ fn the_menu_and_the_registrar_over_a_private_bus() {
         &(2u32, 0i32),
     )
     .unwrap();
-    let signal = updates.next().expect("LayoutUpdated arrives");
-    let (revision, parent): (u32, i32) = signal.body().deserialize().unwrap();
-    assert_eq!((revision, parent), (2, 0));
+    let (seen_tx, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(signal) = updates.next() {
+            let body: (u32, i32) = signal.body().deserialize().unwrap();
+            let _ = seen_tx.send(body);
+        }
+    });
+    assert_eq!(seen.recv_timeout(TIMEOUT).unwrap(), (2, 0));
 }
