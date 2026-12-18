@@ -123,9 +123,24 @@ pub struct StatsUi {
     pub(super) dock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The numbers easing between readings and the graph's glide (left at rest under reduced motion).
     smooth: model::Smooth,
+    /// What the popover shows, taken once per reading ([`take`]).
+    taken: Option<Rc<Taken>>,
     /// What the last draw showed (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
     probe: Option<StatsProbe>,
+    /// Frames asked for and snapshots read since the popover opened (feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    counts: Counts,
+}
+
+/// Frames asked for and snapshots read since the popover opened, and whether the last draw asked for one (feature
+/// `test-hooks`).
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    frames: u64,
+    reads: u64,
+    asked: bool,
 }
 
 /// What the popover drew last, for the tests (feature `test-hooks`).
@@ -142,6 +157,10 @@ pub struct StatsProbe {
     pub points: Vec<(f32, f32)>,
     /// The draw asked for an animation frame.
     pub asked_frame: bool,
+    /// Animation frames asked for since the popover opened.
+    pub frames: u64,
+    /// Snapshots copied out of the session since the popover opened.
+    pub reads: u64,
 }
 
 /// What `w`'s popover drew last; `None` while it is closed (feature `test-hooks`).
@@ -201,6 +220,11 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
     stats.copied_timer = None;
     stats.graph_name = None;
     stats.smooth = model::Smooth::default();
+    stats.taken = None;
+    #[cfg(feature = "test-hooks")]
+    {
+        stats.counts = Counts::default();
+    }
     let dialog = stats.dialog_focus.clone();
     if !was && let Some(session) = super::session_of(w, cx) {
         session.conn_stats(true);
@@ -240,6 +264,7 @@ fn shut(w: WindowId, cx: &mut App) -> bool {
     stats.copied_timer = None;
     stats.graph_name = None;
     stats.smooth = model::Smooth::default();
+    stats.taken = None;
     #[cfg(feature = "test-hooks")]
     {
         stats.probe = None;
@@ -482,14 +507,16 @@ fn header(w: WindowId, view: &StatsView, copied: bool, ui: &StatsUi) -> impl Int
         )
 }
 
+/// A tile: its micro label, the value as drawn (`shown`, eased) and its unit; it is named with the true reading (`name`).
 fn tile(
     id: &'static str,
     key: &str,
-    value: Option<String>,
+    shown: Option<String>,
     unit: &str,
     tint: Tint,
+    name: SharedString,
 ) -> impl IntoElement {
-    let value_row = match value {
+    let value_row = match shown {
         Some(v) => div()
             .flex()
             .items_center()
@@ -509,7 +536,9 @@ fn tile(
         ),
     };
     div()
+        .id(id)
         .debug_selector(|| id.to_owned())
+        .a11y(Role::Group, name)
         .flex_1()
         .min_w_0()
         .flex()
@@ -534,51 +563,97 @@ fn tile(
         .child(value_row)
 }
 
+/// The tiles' ids, labels and units: ping, jitter, loss.
+const TILES: [(&str, &str, &str); 3] = [
+    (
+        "voice-stats-tile-ping",
+        "voice.dock.details.ping",
+        "voice.stats.unit.ms",
+    ),
+    (
+        "voice-stats-tile-jitter",
+        "voice.stats.tile.jitter",
+        "voice.stats.unit.ms",
+    ),
+    (
+        "voice-stats-tile-loss",
+        "voice.dock.details.loss",
+        "voice.stats.unit.pct",
+    ),
+];
+
+fn ms_text(v: Option<u32>) -> Option<String> {
+    v.map(|v| v.to_string())
+}
+
+/// One decimal.
+fn pct_text(v: Option<f32>) -> Option<String> {
+    v.map(|p| format!("{p:.1}"))
+}
+
+/// The tiles' names for the true view: "Ping, 23 ms", or "Ping, —" while unread.
+fn tile_names(view: &StatsView) -> [SharedString; 3] {
+    let values = [
+        ms_text(view.ping),
+        ms_text(view.jitter),
+        pct_text(view.loss),
+    ];
+    let mut names: [SharedString; 3] = Default::default();
+    for (i, v) in values.into_iter().enumerate() {
+        let (_, key, unit) = TILES[i];
+        names[i] = match v {
+            Some(v) => format!("{}, {v} {}", t(key), t(unit)).into(),
+            None => format!("{}, {UNREAD}", t(key)).into(),
+        };
+    }
+    names
+}
+
+/// What the popover shows, taken once per reading: when the session has a new read, the app state changed, or every
+/// [`CONN_EVERY`] (the call's duration). The frames in between only ease the numbers and glide the graph.
+struct Taken {
+    /// The app state it was taken from (held, so a new one is told apart by its address).
+    state: std::sync::Arc<AppState>,
+    snap: Option<super::conn::ConnSnapshot>,
+    at: Instant,
+    view: StatsView,
+    tile_names: [SharedString; 3],
+    graph_name: SharedString,
+    range: SharedString,
+}
+
 /// What the popover draws this frame: the readings as they ease (the true ones at rest and under reduced motion). Tints,
 /// the hint, the pill, every accessible name and the Copy text take the true view, never these.
 struct Shown {
     ping: Option<u32>,
     jitter: Option<u32>,
     loss: Option<f32>,
-    /// The sections as eased while a rate eases: only their rows' drawn values are taken from them.
-    sections: Option<Vec<Section>>,
-    /// The graph's points, gliding after a new sample.
+    /// Each rate while it eases (by [`model::RateSlot`]); `None` draws the row as it was read.
+    rates: [Option<u32>; 4],
+    /// The graph's points, scrolling after a new sample.
     points: Vec<(f32, f32)>,
 }
 
 impl Shown {
-    fn ping_text(&self) -> Option<String> {
-        self.ping.map(|v| v.to_string())
-    }
-
-    fn jitter_text(&self) -> Option<String> {
-        self.jitter.map(|v| v.to_string())
-    }
-
-    /// One decimal, as at rest.
-    fn loss_text(&self) -> Option<String> {
-        self.loss.map(|p| format!("{p:.1}"))
-    }
-
-    /// The value row `index` of section `at` draws: the eased one while a rate eases, else the true one.
-    fn row_value<'a>(&'a self, at: usize, index: usize, row: &'a Row) -> &'a SharedString {
-        self.sections
-            .as_ref()
-            .and_then(|s| s.get(at))
-            .and_then(|s| s.rows.get(index))
-            .filter(|r| r.label == row.label)
-            .map_or(&row.value, |r| &r.value)
+    /// The value `row` draws: rebuilt around its rate while that eases, else the row's own (no new string).
+    fn drawn(&self, row: &Row) -> SharedString {
+        match &row.rate {
+            Some(parts) => match self.rates[parts.slot.index()] {
+                Some(kbps) => parts.with(kbps).into(),
+                None => row.value.clone(),
+            },
+            None => row.value.clone(),
+        }
     }
 }
 
 /// What to draw for `view` at `now`, and whether anything is still moving (the caller asks for a frame then). Under
-/// reduced motion the readings show as they are and nothing moves; otherwise the smoothing sees this view and read.
-fn shown_for(
+/// reduced motion the readings show as they are and nothing moves.
+fn shown_at(
     w: WindowId,
     view: &StatsView,
-    snap: Option<&super::conn::ConnSnapshot>,
-    state: &AppState,
     reduced: bool,
+    now: Instant,
     cx: &mut App,
 ) -> (Shown, bool) {
     if reduced {
@@ -587,62 +662,125 @@ fn shown_for(
             ping: view.ping,
             jitter: view.jitter,
             loss: view.loss,
-            sections: None,
+            rates: [None; 4],
             points: model::graph_points(&view.pings),
         };
         return (shown, false);
     }
-    let now = cx.background_executor().now();
-    let smooth = &mut super::ui_mut(w, cx).stats.smooth;
-    smooth.see(view, snap, now);
-    let moving = smooth.moving(now);
+    let smooth = &super::ui_mut(w, cx).stats.smooth;
     let whole = |v: Option<f32>| v.map(|v| v.round().max(0.0) as u32);
-    let (ping, jitter, loss) = (
-        whole(smooth.ping.value(now)),
-        whole(smooth.jitter.value(now)),
-        smooth.loss.value(now),
-    );
-    let points = smooth.points(&view.pings, now);
-    let eased = smooth.shown_snap(snap, now);
-    let sections = eased
-        .and_then(|e| view_with(w, state, Some(&e), cx))
-        .map(|v| v.sections);
     let shown = Shown {
-        ping,
-        jitter,
-        loss,
-        sections,
-        points,
+        ping: whole(smooth.ping.value(now)),
+        jitter: whole(smooth.jitter.value(now)),
+        loss: smooth.loss.value(now),
+        rates: model::RateSlot::ALL.map(|slot| smooth.rate(slot, now)),
+        points: smooth.points(&view.pings, now),
     };
-    (shown, moving)
+    (shown, smooth.moving(now))
 }
 
-fn tiles(view: &StatsView, shown: &Shown) -> impl IntoElement {
-    div()
+/// What the popover shows now: the held one, unless the session has a new read, the app state changed or
+/// [`CONN_EVERY`] passed. Taking it again copies the snapshot out of the session only when it changed, builds the view
+/// and its names, and lets the smoothing see the new readings.
+fn take(
+    w: WindowId,
+    state: &AppState,
+    reduced: bool,
+    now: Instant,
+    cx: &mut App,
+) -> Option<Rc<Taken>> {
+    let ui = super::ui_of(w, cx)?;
+    let app = ui.state.clone();
+    let held = ui.stats.taken.clone();
+    let session = super::session_of(w, cx);
+    // `Some` when the read is new (or nothing is held).
+    let fresh = match (&held, &session) {
+        (None, Some(s)) => Some(s.conn_snapshot()),
+        (None, None) => Some(None),
+        (Some(h), Some(s)) => s.conn_snapshot_unless(h.snap.as_ref()),
+        (Some(h), None) => h.snap.is_some().then_some(None),
+    };
+    if let Some(h) = &held
+        && fresh.is_none()
+        && std::sync::Arc::ptr_eq(&h.state, &app)
+        && now.saturating_duration_since(h.at) < CONN_EVERY
+    {
+        return Some(h.clone());
+    }
+    #[cfg(feature = "test-hooks")]
+    if fresh.is_some() && session.is_some() {
+        super::ui_mut(w, cx).stats.counts.reads += 1;
+    }
+    let snap = match fresh {
+        Some(snap) => snap,
+        None => held.as_ref().and_then(|h| h.snap.clone()),
+    };
+    let view = view_with(w, state, snap.as_ref(), cx)?;
+    let graph_name = graph_name(w, &view, cx);
+    let range: SharedString = model::graph_range(&view.pings)
+        .map_or_else(
+            || UNREAD.to_owned(),
+            |(min, avg, max)| {
+                tf(
+                    "voice.stats.graph.range",
+                    &[
+                        ("min", &min.to_string()),
+                        ("avg", &avg.to_string()),
+                        ("max", &max.to_string()),
+                    ],
+                )
+            },
+        )
+        .into();
+    let stats = &mut super::ui_mut(w, cx).stats;
+    if !reduced {
+        stats.smooth.see(&view, snap.as_ref(), now);
+    }
+    let taken = Rc::new(Taken {
+        state: app,
+        snap,
+        at: now,
+        tile_names: tile_names(&view),
+        view,
+        graph_name,
+        range,
+    });
+    stats.taken = Some(taken.clone());
+    Some(taken)
+}
+
+/// Asks for the next animation frame: the one place the popover does (the tests count them).
+#[cfg_attr(not(feature = "test-hooks"), allow(unused_variables))]
+fn ask_frame(w: WindowId, window: &mut Window, cx: &mut App) {
+    window.request_animation_frame();
+    #[cfg(feature = "test-hooks")]
+    {
+        let counts = &mut super::ui_mut(w, cx).stats.counts;
+        counts.frames += 1;
+        counts.asked = true;
+    }
+}
+
+fn tiles(view: &StatsView, shown: &Shown, names: &[SharedString; 3]) -> impl IntoElement {
+    let values = [
+        ms_text(shown.ping),
+        ms_text(shown.jitter),
+        pct_text(shown.loss),
+    ];
+    let tints = [
+        model::ping_tint(view.ping),
+        model::jitter_tint(view.jitter),
+        model::loss_tint(view.loss),
+    ];
+    let mut row = div()
         .debug_selector(|| "voice-stats-tiles".to_owned())
         .flex()
-        .gap(px(m::TILE_GAP))
-        .child(tile(
-            "voice-stats-tile-ping",
-            "voice.dock.details.ping",
-            shown.ping_text(),
-            t("voice.stats.unit.ms"),
-            model::ping_tint(view.ping),
-        ))
-        .child(tile(
-            "voice-stats-tile-jitter",
-            "voice.stats.tile.jitter",
-            shown.jitter_text(),
-            t("voice.stats.unit.ms"),
-            model::jitter_tint(view.jitter),
-        ))
-        .child(tile(
-            "voice-stats-tile-loss",
-            "voice.dock.details.loss",
-            shown.loss_text(),
-            t("voice.stats.unit.pct"),
-            model::loss_tint(view.loss),
-        ))
+        .gap(px(m::TILE_GAP));
+    for (i, value) in values.into_iter().enumerate() {
+        let (id, key, unit) = TILES[i];
+        row = row.child(tile(id, key, value, t(unit), tints[i], names[i].clone()));
+    }
+    row
 }
 
 /// The graph's line and its two rules, painted into a 334 x 40 box. The line is clipped to the box (and the line's half
@@ -704,20 +842,12 @@ fn graph_canvas(points: Vec<(f32, f32)>, line_color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-fn graph_part(view: &StatsView, name: SharedString, points: Vec<(f32, f32)>) -> impl IntoElement {
-    let range = model::graph_range(&view.pings).map_or_else(
-        || UNREAD.to_owned(),
-        |(min, avg, max)| {
-            tf(
-                "voice.stats.graph.range",
-                &[
-                    ("min", &min.to_string()),
-                    ("avg", &avg.to_string()),
-                    ("max", &max.to_string()),
-                ],
-            )
-        },
-    );
+fn graph_part(
+    view: &StatsView,
+    name: SharedString,
+    range: SharedString,
+    points: Vec<(f32, f32)>,
+) -> impl IntoElement {
     div()
         .debug_selector(|| "voice-stats-graph-part".to_owned())
         .flex()
@@ -806,7 +936,7 @@ fn section_id(heading: &SharedString) -> &'static str {
 }
 
 /// One row: its name says the true `row.value`, it draws `value` (the eased one while a rate eases).
-fn row(index: usize, section: &'static str, row: &Row, value: &SharedString) -> impl IntoElement {
+fn row(index: usize, section: &'static str, row: &Row, value: SharedString) -> impl IntoElement {
     let lock = row.label == t("voice.stats.row.encryption") && row.tint == Tint::Ok;
     div()
         .id(ElementId::NamedInteger(section.into(), index as u64))
@@ -824,16 +954,11 @@ fn row(index: usize, section: &'static str, row: &Row, value: &SharedString) -> 
                 .when(lock, |d| {
                     d.child(Icon::new(IconName::Lock).size(px(m::LOCK)).color(color::OK))
                 })
-                .child(line(
-                    value.clone(),
-                    text::XS,
-                    m::ROW_LH,
-                    tint_color(row.tint),
-                )),
+                .child(line(value, text::XS, m::ROW_LH, tint_color(row.tint))),
         )
 }
 
-fn section(at: usize, s: &Section, shown: &Shown) -> impl IntoElement {
+fn section(s: &Section, shown: &Shown) -> impl IntoElement {
     let id = section_id(&s.heading);
     div()
         .debug_selector(|| id.to_owned())
@@ -846,7 +971,7 @@ fn section(at: usize, s: &Section, shown: &Shown) -> impl IntoElement {
                 s.rows
                     .iter()
                     .enumerate()
-                    .map(|(i, r)| row(i, id, r, shown.row_value(at, i, r))),
+                    .map(|(i, r)| row(i, id, r, shown.drawn(r))),
             ),
         )
 }
@@ -909,21 +1034,31 @@ pub fn popover(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    if !is_open(w, cx) || state.voice.call.phase == dilla_client::calls::CallPhase::Idle {
+    if !is_open(w, cx) {
         return None;
     }
-    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
-    let view = view_with(w, state, snap.as_ref(), cx)?;
-    let name = graph_name(w, &view, cx);
+    if state.voice.call.phase == dilla_client::calls::CallPhase::Idle {
+        // A rejoin (Idle with the next call set): what the call shows next appears at once, never eased from this one.
+        let stats = &mut super::ui_mut(w, cx).stats;
+        stats.smooth = model::Smooth::default();
+        stats.taken = None;
+        return None;
+    }
     let reduced = cx.reduce_motion();
-    let (mut shown, moving) = shown_for(w, &view, snap.as_ref(), state, reduced, cx);
-    // Frames only while a number eases or the graph glides: at rest the 1 s ticker is the only redraw.
+    let now = cx.background_executor().now();
+    let taken = take(w, state, reduced, now, cx)?;
+    let view = &taken.view;
+    let (mut shown, moving) = shown_at(w, view, reduced, now, cx);
+    #[cfg(feature = "test-hooks")]
+    {
+        super::ui_mut(w, cx).stats.counts.asked = false;
+    }
+    // Frames only while a number eases or the graph scrolls: at rest the 1 s ticker is the only redraw.
     if moving {
-        window.request_animation_frame();
+        ask_frame(w, window, cx);
     }
     #[cfg(feature = "test-hooks")]
-    record_probe(w, &view, &shown, moving, cx);
-    let now = cx.background_executor().now();
+    record_probe(w, view, &shown, cx);
     let ui = super::ui_of(w, cx)?;
     let copied = ui
         .stats
@@ -945,16 +1080,16 @@ pub fn popover(
         .flex_none()
         .w_full()
         .gap(px(m::POPOVER_GAP))
-        .child(header(w, &view, copied, &ui.stats))
-        .child(tiles(&view, &shown))
-        .child(graph_part(&view, name, std::mem::take(&mut shown.points)))
-        .children(hint(&view))
-        .children(
-            view.sections
-                .iter()
-                .enumerate()
-                .map(|(at, s)| section(at, s, &shown)),
-        )
+        .child(header(w, view, copied, &ui.stats))
+        .child(tiles(view, &shown, &taken.tile_names))
+        .child(graph_part(
+            view,
+            taken.graph_name.clone(),
+            taken.range.clone(),
+            std::mem::take(&mut shown.points),
+        ))
+        .children(hint(view))
+        .children(view.sections.iter().map(|s| section(s, &shown)))
         .child(footer(copied));
     let panel = div()
         .id("voice-stats")
@@ -1006,26 +1141,25 @@ pub fn popover(
 }
 
 #[cfg(feature = "test-hooks")]
-fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, moving: bool, cx: &mut App) {
+fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, cx: &mut App) {
     let text = |v: Option<String>| v.unwrap_or_else(|| UNREAD.to_owned());
     let rows = view
         .sections
         .iter()
-        .enumerate()
-        .flat_map(|(at, s)| {
-            s.rows
-                .iter()
-                .enumerate()
-                .map(move |(i, r)| (r.label.to_string(), shown.row_value(at, i, r).to_string()))
-        })
+        .flat_map(|s| s.rows.iter())
+        .map(|r| (r.label.to_string(), shown.drawn(r).to_string()))
         .collect();
-    super::ui_mut(w, cx).stats.probe = Some(StatsProbe {
-        ping: text(shown.ping_text()),
-        jitter: text(shown.jitter_text()),
-        loss: text(shown.loss_text()),
+    let stats = &mut super::ui_mut(w, cx).stats;
+    let counts = stats.counts;
+    stats.probe = Some(StatsProbe {
+        ping: text(ms_text(shown.ping)),
+        jitter: text(ms_text(shown.jitter)),
+        loss: text(pct_text(shown.loss)),
         rows,
         points: shown.points.clone(),
-        asked_frame: moving,
+        asked_frame: counts.asked,
+        frames: counts.frames,
+        reads: counts.reads,
     });
 }
 

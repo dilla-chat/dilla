@@ -1303,7 +1303,7 @@ fn moving_rig(cx: &mut TestAppContext) -> Rig<'_> {
     r.snap(calm());
     r.open_stats();
     r.later(motion::POPOVER);
-    r.later(model::EASE_RUN);
+    r.later(model::GLIDE_RUN);
     r
 }
 
@@ -1340,13 +1340,13 @@ fn with_motion_a_tile_eases_to_the_new_reading_then_rests(cx: &mut TestAppContex
     assert_eq!(p.ping, "23", "the first reading appears at once");
     assert!(!p.asked_frame, "nothing moves: no frame");
     r.ping(300);
-    r.later(model::EASE_RUN / 5);
+    r.later(model::NUMBER_RUN / 5);
     let p = r.probe();
     let mid = ms_of(&p.ping);
     assert!(mid > 23.0 && mid < 300.0, "partway: {}", p.ping);
     assert!(!p.ping.contains('.'), "whole ms, as at rest: {}", p.ping);
     assert!(p.asked_frame, "frames while it moves");
-    r.later(model::EASE_RUN);
+    r.later(model::NUMBER_RUN);
     r.redraw();
     let p = r.probe();
     assert_eq!(p.ping, "300", "settled on the reading");
@@ -1363,12 +1363,12 @@ fn loss_eases_with_one_decimal(cx: &mut TestAppContext) {
     s.voice.call.loss_pct = Some(4.0);
     r.put(s);
     r.redraw();
-    r.later(model::EASE_RUN / 5);
+    r.later(model::NUMBER_RUN / 5);
     let loss = r.probe().loss;
     let v = ms_of(&loss);
     assert!(v > 0.0 && v < 4.0, "{loss}");
     assert_eq!(loss.split('.').nth(1).map(str::len), Some(1), "{loss}");
-    r.later(model::EASE_RUN);
+    r.later(model::NUMBER_RUN);
     assert_eq!(r.probe().loss, "4.0");
 }
 
@@ -1389,9 +1389,15 @@ fn the_graph_glides_one_step_between_samples_and_rests(cx: &mut TestAppContext) 
         (start[n - 2].0 - model::GRAPH_W).abs() < 1e-3,
         "the old newest point has not moved yet"
     );
-    let mut last = start[n - 2].0;
+    r.later(model::GLIDE_RUN / 2);
+    let half = r.probe().points[n - 2].0;
+    assert!(
+        (half - (model::GRAPH_W - step / 2.0)).abs() < 1e-2,
+        "linear: half a step at half the interval, {half}"
+    );
+    let mut last = half;
     for _ in 0..3 {
-        r.later(model::EASE_RUN / 6);
+        r.later(model::GLIDE_RUN / 8);
         let p = r.probe();
         let x = p.points[n - 2].0;
         assert!(
@@ -1402,11 +1408,18 @@ fn the_graph_glides_one_step_between_samples_and_rests(cx: &mut TestAppContext) 
         assert!(p.asked_frame);
         last = x;
     }
-    r.later(model::EASE_RUN);
+    r.later(model::GLIDE_RUN);
     r.redraw();
     let p = r.probe();
     assert_eq!(p.points, rest, "at rest: today's geometry");
-    assert!(!p.asked_frame, "the glide stops asking for frames");
+    assert!(
+        !p.asked_frame,
+        "a late sample: the glide stops asking for frames"
+    );
+    let frames = p.frames;
+    r.later(Duration::from_secs(1));
+    r.later(Duration::from_secs(1));
+    assert_eq!(r.probe().frames, frames, "no sample, no frames");
 }
 
 #[gpui::test]
@@ -1417,7 +1430,7 @@ fn copy_and_the_rows_names_keep_the_true_values_mid_ease(cx: &mut TestAppContext
         receiving_kbps: Some(164),
         ..calm()
     });
-    r.later(model::EASE_RUN / 5);
+    r.later(model::NUMBER_RUN / 5);
     let p = r.probe();
     assert_ne!(p.ping, "300", "the tile is on its way");
     let receiving = p
@@ -1442,4 +1455,101 @@ fn copy_and_the_rows_names_keep_the_true_values_mid_ease(cx: &mut TestAppContext
         clip.contains("\nAudio receiving: 2 people · 164 kb/s\n"),
         "{clip}"
     );
+}
+
+// ---- smoothing fix round 1 ----------------------------------------------------------------------------------------
+
+/// The frames the popover actually asked for: they run while a value eases and stop once it settles, and a held read
+/// asks for none.
+#[gpui::test]
+fn frame_requests_stop_once_everything_settles(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    let rested = r.probe().frames;
+    r.later(Duration::from_secs(2));
+    assert_eq!(r.probe().frames, rested, "at rest: no frame asked");
+    r.ping(300);
+    r.later(model::NUMBER_RUN / 5);
+    let during = r.probe().frames;
+    assert!(during > rested, "asked while it moves");
+    r.later(model::NUMBER_RUN);
+    r.redraw();
+    let settled = r.probe().frames;
+    r.later(Duration::from_secs(1));
+    r.later(Duration::from_secs(1));
+    assert_eq!(r.probe().frames, settled, "settled: no more frames");
+}
+
+#[gpui::test]
+fn frames_are_never_asked_under_reduced_motion(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    r.ping(300);
+    r.snap(uneven());
+    r.later(model::NUMBER_RUN / 5);
+    assert_eq!(r.probe().frames, 0);
+}
+
+/// The tiles are named with the reading, never an in-between value.
+#[gpui::test]
+fn the_tiles_are_named_with_the_true_reading_mid_ease(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    r.ping(300);
+    r.later(model::NUMBER_RUN / 5);
+    assert_ne!(r.probe().ping, "300", "the tile is on its way");
+    let tree = r.tree();
+    let ms = t("voice.stats.unit.ms");
+    let want = format!("{}, 300 {ms}", t("voice.dock.details.ping"));
+    assert!(tree.has("Group", &want), "{want}");
+    let jitter = format!("{}, 12 {ms}", t("voice.stats.tile.jitter"));
+    assert!(tree.has("Group", &jitter), "{jitter}");
+}
+
+/// A rejoin (Idle with the next call set) starts the smoothing over: the first reading after it shows at once.
+#[gpui::test]
+fn a_rejoin_shows_the_next_reading_at_once(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    let mut between = state();
+    between.voice.call = OwnCall {
+        phase: CallPhase::Idle,
+        next: Some(VOICE),
+        ..OwnCall::default()
+    };
+    r.put(between);
+    r.redraw();
+    assert!(r.open());
+    r.ping(300);
+    assert_eq!(r.probe().ping, "300", "no ease across the rejoin");
+}
+
+/// With samples on time the graph scrolls without a pause, and the snapshot is copied out once per read however many
+/// frames are drawn.
+#[gpui::test]
+fn samples_on_time_scroll_continuously_and_each_is_read_once(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    let mut pings = calm().pings;
+    let reads = r.probe().reads;
+    let frame = Duration::from_millis(16);
+    for k in 1..=3u32 {
+        pings.push(20 + k);
+        r.snap(ConnSnapshot {
+            pings: pings.clone(),
+            ..calm()
+        });
+        let after_read = r.probe().reads;
+        assert_eq!(after_read, reads + u64::from(k), "one read for sample {k}");
+        let frames = r.probe().frames;
+        // Up to the next sample: 60 frames, all asked for, none reading the snapshot again.
+        for _ in 0..60 {
+            r.later(frame);
+            assert!(
+                r.probe().asked_frame,
+                "still scrolling before the next sample"
+            );
+        }
+        let p = r.probe();
+        assert!(p.frames >= frames + 60);
+        assert_eq!(p.reads, after_read, "60 frames, one read");
+        r.later(Duration::from_millis(1_000) - frame * 60);
+    }
 }

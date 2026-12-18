@@ -1405,6 +1405,16 @@ impl MediaSession {
         self.conn.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    /// The latest snapshot only when it is not `held` (`None`: unchanged), so a popover redrawing many times a second copies
+    /// each read out once.
+    pub fn conn_snapshot_unless(
+        &self,
+        held: Option<&super::conn::ConnSnapshot>,
+    ) -> Option<Option<super::conn::ConnSnapshot>> {
+        let slot = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        (slot.as_ref() != held).then(|| slot.clone())
+    }
+
     /// Test hook: sets the snapshot [`MediaSession::conn_snapshot`] gives, as a read would.
     #[cfg(feature = "test-hooks")]
     pub fn set_conn_snapshot(&self, snapshot: Option<super::conn::ConnSnapshot>) {

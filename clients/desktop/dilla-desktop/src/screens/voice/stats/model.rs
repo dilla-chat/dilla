@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 
 use dilla_client::features::voice_prefs::NoisePreference;
 use dilla_client::state::voice::OwnCall;
-use dilla_desktop_ui::tokens::motion;
 use dilla_media::room::{IceCandidateType, IceServerTransportProtocol, LinkPath, LinkProtocol};
 use dilla_media::{Limitation, ShareKind};
 use gpui::SharedString;
 
-use crate::screens::voice::conn::{ConnSnapshot, MicLine, PING_WINDOW, VideoLine};
+use crate::screens::voice::conn::{CONN_EVERY, ConnSnapshot, MicLine, PING_WINDOW, VideoLine};
 use crate::screens::voice::panel::{PanelLabel, UNREAD};
 use crate::strings::{t, tf};
 
@@ -265,28 +264,55 @@ pub fn graph_range(samples: &[u32]) -> Option<(u32, u32, u32)> {
     Some((min, avg, max))
 }
 
-/// How long a new reading eases in and the graph glides one step: `--duration-slow`, on `--ease-out`.
-pub const EASE_RUN: Duration = motion::SLOW;
+/// How long the graph takes to glide one step: the sample interval, so with samples arriving on time the line scrolls at
+/// one steady speed. A shrinking scale eases over it too.
+pub const GLIDE_RUN: Duration = CONN_EVERY;
 
-/// How far a run that started `elapsed` ago is, 0 to 1, on `--ease-out`; 1 from [`EASE_RUN`] on.
-pub fn eased(elapsed: Duration) -> f32 {
+/// How long a number takes to ease to a new reading: about 0.8 of the sample interval, so the numbers glide almost all
+/// the time between readings instead of snapping and waiting.
+pub const NUMBER_RUN: Duration = Duration::from_millis(800);
+
+/// CSS's `ease-in-out` keyword, `cubic-bezier(0.42, 0, 0.58, 1)`: the numbers' curve.
+pub const EASE_IN_OUT: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
+
+/// How far a run of `run` that started `elapsed` ago is, 0 to 1, on [`EASE_IN_OUT`]; 1 from `run` on.
+pub fn eased(elapsed: Duration, run: Duration) -> f32 {
     if elapsed.is_zero() {
         0.0
-    } else if elapsed >= EASE_RUN {
+    } else if elapsed >= run {
         1.0
     } else {
         dilla_desktop_ui::motion::cubic_bezier(
-            motion::EASE_OUT,
-            elapsed.as_secs_f32() / EASE_RUN.as_secs_f32(),
+            EASE_IN_OUT,
+            elapsed.as_secs_f32() / run.as_secs_f32(),
         )
     }
 }
 
+/// One number easing from `from` to `to` over `run`, started at `at` (`None`: it rests at `to`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tween {
+    from: f32,
+    to: f32,
+    at: Option<Instant>,
+    run: Duration,
+}
+
 impl Tween {
+    fn rest(to: f32) -> Self {
+        Tween {
+            from: to,
+            to,
+            at: None,
+            run: Duration::ZERO,
+        }
+    }
+
     fn value(&self, now: Instant) -> f32 {
         match self.at {
-            Some(at) if now.saturating_duration_since(at) < EASE_RUN => {
-                self.from + (self.to - self.from) * eased(now.saturating_duration_since(at))
+            Some(at) if now.saturating_duration_since(at) < self.run => {
+                self.from
+                    + (self.to - self.from) * eased(now.saturating_duration_since(at), self.run)
             }
             _ => self.to,
         }
@@ -294,35 +320,26 @@ impl Tween {
 
     fn moving(&self, now: Instant) -> bool {
         self.at
-            .is_some_and(|at| now.saturating_duration_since(at) < EASE_RUN)
+            .is_some_and(|at| now.saturating_duration_since(at) < self.run)
     }
 }
 
-/// One number easing from `from` to `to`, started at `at` (`None`: it rests at `to`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Tween {
-    from: f32,
-    to: f32,
-    at: Option<Instant>,
-}
-
 /// A value that eases between two real readings and appears at once otherwise: the first after it is made, and any
-/// change to or from unread.
+/// change to or from unread. A reading that is not a number counts as unread.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Eased(Option<Tween>);
 
 impl Eased {
-    /// The newest reading, seen at `now`.
+    /// The newest reading, seen at `now`, eased over [`NUMBER_RUN`].
     pub fn set(&mut self, to: Option<f32>, now: Instant) {
-        match (to, self.0.as_mut()) {
+        self.set_over(to, now, NUMBER_RUN);
+    }
+
+    /// The newest reading, seen at `now`, eased over `run`.
+    pub fn set_over(&mut self, to: Option<f32>, now: Instant, run: Duration) {
+        match (to.filter(|v| v.is_finite()), self.0.as_mut()) {
             (None, _) => self.0 = None,
-            (Some(to), None) => {
-                self.0 = Some(Tween {
-                    from: to,
-                    to,
-                    at: None,
-                })
-            }
+            (Some(to), None) => self.0 = Some(Tween::rest(to)),
             (Some(to), Some(t)) if t.to == to => {}
             // From what is on screen, so a reading that arrives mid-ease does not jump.
             (Some(to), Some(t)) => {
@@ -330,9 +347,15 @@ impl Eased {
                     from: t.value(now),
                     to,
                     at: Some(now),
+                    run,
                 }
             }
         }
+    }
+
+    /// Shows `to` at once.
+    pub fn jump(&mut self, to: Option<f32>) {
+        self.0 = to.filter(|v| v.is_finite()).map(Tween::rest);
     }
 
     /// What is shown at `now`.
@@ -355,37 +378,74 @@ pub fn one_step(old: &[u32], new: &[u32]) -> bool {
     }
 }
 
-/// The graph's glide: when the newest sample arrived (only after a [`one_step`] change), so the line moves one step left.
+/// The most steps the line is ever drawn right of its place (a sample that lands mid-glide adds one to what is left).
+const MAX_SHIFT: f32 = 2.0;
+
+/// The graph's glide: after a new sample (only a [`one_step`] change) the line is drawn `from` steps right of its place
+/// and scrolls left at one steady speed, reaching its place [`GLIDE_RUN`] later. It keeps the samples the ring dropped
+/// while they are still drawn at the left.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Glide {
     last: Option<Vec<u32>>,
+    /// The samples drawn: the read's, after up to [`MAX_SHIFT`] the ring has dropped.
+    trail: Vec<u32>,
     at: Option<Instant>,
+    from: f32,
 }
 
 impl Glide {
-    /// The samples as read at `now`: the first seen, an unchanged list and a list that is not one step on rest.
+    /// The samples as read at `now`. The first list seen, an unchanged list (a held read) and a list that is not one
+    /// step on (a rejoin) rest; a new sample continues from where the line is, one step further right.
     pub fn see(&mut self, pings: &[u32], now: Instant) {
+        let shift = self.shift(now);
         match &mut self.last {
             Some(old) if old.as_slice() == pings => {}
             Some(old) => {
-                self.at = one_step(old, pings).then_some(now);
+                if one_step(old, pings) {
+                    self.from = (shift + 1.0).min(MAX_SHIFT);
+                    self.at = Some(now);
+                    if let Some(&newest) = pings.last() {
+                        self.trail.push(newest);
+                    }
+                    let keep = pings.len() + MAX_SHIFT as usize;
+                    let extra = self.trail.len().saturating_sub(keep);
+                    self.trail.drain(..extra);
+                } else {
+                    self.at = None;
+                    self.trail.clear();
+                    self.trail.extend_from_slice(pings);
+                }
                 old.clear();
                 old.extend_from_slice(pings);
             }
-            None => self.last = Some(pings.to_vec()),
+            None => {
+                self.last = Some(pings.to_vec());
+                self.trail = pings.to_vec();
+            }
         }
     }
 
-    /// How far right of its resting place the line is drawn, in steps: 1 as a sample arrives, 0 at rest.
+    /// How far right of its resting place the line is drawn at `now`, in steps: from `from` down to 0, linearly.
     pub fn shift(&self, now: Instant) -> f32 {
-        self.at
-            .map_or(0.0, |at| 1.0 - eased(now.saturating_duration_since(at)))
+        self.at.map_or(0.0, |at| {
+            let done = now.saturating_duration_since(at).as_secs_f32() / GLIDE_RUN.as_secs_f32();
+            self.from * (1.0 - done.min(1.0))
+        })
     }
 
     /// Still gliding at `now`.
     pub fn moving(&self, now: Instant) -> bool {
         self.at
-            .is_some_and(|at| now.saturating_duration_since(at) < EASE_RUN)
+            .is_some_and(|at| now.saturating_duration_since(at) < GLIDE_RUN)
+    }
+
+    /// The samples to draw: the trail when it ends with the read's (always, once seen), else the read's.
+    fn drawn<'a>(&'a self, samples: &'a [u32]) -> &'a [u32] {
+        if self.trail.ends_with(samples) {
+            &self.trail
+        } else {
+            samples
+        }
     }
 }
 
@@ -394,16 +454,14 @@ pub fn graph_scale(samples: &[u32]) -> f32 {
     graph_top(window(samples))
 }
 
-/// [`graph_points`] `shift` steps right of their place (0 to 1, clamped) on a scale of `top`: while `shift` is above 0
-/// the sample before the newest 60 is drawn too, so the oldest segment slides out at the left as the newest slides in at
-/// the right. The drawing clips both.
+/// [`graph_points`] `shift` steps right of their place (0 to 2, clamped) on a scale of `top`: while `shift` is above 0
+/// the samples before the newest 60 are drawn too (as many as the shift needs and `samples` has), so the oldest segment
+/// slides out at the left as the newest slides in at the right. The drawing clips both.
 pub fn graph_points_at(samples: &[u32], shift: f32, top: f32) -> Vec<(f32, f32)> {
-    let shift = shift.clamp(0.0, 1.0);
-    let s = if shift > 0.0 {
-        &samples[samples.len().saturating_sub(GRAPH_N + 1)..]
-    } else {
-        window(samples)
-    };
+    let shift = shift.clamp(0.0, MAX_SHIFT);
+    let s = &samples[samples
+        .len()
+        .saturating_sub(GRAPH_N + shift.ceil() as usize)..];
     let step = GRAPH_W / (GRAPH_N - 1) as f32;
     let n = s.len();
     s.iter()
@@ -417,16 +475,47 @@ pub fn graph_points_at(samples: &[u32], shift: f32, top: f32) -> Vec<(f32, f32)>
         .collect()
 }
 
-/// The popover's numbers on their way between readings, and the graph's glide (none of it under reduced motion).
+/// A rate a row shows, which eases on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateSlot {
+    Mic,
+    Receiving,
+    Screen,
+    Camera,
+}
+
+impl RateSlot {
+    pub const ALL: [RateSlot; 4] = [
+        RateSlot::Mic,
+        RateSlot::Receiving,
+        RateSlot::Screen,
+        RateSlot::Camera,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// This rate in `snap`.
+    fn of(self, snap: &ConnSnapshot) -> Option<u32> {
+        let video = |kind: ShareKind| snap.videos.iter().find(|v| v.source == kind)?.kbps;
+        match self {
+            RateSlot::Mic => snap.mic.as_ref()?.kbps,
+            RateSlot::Receiving => snap.receiving_kbps,
+            RateSlot::Screen => video(ShareKind::Screen),
+            RateSlot::Camera => video(ShareKind::Camera),
+        }
+    }
+}
+
+/// The popover's numbers on their way between readings, and the graph's glide (none of it under reduced motion). It
+/// sees each new reading once ([`Smooth::see`]); a frame only reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Smooth {
     pub ping: Eased,
     pub jitter: Eased,
     pub loss: Eased,
-    mic: Eased,
-    receiving: Eased,
-    screen: Eased,
-    camera: Eased,
+    rates: [Eased; 4],
     top: Eased,
     glide: Glide,
 }
@@ -438,58 +527,78 @@ impl Smooth {
         self.ping.set(f(view.ping), now);
         self.jitter.set(f(view.jitter), now);
         self.loss.set(view.loss, now);
-        self.mic
-            .set(f(snap.and_then(|s| s.mic.as_ref()?.kbps)), now);
-        self.receiving
-            .set(f(snap.and_then(|s| s.receiving_kbps)), now);
-        let video = |kind: ShareKind| {
-            f(snap.and_then(|s| s.videos.iter().find(|v| v.source == kind)?.kbps))
-        };
-        self.screen.set(video(ShareKind::Screen), now);
-        self.camera.set(video(ShareKind::Camera), now);
-        self.top.set(Some(graph_scale(&view.pings)), now);
+        for slot in RateSlot::ALL {
+            self.rates[slot.index()].set(f(snap.and_then(|s| slot.of(s))), now);
+        }
+        // The scale grows at once, so a spike is never cut at the top; it eases only as it shrinks.
+        let need = graph_scale(&view.pings);
+        if self.top.value(now).is_none_or(|shown| need >= shown) {
+            self.top.jump(Some(need));
+        } else {
+            self.top.set_over(Some(need), now, GLIDE_RUN);
+        }
         self.glide.see(&view.pings, now);
-    }
-
-    fn rates(&self) -> [&Eased; 4] {
-        [&self.mic, &self.receiving, &self.screen, &self.camera]
     }
 
     /// Anything still moving at `now`.
     pub fn moving(&self, now: Instant) -> bool {
         [&self.ping, &self.jitter, &self.loss, &self.top]
             .into_iter()
-            .chain(self.rates())
+            .chain(&self.rates)
             .any(|e| e.moving(now))
             || self.glide.moving(now)
     }
 
-    /// The read with its rates as shown at `now`, while one of them is easing (`None`: show the read as it is).
-    pub fn shown_snap(&self, snap: Option<&ConnSnapshot>, now: Instant) -> Option<ConnSnapshot> {
-        let snap = snap?;
-        if !self.rates().into_iter().any(|e| e.moving(now)) {
-            return None;
-        }
-        let whole = |e: &Eased| e.value(now).map(|v| v.round().max(0.0) as u32);
-        let mut shown = snap.clone();
-        if let Some(mic) = shown.mic.as_mut() {
-            mic.kbps = whole(&self.mic);
-        }
-        shown.receiving_kbps = whole(&self.receiving);
-        for v in &mut shown.videos {
-            v.kbps = whole(match v.source {
-                ShareKind::Screen => &self.screen,
-                ShareKind::Camera => &self.camera,
-            });
-        }
-        Some(shown)
+    /// The rate in `slot` as shown at `now`, while it eases (`None`: the row shows its reading as it is).
+    pub fn rate(&self, slot: RateSlot, now: Instant) -> Option<u32> {
+        let e = &self.rates[slot.index()];
+        e.moving(now)
+            .then(|| e.value(now))
+            .flatten()
+            .map(|v| v.round().max(0.0) as u32)
     }
 
-    /// The graph's points at `now`: gliding after a new sample, on a scale that eases to the new one.
+    /// The graph's points at `now`: scrolling after a new sample, on a scale never under the samples'.
     pub fn points(&self, samples: &[u32], now: Instant) -> Vec<(f32, f32)> {
-        let top = self.top.value(now).unwrap_or_else(|| graph_scale(samples));
-        graph_points_at(samples, self.glide.shift(now), top)
+        let need = graph_scale(samples);
+        let top = self.top.value(now).map_or(need, |t| t.max(need));
+        graph_points_at(self.glide.drawn(samples), self.glide.shift(now), top)
     }
+}
+
+/// A row whose value holds a rate: the words around it, so a frame can draw the row with the rate as it eases without
+/// building the whole view again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RateParts {
+    pub slot: RateSlot,
+    before: String,
+    after: String,
+}
+
+impl RateParts {
+    /// The row's value with `kbps` for its rate.
+    pub fn with(&self, kbps: u32) -> String {
+        format!("{}{}{}", self.before, rate_text(kbps), self.after)
+    }
+}
+
+/// Where the rate goes while the words around it are found.
+const RATE_MARK: &str = "\u{1}";
+
+/// The words around a read rate (`None` when unread: an unread rate shows "—" and never eases).
+fn rate_parts(
+    slot: RateSlot,
+    kbps: Option<u32>,
+    words: impl Fn(&str) -> String,
+) -> Option<RateParts> {
+    kbps?;
+    let marked = words(RATE_MARK);
+    let (before, after) = marked.split_once(RATE_MARK)?;
+    Some(RateParts {
+        slot,
+        before: before.to_owned(),
+        after: after.to_owned(),
+    })
 }
 
 /// One row: label left, value right.
@@ -498,6 +607,8 @@ pub struct Row {
     pub label: SharedString,
     pub value: SharedString,
     pub tint: Tint,
+    /// The words around the rate in `value`, when it holds a read one.
+    pub rate: Option<RateParts>,
 }
 
 /// A micro heading and its rows.
@@ -691,17 +802,23 @@ fn path_fact(p: Option<&LinkPath>) -> Fact {
     }
 }
 
-fn mic_send(mic: Option<&MicLine>) -> Fact {
-    let Some(m) = mic else { return Fact::unread() };
+fn mic_send(mic: Option<&MicLine>) -> (Fact, Option<RateParts>) {
+    let Some(m) = mic else {
+        return (Fact::unread(), None);
+    };
     let (codec, khz) = (codec_name(&m.mime), khz(m.clock_hz));
     let rate = Fact::rate(m.kbps);
-    Fact {
-        shown: tf(
+    let words = |rate: &str| {
+        tf(
             "voice.stats.audio.send",
-            &[("codec", &codec), ("khz", &khz), ("rate", &rate.shown)],
-        ),
+            &[("codec", &codec), ("khz", &khz), ("rate", rate)],
+        )
+    };
+    let fact = Fact {
+        shown: words(&rate.shown),
         copied: format!("{codec} · {khz} kHz · {}", rate.copied),
-    }
+    };
+    (fact, rate_parts(RateSlot::Mic, m.kbps, words))
 }
 
 fn lost_out(mic: Option<&MicLine>) -> (Fact, Tint) {
@@ -728,10 +845,22 @@ struct Builder<'v> {
 
 impl Builder<'_> {
     fn row(&mut self, label: &str, copy_key: &'static str, fact: Fact, tint: Tint) {
+        self.rate_row(label, copy_key, fact, tint, None);
+    }
+
+    fn rate_row(
+        &mut self,
+        label: &str,
+        copy_key: &'static str,
+        fact: Fact,
+        tint: Tint,
+        rate: Option<RateParts>,
+    ) {
         self.rows.push(Row {
             label: t(label).into(),
             value: fact.shown.into(),
             tint,
+            rate,
         });
         self.copy.push((copy_key, fact.copied));
     }
@@ -746,6 +875,7 @@ impl Builder<'_> {
 
 fn video_section(
     v: &VideoLine,
+    slot: RateSlot,
     keys: (&'static str, &'static str, &'static str),
     copy: &mut Vec<(&'static str, String)>,
 ) -> Vec<Row> {
@@ -769,17 +899,21 @@ fn video_section(
         },
         Tint::Normal,
     );
-    b.row(
+    let words = |rate: &str| {
+        tf(
+            "voice.stats.video.codec",
+            &[("codec", &codec), ("rate", rate)],
+        )
+    };
+    b.rate_row(
         "voice.stats.row.codec",
         keys.1,
         Fact {
-            shown: tf(
-                "voice.stats.video.codec",
-                &[("codec", &codec), ("rate", &rate.shown)],
-            ),
+            shown: words(&rate.shown),
             copied: format!("{codec} · {}", rate.copied),
         },
         Tint::Normal,
+        rate_parts(slot, v.kbps, words),
     );
     let held_key = match v.limit {
         Limitation::None => "voice.stats.held.none",
@@ -827,32 +961,42 @@ pub fn view_of(input: &StatsInput) -> StatsView {
         rows: Vec::new(),
         copy: &mut lines,
     };
-    audio.row(
+    let (sending, sending_rate) = mic_send(mic);
+    audio.rate_row(
         "voice.stats.row.sending",
         copy::AUDIO_SENDING,
-        mic_send(mic),
+        sending,
         audio_rate_tint(mic.and_then(|m| m.kbps), input.speaking),
+        sending_rate,
     );
-    let receiving = snap.map_or_else(Fact::unread, |s| {
-        let rate = Fact::rate(s.receiving_kbps);
-        let shown = if s.people == 1 {
-            tf("voice.stats.people.one", &[("rate", &rate.shown)])
-        } else {
-            tf(
-                "voice.stats.people.other",
-                &[("n", &s.people.to_string()), ("rate", &rate.shown)],
+    let (receiving, receiving_rate) = snap.map_or_else(
+        || (Fact::unread(), None),
+        |s| {
+            let rate = Fact::rate(s.receiving_kbps);
+            let n = s.people.to_string();
+            let words = |rate: &str| {
+                if s.people == 1 {
+                    tf("voice.stats.people.one", &[("rate", rate)])
+                } else {
+                    tf("voice.stats.people.other", &[("n", &n), ("rate", rate)])
+                }
+            };
+            let fact = Fact {
+                shown: words(&rate.shown),
+                copied: format!("{} · {}", copy::people(s.people), rate.copied),
+            };
+            (
+                fact,
+                rate_parts(RateSlot::Receiving, s.receiving_kbps, words),
             )
-        };
-        Fact {
-            shown,
-            copied: format!("{} · {}", copy::people(s.people), rate.copied),
-        }
-    });
-    audio.row(
+        },
+    );
+    audio.rate_row(
         "voice.stats.row.receiving",
         copy::AUDIO_RECEIVING,
         receiving,
         Tint::Normal,
+        receiving_rate,
     );
     let (lost, lost_tint) = lost_out(mic);
     audio.row("voice.stats.row.lostOut", copy::LOST_OUT, lost, lost_tint);
@@ -873,20 +1017,22 @@ pub fn view_of(input: &StatsInput) -> StatsView {
     sections.push(audio.done("voice.stats.section.audio"));
 
     let videos = snap.map_or(&[][..], |s| &s.videos[..]);
-    for (kind, heading, keys) in [
+    for (kind, slot, heading, keys) in [
         (
             ShareKind::Screen,
+            RateSlot::Screen,
             "voice.stats.section.share",
             (copy::SCREEN_SENDING, copy::SCREEN_CODEC, copy::SCREEN_HELD),
         ),
         (
             ShareKind::Camera,
+            RateSlot::Camera,
             "voice.stats.section.camera",
             (copy::CAMERA_SENDING, copy::CAMERA_CODEC, copy::CAMERA_HELD),
         ),
     ] {
         if let Some(v) = videos.iter().find(|v| v.source == kind) {
-            let rows = video_section(v, keys, &mut lines);
+            let rows = video_section(v, slot, keys, &mut lines);
             sections.push(Section {
                 heading: t(heading).into(),
                 rows,
@@ -1716,9 +1862,9 @@ Ping samples (ms, oldest first): 44 120 248 302";
         assert!(
             close_to(
                 &graph_points_at(&s, 3.0, top),
-                &graph_points_at(&s, 1.0, top)
+                &graph_points_at(&s, 2.0, top)
             ),
-            "above 1"
+            "above 2 (a sample that lands mid-glide adds a step)"
         );
     }
 
@@ -1736,16 +1882,21 @@ Ping samples (ms, oldest first): 44 120 248 302";
     }
 
     #[test]
-    fn eased_runs_0_to_1_over_the_slow_duration() {
-        assert_eq!(eased(Duration::ZERO), 0.0);
-        let mid = eased(EASE_RUN / 2);
+    fn eased_runs_0_to_1_in_and_out() {
+        let run = NUMBER_RUN;
+        assert_eq!(eased(Duration::ZERO, run), 0.0);
         assert!(
-            mid > 0.5 && mid < 1.0,
-            "ease-out is past halfway at half time: {mid}"
+            (eased(run / 2, run) - 0.5).abs() < 1e-3,
+            "ease-in-out is halfway at half time"
         );
-        assert_eq!(eased(EASE_RUN), 1.0);
-        assert_eq!(eased(EASE_RUN * 3), 1.0);
-        assert_eq!(EASE_RUN, Duration::from_millis(300));
+        assert!(eased(run / 10, run) < 0.1, "it starts slowly");
+        assert_eq!(eased(run, run), 1.0);
+        assert_eq!(eased(run * 3, run), 1.0);
+        assert_eq!(NUMBER_RUN, Duration::from_millis(800));
+        assert_eq!(
+            GLIDE_RUN, CONN_EVERY,
+            "the graph glides over the sample interval"
+        );
     }
 
     #[test]
@@ -1773,17 +1924,21 @@ Ping samples (ms, oldest first): 44 120 248 302";
         e.set(Some(120.0), t0);
         assert_eq!(e.value(t0), Some(20.0), "starts from the old reading");
         assert!(e.moving(t0));
-        let mid = e.value(t0 + EASE_RUN / 4).unwrap();
+        let mid = e.value(t0 + NUMBER_RUN / 4).unwrap();
         assert!(mid > 20.0 && mid < 120.0, "{mid}");
         // A reading mid-ease starts from what is on screen, not from either end.
-        let t1 = t0 + EASE_RUN / 4;
+        let t1 = t0 + NUMBER_RUN / 4;
         e.set(Some(60.0), t1);
         assert_eq!(e.value(t1), Some(mid));
-        assert_eq!(e.value(t1 + EASE_RUN), Some(60.0), "settles on the reading");
-        assert!(!e.moving(t1 + EASE_RUN));
+        assert_eq!(
+            e.value(t1 + NUMBER_RUN),
+            Some(60.0),
+            "settles on the reading"
+        );
+        assert!(!e.moving(t1 + NUMBER_RUN));
         // The same reading again does not restart it.
-        e.set(Some(60.0), t1 + EASE_RUN * 2);
-        assert!(!e.moving(t1 + EASE_RUN * 2));
+        e.set(Some(60.0), t1 + NUMBER_RUN * 2);
+        assert!(!e.moving(t1 + NUMBER_RUN * 2));
     }
 
     #[test]
@@ -1810,12 +1965,13 @@ Ping samples (ms, oldest first): 44 120 248 302";
         g.see(&[20, 23, 25], t1);
         assert_eq!(g.shift(t1), 1.0, "a new sample starts a step right");
         assert!(g.moving(t1));
-        let s = g.shift(t1 + EASE_RUN / 4);
-        assert!(s > 0.0 && s < 1.0, "{s}");
-        assert_eq!(g.shift(t1 + EASE_RUN), 0.0);
-        assert!(!g.moving(t1 + EASE_RUN));
+        assert!((g.shift(t1 + GLIDE_RUN / 4) - 0.75).abs() < 1e-4, "linear");
+        assert!((g.shift(t1 + GLIDE_RUN / 2) - 0.5).abs() < 1e-4, "linear");
+        assert!(g.moving(t1 + GLIDE_RUN / 2));
+        assert_eq!(g.shift(t1 + GLIDE_RUN), 0.0);
+        assert!(!g.moving(t1 + GLIDE_RUN), "a late sample: it rests");
         // A held read (a failed one) is the same list: no glide.
-        let t2 = t1 + Duration::from_secs(1);
+        let t2 = t1 + GLIDE_RUN * 2;
         g.see(&[20, 23, 25], t2);
         assert_eq!(g.shift(t2), 0.0);
         // A list that is not one step on (a rejoin) rests at once.
@@ -1825,38 +1981,65 @@ Ping samples (ms, oldest first): 44 120 248 302";
     }
 
     #[test]
-    fn smooth_rates_ease_inside_the_read_and_tints_stay_true() {
+    fn smooth_rates_ease_and_rows_redraw_from_their_parts() {
         let t0 = Instant::now();
         let call = weak_call();
         let mut snap = weak_snap();
         let mut sm = Smooth::default();
         let view = view_of(&input(&call, Some(&snap)));
         sm.see(&view, Some(&snap), t0);
-        assert!(
-            sm.shown_snap(Some(&snap), t0).is_none(),
+        assert_eq!(
+            sm.rate(RateSlot::Mic, t0),
+            None,
             "the first read shows as it is"
         );
         assert!(!sm.moving(t0));
         snap.mic.as_mut().unwrap().kbps = Some(118);
         snap.receiving_kbps = Some(151);
-        snap.pings.push(60);
         let t1 = t0 + Duration::from_secs(1);
         let view = view_of(&input(&call, Some(&snap)));
         sm.see(&view, Some(&snap), t1);
         assert!(sm.moving(t1));
-        let shown = sm
-            .shown_snap(Some(&snap), t1 + EASE_RUN / 4)
-            .expect("rates on their way");
-        let mic = shown.mic.as_ref().unwrap().kbps.unwrap();
+        let mid = t1 + NUMBER_RUN / 2;
+        let mic = sm.rate(RateSlot::Mic, mid).expect("on its way");
         assert!(mic > 18 && mic < 118, "{mic}");
-        let rec = shown.receiving_kbps.unwrap();
+        let rec = sm.rate(RateSlot::Receiving, mid).unwrap();
         assert!(rec > 51 && rec < 151, "{rec}");
-        assert_eq!(shown.pings, snap.pings, "only the rates ease");
-        let later = t1 + EASE_RUN;
-        assert!(!sm.moving(later));
+        assert_eq!(sm.rate(RateSlot::Screen, mid), None, "no screen share");
+        assert_eq!(sm.rate(RateSlot::Mic, t1 + NUMBER_RUN), None, "settled");
+        // A row with a rate draws from its parts: with the read rate, exactly its value.
+        let audio = t("voice.stats.section.audio");
+        for label in ["voice.stats.row.sending", "voice.stats.row.receiving"] {
+            let r = row(&view, audio, t(label));
+            let parts = r.rate.as_ref().expect("a rate row");
+            let read = if parts.slot == RateSlot::Mic {
+                118
+            } else {
+                151
+            };
+            assert_eq!(parts.with(read), r.value.as_ref(), "{label}");
+        }
+        let shared = ConnSnapshot {
+            videos: vec![video(ShareKind::Screen, Limitation::None)],
+            ..snap.clone()
+        };
+        let view = view_of(&input(&call, Some(&shared)));
+        let codec = row(
+            &view,
+            t("voice.stats.section.share"),
+            t("voice.stats.row.codec"),
+        );
+        let parts = codec.rate.as_ref().unwrap();
+        assert_eq!(parts.slot, RateSlot::Screen);
+        assert_eq!(parts.with(2_400), codec.value.as_ref());
+        assert_eq!(parts.with(800), "VP8 · 800 kb/s");
+        // An unread rate has no parts: it shows "—" and never eases.
+        snap.mic.as_mut().unwrap().kbps = None;
+        let view = view_of(&input(&call, Some(&snap)));
         assert!(
-            sm.shown_snap(Some(&snap), later).is_none(),
-            "settled: the read as it is"
+            row(&view, audio, t("voice.stats.row.sending"))
+                .rate
+                .is_none()
         );
     }
 
@@ -1874,8 +2057,8 @@ Ping samples (ms, oldest first): 44 120 248 302";
         snap.pings.push(100);
         let t1 = t0 + Duration::from_secs(1);
         sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t1);
-        let a = sm.points(&snap.pings, t1 + EASE_RUN / 8);
-        let b = sm.points(&snap.pings, t1 + EASE_RUN / 2);
+        let a = sm.points(&snap.pings, t1 + GLIDE_RUN / 8);
+        let b = sm.points(&snap.pings, t1 + GLIDE_RUN / 2);
         let rest = graph_points(&snap.pings);
         let n = rest.len();
         assert!(
@@ -1883,8 +2066,128 @@ Ping samples (ms, oldest first): 44 120 248 302";
             "moving left"
         );
         assert!(
-            close_to(&sm.points(&snap.pings, t1 + EASE_RUN), &rest),
+            close_to(&sm.points(&snap.pings, t1 + GLIDE_RUN), &rest),
             "rests on today's geometry"
         );
+    }
+
+    // ---- fix round 1 --------------------------------------------------------------------------------------------------
+
+    /// A spike never draws above the box: the scale grows at once and eases only when it shrinks.
+    #[test]
+    fn a_spike_is_never_cut_at_the_top() {
+        let t0 = Instant::now();
+        let call = weak_call();
+        let mut snap = ConnSnapshot {
+            pings: vec![20; 10],
+            ..weak_snap()
+        };
+        let mut sm = Smooth::default();
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t0);
+        snap.pings.push(400);
+        let t1 = t0 + Duration::from_secs(1);
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t1);
+        for k in 0..=12 {
+            let at = t1 + GLIDE_RUN * k / 10;
+            for (x, y) in sm.points(&snap.pings, at) {
+                assert!(x < 0.0 || y >= 0.0, "({x}, {y}) at {k}/10");
+            }
+        }
+        // The spike leaves (a rejoin's fresh list rests at once): the scale eases back down, never under the samples.
+        snap.pings = vec![20; 10];
+        let t2 = t1 + Duration::from_secs(1);
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t2);
+        assert!(sm.moving(t2), "a shrinking scale eases");
+        for k in 0..=12 {
+            for (_, y) in sm.points(&snap.pings, t2 + GLIDE_RUN * k / 10) {
+                assert!(y >= 0.0);
+            }
+        }
+    }
+
+    /// A sample that lands mid-glide continues the glide one step further right: nothing jumps.
+    #[test]
+    fn a_sample_mid_glide_does_not_jump_the_line() {
+        let t0 = Instant::now();
+        let mut g = Glide::default();
+        g.see(&[20, 23], t0);
+        let t1 = t0 + Duration::from_secs(1);
+        g.see(&[20, 23, 25], t1);
+        let t2 = t1 + GLIDE_RUN / 3;
+        let before = g.shift(t2);
+        assert!(before > 0.0 && before < 1.0);
+        g.see(&[20, 23, 25, 30], t2);
+        assert!(
+            (g.shift(t2) - (before + 1.0)).abs() < 1e-5,
+            "one more step to go"
+        );
+        assert!(g.moving(t2));
+        assert_eq!(g.shift(t2 + GLIDE_RUN), 0.0);
+        // Drawn: the sample that was newest stays where it was.
+        let top = 40.0;
+        let a = graph_points_at(&[20, 23, 25], before, top);
+        let b = graph_points_at(&[20, 23, 25, 30], g.shift(t2), top);
+        assert!((a[2].0 - b[2].0).abs() < 1e-3, "{} vs {}", a[2].0, b[2].0);
+    }
+
+    /// With the ring full the oldest sample is gone from the read: the glide keeps it, so the left edge has no gap.
+    #[test]
+    fn a_full_ring_glides_without_a_gap_at_the_left() {
+        let t0 = Instant::now();
+        let call = weak_call();
+        let full: Vec<u32> = (0..60).map(|i| 20 + i % 7).collect();
+        let mut snap = ConnSnapshot {
+            pings: full.clone(),
+            ..weak_snap()
+        };
+        let mut sm = Smooth::default();
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t0);
+        snap.pings = full[1..].iter().copied().chain([30]).collect();
+        let t1 = t0 + Duration::from_secs(1);
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t1);
+        for k in 0..10 {
+            let p = sm.points(&snap.pings, t1 + GLIDE_RUN * k / 10);
+            assert!(
+                p[0].0 <= 1e-3,
+                "the line starts at the left edge: {} at {k}/10",
+                p[0].0
+            );
+        }
+        let rest = sm.points(&snap.pings, t1 + GLIDE_RUN);
+        assert!(close_to(&rest, &graph_points(&snap.pings)));
+    }
+
+    #[test]
+    fn a_nan_reading_is_unread() {
+        let t0 = Instant::now();
+        let mut e = Eased::default();
+        e.set(Some(10.0), t0);
+        e.set(Some(f32::NAN), t0);
+        assert_eq!(e.value(t0), None);
+        assert!(!e.moving(t0));
+    }
+
+    /// Samples on time keep the line scrolling at one speed: it never rests between them.
+    #[test]
+    fn samples_on_time_scroll_at_one_speed() {
+        let t0 = Instant::now();
+        let mut g = Glide::default();
+        let mut pings = vec![20u32];
+        g.see(&pings, t0);
+        let step_speed = |g: &Glide, at: Instant| g.shift(at) - g.shift(at + GLIDE_RUN / 10);
+        for k in 1..=5u32 {
+            let at = t0 + GLIDE_RUN * k;
+            pings.push(20 + k);
+            g.see(&pings, at);
+            assert!((g.shift(at) - 1.0).abs() < 1e-4, "arrival {k}");
+            assert!(
+                (step_speed(&g, at) - 0.1).abs() < 1e-4,
+                "a tenth of a step each tenth"
+            );
+            assert!(
+                g.moving(at + GLIDE_RUN * 99 / 100),
+                "still moving just before the next"
+            );
+        }
     }
 }
