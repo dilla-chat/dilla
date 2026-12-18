@@ -584,8 +584,7 @@ fn a_ledge_that_shrinks_away_keeps_its_snow_to_fall() {
     assert_eq!(piles.lost(), 0.0);
 }
 
-/// I-A: while nothing may fall (limit 0: a viewer, a covering card, Still) a reflow sheds nothing: the piles follow their
-/// boxes with all their snow.
+/// I-A: while nothing may fall (limit 0: a viewer, a covering card) a reflow sheds nothing: the piles follow their boxes with all their snow.
 #[test]
 fn with_no_room_a_reflow_sheds_nothing() {
     let mut rng = EffectsRng::new(5);
@@ -871,8 +870,8 @@ fn a_knock_with_a_room_between_snow_and_flake_count_is_shared() {
     }
 }
 
-/// A flake meets an over-cap column at the drawn (capped) surface, not at the stored one above it: it is not absorbed in
-/// the air over the visible pile, and it ends within a step of the drawn surface (and makes no snow).
+/// A flake meets an over-cap column at the drawn (capped) surface, not at the stored one above it: it is not absorbed
+/// in the air over the visible pile, and it ends within a step of the drawn surface (and makes no snow).
 #[test]
 fn a_flake_lands_on_the_drawn_surface_of_an_over_cap_column() {
     let mut rng = EffectsRng::new(31);
@@ -905,8 +904,8 @@ fn a_flake_lands_on_the_drawn_surface_of_an_over_cap_column() {
     assert_eq!(pile.h[c], cap + 10.0, "no snow was made or taken");
 }
 
-/// Never thinned: a flake that settles beside a column over its cap (snow waiting to fall after a narrowing) does not cut
-/// that column down to the cap.
+/// Never thinned: a flake that settles beside a column over its cap (snow waiting to fall after a narrowing) does not
+/// cut that column down to the cap.
 #[test]
 fn a_flake_beside_an_over_cap_column_leaves_it_whole() {
     let mut rng = EffectsRng::new(32);

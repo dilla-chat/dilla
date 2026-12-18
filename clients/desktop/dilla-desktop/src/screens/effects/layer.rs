@@ -511,9 +511,6 @@ impl EffectsLayer {
                 return;
             }
             // Paused: what was thrown waits for the resume (Hidden), or nothing was shed (limit 0).
-            if mode != Mode::Moving {
-                self.reflow_loose.clear();
-            }
             self.last_frame = None;
             self.idle = true;
             return;

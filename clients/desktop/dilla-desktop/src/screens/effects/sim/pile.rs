@@ -177,7 +177,8 @@ impl Pile {
             let Some(j) = c.checked_add_signed(d).filter(|j| *j < self.h.len()) else {
                 continue;
             };
-            // (Snow already over the cap, waiting to fall after a narrowing, is never cut down to it: nothing is thinned.)
+            // (Snow already over the cap, waiting to fall after a narrowing, is never cut down to it: nothing is
+            // thinned.)
             self.h[j] = self.h[j].max(self.cap(j).min(self.h[j] + r * LAND_GAIN * w));
         }
         Landing::Settled

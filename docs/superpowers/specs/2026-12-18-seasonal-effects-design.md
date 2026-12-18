@@ -50,7 +50,7 @@ Rules decided by Jonas on 2026-12-18:
   a view that is gone falls over the next seconds as room frees up; none is lost (Jonas, 2026-12-18; not counting a
   residue under 0.4 px a column, and pieces boxed in by new content): a gone pile is kept (up to 256 gone piles, the
   oldest released first beyond that, the only way snow is ever lost), not drawn, and sheds from where it lay; the
-  frames run until it is down (four full piles, about 3 100 flakes, take about 8 s). A pile whose box
+  frames run until it is down (four piles at 40 % of their maximum, about 3 100 flakes, take about 8 s). A pile whose box
   changes width keeps the same amount of snow: narrower piles grow taller, and what goes over the cap falls (follows
   "never thinned", 2026-12-18). Nothing is shed under a viewer or a covering card, whatever else pauses the layer: the
   piles follow their boxes and the gone ones wait for the resume. Under battery saver
@@ -339,7 +339,7 @@ pointer.
   the season entirely, so normal mode"). With it on there is no layer: nothing falls, nothing is piled, nothing is
   drawn, nothing reacts (no shake, brush or command), and the app looks as it does with the effects off. There are no
   still forms any more (no still piles, hats, eggs and the like). Turning it on clears the snow at once, with nothing
-  thrown; turning it off starts fresh. The seasonal sounds' toast still shows, because it is a sound, not motion.
+  thrown; turning it off starts fresh. The toast under Reduce motion is "For Jonas" item 3 (open).
 - **Paused** (no drawing, no timer) while: the window is hidden or minimised; it has not been the active
   window for 30 s (dropped 2026-12-18, for now: an inactive window keeps snowing); the system is in battery saver, where the platform says so; your own camera or share is
   shown full in the call stage. On resume everything is as it was.

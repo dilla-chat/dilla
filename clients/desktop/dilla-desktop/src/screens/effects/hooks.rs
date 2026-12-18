@@ -18,8 +18,8 @@ pub fn low_power(cx: &App) -> Option<bool> {
     cx.try_global::<LowPowerOverride>().map(|o| o.0)
 }
 
-/// The automation session that pinned a date draws the season whatever Reduce motion says (it holds motion reduced for the
-/// whole session, and the season is hidden under Reduce motion).
+/// The automation session that pinned a date draws the season whatever Reduce motion says (it holds motion reduced for
+/// the whole session, and the season is hidden under Reduce motion).
 pub struct ForceMotion;
 
 impl Global for ForceMotion {}

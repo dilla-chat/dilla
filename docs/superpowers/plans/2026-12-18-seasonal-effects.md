@@ -209,9 +209,9 @@ both register as `LedgeKind::Embed`. The snow heights ("most snow") are kept as 
      - two new confirmations, worded by Jonas.
 3. **Reduced motion and the shared toast.**
    - §9 says reduced motion shows "no toast". The sounds toast has no such rule.
-   - **Proposed:** under reduced motion the shared toast names sounds only, as if effects were off. (Superseded
-     2026-12-18: Reduce motion hides the effects entirely, no still form. The toast still shows, because it is a sound,
-     not motion.)
+   - **Proposed:** under reduced motion the shared toast names sounds only, as if effects were off. (The effects half of
+     "drawn still" is superseded 2026-12-18: Reduce motion hides the effects entirely, no still form. The toast
+     question stays open for Jonas.)
 4. **The toast gate.**
    - Sounds shows its toast only if "Call sounds" is on for the instance.
    - The "effects only" and winter toasts need no such gate. Phase B gates each half separately.
@@ -727,7 +727,7 @@ Outline only. It is detailed into a plan when seasonal sounds is on `main`.
 - **B4: the shared toast.**
   - Extend the sounds toast with the both, effects-only and winter texts. The rule is pure:
     `toast_text(sounds_on, effects_on, scene) -> Option<Key>`. The winter toast shows once per winter.
-  - Reduced motion (hides the effects entirely; the toast still shows) and the call-sounds gate follow "For Jonas" items 3 and 4.
+  - Reduced motion (hides the effects entirely; the toast question stays open) and the call-sounds gate follow "For Jonas" items 3 and 4.
 - **B5: the title-bar seasonal button and the command.**
   - The button is shown only while a scene is active. Its icon matches the scene (Lucide `snowflake` for winter,
     with the icon per holiday in each Phase C slice). It toggles effects like the switch.

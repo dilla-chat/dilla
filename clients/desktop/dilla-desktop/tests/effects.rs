@@ -484,8 +484,8 @@ fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
     );
 }
 
-/// Jonas, 2026-12-18: Reduce motion hides the season entirely, so the app looks normal. (Before it drew still piles.) There is
-/// no layer: nothing is drawn, nothing is piled, no frame is asked for.
+/// Jonas, 2026-12-18: Reduce motion hides the season entirely, so the app looks normal. (Before it drew still piles.)
+/// There is no layer: nothing is drawn, nothing is piled, no frame is asked for.
 #[gpui::test]
 fn reduced_motion_hides_the_season_entirely(cx: &mut TestAppContext) {
     let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
