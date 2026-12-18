@@ -4,6 +4,8 @@
 pub mod field;
 pub mod pile;
 pub mod rng;
+pub mod rules;
+pub mod shake;
 
 pub use field::{Field, MAX_DT_MS, MAX_PIECES, Piece, WINTER_FLAKES};
 pub use pile::{COLUMN_PX, Landing, LedgeGeom, MIN_LEDGE_W, Outline, Pile, Piles, STILL_SHARE};

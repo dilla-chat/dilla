@@ -1,4 +1,4 @@
-//! Seasonal effects: things fall through each main window and settle on the top edges of real components.
-//! This file holds only the module lines of the pure simulation; the layer, the gate and the glue are later tasks.
+//! Seasonal effects (spec `2026-12-18-seasonal-effects-design.md`): the temporary gate and the pure simulation.
 
+pub mod gate;
 pub mod sim;
