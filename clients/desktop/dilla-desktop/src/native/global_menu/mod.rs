@@ -211,7 +211,7 @@ pub fn update(cx: &mut App) {
         snapshot.revision
     };
     if let Some(conn) = &menu.conn {
-        for window in menu.windows.values() {
+        for window in menu.windows.values().filter(|w| !w.path.is_empty()) {
             let _ = conn.emit_signal(
                 None::<&str>,
                 window.path.as_str(),
@@ -302,8 +302,11 @@ pub fn attach(window: &mut Window, cx: &mut App) {
     );
     if !matches!(served, Ok(true)) {
         log::warn!("dilla-desktop: a window was not exported to the global menu");
-        // Remember the failure, so a render does not try (and log) again: the button stays.
-        cx.global_mut::<GlobalMenu>().windows.insert(
+        // Remember the failure, so a render does not try (and log) again: the button stays. The slot is spent, so no
+        // later window shares it.
+        let menu = cx.global_mut::<GlobalMenu>();
+        menu.next_slot = slot;
+        menu.windows.insert(
             id,
             Registration {
                 handle,
@@ -382,7 +385,7 @@ fn activate(a: Activation, cx: &mut App) {
     let Some(handle) = menu
         .windows
         .values()
-        .find(|w| w.slot == a.slot)
+        .find(|w| w.slot == a.slot && !w.path.is_empty())
         .map(|w| w.handle)
     else {
         return;
@@ -652,6 +655,58 @@ mod tests {
         cx.update(|cx| close_window(cx, id));
         assert!(cx.update(|cx| cx.global::<GlobalMenu>().windows.is_empty()));
         assert!(served(&conn, "/MenuBar/1"), "the other owner's path stays");
+
+        // A second window after the failure gets its own slot, and its activations reach it.
+        let second = cx.add_window(|_, cx| Root {
+            hit: false,
+            focus: cx.focus_handle(),
+        });
+        second
+            .update(cx, |root, window, cx| {
+                window.focus(&root.focus, cx);
+                attach(window, cx)
+            })
+            .unwrap();
+        let slot = cx.update(|cx| cx.global::<GlobalMenu>().windows[&second.window_id()].slot);
+        assert_eq!(slot, 2, "the failed window's slot is not reused");
+        cx.update(|cx| {
+            let menu = cx.global_mut::<GlobalMenu>();
+            menu.actions.insert(7, Box::new(Probe));
+            // The failed window's record is back, as a render after the failure leaves it.
+            menu.windows.insert(
+                id,
+                Registration {
+                    handle: window.into(),
+                    slot: 1,
+                    path: String::new(),
+                    registered: false,
+                    xid: None,
+                },
+            );
+            let revision = menu.snapshot.lock().unwrap().revision;
+            activate(
+                Activation {
+                    slot: 1,
+                    id: 7,
+                    revision,
+                },
+                cx,
+            );
+            activate(
+                Activation {
+                    slot: 2,
+                    id: 7,
+                    revision,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(
+            !window.read_with(cx, |root, _| root.hit).unwrap(),
+            "slot 1 names no live path"
+        );
+        assert!(second.read_with(cx, |root, _| root.hit).unwrap());
     }
 
     #[gpui::test]
