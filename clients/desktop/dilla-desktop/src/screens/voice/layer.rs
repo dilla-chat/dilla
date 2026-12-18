@@ -335,17 +335,22 @@ pub(super) fn notify_share_owners(window: WindowId, cx: &mut App) -> bool {
     !owners.is_empty()
 }
 
-/// `window`'s layer painted these pictures in this draw: the screen shares among them are watched.
-/// Seasonal effects: the visible box of each picture drawn (not a meter): no flake of the snow is drawn over it.
+/// Seasonal effects: the visible box of each picture drawn (not a meter), with the priority it is drawn at (a late slot's,
+/// else 0): no flake of the snow is drawn over it, unless something drawn over the picture is. A picture drawn in place (out
+/// of the layer's reach) leaves no box.
 fn note_pictures<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
     for slot in slots {
         if matches!(slot.what, What::Picture { .. }) {
             let visible = slot.bounds.intersect(&slot.mask.bounds);
-            dilla_desktop_ui::ledge::picture(window, visible, cx);
+            // An empty intersection gives a zero-size box at the clip's corner.
+            if visible.size.width > gpui::px(0.0) && visible.size.height > gpui::px(0.0) {
+                dilla_desktop_ui::ledge::picture(window, visible, slot.late.unwrap_or(0), cx);
+            }
         }
     }
 }
 
+/// `window`'s layer painted these pictures in this draw: the screen shares among them are watched.
 fn note_painted<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
     let s = state(window, cx);
     for slot in slots {

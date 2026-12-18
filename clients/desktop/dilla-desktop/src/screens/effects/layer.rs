@@ -62,7 +62,9 @@ pub struct EffectsLayer {
     thick: Vec<f32>,
     glow: Vec<(f32, f32)>,
     /// This frame's picture boxes (the call's video): a flake over one is not drawn.
-    pictures: Vec<Bounds<Pixels>>,
+    pictures: Vec<ledge::PictureBox>,
+    /// This frame's occluders (layer, box): what is drawn over a picture shows the snow over it again.
+    over: Vec<(usize, Bounds<Pixels>)>,
     /// What the last pass painted: the flakes' boxes and the piles' (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     painted: Painted,
@@ -195,6 +197,7 @@ impl EffectsLayer {
             loose: Vec::with_capacity(MAX_PIECES),
             outline: Vec::with_capacity(OUTLINE_CAP),
             pictures: Vec::with_capacity(PICTURES_CAP),
+            over: Vec::with_capacity(PICTURES_CAP),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             painted: (Vec::new(), Vec::new()),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -244,6 +247,19 @@ impl EffectsLayer {
         cx.notify();
     }
 
+    /// Whether a picture hides the flake in `bounds`: it is over one, and nothing drawn over that picture (an occluder of a
+    /// higher layer: the full-screen view, a dialog, a menu) covers the flake's centre.
+    fn hides(&self, bounds: &Bounds<Pixels>) -> bool {
+        let centre = bounds.center();
+        self.pictures.iter().any(|pic| {
+            pic.bounds.intersects(bounds)
+                && !self
+                    .over
+                    .iter()
+                    .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
+        })
+    }
+
     fn low_power(cx: &gpui::App) -> bool {
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
         if let Some(on) = super::hooks::low_power(cx) {
@@ -273,7 +289,8 @@ impl EffectsLayer {
             self.idle = true;
             return;
         }
-        ledge::pictures(self.window, cx, &mut self.pictures);
+        // Read in the paint (this runs in it): the full-screen view's nested pass has left its boxes by now.
+        ledge::pictures(self.window, cx, &mut self.pictures, &mut self.over);
         self.visible = window.is_visible();
         self.active = window.is_window_active();
         if self.active {
@@ -322,6 +339,9 @@ impl EffectsLayer {
             self.loose.clear();
         }
         self.field.step(dt, &mut self.piles, &mut self.rng);
+        if !measured {
+            self.budget.reset();
+        }
         if measured && self.budget.frame(dt) {
             self.field.set_target(WINTER_FLAKES / 2);
             super::set_halved(cx);
@@ -410,7 +430,7 @@ impl EffectsLayer {
                     size: size(px(p.r * 2.0), px(p.r * 2.0)),
                 };
                 // The call's pictures are over the snow: a flake behind one is not drawn.
-                if self.pictures.iter().any(|b| b.intersects(&bounds)) {
+                if self.hides(&bounds) {
                     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
                     {
                         self.hidden += 1;
@@ -728,8 +748,10 @@ mod tests {
             Rgba::from(thin).r < 0.9,
             "a thin pile is mostly the edge colour"
         );
-        // Empty columns that hang below the edge (a rounded corner) extend the bounds: the lower stop is not the edge colour.
-        let (_, low) = fill_stops(99.0, 100.0 - 8.0 + 4.0, 100.0, 8.0);
+        // Empty columns that hang below the edge (a rounded corner) extend the bounds downward: the lower stop moves on
+        // towards the edge colour (its end is 2 px under the edge).
+        let (_, low) = fill_stops(99.0, 101.5, 100.0, 8.0);
         assert_ne!(low, e2);
+        assert!(Rgba::from(low).r < Rgba::from(e2).r);
     }
 }

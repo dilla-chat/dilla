@@ -454,9 +454,39 @@ fn a_live_emoji_picker_registers_without_a_panic(cx: &mut TestAppContext) {
     vcx.update(|_, cx| ledge::open(id, cx));
     vcx.update(|_, cx| cx.notify(view.entity_id()));
     draw(vcx);
-    let got = visible(vcx, id);
+    // The picker is the window's own root, at its top: it has no room above it, so it is held but not visible.
     assert!(
-        got.iter().any(|l| l.kind == LedgeKind::Popover),
-        "the picker's panel is a popover ledge: {got:?}"
+        vcx.update(|_, cx| ledge::held(id, cx)) > 0,
+        "the picker's panel registers a popover ledge"
     );
+}
+
+/// At a fractional scale a ledge's edge is an ulp off its clip's: it still counts as at the edge, with its full room (not
+/// ~0), and is not dropped as scrolled out.
+#[gpui::test]
+fn an_edge_an_ulp_off_its_clip_is_at_the_edge(cx: &mut TestAppContext) {
+    for dy in [-1e-4_f32, 1e-4, 0.0] {
+        let mut scene = Scene::new(vec![Item::Ledge(10.0, dy, 100.0, 30.0, 0)]);
+        scene.clipped = true;
+        let (_, vcx, id) = open_scene(cx, scene);
+        let got = visible(vcx, id);
+        assert_eq!(got.len(), 1, "dy {dy}: {got:?}");
+        assert!(got[0].room >= px(50.0), "dy {dy}: room {:?}", got[0].room);
+    }
+}
+
+/// A ledge at the window's top has no room above it for snow: it is not a ledge, and one with a few pixels is clamped.
+#[gpui::test]
+fn the_room_is_at_most_the_windows_own(cx: &mut TestAppContext) {
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![
+            Item::Ledge(10.0, 0.0, 100.0, 30.0, 0),
+            Item::Ledge(200.0, 0.4, 100.0, 30.0, 0),
+            Item::Ledge(400.0, 5.0, 100.0, 30.0, 0),
+        ]),
+    );
+    let got = visible(vcx, id);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].room, px(5.0));
 }

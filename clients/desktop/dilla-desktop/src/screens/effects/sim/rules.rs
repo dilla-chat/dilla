@@ -74,6 +74,11 @@ impl FrameBudget {
         false
     }
 
+    /// A frame that was not measured (a stall, a resume) breaks the run of slow ones.
+    pub fn reset(&mut self) {
+        self.slow_in_row = 0;
+    }
+
     pub fn halved(&self) -> bool {
         self.halved
     }
@@ -140,6 +145,16 @@ mod tests {
         assert!(b.halved());
         assert!(!b.frame(21.0), "true once");
         assert!(b.halved());
+    }
+
+    #[test]
+    fn an_unmeasured_frame_breaks_the_run_of_slow_ones() {
+        let mut b = FrameBudget::default();
+        assert!(!b.frame(21.0));
+        assert!(!b.frame(21.0));
+        b.reset();
+        assert!(!b.frame(21.0));
+        assert!(!b.halved());
     }
 
     #[test]

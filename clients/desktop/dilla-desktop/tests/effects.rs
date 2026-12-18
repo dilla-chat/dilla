@@ -100,8 +100,10 @@ struct DockHost;
 impl Render for DockHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ledge::begin(window, cx);
+        // Under a bar, as the dock is in the shell: a ledge at the window's top has no room above it.
         div()
             .size_full()
+            .child(div().h(px(40.0)))
             .children(voice::dock(|_, _, _| None, window, cx))
     }
 }
@@ -1094,14 +1096,18 @@ fn each_card_of_the_stage_has_a_ledge_and_leaving_drops_them(cx: &mut TestAppCon
     assert!(tile_ledges(vcx, id).is_empty(), "no card, no ledge");
 }
 
-/// Focusing a card (a new layout, the other card in the film strip) keeps one ledge per card, on their new boxes.
+/// Focusing a card (a new layout, the other card in the film strip) keeps one ledge per card, on their new boxes, and a
+/// reflow of every pile throws no blizzard: at most the cap of loose flakes joins the falling ones in a frame.
 #[gpui::test]
 fn focusing_a_card_moves_the_ledges(cx: &mut TestAppContext) {
     let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
     let before: Vec<_> = tile_ledges(vcx, id).iter().map(|r| r.bounds).collect();
     let tiles = stage_tiles(vcx, id);
+    let n = vcx.update(|_, cx| layer::pieces(id, cx)).expect("a layer");
     vcx.update(|_, cx| voice::ui_mut(id, cx).focused = Some(tiles[0].clone()));
     redraw_screen(vcx, &app);
+    frames(vcx, 16, 1);
     let after = tile_ledges(vcx, id);
     assert_eq!(after.len(), tiles.len());
     for k in &tiles {
@@ -1109,11 +1115,17 @@ fn focusing_a_card_moves_the_ledges(cx: &mut TestAppContext) {
         assert!(after.iter().any(|r| near(r.bounds, b)), "on the card {b:?}");
     }
     assert_ne!(before, after.iter().map(|r| r.bounds).collect::<Vec<_>>());
+    let now = vcx.update(|_, cx| layer::pieces(id, cx)).expect("a layer");
+    assert!(
+        now <= n + dilla_desktop::screens::effects::sim::THROW_CAP + 1,
+        "a reflow threw {} flakes at once",
+        now.saturating_sub(n)
+    );
 }
 
-/// The speaking ring (a border that changes) moves nothing: the ledges' boxes stay as they were.
+/// Selecting a card from the keyboard widens its border (1 px to 2 px): the ledges' keys, boxes and piles stay as they were.
 #[gpui::test]
-fn the_speaking_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
+fn the_selection_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
     let (app, vcx, id) = two_card_stage(cx, false);
     frames(vcx, 16, 600);
     let piled = heights(vcx, id);
@@ -1122,26 +1134,29 @@ fn the_speaking_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
         .map(|r| (r.key, r.bounds))
         .collect();
     let tiles = stage_tiles(vcx, id);
-    vcx.update(|_, cx| {
-        let ui = voice::ui_mut(id, cx);
-        let mut state = (*ui.state).clone();
-        state.voice.speaking.insert(tiles[1].device);
-        ui.state = Arc::new(state);
+    let tile0 = tile_box(vcx, &tiles[0]);
+    let focus = vcx.update(|_, cx| {
+        voice::ui_of(id, cx)
+            .and_then(|u| u.stage_focus_handle())
+            .expect("the stage's focus")
     });
-    redraw_screen(vcx, &app);
-    let at = before[0].1;
-    vcx.simulate_mouse_move(
-        gpui::point(at.origin.x + px(40.0), at.origin.y + px(40.0)),
-        None,
-        gpui::Modifiers::default(),
-    );
+    vcx.update(|window, cx| {
+        window.focus(&focus, cx);
+        let ui = voice::ui_mut(id, cx);
+        ui.pointer = false;
+        ui.selected = 0;
+    });
     redraw_screen(vcx, &app);
     let after: Vec<_> = tile_ledges(vcx, id)
         .iter()
         .map(|r| (r.key, r.bounds))
         .collect();
     assert_eq!(after, before, "no ledge moved");
-    // Nothing was shed: no pile of a card lost height (the ring is not a reflow).
+    assert!(
+        near(tile_box(vcx, &tiles[0]), tile0),
+        "the card's box is the same"
+    );
+    frames(vcx, 16, 1);
     let now = heights(vcx, id);
     let tile_h = |h: &[(LedgeKind, Vec<f32>)]| -> Vec<f32> {
         h.iter()
@@ -1157,29 +1172,243 @@ fn the_speaking_ring_does_not_move_a_ledge(cx: &mut TestAppContext) {
     }
 }
 
-/// A picture is over the snow: no flake is drawn inside its box, snow still falls elsewhere, and the pile on the card's
-/// top edge is drawn.
+/// The full-screen card sits at the window's top: it has no room above, so no pile sits out of the window and the snow
+/// that lands there is not swallowed.
+#[gpui::test]
+fn a_full_screen_card_at_the_windows_top_swallows_no_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    let key = stage_tiles(vcx, id).remove(0);
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 300);
+    let target = vcx
+        .update(|_, cx| layer::flake_target(id, cx))
+        .expect("a layer");
+    for r in tile_ledges(vcx, id) {
+        assert!(
+            f32::from(r.bounds.origin.y) > 0.5 && r.room >= px(1.0),
+            "a card with no room above holds no ledge: {r:?}"
+        );
+    }
+    let falling = vcx.update(|_, cx| layer::pieces(id, cx)).expect("a layer");
+    assert!(
+        falling * 10 >= target * 8,
+        "the snow falls on: {falling} of {target}"
+    );
+}
+
+/// A picture is over the snow: no flake is drawn inside its box (an independent one: the card's picture area), snow is
+/// drawn elsewhere, and the card's own pile is drawn.
 #[gpui::test]
 fn no_flake_is_drawn_over_a_picture_and_a_cards_pile_is_drawn(cx: &mut TestAppContext) {
     let (_, vcx, id) = two_card_stage(cx, true);
-    frames(vcx, 16, 120);
-    let mut pictures = Vec::new();
-    vcx.update(|_, cx| ledge::pictures(id, cx, &mut pictures));
-    assert!(!pictures.is_empty(), "the stage draws a picture");
+    frames(vcx, 16, 700);
+    let (pictures, _) = boxes(vcx, id);
+    assert_eq!(pictures.len(), 1, "one picture");
+    let name: &'static str =
+        format!("voice-tile-{}-screen-media", shared_device(vcx, id).hex()).leak();
+    let media = vcx.debug_bounds(name).expect("the picture's own box");
+    assert!(
+        near(pictures[0].bounds, media),
+        "{:?} vs {media:?}",
+        pictures[0]
+    );
     let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
     assert!(!flakes.is_empty(), "snow falls");
     for f in &flakes {
         assert!(
-            !pictures.iter().any(|p| p.intersects(f)),
-            "a flake {f:?} over a picture {pictures:?}"
+            !media.intersects(f),
+            "a flake {f:?} over the picture {media:?}"
         );
     }
     assert!(
         vcx.update(|_, cx| layer::hidden(id, cx)) > 0,
         "flakes did pass behind the picture"
     );
-    assert!(!piles.is_empty(), "a pile is drawn");
-    let _ = &piles;
+    // The share card's own pile: on its top edge, over its x-range.
+    let share_key = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| k.screen)
+        .expect("the share's card");
+    let share = tile_box(vcx, &share_key);
+    assert!(
+        piles.iter().any(
+            |(p, _)| (f32::from(p.origin.x) - f32::from(share.origin.x)).abs() < 1.5
+                && (f32::from(p.size.width) - f32::from(share.size.width)).abs() < 1.5
+                && (f32::from(p.origin.y) - f32::from(share.origin.y)).abs() < 12.0
+        ),
+        "the card's own pile is drawn: {piles:?}"
+    );
+}
+
+fn shared_device(vcx: &mut VisualTestContext, id: WindowId) -> DeviceId {
+    stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| k.screen)
+        .expect("the share's card")
+        .device
+}
+
+/// This frame's picture boxes and occluders.
+#[allow(clippy::type_complexity)]
+fn boxes(
+    vcx: &mut VisualTestContext,
+    id: WindowId,
+) -> (Vec<ledge::PictureBox>, Vec<(usize, Bounds<Pixels>)>) {
+    let (mut p, mut o) = (Vec::new(), Vec::new());
+    vcx.update(|_, cx| ledge::pictures(id, cx, &mut p, &mut o));
+    (p, o)
+}
+
+/// Snow shows again where the full-screen view is drawn over a grid picture (the grid still builds its slots): the picture
+/// hides no flake under it.
+#[gpui::test]
+fn snow_shows_over_a_grid_picture_under_the_full_screen_view(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    let other = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| !k.screen && k.device != shared_device(vcx, id))
+        .expect("a card with no share");
+    frames(vcx, 16, 5);
+    let grid_box = boxes(vcx, id).0.first().expect("a picture").bounds;
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(other, window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 5);
+    let hidden = vcx.update(|_, cx| layer::hidden(id, cx));
+    let mut inside = 0;
+    for _ in 0..200 {
+        frames(vcx, 16, 1);
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        inside += flakes.iter().filter(|f| grid_box.intersects(f)).count();
+    }
+    assert_eq!(
+        vcx.update(|_, cx| layer::hidden(id, cx)),
+        hidden,
+        "nothing hid a flake under the full-screen view"
+    );
+    assert!(inside > 0, "flakes paint over the grid picture's old box");
+}
+
+/// A menu over a picture shows the snow over it again, in its own box.
+#[gpui::test]
+fn snow_shows_over_a_picture_under_a_menu(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    let share = boxes(vcx, id).0.first().expect("a picture").bounds;
+    let key = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| k.screen)
+        .expect("the share");
+    vcx.update(|window, cx| {
+        let _ = window;
+        voice::menu::open(
+            id,
+            key,
+            share.center(),
+            (
+                voice::ui_of(id, cx)
+                    .expect("ui")
+                    .state
+                    .voice
+                    .call
+                    .channel
+                    .expect("call"),
+                voice::menu::Origin::Stage,
+            ),
+            cx,
+        );
+    });
+    redraw_screen(vcx, &app);
+    // The card's glide settles first: its picture box does not move while the snow is counted.
+    frames(vcx, 16, 60);
+    let share = boxes(vcx, id)
+        .0
+        .first()
+        .expect("the picture is still drawn under the menu")
+        .bounds;
+    let (_, over) = boxes(vcx, id);
+    let menu = over
+        .iter()
+        .find(|(l, b)| *l > 0 && b.intersects(&share))
+        .map(|(_, b)| *b)
+        .expect("the menu is an occluder over the picture");
+    let mut inside = 0;
+    for _ in 0..600 {
+        frames(vcx, 16, 1);
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        inside += flakes
+            .iter()
+            .filter(|f| menu.contains(&f.center()) && share.contains(&f.center()))
+            .count();
+    }
+    assert!(
+        inside > 0,
+        "flakes paint over the picture where the menu is"
+    );
+}
+
+/// A late pass's picture (the full-screen view's) is over the snow too, and a picture that goes away leaves no box.
+#[gpui::test]
+fn a_late_pass_picture_is_over_the_snow_and_one_that_goes_leaves_no_box(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, true);
+    let key = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| k.screen)
+        .expect("the share");
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 400);
+    let full = dilla_desktop::screens::voice::layer::late::FULL_SCREEN;
+    let (pictures, _) = boxes(vcx, id);
+    let late = pictures
+        .iter()
+        .find(|p| p.layer == full)
+        .expect("the full-screen picture has a late box");
+    let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(!flakes.is_empty());
+    for f in &flakes {
+        assert!(!late.bounds.intersects(f), "a flake {f:?} over {late:?}");
+    }
+    // The share goes: its picture's box goes with it.
+    vcx.update(|_, cx| {
+        let ui = voice::ui_mut(id, cx);
+        let mut state = (*ui.state).clone();
+        state.voice.screen_streams.clear();
+        ui.state = Arc::new(state);
+        ui.focused = None;
+    });
+    vcx.update(|_, cx| voice::exit_tile_fullscreen(id, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    assert!(boxes(vcx, id).0.is_empty(), "no picture, no box");
+}
+
+/// A picture the call's state no longer lets show leaves no box, though no screen draw happened.
+#[gpui::test]
+fn a_picture_that_may_not_show_leaves_no_box(cx: &mut TestAppContext) {
+    let (_, vcx, id) = two_card_stage(cx, true);
+    frames(vcx, 16, 3);
+    assert_eq!(boxes(vcx, id).0.len(), 1);
+    vcx.update(|_, cx| {
+        let ui = voice::ui_mut(id, cx);
+        let mut state = (*ui.state).clone();
+        state.voice.verified_peers.clear();
+        ui.state = Arc::new(state);
+    });
+    vcx.update(|window, _| window.refresh());
+    frames(vcx, 16, 3);
+    assert!(boxes(vcx, id).0.is_empty(), "the gate drops the box");
+}
+
+/// A stage with a picture allocates nothing per frame: the store's lists keep their capacities.
+#[gpui::test]
+fn a_stage_with_a_picture_allocates_nothing_per_frame(cx: &mut TestAppContext) {
+    let (_, vcx, id) = two_card_stage(cx, true);
+    frames(vcx, 16, 40);
+    let before = vcx.update(|_, cx| layer::capacities(id, cx));
+    let store = vcx.update(|_, cx| ledge::capacities(id, cx));
+    frames(vcx, 16, 300);
+    assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
+    assert_eq!(vcx.update(|_, cx| ledge::capacities(id, cx)), store);
 }
 
 /// A video card's pile is drawn in the gap above the card and never over its picture or name: along the straight run of
@@ -1189,15 +1418,12 @@ fn a_cards_pile_stays_above_its_top_edge(cx: &mut TestAppContext) {
     let (_, vcx, id) = two_card_stage(cx, true);
     frames(vcx, 16, 900);
     let tiles = tile_ledges(vcx, id);
-    let tile_heights: Vec<f32> = heights(vcx, id)
+    let tallest = heights(vcx, id)
         .into_iter()
         .filter(|(k, _)| *k == LedgeKind::VoiceTile)
         .flat_map(|(_, h)| h)
-        .collect();
-    assert!(
-        tile_heights.iter().any(|h| *h > 1.0),
-        "snow piled on the cards"
-    );
+        .fold(0.0f32, f32::max);
+    assert!(tallest > 1.0, "snow piled on the cards");
     let (_, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
     let mut on_a_card = 0;
     for (p, straight) in &piles {
@@ -1212,8 +1438,8 @@ fn a_cards_pile_stays_above_its_top_edge(cx: &mut TestAppContext) {
                     "a pile reaches {straight} into the card at {top}"
                 );
                 assert!(
-                    f32::from(p.origin.y) >= top - f32::from(t.room) - 0.5,
-                    "a pile above its room"
+                    f32::from(p.origin.y) >= top - tallest - 1.0,
+                    "a pile above its tallest height {tallest}: {p:?}"
                 );
             }
         }

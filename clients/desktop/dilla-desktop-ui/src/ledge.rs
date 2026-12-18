@@ -31,6 +31,10 @@ pub const MIN_WIDTH: f32 = 20.0;
 
 /// How far either side of a ledge's top edge an occluder must reach to cover it.
 const EDGE_STRIP: f32 = 2.0;
+/// How far an edge may sit above its clip and still count as inside it (a fractional scale puts it an ulp off).
+const EDGE_TOLERANCE: f32 = 0.5;
+/// A ledge with less room than this above it holds no snow.
+const MIN_ROOM: f32 = 1.0;
 
 /// What a ledge is (spec §5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +111,7 @@ struct Store {
     keys: HashSet<u64>,
     viewport: Bounds<Pixels>,
     /// The boxes of the call's pictures this frame (the video layer leaves them): falling snow is hidden by them.
-    pictures: Vec<Bounds<Pixels>>,
+    pictures: Vec<PictureBox>,
 }
 
 impl Store {
@@ -146,12 +150,13 @@ pub fn opened(window: WindowId, cx: &App) -> bool {
 
 /// The capacities of the store's ledge list, occluder list and key set (tests: they must not change from frame to frame).
 #[cfg(any(test, feature = "advances-seam"))]
-pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 3]> {
+pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 4]> {
     let s = cx.try_global::<Registry>()?.0.get(&window)?;
     Some([
         s.ledges.capacity(),
         s.occluders.capacity(),
         s.keys.capacity(),
+        s.pictures.capacity(),
     ])
 }
 
@@ -201,6 +206,13 @@ pub fn clear(window: WindowId, cx: &mut App) {
     }
 }
 
+/// A picture of the call: its visible box and the deferred priority its draw sits at (0 for the layer's own).
+#[derive(Clone, Copy, Debug)]
+pub struct PictureBox {
+    pub layer: usize,
+    pub bounds: Bounds<Pixels>,
+}
+
 /// The video layer starts this frame's list of picture boxes.
 pub fn pictures_begin(window: WindowId, cx: &mut App) {
     if let Some(s) = store(window, cx) {
@@ -209,17 +221,27 @@ pub fn pictures_begin(window: WindowId, cx: &mut App) {
 }
 
 /// A picture of the call is drawn in `bounds` (its visible box): no flake is drawn over it.
-pub fn picture(window: WindowId, bounds: Bounds<Pixels>, cx: &mut App) {
+/// `layer` is the deferred priority the picture is drawn at: snow over what a higher layer draws over it is not hidden. A
+/// picture drawn in place (out of the video layer's reach) leaves no box.
+pub fn picture(window: WindowId, bounds: Bounds<Pixels>, layer: usize, cx: &mut App) {
     if let Some(s) = store(window, cx) {
-        s.pictures.push(bounds);
+        s.pictures.push(PictureBox { layer, bounds });
     }
 }
 
-/// The picture boxes of this frame, into `out` (cleared first).
-pub fn pictures(window: WindowId, cx: &App, out: &mut Vec<Bounds<Pixels>>) {
+/// The picture boxes of this frame into `out`, and the occluders' (layer, box) into `over` (both cleared first). Read it in
+/// the effects layer's paint: the full-screen view's nested pass leaves its boxes after the layer's prepaint.
+pub fn pictures(
+    window: WindowId,
+    cx: &App,
+    out: &mut Vec<PictureBox>,
+    over: &mut Vec<(usize, Bounds<Pixels>)>,
+) {
     out.clear();
+    over.clear();
     if let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) {
         out.extend_from_slice(&s.pictures);
+        over.extend(s.occluders.iter().map(|o| (o.layer, o.bounds)));
     }
 }
 
@@ -264,6 +286,21 @@ fn register(
     leave(s, owner, window);
 }
 
+/// `room` bounded by the `above` the edge has over its clip's top; within [`EDGE_TOLERANCE`] of it counts as at the clip (the
+/// host's own box), which says nothing of the room.
+fn room_under_clip(room: Pixels, above: Pixels) -> Pixels {
+    if above > px(EDGE_TOLERANCE) {
+        room.min(above)
+    } else {
+        room
+    }
+}
+
+/// Whether the edge at `top` is above its clip's top, by more than [`EDGE_TOLERANCE`] (scrolled out).
+fn edge_above_clip(top: Pixels, clip_top: Pixels) -> bool {
+    top < clip_top - px(EDGE_TOLERANCE)
+}
+
 /// A ledge: `kind`'s top edge is this element's box. Add it as a child of the component; it is absolute and fills it.
 /// Zero-cost while no store is open: its prepaint returns at once. `room` is the free space above the edge.
 pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> impl IntoElement {
@@ -293,12 +330,8 @@ pub fn ledge_outset(
             register(window, cx, |s, owner, window| {
                 // A clip that starts above the edge bounds the room. One that starts at the edge is most often the
                 // host's own overflow box (a card that clips its picture), which says nothing of the room above.
-                let above = bounds.origin.y - clip.origin.y;
-                let room = if above > px(0.0) {
-                    room.min(above)
-                } else {
-                    room
-                };
+                // (Within half a pixel counts as at the edge: at a fractional scale the clip is an ulp off.)
+                let room = room_under_clip(room, bounds.origin.y - clip.origin.y);
                 window.with_global_id("ledge".into(), |gid, _| {
                     let mut key = key_of(owner, gid, kind);
                     while !s.keys.insert(key) {
@@ -370,7 +403,7 @@ pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
         }
         let top = l.bounds.origin.y;
         let (left, right) = (l.bounds.origin.x, l.bounds.right());
-        if top < l.clip.origin.y
+        if edge_above_clip(top, l.clip.origin.y)
             || top > l.clip.bottom()
             || right <= l.clip.origin.x
             || left >= l.clip.right()
@@ -394,6 +427,41 @@ pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
         {
             continue;
         }
-        out.push(*l);
+        // The room above is the window's own at most: a card at the window's top has none, and its pile would be drawn
+        // out of the window (swallowing the snow that lands on it).
+        let mut l = *l;
+        l.room = l.room.min(top - viewport.origin.y);
+        if l.room < px(MIN_ROOM) {
+            continue;
+        }
+        out.push(l);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At a fractional scale (1.25, 1.5) the clip's top and the edge are an ulp apart: the edge is at the clip, with its
+    /// whole room, and not scrolled out.
+    #[test]
+    fn an_edge_an_ulp_off_its_clip_is_at_it() {
+        for scale in [1.0_f32, 1.25, 1.5] {
+            let clip = 100.3 / scale;
+            for off in [-1e-4, 0.0, 1e-4] {
+                let top = (clip + 7.0 / scale) - 7.0 / scale + off;
+                assert!(
+                    !edge_above_clip(px(top), px(clip)),
+                    "scale {scale} off {off}"
+                );
+                assert_eq!(
+                    room_under_clip(px(12.0), px(top - clip)),
+                    px(12.0),
+                    "scale {scale} off {off}"
+                );
+            }
+        }
+        assert!(edge_above_clip(px(99.0), px(100.0)), "a real scroll-out");
+        assert_eq!(room_under_clip(px(12.0), px(5.0)), px(5.0));
     }
 }

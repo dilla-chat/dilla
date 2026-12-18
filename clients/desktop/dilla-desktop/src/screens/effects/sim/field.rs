@@ -4,6 +4,8 @@ use super::pile::{Landing, Piles};
 use super::rng::EffectsRng;
 
 pub const WINTER_FLAKES: usize = 130;
+/// The most loose pieces one frame may throw.
+pub const THROW_CAP: usize = WINTER_FLAKES / 2;
 pub const MAX_PIECES: usize = 900;
 pub const MAX_DT_MS: f32 = 50.0;
 
@@ -201,9 +203,10 @@ impl Field {
         }
     }
 
-    /// Adds loose pieces, never past `MAX_PIECES`.
+    /// Adds loose pieces, never past `MAX_PIECES` and at most [`THROW_CAP`] at once: a reflow that moves every pile
+    /// would otherwise throw up a blizzard (the rest simply vanish).
     pub fn throw(&mut self, loose: &[Piece]) {
-        let room = MAX_PIECES - self.pieces.len();
+        let room = (MAX_PIECES - self.pieces.len()).min(THROW_CAP);
         self.pieces
             .extend(loose.iter().take(room).map(|p| Piece { loose: true, ..*p }));
     }

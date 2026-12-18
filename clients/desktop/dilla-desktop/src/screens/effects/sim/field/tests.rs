@@ -76,7 +76,10 @@ fn the_count_never_passes_900() {
     let loose: Vec<Piece> = (0..2000)
         .map(|i| piece(i as f32 % 400.0, 10.0, true))
         .collect();
-    f.throw(&loose);
+    // One throw adds at most the cap; frame after frame it reaches the maximum and stops there.
+    for _ in 0..20 {
+        f.throw(&loose);
+    }
     assert_eq!(f.pieces().len(), MAX_PIECES);
     f.set_target(5000);
     let mut piles = Piles::new();
@@ -215,4 +218,15 @@ fn a_nan_dt_moves_nothing() {
             .iter()
             .all(|p| p.x.is_finite() && p.y.is_finite())
     );
+}
+
+#[test]
+fn a_reflow_throws_at_most_the_cap_of_loose_pieces_at_once() {
+    let mut rng = EffectsRng::new(3);
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    let loose: Vec<Piece> = (0..700)
+        .map(|i| piece(i as f32 % 400.0, 10.0, true))
+        .collect();
+    f.throw(&loose);
+    assert_eq!(f.pieces().len(), THROW_CAP);
 }

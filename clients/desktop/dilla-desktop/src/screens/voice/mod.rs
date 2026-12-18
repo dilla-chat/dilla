@@ -5302,12 +5302,14 @@ fn tile(
         ))
         .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
         .debug_selector({
-            let selector = format!(
-                "voice-tile-box-{}{}",
-                k.device.hex(),
-                if k.screen { "-screen" } else { "" }
-            );
-            move || selector.clone()
+            let (device, screen) = (k.device, k.screen);
+            move || {
+                format!(
+                    "voice-tile-box-{}{}",
+                    device.hex(),
+                    if screen { "-screen" } else { "" }
+                )
+            }
         })
         .relative()
         .size_full()
