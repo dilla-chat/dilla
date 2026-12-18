@@ -287,15 +287,17 @@ pub fn render(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     };
     section = section.block(tracked_box(
         "diag-copy",
-        SettingsRow::new("diag-copy-row", t("diagnostics.copy")).child(tracked_focus(
-            "diag-copy-button",
-            &copy_focus,
-            Button::new("diag-copy-button-b", t("diagnostics.copy"))
-                .focus_handle(&copy_focus)
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                }),
-        )).position(GroupPosition::Only),
+        SettingsRow::new("diag-copy-row", t("diagnostics.copy"))
+            .child(tracked_focus(
+                "diag-copy-button",
+                &copy_focus,
+                Button::new("diag-copy-button-b", t("diagnostics.copy"))
+                    .focus_handle(&copy_focus)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    }),
+            ))
+            .position(GroupPosition::Only),
     ));
     section.into_div().into_any_element()
 }

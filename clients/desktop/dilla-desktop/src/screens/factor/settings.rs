@@ -519,7 +519,8 @@ impl SignInSection {
                             this.ask_password(window, cx)
                         }),
                     ),
-                )).position(GroupPosition::Only),
+                ))
+                .position(GroupPosition::Only),
         );
         // The authenticator app.
         let totp = match f.totp {
@@ -533,14 +534,16 @@ impl SignInSection {
                             this.ask(Purpose::Totp, None, window, cx)
                         }),
                     ),
-                )).position(GroupPosition::Only),
+                ))
+                .position(GroupPosition::Only),
             Some(at) => {
                 let detail = tf(
                     "factorSettings.totp.on",
                     &[("date", &crate::format::day(at))],
                 );
                 let row = SettingsRow::new("signin-totp", t("factorSettings.totp"))
-                    .icon(IconName::Smartphone).position(GroupPosition::Only);
+                    .icon(IconName::Smartphone)
+                    .position(GroupPosition::Only);
                 let button = Button::new("signin-totp-remove", t("factorSettings.totp.remove"))
                     .variant(ButtonVariant::Danger);
                 match only {
@@ -566,8 +569,9 @@ impl SignInSection {
         };
         rows.push(totp);
         // The passkeys: the first row names them and carries "Add passkey" at its right, one passkey per row below.
-        let mut head =
-            SettingsRow::new("signin-passkeys", t("factorSettings.passkeys")).icon(IconName::Key).position(GroupPosition::Only);
+        let mut head = SettingsRow::new("signin-passkeys", t("factorSettings.passkeys"))
+            .icon(IconName::Key)
+            .position(GroupPosition::Only);
         if f.passkeys.is_empty() {
             head = head.hint(t("factorSettings.passkeys.none"));
         }
@@ -590,7 +594,8 @@ impl SignInSection {
                 gpui::ElementId::Name(format!("signin-passkey-{i}").into()),
                 p.name.clone(),
             )
-            .icon(IconName::Fingerprint).position(GroupPosition::Only);
+            .icon(IconName::Fingerprint)
+            .position(GroupPosition::Only);
             let button = Button::new(
                 gpui::ElementId::Name(format!("signin-passkey-remove-{i}").into()),
                 t("factorSettings.passkeys.remove"),
@@ -634,7 +639,8 @@ impl SignInSection {
                             cx.notify();
                         }),
                     ),
-                )).position(GroupPosition::Only),
+                ))
+                .position(GroupPosition::Only),
         );
         let n = rows.len();
         out.push(

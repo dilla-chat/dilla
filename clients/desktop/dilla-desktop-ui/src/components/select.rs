@@ -37,6 +37,21 @@ fn select_value_line() -> f32 {
     ascent + descent
 }
 
+/// How a focused field shows it: the settings field the 2px ring, the plain one an accent border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusCue {
+    Ring,
+    Border,
+}
+
+pub(crate) fn focus_cue(settings: bool) -> FocusCue {
+    if settings {
+        FocusCue::Ring
+    } else {
+        FocusCue::Border
+    }
+}
+
 /// The index of `value` among the options, else the first.
 pub fn selected_index(values: &[&str], value: &str) -> usize {
     values.iter().position(|v| *v == value).unwrap_or(0)
@@ -213,13 +228,10 @@ impl RenderOnce for Select {
             .border_1()
             .border_color(edge)
             .hover(|s| s.border_color(color::FG_3))
-            .map(|f| {
-                if fixed.is_some() {
-                    // The 2px accent ring on every settings control (`metrics::focus_ring`).
-                    f.focus_visible(|s| s.shadow(focus_ring()))
-                } else {
-                    f.focus_visible(|s| s.border_color(color::ACCENT))
-                }
+            .map(|f| match focus_cue(fixed.is_some()) {
+                // The 2px accent ring on every settings control (`metrics::focus_ring`).
+                FocusCue::Ring => f.focus_visible(|s| s.shadow(focus_ring())),
+                FocusCue::Border => f.focus_visible(|s| s.border_color(color::ACCENT)),
             })
             // The native `<select>`'s value is an inner block with 4px of its own start padding (`line-height: normal`, the
             // font's rounded ascent and descent: 17px at 12.5px), so it sits 4px further in and a pixel lower than a line at
@@ -402,6 +414,12 @@ impl<T: Styled + Sized> WhenBg for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_field_shows_focus_with_the_ring_not_the_border() {
+        assert_eq!(focus_cue(true), FocusCue::Ring);
+        assert_eq!(focus_cue(false), FocusCue::Border);
+    }
 
     /// Chromium's `<select>` value: 4px in from the field's padding on a 17px line (12.5px JetBrains Mono's rounded
     /// ascent 13 and descent 4), 1.1px lower in the 34px box than a line at 1.5.

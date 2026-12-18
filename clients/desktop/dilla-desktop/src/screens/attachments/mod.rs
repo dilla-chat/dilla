@@ -1223,7 +1223,8 @@ pub fn dm_gif_privacy(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Opti
                 cx.refresh_windows();
             }),
         )
-        .position(dilla_desktop_ui::components::settings::row::GroupPosition::Only).into_any_element(),
+        .position(dilla_desktop_ui::components::settings::row::GroupPosition::Only)
+        .into_any_element(),
     )
 }
 

@@ -316,7 +316,8 @@ pub fn opt_in_details(dm: ChannelId, on: bool, client: Option<Rc<Client>>) -> An
                             drop(client.dms().set_history_opt_in(dm, on));
                         }
                     }),
-            ).position(GroupPosition::Only),
+            )
+            .position(GroupPosition::Only),
     )
     .into_any_element()
 }
