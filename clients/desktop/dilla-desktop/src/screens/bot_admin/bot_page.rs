@@ -181,14 +181,32 @@ pub(super) fn recorded(call: impl FnOnce() -> String, cx: &App) -> Option<Result
 }
 
 /// Clears the "asking" flag of a save waiting for its second factor when the step-up drops its callback uncalled (the
-/// person cancelled, or there was nothing to ask with).
-struct AskGuard(Rc<std::cell::Cell<bool>>);
+/// person cancelled, or there was nothing to ask with), and redraws the page so the draft leaves busy at once.
+struct AskGuard {
+    asking: Rc<std::cell::Cell<bool>>,
+    page: gpui::WeakEntity<BotPage>,
+    cx: gpui::AsyncApp,
+}
 
 impl Drop for AskGuard {
     fn drop(&mut self) {
-        self.0.set(false);
+        if !self.asking.replace(false) {
+            return;
+        }
+        // The drop may come while the app is being updated: the redraw is asked once that update ends.
+        let (page, mut cx) = (self.page.clone(), self.cx.clone());
+        self.cx
+            .foreground_executor()
+            .spawn(async move {
+                let _ = page.update(&mut cx, |_, cx| cx.notify());
+            })
+            .detach();
     }
 }
+
+/// When a pending restart's installation is read again, in seconds after the previous read (the first comes with the
+/// reply): quickly at first, then every 10 s, for about a minute. After that the "pending" note stays as it is.
+const RESTART_REREADS: &[u64] = &[2, 2, 4, 8, 10, 10, 10, 10];
 
 /// What the card's last action came to, said in its hint beside the presence line.
 #[derive(Clone, Debug)]
@@ -331,6 +349,9 @@ pub struct BotPage {
     announce: Option<(String, bool)>,
     /// The restart note last read as done (so its flip to "restarted" is announced once).
     restart_done: bool,
+    /// The run of re-reads a pending restart started; a new card action (or a new restart) moves it on, which stops
+    /// the old run.
+    rereads: u64,
     /// The Disable confirm is open.
     disabling: bool,
     /// The capabilities' save (the draft's Save, or Enable) is on its way.
@@ -405,6 +426,7 @@ impl BotPage {
             card_note: None,
             announce: None,
             restart_done: false,
+            rereads: 0,
             disabling: false,
             saving: false,
             asking: Rc::default(),
@@ -581,8 +603,9 @@ impl BotPage {
         if self.restarting {
             return;
         }
+        self.stop_rereads();
         if recorded(|| "restart".to_owned(), cx).is_some() {
-            self.restarted(restart_answer(cx));
+            self.restarted(restart_answer(cx), cx);
             cx.notify();
             return;
         }
@@ -591,7 +614,63 @@ impl BotPage {
         };
         self.restarting = true;
         let rx = admin.restart(community, installation.id);
-        self.run(rx, window, cx, |this, answer, _, _| this.restarted(answer));
+        self.run(rx, window, cx, |this, answer, _, cx| {
+            this.restarted(answer, cx)
+        });
+    }
+
+    /// A new card action: a pending restart's re-reads stop.
+    fn stop_rereads(&mut self) {
+        self.rereads += 1;
+    }
+
+    /// Reads the installation again (its restart counts).
+    fn reread(&self, cx: &App) {
+        if recorded(|| "reread".to_owned(), cx).is_some() {
+            return;
+        }
+        if let (Some(admin), Some(community)) = (self.admin(), self.ctx.community) {
+            drop(admin.refresh_installation(community));
+        }
+    }
+
+    /// Whether the run `run` still re-reads for `requested` in `community`: nothing newer started, the page is still on
+    /// that community, and the Bot has not handled the restart yet.
+    fn still_pending(&self, run: u64, community: CommunityId, requested: u64) -> bool {
+        run == self.rereads
+            && self.ctx.community == Some(community)
+            && matches!(self.card_note, Some(CardNote::Restart { requested: r }) if r == requested)
+            && !self.restart_text(requested).1
+    }
+
+    /// A restart the Bot has not picked up yet: the installation is read again now, then on [`RESTART_REREADS`]'s
+    /// timer until its handled count reaches `requested`, for about a minute. It stops when the page goes (it is
+    /// dropped), its community changes or a new card action starts.
+    fn start_rereads(&mut self, requested: u64, cx: &mut Context<Self>) {
+        let Some(community) = self.ctx.community else {
+            return;
+        };
+        self.stop_rereads();
+        let run = self.rereads;
+        self.reread(cx);
+        cx.spawn(async move |this, cx| {
+            for secs in RESTART_REREADS {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(*secs))
+                    .await;
+                let more = this.update(cx, |page, cx| {
+                    let more = page.still_pending(run, community, requested);
+                    if more {
+                        page.reread(cx);
+                    }
+                    more
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Restart answered. The instance answers the requests counted so far (this one included, or the pending one it
@@ -600,6 +679,7 @@ impl BotPage {
     fn restarted(
         &mut self,
         answer: Result<dilla_client::features::bot_admin::RestartCounts, ClientError>,
+        cx: &mut Context<Self>,
     ) {
         self.restarting = false;
         match answer {
@@ -610,6 +690,9 @@ impl BotPage {
                 let done = self.restart_text(c.requested);
                 self.restart_done = done.1;
                 self.announce = Some((done.0, false));
+                if !done.1 {
+                    self.start_rereads(c.requested, cx);
+                }
             }
             Err(e) => self.note(error_line(&e), true),
         }
@@ -689,6 +772,7 @@ impl BotPage {
             return;
         }
         self.name_error = None;
+        self.stop_rereads();
         let user = self.bot_member().map(|m| m.user_id);
         if let Some(answer) = recorded(|| format!("rename {display}"), cx) {
             self.renamed(answer.map(|()| display), user, window, cx);
@@ -735,6 +819,7 @@ impl BotPage {
             return;
         }
         self.refreshing = true;
+        self.stop_rereads();
         self.card_note = None;
         drop(admin.refresh_status(community));
         let rx = admin.refresh_installation(community);
@@ -760,6 +845,7 @@ impl BotPage {
             return;
         };
         self.disabling = false;
+        self.stop_rereads();
         if let Some(answer) = recorded(|| "disable".to_owned(), cx) {
             self.disabled(answer);
             cx.notify();
@@ -809,7 +895,14 @@ impl BotPage {
         // save) while the step-up is asked. A step-up the person cancels drops its callback uncalled, and the guard
         // lets the draft go back to editable.
         self.asking.set(true);
-        let guard = AskGuard(self.asking.clone());
+        if enable {
+            self.stop_rereads();
+        }
+        let guard = AskGuard {
+            asking: self.asking.clone(),
+            page: cx.entity().downgrade(),
+            cx: cx.to_async(),
+        };
         // Asked once this update ends: the ask may come from the page's own draw (the footer's Save), and a step-up that
         // answers at once must find the page free to update.
         window.defer(cx, move |window, cx| {

@@ -240,7 +240,10 @@ fn a_restart_not_picked_up_yet_says_pending(cx: &mut TestAppContext) {
     vcx.update(|_, cx| bot_page::answer_restart_for_tests(Ok((3, 2)), cx));
     click_node(vcx, "Button", t("serverSettings.bot.restart"));
     redraw(vcx);
-    assert_eq!(*calls.borrow(), vec!["restart".to_owned()]);
+    assert_eq!(
+        *calls.borrow(),
+        vec!["restart".to_owned(), "reread".to_owned()]
+    );
     let pending = tf("serverSettings.bot.restartPending", &[("bot", bot())]);
     let restarted = tf("serverSettings.bot.restarted", &[("bot", bot())]);
     let hint = description_of(vcx, bot()).expect("the card's hint");
@@ -266,6 +269,150 @@ fn a_restart_not_picked_up_yet_says_pending(cx: &mut TestAppContext) {
     assert!(hint.contains(&restarted), "restarted: {hint}");
     assert!(!hint.contains(&pending));
     assert_eq!(announced(vcx), Some((restarted, false)));
+}
+
+fn rereads(calls: &Rc<RefCell<Vec<String>>>) -> usize {
+    calls.borrow().iter().filter(|c| *c == "reread").count()
+}
+
+fn advance(vcx: &mut VisualTestContext, secs: u64) {
+    for _ in 0..secs {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        vcx.run_until_parked();
+    }
+}
+
+/// A Bot that restarted (handled 2 of 2) asked once more: the reply says 3 requested, 2 handled.
+fn pending_restart(
+    cx: &mut TestAppContext,
+) -> (
+    View,
+    &mut VisualTestContext,
+    Rc<RefCell<Vec<String>>>,
+    AppState,
+) {
+    let mut s = state();
+    installation(&mut s).restart_requested = 2;
+    installation(&mut s).restart_handled = 2;
+    let (view, vcx, calls) = open(cx, ServerSection::Bot, s.clone());
+    vcx.update(|_, cx| bot_page::answer_restart_for_tests(Ok((3, 2)), cx));
+    click_node(vcx, "Button", t("serverSettings.bot.restart"));
+    redraw(vcx);
+    (view, vcx, calls, s)
+}
+
+/// Review of 60e8bbcec: a pending restart reads the installation again with the reply, then on a timer, until the
+/// installation's handled count catches up; then it stops.
+#[gpui::test]
+fn a_pending_restart_rereads_until_it_lands(cx: &mut TestAppContext) {
+    let (view, vcx, calls, mut s) = pending_restart(cx);
+    assert_eq!(
+        *calls.borrow(),
+        vec!["restart".to_owned(), "reread".to_owned()],
+        "read again with the reply"
+    );
+    advance(vcx, 2);
+    assert_eq!(rereads(&calls), 2, "again 2 s later");
+    advance(vcx, 2);
+    assert_eq!(rereads(&calls), 3, "and 2 s after that");
+    // The read lands with the Bot's acknowledgement.
+    installation(&mut s).restart_requested = 3;
+    installation(&mut s).restart_handled = 3;
+    view.update(vcx, |v, cx| v.set_state(std::sync::Arc::new(s.clone()), cx));
+    redraw(vcx);
+    advance(vcx, 90);
+    assert_eq!(rereads(&calls), 3, "nothing more once it landed");
+    let restarted = tf("serverSettings.bot.restarted", &[("bot", bot())]);
+    assert!(description_of(vcx, bot()).is_some_and(|d| d.contains(&restarted)));
+}
+
+/// A restart the Bot never picks up is read again for about a minute, then left "pending".
+#[gpui::test]
+fn a_pending_restart_stops_rereading_after_a_minute(cx: &mut TestAppContext) {
+    let (_view, vcx, calls, _) = pending_restart(cx);
+    advance(vcx, 50);
+    let by_50 = rereads(&calls);
+    assert!(by_50 >= 6, "still reading at 50 s: {by_50}");
+    advance(vcx, 10);
+    let by_60 = rereads(&calls);
+    advance(vcx, 120);
+    assert_eq!(rereads(&calls), by_60, "nothing after about a minute");
+    assert!(by_60 <= 10, "a few reads, not a flood: {by_60}");
+    let pending = tf("serverSettings.bot.restartPending", &[("bot", bot())]);
+    assert!(description_of(vcx, bot()).is_some_and(|d| d.contains(&pending)));
+}
+
+/// The re-reads stop when the page closes (another section opens) or a new card action starts.
+#[gpui::test]
+fn a_pending_restart_stops_rereading_when_the_page_goes(cx: &mut TestAppContext) {
+    let (_view, vcx, calls, _) = pending_restart(cx);
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::server_settings::open_section(ServerSection::Music, window, cx);
+    });
+    redraw(vcx);
+    let at_close = rereads(&calls);
+    advance(vcx, 90);
+    assert_eq!(rereads(&calls), at_close, "no reads for a closed page");
+
+    let (_view, vcx, calls, _) = pending_restart(cx);
+    // A new action (Disable, from the card's menu) moves on.
+    click_node(
+        vcx,
+        "Button",
+        &tf("serverSettings.bot.moreActions", &[("bot", bot())]),
+    );
+    redraw(vcx);
+    click_node(
+        vcx,
+        "MenuItem",
+        &tf("serverSettings.bot.menu.disable", &[("bot", bot())]),
+    );
+    redraw(vcx);
+    click_node(vcx, "Button", t("settingsRedesign.bot.disable.confirm"));
+    redraw(vcx);
+    assert!(calls.borrow().iter().any(|c| c == "disable"));
+    let at_refresh = rereads(&calls);
+    advance(vcx, 90);
+    assert_eq!(rereads(&calls), at_refresh, "a new action stops the reads");
+}
+
+/// The re-reads stop when the page's community changes.
+#[gpui::test]
+fn a_pending_restart_stops_rereading_when_the_community_changes(cx: &mut TestAppContext) {
+    use dilla_desktop::slots::SlotCx;
+    cx.update(dilla_desktop::install);
+    let mut s = state();
+    installation(&mut s).restart_requested = 2;
+    installation(&mut s).restart_handled = 2;
+    let ctx = SlotCx {
+        state: std::sync::Arc::new(s),
+        community: Some(COMMUNITY),
+        ..SlotCx::default()
+    };
+    let (page, vcx) =
+        cx.add_window_view(|window, cx| bot_page::BotPage::new(ctx.clone(), window, cx));
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(2400.0)));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    vcx.update(|_, cx| {
+        bot_page::record_calls_for_tests(log, cx);
+        bot_page::answer_restart_for_tests(Ok((3, 2)), cx);
+    });
+    redraw(vcx);
+    click_node(vcx, "Button", t("serverSettings.bot.restart"));
+    redraw(vcx);
+    assert_eq!(rereads(&calls), 1);
+    let other = dilla_client::state::CommunityId([2; 16]);
+    page.update(vcx, |p, _| {
+        p.set_ctx(SlotCx {
+            community: Some(other),
+            ..ctx.clone()
+        });
+    });
+    redraw(vcx);
+    advance(vcx, 90);
+    assert_eq!(rereads(&calls), 1, "no reads for another community");
 }
 
 /// A failed restart says why in the card's hint.
@@ -335,7 +482,8 @@ fn a_cancelled_step_up_keeps_the_draft_usable(cx: &mut TestAppContext) {
     assert!(footer.busy, "saving while the factor is asked");
     // Cancelled: the step-up drops its callback uncalled.
     drop(held.borrow_mut().take());
-    redraw(vcx);
+    // No redraw of the test's own: the dropped callback redraws the page.
+    vcx.run_until_parked();
     let footer = workspace(&view, vcx).borrow().footer().expect("the bar");
     assert!(
         !footer.busy && !footer.failed && footer.save_enabled,
