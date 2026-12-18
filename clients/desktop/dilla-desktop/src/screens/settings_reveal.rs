@@ -187,6 +187,11 @@ impl RenderOnce for RevealTarget {
                             window.defer(cx, move |window, cx| {
                                 window.focus(&focus, cx);
                                 window.focus_next(cx);
+                                // A group with no control that takes the focus (a disabled Load, say): the next tab
+                                // stop is outside it, so the focus stays on the group rather than jumping away.
+                                if !focus.contains_focused(window, cx) {
+                                    window.focus(&focus, cx);
+                                }
                             });
                         }
                         BodyReveal::Moved | BodyReveal::NotLaidOut => {

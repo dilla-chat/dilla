@@ -12,11 +12,12 @@ use dilla_client::state::profile::{DensitySetting, MotionSetting, MyProfile};
 use dilla_client::state::{AppState, UserId};
 use dilla_desktop::router::UserSection;
 use dilla_desktop::screens::picture_flow::{self, Op, TestPictures};
-use dilla_desktop::screens::settings_host::UserSettingsHost;
+use dilla_desktop::screens::settings_host::{self, UserSettingsHost};
 use dilla_desktop::screens::settings_status;
 use dilla_desktop::screens::user_settings::section::{ProfileCall, TestProfile, set_test_profile};
 use dilla_desktop::slots::SectionId;
 use dilla_desktop::strings::t;
+use dilla_desktop_ui::components::settings::footer::{DraftState, draft_border};
 use dilla_desktop_ui::components::settings::row::RowStatus;
 use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
 
@@ -163,6 +164,22 @@ fn profile_failed_save_keeps_the_draft(cx: &mut TestAppContext) {
     assert_eq!(test.calls.borrow().len(), 1);
     assert!(says(&tree_now(vcx), t("profile.error.save")));
     assert!(ws.borrow().flags().is_some_and(|f| f.dirty && f.can_save));
+    // README §4: the draft bar stays, in its failed state, with Reset and Save.
+    let tree = tree_now(vcx);
+    assert!(
+        tree.has("Status", t("settingsRedesign.draft.failed")),
+        "the bar says the save failed"
+    );
+    assert!(tree.has("Button", "Reset") && tree.has("Button", "Save"));
+    assert_eq!(
+        settings_host::draft_state(&ws.borrow(), false),
+        Some(DraftState::Failed)
+    );
+    assert_eq!(
+        draft_border(DraftState::Failed),
+        dilla_desktop_ui::tokens::color::DANGER_BORDER,
+        "edged danger-border"
+    );
     test.fail.set(false);
     click_node(vcx, "Button", "Save");
     redraw(vcx);
@@ -306,21 +323,34 @@ fn appearance_has_no_theme_row(cx: &mut TestAppContext) {
 /// Reduce chosen.
 #[gpui::test]
 fn animations_options_map_to_the_same_motion_pref(cx: &mut TestAppContext) {
-    let (_host, vcx, test) = open(cx, UserSection::Appearance, ada());
+    // Opens on Full (the pref's `Off`), so every click below is a real change of the stored choice.
+    let mut full = ada();
+    full.profile.reduce_motion = MotionSetting::Off;
+    let (_host, vcx, test) = open(cx, UserSection::Appearance, full);
     let tree = tree_now(vcx);
     for label in ["Match system", "Reduce", "Full"] {
         assert!(tree.has("RadioButton", label), "{label}");
     }
+    assert!(
+        vcx.debug_bounds("segmented-appearance-motion-off-checked")
+            .is_some(),
+        "a stored Off shows Full chosen"
+    );
     click_selector(vcx, "segmented-appearance-motion-on");
-    click_selector(vcx, "segmented-appearance-motion-off");
-    click_selector(vcx, "segmented-appearance-motion-system-checked");
+    click_selector(vcx, "segmented-appearance-motion-system");
     assert_eq!(
         *test.calls.borrow(),
         vec![
             ProfileCall::Motion(MotionSetting::On),
-            ProfileCall::Motion(MotionSetting::Off),
             ProfileCall::Motion(MotionSetting::System),
         ]
+    );
+    // From the default (Match system), Full sends `Off`.
+    let (_host, vcx, test) = open(cx, UserSection::Appearance, ada());
+    click_selector(vcx, "segmented-appearance-motion-off");
+    assert_eq!(
+        *test.calls.borrow(),
+        vec![ProfileCall::Motion(MotionSetting::Off)]
     );
 
     let mut reduced = ada();

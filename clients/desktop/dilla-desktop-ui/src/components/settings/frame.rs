@@ -209,6 +209,8 @@ pub struct SettingsFrame {
     /// Whether the frame is narrow; `None` decides it from the window (below 860 wide).
     narrow: Option<bool>,
     on_close: Option<CloseHandler>,
+    /// Escape's first use before it closes (README §0: a menu, then the search, then the settings): `true` when used.
+    on_escape: Option<EscapeHandler>,
     /// The dialog's accessible name (the web's `aria-labelledby` title).
     title: SharedString,
 }
@@ -232,6 +234,7 @@ impl SettingsFrame {
             wide: false,
             narrow: None,
             on_close: None,
+            on_escape: None,
             title: SharedString::default(),
         }
     }
@@ -315,7 +318,16 @@ impl SettingsFrame {
         self.on_close = Some(Rc::new(handler));
         self
     }
+
+    /// Escape that reached the frame (nothing inside used it, such as an open menu) goes here first; `true` when the
+    /// host used it (the search had text, say), and then the settings stay open.
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
+        self
+    }
 }
+
+type EscapeHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 impl ParentElement for SettingsFrame {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
@@ -528,6 +540,7 @@ impl RenderOnce for SettingsFrame {
                 h(window, cx);
             }
         };
+        let on_escape = self.on_escape;
 
         // The side column: identity, search, nav. Its scroll handle lets the nav bring its current item into view.
         let side_scroll = window
@@ -807,7 +820,9 @@ impl RenderOnce for SettingsFrame {
                     .on_key_down(move |event, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
-                            close_with(window, cx);
+                            if !on_escape.as_ref().is_some_and(|h| h(window, cx)) {
+                                close_with(window, cx);
+                            }
                         }
                     })
                     .child(side)

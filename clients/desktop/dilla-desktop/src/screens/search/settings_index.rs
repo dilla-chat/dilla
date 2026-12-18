@@ -616,6 +616,48 @@ mod tests {
         }
     }
 
+    /// Review of Task 6: the index's gate and the server host's (`server_settings::model::visible`) never drift. Every
+    /// server section, under each single permission, none, all and not yet read, is searchable exactly when the host
+    /// offers it.
+    #[test]
+    fn the_index_gates_each_server_section_as_the_host_shows_it() {
+        let flags = |i: usize| -> [bool; 6] { std::array::from_fn(|j| i == j || i == 6) };
+        let mut cases: Vec<(bool, [bool; 6])> = (0..8).map(|i| (true, flags(i))).collect();
+        cases.push((false, flags(6)));
+        for (loaded, f) in cases {
+            let index = Access {
+                loaded,
+                manage_community: f[0],
+                manage_channels: f[1],
+                manage_roles: f[2],
+                create_invite: f[3],
+                ban_members: f[4],
+                view_audit_log: f[5],
+            };
+            let host = dilla_client::state::server_admin::Access {
+                loaded,
+                manage_community: f[0],
+                manage_channels: f[1],
+                manage_roles: f[2],
+                create_invite: f[3],
+                ban_members: f[4],
+                view_audit_log: f[5],
+                ..Default::default()
+            };
+            for &section in ServerSection::ALL {
+                let entry = REGISTRY
+                    .iter()
+                    .find(|e| e.section == Section::Server(section))
+                    .unwrap_or_else(|| panic!("{section:?} is in the index"));
+                assert_eq!(
+                    entry.need.met(&index),
+                    crate::screens::server_settings::model::visible(section, &host),
+                    "{section:?} under loaded={loaded} {f:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_key_the_registry_names_is_in_the_copy() {
         for entry in REGISTRY {

@@ -251,6 +251,11 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.invites.note='A link is shown in full only once, when it is made.'`
 - `settingsRedesign.invites.empty='No active links.'`
 - `settingsRedesign.invites.emptyHint='Make one above.'`
+- `settingsRedesign.invites.meta='{uses} · {expires} · made by {name}'`
+- `settingsRedesign.invites.usesOf='{used} of {max} uses'`
+- `settingsRedesign.invites.usesUnlimited='{used} uses, no limit'`
+- `settingsRedesign.invites.expiresIn='expires in {when}'`
+- `settingsRedesign.invites.neverExpires='never expires'`
 - `settingsRedesign.invites.revoke.title='Revoke this invite link?'`
 - `settingsRedesign.invites.revoke.body='Nobody can join with it any more. People who already joined stay.'`
 - `settingsRedesign.invites.revoke.confirm='Revoke'`
