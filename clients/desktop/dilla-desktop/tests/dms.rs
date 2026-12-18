@@ -690,14 +690,15 @@ fn native_dms_identity_changed() {
     native_trust("dms/identity-changed", "dms-identity-changed");
 }
 
-/// Task 2c: Settings -> Privacy opens the comparison in the running app. The settings host replaces the shell, so it
-/// draws the compare dialog itself: clicking a row's Compare (`trust/privacy`, Björn's) shows `safety-compare-dialog`.
+/// Task 2c: Settings -> Safety numbers (Privacy until settings redesign Task 12) opens the comparison in the running app.
+/// The settings host replaces the shell, so it draws the compare dialog itself: clicking a row's Compare
+/// (`trust/privacy`, Björn's) shows `safety-compare-dialog`.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "the headless renderer is Linux and macOS only"
 )]
-fn compare_opens_from_settings_privacy() {
+fn compare_opens_from_settings_safety_numbers() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/trust/privacy.json");
     let mut app = dilla_parity::Driver::launch_fixture(&fixture, None, &[]);
@@ -719,7 +720,7 @@ fn compare_opens_from_settings_privacy() {
     );
     assert!(
         app.element("privacy-compare-0").is_some(),
-        "the settings stay open on Privacy"
+        "the settings stay open on Safety numbers"
     );
 }
 

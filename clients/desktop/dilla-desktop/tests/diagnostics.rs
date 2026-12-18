@@ -57,7 +57,8 @@ fn parity_diagnostics_section_b() {
 
 // ---- Keyboard (S6) ----------------------------------------------------------------------------------------------
 
-/// Tab through the section: the only stop is Copy codes (the facts are rows, not controls), and Enter on it is a press.
+/// Tab through the page until Copy codes: the search box and the nav come first, then the section's only stop (the facts are
+/// rows, not controls).
 /// The area has no shortcut of its own (settings/Keyboard.tsx lists none for Diagnostics).
 #[test]
 fn keyboard_diagnostics_focus_order() {

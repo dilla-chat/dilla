@@ -290,6 +290,13 @@ fn unblock_has_no_confirm(cx: &mut TestAppContext) {
     let vcx = host(cx, UserSection::Privacy, with_blocked(true));
     let tree = tree_now(vcx);
     assert!(tree.find("Label", "Ada").is_some() && tree.find("Label", "Mira").is_some());
+    let said = spoken(vcx);
+    for handle in ["@ada", "@mira"] {
+        assert!(
+            said.iter().any(|s| s == handle),
+            "the row's hint is the username {handle}"
+        );
+    }
     let first = vcx
         .debug_bounds("blocked-0-unblock")
         .expect("Unblock on Ada");
@@ -436,6 +443,54 @@ fn compare_button_keeps_long_accessible_name_and_opens_dialog_by_keyboard(cx: &m
         vcx.update(|_, cx| compare::model_in(w, cx).open),
         "Enter opened the comparison"
     );
+}
+
+/// W-11: after the comparison is approved, the dialog closes and focus lands on the section's heading: a Heading node
+/// named "Safety numbers", at level 1.
+#[gpui::test]
+fn an_approval_puts_focus_on_the_safety_numbers_heading(cx: &mut TestAppContext) {
+    let vcx = host(
+        cx,
+        UserSection::SafetyNumbers,
+        state_with(vec![contact(1, "Ada")]),
+    );
+    let w = vcx.update(|window, _| window.window_handle().window_id());
+    let mut reached = false;
+    for _ in 0..6 {
+        if tab(vcx) == tf("privacy.compare", &[("name", "Ada")]) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Compare");
+    press(vcx, "enter");
+    assert!(vcx.update(|_, cx| compare::model_in(w, cx).open));
+    // The core's answer was Ok: what `approve` runs then.
+    vcx.update(compare::approved);
+    vcx.run_until_parked();
+    assert!(!vcx.update(|_, cx| compare::model_in(w, cx).open), "closed");
+    assert_eq!(
+        focused(vcx),
+        Some((
+            "Heading".to_owned(),
+            t("settingsRedesign.nav.safetyNumbers").to_owned()
+        )),
+        "focus is on the section's heading"
+    );
+    let level = vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let update = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let focus = update.focus;
+        update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == focus)
+            .and_then(|(_, n)| n.level())
+    });
+    assert_eq!(level, Some(1), "level 1");
 }
 
 /// Nobody to compare with: the empty card's two lines, and the count stays.

@@ -186,7 +186,10 @@ fn updates_row_follows_phase_and_checks(cx: &mut TestAppContext) {
     assert!(says_update(vcx, t("settingsRedesign.about.phase.idle")));
 
     // Nothing newer: when it looked.
-    let checked = 1_794_481_738_000_u64;
+    let checked = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     set_phase(vcx, Phase::Idle, Some(checked));
     let time = dilla_desktop::format::time(checked / 1000);
     let up_to_date = tf("settingsRedesign.about.upToDate", &[("time", &time)]);
@@ -435,4 +438,41 @@ fn focused_name(vcx: &mut VisualTestContext) -> String {
     crate::frame_app::focused(vcx)
         .map(|(_, n)| n)
         .unwrap_or_default()
+}
+
+/// The up-to-date sentence says today, yesterday, or the date, by calendar day (so a copy left running for days is right).
+#[gpui::test]
+fn up_to_date_sentence_says_today_yesterday_or_the_date(_cx: &mut TestAppContext) {
+    use dilla_desktop::screens::user_settings::about::checked_sentence;
+    dilla_desktop::format::pin_utc();
+    let zone = &dilla_desktop::format::local_zone;
+    // 2026-12-18 00:10 UTC is "now"; 23:50 the evening before is yesterday though 20 minutes ago.
+    let now = 1_797_552_600_000_u64;
+    let at = |back_min: u64| now - back_min * 60_000;
+    let today = checked_sentence(at(5), now, zone, "en");
+    assert_eq!(
+        today,
+        tf("settingsRedesign.about.upToDate", &[("time", "00:05")])
+    );
+    let yesterday = checked_sentence(at(20), now, zone, "en");
+    assert_eq!(
+        yesterday,
+        tf(
+            "settingsRedesign.about.upToDateYesterday",
+            &[("time", "23:50")]
+        )
+    );
+    let earlier = checked_sentence(at(3 * 24 * 60 + 10), now, zone, "en");
+    let date = dilla_desktop::format::day_in(at(3 * 24 * 60 + 10) / 1000, zone, "en");
+    assert_eq!(
+        earlier,
+        tf(
+            "settingsRedesign.about.upToDateOn",
+            &[("date", &date), ("time", "00:00")]
+        )
+    );
+    assert!(
+        earlier.contains("Dec") && earlier.contains("15"),
+        "{earlier}"
+    );
 }

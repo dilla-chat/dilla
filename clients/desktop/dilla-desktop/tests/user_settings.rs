@@ -395,7 +395,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 8);
+    assert_eq!(SHORTCUTS.len(), 9);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -423,6 +423,7 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.jump" => Some("dilla_shell::JumpToPresent"),
             "keyboard.dmCallAction" => Some("dilla_shell::CallOpenDm"),
             "keyboard.jumpUnreadAction" => Some("message_log::JumpUnread"),
+            "settingsRedesign.keyboard.openSettings" => Some("dilla_shell::OpenSettings"),
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
@@ -441,6 +442,11 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             };
             let keystroke = match s.voice {
                 Some(action) => keys.get(action).unwrap().to_owned(),
+                None if s.action == "settingsRedesign.keyboard.openSettings"
+                    && cfg!(target_os = "macos") =>
+                {
+                    "cmd-,".to_owned()
+                }
                 None => s.keystroke.to_owned(),
             };
             let keystroke: &'static str = Box::leak(keystroke.into_boxed_str());
@@ -494,13 +500,27 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
         })
     }
     for s in SHORTCUTS {
-        let want = action_of(s.keystroke, cx);
+        // Open settings is one chord per OS (the shell binds Cmd+, on macOS, Ctrl+, elsewhere): this platform's own.
+        let own =
+            if s.action == "settingsRedesign.keyboard.openSettings" && cfg!(target_os = "macos") {
+                "cmd-,"
+            } else {
+                s.keystroke
+            };
+        let want = action_of(own, cx);
         if want.is_empty() {
             // Escape: the dialogs' own key listeners (see the test above).
             continue;
         }
         let chord = dilla_desktop::strings::t(s.chord);
         for apple in [true, false] {
+            // Open settings is one chord per OS (`shell::keys::settings_bindings`: Cmd+, on macOS, Ctrl+, elsewhere, so the
+            // app menu draws the right one): the platform's own printing is the one bound here.
+            if s.action == "settingsRedesign.keyboard.openSettings"
+                && apple != cfg!(target_os = "macos")
+            {
+                continue;
+            }
             let keystroke = platform_keys(chord, apple)
                 .iter()
                 .map(|c| part(c))

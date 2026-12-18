@@ -1,4 +1,4 @@
-//! The safety-number comparison (packages/ui SafetyCompare in settings/Privacy, Flow 05): a dialog over the window that
+//! The safety-number comparison (packages/ui SafetyCompare, Flow 05; Settings → Safety numbers since the settings redesign): a dialog over the window that
 //! shows the twelve groups for exactly the key it would approve, the key itself behind a disclosure, and the QR on
 //! request. For a contact first seen here it also says what that means (`privacy.firstSeen`, the only place that paragraph
 //! shows: desktop polish 1, D10). "Mark as verified" approves only once the person ticked "Yes, all 12 blocks match" for
@@ -8,10 +8,10 @@
 //! The number and the approval come from the core through the client (`Trust::safety_number`, `Trust::verify`). The
 //! dialog never approves a key other than the one it showed: when the trust slice's comparison key moves while it is
 //! open, it says so and refuses (`privacy.keyMoved`). It traps focus and Escape closes it, returning focus to the opener
-//! (the shared `Dialog`); after an approval focus lands on the Privacy heading (W-11).
+//! (the shared `Dialog`); after an approval focus lands on the Safety numbers heading (W-11).
 //!
 //! Drawn over the window by the shell (`slots::overlays`) and by the user settings host, which replaces the shell while
-//! it shows (Settings -> Privacy opens it there).
+//! it shows (Settings -> Safety numbers opens it there).
 
 use std::rc::Rc;
 
@@ -52,7 +52,7 @@ pub struct CompareModel {
     /// An approval is out.
     pub busy: bool,
     client: Option<Rc<Client>>,
-    /// The Privacy heading: focus lands there after an approval.
+    /// The Safety numbers heading: focus lands there after an approval.
     pub heading: Option<FocusHandle>,
 }
 
@@ -79,7 +79,7 @@ pub fn model_in(wid: WindowId, cx: &mut App) -> &mut CompareModel {
     model(wid, cx)
 }
 
-/// Remembers the Privacy heading's focus handle of window `wid` (the section calls this as it draws).
+/// Remembers the Safety numbers heading's focus handle of window `wid` (the section calls this as it draws).
 pub fn set_heading(wid: WindowId, heading: FocusHandle, cx: &mut App) {
     model(wid, cx).heading = Some(heading);
 }
@@ -218,6 +218,16 @@ pub fn close(wid: WindowId, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The core approved the comparison: the dialog closes and focus lands on the Safety numbers heading (W-11).
+pub fn approved(window: &mut Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    let heading = model(wid, cx).heading.clone();
+    close(wid, cx);
+    if let Some(h) = heading {
+        window.defer(cx, move |window, cx| h.focus(window, cx));
+    }
+}
+
 fn approve(window: &mut Window, cx: &mut App) {
     let wid = window.window_handle().window_id();
     let m = model(wid, cx);
@@ -238,13 +248,7 @@ fn approve(window: &mut Window, cx: &mut App) {
             let m = model(wid, cx);
             m.busy = false;
             match result {
-                Ok(Ok(())) => {
-                    let heading = m.heading.clone();
-                    close(wid, cx);
-                    if let Some(h) = heading {
-                        window.defer(cx, move |window, cx| h.focus(window, cx));
-                    }
-                }
+                Ok(Ok(())) => approved(window, cx),
                 Ok(Err(dilla_client::ClientError::Sync(code))) if key_moved(&code) => {
                     m.error = Some("privacy.keyMoved");
                 }
@@ -257,7 +261,7 @@ fn approve(window: &mut Window, cx: &mut App) {
 }
 
 fn state_label(state: CompareState) -> &'static str {
-    // SafetyCompare's `labels.states`: the Privacy rows' one-line states (desktop polish 1, D10).
+    // SafetyCompare's `labels.states`: the Safety numbers rows' states (desktop polish 1, D10).
     use super::privacy::TrustLine;
     t(match state {
         CompareState::FirstSeen => TrustLine::NotCompared,

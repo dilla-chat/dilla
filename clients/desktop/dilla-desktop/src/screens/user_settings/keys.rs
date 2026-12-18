@@ -10,6 +10,10 @@
 //! conversation's jump 9, Esc by the dialogs of Task 6); that area registers the binding in its own `keys.rs`. This area owns
 //! the list and registers no key of its own: [`bind`] is empty on purpose.
 //!
+//! The redesign (plan 2026-12-17 Task 11) lists the voice rows first, then the fixed ones, and names the search rows by what
+//! they do ("Open search", "Open search (alternate key)") and adds "Open settings": their `label` is the name the section
+//! draws, while `action` stays the key the refusal text and the binding tests know the shortcut by.
+//!
 //! Mute and deafen may be rebound (desktop polish 1, D5): their rows carry their [`VoiceAction`], their `chord` and
 //! `keystroke` are the defaults, and the section prints the key bound now (`crate::screens::voice::keys::bound`). Push to
 //! talk, the third rebindable action, has no default key and no binding (the window root's listener reads it), so it is
@@ -22,8 +26,10 @@ pub use crate::screens::voice::keys::VoiceAction;
 /// One row of Settings -> Keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
-    /// The `strings.rs` key of the action's name.
+    /// The `strings.rs` key of the action's name (what a refused chord says it is "Already used for").
     pub action: &'static str,
+    /// The `strings.rs` key of the name the section draws for the row.
+    pub label: &'static str,
     /// The `strings.rs` key of the chord as the web prints it: `⌘` and `⌥` become Ctrl and Alt off macOS.
     pub chord: &'static str,
     /// The same chord as a GPUI keystroke (the Ctrl form). For a `⌘` chord the owning area binds Cmd too, so it works as
@@ -33,56 +39,73 @@ pub struct Shortcut {
     pub voice: Option<VoiceAction>,
 }
 
-/// The shortcuts, in the order Settings -> Keyboard lists them.
-pub const SHORTCUTS: [Shortcut; 8] = [
+/// A fixed shortcut: its name is its label.
+const fn fixed(action: &'static str, chord: &'static str, keystroke: &'static str) -> Shortcut {
     Shortcut {
-        action: "signalSettings.keyboard.search",
-        chord: "signalSettings.keyboard.searchKeys",
-        keystroke: "ctrl-k",
+        action,
+        label: action,
+        chord,
+        keystroke,
         voice: None,
-    },
+    }
+}
+
+/// The shortcuts, in the order Settings -> Keyboard lists them: the voice keys, then the fixed ones.
+pub const SHORTCUTS: [Shortcut; 9] = [
     Shortcut {
         action: "signalSettings.keyboard.mute",
+        label: "signalSettings.keyboard.mute",
         chord: "signalSettings.keyboard.muteKeys",
         keystroke: "ctrl-shift-m",
         voice: Some(VoiceAction::Mute),
     },
     Shortcut {
         action: "signalSettings.keyboard.deafen",
+        label: "signalSettings.keyboard.deafen",
         chord: "signalSettings.keyboard.deafenKeys",
         keystroke: "ctrl-shift-d",
         voice: Some(VoiceAction::Deafen),
     },
     Shortcut {
-        action: "signalSettings.keyboard.close",
-        chord: "signalSettings.keyboard.closeKeys",
-        keystroke: "escape",
-        voice: None,
-    },
-    Shortcut {
-        action: "signalSettings.keyboard.jump",
-        chord: "signalSettings.keyboard.jumpKeys",
-        keystroke: "ctrl-end",
+        action: "signalSettings.keyboard.search",
+        label: "settingsRedesign.keyboard.openSearch",
+        chord: "signalSettings.keyboard.searchKeys",
+        keystroke: "ctrl-k",
         voice: None,
     },
     Shortcut {
         action: "signalSettings.keyboard.searchSlash",
+        label: "settingsRedesign.keyboard.openSearchAlt",
         chord: "signalSettings.keyboard.searchSlashKeys",
         keystroke: "ctrl-/",
         voice: None,
     },
-    Shortcut {
-        action: "keyboard.dmCallAction",
-        chord: "signalSettings.keyboard.dmCallKeys",
-        keystroke: "ctrl-shift-enter",
-        voice: None,
-    },
-    Shortcut {
-        action: "keyboard.jumpUnreadAction",
-        chord: "keyboard.jumpUnread",
-        keystroke: "shift-pageup",
-        voice: None,
-    },
+    // The shell binds Cmd+, on macOS and Ctrl+, elsewhere (`shell::keys::settings_bindings`); the table prints the platform's.
+    fixed(
+        "settingsRedesign.keyboard.openSettings",
+        "settingsRedesign.keyboard.openSettingsKeys",
+        "ctrl-,",
+    ),
+    fixed(
+        "signalSettings.keyboard.close",
+        "signalSettings.keyboard.closeKeys",
+        "escape",
+    ),
+    fixed(
+        "signalSettings.keyboard.jump",
+        "signalSettings.keyboard.jumpKeys",
+        "ctrl-end",
+    ),
+    fixed(
+        "keyboard.dmCallAction",
+        "signalSettings.keyboard.dmCallKeys",
+        "ctrl-shift-enter",
+    ),
+    fixed(
+        "keyboard.jumpUnreadAction",
+        "keyboard.jumpUnread",
+        "shift-pageup",
+    ),
 ];
 
 /// Registers this area's bindings: none (see the module's note).
