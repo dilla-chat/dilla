@@ -141,6 +141,8 @@ struct Counts {
     frames: u64,
     reads: u64,
     asked: bool,
+    formats: u64,
+    draws: u64,
 }
 
 /// What the popover drew last, for the tests (feature `test-hooks`).
@@ -161,6 +163,10 @@ pub struct StatsProbe {
     pub frames: u64,
     /// Snapshots copied out of the session since the popover opened.
     pub reads: u64,
+    /// Strings a draw formatted outside of taking a reading, since the popover opened.
+    pub formats: u64,
+    /// Draws since the popover opened.
+    pub draws: u64,
 }
 
 /// What `w`'s popover drew last; `None` while it is closed (feature `test-hooks`).
@@ -395,16 +401,11 @@ pub fn hint_color(pill: Pill) -> Hsla {
     }
 }
 
-fn micro(text_: impl Into<SharedString>) -> impl IntoElement {
-    let text_: SharedString = text_.into();
-    line(
-        text_.to_uppercase(),
-        text::MICRO,
-        m::SECTION_HEAD_LH,
-        color::FG_2,
-    )
-    .weight(font::WEIGHT_LABEL)
-    .tracking(m::MICRO_TRACKING)
+/// A micro heading; `upper` is already in capitals (taken once a reading, [`Taken`]).
+fn micro(upper: SharedString) -> impl IntoElement {
+    line(upper, text::MICRO, m::SECTION_HEAD_LH, color::FG_2)
+        .weight(font::WEIGHT_LABEL)
+        .tracking(m::MICRO_TRACKING)
 }
 
 /// A header button (Copy, Close): 26 square, a 14 glyph in `FG_STRONG`, or the check in `OK` once copied.
@@ -510,9 +511,9 @@ fn header(w: WindowId, view: &StatsView, copied: bool, ui: &StatsUi) -> impl Int
 /// A tile: its micro label, the value as drawn (`shown`, eased) and its unit; it is named with the true reading (`name`).
 fn tile(
     id: &'static str,
-    key: &str,
-    shown: Option<String>,
-    unit: &str,
+    label: SharedString,
+    shown: Option<SharedString>,
+    unit: &'static str,
     tint: Tint,
     name: SharedString,
 ) -> impl IntoElement {
@@ -525,12 +526,7 @@ fn tile(
                 line(v, text::PREVIEW, m::TILE_VALUE_LH, tint_color(tint))
                     .weight(font::WEIGHT_DISPLAY),
             )
-            .child(line(
-                unit.to_owned(),
-                text::META,
-                m::TILE_VALUE_LH,
-                color::FG_2,
-            )),
+            .child(line(unit, text::META, m::TILE_VALUE_LH, color::FG_2)),
         None => div().flex().child(
             line(UNREAD, text::PREVIEW, m::TILE_VALUE_LH, color::FG_2).weight(font::WEIGHT_DISPLAY),
         ),
@@ -551,14 +547,9 @@ fn tile(
         .rounded(radius::LG)
         .bg(color::BG_2)
         .child(
-            line(
-                t(key).to_uppercase(),
-                text::MICRO,
-                m::TILE_LABEL_LH,
-                color::FG_2,
-            )
-            .weight(font::WEIGHT_LABEL)
-            .tracking(m::MICRO_TRACKING),
+            line(label, text::MICRO, m::TILE_LABEL_LH, color::FG_2)
+                .weight(font::WEIGHT_LABEL)
+                .tracking(m::MICRO_TRACKING),
         )
         .child(value_row)
 }
@@ -618,8 +609,63 @@ struct Taken {
     at: Instant,
     view: StatsView,
     tile_names: [SharedString; 3],
+    /// The tiles' labels in capitals and their values as read.
+    tile_labels: [SharedString; 3],
+    tile_values: [Option<SharedString>; 3],
+    graph_title: SharedString,
     graph_name: SharedString,
     range: SharedString,
+    /// Each section's id, heading in capitals and its rows' names, in the view's order.
+    sections: Vec<SectionText>,
+}
+
+/// A section's text, taken once a reading.
+struct SectionText {
+    id: &'static str,
+    heading: SharedString,
+    rows: Vec<RowText>,
+}
+
+/// A row's text, taken once a reading: its accessible name (the true value) and whether it shows the lock.
+struct RowText {
+    name: SharedString,
+    lock: bool,
+}
+
+impl SectionText {
+    fn of(s: &Section) -> Self {
+        SectionText {
+            id: section_id(&s.heading),
+            heading: s.heading.to_uppercase().into(),
+            rows: s
+                .rows
+                .iter()
+                .map(|r| RowText {
+                    name: format!("{}, {}", r.label, r.value).into(),
+                    lock: r.label == t("voice.stats.row.encryption") && r.tint == Tint::Ok,
+                })
+                .collect(),
+        }
+    }
+}
+
+// Strings a draw formats outside of taking a reading (feature `test-hooks`): the tests check frames format only what
+// eases.
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FORMATS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A string a frame formats (the tests count them).
+fn formatted(s: String) -> SharedString {
+    #[cfg(feature = "test-hooks")]
+    FORMATS.with(|f| f.set(f.get() + 1));
+    s.into()
+}
+
+#[cfg(feature = "test-hooks")]
+fn formats_so_far() -> u64 {
+    FORMATS.with(Cell::get)
 }
 
 /// What the popover draws this frame: the readings as they ease (the true ones at rest and under reduced motion). Tints,
@@ -635,15 +681,16 @@ struct Shown {
 }
 
 impl Shown {
-    /// The value `row` draws: rebuilt around its rate while that eases, else the row's own (no new string).
+    /// The value `row` draws while its rate eases (`None`: the row's own value, no new string).
+    fn easing_text(&self, row: &Row) -> Option<String> {
+        let parts = row.rate.as_ref()?;
+        Some(parts.with(self.rates[parts.slot.index()]?))
+    }
+
+    /// The value `row` draws.
     fn drawn(&self, row: &Row) -> SharedString {
-        match &row.rate {
-            Some(parts) => match self.rates[parts.slot.index()] {
-                Some(kbps) => parts.with(kbps).into(),
-                None => row.value.clone(),
-            },
-            None => row.value.clone(),
-        }
+        self.easing_text(row)
+            .map_or_else(|| row.value.clone(), formatted)
     }
 }
 
@@ -657,7 +704,11 @@ fn shown_at(
     cx: &mut App,
 ) -> (Shown, bool) {
     if reduced {
-        super::ui_mut(w, cx).stats.smooth = model::Smooth::default();
+        // Nothing eases: should motion come back with the popover open, the next draw takes the reading again so the
+        // smoothing sees it (and shows it at once).
+        let stats = &mut super::ui_mut(w, cx).stats;
+        stats.smooth = model::Smooth::default();
+        stats.taken = None;
         let shown = Shown {
             ping: view.ping,
             jitter: view.jitter,
@@ -736,11 +787,21 @@ fn take(
     if !reduced {
         stats.smooth.see(&view, snap.as_ref(), now);
     }
+    let tile_values = [
+        ms_text(view.ping),
+        ms_text(view.jitter),
+        pct_text(view.loss),
+    ]
+    .map(|v| v.map(SharedString::from));
     let taken = Rc::new(Taken {
         state: app,
         snap,
         at: now,
         tile_names: tile_names(&view),
+        tile_labels: TILES.map(|(_, key, _)| t(key).to_uppercase().into()),
+        tile_values,
+        graph_title: t("voice.stats.graph.title").to_uppercase().into(),
+        sections: view.sections.iter().map(SectionText::of).collect(),
         view,
         graph_name,
         range,
@@ -761,11 +822,17 @@ fn ask_frame(w: WindowId, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn tiles(view: &StatsView, shown: &Shown, names: &[SharedString; 3]) -> impl IntoElement {
-    let values = [
-        ms_text(shown.ping),
-        ms_text(shown.jitter),
-        pct_text(shown.loss),
+/// The tiles: each draws its value as read, or, while it eases, the value formatted for this frame.
+fn tiles(view: &StatsView, shown: &Shown, taken: &Taken) -> impl IntoElement {
+    let at_rest = [
+        shown.ping == view.ping,
+        shown.jitter == view.jitter,
+        shown.loss == view.loss,
+    ];
+    let easing = [
+        ms_text(shown.ping).filter(|_| !at_rest[0]),
+        ms_text(shown.jitter).filter(|_| !at_rest[1]),
+        pct_text(shown.loss).filter(|_| !at_rest[2]),
     ];
     let tints = [
         model::ping_tint(view.ping),
@@ -776,9 +843,21 @@ fn tiles(view: &StatsView, shown: &Shown, names: &[SharedString; 3]) -> impl Int
         .debug_selector(|| "voice-stats-tiles".to_owned())
         .flex()
         .gap(px(m::TILE_GAP));
-    for (i, value) in values.into_iter().enumerate() {
-        let (id, key, unit) = TILES[i];
-        row = row.child(tile(id, key, value, t(unit), tints[i], names[i].clone()));
+    for (i, easing) in easing.into_iter().enumerate() {
+        let (id, _, unit) = TILES[i];
+        let value = if at_rest[i] {
+            taken.tile_values[i].clone()
+        } else {
+            easing.map(formatted)
+        };
+        row = row.child(tile(
+            id,
+            taken.tile_labels[i].clone(),
+            value,
+            t(unit),
+            tints[i],
+            taken.tile_names[i].clone(),
+        ));
     }
     row
 }
@@ -844,6 +923,7 @@ fn graph_canvas(points: Vec<(f32, f32)>, line_color: Hsla) -> impl IntoElement {
 
 fn graph_part(
     view: &StatsView,
+    title: SharedString,
     name: SharedString,
     range: SharedString,
     points: Vec<(f32, f32)>,
@@ -858,7 +938,7 @@ fn graph_part(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(micro(t("voice.stats.graph.title")))
+                .child(micro(title))
                 .child(line(range, text::META, m::SECTION_HEAD_LH, color::FG_3)),
         )
         .child(
@@ -935,12 +1015,18 @@ fn section_id(heading: &SharedString) -> &'static str {
     }
 }
 
-/// One row: its name says the true `row.value`, it draws `value` (the eased one while a rate eases).
-fn row(index: usize, section: &'static str, row: &Row, value: SharedString) -> impl IntoElement {
-    let lock = row.label == t("voice.stats.row.encryption") && row.tint == Tint::Ok;
+/// One row: its name (`text`) says the true `row.value`, it draws `value` (the eased one while a rate eases).
+fn row(
+    index: usize,
+    section: &'static str,
+    row: &Row,
+    text: &RowText,
+    value: SharedString,
+) -> impl IntoElement {
+    let lock = text.lock;
     div()
         .id(ElementId::NamedInteger(section.into(), index as u64))
-        .a11y(Role::Group, format!("{}, {}", row.label, row.value))
+        .a11y(Role::Group, text.name.clone())
         .flex()
         .items_center()
         .justify_between()
@@ -958,20 +1044,21 @@ fn row(index: usize, section: &'static str, row: &Row, value: SharedString) -> i
         )
 }
 
-fn section(s: &Section, shown: &Shown) -> impl IntoElement {
-    let id = section_id(&s.heading);
+fn section(s: &Section, text: &SectionText, shown: &Shown) -> impl IntoElement {
+    let id = text.id;
     div()
         .debug_selector(|| id.to_owned())
         .flex()
         .flex_col()
-        .child(micro(s.heading.clone()))
+        .child(micro(text.heading.clone()))
         .child(div().h(px(m::SECTION_HEAD_GAP)))
         .child(
             div().flex().flex_col().gap(px(m::ROW_GAP)).children(
                 s.rows
                     .iter()
                     .enumerate()
-                    .map(|(i, r)| row(i, id, r, shown.drawn(r))),
+                    .zip(&text.rows)
+                    .map(|((i, r), t)| row(i, id, r, t, shown.drawn(r))),
             ),
         )
 }
@@ -1059,6 +1146,8 @@ pub fn popover(
     }
     #[cfg(feature = "test-hooks")]
     record_probe(w, view, &shown, cx);
+    #[cfg(feature = "test-hooks")]
+    let formats_before = formats_so_far();
     let ui = super::ui_of(w, cx)?;
     let copied = ui
         .stats
@@ -1081,15 +1170,21 @@ pub fn popover(
         .w_full()
         .gap(px(m::POPOVER_GAP))
         .child(header(w, view, copied, &ui.stats))
-        .child(tiles(view, &shown, &taken.tile_names))
+        .child(tiles(view, &shown, &taken))
         .child(graph_part(
             view,
+            taken.graph_title.clone(),
             taken.graph_name.clone(),
             taken.range.clone(),
             std::mem::take(&mut shown.points),
         ))
         .children(hint(view))
-        .children(view.sections.iter().map(|s| section(s, &shown)))
+        .children(
+            view.sections
+                .iter()
+                .zip(&taken.sections)
+                .map(|(s, text)| section(s, text, &shown)),
+        )
         .child(footer(copied));
     let panel = div()
         .id("voice-stats")
@@ -1122,6 +1217,18 @@ pub fn popover(
         })
         .child(content);
     let panel = motion_in(panel, reduced, cx);
+    #[cfg(feature = "test-hooks")]
+    {
+        let formats = formats_so_far() - formats_before;
+        let stats = &mut super::ui_mut(w, cx).stats;
+        stats.counts.formats += formats;
+        stats.counts.draws += 1;
+        let counts = stats.counts;
+        if let Some(p) = stats.probe.as_mut() {
+            p.formats = counts.formats;
+            p.draws = counts.draws;
+        }
+    }
     Some(
         div()
             .absolute()
@@ -1147,7 +1254,10 @@ fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, cx: &mut App) {
         .sections
         .iter()
         .flat_map(|s| s.rows.iter())
-        .map(|r| (r.label.to_string(), shown.drawn(r).to_string()))
+        .map(|r| {
+            let drawn = shown.easing_text(r).unwrap_or_else(|| r.value.to_string());
+            (r.label.to_string(), drawn)
+        })
         .collect();
     let stats = &mut super::ui_mut(w, cx).stats;
     let counts = stats.counts;
@@ -1160,6 +1270,8 @@ fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, cx: &mut App) {
         asked_frame: counts.asked,
         frames: counts.frames,
         reads: counts.reads,
+        formats: counts.formats,
+        draws: counts.draws,
     });
 }
 

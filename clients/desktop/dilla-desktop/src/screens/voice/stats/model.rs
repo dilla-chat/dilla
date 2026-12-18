@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use dilla_client::features::voice_prefs::NoisePreference;
 use dilla_client::state::voice::OwnCall;
+use dilla_desktop_ui::motion;
 use dilla_media::room::{IceCandidateType, IceServerTransportProtocol, LinkPath, LinkProtocol};
 use dilla_media::{Limitation, ShareKind};
 use gpui::SharedString;
@@ -272,18 +273,16 @@ pub const GLIDE_RUN: Duration = CONN_EVERY;
 /// the time between readings instead of snapping and waiting.
 pub const NUMBER_RUN: Duration = Duration::from_millis(800);
 
-/// CSS's `ease-in-out` keyword, `cubic-bezier(0.42, 0, 0.58, 1)`: the numbers' curve.
-pub const EASE_IN_OUT: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
-
-/// How far a run of `run` that started `elapsed` ago is, 0 to 1, on [`EASE_IN_OUT`]; 1 from `run` on.
+/// How far a run of `run` that started `elapsed` ago is, 0 to 1, on CSS `ease-in-out` ([`motion::CSS_EASE_IN_OUT`]);
+/// 1 from `run` on.
 pub fn eased(elapsed: Duration, run: Duration) -> f32 {
     if elapsed.is_zero() {
         0.0
     } else if elapsed >= run {
         1.0
     } else {
-        dilla_desktop_ui::motion::cubic_bezier(
-            EASE_IN_OUT,
+        motion::cubic_bezier(
+            motion::CSS_EASE_IN_OUT,
             elapsed.as_secs_f32() / run.as_secs_f32(),
         )
     }
@@ -2087,6 +2086,12 @@ Ping samples (ms, oldest first): 44 120 248 302";
         snap.pings.push(400);
         let t1 = t0 + Duration::from_secs(1);
         sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t1);
+        assert_eq!(
+            sm.top.value(t1),
+            Some(graph_scale(&snap.pings)),
+            "the scale grew at once, not eased up"
+        );
+        assert!(!sm.top.moving(t1));
         for k in 0..=12 {
             let at = t1 + GLIDE_RUN * k / 10;
             for (x, y) in sm.points(&snap.pings, at) {

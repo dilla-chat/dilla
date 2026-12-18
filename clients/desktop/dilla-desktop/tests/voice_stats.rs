@@ -1553,3 +1553,68 @@ fn samples_on_time_scroll_continuously_and_each_is_read_once(cx: &mut TestAppCon
         r.later(Duration::from_millis(1_000) - frame * 60);
     }
 }
+
+// ---- smoothing fix round 2 ----------------------------------------------------------------------------------------
+
+/// Text is formatted once a reading: frames that only scroll the graph format nothing, and while one rate eases only its
+/// row is formatted, once a frame.
+#[gpui::test]
+fn frames_format_only_the_easing_rows(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    let frame = Duration::from_millis(16);
+    r.snap(ConnSnapshot {
+        pings: vec![20, 23, 25, 30],
+        ..calm()
+    });
+    let (formats, draws) = (r.probe().formats, r.probe().draws);
+    for _ in 0..20 {
+        r.later(frame);
+        assert!(r.probe().asked_frame, "the graph scrolls");
+    }
+    let p = r.probe();
+    assert!(p.draws >= draws + 20);
+    assert_eq!(
+        p.formats, formats,
+        "nothing formatted while only the graph moves"
+    );
+    r.snap(ConnSnapshot {
+        pings: vec![20, 23, 25, 30],
+        receiving_kbps: Some(164),
+        ..calm()
+    });
+    let (formats, draws) = (r.probe().formats, r.probe().draws);
+    for _ in 0..10 {
+        r.later(frame);
+    }
+    let p = r.probe();
+    assert!(p.draws >= draws + 10);
+    assert_eq!(
+        p.formats - formats,
+        p.draws - draws,
+        "one row formatted a frame: the receiving rate's"
+    );
+}
+
+/// Turning reduced motion off with the statistics open shows the readings at once, not "—" until the next second.
+#[gpui::test]
+fn turning_reduced_motion_off_keeps_the_readings(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    r.redraw();
+    assert_eq!(r.probe().ping, "23");
+    r.vcx.update(|_, cx| cx.set_reduce_motion(false));
+    r.redraw();
+    let p = r.probe();
+    assert_eq!(
+        (p.ping.as_str(), p.jitter.as_str(), p.loss.as_str()),
+        ("23", "12", "0.0")
+    );
+    assert!(
+        p.rows
+            .iter()
+            .any(|(label, v)| label == t("voice.stats.row.receiving") && v == "2 people · 64 kb/s"),
+        "{:?}",
+        p.rows
+    );
+}
