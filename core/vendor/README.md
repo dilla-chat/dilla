@@ -579,3 +579,15 @@ Windows' `WM_NCHITTEST` handler calls) but nothing could run it. `TestWindow::si
 reads it for a test window, at the pointer's last position. Both live in the test platform, which a build without
 `test-support` does not compile. Test: `the_titlebar_is_a_drag_area_but_its_controls_are_not` in
 `clients/desktop/dilla-desktop/tests/shell.rs`. Keep it until upstream's test window exposes the hit test.
+
+A reused-paint change (Windows title-bar drag areas, 2026-12-18), marked `DILLA PATCH` in `src/window.rs`: `PaintIndex`
+gains `window_control_hitboxes_index`, filled by `paint_index()`, and `reuse_paint` copies that range of the rendered frame's
+`window_control_hitboxes` into the next frame (it copied the scene, listeners, cursors and tab stops, but not these, and
+`Frame::clear` empties the list every frame). Without it a frame that reuses a cached view's paint (the app view's own notify,
+every video frame in a call) left the title bar, which sits in cached views, with no drag hitbox, so Windows'
+`WM_NCHITTEST` answered client area and the window could not be moved until a full refresh. The hitbox ids stay valid
+because `reuse_prepaint` copies the hitboxes as they are. macOS and Linux move the window from mouse listeners, which were
+already copied. Tests: `a_cached_view_keeps_its_window_control_area_when_its_paint_is_reused` and
+`the_titlebar_is_a_drag_area_but_its_controls_are_not` (which sweeps the bar after a frame that reuses the cached shell) in
+`clients/desktop/dilla-desktop/tests/shell.rs`; the crate's own lib tests do not build from this copy (upstream's assets and
+dev-dependencies are not vendored), so the tests live in the client. Keep it until upstream's `reuse_paint` copies them.
