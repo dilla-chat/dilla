@@ -1178,13 +1178,19 @@ mod parity {
         check("mic-test-running");
     }
 
-    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window. A GPUI-only golden.
+    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window, and since the settings
+    /// redesign (Call sounds and ringing joined the section) the page is scrolled down to the group. A GPUI-only golden.
     fn overlay_shot(state: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
         let path = fixture(&format!("overlay-{state}"));
         dilla_parity::screen::assert_native_screen(
             &path,
             &format!("voice-settings-overlay-{state}"),
-            prepare,
+            |app| {
+                app.wait_for("voice-auto-switch", std::time::Duration::from_secs(60));
+                app.scroll("voice-auto-switch", -1400.0);
+                app.wait_idle();
+                prepare(app);
+            },
         )
         .unwrap_or_else(|e| {
             panic!("voice-settings/overlay-{state} differs from its golden native/voice-settings-overlay-{state}: {e}")

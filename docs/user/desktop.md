@@ -29,9 +29,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The voice channel Lounge with Ada on the stage, the call panel above her user panel, and the call controls](screenshots/gpui-voice-stage.png)
 
-![Server settings, Overview: the server's name and AFK timeout](screenshots/gpui-server-settings.png)
+![Server settings → Overview: the server icon and name, and the Inactive timeout](screenshots/gpui-server-settings.png)
 
-![Your settings, Profile: display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
+![Settings → Profile: profile picture, display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
 
 ![The search palette with results for "bridge"](screenshots/gpui-search.png)
 
@@ -43,7 +43,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The poll form over #general: question, answers, how long it stays open](screenshots/gpui-poll-form.png)
 
-![Server settings, Welcome messages after Load: the channel, the default message and the placeholders, not yet saved](screenshots/gpui-welcome-settings.png)
+![Server settings → New members: the Welcome channel, the message with its placeholders, the role given to new members, and the Save bar ("Not saved yet", Reset and Save)](screenshots/gpui-welcome-settings.png)
 
 ### What the app does
 

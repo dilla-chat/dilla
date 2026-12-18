@@ -1,33 +1,46 @@
+Scheduled posts in announcement channels
 Midgard Crew
 MC
-SERVER
 Server settings · Owner
-Channels
+Warnings and timeouts
 ESC
 You
 Midgard Crew
-Categories and channels, in the order people see them. Moves apply at once.
+Warn and timeout, logged in the moderation log
 Search settings
-New category
+Message removal
+Remove messages, logged in the moderation log
 SERVER
+Kick
 Overview
-NO CATEGORY
+Kick members, logged in the moderation log
 Channels
-Lounge
+Ban
 Emoji & GIFs
-#general
+Ban members, logged in the moderation log
 PEOPLE
-#releases
+VOICE
 Members
 Roles
-AFK
+Voice access
+Edit in Roles
+Glenn can connect and speak. It can’t hear microphones or see	screens.
 Self-service roles
 Invites
+CHANNELS
 BOT
+Mark a text channel as a Bot channel in its settings, under Channels.
 Bot
+#releases
+BOT
 Music
 New members
+Releases channel
+releases
+The Bot posts dilla’s release notes here. Nobody else can	write in it.
 MODERATION
 Bans
+WEBHOOKS
+Create webhook
 Moderation log
 Ownership

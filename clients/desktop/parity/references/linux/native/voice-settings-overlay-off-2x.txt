@@ -1,63 +1,56 @@
-Ada
-AD
-APP
-@ada
-Voice & audio
-ESC
-You
-Your microphone and speakers, how your voice is sent, and the sounds calls	make.
-Search settings
-DEVICES
-ACCOUNT
-Profile
-Input device
-System default
-Your microphone
-Sign-in
-Devices & sync
-Input volume
-100%
-APP
-Output device
-System default
-Notifications
-Your speakers or headphones. Dilla’s sounds play here too.
-Voice & audio
-Output volume
-100%
-Keyboard
-Appearance
-MICROPHONE
-PRIVACY & SAFETY
-Privacy
 Microphone test
 Not testing
 Let’s check
+Ada
+AD
 Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
-Safety numbers
+@ada
+ESC
+You
 -48 dB
-SUPPORT
-About & updates
+Search settings
 -100 dB
 -50
 0 dB
-Diagnostics
+ACCOUNT
 level —
 threshold -48 dB
-Dilla 0.2.0-alpha.43
+Profile
 Set sensitivity automatically
+Sign-in
 Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+Devices & sync
 Input mode
+APP
 Voice activity
 Push to talk
 How Dilla knows you are talking
+Notifications
+Voice & audio
 PROCESSING
+Keyboard
 Noise suppression
+Appearance
 Automatic
 Lightweight
 Off
 Lower CPU, removes less
+PRIVACY & SAFETY
 Echo cancellation
+Privacy
 Stops your speakers from feeding back into the mic
+Safety numbers
 Automatic gain control
 Evens out loud and quiet speech
+SUPPORT
+About & updates
+SOUNDS
+Diagnostics
+Call sounds
+Dilla 0.2.0-alpha.43
+A sound when someone joins or leaves your call, or starts or stops	a share or camera
+Ring for calls
+Silent while your status is do not disturb
+OVERLAY
+Show who’s speaking over other apps
+Shows over games and other apps while you’re in a call and Dilla	isn’t in front. Anyone who sees your whole screen, in a stream or	a screen share, sees it too.

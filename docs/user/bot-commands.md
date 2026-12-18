@@ -54,12 +54,9 @@ settings and post nothing until you pick one. The Bot section marks them "Needs 
 earlier stay where they are. A poll in a channel that is not a Bot channel stays readable but takes no more votes. A welcome for a new member that
 arrives while its Bot channel is busy is posted once the channel settles, and never twice.
 
-![Server settings → Channels, the dialog "Edit #dev": Channel name, Topic, Category, Slow mode and the Bot channel
-switch on, "The Bot joins this channel and can post here."](screenshots/server-settings-bot-channel.png)
+![Server settings → Channels, the dialog "Edit #dev": Channel name, Topic, Slow mode and the Bot channel switch on, "The Bot joins this channel and can post here."](screenshots/server-settings-bot-channel.png)
 
-![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, a switch for each part of the Bot (Polls,
-Reminders and Welcome messages on), Voice access, "Commands are working", the Bot channel #bot-log, and Webhooks with
-Create webhook](screenshots/bot-admin-installed.png)
+![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, "Commands are working", and under Capabilities a switch for each part of the Bot (Polls, Reminders and Welcome messages on)](screenshots/bot-admin-installed.png)
 
 If the Bot section says **The Bot needs adding to this channel again**, press **Add the Bot again**. This can happen when
 marking a channel and a Bot restart land at the same moment. It takes a minute at most.

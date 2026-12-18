@@ -169,7 +169,7 @@ fn mode_str(m: InputMode) -> &'static str {
 struct RefuseWrites(bool);
 
 /// Tests and fixtures (feature `test-hooks`): window `window`'s Voice sections, made from now on, refuse every write
-/// ([`VoiceSection::refuse_writes`]; a fixture's `settings.refuseWrites`).
+/// ([`VoiceSection::refuse_writes`]; a fixture's `settings.refuseVoiceWrites`).
 #[cfg(feature = "test-hooks")]
 pub fn refuse_writes_in(window: gpui::WindowId, cx: &mut App) {
     crate::per_window::get_mut::<RefuseWrites>(window, cx).0 = true;

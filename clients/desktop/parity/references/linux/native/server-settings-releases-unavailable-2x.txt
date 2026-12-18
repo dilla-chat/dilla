@@ -1,32 +1,46 @@
+Greet new members in a channel you pick
 Midgard Crew
 MC
-SERVER
 Server settings · Owner
-Channels
+Roles
 ESC
+Join roles and self-service role panels
 You
 Midgard Crew
-Categories and channels, in the order people see them. Moves apply at once.
+Announcements
 Search settings
-New category
+Scheduled posts in announcement channels
 SERVER
+Warnings and timeouts
 Overview
-NO CATEGORY
+Warn and timeout, logged in the moderation log
 Channels
-Lounge
+Message removal
 Emoji & GIFs
-#general
+Remove messages, logged in the moderation log
 PEOPLE
-AFK
+Kick
 Members
+Kick members, logged in the moderation log
 Roles
+Ban
 Self-service roles
+Ban members, logged in the moderation log
 Invites
+VOICE
 BOT
+Voice access
 Bot
+Edit in Roles
+Glenn can connect and speak. It can’t hear microphones or see	screens.
 Music
 New members
+CHANNELS
+Mark a text channel as a Bot channel in its settings, under Channels.
 MODERATION
+Releases channel
 Bans
+releases
+Install the Bot in this server to turn this on.
 Moderation log
 Ownership

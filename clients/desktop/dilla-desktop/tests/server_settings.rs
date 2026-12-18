@@ -2444,13 +2444,14 @@ fn the_switch_is_keyboard_operable_and_announced() {
     );
 }
 
-/// The Releases channel setting, on: a GPUI-only reference (`native/server-settings-releases`).
+/// The Releases channel setting, on, in Server settings › Bot (the redesign moved it there from Channels): a GPUI-only
+/// reference (`native/server-settings-releases`).
 #[test]
 fn parity_server_settings_releases() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases"),
         "server-settings-releases",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| panic!("server-settings/releases differs from its golden shot: {e}"));
 }
@@ -2461,7 +2462,7 @@ fn parity_server_settings_releases_unavailable() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases-unavailable"),
         "server-settings-releases-unavailable",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| {
         panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
