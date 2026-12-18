@@ -40,9 +40,6 @@ pub enum IconName {
     Plus,
     Maximize,
     Minimize,
-    WindowMinimize,
-    WindowMaximize,
-    WindowRestore,
     Search,
     Lock,
     LogOut,
@@ -133,6 +130,9 @@ pub enum IconName {
     Flag,
     SlidersHorizontal,
     CircleCheck,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
 }
 
 impl IconName {
@@ -172,9 +172,6 @@ impl IconName {
         IconName::Plus,
         IconName::Maximize,
         IconName::Minimize,
-        IconName::WindowMinimize,
-        IconName::WindowMaximize,
-        IconName::WindowRestore,
         IconName::Search,
         IconName::Lock,
         IconName::LogOut,
@@ -265,6 +262,9 @@ impl IconName {
         IconName::Flag,
         IconName::SlidersHorizontal,
         IconName::CircleCheck,
+        IconName::WindowMinimize,
+        IconName::WindowMaximize,
+        IconName::WindowRestore,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -304,9 +304,6 @@ impl IconName {
             IconName::Plus => "plus",
             IconName::Maximize => "maximize",
             IconName::Minimize => "minimize",
-            IconName::WindowMinimize => "window-minimize",
-            IconName::WindowMaximize => "window-maximize",
-            IconName::WindowRestore => "window-restore",
             IconName::Search => "search",
             IconName::Lock => "lock",
             IconName::LogOut => "log-out",
@@ -397,6 +394,9 @@ impl IconName {
             IconName::Flag => "flag",
             IconName::SlidersHorizontal => "sliders-horizontal",
             IconName::CircleCheck => "circle-check",
+            IconName::WindowMinimize => "window-minimize",
+            IconName::WindowMaximize => "window-maximize",
+            IconName::WindowRestore => "window-restore",
         }
     }
 
@@ -437,9 +437,6 @@ impl IconName {
             IconName::Plus => "icons/plus.svg",
             IconName::Maximize => "icons/maximize.svg",
             IconName::Minimize => "icons/minimize.svg",
-            IconName::WindowMinimize => "icons/window-minimize.svg",
-            IconName::WindowMaximize => "icons/window-maximize.svg",
-            IconName::WindowRestore => "icons/window-restore.svg",
             IconName::Search => "icons/search.svg",
             IconName::Lock => "icons/lock.svg",
             IconName::LogOut => "icons/log-out.svg",
@@ -530,6 +527,9 @@ impl IconName {
             IconName::Flag => "icons/flag.svg",
             IconName::SlidersHorizontal => "icons/sliders-horizontal.svg",
             IconName::CircleCheck => "icons/circle-check.svg",
+            IconName::WindowMinimize => "icons/window-minimize.svg",
+            IconName::WindowMaximize => "icons/window-maximize.svg",
+            IconName::WindowRestore => "icons/window-restore.svg",
         }
     }
 
@@ -570,9 +570,6 @@ impl IconName {
             IconName::Plus => include_bytes!("../assets/icons/plus.svg"),
             IconName::Maximize => include_bytes!("../assets/icons/maximize.svg"),
             IconName::Minimize => include_bytes!("../assets/icons/minimize.svg"),
-            IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
-            IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
-            IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
             IconName::Search => include_bytes!("../assets/icons/search.svg"),
             IconName::Lock => include_bytes!("../assets/icons/lock.svg"),
             IconName::LogOut => include_bytes!("../assets/icons/log-out.svg"),
@@ -663,6 +660,9 @@ impl IconName {
             IconName::Flag => include_bytes!("../assets/icons/flag.svg"),
             IconName::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
             IconName::CircleCheck => include_bytes!("../assets/icons/circle-check.svg"),
+            IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
+            IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
+            IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
         }
     }
 }
