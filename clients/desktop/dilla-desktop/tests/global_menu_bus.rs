@@ -1,0 +1,151 @@
+//! The dbusmenu export and the registrar watch over a real bus. It claims a well-known name, so it runs only on a
+//! private session bus: `dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --test global_menu_bus`.
+//! Without `DILLA_PRIVATE_BUS=1` it skips itself, and never touches the user's own bus.
+#![cfg(target_os = "linux")]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dilla_desktop::native::global_menu::dbusmenu::{Activation, DbusMenu, LayoutItem, Snapshot};
+use dilla_desktop::native::global_menu::layout::{Ids, build};
+use dilla_desktop::native::global_menu::{REGISTRAR, watch_registrar};
+use gpui::{Menu, MenuItem};
+use tokio::sync::mpsc::unbounded_channel;
+use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::{OwnedValue, Value};
+
+gpui::actions!(global_menu_bus_test, [One, Two]);
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+fn tree() -> dilla_desktop::native::global_menu::layout::Node {
+    let menus = vec![Menu::new("Dilla").items([
+        MenuItem::action("Your instances", One),
+        MenuItem::action("Quit", Two),
+    ])];
+    build(menus, &mut Ids::default()).0
+}
+
+fn recv<T>(rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>) -> Option<T> {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        if let Ok(v) = rx.try_recv() {
+            return Some(v);
+        }
+        if std::time::Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_menu_and_the_registrar_over_a_private_bus() {
+    if std::env::var("DILLA_PRIVATE_BUS").as_deref() != Ok("1") {
+        eprintln!("skipped: DILLA_PRIVATE_BUS=1 not set (needs a private session bus)");
+        return;
+    }
+
+    // A, the app's side.
+    let app = Connection::session().unwrap();
+    let snapshot = Arc::new(Mutex::new(Snapshot {
+        revision: 1,
+        root: tree(),
+    }));
+    let (events, mut activations) = unbounded_channel::<Activation>();
+    assert!(
+        app.object_server()
+            .at(
+                "/MenuBar/1",
+                DbusMenu {
+                    snapshot: snapshot.clone(),
+                    slot: 1,
+                    events
+                }
+            )
+            .unwrap()
+    );
+
+    // B, a client of A's menu.
+    let client = Connection::session().unwrap();
+    let name = app.unique_name().unwrap().to_string();
+    let proxy = Proxy::new(&client, name, "/MenuBar/1", "com.canonical.dbusmenu").unwrap();
+    let mut updates = proxy.receive_signal("LayoutUpdated").unwrap();
+
+    let reply = proxy
+        .call_method("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
+        .unwrap();
+    assert_eq!(
+        reply.body().signature().to_string(),
+        "(u(ia{sv}av))",
+        "the body is one structure"
+    );
+    let (revision, root): (u32, LayoutItem) = reply.body().deserialize().unwrap();
+    assert_eq!(revision, 1);
+    let labels: Vec<String> = root.children[0..1]
+        .iter()
+        .flat_map(|menu| {
+            let menu: Value = menu.try_clone().unwrap().into();
+            let (_, _, children): (
+                i32,
+                std::collections::HashMap<String, OwnedValue>,
+                Vec<OwnedValue>,
+            ) = menu.try_into().unwrap();
+            children
+        })
+        .map(|row| {
+            let row: Value = row.try_clone().unwrap().into();
+            let (_, props, _): (
+                i32,
+                std::collections::HashMap<String, OwnedValue>,
+                Vec<OwnedValue>,
+            ) = row.try_into().unwrap();
+            props["label"].downcast_ref::<&str>().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(labels, ["Your instances", "Quit"]);
+
+    // A click arrives on A's channel.
+    let id = {
+        let snapshot = snapshot.lock().unwrap();
+        snapshot.root.children[0].children[1].id
+    };
+    proxy
+        .call_method("Event", &(id, "clicked", Value::I32(0), 0u32))
+        .unwrap();
+    assert_eq!(
+        recv(&mut activations),
+        Some(Activation {
+            slot: 1,
+            id,
+            revision: 1
+        })
+    );
+
+    // The registrar watch on A.
+    let (tx, mut present) = unbounded_channel::<bool>();
+    let watcher = app.clone();
+    std::thread::spawn(move || {
+        let _ = watch_registrar(&watcher, tx);
+    });
+    assert_eq!(recv(&mut present), Some(false));
+    let registrar = Connection::session().unwrap();
+    registrar.request_name(REGISTRAR).unwrap();
+    assert_eq!(recv(&mut present), Some(true));
+    registrar.release_name(REGISTRAR).unwrap();
+    assert_eq!(recv(&mut present), Some(false));
+
+    // A revision bump reaches the client.
+    snapshot.lock().unwrap().revision = 2;
+    app.emit_signal(
+        None::<&str>,
+        "/MenuBar/1",
+        "com.canonical.dbusmenu",
+        "LayoutUpdated",
+        &(2u32, 0i32),
+    )
+    .unwrap();
+    let signal = updates.next().expect("LayoutUpdated arrives");
+    let (revision, parent): (u32, i32) = signal.body().deserialize().unwrap();
+    assert_eq!((revision, parent), (2, 0));
+}

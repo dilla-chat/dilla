@@ -270,6 +270,10 @@ jobs:
       - name: Linux notifications close and replace by tag (private session bus)
         if: runner.os == 'Linux' && !cancelled()
         run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p gpui-pre-linux --locked system_notifications
+      # The global-menu test claims com.canonical.AppMenu.Registrar and exports a menu, so it too runs on a private bus.
+      - name: Linux global menu over D-Bus (private session bus)
+        if: runner.os == 'Linux' && !cancelled()
+        run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --locked --test global_menu_bus
       # The macOS call tests open a real CoreAudio unit (the app's voice join). D-D: the runner's own default input and
       # output when it has them (macos-15 had "Apple Virtual Sound Device" in every spike run, 2026-11-16), else
       # BlackHole 2ch, pinned by SHA-256 (the Null Audio Device is intermittently missing, runner-images #13668;

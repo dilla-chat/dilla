@@ -235,6 +235,8 @@ pub fn menus(cx: &App) -> Vec<Menu> {
 pub fn refresh(cx: &mut App) {
     let menus = menus(cx);
     cx.set_menus(menus);
+    #[cfg(target_os = "linux")]
+    super::global_menu::update(cx);
 }
 
 /// The menu bar's names, as drawn (tests).

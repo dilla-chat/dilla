@@ -737,6 +737,20 @@ fn claimed(claim: single_instance::Claim, argv: &[String], startup_activated: bo
     }
 }
 
+/// Whether `window`'s title bar draws the menu button: on Linux unless the desktop's global menu shows this window's
+/// menu.
+#[cfg(target_os = "linux")]
+pub fn menu_button_shown(window: &gpui::Window, cx: &App) -> bool {
+    global_menu::shown(window, cx)
+}
+
+/// Whether `window`'s title bar draws the menu button: macOS has the system's menu bar and none here, Windows always
+/// draws it.
+#[cfg(not(target_os = "linux"))]
+pub fn menu_button_shown(_window: &gpui::Window, _cx: &App) -> bool {
+    !cfg!(target_os = "macos")
+}
+
 /// Before the run loop: the platform callbacks that only the `Application` takes (`on_open_urls`, `on_reopen`).
 pub fn prepare(app: &Application) {
     links::prepare(app);
@@ -759,6 +773,8 @@ pub fn install(startup: Startup, host: Host, cx: &mut App) {
     autostart::install(cx);
     crate::updater::install(cx);
     menus::install(cx);
+    #[cfg(target_os = "linux")]
+    global_menu::install(cx);
     quit::install(cx);
     links::install(cx);
     single_instance::install(primary, cx);

@@ -142,6 +142,19 @@ pub fn note_menu_window(window: &Window, cx: &mut App) {
     cx.default_global::<MenuWindows>().0.insert(id);
 }
 
+/// `id` closed: drop what the title bar kept of it (the open list's focus, the menu-window mark).
+#[cfg(target_os = "linux")]
+pub(crate) fn forget_window(id: gpui::WindowId, cx: &mut App) {
+    if cx.has_global::<WindowMenus>() {
+        let menus = cx.global_mut::<WindowMenus>();
+        menus.0.remove(&id);
+    }
+    if cx.has_global::<MenuWindows>() {
+        let windows = cx.global_mut::<MenuWindows>();
+        windows.0.remove(&id);
+    }
+}
+
 fn draws_menu(window: &Window, cx: &App) -> bool {
     cx.try_global::<MenuWindows>()
         .is_some_and(|m| m.0.contains(&window.window_handle().window_id()))
