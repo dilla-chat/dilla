@@ -5,7 +5,7 @@ Server settings · Owner
 Bot
 ESC
 You
-Midgard Crew
+Server
 Glenn runs commands for Midgard Crew.
 Search settings
 GLENN

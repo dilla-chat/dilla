@@ -2444,6 +2444,12 @@ mod tests {
         vcx: &mut gpui::VisualTestContext,
         name: &str,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        // The test window has no screen reader to turn the tree on: turn it on, then draw a frame that builds it.
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
         vcx.update(|window, _| {
             let scale = f64::from(window.scale_factor());
             window

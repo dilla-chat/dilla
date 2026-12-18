@@ -311,6 +311,7 @@ impl AppView {
             hold_shell: false,
         };
         if this.launch.shipping {
+            crate::screens::settings_host::mark_shipping_window(window, cx);
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
             this.poll_presence(cx);

@@ -192,13 +192,14 @@ to come back.
 | Control/⌘+Shift+D | Deafens or undeafens, from anywhere in the app, in a call or out of one |
 | Arrow Left, Arrow Right, Home, End | Move between the buttons of the call panel, the user panel or the stage's controls |
 
-Control or ⌘ works on every system. There are no single-key shortcuts. Settings → Keyboard lists them, next to the
-search shortcut, with **Change** and **Reset** on each of mute, deafen and push to talk.
+Control or ⌘ works on every system. There are no single-key shortcuts. Settings → Keyboard lists them under **Voice
+keys**, with **Change** and **Reset** on mute and deafen. Push to talk's key is shown there too, with a **Voice & audio**
+button: it is set in Settings → Voice & audio, with its release delay.
 
 ### Rebinding the keys
 
-In **Settings → Keyboard**, press **Change** beside **Mute**, **Deafen** or **Push to talk**; the row says "Press a
-key…" (Escape or **Cancel** leaves it as it was), and you press the chord you want. **Reset** goes back to the default.
+In **Settings → Keyboard**, press **Change** beside **Mute** or **Deafen** (for push to talk, **Change** beside **Push
+to talk key** in Settings → Voice & audio, below); the row says "Press a key…" (Escape or **Cancel** leaves it as it was), and you press the chord you want. **Reset** goes back to the default.
 Mute, deafen and push to talk take any key that does not type text, alone or with modifiers, such as F5 or Insert. A key
 that types a character, a letter, a digit or punctuation such as - or § included, works only held with Control, Alt or
 ⌘ (Shift alone is not enough; on a Mac only Control or ⌘, since Option with a key types a character, as AltGr does on
@@ -233,8 +234,8 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
 **push to talk** instead:
 
 1. Open **Settings → Voice & audio**, and under "Input mode" choose "Push to talk". The microphone closes at once.
-2. Next to "Shortcut", press **Change** (the same as Change in Settings → Keyboard). The row says "Press a key…" with
-   **Cancel** (Escape cancels too).
+2. Next to "Push to talk key", press **Change** (Settings → Keyboard shows this key and opens this row). The row says
+   "Press a key…" with **Cancel** (Escape cancels too).
 3. Press the key. Any key that does not type text works, alone or with modifiers, such as Pause, Scroll Lock, F13 to
    F24, Control+Space or Alt+F5. A key that types a character (a letter, a digit, or punctuation such as - or §) works
    only held with Control, Alt or ⌘ (on a Mac Control or ⌘); Shift alone is not enough. A chord Dilla already uses, including text editing such

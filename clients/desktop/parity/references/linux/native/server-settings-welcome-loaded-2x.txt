@@ -5,7 +5,7 @@ Server settings · Owner
 New members
 ESC
 You
-Midgard Crew
+Server
 What Glenn does when someone joins.
 Search settings
 WELCOME MESSAGE
@@ -40,6 +40,3 @@ MODERATION
 Bans
 Moderation log
 Ownership
-Not saved yet
-Reset
-Save

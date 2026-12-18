@@ -1635,7 +1635,6 @@ fn publish_name(w: WindowId, ctx: &SlotCx, dirty: bool, busy: bool, valid: bool,
         dirty,
         busy: dirty && busy,
         can_save: dirty && valid,
-        offer_save: false,
     });
 }
 

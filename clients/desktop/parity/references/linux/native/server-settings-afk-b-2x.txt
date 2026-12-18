@@ -5,7 +5,7 @@ Server settings · Owner
 Overview
 ESC
 You
-Valhalla Late…
+Server
 The name and icon everyone sees, and when idle people move to AFK.
 Search settings
 IDENTITY

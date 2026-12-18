@@ -5,7 +5,7 @@ Server settings · Owner
 Warnings and timeouts
 ESC
 You
-Midgard Crew
+Server
 Warn and timeout, logged in the moderation log
 Search settings
 Message removal

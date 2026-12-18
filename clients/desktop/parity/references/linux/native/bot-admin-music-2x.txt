@@ -5,7 +5,7 @@ Server settings · Owner
 Music
 ESC
 You
-Midgard Crew
+Server
 Playback, sources and how long Glenn stays in voice.
 Search settings
 Glenn is not ready, so these can’t be changed yet.

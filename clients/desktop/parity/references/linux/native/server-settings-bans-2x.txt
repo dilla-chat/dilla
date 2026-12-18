@@ -5,7 +5,7 @@ Server settings · Owner
 Bans
 ESC
 You
-Midgard Crew
+Server
 People who cannot join Midgard Crew. Ban someone from their menu in Members.
 Search settings
 Search bans

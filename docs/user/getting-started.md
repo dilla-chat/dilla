@@ -142,7 +142,7 @@ whose roles allow it; the owner can do everything here.
 ### Server settings
 
 Open the **⌄** server menu beside the server's name and choose **Server settings**, or press the settings button
-in the top bar and switch the list at the top from **You** to the server's name. Server settings is the full-screen
+in the top bar and switch the list at the top from **You** to **Server**. Server settings is the full-screen
 settings workspace, the same one as your own settings, with the server's sections in its list, under these groups:
 
 - **Server**: Overview, Channels, and Emoji & GIFs.
@@ -1769,11 +1769,13 @@ follow you to your other devices when [sync](#sync) is on.
 
 ### Keyboard
 
-**Settings → Keyboard** has **Voice keys** (mute, deafen and push to talk; "Kept on this device.") and **Fixed shortcuts**:
-"Control/⌘+K" opens search (Control+/ is the alternate key), "Control/⌘+," opens settings, "Control/⌘+Shift+M" mutes or
-unmutes and "Control/⌘+Shift+D" deafens or undeafens in a call. The mute and deafen keys change here. The push-to-talk key
-is set only in **Voice & audio**, with its release delay; Keyboard shows it and links there. The switch "Shortcuts work
-in other apps" is here too. There are no single-key shortcuts.
+**Settings → Keyboard** has two groups. **Voice keys** ("Kept on this device."): **Mute** (Control/⌘+Shift+M) and
+**Deafen** (Control/⌘+Shift+D), each with **Change** and **Reset**; **Push to talk**, which shows its key and a **Voice &
+audio** button (the key is set only there, with its release delay); and last **Work in other apps** (the switch
+"Shortcuts work in other apps").
+**Fixed shortcuts**: **Open search** (Control/⌘+K), **Open search (alternate key)** (Control+/), **Open settings**
+(Control+, or ⌘+, on a Mac), then closing a window, jumping to the present, calling the open direct message and jumping
+to the first unread message. There are no single-key shortcuts.
 
 ### Diagnostics
 
@@ -1844,7 +1846,7 @@ second copy, so two copies never fight over one conversation.
 ## Fullscreen settings and drafts
 
 Open the settings button in the top bar, or press Control/⌘+,. Settings has two lists and a switch at the top: **You**
-and, when a server is open, its name. **You** holds:
+and, when a server is open, **Server**. **You** holds:
 
 - **Account**: Profile, Sign-in, and Devices & sync.
 - **App**: Notifications, Voice & audio, Keyboard and Appearance.

@@ -1,57 +1,65 @@
 Ada
 AD
-Keyboard
+APP
 @ada
+Keyboard
 ESC
-Shortcuts work while the Dilla window is active.
 You
+Shortcuts work while the Dilla window is active.
 Search settings
-Shortcuts work in other apps
-System-wide shortcuts aren’t available here
+VOICE KEYS
+Kept on this device.
 ACCOUNT
 Profile
-Search
-Ctrl
-K
-Sign-in
-Devices & sync
 Mute
 Ctrl
 ⇧
 M
 Change
-APP
+Sign-in
+Devices & sync
 Deafen
 Ctrl
 ⇧
 D
 Change
-Notifications
-Voice & audio
+APP
 Push to talk
 No key set
-Change
+Voice & audio
+Notifications
+Set with its release delay in Voice & audio
+Voice & audio
+Work in other apps
 Keyboard
-Close a window
-Esc
+System-wide shortcuts aren’t available here
 Appearance
+FIXED SHORTCUTS
 PRIVACY & SAFETY
-Jump to present
-Ctrl
-End
 Privacy
-Safety numbers
 Open search
+Ctrl
+K
+Safety numbers
+Open search (alternate key)
 Ctrl
 /
 SUPPORT
+About & updates
+Open settings
+Ctrl
+,
+Diagnostics
+Dilla 0.2.0-alpha.43
+Close a window
+Esc
+Jump to present
+Ctrl
+End
 Call the open direct message
 Ctrl
 ⇧
 Enter
-About & updates
-Diagnostics
 Jump to the first unread message
 Shift
 Page Up
-Dilla 0.2.0-alpha.43

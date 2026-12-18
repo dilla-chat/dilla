@@ -390,7 +390,7 @@ static REGISTRY: &[Entry] = &[
     user(
         UserSection::Appearance,
         "workspace.appearance",
-        &["theme", "dark", "light", "contrast", "density", "motion"],
+        &["density", "motion"],
         &[
             anchor(
                 "appearance-density",
@@ -1096,6 +1096,28 @@ mod tests {
         };
         assert!(search(true, "giphy", &member).is_empty());
         assert!(search(true, "greeting", &member).is_empty());
+    }
+
+    /// Settings redesign decision 4: Appearance has no theme any more, so the theme's words do not land on it (final
+    /// review M3).
+    #[test]
+    fn theme_words_do_not_find_appearance() {
+        for q in ["theme", "dark", "light", "contrast"] {
+            assert!(
+                !search(false, q, &Access::default())
+                    .iter()
+                    .any(|f| f.section == Section::User(UserSection::Appearance)),
+                "{q:?} is not Appearance's"
+            );
+        }
+        for q in ["density", "motion"] {
+            assert!(
+                search(false, q, &Access::default())
+                    .iter()
+                    .any(|f| f.section == Section::User(UserSection::Appearance)),
+                "{q:?} finds Appearance"
+            );
+        }
     }
 
     /// Settings redesign Task 12: the contacts moved to Safety numbers, so their words did; Privacy keeps what leaves

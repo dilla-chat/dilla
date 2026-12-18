@@ -43,7 +43,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The poll form over #general: question, answers, how long it stays open](screenshots/gpui-poll-form.png)
 
-![Server settings → New members: the Welcome channel, the message with its placeholders, the role given to new members, and the Save bar ("Not saved yet", Reset and Save)](screenshots/gpui-welcome-settings.png)
+![Server settings → New members: the Welcome channel, the message with its placeholders, the role given to new members. A Welcome never set up shows its default with no Save bar until you change something](screenshots/gpui-welcome-settings.png)
 
 ### What the app does
 

@@ -4,7 +4,7 @@ Server settings · Owner
 Overview
 ESC
 You
-Midgard Crew
+Server
 The name and icon everyone sees, and when idle people move to AFK.
 Search settings
 IDENTITY

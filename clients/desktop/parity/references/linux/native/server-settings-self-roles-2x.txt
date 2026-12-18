@@ -5,7 +5,7 @@ Server settings · Owner
 Self-service roles
 ESC
 You
-Midgard Crew
+Server
 Roles members can give themselves.
 Search settings
 YOUR ROLES

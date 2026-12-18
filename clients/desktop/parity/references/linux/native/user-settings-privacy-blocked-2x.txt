@@ -11,15 +11,17 @@ BLOCKED PEOPLE
 Blocked people can’t ring you, and their messages don’t notify you or count as unread.	They are not told. This list is kept on this device only.
 ACCOUNT
 Profile
-LI
 Lin
-Unblock
 Sign-in
+LI
+Unblock
+@lin
 Devices & sync
-MI
 Mira
+MI
 Unblock
 APP
+@mira
 Notifications
 Voice & audio
 Keyboard

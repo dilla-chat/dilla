@@ -5,7 +5,7 @@ Server settings · Moder…
 Bans
 ESC
 You
-The Long Fell…
+Server
 People who cannot join The Long Fellowship of the Northern Harbour. Ban	someone from their menu in Members.
 Search settings
 Search bans

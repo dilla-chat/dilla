@@ -25,6 +25,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.nav.leave='Leave server'`
 - `settingsRedesign.audience.label='Whose settings'`
 - `settingsRedesign.audience.you='You'`
+- `settingsRedesign.audience.server='Server'`
 - `settingsRedesign.identity.server='Server settings · {role}'`
 - `settingsRedesign.identity.role.owner='Owner'`
 - `settingsRedesign.identity.role.moderator='Moderator'`

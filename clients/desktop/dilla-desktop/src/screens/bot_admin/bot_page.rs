@@ -275,7 +275,6 @@ pub(super) fn publish_draft(
         dirty,
         busy,
         can_save: dirty && can_save,
-        offer_save: false,
     });
 }
 

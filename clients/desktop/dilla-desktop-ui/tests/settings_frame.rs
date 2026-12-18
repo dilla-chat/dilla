@@ -343,6 +343,37 @@ fn side_column_pads_20_12_12_with_12_gaps(cx: &mut TestAppContext) {
     assert_eq!(800.0 - f(version.bottom()), 12.0, "12 bottom");
 }
 
+/// Jonas, 2026-12-18 (macOS release build): the window's own buttons sit over the side column's top, so a host can
+/// ask for room there; the identity block then starts at the inset, not at the 20 of METRICS.md.
+#[gpui::test]
+fn side_column_top_clears_a_window_button_inset(cx: &mut TestAppContext) {
+    let vcx = open(cx, 1280.0, 800.0, || {
+        SettingsFrame::new("frame", "Close settings")
+            .title("Profile")
+            .top_inset(44.0)
+            .identity(tall("test-identity", 36.0))
+            .nav(tall("test-nav", 200.0))
+            .child(tall("test-content", 100.0))
+            .into_any_element()
+    });
+    let identity = at(vcx, "test-identity");
+    assert!(
+        f(identity.top()) >= 44.0,
+        "the header starts below the inset: {}",
+        f(identity.top())
+    );
+    // An inset smaller than the column's own padding changes nothing.
+    let vcx = open(cx, 1280.0, 800.0, || {
+        SettingsFrame::new("frame", "Close settings")
+            .title("Profile")
+            .top_inset(8.0)
+            .identity(tall("test-identity", 36.0))
+            .child(tall("test-content", 100.0))
+            .into_any_element()
+    });
+    assert_eq!(f(at(vcx, "test-identity").top()), 20.0);
+}
+
 fn items() -> Vec<NavItem> {
     vec![
         NavItem::new("profile", "Profile")

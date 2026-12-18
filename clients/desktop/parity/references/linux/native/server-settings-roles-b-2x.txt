@@ -5,7 +5,7 @@ Server settings · Moder…
 Roles
 ESC
 You
-The Long Fell…
+Server
 Members get the permissions of every role they hold. A higher role outranks	the ones below it, and you can change only roles below your own highest role.
 Search settings
 harbour masters of the northern fleet

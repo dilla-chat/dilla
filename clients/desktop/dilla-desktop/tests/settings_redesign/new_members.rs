@@ -412,11 +412,37 @@ fn welcome_and_join_values_survive(cx: &mut TestAppContext) {
     let field = body.read_with(vcx, |b, cx| b.welcome_template.read(cx).value().to_string());
     assert_eq!(field, "Hej {member}, välkommen till {server}!");
     let ws = view.read_with(vcx, |v, _| v.workspace());
+    assert!(ws.borrow().flags().is_none_or(|f| !f.dirty));
+}
+
+/// Jonas, 2026-12-18 (final review Q1): a Welcome that was never set up shows its filled-in default with no draft bar,
+/// as the design does; the first edit brings the normal one ("Unsaved changes", Reset, Save).
+#[gpui::test]
+fn an_unset_welcome_shows_no_bar_until_an_edit(cx: &mut TestAppContext) {
+    let (view, vcx, _test) = open(cx, midgard(), None, None);
+    let ws = view.read_with(vcx, |v, _| v.workspace());
     assert!(
-        ws.borrow()
-            .flags()
-            .is_none_or(|f| !f.dirty && !f.offer_save)
+        ws.borrow().footer().is_none(),
+        "no draft bar before an edit"
     );
+    let tree = tree_now(vcx);
+    assert!(!says(&tree, "Not saved yet"));
+    assert!(!says(&tree, t("settingsRedesign.draft.unsaved")));
+    assert!(!tree.has("Button", t("settings.editing.save")));
+
+    let body = view.read_with(vcx, |v, _| v.body());
+    let welcome = body.read_with(vcx, |b, _| b.welcome.clone());
+    welcome.borrow_mut().template = "Hi {member}".into();
+    body.update(vcx, |_, cx| cx.notify());
+    redraw(vcx);
+    redraw(vcx);
+    let footer = ws.borrow().footer().expect("an edit shows the draft bar");
+    assert_eq!(footer.status, t("settings.editing.unsaved"));
+    assert!(footer.save_enabled);
+    let tree = tree_now(vcx);
+    assert!(says(&tree, t("settingsRedesign.draft.unsaved")));
+    assert!(tree.has("Button", t("settings.editing.save")));
+    assert!(tree.has("Button", t("settings.editing.reset")));
 }
 
 /// Review M4: with the Bot not ready, `Tree::lint` clean, and Tab reaches "Open Bot", named.

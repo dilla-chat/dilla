@@ -5,7 +5,7 @@ Server settings · Owner
 Moderation log
 ESC
 You
-Midgard Crew
+Server
 What moderators and the Bot did. Cases are private to moderators and kept for	90 days.
 Search settings
 Automatic

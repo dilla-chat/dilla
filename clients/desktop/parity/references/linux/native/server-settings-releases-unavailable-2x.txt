@@ -6,7 +6,7 @@ Roles
 ESC
 Join roles and self-service role panels
 You
-Midgard Crew
+Server
 Announcements
 Search settings
 Scheduled posts in announcement channels

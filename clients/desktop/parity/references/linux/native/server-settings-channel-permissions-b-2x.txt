@@ -5,7 +5,7 @@ Server settings · Owner
 Channels
 ESC
 You
-Midgard Crew
+Server
 Categories and channels, in the order people see them. Moves apply at once.
 Search settings
 Edit Lounge

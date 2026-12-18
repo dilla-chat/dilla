@@ -20,6 +20,8 @@ export const settingsRedesign = {
   'settingsRedesign.nav.leave': 'Leave server',
   'settingsRedesign.audience.label': 'Whose settings',
   'settingsRedesign.audience.you': 'You',
+  // The server side of the switch: the plain word, not the server's name, which the column cut short (Jonas, 2026-12-18).
+  'settingsRedesign.audience.server': 'Server',
   'settingsRedesign.identity.server': 'Server settings · {role}',
   'settingsRedesign.identity.role.owner': 'Owner',
   'settingsRedesign.identity.role.moderator': 'Moderator',

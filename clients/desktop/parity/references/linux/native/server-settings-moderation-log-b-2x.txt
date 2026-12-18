@@ -5,7 +5,7 @@ Server settings · Moder…
 Moderation log
 ESC
 You
-The Long Fell…
+Server
 What moderators and the Bot did. Cases are private to moderators and kept for	90 days.
 Search settings
 Automatic

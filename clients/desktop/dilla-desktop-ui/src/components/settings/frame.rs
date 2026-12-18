@@ -213,6 +213,8 @@ pub struct SettingsFrame {
     on_escape: Option<EscapeHandler>,
     /// The dialog's accessible name (the web's `aria-labelledby` title).
     title: SharedString,
+    /// Room at the side column's top for the window's own buttons (the macOS traffic lights), logical px.
+    top_inset: f32,
 }
 
 impl SettingsFrame {
@@ -226,6 +228,7 @@ impl SettingsFrame {
             audience: None,
             search: None,
             version_line: None,
+            top_inset: 0.0,
             activity: None,
             call_bar: None,
             body: Vec::new(),
@@ -285,6 +288,13 @@ impl SettingsFrame {
     /// The audience switch ([`super::nav::AudienceSwitch`]), under the identity block.
     pub fn audience(mut self, audience: impl IntoElement) -> Self {
         self.audience = Some(audience.into_any_element());
+        self
+    }
+
+    /// Room at the side column's top for the window's own buttons, which the frame is drawn under (Jonas, 2026-12-18:
+    /// the macOS traffic lights covered the identity block). The column's top padding becomes at least `inset`.
+    pub fn top_inset(mut self, inset: f32) -> Self {
+        self.top_inset = inset;
         self
     }
 
@@ -571,7 +581,7 @@ impl RenderOnce for SettingsFrame {
             .w(px(side::WIDTH))
             .h_full()
             .px(px(side::PAD_X))
-            .pt(px(side::PAD_TOP))
+            .pt(px(side::PAD_TOP.max(self.top_inset)))
             .pb(px(side::PAD_BOTTOM))
             .border_r_1()
             .border_color(color::HAIRLINE)

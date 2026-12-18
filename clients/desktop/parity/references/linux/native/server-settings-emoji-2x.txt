@@ -5,7 +5,7 @@ Server settings · Owner
 Emoji & GIFs
 ESC
 You
-Midgard Crew
+Server
 Custom emoji for this server, and GIF search in its channels.
 Search settings
 CUSTOM EMOJI
