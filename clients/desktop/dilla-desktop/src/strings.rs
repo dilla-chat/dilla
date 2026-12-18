@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2903] = [
+pub static STRINGS: [(&str, &str); 2905] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1939,6 +1939,7 @@ pub static STRINGS: [(&str, &str); 2903] = [
     ("settingsRedesign.bans.count.other", "{n} bans"),
     ("settingsRedesign.bans.group", "Banned"),
     ("settingsRedesign.bans.intro", "People who cannot join {server}. Ban someone from their menu in Members."),
+    ("settingsRedesign.bans.noMatch", "No banned members match “{query}”."),
     ("settingsRedesign.bans.reason", "Reason (optional)"),
     ("settingsRedesign.bans.search", "Search bans"),
     ("settingsRedesign.bans.unban", "Unban"),
@@ -2069,6 +2070,7 @@ pub static STRINGS: [(&str, &str); 2903] = [
     ("settingsRedesign.members.menu.ban", "Ban"),
     ("settingsRedesign.members.menu.kick", "Kick"),
     ("settingsRedesign.members.menu.warn", "Warn"),
+    ("settingsRedesign.members.noMatch", "No members match “{query}”."),
     ("settingsRedesign.members.search", "Search members"),
     ("settingsRedesign.modlog.col.action", "Action"),
     ("settingsRedesign.modlog.col.by", "By"),

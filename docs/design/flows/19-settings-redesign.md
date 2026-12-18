@@ -218,6 +218,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.members.menu.warn='Warn'`
 - `settingsRedesign.members.menu.kick='Kick'`
 - `settingsRedesign.members.menu.ban='Ban'`
+- `settingsRedesign.members.noMatch='No members match “{query}”.'`
 - `settingsRedesign.roles.intro='Members get the permissions of every role they hold. A higher role outranks the ones below it, and you can change only roles below your own highest role.'`
 - `settingsRedesign.roles.listNote='Highest first. @everyone is what every member has.'`
 - `settingsRedesign.roles.newName='New role'`
@@ -318,6 +319,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.bans.search='Search bans'`
 - `settingsRedesign.bans.count.one='1 ban'`
 - `settingsRedesign.bans.count.other='{n} bans'`
+- `settingsRedesign.bans.noMatch='No banned members match “{query}”.'`
 - `settingsRedesign.modlog.intro='What moderators and the Bot did. Cases are private to moderators and kept for 90 days.'`
 - `settingsRedesign.modlog.tab.auto='Automatic'`
 - `settingsRedesign.modlog.tab.manual='Manual'`
