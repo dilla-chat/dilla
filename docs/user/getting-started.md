@@ -1006,6 +1006,20 @@ not from the instance, and the newest 100 messages of a channel are shown first;
 a channel's history starts when this device joined it, unless a member's device shares the earlier messages with it
 ([History for new members](#history-for-new-members)).
 
+### In December Dilla snows a little
+
+From 1 December to 6 January snow falls over the desktop app and settles in a thin layer on the tops of things: the
+message box, call tiles, link cards, attachments and code blocks, and avatars and rail icons. It never covers the top
+bar or the server rail, and it never gets in the way of a click or the keyboard. Shake the window (drag its title bar
+quickly back and forth) or move the pointer through a pile to brush the snow off; it falls and settles again. On
+Wayland the window cannot tell where it is, so only brushing works there. With Reduce motion on (Settings, Appearance,
+Motion, or your system's setting) the snow is turned off entirely and the app looks as it does outside winter. Battery
+saver, your own camera or screen share shown full screen, and a minimised window pause it, and an image or video shown
+full screen is always on top of it.
+
+Two things you may notice: snow thrown off a wide card may sink into it for a moment before it fades, and the snow
+on a box that scrolls away falls off over the next seconds.
+
 ## 5. When something is wrong
 
 ### You are no longer a member
