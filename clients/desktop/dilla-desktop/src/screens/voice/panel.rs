@@ -1004,7 +1004,9 @@ fn bars_button(
         // Where the button is, so a press on it is its own toggle and not "a press outside" the statistics.
         .child(super::stats::record_bounds(
             super::ui_of(w, cx).map(|ui| ui.stats.bars_bounds.clone()),
-        ));
+        ))
+        // The automation interface finds the button by name.
+        .child(super::stats::bounds("voice-dock-bars"));
     if super::ui_of(w, cx).is_some_and(|ui| ui.dock_bars_focus.is_none()) {
         let handle = cx.focus_handle().tab_stop(true);
         super::ui_mut(w, cx).dock_bars_focus = Some(handle);

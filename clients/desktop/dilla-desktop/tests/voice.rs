@@ -5632,6 +5632,75 @@ fn shoot_panel(fixture: &str, golden: &str, replay_steps: bool, sims: &[&str]) {
     .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
 }
 
+/// One shot of the connection statistics over the call panel (`voice-sim stats`, then the presses): the reference frames of
+/// `docs/design/signal/voice-panel/png/connection-stats.png`.
+fn shoot_stats(
+    golden: &str,
+    variant: &str,
+    hold_pointer: bool,
+    press: impl FnOnce(&mut dilla_parity::Driver),
+) {
+    let path = parity_fixture("stage");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    let prepare = |driver: &mut dilla_parity::Driver| {
+        for step in &steps {
+            dilla_parity::screen::replay(driver, step);
+        }
+        let reply = driver.request(&format!("voice-sim stats {variant}"));
+        assert_eq!(reply, "ok", "voice-sim stats {variant}: {reply}");
+        driver.wait_idle();
+        press(driver);
+    };
+    // The plain run rests the pointer before its frame; the hover frame keeps it on the bars.
+    let shot = if hold_pointer {
+        dilla_parity::screen::assert_native_screen_focused(&path, golden, prepare)
+    } else {
+        dilla_parity::screen::assert_native_screen(&path, golden, prepare)
+    };
+    shot.unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Frame 1: the pointer on the signal bars lights them and shows the four-value tooltip with "Press for more".
+#[test]
+#[ignore = "connection stats: golden blessed on Linux"]
+fn native_voice_stats_hover() {
+    shoot_stats("voice-stats-hover", "good", true, |driver| {
+        driver.hover("voice-dock-bars");
+        driver.wait_idle();
+        driver.advance(1000);
+    });
+}
+
+/// Frame 2: pressing the bars opens Connection with a good link.
+#[test]
+#[ignore = "connection stats: golden blessed on Linux"]
+fn native_voice_stats_good() {
+    shoot_stats("voice-stats-good", "good", false, |driver| {
+        driver.click("voice-dock-bars");
+    });
+}
+
+/// Frame 3: a weak link (248 ms, 41 ms jitter, 3.1 % loss, relayed over TCP, 3 reconnects) with the hint sentence.
+#[test]
+#[ignore = "connection stats: golden blessed on Linux"]
+fn native_voice_stats_weak() {
+    shoot_stats("voice-stats-weak", "weak", false, |driver| {
+        driver.click("voice-dock-bars");
+    });
+}
+
+/// Frame 4: while sharing, after Copy ("Copied. Paste it into a bug report.").
+#[test]
+#[ignore = "connection stats: golden blessed on Linux"]
+fn native_voice_stats_sharing_copied() {
+    shoot_stats("voice-stats-sharing", "sharing", false, |driver| {
+        driver.click("voice-dock-bars");
+        driver.click("voice-stats-copy");
+    });
+}
+
 /// The panel while the join is under way: amber bars, "Connecting…" over the place alone (`joining ada`).
 #[test]
 #[cfg_attr(

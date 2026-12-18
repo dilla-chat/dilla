@@ -283,8 +283,17 @@ fn shut(w: WindowId, cx: &mut App) -> bool {
 
 /// What the popover shows for `state` now: the 1 s read, the host, the noise choice and how long the call has run.
 fn view_for(w: WindowId, state: &AppState, cx: &App) -> Option<StatsView> {
-    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
+    let snap = snap_of(w, cx);
     view_with(w, state, snap.as_ref(), cx)
+}
+
+/// The session's 1 s read. `voice-sim stats`' numbers stand in while the session holds none (a headless build has
+/// no session).
+fn snap_of(w: WindowId, cx: &App) -> Option<super::conn::ConnSnapshot> {
+    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
+    #[cfg(feature = "test-hooks")]
+    let snap = snap.or_else(|| super::ui_of(w, cx).and_then(|ui| ui.sim.conn.clone()));
+    snap
 }
 
 /// [`view_for`] with the read `snap`.
@@ -302,6 +311,12 @@ fn view_with(
         let url = link.borrow().as_ref().map(|l| l.url.clone())?;
         model::host_of(&url)
     });
+    // `voice-sim stats` pins a fake host and call time: a headless build has no client and the clock moves.
+    #[cfg(feature = "test-hooks")]
+    let host = host.or_else(|| ui.sim.host.clone());
+    let since = ui.connected.since(cx.background_executor().now());
+    #[cfg(feature = "test-hooks")]
+    let since = ui.sim.since.or(since);
     let speaking = speaking_of(state, ptt_mode(ui));
     Some(model::view_of(&StatsInput {
         call,
@@ -310,7 +325,7 @@ fn view_with(
         host,
         noise: state.voice_prefs.values.noise,
         speaking,
-        since: ui.connected.since(cx.background_executor().now()),
+        since,
     }))
 }
 
@@ -434,6 +449,18 @@ fn header_button(
         .focus_visible(|s| s.shadow(focus_ring()))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(Icon::new(icon).size(size.glyph()).color(tint))
+        .child(bounds(id))
+}
+
+/// The automation interface finds the buttons by name (nothing without the `automation` feature).
+#[cfg(feature = "automation")]
+pub(super) fn bounds(id: &'static str) -> impl IntoElement {
+    crate::automation::bounds_probe(id)
+}
+
+#[cfg(not(feature = "automation"))]
+pub(super) fn bounds(_id: &'static str) -> impl IntoElement {
+    gpui::Empty
 }
 
 fn header(w: WindowId, view: &StatsView, copied: bool, ui: &StatsUi) -> impl IntoElement {
@@ -743,13 +770,18 @@ fn take(
     let ui = super::ui_of(w, cx)?;
     let app = ui.state.clone();
     let held = ui.stats.taken.clone();
+    // `voice-sim stats`' numbers stand in while there is no session (a headless build has none).
+    #[cfg(feature = "test-hooks")]
+    let sim = ui.sim.conn.clone();
+    #[cfg(not(feature = "test-hooks"))]
+    let sim: Option<super::conn::ConnSnapshot> = None;
     let session = super::session_of(w, cx);
     // `Some` when the read is new (or nothing is held).
     let fresh = match (&held, &session) {
         (None, Some(s)) => Some(s.conn_snapshot()),
-        (None, None) => Some(None),
+        (None, None) => Some(sim),
         (Some(h), Some(s)) => s.conn_snapshot_unless(h.snap.as_ref()),
-        (Some(h), None) => h.snap.is_some().then_some(None),
+        (Some(h), None) => (h.snap != sim).then_some(sim),
     };
     if let Some(h) = &held
         && fresh.is_none()

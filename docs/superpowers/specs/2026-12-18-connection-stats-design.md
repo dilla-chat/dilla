@@ -90,7 +90,10 @@ Parts, top to bottom:
    baseline and a dashed mid line. The line takes the pill's colour. The vertical scale runs from 0 to
    max(40 ms, the window's highest ping × 1.1). Fewer than 60 samples draw from the right; one sample is a dot;
    none draws only the baseline and mid line, and the heading's right side is "—". A read that failed adds no
-   sample. With reduced motion it still updates (it is data, not decoration).
+   sample. With reduced motion it still updates (it is data, not decoration). One sample a second; the graph glides
+   and values ease between samples (direct under reduced motion). The graph scrolls steadily while samples arrive
+   and rests when they stop. (Jonas: continuous scroll.) The graph is seeded from the dock's remembered minute on
+   open (see Sampling); interpolated points are for drawing only.
 4. **Hint**, when one of the sentences below applies and the pill is not Connecting or Paused: padding 8 / 10,
    radius 8, 1 px `WARN` at 30 % alpha, fill `WARN` at 7 % (both `DANGER` when the pill says Bad), a 13 px alert
    icon (`triangle-alert`), 8 px, one sentence 11 / 16. The first that applies:
@@ -164,7 +167,11 @@ oldest first. Rates and units are as in the panel; counts have no thousands sepa
 The dock's own read stays as it is: every 2 s, feeding `set_ping`, `set_rate`, `set_loss` and the RTT report to
 the instance. While the panel is open, a **separate** read runs once a second (one `get_stats` on the session's
 `SessionStats`), stalling out after 900 ms, one in flight at a time. It feeds only the panel: the jitter, the 60 ping
-samples, the audio, video and route rows. When the panel closes it stops and the samples are dropped. Nothing is
+samples, the audio, video and route rows. When the panel closes it stops and its own samples are dropped. The
+session keeps the dock's 2 s pings for the last minute (memory only, never persisted or logged), and the graph is
+seeded from them on open. Interpolated points are for drawing only: min/avg/max, the graph's name and Copy use real
+readings only, and Copy marks the 2 s readings "(earlier: every 2 s)". A gap over 5 s is never bridged; a single
+unread reading is joined across (visible breaks are a parked follow-up). Nothing is
 sent to the server because of it (`CALL_STATS` and the RTT report are untouched), and nothing here is logged (the
 new read does not log paths).
 
@@ -222,7 +229,11 @@ Jonas's answers and the plan's rulings; they replace the open decisions this spe
    opening the call's stage. (Jonas)
 2. **Sampling.** Once a second while the panel is open, for a smooth 60-point graph; back to today's cadence on
    close; `CALL_STATS` untouched. (Jonas) Ruling: a separate 1 s read only while open; the dock's read and the RTT
-   report stay on 2 s.
+   report stay on 2 s. Amended (Jonas, 2026-12-18): the 1 s read still runs only while open and its own samples
+   drop on close, but the session keeps the dock's 2 s pings for the last minute (memory only, never persisted or
+   logged) and the graph is seeded from them on open. Interpolated points are for drawing only; min/avg/max, the
+   graph's name and Copy use real readings only; Copy marks the 2 s readings "(earlier: every 2 s)". A gap over 5 s
+   is never bridged; a single unread reading is joined across (visible breaks are a parked follow-up).
 3. **Limits.** Jitter amber >= 30 ms, red > 60 ms; loss amber >= 2 %, red > 5 %. (Jonas)
 4. **Media server host** is shown in the panel and included in Copy. (Jonas)
 5. **Reconnects** are counted: `dilla-media` handles LiveKit's Reconnecting / Reconnected; the pill says
