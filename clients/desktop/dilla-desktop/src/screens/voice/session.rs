@@ -1357,13 +1357,13 @@ impl MediaSession {
             .clone()
     }
 
-    /// What this device sends now, for its own tiles' self-view (session.ts `localCamera` / `localScreen`): each running
-    /// share's newest sent frame ([`dilla_media::Call::local_videos`]), empty while nothing is sent.
     /// The call's reconnects now (connection statistics): a copy.
     pub fn link_health(&self) -> super::conn::LinkHealth {
         *self.health.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// What this device sends now, for its own tiles' self-view (session.ts `localCamera` / `localScreen`): each running
+    /// share's newest sent frame ([`dilla_media::Call::local_videos`]), empty while nothing is sent.
     pub fn local_videos(&self) -> LocalVideos {
         self.local_videos
             .lock()
@@ -1615,6 +1615,7 @@ impl Ctx {
 
 async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
     let mut links = ctx.voice.media();
+    let mut states = ctx.states.clone();
     let mut pending = Pending::default();
     loop {
         #[cfg(feature = "test-hooks")]
@@ -1624,12 +1625,6 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
         let link = links.borrow_and_update().clone();
         if let Some(link) = link {
             in_call(&ctx, &link, &mut links, &mut commands, &mut pending).await;
-            // The call ended (not a move between channels): its reconnects start over.
-            let call = ctx.states.borrow().voice.call.clone();
-            ctx.health
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .call_state(&call);
             // The call's media ended: a command for it still queued (a press as it ended, which the loop's last pass did
             // not take) never runs, not even in a rejoin of the same call.
             while let Ok(c) = commands.try_recv() {
@@ -1650,24 +1645,60 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
                 continue;
             }
         }
-        // Biased, the session's end first: a dropped session whose link changed at the same moment joins nothing. A
-        // command meanwhile is kept for the call it names, which the next link may be (the client reports a call `In`
-        // before this loop has seen its link).
-        loop {
-            tokio::select! {
-                biased;
-                cmd = commands.recv() => match cmd {
-                    None => return,
-                    Some(c) => pending.keep(c),
-                },
-                r = links.changed() => {
-                    if r.is_err() {
-                        return;
-                    }
-                    // A start kept for a call that is not the new link's never runs.
-                    pending.retain_current(links.borrow().as_ref().map(|l| l.call_id));
-                    break;
+        if !idle_until_link(
+            &mut commands,
+            &mut links,
+            &mut states,
+            &ctx.health,
+            &mut pending,
+        )
+        .await
+        {
+            return;
+        }
+    }
+}
+
+/// [`run`] with no call's media: waits for the next link (`true`) or the session's end (`false`). Biased, the session's
+/// end first: a dropped session whose link changed at the same moment joins nothing. A command meanwhile is kept for the
+/// call it names, which the next link may be (the client reports a call `In` before this loop has seen its link).
+///
+/// Every state the client publishes meanwhile reaches the link health (connection statistics), before a link change: the
+/// client drops a call's link before it publishes the call's `Idle`, so a call's end is seen here, and only here. `states`
+/// lives as long as the session, so a state published while a call's media ran is seen as soon as this wait begins.
+async fn idle_until_link(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    links: &mut watch::Receiver<Option<Arc<MediaLink>>>,
+    states: &mut watch::Receiver<Arc<AppState>>,
+    health: &Mutex<super::conn::LinkHealth>,
+    pending: &mut Pending,
+) -> bool {
+    let mut states_open = true;
+    loop {
+        tokio::select! {
+            biased;
+            cmd = commands.recv() => match cmd {
+                None => return false,
+                Some(c) => pending.keep(c),
+            },
+            r = states.changed(), if states_open => {
+                if r.is_err() {
+                    states_open = false;
+                    continue;
                 }
+                let state = states.borrow_and_update();
+                health
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .call_state(state.voice.call.phase, state.voice.call.next);
+            }
+            r = links.changed() => {
+                if r.is_err() {
+                    return false;
+                }
+                // A start kept for a call that is not the new link's never runs.
+                pending.retain_current(links.borrow().as_ref().map(|l| l.call_id));
+                return true;
             }
         }
     }
@@ -2011,13 +2042,7 @@ async fn in_call(
                         break;
                     }
                 }
-                r = states.changed() => {
-                    if r.is_err() {
-                        break;
-                    }
-                    let call = states.borrow().voice.call.clone();
-                    ctx.health.lock().unwrap_or_else(|p| p.into_inner()).call_state(&call);
-                }
+                r = states.changed() => if r.is_err() { break },
                 // A microphone switch finished: the chain that runs now, or why the old one stays.
                 Some(done) = switched.recv() => match done {
                     Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
@@ -3282,6 +3307,60 @@ mod tests {
         feed.set_wanted(true);
         assert_eq!(feed.built(), 1);
         assert_eq!(feed.images().remote[&key].frames, 30);
+    }
+
+    /// Connection statistics, review I1: the client drops a call's link before it publishes the call's `Idle`, so the
+    /// call's end lands while the session waits with no media. It resets the reconnects there: a later join of the same
+    /// channel is a new call at 0, not the old call's count carried on.
+    #[tokio::test]
+    async fn a_leave_published_after_the_link_drops_resets_the_reconnects() {
+        use super::super::conn::LinkHealth;
+        use dilla_client::calls::CallPhase;
+        use dilla_client::state::ChannelId;
+        let a = ChannelId([7; 16]);
+        let state = |phase, channel: Option<ChannelId>| {
+            let mut s = AppState::default();
+            s.voice.call.phase = phase;
+            s.voice.call.channel = channel;
+            Arc::new(s)
+        };
+        let (_commands_tx, mut commands) = mpsc::unbounded_channel();
+        let (links_tx, mut links) = watch::channel::<Option<Arc<MediaLink>>>(None);
+        // The link already dropped; the state still says In.
+        let (states_tx, mut states) = watch::channel(state(CallPhase::In, Some(a)));
+        let health = Mutex::new(LinkHealth::default());
+        {
+            let mut h = health.lock().unwrap();
+            h.joined(a);
+            for _ in 0..3 {
+                h.event(&MediaEvent::Reconnected);
+            }
+        }
+        let mut pending = Pending::default();
+        let driver = async {
+            tokio::task::yield_now().await;
+            states_tx.send_replace(state(CallPhase::Idle, None));
+            tokio::task::yield_now().await;
+            links_tx.send_replace(None);
+        };
+        let (rejoin, ()) = tokio::join!(
+            idle_until_link(
+                &mut commands,
+                &mut links,
+                &mut states,
+                &health,
+                &mut pending
+            ),
+            driver
+        );
+        assert!(rejoin, "a link change ends the wait");
+        let mut h = health.lock().unwrap();
+        assert_eq!(*h, LinkHealth::default(), "the call's end reset it");
+        h.joined(a);
+        assert_eq!(
+            h.reconnects, 0,
+            "a new call in the same channel starts at 0"
+        );
     }
 
     /// Connection statistics (Decision 5): a reconnect is counted, never shown as a notice.

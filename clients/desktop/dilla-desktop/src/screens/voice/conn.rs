@@ -3,7 +3,6 @@
 
 use dilla_client::calls::CallPhase;
 use dilla_client::state::ChannelId;
-use dilla_client::state::voice::OwnCall;
 use dilla_media::MediaEvent;
 
 /// How the call's media connection has held up: the reconnects in this call (a rejoin of the same channel counts as
@@ -41,9 +40,10 @@ impl LinkHealth {
         }
     }
 
-    /// The call ended (`Idle` with no next call): everything starts over. Idle between two channels of a move keeps it.
-    pub fn call_state(&mut self, call: &OwnCall) {
-        if call.phase == CallPhase::Idle && call.next.is_none() {
+    /// The call's phase and its next channel, as the client published them: the call ended (`Idle` with no next call)
+    /// starts everything over; Idle between two channels of a move keeps it.
+    pub fn call_state(&mut self, phase: CallPhase, next: Option<ChannelId>) {
+        if phase == CallPhase::Idle && next.is_none() {
             *self = LinkHealth::default();
         }
     }
@@ -94,7 +94,7 @@ mod tests {
         let mut h = LinkHealth::default();
         h.joined(channel(1));
         h.event(&MediaEvent::Reconnecting);
-        h.call_state(&OwnCall::default());
+        h.call_state(CallPhase::Idle, None);
         assert_eq!(h, LinkHealth::default());
     }
 
@@ -104,10 +104,7 @@ mod tests {
         h.joined(channel(1));
         h.event(&MediaEvent::Reconnected);
         let before = h;
-        h.call_state(&OwnCall {
-            next: Some(channel(2)),
-            ..OwnCall::default()
-        });
+        h.call_state(CallPhase::Idle, Some(channel(2)));
         assert_eq!(h, before);
     }
 }

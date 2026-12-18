@@ -463,6 +463,19 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_not_yet_encoded_leaves_the_camera_alone() {
+        let report = video_report(vec![
+            ("cam", "ms-cam", layer(640, 480, true, 50)),
+            ("scr", "ms-screen", layer(0, 0, true, 0)),
+        ]);
+        let kinds: Vec<ShareKind> = video_sends_of(&report, &sources())
+            .iter()
+            .map(|s| s.source)
+            .collect();
+        assert_eq!(kinds, vec![ShareKind::Camera]);
+    }
+
+    #[test]
     fn an_active_send_not_yet_encoded_is_unread() {
         let report = video_report(vec![("cam", "ms-cam", layer(0, 0, true, 0))]);
         assert!(video_sends_of(&report, &sources()).is_empty());
