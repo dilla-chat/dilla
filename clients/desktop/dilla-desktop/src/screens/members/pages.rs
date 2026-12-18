@@ -7,13 +7,10 @@
 //! - Moderation log: Automatic, Manual and Voice as one choice (Automatic loads on open, each kind as it is chosen), a
 //!   table (When, Member, Action, By, Reason), each kind's empty state, and the footnote.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Point, SharedString, Styled, Window, div, relative,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, relative,
 };
 use gpui_component::input::InputState;
 
@@ -44,8 +41,10 @@ use crate::screens::settings_map;
 use crate::slots::SectionId;
 use crate::strings::{t, tf};
 
-/// Where a member's menu opened, and what had the focus then.
-type Opened = (Point<Pixels>, Option<FocusHandle>);
+/// The search field's text as typed (trimmed), for the "no matches" line.
+fn typed(input: &Entity<InputState>, cx: &App) -> String {
+    input.read(cx).value().trim().to_owned()
+}
 
 /// Which section's search field.
 #[derive(Clone, Copy)]
@@ -196,10 +195,19 @@ pub(super) fn members_page(
                 t("settingsRedesign.members.search"),
                 count,
             ));
-            // An empty server says so. A search that matches no one draws only the count ("0 members"): no
-            // "no matches" copy exists yet.
-            if shown.is_empty() && query.is_empty() {
-                section = section.block(EmptyCard::new("members-empty", t("members.empty")));
+            // An empty server says so; a search that matches no one says that.
+            if shown.is_empty() {
+                section = section.block(if query.is_empty() {
+                    EmptyCard::new("members-empty", t("members.empty"))
+                } else {
+                    EmptyCard::new(
+                        "members-no-match",
+                        tf(
+                            "settingsRedesign.members.noMatch",
+                            &[("query", &typed(&input, cx))],
+                        ),
+                    )
+                });
             }
             let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
             for group in shown {
@@ -228,9 +236,8 @@ pub(super) fn members_page(
                         .unwrap_or_default();
                     let opening = ctx.clone();
                     // Where the menu opened and what opened it (the `⋯` button, or the row for Shift+F10 and a right
+                    // click), kept in the window's members state so a draw while the menu is open keeps it
                     // click): the profile card anchors there and gives the focus back to it.
-                    let opened: Rc<Cell<Option<Opened>>> = Rc::default();
-                    let record = opened.clone();
                     let mut row = SettingsRow::new(
                         SharedString::from(format!("member-{}", m.id)),
                         name.clone(),
@@ -244,15 +251,17 @@ pub(super) fn members_page(
                             .into_any_element(),
                     ))
                     .on_menu_open(move |at, window, cx| {
-                        record.set(Some((at, window.focused(cx))));
+                        let focus = window.focused(cx);
+                        ui(w, cx).menu_opened.insert(user, (at, focus));
                     })
                     .menu(
                         label.clone(),
                         items,
                         Some(&label),
                         move |id, window, cx| {
-                            let (at, opener) = opened
-                                .take()
+                            let (at, opener) = ui(w, cx)
+                                .menu_opened
+                                .remove(&user)
                                 .unwrap_or_else(|| (window.mouse_position(), window.focused(cx)));
                             person_menu_select(
                                 w, &opening, community, user, &username, id, at, opener, window, cx,
@@ -262,7 +271,7 @@ pub(super) fn members_page(
                     if m.is_owner {
                         row = row
                             .tag(t("settingsRedesign.identity.role.owner"))
-                            .tag_tone(TagTone::Accent);
+                            .tag_tone(TagTone::Warn);
                     }
                     if Some(user) == state.account.user_id {
                         row = if m.is_owner {
@@ -408,9 +417,16 @@ pub(super) fn bans_page(
                             .into_any_element(),
                     );
                 }
-                // A search that matches no ban draws only the count ("0 bans"), not an empty card: no "no matches"
-                // copy exists yet.
-                if !rows.is_empty() {
+                // A search that matches no ban says so, in the group's place.
+                if rows.is_empty() {
+                    section = section.block(EmptyCard::new(
+                        "bans-no-match",
+                        tf(
+                            "settingsRedesign.bans.noMatch",
+                            &[("query", &typed(&input, cx))],
+                        ),
+                    ));
+                } else {
                     section = section.block(group.card(rows));
                 }
             }

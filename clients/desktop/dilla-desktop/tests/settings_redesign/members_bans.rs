@@ -308,9 +308,53 @@ fn member_rows_tag_the_owner_and_you(cx: &mut TestAppContext) {
             Box::leak(format!("settings-row-member-{}-{which}", id.hex()).into_boxed_str());
         vcx.debug_bounds(selector).is_some()
     };
-    assert!(tag(ME, "tag-accent"), "Owner on Ada's row");
+    assert!(tag(ME, "tag-warn"), "Owner on Ada's row, in warn");
     assert!(tag(ME, "tag2-neutral"), "and You");
-    assert!(!tag(SVEN, "tag"), "Sven has none");
+    for tone in ["tag-accent", "tag-neutral", "tag-warn"] {
+        assert!(!tag(SVEN, tone), "Sven has no {tone}");
+    }
+    // Every tag reaches the row's description: "Owner. You. …".
+    let description = vcx.update(|window, _| {
+        window
+            .a11y_tree_update()
+            .expect("accessibility is on")
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Ada"))
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+    });
+    let description = description.expect("Ada's row is described");
+    assert!(
+        description.starts_with(&format!(
+            "{}. {}",
+            t("settingsRedesign.identity.role.owner"),
+            t("settingsRedesign.audience.you")
+        )),
+        "{description:?}"
+    );
+}
+
+/// A search that matches no one says so; so does one that matches no ban.
+#[gpui::test]
+fn a_search_that_matches_nothing_says_so(cx: &mut TestAppContext) {
+    let vcx = open(cx, ServerSection::Members, midgard());
+    type_into(vcx, t("settingsRedesign.members.search"), "zz");
+    redraw(vcx);
+    assert!(says(
+        &tree_now(vcx),
+        &tf("settingsRedesign.members.noMatch", &[("query", "zz")])
+    ));
+    let mut state = midgard();
+    state.people.bans.insert(COMMUNITY, vec![loki_ban()]);
+    let vcx = open(cx, ServerSection::Bans, state);
+    type_into(vcx, t("settingsRedesign.bans.search"), "zz");
+    redraw(vcx);
+    let tree = tree_now(vcx);
+    assert!(says(
+        &tree,
+        &tf("settingsRedesign.bans.noMatch", &[("query", "zz")])
+    ));
+    assert!(!tree.has("Button", t("settingsRedesign.bans.unban")));
 }
 
 /// The person menu opened from the keyboard on `⋯`: Profile opens the card, and Escape gives the focus back to `⋯`.
@@ -334,6 +378,12 @@ fn the_profile_card_returns_the_focus_to_the_actions_button(cx: &mut TestAppCont
         press(vcx, "down");
     }
     assert_eq!(focused(vcx).map(|(_, n)| n), Some(profile.to_owned()));
+    // A draw while the menu is open (a presence update, say) keeps where it opened and what opened it.
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    redraw(vcx);
     press(vcx, "enter");
     redraw(vcx);
     let w = window_of(vcx);

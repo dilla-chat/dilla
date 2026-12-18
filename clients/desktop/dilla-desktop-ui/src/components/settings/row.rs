@@ -393,11 +393,16 @@ impl RenderOnce for SettingsRow {
         let shown_color = hint_color(failed.is_some(), self.reason.is_some());
 
         // The row's label and hint (the web's `<span>` and `<p>`): one node, named by the label, described by its tag and
-        // the hint ("{tag}. {hint}").
-        let description: Option<SharedString> = match (&self.tag, &shown) {
-            (Some(tag), Some(hint)) => Some(format!("{tag}. {hint}").into()),
-            (Some(tag), None) => Some(tag.clone()),
-            (None, hint) => hint.clone(),
+        // the hint ("{tag}. {hint}"), every tag in order ("Owner. You. {hint}").
+        let description: Option<SharedString> = {
+            let parts: Vec<SharedString> = self
+                .tag
+                .iter()
+                .cloned()
+                .chain(self.more_tags.iter().map(|(t, _)| t.clone()))
+                .chain(shown.iter().cloned())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(". ").into())
         };
         let label_lh = if legacy {
             line_height(text::SM, 1.4)

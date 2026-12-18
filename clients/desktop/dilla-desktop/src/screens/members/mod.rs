@@ -152,6 +152,9 @@ pub struct MembersUi {
     access_seen: std::collections::HashMap<CommunityId, u64>,
     /// Server settings -> Members' and Bans' search fields.
     member_search: Option<Entity<InputState>>,
+    /// Where each member's menu in Server settings -> Members opened, and what had the focus then (the `⋯` button, or
+    /// the row): the profile card anchors there and gives the focus back to it.
+    menu_opened: std::collections::HashMap<UserId, (Point<Pixels>, Option<FocusHandle>)>,
     ban_search: Option<Entity<InputState>>,
 }
 
