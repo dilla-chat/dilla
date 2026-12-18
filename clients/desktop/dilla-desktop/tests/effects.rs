@@ -978,7 +978,16 @@ fn two_card_stage(
     cx: &mut TestAppContext,
     share: bool,
 ) -> (Entity<AppView>, &mut VisualTestContext, WindowId) {
-    let (app, vcx, id) = snow_with(cx, "voice/stage-group", dec(24), true, false);
+    two_card_stage_with(cx, share, false)
+}
+
+/// [`two_card_stage`], with reduced motion on or off.
+fn two_card_stage_with(
+    cx: &mut TestAppContext,
+    share: bool,
+    reduce: bool,
+) -> (Entity<AppView>, &mut VisualTestContext, WindowId) {
+    let (app, vcx, id) = snow_with(cx, "voice/stage-group", dec(24), true, reduce);
     // The fixture's call, with the other people's devices sending (they get cards) and, with `share`, one's screen.
     let mut state =
         vcx.update(|_, cx| (*voice::ui_of(id, cx).expect("a voice area").state).clone());
@@ -2123,6 +2132,11 @@ fn piled_snow_falls_right_away_under_battery_saver(cx: &mut TestAppContext) {
         asked,
         "idle again"
     );
+    assert_eq!(
+        vcx.update(|_, cx| layer::orphans(id, cx)),
+        0,
+        "the queue is down"
+    );
     assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
 }
 
@@ -2187,6 +2201,13 @@ fn a_hidden_window_throws_its_piled_snow_on_the_resume(cx: &mut TestAppContext) 
         asked,
         "nothing asks for a frame"
     );
+    let held = vcx.update(|_, cx| layer::orphans(id, cx));
+    frames(vcx, 16, 5);
+    assert_eq!(
+        vcx.update(|_, cx| layer::orphans(id, cx)),
+        held,
+        "the queue is held"
+    );
     assert_eq!(
         vcx.update(|_, cx| layer::loose(id, cx)),
         0,
@@ -2205,6 +2226,9 @@ fn a_hidden_window_throws_its_piled_snow_on_the_resume(cx: &mut TestAppContext) 
         thrown + 2 >= expected,
         "all of it is thrown on the resume: {thrown} for {before} px (at least {expected})"
     );
+    // The rest of the old view falls over the next frames, then the queue is empty.
+    frames(vcx, 16, 900);
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
 }
 
 /// M-e: a window throttled to under 1 fps (frames 1.5 s apart) still lets the piled snow fall under battery saver.
@@ -2262,5 +2286,89 @@ fn a_gone_views_snow_falls_over_time_and_the_queue_empties(cx: &mut TestAppConte
         frames(vcx, 16, 1);
         assert!(vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) <= 900);
     }
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
+}
+
+/// I1: a viewer (or a covering card) blocks shedding whatever else pauses the layer: under battery saver the old view's
+/// snow is held, nothing falls unseen, no frame runs; when it is gone again the snow comes back or falls, none lost.
+#[gpui::test]
+fn a_viewer_stops_shedding_under_battery_saver(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    open_viewer(vcx, id);
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        0,
+        "nothing falls under it"
+    );
+    let held = vcx.update(|_, cx| layer::orphans(id, cx));
+    assert!(held > 0, "the snow is held");
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 10);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "no frame runs"
+    );
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), held);
+    vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
+    vcx.update(|_, cx| effects::set_low_power(false, cx));
+    vcx.run_until_parked();
+    frames(vcx, 16, 3);
+    assert!(
+        vcx.update(|_, cx| layer::loose(id, cx)) > 10,
+        "it falls on the resume"
+    );
+    frames(vcx, 16, 900);
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
+}
+
+/// I1, the same under a covering card: it sheds nothing, runs no frame.
+#[gpui::test]
+fn a_covering_card_stops_shedding_under_battery_saver(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    let tiles = stage_tiles(vcx, id);
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 5);
+    assert_eq!(
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        0,
+        "nothing falls under it"
+    );
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 10);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "no frame runs"
+    );
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
+    vcx.update(|_, cx| effects::set_low_power(false, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 900);
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
+}
+
+/// m1: a view change under Still leaves no gone pile behind.
+#[gpui::test]
+fn a_view_change_under_still_keeps_no_orphans(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage_with(cx, false, true);
+    frames(vcx, 16, 5);
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 5);
     assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
 }

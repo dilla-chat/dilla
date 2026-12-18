@@ -346,7 +346,6 @@ impl EffectsLayer {
             self.reflow_loose.clear();
             self.last_frame = None;
             if mode == Mode::Still {
-                self.piles.drop_orphans();
                 self.field.clear_falling();
             }
         }
@@ -373,7 +372,10 @@ impl EffectsLayer {
         });
         // Whether snow may fall this frame: running, falling (battery saver, own media) or hidden (held for the resume).
         // Under a viewer, a covering card or Still nothing is shed at all: the piles follow their boxes with all their snow.
+        // (A viewer or a covering card blocks it whatever else pauses the layer: `paused` holds only one reason.)
+        let blocked = self.blank || self.covered;
         let sheds = mode == Mode::Moving
+            && !blocked
             && matches!(
                 self.paused,
                 None | Some(
@@ -392,6 +394,7 @@ impl EffectsLayer {
             // Still: a pile with nothing yet is drawn at its still height. Paused: what settled stays, and an empty
             // pile stays empty (snow does not appear from nothing).
             let falls = mode == Mode::Moving
+                && !blocked
                 && matches!(
                     self.paused,
                     Some(PauseReason::BatterySaver | PauseReason::OwnMediaFull)
@@ -425,13 +428,14 @@ impl EffectsLayer {
                 }
                 return;
             }
-            // Hidden: nothing can be seen, so what was thrown waits (and falls on the resume). Anything else goes.
-            if self.paused != Some(PauseReason::Hidden) || mode != Mode::Moving {
+            // Paused: what was thrown waits for the resume (Hidden), or nothing was shed (limit 0). Still has none.
+            if mode != Mode::Moving {
                 self.reflow_loose.clear();
             }
             self.last_frame = None;
             if mode == Mode::Still {
-                // (Still piles are drawn at their still height, wherever their ledges are now.)
+                // (Still piles are drawn at their still height, wherever their ledges are now; gone ones are dropped.)
+                self.piles.drop_orphans();
                 for pile in self.piles.iter_mut() {
                     pile.fill_still();
                 }

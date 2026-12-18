@@ -401,17 +401,17 @@ fn same_place(a: &LedgeGeom, b: &LedgeGeom) -> bool {
         && a.outline == b.outline
 }
 
-/// All piles of one window, keyed by the ledge's id and kept sorted by key (so that iteration, and with it which pile
-/// a piece lands on and what the rng draws, is the same on every run).
 /// How many gone piles may wait to shed their snow at once: a view has a few dozen ledges (messages, cards, the members
 /// list), so this is several views, and an entry is a pile's heights (a few hundred floats).
 pub const MAX_ORPHANS: usize = 256;
 
+/// All piles of one window, keyed by the ledge's id and kept sorted by key (so that iteration, and with it which pile
+/// a piece lands on and what the rng draws, is the same on every run).
 pub struct Piles {
     entries: Vec<Entry>,
     /// How many pieces `out` may hold in all (the field's room); set by the layer each frame.
     limit: usize,
-    /// Snow of piles whose ledge went away that did not fit in the room, px (see [`Piles::lost`]).
+    /// Snow released because more than `MAX_ORPHANS` gone piles waited, px (see [`Piles::lost`]): only that overflow.
     lost: f32,
     /// Column heights are resampled through this (no allocation once it has grown).
     scratch: Vec<f32>,
@@ -660,7 +660,8 @@ impl Piles {
 
     /// The pointer at `(x, y)` takes `BRUSH_SHARE` of the snow within `BRUSH_REACH` of it.
     pub fn brush(&mut self, x: f32, y: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
-        for e in &mut self.entries {
+        // (A gone pile is not under the pointer: it is not there to brush.)
+        for e in self.entries.iter_mut().filter(|e| !e.orphan) {
             e.pile.out_limit = self.limit;
             e.pile.knock(BRUSH_SHARE, push, Some((x, y)), rng, out);
         }

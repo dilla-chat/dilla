@@ -471,9 +471,12 @@ fn a_gone_views_snow_falls_over_time() {
     assert_eq!(piles.orphans(), 0, "the queue empties");
     assert_eq!(piles.lost(), 0.0, "nothing is lost");
     // (A column's last flake rounds up, so a little more than the snow falls, never less.)
+    // The bounds are exact: a column's last flake rounds up (at most one flake per column more), and a column under
+    // KNOCK_MIN_H is not shed (at most that much per column less).
+    let columns = 800.0;
     let fell = thrown as f32 * SNOW_PER_FLAKE;
     assert!(
-        fell >= 0.97 * before && fell <= 1.3 * before,
+        fell >= before - columns * KNOCK_MIN_H && fell <= before + columns * SNOW_PER_FLAKE,
         "all of it fell: {fell} of {before}"
     );
     for g in 0..4 {
@@ -805,4 +808,19 @@ fn a_knock_stays_within_the_room() {
         after > before - 50.0 * SNOW_PER_FLAKE - 1.0,
         "nothing vanished: {before} -> {after}"
     );
+}
+
+/// m3: the pointer is not over a gone pile's old span: a brush there sheds nothing from it.
+#[test]
+fn a_brush_skips_gone_piles() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(0);
+    piles.sync(std::iter::empty(), &mut rng, &mut Vec::new());
+    assert_eq!(piles.orphans(), 4);
+    piles.set_limit(900);
+    let mut out = Vec::new();
+    let g = geoms[1];
+    piles.brush(g.x + g.w / 2.0, g.top - 5.0, 1.0, &mut rng, &mut out);
+    assert!(out.is_empty(), "{}", out.len());
 }

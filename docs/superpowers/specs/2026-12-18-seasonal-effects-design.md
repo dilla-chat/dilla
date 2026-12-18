@@ -46,11 +46,12 @@ Rules decided by Jonas on 2026-12-18:
   Snow is never thinned: what cannot fall at once stays (Jonas, 2026-12-18). The room in the 900 budget is shared by the
   piles that shed, the same share of each. The rest stays piled on its box until the next reflow, following the ledge
   (only snow over the cap falls as room frees). Snow from a view that is gone falls over the next seconds as room frees
-  up; none is lost (Jonas, 2026-12-18): a gone pile is kept (up to 256 gone piles, the oldest released first beyond
+  up; none is lost (Jonas, 2026-12-18; not counting a residue under 0.4 px a column, and pieces boxed in by new content): a gone pile is kept (up to 256 gone piles, the oldest released first beyond
   that, the only way snow is ever lost), not drawn, and sheds from where it lay; the frames run until it is down (four
-  full piles, about 3 100 flakes, take about 8 s). A pile whose box changes width keeps the same amount of snow: narrower
+  piles at their still height, about 3 100 flakes, take about 8 s). A pile whose box changes width keeps the same amount of snow: narrower
   piles grow taller, and what goes over the cap falls (follows "never thinned", 2026-12-18). Nothing is shed under a
-  viewer, a covering card or Still: the piles follow their boxes and the gone ones wait for the resume. Under battery
+  viewer or a covering card, whatever else pauses the layer: the piles follow their boxes and the gone ones wait for the
+  resume (under Still they are dropped). Under battery
   saver or your own media full screen the piled snow falls right away (only it moves, the layer is idle again when it is
   gone); a hidden window throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
   Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas, 2026-12-18).
