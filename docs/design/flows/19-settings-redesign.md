@@ -256,6 +256,12 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.invites.usesUnlimited='{used} uses, no limit'`
 - `settingsRedesign.invites.expiresIn='expires in {when}'`
 - `settingsRedesign.invites.neverExpires='never expires'`
+- `settingsRedesign.duration.minute='1 minute'`
+- `settingsRedesign.duration.minutes='{n} minutes'`
+- `settingsRedesign.duration.hour='1 hour'`
+- `settingsRedesign.duration.hours='{n} hours'`
+- `settingsRedesign.duration.day='1 day'`
+- `settingsRedesign.duration.days='{n} days'`
 - `settingsRedesign.invites.revoke.title='Revoke this invite link?'`
 - `settingsRedesign.invites.revoke.body='Nobody can join with it any more. People who already joined stay.'`
 - `settingsRedesign.invites.revoke.confirm='Revoke'`

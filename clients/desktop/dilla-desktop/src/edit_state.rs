@@ -278,7 +278,11 @@ impl<T> Workspace<T> {
     }
 
     /// A save the section accepted failed later (a section that sends its save): the footer shows the failed state.
+    /// Ignored once that save no longer counts: the section detached, the draft was cleared, or Discard dropped it.
     pub fn save_failed(&mut self) {
+        if self.section.is_none() || self.cleared || !self.landing {
+            return;
+        }
         self.save_error = true;
         self.landing = false;
         self.saved_at = None;
@@ -575,6 +579,39 @@ mod tests {
         assert!(
             ws.footer().is_some_and(|f| !f.failed),
             "a new Save clears it"
+        );
+    }
+
+    /// Task 7 fix 2: a sent save that fails after Discard, or after its section detached, marks nothing: no failed footer,
+    /// and the next section starts clean.
+    #[test]
+    fn a_failure_after_discard_or_detach_marks_nothing() {
+        let (mut ws, _) = open(DIRTY, None, true);
+        ws.save();
+        ws.publish(Flags {
+            busy: true,
+            ..DIRTY
+        });
+        assert_eq!(ws.request("next"), Nav::Prompt);
+        assert_eq!(ws.discard(), vec!["next"]);
+        ws.save_failed();
+        assert!(ws.footer().is_some_and(|f| !f.failed), "Discard dropped it");
+        ws.publish(Flags::default());
+        assert!(ws.footer().is_none());
+
+        let (mut ws, _) = open(DIRTY, None, true);
+        ws.save();
+        ws.detach();
+        ws.save_failed();
+        ws.attach(Box::new(Fake {
+            log: Rc::new(RefCell::new(Log::default())),
+            save_lands: true,
+            flush: None,
+        }));
+        ws.publish(DIRTY);
+        assert!(
+            ws.footer().is_some_and(|f| !f.failed),
+            "the next section starts clean"
         );
     }
 
