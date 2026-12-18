@@ -6,12 +6,13 @@ use std::time::Instant;
 
 use dilla_desktop_ui::ledge::{self, LedgeRect, LedgeShape};
 use gpui::{
-    Bounds, ContentMask, Context, Hsla, IntoElement, Path, PathBuilder, Pixels, Render, Rgba,
-    Styled, Window, WindowId, canvas, deferred, linear_color_stop, linear_gradient, point, px,
-    quad, rgb, size, transparent_black,
+    Bounds, ContentMask, Context, DispatchPhase, Hsla, IntoElement, MouseMoveEvent, Path,
+    PathBuilder, Pixels, Render, Rgba, Styled, Window, WindowId, canvas, deferred,
+    linear_color_stop, linear_gradient, point, px, quad, rgb, size, transparent_black,
 };
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
+use super::sim::shake::ShakeDetector;
 use super::sim::{
     EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, WINTER_FLAKES,
 };
@@ -39,6 +40,8 @@ const RESTART_MS: f32 = 1000.0;
 /// 180 degrees runs a gradient from its top to its bottom.
 const TOP_TO_BOTTOM: f32 = 180.0;
 /// Scratch capacities, allocated once.
+/// A brush pushes sideways this hard, the way the pointer goes.
+const BRUSH_PUSH: f32 = 1.2;
 const LEDGES_CAP: usize = 128;
 const OUTLINE_CAP: usize = 1024;
 const PICTURES_CAP: usize = 32;
@@ -110,6 +113,14 @@ pub struct EffectsLayer {
     woken: u64,
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     requests: u64,
+    /// The window's horizontal origin over time (a shake is a fast back and forth), its last vertical origin and size
+    /// (a move with a new size is a resize, not a shake) and the pointer's last place (a brush's direction).
+    shake: ShakeDetector,
+    last_y: Option<f32>,
+    last_size: (f32, f32),
+    pointer: Option<(f32, f32)>,
+    /// What a shake or a brush knocked off, thrown at once (never `reflow_loose`: that one holds the layout's own snow).
+    knocked: Vec<Piece>,
 }
 
 fn geom(l: &LedgeRect) -> LedgeGeom {
@@ -241,6 +252,75 @@ impl EffectsLayer {
             woken: 0,
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             requests: 0,
+            shake: ShakeDetector::default(),
+            last_y: None,
+            last_size: (0.0, 0.0),
+            pointer: None,
+            knocked: Vec::with_capacity(MAX_PIECES),
+        }
+    }
+
+    /// Whether the snow reacts to the person now: moving, and not paused for any reason (a viewer, a covering card, battery
+    /// saver, own media full screen, a hidden window all leave the piles as they are).
+    fn reacts(&self) -> bool {
+        self.mode == Mode::Moving && self.paused.is_none()
+    }
+
+    /// Throws what `knocked` holds, as loose snow, and makes sure the layer runs.
+    fn throw_knocked(&mut self, cx: &mut Context<Self>) {
+        self.field.throw(&self.knocked);
+        self.knocked.clear();
+        self.wake(cx);
+        cx.notify();
+    }
+
+    /// Never more than the field has room for once the layout's own loose snow is counted: the rest stays piled.
+    fn knock_limit(&mut self) {
+        self.knocked.clear();
+        self.piles
+            .set_limit(self.field.room().saturating_sub(self.reflow_loose.len()));
+    }
+
+    /// The window's origin and size at `t_ms`. The falling snow keeps its place on the screen; a fast reversal knocks the
+    /// piles. A new size is a resize, not a shake.
+    pub(super) fn window_moved(
+        &mut self,
+        origin: (f32, f32),
+        size: (f32, f32),
+        t_ms: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.reacts() || size != self.last_size {
+            self.shake.reset();
+            self.last_y = None;
+            self.last_size = size;
+            return;
+        }
+        let (dx, knock) = self.shake.moved(origin.0, t_ms);
+        let dy = self.last_y.map_or(0.0, |y| origin.1 - y);
+        self.last_y = Some(origin.1);
+        self.field.shift(-dx, -dy);
+        if let Some(k) = knock {
+            self.knock_limit();
+            self.piles
+                .knock_all(k.share, k.push, &mut self.rng, &mut self.knocked);
+            self.throw_knocked(cx);
+        }
+    }
+
+    /// The pointer moved to `at`: it brushes the snow it moves through (the way it was going pushes it).
+    fn brush(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        let dx = self.pointer.map_or(0.0, |p| at.0 - p.0);
+        self.pointer = Some(at);
+        if !self.reacts() {
+            return;
+        }
+        self.knock_limit();
+        let push = if dx < 0.0 { -BRUSH_PUSH } else { BRUSH_PUSH };
+        self.piles
+            .brush(at.0, at.1, push, &mut self.rng, &mut self.knocked);
+        if !self.knocked.is_empty() {
+            self.throw_knocked(cx);
         }
     }
 
@@ -475,7 +555,21 @@ impl EffectsLayer {
 
     /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
     /// ledges' boxes and the flakes' positions are.
-    fn paint(&mut self, window: &mut Window) {
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The pointer brushes the snow it moves through. It is only watched, never stopped: what is under the pointer
+        // gets the move too. Nothing is watched unless the snow is moving.
+        if self.reacts() {
+            let layer = cx.weak_entity();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let at = (f32::from(e.position.x), f32::from(e.position.y));
+                layer.update(cx, |l, cx| l.brush(at, cx)).ok();
+            });
+        } else {
+            self.pointer = None;
+        }
         if self.blank {
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             {
@@ -641,7 +735,7 @@ impl Render for EffectsLayer {
                 move |bounds, (), window, cx| {
                     this.update(cx, |layer, cx| {
                         layer.frame(bounds, window, cx);
-                        layer.paint(window);
+                        layer.paint(window, cx);
                     });
                 },
             )
@@ -694,6 +788,13 @@ mod probes {
                     l.field.clear_falling();
                 }
             });
+        }
+    }
+
+    /// Tests: no new flakes come from the sky (the ones falling finish).
+    pub fn stop_new_flakes(window: WindowId, cx: &mut App) {
+        if let Some(l) = layer(window, cx) {
+            l.update(cx, |l, _| l.field.set_target(0));
         }
     }
 
@@ -761,6 +862,44 @@ mod probes {
     /// How many loose (thrown) pieces the layer's field holds now.
     pub fn loose(window: WindowId, cx: &App) -> usize {
         layer(window, cx).map_or(0, |l| l.read(cx).field.loose_count())
+    }
+
+    /// Fills the field with loose pieces held in the air at `at` until it holds `total` (pieces and fragments).
+    pub fn fill_to(window: WindowId, total: usize, at: (f32, f32), cx: &mut App) {
+        if let Some(l) = layer(window, cx) {
+            l.update(cx, |l, _| {
+                let n = total.saturating_sub(l.field.pieces().len() + l.field.frags().len());
+                let piece = Piece {
+                    x: at.0,
+                    y: at.1,
+                    r: 1.0,
+                    alpha: 0.5,
+                    vx: 0.0,
+                    vy: 0.0,
+                    phase: 0.0,
+                    s: 1.0,
+                    loose: true,
+                    age: 0.0,
+                    gx0: 0.0,
+                    gx1: 0.0,
+                    gy0: 0.0,
+                };
+                l.field.throw(&vec![piece; n]);
+            });
+        }
+    }
+
+    /// Where the falling flakes are (not the loose ones).
+    pub fn falling(window: WindowId, cx: &App) -> Vec<(f32, f32)> {
+        layer(window, cx).map_or_else(Vec::new, |l| {
+            l.read(cx)
+                .field
+                .pieces()
+                .iter()
+                .filter(|p| !p.loose)
+                .map(|p| (p.x, p.y))
+                .collect()
+        })
     }
 
     /// How many gone piles still shed their snow.
@@ -834,8 +973,9 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    capacities, flake_target, fragments, frames, heights, hidden, hides_at, loose, loose_aged,
-    loose_xs, motion, orphans, painted, paused, pieces, piles, requests, seed, woken,
+    capacities, falling, fill_to, flake_target, fragments, frames, heights, hidden, hides_at,
+    loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles, requests, seed,
+    stop_new_flakes, woken,
 };
 
 #[cfg(test)]

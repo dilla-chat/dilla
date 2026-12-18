@@ -305,6 +305,11 @@ ledges, and knocked-off snow falls upward and leaves at the top. Nothing else di
    `part = min(0.75, 0.3 + speed × 0.25)`, pushed the way the window was going. Vertical movement alone does
    nothing. While the window moves, falling pieces keep their place on the screen (shift them by the opposite
    of the window's movement), balloons lag behind and the string of lights swings.
+   (A5, 2026-12-18: a knock sheds only as much as the 900-piece budget has room for, the rest stays piled and is never
+   thinned; knocked snow is loose, so it never lands. A column under 0.4 px is not knocked. While the layer is paused for
+   any reason (hidden, battery saver, own camera or share full screen, a viewer, a covering card) or reduced motion is on
+   or the effects are off, a shake, a move and a brush do nothing at all and nothing is kept for later. Moving the window
+   by a different size is a resize, not a shake.)
 2. **Brush.** A pointer moving within 26 px above or 22 px below a ledge's top takes 80 % of the pile or the
    lying pieces within 16 px of it, and the single decoration it touches (per holiday above).
 3. **Command.** "Shake it off" in the command palette, shown only while an effect is on: four knocks of

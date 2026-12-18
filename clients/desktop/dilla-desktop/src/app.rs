@@ -238,6 +238,8 @@ pub struct AppView {
     /// The window hidden, minimised or shown again: the seasonal layer looks again.
     _visibility: Subscription,
     _subscriptions: Vec<Subscription>,
+    /// The seasonal layer's watch of the window's position (a shake).
+    _move_sub: Option<Subscription>,
     /// The window's video layer (smooth video fix round 2): the call's pictures, drawn over the shell, which this view draws
     /// cached, so a frame redraws the pictures alone ([`crate::screens::voice::layer`]).
     video_layer: gpui::Entity<crate::screens::voice::layer::VideoLayer>,
@@ -309,6 +311,7 @@ impl AppView {
                 })
             },
             _subscriptions: Vec::new(),
+            _move_sub: None,
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
             ledge_shell: false,
@@ -322,6 +325,21 @@ impl AppView {
             #[cfg(feature = "test-hooks")]
             hold_shell: false,
         };
+        // The seasonal layer watches the window move (a shake); the same observer serves a test's and a fixture's window.
+        let moves = {
+            let w = crate::screens::voice::wid(window);
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                let b = window.bounds();
+                crate::screens::effects::input::moved(
+                    w,
+                    (f32::from(b.origin.x), f32::from(b.origin.y)),
+                    (f32::from(b.size.width), f32::from(b.size.height)),
+                    crate::screens::effects::input::now_ms(),
+                    cx,
+                );
+            })
+        };
+        this._move_sub = Some(moves);
         if this.launch.shipping {
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
@@ -1831,6 +1849,12 @@ impl AppView {
             gpui::Pixels::from(shape.width),
             gpui::Pixels::from(shape.height),
         ));
+    }
+
+    /// Whether the window saw a pointer move or a key while active (tests: a layer over it must not swallow the move).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    pub fn saw_input(&self) -> bool {
+        self.window_input.is_some()
     }
 
     /// Keeps the workspace window's bounds in the app's preferences, a moment after the last move or resize.
