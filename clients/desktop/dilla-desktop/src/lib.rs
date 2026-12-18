@@ -21,6 +21,7 @@ pub mod print;
 pub mod release;
 pub mod router;
 pub mod screens;
+pub mod seasonal;
 pub mod slots;
 pub mod strings;
 pub mod updater;
