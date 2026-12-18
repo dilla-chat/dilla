@@ -322,9 +322,8 @@ fn no_confirm_without_a_step_up(cx: &mut TestAppContext) {
             matches!(showing(&view, vcx), Showing::StepUp(_)),
             "{button}: the step-up, not the confirm"
         );
-        assert_eq!(
-            view.read_with(vcx, |s, _| s.holds().0),
-            false,
+        assert!(
+            !view.read_with(vcx, |s, _| s.holds().0),
             "{button}: no token before the step-up answers"
         );
         view.update(vcx, |s, cx| s.close(cx));
