@@ -348,6 +348,8 @@ release notes' check list.
 - `settingsRedesign.state.couldNotLoad.log`
 - `settingsRedesign.state.couldNotLoad.welcome`
 - `settingsRedesign.devices.metaSince`
+- `settingsRedesign.keyboard.openSearchAlt`
+- `settingsRedesign.keyboard.openSettingsKeys`
 - `settingsRedesign.keyboard.saveFailed`
 - `settingsRedesign.safety.count.one`
 - `settingsRedesign.about.phase.idle`
@@ -360,6 +362,8 @@ release notes' check list.
 - `settingsRedesign.diag.state.connecting`
 - `settingsRedesign.diag.col.request`
 - `settingsRedesign.emojiGifs.addedBy`
+- `settingsRedesign.emojiGifs.removeKey.title`
+- `settingsRedesign.emojiGifs.removeKey.body`
 - `settingsRedesign.members.search`
 - `settingsRedesign.members.count.one`
 - `settingsRedesign.members.count.other`

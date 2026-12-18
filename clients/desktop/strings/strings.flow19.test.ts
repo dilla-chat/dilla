@@ -58,7 +58,20 @@ describe('flow 19 (the settings redesign)', () => {
     assert.strictEqual(en['settingsRedesign.about.versionValue'], 'Dilla {version} · {os}');
   });
 
-  it('sections: the doc names its plan copy', () => {
-    assert.match(doc, /## Plan copy, not design copy\n/);
+  it('sections: the doc names its plan copy, and each key it names exists once and is not a design-copy pair', () => {
+    const start = doc.indexOf('## Plan copy, not design copy\n');
+    assert.ok(start >= 0);
+    const section = doc.slice(start);
+    const named = [...section.matchAll(/^- `([a-zA-Z][\w.]*)`$/gm)].map(m => m[1]);
+    assert.ok(named.length > 0);
+    assert.strictEqual(new Set(named).size, named.length, 'no key is named twice');
+    for (const key of named) {
+      assert.ok(key in settingsRedesign, `${key}: not in settingsRedesign.ts`);
+      assert.ok(key.startsWith(PREFIX), key);
+    }
+    assert.doesNotMatch(section, /='/, 'the plan-copy list names keys only; the values are under "## Copy"');
+    for (const key of ['emojiGifs.removeKey.title', 'emojiGifs.removeKey.body', 'keyboard.openSearchAlt'] as const) {
+      assert.ok(named.includes(PREFIX + key), `${key} is plan copy (O1, O3)`);
+    }
   });
 });
