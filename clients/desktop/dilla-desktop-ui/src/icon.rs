@@ -62,8 +62,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_count_is_124() {
-        assert_eq!(IconName::ALL.len(), 124);
+    fn icon_count_is_127() {
+        assert_eq!(IconName::ALL.len(), 127);
     }
 
     #[test]

@@ -2533,6 +2533,7 @@ impl Render for ShellView {
         let titlebar = titlebar::render(
             &titlebar::TitlebarModel {
                 controls: self.controls,
+                maximized: window.is_maximized(),
                 search_hint: SEARCH_HINT,
                 reminders_due,
                 reminders_open,

@@ -40,6 +40,9 @@ pub enum IconName {
     Plus,
     Maximize,
     Minimize,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
     Search,
     Lock,
     LogOut,
@@ -134,7 +137,7 @@ pub enum IconName {
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 124] = [
+    pub const ALL: [IconName; 127] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -169,6 +172,9 @@ impl IconName {
         IconName::Plus,
         IconName::Maximize,
         IconName::Minimize,
+        IconName::WindowMinimize,
+        IconName::WindowMaximize,
+        IconName::WindowRestore,
         IconName::Search,
         IconName::Lock,
         IconName::LogOut,
@@ -298,6 +304,9 @@ impl IconName {
             IconName::Plus => "plus",
             IconName::Maximize => "maximize",
             IconName::Minimize => "minimize",
+            IconName::WindowMinimize => "window-minimize",
+            IconName::WindowMaximize => "window-maximize",
+            IconName::WindowRestore => "window-restore",
             IconName::Search => "search",
             IconName::Lock => "lock",
             IconName::LogOut => "log-out",
@@ -428,6 +437,9 @@ impl IconName {
             IconName::Plus => "icons/plus.svg",
             IconName::Maximize => "icons/maximize.svg",
             IconName::Minimize => "icons/minimize.svg",
+            IconName::WindowMinimize => "icons/window-minimize.svg",
+            IconName::WindowMaximize => "icons/window-maximize.svg",
+            IconName::WindowRestore => "icons/window-restore.svg",
             IconName::Search => "icons/search.svg",
             IconName::Lock => "icons/lock.svg",
             IconName::LogOut => "icons/log-out.svg",
@@ -558,6 +570,9 @@ impl IconName {
             IconName::Plus => include_bytes!("../assets/icons/plus.svg"),
             IconName::Maximize => include_bytes!("../assets/icons/maximize.svg"),
             IconName::Minimize => include_bytes!("../assets/icons/minimize.svg"),
+            IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
+            IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
+            IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
             IconName::Search => include_bytes!("../assets/icons/search.svg"),
             IconName::Lock => include_bytes!("../assets/icons/lock.svg"),
             IconName::LogOut => include_bytes!("../assets/icons/log-out.svg"),
