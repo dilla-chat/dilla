@@ -998,3 +998,68 @@ mod picture {
         );
     }
 }
+
+// ---- settings redesign Task 22: the sections and states with no golden yet ----
+//
+// GPUI goldens under `native/`, made on Linux as every native golden is (TOLERANCES.md "macOS"): each stays ignored until
+// its golden is blessed there, then its ignore goes.
+
+fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut Driver)) {
+    dilla_parity::screen::assert_native_screen(&fixture_path(name), golden, |app| {
+        app.wait_idle();
+        prepare(app);
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Types `query` into Search settings, found by its accessible name, as a person clicks it and types.
+fn search_settings(app: &mut Driver, query: &str) {
+    let name = dilla_desktop::strings::t("settingsRedesign.search.placeholder");
+    let tree = app.a11y_tree();
+    let field = tree
+        .nodes
+        .iter()
+        .find(|n| n.name() == Some(name) || n.placeholder.as_deref() == Some(name))
+        .and_then(|n| n.bounds)
+        .expect("the Search settings field");
+    app.click_at(
+        (field[0] + field[2] / 2.0) as f32,
+        (field[1] + field[3] / 2.0) as f32,
+    );
+    app.type_text("-", query);
+}
+
+/// About & updates (`docs/design/settings-redesign/shots/you-10-about.png`): the version, updates and startup rows.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_user_settings_about() {
+    redesign_native("about", "user-settings-about", |_| {});
+}
+
+/// Narrow width (`shots/states.png`, the narrow frame; `shots/you-01-profile.png` for the section): Profile at 800 wide,
+/// under the frame's 860 breakpoint, so the narrow padding.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_user_settings_profile_narrow() {
+    redesign_native("profile-narrow", "user-settings-profile-narrow", |_| {});
+}
+
+/// Search results (`shots/states.png`, search): "ring" typed into Search settings, the nav listing the results under
+/// their count.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_user_settings_search_results() {
+    redesign_native("search-results", "user-settings-search-results", |app| {
+        search_settings(app, "ring");
+    });
+}
+
+/// No results (`shots/states.png`, search): a query nothing matches, the nav saying so.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_user_settings_search_empty() {
+    redesign_native("search-empty", "user-settings-search-empty", |app| {
+        search_settings(app, "zzqx");
+    });
+}

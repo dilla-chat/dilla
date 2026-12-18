@@ -98,6 +98,15 @@ colour_max_pct = 0.61
 colour_max_pct = 1.25
 [macos_screens."native/user-settings-profile-picture-error"]
 colour_max_pct = 1.26
+# GPUI-only goldens (made on Linux) of Björn's profile card as the native app draws it, with no picture and with one
+# (`members/profile-card-native`, `members/profile-card-picture`): the avatar scaled into its circle and the band, which
+# Metal samples otherwise than the Linux renderer. Honest colour scores 0.6331 % and 0.6309 % on this Mac (macOS 27,
+# settings redesign Task 22; the coordinator's macOS run measured 0.6273 %), over the shared 0.3 % at the merge-base
+# too; the limits are twice the higher score, rounded up.
+[macos_screens."native/members-profile-card-native"]
+colour_max_pct = 1.27
+[macos_screens."native/members-profile-card-picture"]
+colour_max_pct = 1.27
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled

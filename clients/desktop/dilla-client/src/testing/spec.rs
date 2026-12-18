@@ -285,6 +285,10 @@ pub struct BotSpec {
     /// reference of it, so a world with one is a GPUI-only fixture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub music: Option<MusicSpec>,
+    /// The installation's state as the Bot page reads it (0 pending .. 3 ready, 4 disabled, 5 failed), for a GPUI-only
+    /// fixture of a Bot that is not ready (settings redesign Task 22); none is a ready Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_state: Option<u8>,
 }
 
 /// One player snapshot of a GPUI-only fixture: the voice channel it is read from and what it holds. Its clock is stopped,

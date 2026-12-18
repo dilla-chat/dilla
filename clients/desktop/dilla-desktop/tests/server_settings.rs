@@ -2934,3 +2934,46 @@ fn native_server_settings_emoji_add() {
         panic!("native/server-settings-emoji-add differs from its golden shot: {e}")
     });
 }
+
+// ---- settings redesign Task 22: the sections and states with no golden yet ----
+//
+// GPUI goldens under `native/`, made on Linux as every native golden is (TOLERANCES.md "macOS"): each stays ignored until
+// its golden is blessed there, then its ignore goes.
+
+fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+    dilla_parity::screen::assert_native_screen(&fixture(name), golden, |app| {
+        app.wait_idle();
+        prepare(app);
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Roles with every permission group open (`docs/design/settings-redesign/shots/server-05b-roles-all-open.png`): Expand
+/// all once.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_server_settings_roles_all_open() {
+    redesign_native("roles", "server-settings-roles-all-open", |app| {
+        app.click("roles-expand-all");
+    });
+}
+
+/// Roles with every permission group closed (`shots/server-05c-roles-all-closed.png`): Expand all, then Collapse all.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_server_settings_roles_all_closed() {
+    redesign_native("roles", "server-settings-roles-all-closed", |app| {
+        app.click("roles-expand-all");
+        app.wait_idle();
+        app.click("roles-expand-all");
+    });
+}
+
+/// The member's server view (`shots/states.png`, access): Mira, a member with no admin permission, opens Midgard's
+/// settings; the nav holds only what a member may open.
+#[test]
+#[ignore = "settings redesign: golden blessed on Linux in Task 22"]
+fn native_server_settings_member_view() {
+    redesign_native("overview-member", "server-settings-member-view", |_| {});
+}
