@@ -1875,7 +1875,9 @@ longer saves as you type.
 
 ### What moved
 
-- Call sounds and ringing are in **Voice & audio**, where your speakers are chosen. Notifications links there.
+- Call sounds and ringing are in **Voice & audio**, where your speakers are chosen. Notifications links there. Beside
+  them, **Seasonal sounds** plays holiday versions of the call sounds on a few days a year; switching it off lasts one
+  holiday ([Seasonal sounds](voice.md#seasonal-sounds)).
 - The push-to-talk key is set only in **Voice & audio**. **Keyboard** shows it.
 - The Releases channel is in **Bot**.
 - **Leave server** has its own item, at the end of the server's list.
@@ -1885,7 +1887,8 @@ longer saves as you type.
 
 **About & updates** shows the Dilla version and your system, with **Copy**. It tells you whether Dilla is up to date and
 when it last checked, and **Check for updates** looks again. **Start Dilla at login** opens Dilla in the background when
-you sign in to the computer. **Safety numbers** lists the people you share conversations with. **Compare** opens the
+you sign in to the computer. A short tune plays while About is open, silent in a call or with Call sounds off.
+**Safety numbers** lists the people you share conversations with. **Compare** opens the
 comparison for a person ([Contacts and safety numbers](#contacts-and-safety-numbers)).
 
 ### Music and the Bot

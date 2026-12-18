@@ -221,7 +221,7 @@ and **mute** closes it at once. While push to talk is in force the call panel sa
 "hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice.
 
 ![Settings → Voice: the input and output devices with their volumes, the mic test with Let’s check, its meter and
-threshold line, Set sensitivity automatically, Input mode and Noise suppression](screenshots/voice-settings-section.png)
+threshold line, Set sensitivity automatically, Input mode, Noise suppression and Seasonal sounds](screenshots/voice-settings-section.png)
 
 Settings → Voice has five groups:
 
@@ -564,6 +564,34 @@ the speaker chosen in Settings → Voice; if that speaker is no longer there, th
 
 To turn them off, open **Settings → notifications** and, under "sounds", switch off "call sounds" (joins, leaves, shares and cameras), "ring
 for calls", or both.
+
+### Seasonal sounds
+
+The join, leave, share and camera sounds have a new default set. On a few days a year they play holiday versions
+instead:
+
+- New Year, 31 December and 1 January;
+- Valentine’s Day, 14 February;
+- April Fools’, 1 April;
+- Easter, Good Friday to Easter Monday;
+- Walpurgis Night, 30 April;
+- Midsummer, Midsummer Eve (the Friday between 19 and 25 June) and the day after;
+- Halloween, 31 October;
+- Lucia, 13 December;
+- Christmas, 24 to 26 December;
+- Dilla’s birthday, 23 September.
+
+When two fall on the same day, the one-day holiday plays: April Fools’ inside Easter, for example. Dilla’s birthday
+comes before any other.
+
+The first time you use Dilla during a holiday, a toast says so, for example "Christmas sounds are on until 26 Dec.",
+with **Turn off**. It plays no sound and does not take the focus; Tab reaches **Turn off**. You see it once per
+holiday, and not at all while seasonal sounds or "Call sounds" are off.
+
+To switch them off, use **Turn off** in the toast or the **Seasonal sounds** switch in **Settings → Voice & audio**,
+under Sounds. It is off for this holiday (or, between holidays, the next one), then comes back on by itself; the row
+says when, for example "Off for this holiday. On again from 27 Dec.". The ring, and the sounds for stopping a share or
+a camera, are the same all year.
 
 ## Audio and video files
 
