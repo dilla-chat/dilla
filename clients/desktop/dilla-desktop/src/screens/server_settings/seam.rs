@@ -50,6 +50,8 @@ pub enum AdminCall {
     SaveWelcome(WelcomeSettings),
     ReadJoinRole,
     SetJoinRole(Option<RoleId>),
+    /// New members: the Retry of an unanswered Welcome request (its operation: 1 the read, 2 the save).
+    RetryWelcome(u64),
 }
 
 /// Tests (feature `test-hooks`): the client stands in here. Every call is recorded and answers `Ok`, or a refusal while
@@ -63,6 +65,8 @@ pub struct TestAdmin {
     pub welcome: std::cell::RefCell<Option<WelcomeSettings>>,
     /// The join role the test Bot holds.
     pub join_role: std::cell::Cell<Option<RoleId>>,
+    /// The test Bot leaves the Welcome requests unanswered (each is recorded, and comes back `Uncertain`).
+    pub unanswered: std::cell::Cell<bool>,
 }
 
 /// An answer on its way.

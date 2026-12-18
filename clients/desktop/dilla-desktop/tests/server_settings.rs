@@ -65,7 +65,7 @@ parity_tests! {
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
-fn the_join_roles_page_without_a_bot_offers_its_setup_and_no_select() {
+fn the_join_role_without_a_bot_is_off_with_the_way_to_the_bot() {
     use dilla_desktop::strings::t;
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("join-roles"), None, &[]);
     driver.wait_idle();
@@ -90,7 +90,7 @@ fn the_join_roles_page_without_a_bot_offers_its_setup_and_no_select() {
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
-fn the_welcome_page_without_a_bot_shows_why_and_a_disabled_load() {
+fn the_welcome_page_without_a_bot_shows_why_with_its_controls_off() {
     use dilla_desktop::strings::t;
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("welcome"), None, &[]);
     driver.wait_idle();
@@ -100,11 +100,17 @@ fn the_welcome_page_without_a_bot_shows_why_and_a_disabled_load() {
             .iter()
             .any(|n| n.label.as_deref().is_some_and(|l| l.contains(t(key))))
     };
+    // The banner's copy past the Bot's name (`{bot}`), whatever the fixture calls it.
+    let not_ready = t("settingsRedesign.bot.notReady")
+        .split("{bot}")
+        .max_by_key(|part| part.len())
+        .unwrap_or_default()
+        .trim();
     assert!(
         tree.nodes.iter().any(|n| n.role == "Alert"
             && n.label
                 .as_deref()
-                .is_some_and(|l| l.contains("is not ready"))),
+                .is_some_and(|l| l.contains(not_ready))),
         "the warn banner"
     );
     assert!(has("admin.bot.welcomeSettings.noChannels"));

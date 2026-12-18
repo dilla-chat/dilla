@@ -129,6 +129,9 @@ pub struct JoinRoleDraft {
     pub busy: bool,
     /// The read's or the save's refusal, worded (`errorMessage`).
     pub error: Option<String>,
+    /// The error is a refused draft bar Save, which the bar's failed state says (README §4): no alert. A refusal that
+    /// says why (forbidden, installation changed) stays an alert.
+    pub bar_failure: bool,
     /// Set by the workspace's `save`; [`Body::flush_save`] sends it.
     pub save_requested: bool,
     /// This person may read and save the page ([`join_role_permitted`]), as of the last frame.
@@ -209,6 +212,7 @@ impl JoinRoleDraft {
             self.value = s.role;
         }
         self.error = None;
+        self.bar_failure = false;
     }
 }
 
@@ -278,6 +282,8 @@ pub struct Body {
     pub join_role: Rc<RefCell<JoinRoleDraft>>,
     /// The Welcome page's draft, and its template field.
     pub welcome: Rc<RefCell<WelcomeDraft>>,
+    /// New members' Welcome read on open is queued for after the frame that asked for it.
+    pub(super) welcome_read_queued: bool,
     pub welcome_template: Entity<TextareaState>,
     pub name: Entity<InputState>,
     // The dialogs: one at a time, with their one action's state.
@@ -542,6 +548,7 @@ impl Body {
             overview,
             join_role,
             welcome,
+            welcome_read_queued: false,
             welcome_template,
             name,
             dialogue: Dialogue::None,
@@ -686,6 +693,16 @@ impl Body {
     #[cfg(feature = "test-hooks")]
     pub fn set_test_admin(&mut self, test: Rc<super::seam::TestAdmin>) {
         self.test_admin = Some(test);
+    }
+
+    /// Feature `test-hooks`: New members' drafts unread again, read anew from the test admin as on open (the Welcome
+    /// read at the next frame, the join role's now).
+    #[cfg(feature = "test-hooks")]
+    pub fn read_new_members_again(&mut self, cx: &mut Context<Self>) {
+        *self.welcome.borrow_mut() = super::welcome::WelcomeDraft::default();
+        *self.join_role.borrow_mut() = JoinRoleDraft::default();
+        self.load_join_role(cx);
+        cx.notify();
     }
 
     /// Who the sections send to: the client, or a test's stand-in; `None` with neither (a fixture).
@@ -894,6 +911,7 @@ impl Body {
             }
             d.busy = true;
             d.error = None;
+            d.bar_failure = false;
             (d.value, setting.installation)
         };
         cx.notify();
@@ -906,6 +924,7 @@ impl Body {
             d.busy = false;
             if test.fail.get() {
                 d.error = Some(tf("admin.bot.error.other", &[("code", "E_NETWORK")]));
+                d.bar_failure = true;
             } else {
                 test.join_role.set(role);
                 d.loaded = Some(Some(JoinRoleSetting { role, installation }));
@@ -937,7 +956,10 @@ impl Body {
                     Ok(_) => {
                         d.error = Some(tf("admin.bot.error.other", &[("code", "E_CONFLICT")]));
                     }
-                    Err(e) => d.error = Some(bot_error(&e)),
+                    Err(e) => {
+                        d.error = Some(bot_error(&e));
+                        d.bar_failure = true;
+                    }
                 }
                 cx.notify();
             });

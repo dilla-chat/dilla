@@ -1884,11 +1884,8 @@ impl Body {
             .installation
             .get(&self.community)
             .is_some_and(|i| i.state == 3);
-        // The reads on open (no "Load welcome settings" step).
+        // The Welcome read on open (no "Load welcome settings" step); the join role's is the section's own load.
         self.read_welcome_on_open(cx);
-        if self.join_role.borrow().needs_read(&self.access()) {
-            self.load_join_role(cx);
-        }
         let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
         if !ready {
             blocks = blocks.child(
@@ -1997,7 +1994,8 @@ impl Body {
         .note(t("settingsRedesign.newMembers.joinNote"))
         .card(vec![row.into_any_element()]);
         let mut block = div().flex().flex_col().child(group);
-        if let (Some(e), true) = (&d.error, permitted) {
+        // A refused bar Save is the bar's failed state; a reason (forbidden, installation changed) is said here.
+        if let (Some(e), true, false) = (&d.error, permitted, d.bar_failure) {
             block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(e.clone())));
         }
         block.into_any_element()

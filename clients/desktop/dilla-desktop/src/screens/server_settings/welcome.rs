@@ -90,6 +90,8 @@ pub struct WelcomeDraft {
     /// (`pending.saved` of the web's request).
     pub uncertain_saved: Option<WelcomeSettings>,
     pub error: Option<&'static str>,
+    /// The error came back for a draft bar Save (not a Retry): the bar's failed state says it, no alert (README §4).
+    pub bar_failure: bool,
     pub notice: Option<&'static str>,
     /// Set by the workspace's save; [`Body::flush_welcome`] sends it.
     pub save_requested: bool,
@@ -174,6 +176,7 @@ impl WelcomeDraft {
         self.pending = Some(op);
         self.ticket += 1;
         self.error = None;
+        self.bar_failure = false;
         self.notice = None;
         self.ticket
     }
@@ -234,7 +237,10 @@ impl WelcomeDraft {
                     self.notice = Some("admin.bot.welcomeSettings.saved");
                     self.error = None;
                 }
-                None => self.error = Some("admin.bot.welcomeSettings.responseFailed"),
+                None => {
+                    self.error = Some("admin.bot.welcomeSettings.responseFailed");
+                    self.bar_failure = op == 2 && !retried;
+                }
             },
             Ok(WelcomeAnswer::Conflict) => {
                 self.error = Some("admin.bot.welcomeSettings.conflict");
@@ -242,6 +248,7 @@ impl WelcomeDraft {
             }
             Ok(WelcomeAnswer::Failed) => {
                 self.error = Some("admin.bot.welcomeSettings.responseFailed");
+                self.bar_failure = op == 2 && !retried;
             }
             Ok(WelcomeAnswer::Uncertain { request_id }) => {
                 self.uncertain = Some((request_id, op));
@@ -253,7 +260,10 @@ impl WelcomeDraft {
                     self.error = Some("admin.bot.welcomeSettings.readFailed");
                 }
             }
-            Err(_) => self.error = Some("admin.bot.welcomeSettings.uploadFailed"),
+            Err(_) => {
+                self.error = Some("admin.bot.welcomeSettings.uploadFailed");
+                self.bar_failure = op == 2 && !retried;
+            }
         }
     }
 
@@ -351,7 +361,20 @@ impl Body {
         #[cfg(feature = "test-hooks")]
         if let Some(test) = self.test_admin.clone() {
             use super::seam::AdminCall;
+            let unanswered = test.unanswered.get();
             let answer = match op {
+                WelcomeOp::Read if unanswered => {
+                    test.calls.borrow_mut().push(AdminCall::ReadWelcome);
+                    WelcomeAnswer::Uncertain {
+                        request_id: [1; 16],
+                    }
+                }
+                WelcomeOp::Save { value, .. } if unanswered => {
+                    test.calls.borrow_mut().push(AdminCall::SaveWelcome(value));
+                    WelcomeAnswer::Uncertain {
+                        request_id: [1; 16],
+                    }
+                }
                 WelcomeOp::Read => {
                     test.calls.borrow_mut().push(AdminCall::ReadWelcome);
                     WelcomeAnswer::Read {
@@ -372,7 +395,30 @@ impl Body {
                         }
                     }
                 }
-                WelcomeOp::Retry { .. } => WelcomeAnswer::Failed,
+                WelcomeOp::Retry { operation, .. } => {
+                    test.calls
+                        .borrow_mut()
+                        .push(AdminCall::RetryWelcome(operation));
+                    let d = self.welcome.borrow();
+                    if unanswered {
+                        WelcomeAnswer::Uncertain {
+                            request_id: [1; 16],
+                        }
+                    } else if operation == 2 {
+                        if let Some(value) = d.uncertain_saved.clone().or_else(|| d.saving.clone())
+                        {
+                            *test.welcome.borrow_mut() = Some(value);
+                        }
+                        WelcomeAnswer::Saved {
+                            revision: d.revision.unwrap_or(1) + 1,
+                        }
+                    } else {
+                        WelcomeAnswer::Read {
+                            config: test.welcome.borrow().clone(),
+                            revision: d.revision.unwrap_or(1),
+                        }
+                    }
+                }
             };
             let (_, _, channels, name) = self.welcome_now();
             let fallback = channels.first().map(|c| c.0);
@@ -465,9 +511,18 @@ impl Body {
                 && !d.loaded
                 && d.pending.is_none()
                 && d.error.is_none()
+                && d.uncertain.is_none()
         };
-        if go {
-            self.welcome_request(WelcomeOp::Read, cx);
+        // Called while drawing: the read goes out after the frame, once.
+        if go && !self.welcome_read_queued {
+            self.welcome_read_queued = true;
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.welcome_read_queued = false;
+                    this.welcome_request(WelcomeOp::Read, cx);
+                });
+            });
         }
     }
 
@@ -526,7 +581,8 @@ impl Body {
             group = group.footnote(t(key));
         }
         if !d.loaded && !unavailable {
-            let state = if d.error.is_some() && d.pending.is_none() {
+            // A refused read, or one that went unanswered: Try again sends a fresh read.
+            let state = if (d.error.is_some() || d.uncertain.is_some()) && d.pending.is_none() {
                 CouldNotLoad::new(
                     "welcome-load",
                     t("settingsRedesign.state.couldNotLoad.welcome"),
@@ -610,7 +666,8 @@ impl Body {
             chips = chips.child(
                 Button::new(SharedString::from(format!("welcome-insert-{token}")), token)
                     .size(ButtonSize::SettingsRow)
-                    .disabled(off)
+                    // Off when the placeholder would not fit under the cap.
+                    .disabled(off || capped_typing(&format!("{}{token}", d.template)).is_some())
                     .on_click(act_click(cx, move |this, _, cx| {
                         let mut d = draft.borrow_mut();
                         let mut next = d.template.clone();
@@ -646,6 +703,18 @@ impl Body {
         ]);
         let mut block = div().flex().flex_col().child(group);
         if let (Some(retry), None) = (d.retry_op(), d.pending) {
+            // An unanswered request: the Bot may have acted, so it is no failure; Retry sends the same request.
+            block = block.child(div().mt(settings::NOTE_TO_CARD).child(
+                dilla_desktop_ui::a11y::paragraph(
+                    t("admin.bot.welcomeSettings.uploadUncertain"),
+                    dilla_desktop_ui::text::line(
+                        t("admin.bot.welcomeSettings.uploadUncertain"),
+                        text::UI,
+                        dilla_desktop_ui::text::root_line_height(text::UI),
+                        color::FG_2,
+                    ),
+                ),
+            ));
             block = block.child(
                 div().flex().mt(settings::NOTE_TO_CARD).child(probed(
                     Button::new("welcome-retry", t("admin.bot.welcomeSettings.retry"))
@@ -657,7 +726,9 @@ impl Body {
                 )),
             );
         }
-        if let Some(key) = d.error {
+        // A refused bar Save is the bar's failed state (README §4); a conflict (with its Reload), a Retry's outcome or a
+        // reload's refusal is said here.
+        if let (Some(key), false) = (d.error, d.bar_failure) {
             block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(t(key))));
         }
         // A conflict says the settings changed: they must be read again before a save.

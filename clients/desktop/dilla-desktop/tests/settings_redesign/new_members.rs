@@ -13,7 +13,7 @@ use dilla_desktop::router::ServerSection;
 use dilla_desktop::screens::server_settings::ServerSettingsView;
 use dilla_desktop::screens::server_settings::seam::{AdminCall, TestAdmin};
 use dilla_desktop::screens::server_settings::welcome::WelcomeDraft;
-use dilla_desktop::strings::t;
+use dilla_desktop::strings::{t, tf};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use crate::frame_app::{focused, lone_server_view, press, redraw};
@@ -86,9 +86,7 @@ fn open(
         let test = test.clone();
         body.update(vcx, move |b, cx| {
             b.set_test_admin(test);
-            *b.welcome.borrow_mut() = WelcomeDraft::default();
-            *b.join_role.borrow_mut() = Default::default();
-            cx.notify();
+            b.read_new_members_again(cx);
         });
     }
     redraw(vcx);
@@ -131,7 +129,10 @@ fn new_members_loads_on_open_without_a_load_step(cx: &mut TestAppContext) {
     let (_view, vcx, test) = open(cx, midgard(), None, None);
     let tree = tree_now(vcx);
     assert!(!tree.has("Button", t("admin.bot.welcomeSettings.load")));
-    assert!(says(&tree, "What Glenn does when someone joins."));
+    assert!(says(
+        &tree,
+        &tf("settingsRedesign.newMembers.intro", &[("bot", "Glenn")])
+    ));
     assert!(says(&tree, t("settingsRedesign.newMembers.group.welcome")));
     assert!(says(&tree, t("settingsRedesign.newMembers.group.join")));
     assert!(tree.has("ComboBox", t("settingsRedesign.newMembers.channel")));
@@ -214,6 +215,118 @@ fn channel_message_and_role_save_together(cx: &mut TestAppContext) {
         ws.borrow().footer().is_some_and(|f| f.failed),
         "the draft bar says it could not be saved"
     );
+    // Said once: the bar carries it, no alert beside the groups (README §4).
+    let tree = tree_now(vcx);
+    let alerts: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Alert")
+        .map(|n| n.name().map(str::to_owned))
+        .collect();
+    assert!(alerts.is_empty(), "no alerts: {alerts:?}");
+}
+
+/// Review I1: a Welcome read that goes unanswered is not read again behind a skeleton: one read, then Could not load
+/// with Try again, which sends a fresh read.
+#[gpui::test]
+fn an_unanswered_read_offers_try_again_once(cx: &mut TestAppContext) {
+    let (view, vcx, test) = open(cx, midgard(), Some(saved(GENERAL, "Hi")), None);
+    let body = view.read_with(vcx, |v, _| v.body());
+    test.unanswered.set(true);
+    test.calls.borrow_mut().clear();
+    body.update(vcx, |b, cx| {
+        *b.welcome.borrow_mut() = WelcomeDraft::default();
+        cx.notify();
+    });
+    for _ in 0..4 {
+        redraw(vcx);
+    }
+    let reads = |test: &TestAdmin| {
+        test.calls
+            .borrow()
+            .iter()
+            .filter(|c| **c == AdminCall::ReadWelcome)
+            .count()
+    };
+    assert_eq!(reads(&test), 1, "read once");
+    let tree = tree_now(vcx);
+    assert!(says(
+        &tree,
+        t("settingsRedesign.state.couldNotLoad.welcome")
+    ));
+    assert!(!says(&tree, t("settingsRedesign.state.loading.welcome")));
+    test.unanswered.set(false);
+    click_node(vcx, "Button", t("settingsRedesign.state.retry"));
+    redraw(vcx);
+    assert_eq!(reads(&test), 2, "Try again reads afresh");
+    assert!(
+        tree_now(vcx).has("ComboBox", t("settingsRedesign.newMembers.channel")),
+        "and the form is there"
+    );
+}
+
+/// Review I2: an unanswered save is no failure (the Bot may have applied it): the page says so beside Retry, and the
+/// draft bar is not in its failed state.
+#[gpui::test]
+fn an_unanswered_save_says_so_with_retry(cx: &mut TestAppContext) {
+    let (view, vcx, test) = open(cx, midgard(), Some(saved(GENERAL, "Hi")), None);
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    let body = view.read_with(vcx, |v, _| v.body());
+    let welcome = body.read_with(vcx, |b, _| b.welcome.clone());
+    welcome.borrow_mut().template = "Hello".into();
+    body.update(vcx, |_, cx| cx.notify());
+    redraw(vcx);
+    test.unanswered.set(true);
+    click_node(vcx, "Button", "Save");
+    redraw(vcx);
+    redraw(vcx);
+    let tree = tree_now(vcx);
+    assert!(says(&tree, t("admin.bot.welcomeSettings.uploadUncertain")));
+    assert!(tree.has("Button", t("admin.bot.welcomeSettings.retry")));
+    assert!(
+        ws.borrow().footer().is_none_or(|f| !f.failed),
+        "not the failed state"
+    );
+    test.calls.borrow_mut().clear();
+    test.unanswered.set(false);
+    click_node(vcx, "Button", t("admin.bot.welcomeSettings.retry"));
+    redraw(vcx);
+    assert_eq!(
+        *test.calls.borrow(),
+        vec![AdminCall::RetryWelcome(2)],
+        "Retry sends the same request again"
+    );
+    assert_eq!(
+        test.welcome.borrow().as_ref().map(|w| w.template.clone()),
+        Some("Hello".to_owned())
+    );
+    assert!(!says(
+        &tree_now(vcx),
+        t("admin.bot.welcomeSettings.uploadUncertain")
+    ));
+}
+
+/// Review M3: a placeholder that would not fit under the message's cap is off.
+#[gpui::test]
+fn a_placeholder_that_would_not_fit_is_off(cx: &mut TestAppContext) {
+    let (view, vcx, _test) = open(cx, midgard(), Some(saved(GENERAL, "Hi")), None);
+    let body = view.read_with(vcx, |v, _| v.body());
+    let welcome = body.read_with(vcx, |b, _| b.welcome.clone());
+    let off = |vcx: &mut VisualTestContext, name: &str| {
+        tree_now(vcx)
+            .find("Button", name)
+            .map(|n| n.disabled)
+            .expect("the placeholder")
+    };
+    assert!(!off(vcx, "{member}"));
+    welcome.borrow_mut().template = "a".repeat(1995);
+    body.update(vcx, |_, cx| cx.notify());
+    redraw(vcx);
+    assert!(off(vcx, "{member}"), "8 more would pass 2000");
+    welcome.borrow_mut().template = "a".repeat(1992);
+    body.update(vcx, |_, cx| cx.notify());
+    redraw(vcx);
+    assert!(!off(vcx, "{member}"), "exactly 2000 fits");
 }
 
 /// Manage server without Manage roles: the join role control stays, off, with the reason.
@@ -255,7 +368,7 @@ fn bot_not_ready_banner_open_bot_goes_through_guard(cx: &mut TestAppContext) {
     let tree = tree_now(vcx);
     assert!(says(
         &tree,
-        "Glenn is not ready, so these can’t be changed yet."
+        &tf("settingsRedesign.bot.notReady", &[("bot", "Glenn")])
     ));
     assert!(
         vcx.debug_bounds("settings-banner-new-members-bot")
@@ -303,6 +416,31 @@ fn welcome_and_join_values_survive(cx: &mut TestAppContext) {
         ws.borrow()
             .flags()
             .is_none_or(|f| !f.dirty && !f.offer_save)
+    );
+}
+
+/// Review M4: with the Bot not ready, `Tree::lint` clean, and Tab reaches "Open Bot", named.
+#[gpui::test]
+fn bot_not_ready_a11y_lint_clean_and_open_bot_reachable(cx: &mut TestAppContext) {
+    let mut state = midgard();
+    if let Some(i) = state.bot_admin.installation.get_mut(&COMMUNITY) {
+        i.state = 1;
+    }
+    let (_view, vcx, _test) = open(cx, state, None, None);
+    assert_eq!(tree_now(vcx).lint(), Vec::new());
+    let mut walk: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        press(vcx, "tab");
+        if let Some((_, n)) = focused(vcx) {
+            if walk.contains(&n) {
+                break;
+            }
+            walk.push(n);
+        }
+    }
+    assert!(
+        walk.iter().any(|n| n == t("settingsRedesign.bot.openBot")),
+        "{walk:?}"
     );
 }
 
