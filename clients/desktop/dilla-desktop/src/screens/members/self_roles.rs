@@ -1,15 +1,13 @@
-//! Server settings → Self-service roles, as SelfRolesSection.tsx draws it (Task 28 wave 2, lane B):
+//! Server settings → Self-service roles, as the settings redesign draws it (README §4, Task 19):
 //!
-//! - managers approve the eligible roles in a box of checkboxes ("Allow members to assign these roles");
-//! - every member opts into the approved ones in a second box ("Your roles");
-//! - managers publish a role panel: an emoji per approved role, a Bot channel, Publish (sealed operation 31, then
-//!   `register_role_panel`: [`dilla_client::features::role_panels`]). No answer in time keeps the request, and Retry
-//!   sends the same request id (the Bot answers it again and never posts twice).
+//! - "Your roles": every member switches the offered roles on and off for themselves;
+//! - for managers, "Roles members can give themselves": a switch per eligible role, with its note;
+//! - for managers, "Role panel": a reaction per offered role, a Bot channel, and the action row "Post role panel" (sealed
+//!   operation 31, then `register_role_panel`: [`dilla_client::features::role_panels`]). No answer in time keeps the
+//!   request, and Retry sends the same request id (the Bot answers it again and never posts twice).
 //!
-//! The boxes are drawn with the design system's `CheckList` (Decision D19, Jonas 2026-11-19), not the browser's own
-//! `<fieldset>` and checkboxes that SelfRolesSection.tsx leaves unstyled: the legend becomes the list's label, the rows
-//! are 32px apart with hairlines. Text and order stay the web's, so this screen's reference is GPUI-only
-//! (`native/server-settings-self-roles`): the prototype has no self-roles page to compare with.
+//! A switch saves at once and says so in its row (`settings_status`); a failure puts it back with Try again. While a
+//! change is in flight every switch is off (w2-bot-review I-B3), so no change is built from a list about to change.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,36 +19,25 @@ use dilla_client::state::roles::{RoleId, RoleSummary};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
 use gpui::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, WindowId, div, px,
+    SharedString, Styled, Window, WindowId, div,
 };
 use gpui_component::input::{Input, InputState};
 
-use dilla_desktop_ui::components::button::Button;
-use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::select::Select;
-use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
-use dilla_desktop_ui::text::{line, line_height, paragraph};
-use dilla_desktop_ui::tokens::{color, font, text};
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
+use dilla_desktop_ui::components::settings::states::{EmptyCard, Skeleton};
+use dilla_desktop_ui::components::toggle::Toggle;
+use dilla_desktop_ui::text::{line, root_line_height};
+use dilla_desktop_ui::tokens::{color, radius, settings, text};
 
 use super::{ensure_loaded, hex, sorted_roles};
-use crate::slots::SlotCx;
+use crate::router::ServerSection;
+use crate::screens::settings_status;
+use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
-
-/// The check lists' width: the section's measure.
-const LIST_WIDTH: f32 = 720.0;
-/// The section header's own 22px is replaced by the siblings' gaps below.
-const NO_GAP: f32 = 0.0;
-/// The emoji `<input maxlength=32>`'s box (a native text input is 20 characters at the UA's 13.33px sans, ~120px).
-const EMOJI_FIELD_W: f32 = 120.0;
-/// `.d-root`'s `line-height: var(--line-height)` (1.5).
-const NORMAL_LINE: f32 = 1.5;
-/// `.d-settings-frame__body > section > * + *`.
-const SIBLING_GAP: f32 = 14.0;
-/// `h2 + :not(p)`.
-const AFTER_TITLE: f32 = 22.0;
-/// The h3's UA size, 1.17em.
-const H3_EM: f32 = 1.17;
 
 /// A panel publication waiting for its answer (SelfRolesSection.tsx `PendingPanel`).
 #[derive(Clone, Debug)]
@@ -75,6 +62,9 @@ struct PanelUi {
     /// SelfRolesSection.tsx's `busy` disables both fieldsets, so no click is built from a list that is about to change.
     roles_busy: bool,
     installation_asked: bool,
+    /// Tests: the changes are written here instead of being sent.
+    #[cfg(feature = "test-hooks")]
+    calls: Option<Rc<std::cell::RefCell<Vec<String>>>>,
 }
 
 fn ui(w: WindowId, cx: &mut App) -> &mut PanelUi {
@@ -103,38 +93,6 @@ fn end_roles(w: WindowId, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// A configure or select (`roles_job`), with both boxes disabled until it answers (w2-bot-review I-B3).
-fn self_roles_job(
-    w: WindowId,
-    client: &Rc<Client>,
-    cx: &mut App,
-    job: impl FnOnce(
-        dilla_client::features::roles::Roles,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), dilla_client::sync::api::ApiError>> + Send>,
-    > + 'static,
-) {
-    if !begin_roles(w, cx) {
-        return;
-    }
-    cx.refresh_windows();
-    let fut = client.roles().run(job);
-    cx.spawn(async move |cx| {
-        let answer = fut.await;
-        cx.update(|cx| {
-            end_roles(w, cx);
-            if let Err(e) = answer {
-                dilla_desktop_ui::components::toast::show_error_toast_in(
-                    Some(w),
-                    tf("roles.assign.error.other", &[("code", &e.code)]),
-                    cx,
-                );
-            }
-        });
-    })
-    .detach();
-}
-
 /// SelfRolesSection.tsx `panelEnabled`: a ready installation (state 3) with the Roles capability (4).
 fn panel_enabled(state: &AppState, community: CommunityId) -> bool {
     state
@@ -160,66 +118,160 @@ fn panel_channels(state: &AppState, community: CommunityId) -> Vec<(ChannelId, S
         .collect()
 }
 
-/// The gap between the panel form's help, its card, the Publish button and the note under it.
-const PANEL_GAP: f32 = 12.0;
-
-fn body_line(s: impl Into<SharedString>, c: gpui::Hsla) -> AnyElement {
-    line(
-        s.into(),
-        text::BASE,
-        line_height(text::BASE, NORMAL_LINE),
-        c,
+/// A role's row key for its Saved or failed status (`self-<list>-<hex>`).
+fn row_key(list: &str, role: &RoleId) -> settings_status::RowKey {
+    (
+        SectionId::Server(ServerSection::SelfRoles),
+        SharedString::from(format!("self-{list}-{}", hex(role))),
     )
-    .into_any_element()
 }
 
-fn body_paragraph(s: &str, width: f32) -> AnyElement {
+/// Tests (feature `test-hooks`): window `w`'s self-role changes are written to `calls` (`configure <hex>,<hex>`,
+/// `select <hex> on|off`) instead of being sent.
+#[cfg(feature = "test-hooks")]
+pub fn record_calls_for_tests(
+    w: WindowId,
+    calls: Rc<std::cell::RefCell<Vec<String>>>,
+    cx: &mut App,
+) {
+    ui(w, cx).calls = Some(calls);
+}
+
+/// One self-role change, sent at once: its row says Saved, or that it is back to on or off with Try again.
+fn send_change(
+    w: WindowId,
+    client: Option<Rc<Client>>,
+    community: CommunityId,
+    change: Change,
+    row: settings_status::RowKey,
+    was: bool,
+    cx: &mut App,
+) {
+    #[cfg(feature = "test-hooks")]
+    if let Some(calls) = ui(w, cx).calls.clone() {
+        calls.borrow_mut().push(match &change {
+            Change::Configure(next) => format!(
+                "configure {}",
+                next.iter().map(|r| hex(r)).collect::<Vec<_>>().join(",")
+            ),
+            Change::Select(id, on) => {
+                format!("select {} {}", hex(id), if *on { "on" } else { "off" })
+            }
+        });
+        settings_status::mark_saved(w, row, cx);
+        cx.refresh_windows();
+        return;
+    }
+    let Some(client) = client else { return };
+    if !begin_roles(w, cx) {
+        return;
+    }
+    cx.refresh_windows();
+    let job = {
+        let change = change.clone();
+        client.roles().run(move |r| {
+            Box::pin(async move {
+                match change {
+                    Change::Configure(next) => r.configure_self_roles(community, &next).await,
+                    Change::Select(id, on) => {
+                        r.select_self_role(community, id, on, request_id()).await
+                    }
+                }
+            })
+        })
+    };
+    cx.spawn(async move |cx| {
+        let answer = job.await;
+        cx.update(|cx| {
+            end_roles(w, cx);
+            if answer.is_ok() {
+                settings_status::mark_saved(w, row, cx);
+            } else {
+                let previous = t(if was {
+                    "settingsRedesign.row.on"
+                } else {
+                    "settingsRedesign.row.off"
+                });
+                let again_row = row.clone();
+                let again: settings_status::Retry = Rc::new(move |_w, cx| {
+                    send_change(
+                        w,
+                        Some(client.clone()),
+                        community,
+                        change.clone(),
+                        again_row.clone(),
+                        was,
+                        cx,
+                    )
+                });
+                settings_status::mark_failed(w, row, previous.into(), again, cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// A self-role change: the approved set, or my own choice of one role.
+#[derive(Clone)]
+enum Change {
+    Configure(Vec<RoleId>),
+    Select(RoleId, bool),
+}
+
+/// A role's colour dot before its name.
+fn dot(colour: u32) -> AnyElement {
+    let c: gpui::Hsla = if colour == 0 {
+        color::FG_2
+    } else {
+        gpui::rgb(colour).into()
+    };
     div()
-        .flex()
-        .flex_col()
-        .children(paragraph(
-            s,
-            text::BASE,
-            line_height(text::BASE, NORMAL_LINE),
-            color::FG_2,
-            width,
-        ))
+        .flex_none()
+        .size(settings::ROLE_DOT)
+        .rounded(radius::PILL)
+        .bg(c)
         .into_any_element()
 }
 
-/// A role list as a `CheckList`: one row per role, keyed by the role's hex id, and `on_toggle(role, on)` for a click on
-/// a row that is not disabled. `id` is the list's automation id.
-fn role_list(
-    id: &'static str,
-    label: &str,
-    roles: &[(RoleId, String, u32, bool)],
+/// One role row with its switch: `on_change(next)` hears the switch.
+#[allow(clippy::too_many_arguments)]
+fn role_row(
+    w: WindowId,
+    list: &'static str,
+    id: RoleId,
+    name: &str,
+    colour: u32,
+    on: bool,
     disabled: bool,
-    on_toggle: impl Fn(RoleId, bool, &mut App) + 'static,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
 ) -> AnyElement {
-    let items: Vec<CheckListItem> = roles
-        .iter()
-        .map(|(r, name, colour, checked)| {
-            CheckListItem::new(hex(r), name.clone(), *checked)
-                .color(*colour)
-                .disabled(disabled)
-        })
-        .collect();
-    let by_hex: HashMap<String, RoleId> = roles.iter().map(|(r, ..)| (hex(r), *r)).collect();
-    crate::tracked_box(
-        id,
-        div().w(px(LIST_WIDTH)).child(
-            // A list without a role (nothing approved yet) shows its label alone.
-            CheckList::new(id, label.to_owned(), items, "").on_toggle(move |item, on, _w, cx| {
-                if let Some(role) = by_hex.get(item) {
-                    on_toggle(*role, on, cx);
-                }
-            }),
-        ),
-    )
-    .into_any_element()
+    let key = row_key(list, &id);
+    SettingsRow::new(key.1.clone(), name.to_owned())
+        .status(settings_status::status(w, key.clone(), cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(settings::ROLE_HEAD_GAP)
+                .child(dot(colour))
+                .child(
+                    Toggle::new(
+                        SharedString::from(format!("{}-switch", key.1)),
+                        name.to_owned(),
+                        on,
+                    )
+                    .disabled(disabled)
+                    .on_change(on_change),
+                ),
+        )
+        .into_any_element()
 }
 
-/// The section (`slots::settings_sections`' Self-assignable roles).
+/// The section (`slots::settings_sections`' Self-service roles), as the settings redesign draws it (README §4): "Your
+/// roles", then for managers "Roles members can give themselves" and "Role panel", each with its note. Every choice
+/// saves at once and says so in its row.
 pub fn section(
     w: WindowId,
     ctx: &SlotCx,
@@ -230,8 +282,12 @@ pub fn section(
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     ensure_loaded(w, "self", community, ctx.client.as_ref(), cx);
     if ui(w, cx).community != Some(community) {
+        #[cfg(feature = "test-hooks")]
+        let calls = ui(w, cx).calls.take();
         *ui(w, cx) = PanelUi {
             community: Some(community),
+            #[cfg(feature = "test-hooks")]
+            calls,
             ..PanelUi::default()
         };
     }
@@ -243,115 +299,134 @@ pub fn section(
     }
     let state = ctx.state.clone();
     let access = state.roles.access_of(community);
-    let measure = 720.0;
-    let mut root = div()
-        .id("settings-self-roles")
-        .flex()
-        .flex_col()
-        .w(px(measure))
-        .child(section_header(t("admin.bot.selfRoles.title"), None).pb(px(NO_GAP)));
-    let gap = |first: bool| px(if first { AFTER_TITLE } else { SIBLING_GAP });
-    let mut first = true;
+    let head = section_head(
+        t("settingsRedesign.nav.group.people"),
+        crate::screens::settings_map::label(SectionId::Server(ServerSection::SelfRoles), false),
+        t("settingsRedesign.selfRoles.intro"),
+    );
+    let mut page = Section::new(head);
     let Some(list) = state.roles.self_roles.get(&community).cloned() else {
-        return root
-            .child(
-                div()
-                    .mt(gap(true))
-                    .child(body_line(t("admin.bot.loading"), color::FG_2)),
-            )
+        return page
+            .block(Skeleton::new(
+                "self-roles-loading",
+                2,
+                t("admin.bot.loading"),
+            ))
+            .into_div()
+            .id("settings-self-roles")
             .into_any_element();
     };
     let busy = boxes_disabled(w, cx);
     let manages = access.loaded && access.manage_roles;
     let approved: Vec<RoleId> = list.iter().map(|r| r.id).collect();
+    let known = state.roles.roles_of(community);
+    let colour_of = |id: &RoleId| known.iter().find(|k| k.id == *id).map_or(0, |k| k.color);
+
+    // Your roles.
+    let yours = SettingsGroup::new(
+        "self-roles-yours",
+        t("settingsRedesign.selfRoles.group.yours"),
+    );
+    if list.is_empty() {
+        page = page.block(div().flex().flex_col().child(yours).child(
+            div().mt(settings::HEADING_GAP).child(EmptyCard::new(
+                "self-roles-empty",
+                t("settingsRedesign.selfRoles.empty"),
+            )),
+        ));
+    } else {
+        let rows = list
+            .iter()
+            .map(|r| {
+                let (client, id, was) = (ctx.client.clone(), r.id, r.self_selected);
+                role_row(
+                    w,
+                    "mine",
+                    r.id,
+                    &r.name,
+                    colour_of(&r.id),
+                    r.self_selected,
+                    busy,
+                    move |on, _w, cx| {
+                        send_change(
+                            w,
+                            client.clone(),
+                            community,
+                            Change::Select(id, on),
+                            row_key("mine", &id),
+                            was,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+            })
+            .collect();
+        page = page.block(yours.card(rows));
+    }
+
     if manages {
+        // Roles members can give themselves.
         let sorted = sorted_roles(&state, community);
         let candidates: Vec<RoleSummary> = self_role_candidates(&sorted, &access)
             .into_iter()
             .cloned()
             .collect();
-        let rows: Vec<(RoleId, String, u32, bool)> = candidates
-            .iter()
-            .map(|r| (r.id, r.name.clone(), r.color, approved.contains(&r.id)))
-            .collect();
-        let (client, now) = (ctx.client.clone(), approved.clone());
-        let list_el = role_list(
-            "self-roles-approve",
-            t("admin.bot.selfRoles.configure"),
-            &rows,
-            busy,
-            move |id, on, cx| {
-                let mut next: Vec<RoleId> = now.iter().copied().filter(|x| *x != id).collect();
-                if on {
-                    next.push(id);
-                }
-                if let Some(client) = &client {
-                    self_roles_job(w, client, cx, move |r| {
-                        Box::pin(async move { r.configure_self_roles(community, &next).await })
-                    });
-                }
-            },
-        );
-        root = root.child(div().mt(gap(first)).child(list_el));
-        first = false;
-    }
-    if !list.is_empty() {
-        let known = state.roles.roles_of(community);
-        let rows: Vec<(RoleId, String, u32, bool)> = list
+        let rows = candidates
             .iter()
             .map(|r| {
-                let colour = known.iter().find(|k| k.id == r.id).map_or(0, |k| k.color);
-                (r.id, r.name.clone(), colour, r.self_selected)
+                let (client, id, now) = (ctx.client.clone(), r.id, approved.clone());
+                let was = approved.contains(&r.id);
+                role_row(
+                    w,
+                    "offer",
+                    r.id,
+                    &r.name,
+                    r.color,
+                    was,
+                    busy,
+                    move |on, _w, cx| {
+                        let mut next: Vec<RoleId> =
+                            now.iter().copied().filter(|x| *x != id).collect();
+                        if on {
+                            next.push(id);
+                        }
+                        send_change(
+                            w,
+                            client.clone(),
+                            community,
+                            Change::Configure(next),
+                            row_key("offer", &id),
+                            was,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
             })
             .collect();
-        let client = ctx.client.clone();
-        let list_el = role_list(
-            "self-roles-mine",
-            t("admin.bot.selfRoles.select"),
-            &rows,
-            busy,
-            move |id, on, cx| {
-                if let Some(client) = &client {
-                    self_roles_job(w, client, cx, move |r| {
-                        Box::pin(async move {
-                            r.select_self_role(community, id, on, request_id()).await
-                        })
-                    });
-                }
-            },
-        );
-        root = root.child(div().mt(gap(first)).child(list_el));
-        first = false;
+        page = page.block(crate::tracked_box(
+            "self-roles-approve",
+            SettingsGroup::new(
+                "self-roles-offer",
+                t("settingsRedesign.selfRoles.group.offer"),
+            )
+            .note(t("settingsRedesign.selfRoles.offerNote"))
+            .card(rows),
+        ));
+        page = page.block(panel_group(w, ctx, community, &list, window, cx));
     }
-    if manages {
-        root = root.child(
-            div()
-                .mt(gap(first))
-                .child(panel_form(w, ctx, community, &list, window, cx)),
-        );
-        first = false;
+    if let Some(e) = ui(w, cx).error.clone() {
+        page = page.block(dilla_desktop_ui::a11y::paragraph(
+            e.clone(),
+            line(e, text::UI, root_line_height(text::UI), color::DANGER),
+        ));
     }
-    // Right under the title, a paragraph is `h2 + p`: 4px.
-    let p_gap = px(if first { 4.0 } else { PANEL_GAP });
-    let error = ui(w, cx).error.clone();
-    if error.is_none() && list.is_empty() {
-        // `.d-settings-frame__body > section > p`: `--text-ui` in `--fg-2`; app.css's later `.dw-settings-section p {
-        // margin: 0 }` (the same specificity) takes the frame's 14px between siblings away.
-        root = root.child(div().mt(p_gap).child(line(
-            t("admin.bot.selfRoles.empty").to_owned(),
-            text::UI,
-            line_height(text::UI, NORMAL_LINE),
-            color::FG_2,
-        )));
-    }
-    if let Some(e) = error {
-        root = root.child(div().mt(p_gap).child(body_line(e, color::DANGER)));
-    }
-    root.into_any_element()
+    page.into_div().id("settings-self-roles").into_any_element()
 }
 
-/// The "Publish a role panel" form.
-fn panel_form(
+/// The Role panel group: a reaction per offered role, the Bot channel, and Post role panel.
+fn panel_group(
     w: WindowId,
     ctx: &SlotCx,
     community: CommunityId,
@@ -362,22 +437,9 @@ fn panel_form(
     let state = &ctx.state;
     let enabled = panel_enabled(state, community);
     let channels = panel_channels(state, community);
-    let width = 720.0;
-    let mut form = div().flex().flex_col().child(
-        line(
-            t("admin.bot.rolePanel.title").to_owned(),
-            px(f32::from(text::BASE) * H3_EM),
-            line_height(px(f32::from(text::BASE) * H3_EM), NORMAL_LINE),
-            color::FG,
-        )
-        .weight(font::WEIGHT_DISPLAY),
-    );
-    form = form.child(body_paragraph(t("admin.bot.rolePanel.help"), width));
     let locked = !enabled || ui(w, cx).pending.is_some();
-    // The emoji rows and the channel row are one group of settings rows.
-    let rows_n = list.len() + 1;
-    let mut group = div().flex().flex_col().mt(px(PANEL_GAP));
-    for (i, role) in list.iter().enumerate() {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for role in list {
         let input = ui(w, cx).emojis.get(&role.id).cloned();
         let input = match input {
             Some(i) => i,
@@ -387,23 +449,29 @@ fn panel_form(
                 i
             }
         };
-        let label = format!("{} {}", t("admin.bot.rolePanel.emoji"), role.name);
-        group = group.child(
+        rows.push(
             SettingsRow::new(
                 SharedString::from(format!("panel-emoji-{}", hex(&role.id))),
-                label,
+                role.name.clone(),
             )
-            .position(GroupPosition::of(i, rows_n))
+            .hint(t("settingsRedesign.selfRoles.reaction"))
             .child(
-                div().w(px(EMOJI_FIELD_W)).child(
-                    Input::new(&input)
-                        .aria_label(tf(
-                            "botCommand.rolepanel.emojiFor",
-                            &[("role", role.name.as_str())],
-                        ))
-                        .disabled(locked),
-                ),
-            ),
+                div()
+                    .debug_selector({
+                        let selector = format!("self-roles-reaction-{}", hex(&role.id));
+                        move || selector.clone()
+                    })
+                    .w(settings::SMALL_FIELD_W)
+                    .child(
+                        Input::new(&input)
+                            .aria_label(tf(
+                                "botCommand.rolepanel.emojiFor",
+                                &[("role", role.name.as_str())],
+                            ))
+                            .disabled(locked),
+                    ),
+            )
+            .into_any_element(),
         );
     }
     let chosen = ui(w, cx)
@@ -421,23 +489,24 @@ fn panel_form(
         .collect();
     let picked = chosen.map(|c| c.hex()).unwrap_or_default();
     let ids: Vec<ChannelId> = channels.iter().map(|(id, _)| *id).collect();
-    group = group.child(
-        SettingsRow::new("panel-channel", t("admin.bot.rolePanel.channel"))
-            .position(GroupPosition::of(list.len(), rows_n))
+    rows.push(
+        SettingsRow::new("panel-channel", t("settingsRedesign.selfRoles.channel"))
+            .hint(t("settingsRedesign.selfRoles.channelHint"))
             .child(
                 Select::new(
                     "panel-channel-select",
-                    t("admin.bot.rolePanel.channel"),
+                    t("settingsRedesign.selfRoles.channel"),
                     &pairs,
                     picked,
                 )
-                .bare()
+                .settings(settings::SELECT_W_CHANNEL)
                 .disabled(locked)
                 .on_change(move |v, _w, cx| {
                     ui(w, cx).channel = ids.iter().copied().find(|c| c.hex() == v);
                     cx.refresh_windows();
                 }),
-            ),
+            )
+            .into_any_element(),
     );
     let (busy, pending, notice) = {
         let u = ui(w, cx);
@@ -447,6 +516,7 @@ fn panel_form(
     let roles: Vec<(RoleId, String)> = list.iter().map(|r| (r.id, r.name.clone())).collect();
     let button = if pending.as_ref().is_some_and(|p| p.uncertain) {
         Button::new("panel-retry", t("admin.bot.rolePanel.retry"))
+            .size(ButtonSize::SettingsRow)
             .disabled(busy)
             .on_click(move |_, _w, cx| publish(w, community, client.clone(), &roles, true, cx))
     } else {
@@ -455,38 +525,38 @@ fn panel_form(
             if busy {
                 t("admin.bot.rolePanel.publishing")
             } else {
-                t("admin.bot.rolePanel.publish")
+                t("settingsRedesign.selfRoles.post")
             },
         )
+        .size(ButtonSize::SettingsRow)
+        .variant(ButtonVariant::Accent)
         .disabled(!enabled || pending.is_some() || busy)
         .on_click(move |_, _w, cx| publish(w, community, client.clone(), &roles, false, cx))
     };
-    form = form.child(group).child(
-        div()
-            .flex()
-            .mt(px(PANEL_GAP))
-            .child(crate::tracked_box("panel-publish", button)),
-    );
-    // The setup caveat is one note line under the form, the first that applies (a panel needs the Bot before a channel).
+    // The setup caveat is the action row's hint, the first that applies (a panel needs the Bot before a channel); a
+    // publication's progress takes its place.
     let caveat = if !enabled {
-        Some(t("admin.bot.rolePanel.requiresBot"))
+        Some(t("admin.bot.rolePanel.requiresBot").to_owned())
     } else if channels.is_empty() {
-        Some(t("admin.bot.rolePanel.noChannels"))
+        Some(t("admin.bot.rolePanel.noChannels").to_owned())
     } else {
         None
     };
-    if let Some(note) = caveat {
-        form = form.child(div().mt(px(PANEL_GAP)).child(line(
-            note.to_owned(),
-            text::UI,
-            line_height(text::UI, NORMAL_LINE),
-            color::FG_2,
-        )));
+    let mut post = SettingsRow::new("panel-post", t("settingsRedesign.selfRoles.post"))
+        .layout(Layout::ActionOnly)
+        .child(crate::tracked_box("panel-publish", button));
+    if let Some(hint) = notice.or(caveat) {
+        post = post.hint(hint);
     }
-    if let Some(n) = notice {
-        form = form.child(div().mt(px(PANEL_GAP)).child(body_line(n, color::FG_2)));
-    }
-    form.into_any_element()
+    rows.push(post.into_any_element());
+    SettingsGroup::new(
+        "self-roles-panel",
+        t("settingsRedesign.selfRoles.group.panel"),
+    )
+    .note(t("settingsRedesign.selfRoles.panelNote"))
+    .card(rows)
+    .footnote(t("settingsRedesign.selfRoles.reactionHint"))
+    .into_any_element()
 }
 
 /// SelfRolesSection.tsx `publishPanel`: the roles with an emoji, into the chosen channel; a Retry resends the pending
@@ -499,7 +569,6 @@ fn publish(
     retry: bool,
     cx: &mut App,
 ) {
-    let Some(client) = client else { return };
     if ui(w, cx).busy || (ui(w, cx).pending.is_some() && !retry) {
         return;
     }
@@ -536,6 +605,8 @@ fn publish(
             }
         }
     };
+    // What is missing is said before anything goes; without a client nothing goes.
+    let Some(client) = client else { return };
     {
         let u = ui(w, cx);
         u.busy = true;

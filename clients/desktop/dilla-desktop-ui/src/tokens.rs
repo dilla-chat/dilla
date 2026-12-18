@@ -451,6 +451,8 @@ pub mod settings {
     pub const SELECT_W: Pixels = px(160.0);
     /// The 170 wide select of METRICS.md's widths (a channel or a role: Welcome channel, Join role).
     pub const SELECT_W_CHANNEL: Pixels = px(170.0);
+    /// A small field: the role panel's reaction (Task 19).
+    pub const SMALL_FIELD_W: Pixels = px(72.0);
     /// A section's own search field (Members, Bans): 260 wide, its count 12 to the right.
     pub const SEARCH_W: Pixels = px(260.0);
     /// METRICS.md §6, the Roles accordions: 8 between them, a 48px header padded 0 / 16 with 10 between its parts, a

@@ -1095,20 +1095,19 @@ parity! {
     parity_server_settings_moderation_log_b => "server-settings/moderation-log-b", "settings redesign: golden re-shot in Task 22";
 }
 
-/// Task 18 (Decision D19): server settings -> Self roles is drawn with the design system's `CheckList`s and `Select`,
-/// not the browser's `<fieldset>`: the approve box is a check list of one 32px row per role under a label line (the
-/// 10px micro label at 1.5 plus its 6px gap), and no fieldset is drawn. (The rows themselves carry no automation id: the
-/// list's height is the label line plus its rows.)
+/// Server settings -> Self-service roles (settings redesign Task 19, superseding Task 18's check lists): the roles
+/// members can give themselves are a card of switch rows, one per approvable role, named by the role; no fieldset is
+/// drawn.
 #[test]
-fn self_roles_draw_checklists() {
+fn self_roles_draw_switch_rows() {
     let mut app = Driver::launch_fixture(&fixture_path("server-settings/self-roles"), None, &[]);
-    let list = app.wait_for("self-roles-approve", Duration::from_secs(60));
-    // The fixture's one approvable role is `crew`.
-    let label_line = 10.0 * 1.5 + 6.0;
+    let group = app.wait_for("self-roles-approve", Duration::from_secs(60));
+    assert!(group.height > 0.0, "the offer group is drawn");
+    // The fixture's one approvable role is `crew`: a switch of its own.
+    let tree = app.a11y_tree();
     assert!(
-        (list.height - (label_line + 32.0)).abs() < 0.01,
-        "a label line and one 32px row, got {}",
-        list.height
+        tree.by_role("Switch").any(|n| n.name() == Some("crew")),
+        "a switch for crew"
     );
     assert!(
         app.element("self-roles-fieldset").is_none(),

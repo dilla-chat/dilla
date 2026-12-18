@@ -13,7 +13,7 @@ pub mod keys;
 pub mod modlog;
 mod pages;
 pub mod roles;
-mod self_roles;
+pub mod self_roles;
 
 use std::cell::Cell;
 use std::collections::HashSet;
