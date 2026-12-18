@@ -770,6 +770,34 @@ fn the_role_dot_is_before_the_name(cx: &mut TestAppContext) {
     }
 }
 
+/// Design server-06: the switches of Your roles and Roles members can give themselves end on the same edge as the
+/// reaction field (the switch's 4px target padding hangs outside the row, as every settings switch's does).
+#[gpui::test]
+fn the_switches_end_on_the_reaction_fields_edge(cx: &mut TestAppContext) {
+    let vcx = open(cx, with_panel());
+    let field = vcx
+        .debug_bounds(Box::leak(
+            format!("settings-row-panel-emoji-{}-control", hex(&CREW)).into_boxed_str(),
+        ))
+        .expect("the reaction row's control");
+    let edge = f32::from(field.origin.x + field.size.width);
+    let tree = tree_now(vcx);
+    let switches: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Switch" && n.label.as_deref() == Some("Crew"))
+        .collect();
+    assert_eq!(switches.len(), 2, "Crew in both lists");
+    for s in switches {
+        let [x, _, w, _] = s.bounds.expect("bounds");
+        let track_right = (x + w) as f32 - 4.0;
+        assert!(
+            (track_right - edge).abs() < 0.5,
+            "the track ends at {track_right}, the field at {edge}"
+        );
+    }
+}
+
 #[gpui::test]
 fn self_roles_a11y_lint_clean(cx: &mut TestAppContext) {
     let vcx = open(cx, midgard(true, true));

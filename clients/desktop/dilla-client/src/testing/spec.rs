@@ -67,7 +67,7 @@ pub struct SettingsStateSpec {
     /// Every write of the Voice & audio section is refused, as a device's prefs that cannot be written are (the sheet's
     /// "A change that did not save" cell: a step then changes a row, which snaps back and offers Try again).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub refuse_writes: bool,
+    pub refuse_voice_writes: bool,
 }
 
 /// A settings read a fixture can hold open.
@@ -1397,11 +1397,13 @@ mod tests {
                 1,
             )
         };
-        let f = ScreenFixture::parse(&with(r#"{"loading": ["devices"], "refuseWrites": true}"#))
-            .unwrap();
+        let f = ScreenFixture::parse(&with(
+            r#"{"loading": ["devices"], "refuseVoiceWrites": true}"#,
+        ))
+        .unwrap();
         let s = f.settings.clone().expect("a settings state");
         assert_eq!(s.loading, [SettingsRead::Devices]);
-        assert!(s.refuse_writes);
+        assert!(s.refuse_voice_writes);
         let back: ScreenFixture =
             serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
         assert_eq!(back, f, "round-trips");

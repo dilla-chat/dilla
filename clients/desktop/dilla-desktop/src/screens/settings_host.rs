@@ -302,8 +302,10 @@ pub fn audience_switch(
     .on_change(on_change)
 }
 
-/// The gap between the call bar's line and its button.
-const CALL_BAR_GAP: f32 = 12.0;
+/// The gap between the call bar's dot, its line and its button (states.html `.callbar`: gap 10).
+const CALL_BAR_GAP: f32 = 10.0;
+/// The call bar's `--ok` dot (`.callbar i`: 7 x 7, round).
+const CALL_BAR_DOT: f32 = 7.0;
 
 /// The return-to-call bar's content while this device is in a call ("In a call in {channel}", Return to call); `None`
 /// out of one. `on_return` is the host's `Dest::Call` request.
@@ -327,6 +329,15 @@ pub fn call_bar(
             .w_full()
             .child(
                 div()
+                    .debug_selector(|| "settings-call-dot".into())
+                    .flex_none()
+                    .size(px(CALL_BAR_DOT))
+                    .rounded_full()
+                    .bg(color::OK),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "settings-call-text".into())
                     .flex_1()
                     .min_w_0()
                     .child(line(said, text::UI, root_line_height(text::UI), color::FG).ellipsis()),

@@ -1255,6 +1255,25 @@ fn lets_check_does_nothing_while_in_a_call(cx: &mut gpui::TestAppContext) {
     section.update(cx, |s, _| s.stop_test());
 }
 
+/// A call that starts while the microphone test runs takes the microphone: the test stops and releases the devices.
+#[gpui::test]
+fn a_call_starting_mid_test_stops_the_test(cx: &mut gpui::TestAppContext) {
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    section.update(cx, |s, cx| s.toggle_test(cx));
+    assert!(section.read_with(cx, |s, _| s.local.test.testing));
+    section.update(cx, |s, cx| {
+        s.in_call = |_| true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        !section.read_with(cx, |s, _| s.local.test.testing),
+        "the call stopped the test"
+    );
+}
+
 /// R19 fix 3: leaving the section mid-test releases the microphone and the speaker.
 #[gpui::test]
 fn leaving_the_section_mid_test_releases_the_devices(cx: &mut gpui::TestAppContext) {

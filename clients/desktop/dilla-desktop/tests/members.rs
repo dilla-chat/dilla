@@ -1131,6 +1131,21 @@ fn the_self_roles_fixtures_approve_roles_for_the_panel() {
         let c = f.state.communities[0].id;
         let approved = f.state.roles.self_roles.get(&c).map_or(0, Vec::len);
         assert!(approved >= 1, "{name}: {approved} approved");
+        // SelfRolesSection.tsx `panelEnabled`: a ready installation (state 3) with the Roles capability (4), and a Bot
+        // channel to post the panel in.
+        let bot = f.state.bot_admin.installation.get(&c);
+        assert!(
+            bot.is_some_and(|i| i.state == 3 && i.capabilities & 4 != 0),
+            "{name}: a ready Bot with Roles"
+        );
+        let channels = f
+            .state
+            .bot
+            .catalogs
+            .get(&c)
+            .and_then(|k| k.bot_channels.clone())
+            .unwrap_or_default();
+        assert!(!channels.is_empty(), "{name}: a Bot channel");
     }
 }
 

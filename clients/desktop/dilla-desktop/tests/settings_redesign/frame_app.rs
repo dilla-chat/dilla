@@ -1107,6 +1107,20 @@ fn return_to_call_bar_routes_to_the_call(cx: &mut TestAppContext) {
     };
     let (_host, vcx, routes) = lone_user_host(cx, UserSection::Voice, state.clone(), None);
     assert!(vcx.debug_bounds("settings-call-bar").is_some());
+    // states.html `.callbar i`: a 7 x 7 `--ok` dot, 10 before the line.
+    let dot = vcx
+        .debug_bounds("settings-call-dot")
+        .expect("the bar's dot");
+    let text = vcx
+        .debug_bounds("settings-call-text")
+        .expect("the bar's line");
+    assert!(
+        (f32::from(dot.size.width) - 7.0).abs() < 0.5
+            && (f32::from(dot.size.height) - 7.0).abs() < 0.5,
+        "7 x 7: {dot:?}"
+    );
+    let gap = f32::from(text.origin.x) - f32::from(dot.origin.x + dot.size.width);
+    assert!((gap - 10.0).abs() < 0.5, "10 before the line: {gap}");
     click_selector(vcx, "settings-return-call");
     assert_eq!(routes.borrow().last(), Some(&call));
 

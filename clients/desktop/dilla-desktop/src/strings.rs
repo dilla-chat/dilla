@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2896] = [
+pub static STRINGS: [(&str, &str); 2897] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2136,6 +2136,7 @@ pub static STRINGS: [(&str, &str); 2896] = [
     ("settingsRedesign.roles.collapseAll", "Collapse all"),
     ("settingsRedesign.roles.colourHint", "Shown on names and in the member list"),
     ("settingsRedesign.roles.delete", "Delete role"),
+    ("settingsRedesign.roles.deleteNamed", "Delete {name}"),
     ("settingsRedesign.roles.expandAll", "Expand all"),
     ("settingsRedesign.roles.group.display", "Name and display"),
     ("settingsRedesign.roles.group.general", "General"),

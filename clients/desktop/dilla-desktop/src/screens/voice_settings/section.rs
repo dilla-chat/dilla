@@ -679,8 +679,12 @@ impl Render for VoiceSection {
         let me: Entity<Self> = cx.entity();
         let v = self.local.values.clone();
         let devices = self.local.devices.clone();
-        let test = self.local.test.clone();
         let in_call = self.in_call();
+        // A call that starts mid-test takes the microphone: the test stops and releases the devices.
+        if in_call && self.local.test.testing {
+            self.stop_test();
+        }
+        let test = self.local.test.clone();
         let handles = self.handles.clone();
         let wid = window.window_handle().window_id();
         let statuses: HashMap<&'static str, RowStatus> = ROWS

@@ -237,6 +237,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.roles.moveUpNamed='Move {name} up'`
 - `settingsRedesign.roles.moveDownNamed='Move {name} down'`
 - `settingsRedesign.roles.delete='Delete role'`
+- `settingsRedesign.roles.deleteNamed='Delete {name}'` (the Delete role button's accessible name)
 - `settingsRedesign.roles.colourHint='Shown on names and in the member list'`
 - `settingsRedesign.roles.shownSeparately='shown separately'`
 - `settingsRedesign.selfRoles.intro='Roles members can give themselves.'`

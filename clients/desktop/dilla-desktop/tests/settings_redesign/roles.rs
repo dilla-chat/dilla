@@ -358,7 +358,7 @@ fn move_and_delete_reachable_by_keyboard(cx: &mut TestAppContext) {
     );
     press(vcx, "enter");
     assert_eq!(calls.borrow().len(), 2, "the next press goes");
-    let delete = t("settingsRedesign.roles.delete").to_owned();
+    let delete = tf("settingsRedesign.roles.deleteNamed", &[("name", "Deck")]);
     tab_to(vcx, &delete);
     press(vcx, "enter");
     redraw(vcx);
@@ -464,8 +464,15 @@ fn the_colour_row_is_inline_with_its_hint_and_a_no_colour_swatch(cx: &mut TestAp
             "22 x 22: {b:?}"
         );
     }
-    assert!(tree.has("Button", t("settingsRedesign.roles.delete")));
-    assert!(!tree.has("Button", "Delete Crew"), "not named for the role");
+    // The button reads "Delete role"; a screen reader hears which role it deletes.
+    assert!(
+        tree.has(
+            "Button",
+            &tf("settingsRedesign.roles.deleteNamed", &[("name", "Crew")])
+        ),
+        "named for the role"
+    );
+    assert_eq!(t("settingsRedesign.roles.delete"), "Delete role");
 
     // No colour clears it.
     let w = window_of(vcx);
@@ -503,7 +510,10 @@ fn move_buttons_follow_rank_and_authority(cx: &mut TestAppContext) {
     let (_view, vcx) = open(cx);
     assert!(disabled(vcx, &up("Crew")), "the top role");
     assert!(!disabled(vcx, &down("Crew")));
-    assert!(says(&tree_now(vcx), t("settingsRedesign.roles.delete")));
+    assert!(says(
+        &tree_now(vcx),
+        &tf("settingsRedesign.roles.deleteNamed", &[("name", "Crew")])
+    ));
     click_node(vcx, "Button", "Deck, 1");
     redraw(vcx);
     assert!(!disabled(vcx, &up("Deck")));

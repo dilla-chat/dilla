@@ -32,7 +32,7 @@ use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
 use dilla_desktop_ui::components::settings::states::{EmptyCard, SAVED_SHOWN, Skeleton};
 use dilla_desktop_ui::components::text_field::SmallField;
-use dilla_desktop_ui::components::toggle::Toggle;
+use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, settings, text};
 
@@ -395,6 +395,8 @@ fn role_row(
                 on,
             )
             .disabled(disabled)
+            // A row switch: its target padding hangs outside the row, so the track ends on the row's edge (server-06).
+            .fit(Fit::Row)
             // The same role is in both lists: its group tells the two switches apart.
             .description(group)
             .on_change(on_change),

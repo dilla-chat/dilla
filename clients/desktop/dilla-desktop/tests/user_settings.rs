@@ -1067,13 +1067,18 @@ fn the_state_fixtures_hold_their_states() {
         "the list is unread"
     );
     assert!(!loading.state.profile.devices_loaded);
+    // The app always knows its own device, so This device (and its Sign out) is drawn above the loading card.
+    assert!(
+        loading.state.account.device_id.is_some(),
+        "this device is known while the list loads"
+    );
     let failed = load("save-failed");
     assert!(
         failed
             .spec
             .settings
             .as_ref()
-            .is_some_and(|s| s.refuse_writes)
+            .is_some_and(|s| s.refuse_voice_writes)
     );
     assert!(failed.route == dilla_desktop::router::Route::Settings(Some(UserSection::Voice)));
     let call = load("in-call");
@@ -1098,7 +1103,16 @@ fn the_state_fixtures_hold_their_states() {
 /// the section: Sign out is always reachable).
 #[test]
 fn native_user_settings_devices_loading() {
-    redesign_native("devices-loading", "user-settings-devices-loading", |_| {});
+    redesign_native("devices-loading", "user-settings-devices-loading", |app| {
+        let tree = app.a11y_tree();
+        let sign_out = dilla_desktop::strings::t("workspace.signOut");
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|n| n.role == "Button" && n.name() == Some(sign_out)),
+            "this device's Sign out is drawn above the loading card"
+        );
+    });
 }
 
 /// A change that did not save (`shots/states.png`, the "A change that did not save" cell). The sheet's row is Link

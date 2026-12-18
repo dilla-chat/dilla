@@ -3,8 +3,8 @@
 //!
 //! - `loading: ["devices"]`: the device list has not been read yet, and its read never answers, so You › Devices & sync
 //!   draws its loading card (the sheet's "Loading" cell).
-//! - `refuseWrites`: the Voice & audio section refuses every write (its `refuse_writes` seam), so the change a step makes
-//!   snaps back with "Couldn't save that." and Try again (the sheet's "A change that did not save" cell).
+//! - `refuseVoiceWrites`: the Voice & audio section refuses every write (its `refuse_writes` seam), so the change a step
+//!   makes snaps back with "Couldn't save that." and Try again (the sheet's "A change that did not save" cell).
 //!
 //! The in-call bar needs nothing here: a world whose call holds the viewer draws it (`world.calls`).
 
@@ -16,9 +16,13 @@ fn holds(settings: Option<&SettingsStateSpec>, read: SettingsRead) -> bool {
     settings.is_some_and(|s| s.loading.contains(&read))
 }
 
-/// Maps the facet into `state`: a read held open leaves what it reads unknown.
+/// Maps the facet into `state`: a read held open leaves what it reads unknown. The app always knows its own device, so
+/// while the list loads this device's id stays (its row and Sign out are drawn above the loading card).
 pub(super) fn apply(fixture: &ScreenFixture, state: &mut AppState) {
     if holds(fixture.settings.as_ref(), SettingsRead::Devices) {
+        if let Some(own) = state.profile.devices.iter().find(|d| d.own) {
+            state.account.device_id = Some(own.id);
+        }
         state.profile.devices.clear();
         state.profile.devices_loaded = false;
     }
@@ -37,7 +41,7 @@ pub fn hold(settings: &SettingsStateSpec, window: gpui::WindowId, cx: &mut gpui:
             cx,
         );
     }
-    if settings.refuse_writes {
+    if settings.refuse_voice_writes {
         crate::screens::voice_settings::section::refuse_writes_in(window, cx);
     }
 }

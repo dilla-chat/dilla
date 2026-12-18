@@ -1590,8 +1590,13 @@ fn editor_header(
     }
     let (id, name) = (role.id, role.name.clone());
     header = header.child(
-        // server-05b-roles-all-open.png: "Delete role", beside the role's own name in the header.
+        // server-05b-roles-all-open.png: "Delete role", beside the role's own name in the header; a screen reader hears
+        // which role it deletes.
         Button::new("role-delete", t("settingsRedesign.roles.delete"))
+            .a11y_name(tf(
+                "settingsRedesign.roles.deleteNamed",
+                &[("name", &role.name)],
+            ))
             .size(ButtonSize::SettingsRow)
             .variant(ButtonVariant::Danger)
             .disabled(!has(RoleMenu::Delete))
