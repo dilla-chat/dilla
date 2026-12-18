@@ -750,16 +750,52 @@ impl AppView {
     /// The live route `Route::Settings(section)`: the user settings host over the current screen, or, when settings
     /// already shows, a switch of its section (Task 1b). Any other route is the shell's (Task 8, who owns history).
     pub fn open_route(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_route_at(route, None, window, cx);
+    }
+
+    /// [`AppView::open_route`] at an anchor (`Route::parse_with_anchor`, ruling R6: `/settings/sync` is Devices & sync at
+    /// its Sync group): once the section shows, the anchor's row or group is brought into view and focused, and ringed
+    /// unless motion is reduced (plan 2026-12-17 Task 6, the path a search result takes).
+    pub fn open_route_at(
+        &mut self,
+        route: &Route,
+        anchor: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The section a route names, at the anchor: `dest` when the route has no anchor (or names another server, whose
+        // settings open on their own: then the anchor is asked for here, and the section it is in picks it up).
+        let at = |section: SectionId,
+                  dest: Dest,
+                  same: bool,
+                  window: &mut Window,
+                  cx: &mut gpui::App| match anchor {
+            Some(a) if same => Dest::Anchor(section, a),
+            Some(a) => {
+                crate::screens::settings_reveal::request(window.window_handle(), a, cx);
+                dest
+            }
+            None => dest,
+        };
         // A settings route while a server's settings show goes through their guard (plan 2026-12-17 Task 5): its own
         // sections switch in place, the person's own open the user settings, another server's its settings.
         if let Screen::ServerSettings { view, .. } = &self.screen {
+            let view = view.clone();
+            let here = view.read(cx).community();
             let dest = match route {
-                Route::Settings(section) => Some(Dest::Section(SectionId::User(
-                    section.unwrap_or(UserSection::Profile),
-                ))),
+                Route::Settings(section) => {
+                    let s = SectionId::User(section.unwrap_or(UserSection::Profile));
+                    Some(at(s, Dest::Section(s), true, window, cx))
+                }
                 // The route names its server: another server's section is kept (review finding 4).
                 Route::ServerSettings { community, section } => Some(match section {
-                    Some(s) => Dest::ServerSection(*community, *s),
+                    Some(s) => at(
+                        SectionId::Server(*s),
+                        Dest::ServerSection(*community, *s),
+                        *community == here,
+                        window,
+                        cx,
+                    ),
                     None => Dest::Server(*community),
                 }),
                 _ => None,
@@ -772,13 +808,24 @@ impl AppView {
         if let Route::ServerSettings { community, section } = route {
             // Over the user settings the route goes through their guard, which hands it on to the app.
             if let Screen::Settings { host, .. } = &self.screen {
+                let host = host.clone();
+                let open = host.read(cx).open_server();
                 // The route's own server, not the one the settings were opened over (review finding 4).
                 let dest = match section {
-                    Some(s) => Dest::ServerSection(*community, *s),
+                    Some(s) => at(
+                        SectionId::Server(*s),
+                        Dest::ServerSection(*community, *s),
+                        open == Some(*community),
+                        window,
+                        cx,
+                    ),
                     None => Dest::Server(*community),
                 };
                 host.update(cx, |host, cx| host.request(dest, cx));
                 return;
+            }
+            if let Some(a) = anchor {
+                crate::screens::settings_reveal::request(window.window_handle(), a, cx);
             }
             return self.show_server_settings(*community, *section, window, cx);
         }
@@ -786,11 +833,14 @@ impl AppView {
             return;
         };
         if let Screen::Settings { host, .. } = &self.screen {
-            let section = section.unwrap_or(UserSection::Profile);
-            host.update(cx, |host, cx| {
-                host.request(Dest::Section(SectionId::User(section)), cx)
-            });
+            let host = host.clone();
+            let s = SectionId::User(section.unwrap_or(UserSection::Profile));
+            let dest = at(s, Dest::Section(s), true, window, cx);
+            host.update(cx, |host, cx| host.request(dest, cx));
             return;
+        }
+        if let Some(a) = anchor {
+            crate::screens::settings_reveal::request(window.window_handle(), a, cx);
         }
         // Over the shell, the host's sections draw with the shell's view (its state and client; Task 1b's merge item).
         let ctx = self

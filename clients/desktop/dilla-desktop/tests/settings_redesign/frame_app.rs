@@ -30,7 +30,7 @@ use crate::support::{self, COMMUNITY, centre_of, click_node, tree_now};
 // ---- helpers ----
 
 /// The shell over the `shell/channel-view` fixture (Ada owns Midgard Crew), in a 1280 x 800 window.
-fn shell_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext) {
+pub(crate) fn shell_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext) {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/shell/channel-view.json");
     let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the shell fixture");
@@ -43,7 +43,7 @@ fn shell_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContex
     (app, vcx)
 }
 
-fn ctrl_comma(vcx: &mut VisualTestContext) {
+pub(crate) fn ctrl_comma(vcx: &mut VisualTestContext) {
     vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-,"
     } else {
@@ -52,7 +52,7 @@ fn ctrl_comma(vcx: &mut VisualTestContext) {
     vcx.run_until_parked();
 }
 
-fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
+pub(crate) fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
     let at = vcx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is drawn"));
@@ -60,17 +60,23 @@ fn click_selector(vcx: &mut VisualTestContext, selector: &'static str) {
     vcx.run_until_parked();
 }
 
-fn screen(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> &'static str {
+pub(crate) fn screen(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> &'static str {
     app.read_with(vcx, |a, _| a.screen_name())
 }
 
-fn user_host(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> Entity<UserSettingsHost> {
+pub(crate) fn user_host(
+    app: &Entity<AppView>,
+    vcx: &mut VisualTestContext,
+) -> Entity<UserSettingsHost> {
     app.read_with(vcx, |a, _| a.settings_host())
         .expect("the user settings show")
         .0
 }
 
-fn server_view(app: &Entity<AppView>, vcx: &mut VisualTestContext) -> Entity<ServerSettingsView> {
+pub(crate) fn server_view(
+    app: &Entity<AppView>,
+    vcx: &mut VisualTestContext,
+) -> Entity<ServerSettingsView> {
     app.read_with(vcx, |a, _| a.server_settings())
         .expect("a server's settings show")
         .0
@@ -100,7 +106,7 @@ fn click_tab(vcx: &mut VisualTestContext, name: &str) {
 }
 
 /// The names of the links in the settings nav, in order.
-fn nav_links(vcx: &mut VisualTestContext) -> Vec<String> {
+pub(crate) fn nav_links(vcx: &mut VisualTestContext) -> Vec<String> {
     let tree = tree_now(vcx);
     let nav = tree
         .find("Navigation", t("settings.nav.label"))
@@ -117,14 +123,14 @@ fn nav_links(vcx: &mut VisualTestContext) -> Vec<String> {
     out
 }
 
-fn focused(vcx: &mut VisualTestContext) -> Option<(String, String)> {
+pub(crate) fn focused(vcx: &mut VisualTestContext) -> Option<(String, String)> {
     let tree = tree_now(vcx);
     tree.focused()
         .map(|n| (n.role.clone(), n.name().unwrap_or_default().to_owned()))
 }
 
 /// The text field named `label` (a single- or multi-line input).
-fn field_centre(vcx: &mut VisualTestContext, label: &str) -> (f32, f32) {
+pub(crate) fn field_centre(vcx: &mut VisualTestContext, label: &str) -> (f32, f32) {
     let tree = tree_now(vcx);
     let node = tree
         .nodes
@@ -145,7 +151,7 @@ fn field_centre(vcx: &mut VisualTestContext, label: &str) -> (f32, f32) {
 }
 
 /// Types `text` at the end of the field named `label` (clicked first, so it has the focus).
-fn type_into(vcx: &mut VisualTestContext, label: &str, text: &str) {
+pub(crate) fn type_into(vcx: &mut VisualTestContext, label: &str, text: &str) {
     let (x, y) = field_centre(vcx, label);
     vcx.simulate_click(
         gpui::point(gpui::px(x), gpui::px(y)),
@@ -157,7 +163,7 @@ fn type_into(vcx: &mut VisualTestContext, label: &str, text: &str) {
     vcx.run_until_parked();
 }
 
-fn press(vcx: &mut VisualTestContext, key: &'static str) {
+pub(crate) fn press(vcx: &mut VisualTestContext, key: &'static str) {
     vcx.simulate_keystrokes(key);
     vcx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse(key).expect("a key"),
@@ -187,7 +193,7 @@ const DIRTY: Flags = Flags {
     offer_save: false,
 };
 
-fn attach(ws: &SettingsWorkspace, lands: bool) -> Rc<RefCell<usize>> {
+pub(crate) fn attach(ws: &SettingsWorkspace, lands: bool) -> Rc<RefCell<usize>> {
     let resets = Rc::new(RefCell::new(0));
     ws.borrow_mut().attach(Box::new(Draft {
         resets: resets.clone(),
@@ -198,7 +204,7 @@ fn attach(ws: &SettingsWorkspace, lands: bool) -> Rc<RefCell<usize>> {
 }
 
 /// The user settings host over `state`, alone in a window, with the routes it asks for.
-fn lone_user_host(
+pub(crate) fn lone_user_host(
     cx: &mut TestAppContext,
     section: UserSection,
     state: AppState,
@@ -234,7 +240,7 @@ fn lone_user_host(
 }
 
 /// One server's settings over `state`, alone in a window, with what they ask of the app.
-fn lone_server_view(
+pub(crate) fn lone_server_view(
     cx: &mut TestAppContext,
     community: CommunityId,
     section: Option<ServerSection>,
@@ -274,7 +280,7 @@ fn lone_server_view(
 }
 
 /// A server owned by someone else, where the viewer holds `access`.
-fn server_with(access: CommunityAccess) -> AppState {
+pub(crate) fn server_with(access: CommunityAccess) -> AppState {
     let mut s = AppState::default();
     s.account.user_id = Some(UserId([9; 16]));
     s.account.username = "viewer".into();
@@ -297,7 +303,7 @@ fn announced(vcx: &mut VisualTestContext) -> (Option<u64>, Option<String>) {
     })
 }
 
-fn redraw(vcx: &mut VisualTestContext) {
+pub(crate) fn redraw(vcx: &mut VisualTestContext) {
     vcx.update(|window, _| window.refresh());
     vcx.run_until_parked();
 }
@@ -419,22 +425,33 @@ fn no_server_open_shows_you_only(cx: &mut TestAppContext) {
 
 // ---- the draft guard (review focus 1) ----
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Way {
     NavItem,
     CloseButton,
     Escape,
     Switch,
     Route,
+    /// Task 6: Enter in the search field, on the first result.
+    SearchResult,
 }
 
-const WAYS: [Way; 5] = [
+const WAYS: [Way; 6] = [
     Way::NavItem,
     Way::CloseButton,
     Way::Escape,
     Way::Switch,
     Way::Route,
+    Way::SearchResult,
 ];
+
+/// Task 6: the query whose first result is the way's destination (Devices & sync, Channels).
+fn search_query(host: Host) -> &'static str {
+    match host {
+        Host::You => "sync",
+        Host::Server => "channels",
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Host {
@@ -496,6 +513,7 @@ fn take_way(app: &Entity<AppView>, vcx: &mut VisualTestContext, host: Host, way:
             app.update_in(vcx, |a, window, cx| a.open_route(&route, window, cx));
             vcx.run_until_parked();
         }
+        Way::SearchResult => press(vcx, "enter"),
     }
 }
 
@@ -533,6 +551,14 @@ fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
                 Some(field.to_owned()),
                 "{host:?}: the field has the focus"
             );
+            if way == Way::SearchResult {
+                // The person types in the search field: that is where they are when Enter opens the first result.
+                type_into(
+                    vcx,
+                    t("settingsRedesign.search.placeholder"),
+                    search_query(host),
+                );
+            }
             let before = focused(vcx);
 
             take_way(&app, vcx, host, way);
@@ -579,6 +605,100 @@ fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+/// Review focus 1 (Task 6): a link inside a section (Music's "Set up the Bot", which opens Bot) is a way out like the
+/// nav's: with a draft it asks first, Keep editing hands the focus back to where the person was, Discard goes.
+#[gpui::test]
+fn an_in_body_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
+    let (view, vcx, _) = lone_server_view(
+        cx,
+        COMMUNITY,
+        Some(ServerSection::Music),
+        server_with(CommunityAccess {
+            loaded: true,
+            manage_community: true,
+            ..CommunityAccess::default()
+        }),
+    );
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    attach(&ws, true);
+    redraw(vcx);
+    // The person was in the search field.
+    let (x, y) = field_centre(vcx, t("settingsRedesign.search.placeholder"));
+    vcx.simulate_click(
+        gpui::point(gpui::px(x), gpui::px(y)),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    let before = focused(vcx);
+    assert_eq!(
+        before.as_ref().map(|f| f.1.as_str()),
+        Some(t("settingsRedesign.search.placeholder"))
+    );
+    click_selector(vcx, "music-open-bot");
+    assert!(ws.borrow().prompt().is_some(), "the link asks first");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Music)
+    );
+    click_node(vcx, "Button", "Keep editing");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Music)
+    );
+    assert!(
+        ws.borrow().flags().is_some_and(|f| f.dirty),
+        "the draft stays"
+    );
+    assert_eq!(focused(vcx), before, "the focus is back where it was");
+    click_selector(vcx, "music-open-bot");
+    click_node(vcx, "Button", "Discard changes");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Bot)
+    );
+}
+
+/// Review focus 4 (Task 6): settings opened with no section (the server menu) stay on the section they showed when a
+/// later grant would order an earlier one first: the view does not move, and its draft stays.
+#[gpui::test]
+fn a_grant_never_moves_settings_opened_without_a_section(cx: &mut TestAppContext) {
+    let manage_roles = CommunityAccess {
+        loaded: true,
+        manage_roles: true,
+        ..CommunityAccess::default()
+    };
+    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, None, server_with(manage_roles.clone()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Members),
+        "Members is the first section this access allows (Roles is in its nav too)"
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.requested()),
+        Some(ServerSection::Members),
+        "the shown section is pinned as the one asked for"
+    );
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    attach(&ws, true);
+    // Manage server is granted: Overview would now come first.
+    let granted = server_with(CommunityAccess {
+        manage_community: true,
+        ..manage_roles
+    });
+    view.update(vcx, |v, cx| v.set_state(Arc::new(granted), cx));
+    redraw(vcx);
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.active()),
+        Some(ServerSection::Members),
+        "the view stays on the shown section"
+    );
+    assert!(
+        ws.borrow().flags().is_some_and(|f| f.dirty),
+        "with its draft"
+    );
+    assert!(ws.borrow().prompt().is_none());
 }
 
 // ---- the draft bar ----

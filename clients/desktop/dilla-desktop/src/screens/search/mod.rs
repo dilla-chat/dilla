@@ -18,6 +18,8 @@ pub mod keys;
 mod providers;
 pub mod settings_index;
 
+pub use providers::settings_access;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 

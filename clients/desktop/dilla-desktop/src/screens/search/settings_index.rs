@@ -1,11 +1,10 @@
-//! The settings the palette finds (`packages/web/src/settings/registry.ts`: `SETTINGS_REGISTRY` and `searchSettings`):
-//! static metadata only, so a search never indexes a value of the configuration, the account or a member. Each entry names
-//! its section, its group and the words that find it; a section may carry anchors (rows inside it).
-
-use dilla_client::state::{AppState, CommunityId};
+//! The settings the palette and the settings frame find (`packages/web/src/settings/registry.ts`: `SETTINGS_REGISTRY` and
+//! `searchSettings`): static metadata only, so a search never indexes a value of the configuration, the account or a
+//! member (review focus 2: this file reads no app state, preference or client). Each entry names its section, its group
+//! and the words that find it; a section may carry anchors (rows inside it).
 
 use crate::router::{ServerSection, UserSection};
-use crate::strings::t;
+use crate::strings::{t, tf};
 
 /// Which section a result opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,7 +14,8 @@ pub enum Section {
 }
 
 /// What the viewer may do in a server (`SettingsAccess`): the advisory gate on which server sections are listed. The
-/// instance checks every operation itself.
+/// instance checks every operation itself. The app reads it from its state (`search::settings_access`); this index never
+/// does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Access {
     pub loaded: bool,
@@ -25,24 +25,6 @@ pub struct Access {
     pub create_invite: bool,
     pub ban_members: bool,
     pub view_audit_log: bool,
-}
-
-impl Access {
-    /// The viewer's access in `community` (Shell.tsx: the server results are listed only once `access.loaded`): the one
-    /// access slice as the server settings read it (`server_admin::access_in`), which the shell reads when a community is
-    /// selected. Until that read lands nothing is loaded, so no server section is listed; there is no owner stand-in.
-    pub fn of(state: &AppState, community: CommunityId) -> Self {
-        let a = dilla_client::state::server_admin::access_in(state, community);
-        Self {
-            loaded: a.loaded,
-            manage_community: a.manage_community,
-            manage_channels: a.manage_channels,
-            manage_roles: a.manage_roles,
-            create_invite: a.create_invite,
-            ban_members: a.ban_members,
-            view_audit_log: a.view_audit_log,
-        }
-    }
 }
 
 /// `SettingsAccess` keys a server section may need.
@@ -248,7 +230,7 @@ static REGISTRY: &[Entry] = &[
     ),
     user(
         UserSection::Voice,
-        "workspace.voice",
+        "settingsRedesign.nav.voiceAudio",
         &[
             "microphone",
             "input",
@@ -260,18 +242,26 @@ static REGISTRY: &[Entry] = &[
             "noise",
             "test",
         ],
-        &[anchor(
-            "voice-test",
-            "signalSettings.voice.testStart",
-            &[
-                "microphone",
-                "input",
-                "test",
-                "sensitivity",
-                "threshold",
-                "volume",
-            ],
-        )],
+        &[
+            anchor(
+                "voice-test",
+                "signalSettings.voice.testStart",
+                &[
+                    "microphone",
+                    "input",
+                    "test",
+                    "sensitivity",
+                    "threshold",
+                    "volume",
+                ],
+            ),
+            // Design §5's anchor table (the rest of it is Task 21's).
+            anchor(
+                "voice-call-sounds",
+                "settings.sound.voice",
+                &["join", "leave", "share", "camera", "sound"],
+            ),
+        ],
     ),
     user(
         UserSection::Keyboard,
@@ -483,17 +473,48 @@ fn available(server_scope: bool, access: &Access) -> impl Iterator<Item = &'stat
     })
 }
 
-/// `searchSettings`: the sections and rows whose words (label, description, breadcrumb, keywords) hold every term of
-/// `query` at a word's start (never inside a word: "sto" is not in "custom"), best first: an exact label, then one that starts with the query, then the rest, each in registry order.
-pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
+/// The most results the settings frame lists (design §8).
+pub const FRAME_CAP: usize = 12;
+
+/// A result's breadcrumb in the settings frame (design §8): "You / {section}", or "{server} / {section}" for a server's.
+/// `server` is the open server's name; it is shown, never searched.
+pub fn crumb(section: Section, server: Option<&str>) -> String {
+    let label = REGISTRY
+        .iter()
+        .find(|e| e.section == section)
+        .map_or("", |e| t(e.label));
+    match (section, server) {
+        (Section::Server(_), Some(server)) => tf(
+            "settingsRedesign.search.crumb.server",
+            &[("server", server), ("section", label)],
+        ),
+        _ => tf("settingsRedesign.search.crumb.you", &[("section", label)]),
+    }
+}
+
+/// The query's terms, lower case; `None` for an empty query.
+fn terms_of(query: &str) -> Option<(String, Vec<String>)> {
     let normalized = query.trim().to_lowercase();
     if normalized.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let terms: Vec<&str> = normalized.split_whitespace().collect();
-    let mut found: Vec<(u8, Found)> = Vec::new();
-    for entry in available(server_scope, access) {
-        let breadcrumb = format!("{} / {}", t(entry.group), t(entry.label));
+    let terms = normalized.split_whitespace().map(str::to_owned).collect();
+    Some((normalized, terms))
+}
+
+/// The rank of each of `entries`' sections and rows that hold every term at a word's start (0 an exact label, 1 a label
+/// that starts with the query, 2 the rest), in registry order. The words are static (labels, the group, keywords): never
+/// a name or a value, so the breadcrumb `crumb_of` gives is shown, not searched.
+fn matches<'a>(
+    entries: impl Iterator<Item = &'a Entry>,
+    normalized: &str,
+    terms: &[String],
+    crumb_of: impl Fn(&Entry) -> String,
+) -> Vec<(u8, Found)> {
+    let mut found = Vec::new();
+    for entry in entries {
+        let words = format!("{} / {}", t(entry.group), t(entry.label));
+        let breadcrumb = crumb_of(entry);
         let own = std::iter::once((None, entry.label, entry.keywords)).chain(
             entry
                 .anchors
@@ -503,13 +524,13 @@ pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
         for (anchor, label_key, keywords) in own {
             let label = t(label_key);
             let lower = label.to_lowercase();
-            let haystack = format!("{label} {breadcrumb} {}", keywords.join(" ")).to_lowercase();
+            let haystack = format!("{label} {words} {}", keywords.join(" ")).to_lowercase();
             if !terms.iter().all(|term| at_word_start(&haystack, term)) {
                 continue;
             }
             let rank = if lower == normalized {
                 0
-            } else if lower.starts_with(&normalized) {
+            } else if lower.starts_with(normalized) {
                 1
             } else {
                 2
@@ -525,8 +546,46 @@ pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
             ));
         }
     }
+    found
+}
+
+/// `searchSettings`: the sections and rows whose words (label, description, breadcrumb, keywords) hold every term of
+/// `query` at a word's start (never inside a word: "sto" is not in "custom"), best first: an exact label, then one that
+/// starts with the query, then the rest, each in registry order.
+pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
+    let Some((normalized, terms)) = terms_of(query) else {
+        return Vec::new();
+    };
+    let mut found = matches(available(server_scope, access), &normalized, &terms, |e| {
+        format!("{} / {}", t(e.group), t(e.label))
+    });
     // A stable sort keeps registry order within a rank, as the web's sort does.
     found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The settings frame's search (design §8): both audiences at once, the person's own sections and, with `server` (its
+/// name and the person's access there), the server's sections that access allows. Every term matches at a word's start;
+/// best first (an exact label, then a label prefix, then the rest), the person's own before the server's within a rank;
+/// at most [`FRAME_CAP`]. The breadcrumb is "You / {section}" or "{server} / {section}".
+pub fn search_both(query: &str, server: Option<(&str, &Access)>) -> Vec<Found> {
+    let Some((normalized, terms)) = terms_of(query) else {
+        return Vec::new();
+    };
+    let mut found = matches(
+        available(false, &Access::default()),
+        &normalized,
+        &terms,
+        |e| crumb(e.section, None),
+    );
+    if let Some((name, access)) = server {
+        found.extend(matches(available(true, access), &normalized, &terms, |e| {
+            crumb(e.section, Some(name))
+        }));
+    }
+    // Stable: registry order (the person's own first) within a rank.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.truncate(FRAME_CAP);
     found.into_iter().map(|(_, f)| f).collect()
 }
 
@@ -568,11 +627,12 @@ mod tests {
         }
     }
 
-    /// e2e/web/search-settings.spec.ts: "microphone test" finds the Voice section ("You / Voice") first.
+    /// e2e/web/search-settings.spec.ts: "microphone test" finds the Voice section first; since the settings redesign it is
+    /// "Voice & audio" ("You / Voice & audio").
     #[test]
     fn microphone_test_finds_the_voice_section() {
         let found = search(false, "microphone test", &Access::default());
-        assert_eq!(found[0].breadcrumb, "You / Voice");
+        assert_eq!(found[0].breadcrumb, "You / Voice & audio");
         assert_eq!(found[0].section, Section::User(UserSection::Voice));
         // The "test" row inside it, by anchor, follows or leads; every result is in Voice.
         assert!(
@@ -613,7 +673,7 @@ mod tests {
     fn an_empty_query_finds_nothing_and_a_label_beats_a_keyword() {
         assert!(search(false, "   ", &Access::default()).is_empty());
         let found = search(false, "voice", &Access::default());
-        assert_eq!(found[0].label, "Voice");
+        assert_eq!(found[0].label, "Voice & audio");
         assert_eq!(found[0].anchor, None);
     }
 
@@ -651,36 +711,22 @@ mod tests {
         assert!(sections(&everything()).contains(&Section::Server(ServerSection::Roles)));
     }
 
-    /// Shell.tsx: the server results follow the viewer's real access, so a member who may ban (and is not the owner)
-    /// finds the Bans section; before the access is read, no server section is listed.
+    /// The settings redesign (design §8): the frame's search covers both audiences, the person's own first within a rank,
+    /// with "You / {section}" or "{server} / {section}" under each; a server's sections follow the access; at most 12.
     #[test]
-    fn a_member_with_ban_rights_finds_the_bans_section() {
-        use dilla_client::state::roles::CommunityAccess;
-        use dilla_client::state::{Community, UserId};
-
-        let c = CommunityId([7; 16]);
-        let mut state = AppState::default();
-        state.account.user_id = Some(UserId([2; 16]));
-        state.communities.push(Community {
-            id: c,
-            name: "Midgard Crew".to_owned(),
-            owner: UserId([1; 16]),
-            policy_version: 0,
-        });
-        let bans = |state: &AppState| {
-            search(true, "bans", &Access::of(state, c))
-                .into_iter()
-                .any(|f| f.section == Section::Server(ServerSection::Bans))
+    fn search_both_ranks_both_audiences_and_caps_at_twelve() {
+        let found = search_both("roles", Some(("Midgard", &everything())));
+        assert_eq!(found[0].label, "Roles");
+        assert_eq!(found[0].breadcrumb, "Midgard / Roles");
+        let found = search_both("profile", Some(("Midgard", &everything())));
+        assert_eq!(found[0].breadcrumb, "You / Profile");
+        let member = Access {
+            loaded: true,
+            ..Access::default()
         };
-        assert!(!bans(&state));
-        state.roles.access.insert(
-            c,
-            CommunityAccess {
-                loaded: true,
-                ban_members: true,
-                ..CommunityAccess::default()
-            },
-        );
-        assert!(bans(&state));
+        assert!(search_both("bans", Some(("Midgard", &member))).is_empty());
+        assert!(search_both("e", Some(("Midgard", &everything()))).len() <= FRAME_CAP);
+        // The server's name is shown, never searched.
+        assert!(search_both("midgard", Some(("Midgard", &everything()))).is_empty());
     }
 }

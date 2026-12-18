@@ -2210,7 +2210,17 @@ impl Render for Body {
             // redesign's groups come later).
             ServerSection::Emoji => {
                 let mut parts = self.emoji_section(window, cx);
-                parts.extend(self.gifs_section(window, cx));
+                // The GIFs group is where `…/settings/gifs` opens (ruling R6).
+                let gifs = self.gifs_section(window, cx);
+                if !gifs.is_empty() {
+                    parts.push(
+                        crate::screens::settings_reveal::RevealTarget::block(
+                            "gifs",
+                            div().flex().flex_col().w_full().children(gifs),
+                        )
+                        .into_any_element(),
+                    );
+                }
                 parts
             }
             ServerSection::Invites => self.invites_section(window, cx),

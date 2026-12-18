@@ -195,6 +195,7 @@ pub struct SettingsRow {
     menu: Option<RowMenu>,
     hint_width: Option<f32>,
     full_measure: bool,
+    ring: bool,
     control: Vec<AnyElement>,
 }
 
@@ -214,6 +215,7 @@ impl SettingsRow {
             menu: None,
             hint_width: None,
             full_measure: false,
+            ring: false,
             control: Vec::new(),
         }
     }
@@ -239,6 +241,14 @@ impl SettingsRow {
     /// none }`): its hint wraps at the text column's laid-out width, not at 60ch.
     pub fn full_measure(mut self) -> Self {
         self.full_measure = true;
+        self
+    }
+
+    /// Search opened this row (README §8): the 2px `--accent` focus ring around it while `true`. The host keeps it on for
+    /// 1.2 s and never sets it under reduced motion; the ring is drawn inside the row's box, so a card's clipping never
+    /// hides it.
+    pub fn ring(mut self, ring: bool) -> Self {
+        self.ring = ring;
         self
     }
 
@@ -302,6 +312,9 @@ impl ParentElement for SettingsRow {
         self.control.extend(elements);
     }
 }
+
+/// The search ring's width: the focus ring's 2px (METRICS.md "Focus ring").
+pub const RING_WIDTH: f32 = 2.0;
 
 /// `max-width: 60ch` at the hint's 11px mono advance.
 fn hint_width() -> f32 {
@@ -572,6 +585,26 @@ impl RenderOnce for SettingsRow {
             .flex()
             .w_full()
             .min_w_0();
+        if self.ring {
+            // Out of the flow (no gap is made for it) and without a hitbox (clicks reach the controls under it).
+            let selector = format!("settings-row-{}-ring", self.id);
+            let ring = div()
+                .debug_selector(move || selector.clone())
+                .absolute()
+                .inset_0()
+                .border(px(RING_WIDTH))
+                .border_color(color::ACCENT);
+            row = row.child(if legacy {
+                match position {
+                    GroupPosition::Only => ring.rounded(radius::XL),
+                    GroupPosition::First => ring.rounded_t(radius::XL),
+                    GroupPosition::Middle => ring,
+                    GroupPosition::Last => ring.rounded_b(radius::XL),
+                }
+            } else {
+                ring
+            });
+        }
         if legacy {
             row = row
                 .flex_wrap()

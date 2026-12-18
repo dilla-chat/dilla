@@ -973,7 +973,13 @@ impl Render for UserSettings {
                 .flex_col()
                 .w_full()
                 .child(self.devices_view(cx))
-                .child(div().pt(gpui::px(SECTION_GAP)).child(self.sync_view(cx)))
+                // The Sync group is where `/settings/sync` opens (ruling R6).
+                .child(div().pt(gpui::px(SECTION_GAP)).child(
+                    crate::screens::settings_reveal::RevealTarget::block(
+                        "sync",
+                        self.sync_view(cx),
+                    ),
+                ))
                 .into_any_element(),
             UserSection::Appearance => self.appearance_view(cx),
             _ => div().into_any_element(),

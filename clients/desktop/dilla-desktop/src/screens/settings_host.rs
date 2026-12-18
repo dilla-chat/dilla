@@ -11,6 +11,12 @@
 //! section (a nav item, the close button, Escape, the audience switch, Return to call, a settings route from the app)
 //! goes through [`Workspace::request`], so a dirty draft asks "Discard unsaved changes?" first.
 //!
+//! **Search** (README §8). The field between the switch and the nav searches both audiences at once
+//! ([`settings_index::search_both`]): while it has text, the results replace the nav. Enter (in the field, on the first
+//! result) or a chosen result opens its section through the guard and, for a row, brings the row into view, focuses its
+//! control and rings it ([`settings_reveal`]). Escape in the field clears it; a second Escape closes the settings, through
+//! the guard.
+//!
 //! **Routes.** The host does not own history: it emits [`SettingsEvent::Navigate`] with the route to show next (the
 //! chosen section's `/settings/<id>`, the server's settings for the switch, this device's call, or the route the
 //! settings were opened from on close), and the app applies it.
@@ -30,7 +36,7 @@ use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::settings::footer::{DraftBar, DraftLabels, DraftState};
 use dilla_desktop_ui::components::settings::frame::SettingsFrame;
 use dilla_desktop_ui::components::settings::nav::{
-    Audience, AudienceSwitch, IdentityBlock, NavItem, SettingsNav,
+    Audience, AudienceSwitch, IdentityBlock, NavItem, NavResult, NavSearch, SettingsNav, side,
 };
 use dilla_desktop_ui::components::settings::states::SAVED_SHOWN;
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize, Button, ButtonSize};
@@ -39,7 +45,9 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use crate::edit_state::{Nav, Workspace};
 use crate::router::{Route, ServerSection, UserSection};
+use crate::screens::search::settings_index::{self, Access, Found, Section};
 use crate::screens::settings_map::{self, NavEntry};
+use crate::screens::settings_reveal;
 use crate::slots::{self, SectionId, SlotCx};
 use crate::strings::{t, tf};
 
@@ -58,6 +66,9 @@ pub enum Dest {
     Call,
     /// The audience switch: the other host, on its audience's first allowed section.
     Audience(Audience),
+    /// A section opened at a row or a group (a search result, a route with an anchor): of this host's audience (a server
+    /// section is the host's open server's), or of the other one (that host opens on it).
+    Anchor(SectionId, &'static str),
 }
 
 /// The guard of the open settings host, as the sections see it.
@@ -444,6 +455,165 @@ pub fn leave_prompt(
     .on_confirm(on_discard)
 }
 
+/// The search in the frame a host keeps (README §8): the query as typed.
+#[derive(Default)]
+pub struct FrameSearch {
+    query: String,
+}
+
+impl FrameSearch {
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Whether the field has text (the results replace the nav).
+    pub fn active(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    /// The field's text changed.
+    pub fn set(&mut self, query: &str) {
+        query.clone_into(&mut self.query);
+    }
+
+    /// Escape in the field: clears it; `false` when it was empty already (the Escape then closes the settings).
+    pub fn clear(&mut self) -> bool {
+        let had = !self.query.is_empty();
+        self.query.clear();
+        had
+    }
+
+    /// What the query finds in both audiences: `server` is the open server's name and the person's access there.
+    pub fn results(&self, server: Option<(&str, &Access)>) -> Vec<Found> {
+        settings_index::search_both(&self.query, server)
+    }
+}
+
+/// The count heading over the results: "1 result", "{n} results".
+pub fn count_heading(n: usize) -> String {
+    if n == 1 {
+        t("settingsRedesign.search.results.one").to_owned()
+    } else {
+        tf(
+            "settingsRedesign.search.results.other",
+            &[("n", &n.to_string())],
+        )
+    }
+}
+
+/// A result's id in the nav: its audience, section and anchor (`user:voice:voice-test`).
+pub fn result_id(f: &Found) -> String {
+    let section = match f.section {
+        Section::User(s) => format!("user:{}", s.id()),
+        Section::Server(s) => format!("server:{}", s.id()),
+    };
+    format!("{section}:{}", f.anchor.unwrap_or(""))
+}
+
+/// Where opening a result goes: its section, at its row when it names one.
+pub fn dest_of(f: &Found) -> Dest {
+    let section = match f.section {
+        Section::User(s) => SectionId::User(s),
+        Section::Server(s) => SectionId::Server(s),
+    };
+    match f.anchor {
+        Some(anchor) => Dest::Anchor(section, anchor),
+        None => Dest::Section(section),
+    }
+}
+
+/// The results in the nav's place: the count heading and one link per result (label over breadcrumb).
+pub fn nav_results(nav: SettingsNav, results: &[Found]) -> SettingsNav {
+    nav.results(
+        count_heading(results.len()),
+        results
+            .iter()
+            .map(|f| NavResult {
+                id: result_id(f).into(),
+                label: f.label.clone().into(),
+                crumb: f.breadcrumb.clone().into(),
+            })
+            .collect(),
+    )
+}
+
+/// What the person hears when the results change: the count, or the empty sentence.
+pub fn results_said(results: &[Found]) -> String {
+    if results.is_empty() {
+        t("settingsRedesign.search.empty").to_owned()
+    } else {
+        count_heading(results.len())
+    }
+}
+
+/// The empty result (README §8): "No matching settings. Try a setting name, such as notifications or voice." in the
+/// nav's place.
+pub fn search_empty() -> AnyElement {
+    let said = t("settingsRedesign.search.empty");
+    div()
+        .debug_selector(|| "settings-search-empty".to_owned())
+        .px(px(SEARCH_EMPTY_PAD_X))
+        .child(dilla_desktop_ui::a11y::paragraph(
+            said,
+            div()
+                .flex()
+                .flex_col()
+                .children(dilla_desktop_ui::text::paragraph(
+                    said,
+                    text::SM,
+                    dilla_desktop_ui::text::line_height(text::SM, 1.5),
+                    color::FG_3,
+                    side::WIDTH - 1.0 - 2.0 * side::PAD_X - 2.0 * SEARCH_EMPTY_PAD_X,
+                )),
+        ))
+        .into_any_element()
+}
+
+/// The empty sentence's inset: the results' own (METRICS.md "Search result", 10).
+const SEARCH_EMPTY_PAD_X: f32 = 10.0;
+
+/// The search field (README §8, "Search settings"): `on_input` hears each edit, `on_key` each key (true: used).
+pub fn search_field(
+    query: &str,
+    on_input: impl Fn(&str, &mut Window, &mut App) + 'static,
+    on_key: impl Fn(&gpui::Keystroke, &mut Window, &mut App) -> bool + 'static,
+) -> NavSearch {
+    NavSearch::new(
+        "settings-search",
+        query.to_owned(),
+        t("settingsRedesign.search.placeholder"),
+    )
+    .on_input(on_input)
+    .on_key(on_key)
+}
+
+/// The keys the field uses: Escape (clear, when there is text) and Enter (open the first result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKey {
+    Escape,
+    Enter,
+}
+
+impl SearchKey {
+    pub fn of(key: &gpui::Keystroke) -> Option<Self> {
+        if key.modifiers.modified() {
+            return None;
+        }
+        match key.key.as_str() {
+            "escape" => Some(Self::Escape),
+            "enter" => Some(Self::Enter),
+            _ => None,
+        }
+    }
+}
+
+/// Opening a row of `section`: the roles editor first opens the group that holds it (README §8b, Task 18's hook).
+pub fn prepare_anchor(section: SectionId, anchor: &str, window: gpui::WindowId, cx: &mut App) {
+    if section == SectionId::Server(ServerSection::Roles) {
+        crate::screens::members::roles::open_for_anchor(window, anchor, cx);
+    }
+}
+
 /// The user settings workspace.
 pub struct UserSettingsHost {
     section: UserSection,
@@ -459,6 +629,9 @@ pub struct UserSettingsHost {
     opened_over: Option<CommunityId>,
     saved: SavedFlash,
     pointer: FocusMemory,
+    search: FrameSearch,
+    /// The window the host draws in (its first frame records it): a row is opened there.
+    window: Option<gpui::AnyWindowHandle>,
 }
 
 impl EventEmitter<SettingsEvent> for UserSettingsHost {}
@@ -488,6 +661,8 @@ impl UserSettingsHost {
             opened_over: None,
             saved: SavedFlash::default(),
             pointer: FocusMemory::default(),
+            search: FrameSearch::default(),
+            window: None,
         }
     }
 
@@ -498,6 +673,78 @@ impl UserSettingsHost {
 
     pub fn section(&self) -> UserSection {
         self.section
+    }
+
+    /// The server the switch offers (the one the settings were opened over, while the person is in it).
+    pub fn open_server(&self) -> Option<CommunityId> {
+        open_server(&self.ctx.state, self.opened_over)
+    }
+
+    /// The open server's name and the person's access there, for the search.
+    fn search_server(&self) -> Option<(String, Access)> {
+        let community = self.open_server()?;
+        Some((
+            server_name(&self.ctx.state, community)?,
+            crate::screens::search::settings_access(&self.ctx.state, community),
+        ))
+    }
+
+    /// What the search field holds.
+    pub fn search_query(&self) -> &str {
+        self.search.query()
+    }
+
+    /// What the search finds now (empty while the field is).
+    pub fn search_results(&self) -> Vec<Found> {
+        let server = self.search_server();
+        self.search
+            .results(server.as_ref().map(|(n, a)| (n.as_str(), a)))
+    }
+
+    fn search_input(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.query() == query {
+            return;
+        }
+        self.search.set(query);
+        if self.search.active() {
+            dilla_desktop_ui::a11y::announce(results_said(&self.search_results()), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A key in the search field: Escape clears it (a second one closes, through the frame), Enter opens the first result.
+    fn search_key(&mut self, key: SearchKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match key {
+            SearchKey::Escape => {
+                let used = self.search.clear();
+                cx.notify();
+                used
+            }
+            SearchKey::Enter => match self.search_results().first() {
+                Some(f) => {
+                    let dest = dest_of(f);
+                    self.ask(dest, window, cx);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// A result was chosen (a click, or Enter on it): its section, through the guard.
+    fn open_result(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.search_results().iter().find(|f| result_id(f) == id) {
+            let dest = dest_of(f);
+            self.ask(dest, window, cx);
+        }
+    }
+
+    /// Opens `anchor`'s row once its section draws (scroll, focus, ring).
+    fn reveal(&self, section: SectionId, anchor: &'static str, cx: &mut Context<Self>) {
+        if let Some(window) = self.window {
+            prepare_anchor(section, anchor, window.window_id(), cx);
+            settings_reveal::request(window, anchor, cx);
+        }
     }
 
     /// The client's newest state, for the sections (the app hands each one in while the host shows).
@@ -593,6 +840,13 @@ impl UserSettingsHost {
                 }
             }
             Dest::Audience(Audience::You) => {}
+            Dest::Anchor(section, anchor) => {
+                // A server's row from here opens only with a server open (as the switch does).
+                if matches!(section, SectionId::User(_)) || self.open_server().is_some() {
+                    self.reveal(section, anchor, cx);
+                }
+                return self.go(Dest::Section(section), cx);
+            }
         }
         cx.notify();
     }
@@ -623,6 +877,7 @@ impl Render for UserSettingsHost {
                 cx,
             );
         }
+        self.window = Some(window.window_handle());
         let section = self.section;
         let this = cx.entity();
         let nav = SettingsNav::new("user-settings-nav", nav_items(), section.id())
@@ -635,6 +890,36 @@ impl Render for UserSettingsHost {
                     }
                 }
             });
+        // While the field has text the results replace the nav (or the empty sentence does).
+        let nav = if self.search.active() {
+            let results = self.search_results();
+            if results.is_empty() {
+                search_empty()
+            } else {
+                let this = this.clone();
+                nav_results(nav, &results)
+                    .on_result(move |id, window, cx| {
+                        this.update(cx, |h, cx| h.open_result(id, window, cx))
+                    })
+                    .into_any_element()
+            }
+        } else {
+            nav.into_any_element()
+        };
+        let field = search_field(
+            self.search.query(),
+            {
+                let this = this.clone();
+                move |q, window, cx| this.update(cx, |h, cx| h.search_input(q, window, cx))
+            },
+            {
+                let this = this.clone();
+                move |key, window, cx| {
+                    SearchKey::of(key)
+                        .is_some_and(|k| this.update(cx, |h, cx| h.search_key(k, window, cx)))
+                }
+            },
+        );
 
         // Each host hands its own guard to its sections, so several windows never share one.
         let ctx = SlotCx {
@@ -668,6 +953,7 @@ impl Render for UserSettingsHost {
                 let this = this.clone();
                 move |a, window, cx| this.update(cx, |h, cx| h.ask(Dest::Audience(a), window, cx))
             }))
+            .search(field)
             .nav(nav)
             .version_line(version_line())
             .wide(settings_map::wide(SectionId::User(section)))

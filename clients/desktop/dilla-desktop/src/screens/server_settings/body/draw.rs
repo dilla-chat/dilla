@@ -1885,12 +1885,14 @@ impl Body {
                     .into_any_element(),
             );
         }
-        out.push(self.welcome_panel(window, cx));
+        // The Welcome and Join role groups are where `…/settings/welcome` and `…/settings/joinRoles` open (ruling R6).
+        use crate::screens::settings_reveal::RevealTarget;
+        out.push(RevealTarget::block("welcome", self.welcome_panel(window, cx)).into_any_element());
         if super::join_role_permitted(&self.access()) {
             out.push(
                 div()
                     .pt(layout::SECTION_GAP)
-                    .child(self.join_role_panel(cx))
+                    .child(RevealTarget::block("join-role", self.join_role_panel(cx)))
                     .into_any_element(),
             );
         }

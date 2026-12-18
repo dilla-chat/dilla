@@ -166,46 +166,54 @@ fn people(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
     })
 }
 
-/// Settings: up to 8 sections or rows whose words hold the query, "{group} / {section}" under each; nothing while the
-/// query is empty. The viewer's own sections first, then the selected server's allowed ones.
+/// The person's access in `community`, as the settings search reads it (Shell.tsx: the server results are listed only once
+/// `access.loaded`): the one access slice the server settings read (`server_admin::access_in`). Until that read lands
+/// nothing is loaded, so no server section is listed; there is no owner stand-in. The index itself never reads the state
+/// (review focus 2).
+pub fn settings_access(state: &AppState, community: CommunityId) -> Access {
+    let a = dilla_client::state::server_admin::access_in(state, community);
+    Access {
+        loaded: a.loaded,
+        manage_community: a.manage_community,
+        manage_channels: a.manage_channels,
+        manage_roles: a.manage_roles,
+        create_invite: a.create_invite,
+        ban_members: a.ban_members,
+        view_audit_log: a.view_audit_log,
+    }
+}
+
+/// The most settings the palette lists.
+const PALETTE_CAP: usize = 8;
+
+/// Settings: up to 8 sections or rows whose words hold the query, from the settings frame's own search
+/// ([`settings_index::search_both`]): the person's own and the selected server's allowed ones, "You / {section}" or
+/// "{server} / {section}" under each; nothing while the query is empty.
 fn settings(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
     if q.is_empty() {
         return None;
     }
-    let mut items: Vec<Item> = settings_index::search(false, q, &Access::default())
-        .into_iter()
-        .map(|f| settings_item("user", &f, f.breadcrumb.clone(), inputs.community))
-        .collect();
-    if let Some(community) = inputs.community {
-        let access = Access::of(inputs.state, community);
-        if access.loaded {
-            let name = inputs
-                .state
-                .communities
-                .iter()
-                .find(|c| c.id == community)
-                .map(|c| c.name.clone());
-            items.extend(
-                settings_index::search(true, q, &access)
-                    .into_iter()
-                    .map(|f| {
-                        let section = f.breadcrumb.rsplit(" / ").next().unwrap_or_default();
-                        let crumb = format!(
-                            "{} / {section}",
-                            name.clone().unwrap_or_else(|| {
-                                f.breadcrumb
-                                    .split(" / ")
-                                    .next()
-                                    .unwrap_or_default()
-                                    .to_owned()
-                            })
-                        );
-                        settings_item("server", &f, crumb, Some(community))
-                    }),
-            );
-        }
-    }
-    items.truncate(8);
+    let server = inputs.community.and_then(|community| {
+        let name = inputs
+            .state
+            .communities
+            .iter()
+            .find(|c| c.id == community)
+            .map(|c| c.name.clone())?;
+        Some((community, name, settings_access(inputs.state, community)))
+    });
+    let mut items: Vec<Item> =
+        settings_index::search_both(q, server.as_ref().map(|(_, name, a)| (name.as_str(), a)))
+            .into_iter()
+            .map(|f| {
+                let (scope, community) = match f.section {
+                    Section::User(_) => ("user", inputs.community),
+                    Section::Server(_) => ("server", server.as_ref().map(|(c, ..)| *c)),
+                };
+                settings_item(scope, &f, f.breadcrumb.clone(), community)
+            })
+            .collect();
+    items.truncate(PALETTE_CAP);
     Some(Group {
         id: "settings",
         label: t("search.group.settings").to_owned(),
@@ -571,6 +579,38 @@ mod tests {
             Navigate::Channel { channel, community }
                 if channel == ChannelId([1; 16]) && community == CommunityId([1; 16])
         ));
+    }
+
+    /// Shell.tsx: the server results follow the viewer's real access, so a member who may ban (and is not the owner)
+    /// finds the Bans section; before the access is read, no server section is listed.
+    #[test]
+    fn a_member_with_ban_rights_finds_the_bans_section() {
+        use dilla_client::state::roles::CommunityAccess;
+
+        let c = CommunityId([7; 16]);
+        let mut state = AppState::default();
+        state.account.user_id = Some(UserId([2; 16]));
+        state.communities.push(Community {
+            id: c,
+            name: "Midgard Crew".to_owned(),
+            owner: UserId([1; 16]),
+            policy_version: 0,
+        });
+        let bans = |state: &AppState| {
+            settings_index::search(true, "bans", &settings_access(state, c))
+                .into_iter()
+                .any(|f| f.section == Section::Server(crate::router::ServerSection::Bans))
+        };
+        assert!(!bans(&state));
+        state.roles.access.insert(
+            c,
+            CommunityAccess {
+                loaded: true,
+                ban_members: true,
+                ..CommunityAccess::default()
+            },
+        );
+        assert!(bans(&state));
     }
 
     /// palette.test.ts "settings provider": nothing while nothing is typed; at most 8, "{group} / {section}" under each.

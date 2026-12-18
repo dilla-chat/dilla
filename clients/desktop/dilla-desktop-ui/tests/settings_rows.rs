@@ -896,3 +896,27 @@ fn action_only_row_shows_its_failure(cx: &mut TestAppContext) {
         "the failure text is drawn"
     );
 }
+
+/// Task 6 (README §8): a row search opened draws the 2px accent ring around itself, inside its own box (out of the flow:
+/// the row keeps its size), and none without it. The host keeps it on for 1.2 s.
+#[gpui::test]
+fn ring_draws_a_ring_over_the_row_box_without_moving_it(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        SettingsRow::new("ringed", "Reduced motion")
+            .ring(true)
+            .into_any_element()
+    });
+    let row = at(vcx, "settings-row-ringed");
+    let ring = at(vcx, "settings-row-ringed-ring");
+    assert_eq!(ring, row, "the ring covers the row's box");
+    assert!(close(f(row.size.height), 58.0), "the row keeps its height");
+    let plain = open(cx, |_, _| {
+        SettingsRow::new("plain", "Reduced motion").into_any_element()
+    });
+    assert!(plain.debug_bounds("settings-row-plain-ring").is_none());
+    assert_eq!(
+        dilla_desktop_ui::components::settings::row::RING_WIDTH,
+        2.0,
+        "METRICS.md: the focus ring is 2px"
+    );
+}

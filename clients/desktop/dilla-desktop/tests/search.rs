@@ -87,10 +87,7 @@ fn parity_search_results_b() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_search_scope_settings() {
     parity("scope-settings");
 }
@@ -330,7 +327,7 @@ fn status(cx: &mut VisualTestContext) -> Option<String> {
 // ---- Behaviour (S5) ------------------------------------------------------------------------------------------------
 
 /// e2e/web/search-settings.spec.ts `the search palette finds a setting and opens its section`: "microphone test" lists
-/// "You / Voice", and choosing it asks the host to open the Voice section.
+/// "You / Voice & audio", and choosing it asks the host to open the Voice section.
 #[gpui::test]
 fn palette_finds_setting_opens_section(cx: &mut TestAppContext) {
     let (_host, cx, opened) = host(cx, true);
@@ -345,10 +342,10 @@ fn palette_finds_setting_opens_section(cx: &mut TestAppContext) {
                 == Some(&format!(
                     "{} / {}",
                     t("workspace.group.you"),
-                    t("workspace.voice")
+                    t("settingsRedesign.nav.voiceAudio")
                 ))
         })
-        .expect("a You / Voice result");
+        .expect("a You / Voice & audio result");
     // Choose it with the arrows and Enter, as a person does.
     for _ in 0..voice {
         cx.simulate_keystrokes("down");

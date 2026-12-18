@@ -74,6 +74,58 @@ pub fn last_frame_was_handoff(window: &Window, cx: &App) -> Option<bool> {
         .copied()
 }
 
+/// The scroll handle of each window's settings body (the frame registers it as it draws): a section brings a row that
+/// search or a link opened into view in it (README §8).
+#[derive(Default)]
+struct BodyScroll(std::collections::HashMap<gpui::WindowId, ScrollHandle>);
+
+impl gpui::Global for BodyScroll {}
+
+/// What [`reveal_in_body`] did for an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyReveal {
+    /// No settings body is drawn in the window, or it has no size yet (its first frame): try again on the next one.
+    NotLaidOut,
+    /// The body scrolled; the element is in view on the next frame.
+    Moved,
+    /// The element is in view whole (or as much of it as the body shows).
+    InView,
+}
+
+/// Scrolls the window's settings body the least that shows `item` (window coordinates) whole, as `scrollIntoView({ block:
+/// 'nearest' })` does. A caller that gets [`BodyReveal::Moved`] or [`BodyReveal::NotLaidOut`] asks for another frame.
+pub fn reveal_in_body(item: gpui::Bounds<gpui::Pixels>, window: &Window, cx: &App) -> BodyReveal {
+    let Some(body) = cx
+        .try_global::<BodyScroll>()
+        .and_then(|b| b.0.get(&window.window_handle().window_id()))
+    else {
+        return BodyReveal::NotLaidOut;
+    };
+    let port = body.bounds();
+    if port.size.height <= px(0.0) {
+        return BodyReveal::NotLaidOut;
+    }
+    let offset = body.offset();
+    match super::nav::nearest_offset(
+        f32::from(offset.y),
+        (f32::from(item.top()), f32::from(item.bottom())),
+        (f32::from(port.top()), f32::from(port.bottom())),
+    ) {
+        Some(y) => {
+            body.set_offset(gpui::point(offset.x, px(y)));
+            BodyReveal::Moved
+        }
+        None => BodyReveal::InView,
+    }
+}
+
+fn register_body(handle: &ScrollHandle, window: &Window, cx: &mut App) {
+    let open: Vec<gpui::WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let bodies = &mut cx.default_global::<BodyScroll>().0;
+    bodies.retain(|id, _| open.contains(id));
+    bodies.insert(window.window_handle().window_id(), handle.clone());
+}
+
 impl HasOpenFocus for Memory {
     fn open_focus(&mut self) -> &mut OpenFocus {
         &mut self.focus
@@ -485,6 +537,14 @@ impl RenderOnce for SettingsFrame {
             .read(cx)
             .clone();
         super::nav::register_side(&side_scroll, window, cx);
+        // The scrolling body's handle, so a section can bring a row into view in it.
+        let body_scroll = window
+            .use_keyed_state((self.id.clone(), "body-scroll"), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        register_body(&body_scroll, window, cx);
         // METRICS.md "Side column": padding 20 / 12 / 12, the blocks 12 apart: identity, audience switch, search, list,
         // version line.
         let mut side = div()
@@ -657,6 +717,7 @@ impl RenderOnce for SettingsFrame {
         pane = pane.child(
             div()
                 .id((self.id.clone(), "body"))
+                .track_scroll(&body_scroll)
                 .flex()
                 .flex_col()
                 .flex_1()

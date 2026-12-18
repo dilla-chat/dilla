@@ -133,13 +133,30 @@ impl UserSettings {
             )
             .position(GroupPosition::Only);
 
-        // The three rows touch (`.d-settings-row + .d-settings-row`): one group, its edges shared.
+        // The three rows touch (`.d-settings-row + .d-settings-row`): one group, its edges shared. Each is a search
+        // anchor: a result opens it in view, focused and ringed (README §8).
+        use crate::screens::settings_reveal::RevealTarget;
         let rows = div()
             .flex()
             .flex_col()
-            .child(theme.position(GroupPosition::First))
-            .child(density_row.position(GroupPosition::Middle))
-            .child(motion_row.position(GroupPosition::Last));
+            .child(RevealTarget::row("appearance-theme", move |ring| {
+                theme
+                    .position(GroupPosition::First)
+                    .ring(ring)
+                    .into_any_element()
+            }))
+            .child(RevealTarget::row("appearance-density", move |ring| {
+                density_row
+                    .position(GroupPosition::Middle)
+                    .ring(ring)
+                    .into_any_element()
+            }))
+            .child(RevealTarget::row("appearance-motion", move |ring| {
+                motion_row
+                    .position(GroupPosition::Last)
+                    .ring(ring)
+                    .into_any_element()
+            }));
         let mut section = Section::new(section_header(t("appearance.title"), None)).block(rows);
         if let Some(banner) = self.load_banner(
             crate::router::UserSection::Appearance,

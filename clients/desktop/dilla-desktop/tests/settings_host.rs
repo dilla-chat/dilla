@@ -215,7 +215,8 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 fn tab_reaches_the_nav_and_arrows_walk_it(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Signin), None);
     // Plan 2026-12-17-settings-redesign Task 5: the walk starts at the audience switch, the side column's first stop;
-    // the nav's one stop is the next.
+    // the nav's one stop is the next. Task 6: the search field sits between them (README §8: switch, search, list).
+    vcx.simulate_keystrokes("tab");
     vcx.simulate_keystrokes("tab");
     vcx.simulate_keystrokes("tab");
     vcx.run_until_parked();

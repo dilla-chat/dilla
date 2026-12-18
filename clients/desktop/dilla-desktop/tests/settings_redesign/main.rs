@@ -9,3 +9,7 @@ mod section_map;
 // Task 5: both hosts on the redesigned frame (several tests drive the app over a fixture: automation).
 #[cfg(feature = "automation")]
 mod frame_app;
+
+// Task 6: search inside the frame (both audiences, open at a row, Esc order, no secrets).
+#[cfg(feature = "automation")]
+mod search;

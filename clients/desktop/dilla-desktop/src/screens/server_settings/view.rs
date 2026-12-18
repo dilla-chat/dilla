@@ -4,8 +4,9 @@
 //!
 //! The view owns the one dirty-draft guard of these settings ([`SettingsWorkspace`], `Workspace<Dest>`) and hands it to
 //! every section, its own and the slot sections (Roles, Bot, Music) alike. Every way out (a nav item, closing, Escape,
-//! the switch, Return to call) goes through [`Workspace::request`], which asks first. "You" on the switch hands the app a
-//! [`SettingsEvent::OpenUser`].
+//! the switch, Return to call, a link inside a section, a search result) goes through [`Workspace::request`], which asks
+//! first. "You" on the switch hands the app a [`SettingsEvent::OpenUser`]. The search field searches both audiences, as
+//! the user settings host's does (`settings_host`, README §8).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,7 +28,10 @@ use super::model;
 use super::welcome::{WelcomeDraft, WelcomeInputs, welcome_inputs};
 use crate::edit_state::{Flags, Nav, Section, Workspace};
 use crate::router::{Route, ServerSection, UserSection};
-use crate::screens::settings_host::{self as host, Dest, SavedFlash, SettingsWorkspace};
+use crate::screens::search::settings_index::{Access as SearchAccess, Found};
+use crate::screens::settings_host::{
+    self as host, Dest, FrameSearch, SavedFlash, SearchKey, SettingsWorkspace,
+};
 use crate::screens::settings_map;
 use crate::screens::shell::Clock;
 use crate::slots::{SectionId, SlotCx};
@@ -181,6 +185,9 @@ pub struct ServerSettingsView {
     access_banner: bool,
     saved: SavedFlash,
     pointer: host::FocusMemory,
+    search: FrameSearch,
+    /// The window the view draws in (its first frame records it): a row is opened there.
+    window: Option<gpui::AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -238,7 +245,7 @@ impl ServerSettingsView {
         let subscription = cx.subscribe_in(
             &body,
             window,
-            |this: &mut Self, _, event: &BodyEvent, _window, cx| match event {
+            |this: &mut Self, _, event: &BodyEvent, window, cx| match event {
                 BodyEvent::Announce(message) => cx.emit(SettingsEvent::Announce(message.clone())),
                 BodyEvent::AnnounceError(message) => {
                     cx.emit(SettingsEvent::AnnounceError(message.clone()))
@@ -247,8 +254,9 @@ impl ServerSettingsView {
                     this.workspace.borrow_mut().clear();
                     cx.emit(SettingsEvent::Close);
                 }
+                // A link inside a section is a way out like the nav's (review focus 1): Keep editing hands the focus back.
                 BodyEvent::OpenSection(section) => {
-                    this.request(Dest::Section(SectionId::Server(*section)), cx)
+                    this.ask(Dest::Section(SectionId::Server(*section)), window, cx)
                 }
             },
         );
@@ -259,6 +267,9 @@ impl ServerSettingsView {
                 .then(|| model::active_of(requested, &access))
                 .flatten()
         };
+        // Opened with no section (the server menu, the switch): the section shown once the access is read is the one asked
+        // for, so a later grant that orders an earlier section first never moves the view (review focus 4).
+        let requested = requested.or(last_active);
         Self {
             community,
             state,
@@ -279,6 +290,8 @@ impl ServerSettingsView {
             access_banner: false,
             saved: SavedFlash::default(),
             pointer: host::FocusMemory::default(),
+            search: FrameSearch::default(),
+            window: None,
             _subscriptions: vec![subscription],
         }
     }
@@ -325,6 +338,18 @@ impl ServerSettingsView {
             .loaded
             .then(|| model::active_of(self.requested, &access))
             .flatten();
+        self.pin_requested();
+    }
+
+    /// Settings opened with no section show the first allowed one once the access is read: that one becomes the section
+    /// asked for (review focus 4), so a later grant never moves the view on its own.
+    fn pin_requested(&mut self) {
+        if self.requested.is_none() {
+            let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
+            if access.loaded {
+                self.requested = model::active_of(None, &access);
+            }
+        }
     }
 
     /// The server the settings are for.
@@ -372,8 +397,83 @@ impl ServerSettingsView {
         }
     }
 
-    /// A way out the frame offers (nav, switch, close, call bar): `request`, and when the prompt holds it, the focus the
-    /// click took goes back to where the person was editing (`host::FocusMemory`).
+    /// What the search field holds.
+    pub fn search_query(&self) -> &str {
+        self.search.query()
+    }
+
+    /// The person's access here, as the search reads it, under the server's name.
+    fn search_server(&self) -> Option<(String, SearchAccess)> {
+        Some((
+            host::server_name(&self.state, self.community)?,
+            crate::screens::search::settings_access(&self.state, self.community),
+        ))
+    }
+
+    /// What the search finds now, in both audiences (empty while the field is).
+    pub fn search_results(&self) -> Vec<Found> {
+        let server = self.search_server();
+        self.search
+            .results(server.as_ref().map(|(n, a)| (n.as_str(), a)))
+    }
+
+    fn search_input(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.query() == query {
+            return;
+        }
+        self.search.set(query);
+        if self.search.active() {
+            dilla_desktop_ui::a11y::announce(
+                host::results_said(&self.search_results()),
+                window,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// A key in the search field: Escape clears it (a second one closes, through the frame), Enter opens the first result.
+    fn search_key(&mut self, key: SearchKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match key {
+            SearchKey::Escape => {
+                let used = self.search.clear();
+                cx.notify();
+                used
+            }
+            SearchKey::Enter => match self.search_results().first() {
+                Some(f) => {
+                    let dest = host::dest_of(f);
+                    self.ask(dest, window, cx);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// A result was chosen (a click, or Enter on it): its section, through the guard.
+    fn open_result(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self
+            .search_results()
+            .iter()
+            .find(|f| host::result_id(f) == id)
+        {
+            let dest = host::dest_of(f);
+            self.ask(dest, window, cx);
+        }
+    }
+
+    /// Opens `anchor`'s row once its section draws (scroll, focus, ring).
+    fn reveal(&self, section: SectionId, anchor: &'static str, cx: &mut Context<Self>) {
+        if let Some(window) = self.window {
+            host::prepare_anchor(section, anchor, window.window_id(), cx);
+            crate::screens::settings_reveal::request(window, anchor, cx);
+        }
+    }
+
+    /// A way out the frame offers (nav, switch, close, call bar, a link in a section, a search result): `request`, and
+    /// when the prompt holds it, the focus the click took goes back to where the person was editing
+    /// (`host::FocusMemory`).
     fn ask(&mut self, to: Dest, window: &mut Window, cx: &mut Context<Self>) {
         self.request(to, cx);
         let held = self.workspace.borrow().prompt().is_some();
@@ -444,6 +544,10 @@ impl ServerSettingsView {
                 self.let_go();
                 cx.emit(SettingsEvent::Close);
             }
+            Dest::Anchor(section, anchor) => {
+                self.reveal(section, anchor, cx);
+                return self.go(Dest::Section(section), cx);
+            }
         }
         cx.notify();
     }
@@ -456,7 +560,7 @@ impl ServerSettingsView {
             .unwrap_or_default()
             .into();
         let view = cx.entity().downgrade();
-        SettingsNav::new(
+        let nav = SettingsNav::new(
             "server-settings-nav",
             host::nav_items_of(&entries, access.owner),
             active_id,
@@ -466,8 +570,21 @@ impl ServerSettingsView {
             if let Some(to) = host::section_of(id) {
                 let _ = view.update(app, |this, cx| this.ask(Dest::Section(to), window, cx));
             }
-        })
-        .into_any_element()
+        });
+        // While the field has text the results replace the nav (or the empty sentence does).
+        if !self.search.active() {
+            return nav.into_any_element();
+        }
+        let results = self.search_results();
+        if results.is_empty() {
+            return host::search_empty();
+        }
+        let view = cx.entity().downgrade();
+        host::nav_results(nav, &results)
+            .on_result(move |id, window, app| {
+                let _ = view.update(app, |this, cx| this.open_result(id, window, cx));
+            })
+            .into_any_element()
     }
 
     fn draft_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -545,9 +662,10 @@ pub fn open_section(section: ServerSection, window: &mut Window, cx: &mut gpui::
         .and_then(|h| h.0.get(&id))
         .and_then(gpui::WeakEntity::upgrade);
     match host {
+        // A way out like the nav's (review focus 1): Keep editing hands the focus back to where the person was.
         Some(host) => {
             host.update(cx, |v, cx| {
-                v.request(Dest::Section(SectionId::Server(section)), cx)
+                v.ask(Dest::Section(SectionId::Server(section)), window, cx)
             });
             true
         }
@@ -603,6 +721,8 @@ impl Render for ServerSettingsView {
                 cx,
             );
         }
+        self.window = Some(window.window_handle());
+        self.pin_requested();
         let active = self.active();
         // Another section on show lets go of the last one's draft, whoever attached it (this view or a slot section).
         if self.shown != active {
@@ -675,6 +795,21 @@ impl Render for ServerSettingsView {
 
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
         let nav = self.nav(active, cx);
+        let search_view = cx.entity().downgrade();
+        let (input_view, key_view) = (search_view.clone(), search_view.clone());
+        let field = host::search_field(
+            self.search.query(),
+            move |q, window, app| {
+                let _ = input_view.update(app, |this, cx| this.search_input(q, window, cx));
+            },
+            move |key, window, app| {
+                SearchKey::of(key).is_some_and(|k| {
+                    key_view
+                        .update(app, |this, cx| this.search_key(k, window, cx))
+                        .unwrap_or(false)
+                })
+            },
+        );
         let draft = self.draft_bar(cx);
         let view = cx.entity().downgrade();
         let (close_view, switch_view, call_view) = (view.clone(), view.clone(), view);
@@ -698,6 +833,7 @@ impl Render for ServerSettingsView {
                         switch_view.update(app, |this, cx| this.ask(Dest::Audience(a), window, cx));
                 },
             ))
+            .search(field)
             .nav(nav)
             .wide(active.is_some_and(model::wide))
             .on_close(move |window, app| {

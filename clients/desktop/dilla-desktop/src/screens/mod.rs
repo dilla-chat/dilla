@@ -35,6 +35,8 @@ pub mod settings_host;
 pub mod settings_map;
 // The settings redesign's per-row Saved / failed status (plan 2026-12-17 Task 5).
 pub mod settings_status;
+// The settings redesign's open-at-a-row: scroll, focus and the 1.2 s ring (plan 2026-12-17 Task 6).
+pub mod settings_reveal;
 // The screen-share picker (GPUI parity plan Package 2).
 pub mod picture_flow;
 pub mod share_picker;

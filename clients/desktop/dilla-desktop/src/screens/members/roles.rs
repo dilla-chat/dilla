@@ -368,6 +368,12 @@ pub fn select_role(w: WindowId, role: RoleId, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Opens whatever closed group of the role editor holds `anchor` in window `w`, so a search result or a link inside it can
+/// be scrolled to and ringed (README §8b). A no-op until the role editor has accordions: filled in by Task 18.
+pub fn open_for_anchor(w: WindowId, anchor: &str, cx: &mut App) {
+    let _ = (w, anchor, cx);
+}
+
 fn unhex16(s: &str) -> Option<RoleId> {
     if s.len() != 32 {
         return None;
