@@ -1,0 +1,22 @@
+// Seasonal sounds (flow 21, spec S11): the Voice & audio switch, its hints, the toast and the theme names.
+export const seasonal = {
+  'seasonal.row.label': 'Seasonal sounds',
+  'seasonal.row.hint': 'Holiday versions of the call sounds on a few days a year. Turning them off lasts one holiday.',
+  'seasonal.row.hintOffNow': 'Off for this holiday. On again from {date}.',
+  'seasonal.row.hintOffNext': 'Off for the next holiday. On again from {date}.',
+  'seasonal.toast.until': '{theme} sounds are on until {date}.',
+  'seasonal.toast.today': '{theme} sounds are on today.',
+  'seasonal.toast.turnOff': 'Turn off',
+  'seasonal.toast.turnedOff': '{theme} sounds are off until {date}.',
+  'seasonal.toast.turnOffFailed': 'Seasonal sounds could not be turned off. Try again in Voice & audio.',
+  'seasonal.theme.newYear': 'New Year',
+  'seasonal.theme.valentines': 'Valentine’s Day',
+  'seasonal.theme.aprilFools': 'April Fools’',
+  'seasonal.theme.easter': 'Easter',
+  'seasonal.theme.walpurgisNight': 'Walpurgis Night',
+  'seasonal.theme.midsummer': 'Midsummer',
+  'seasonal.theme.halloween': 'Halloween',
+  'seasonal.theme.lucia': 'Lucia',
+  'seasonal.theme.christmas': 'Christmas',
+  'seasonal.theme.birthday': 'Dilla’s birthday',
+} as const;
