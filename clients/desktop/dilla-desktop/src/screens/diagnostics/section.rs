@@ -245,8 +245,11 @@ fn routes_rows(routes: &[RouteTiming]) -> Vec<AnyElement> {
 fn errors_rows(errors: &[ErrorEntry]) -> Vec<AnyElement> {
     errors
         .iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(i, e)| {
+            // Each row its own id: two errors in the same minute draw the same words.
             div()
+                .id(("diag-error", i))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -302,16 +305,20 @@ pub fn render(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
         } else {
             row.child(value(fact.value.clone()))
         };
-        rows.push(tracked_box(fact.id, row).into_any_element());
+        // Each fact is a search anchor (`settings_index`), its row the reveal target.
+        rows.push(crate::screens::settings_reveal::anchored_block(
+            fact.id,
+            tracked_box(fact.id, row),
+        ));
     }
-    rows.push(
+    rows.push(crate::screens::settings_reveal::anchored_block(
+        "diag-key-packages",
         tracked_box(
             "diag-keyPackages",
             SettingsRow::new("diag-keyPackages", t("diagnostics.keyPackages"))
                 .child(value(key_packages_value(state))),
-        )
-        .into_any_element(),
-    );
+        ),
+    ));
     let connection = SettingsGroup::new(
         "diag-group-connection",
         t("settingsRedesign.diag.group.connection"),

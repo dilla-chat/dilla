@@ -294,7 +294,10 @@ pub(super) fn members_page(
                     .card(rows),
                 );
             }
-            section = section.block(blocks);
+            section = section.block(crate::screens::settings_reveal::anchored_block(
+                "members-list",
+                blocks,
+            ));
         }
     }
     with_overlays(
@@ -431,7 +434,10 @@ pub(super) fn bans_page(
                         ),
                     ));
                 } else if !rows.is_empty() {
-                    section = section.block(group.card(rows));
+                    section = section.block(crate::screens::settings_reveal::anchored_block(
+                        "bans-list",
+                        group.card(rows),
+                    ));
                 }
             }
         }
@@ -683,7 +689,10 @@ pub(super) fn moderation_log_page(
         "modlog-footnote",
         t("settingsRedesign.modlog.footnote"),
     ));
-    section = section.block(body);
+    section = section.block(crate::screens::settings_reveal::anchored_block(
+        "moderation-log",
+        body,
+    ));
     with_overlays(
         "settings-moderation-log",
         section.into_div(),

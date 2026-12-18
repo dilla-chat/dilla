@@ -907,3 +907,69 @@ fn roles_a11y_lint_clean(cx: &mut TestAppContext) {
     );
     assert!(general < view && view < moderation, "{walk:?}");
 }
+
+/// Task 21 (the parked cross-server reveal): a row of a server's Roles asked for from outside that server's settings
+/// (from the shell, from the user settings, from another server's settings) opens its group once the server's settings
+/// are built, not before (building them resets the open groups).
+#[gpui::test]
+fn a_row_asked_for_from_outside_opens_its_group(cx: &mut TestAppContext) {
+    use crate::frame_app::{ctrl_comma, screen, server_view, shell_app};
+    use dilla_desktop::router::Route;
+    let anchor = roles::perm_anchor(PermKey::Kick);
+    let moderation = t("settingsRedesign.roles.group.moderation");
+    let open_of = |vcx: &mut VisualTestContext| {
+        tree_now(vcx)
+            .nodes
+            .iter()
+            .find(|n| {
+                n.role == "Button"
+                    && n.name()
+                        .is_some_and(|name| name.starts_with(&format!("{moderation}, ")))
+            })
+            .and_then(|n| n.expanded)
+    };
+    for from in ["shell", "user settings", "another server"] {
+        let (app, vcx) = shell_app(cx);
+        vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(2400.0)));
+        let community = app.read_with(vcx, |a, cx| {
+            a.shell()
+                .expect("the shell")
+                .read(cx)
+                .slot_cx()
+                .state
+                .communities[0]
+                .id
+        });
+        match from {
+            "user settings" => ctrl_comma(vcx),
+            "another server" => {
+                // Another server's settings show (a server the fixture does not hold: its settings still open).
+                let other = Route::ServerSettings {
+                    community: dilla_client::state::CommunityId([0x42; 16]),
+                    section: Some(ServerSection::Overview),
+                };
+                app.update_in(vcx, |a, window, cx| a.open_route(&other, window, cx));
+                vcx.run_until_parked();
+                assert_eq!(screen(&app, vcx), "server-settings");
+            }
+            _ => {}
+        }
+        let route = Route::ServerSettings {
+            community,
+            section: Some(ServerSection::Roles),
+        };
+        app.update_in(vcx, |a, window, cx| {
+            a.open_route_at(&route, Some(anchor), window, cx)
+        });
+        for _ in 0..4 {
+            redraw(vcx);
+        }
+        assert_eq!(screen(&app, vcx), "server-settings", "{from}");
+        assert_eq!(
+            server_view(&app, vcx).read_with(vcx, |v, _| (v.community(), v.active())),
+            (community, Some(ServerSection::Roles)),
+            "{from}"
+        );
+        assert_eq!(open_of(vcx), Some(true), "{from}: the row's group is open");
+    }
+}

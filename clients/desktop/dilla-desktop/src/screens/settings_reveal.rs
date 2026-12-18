@@ -107,6 +107,19 @@ fn update(window: WindowId, seq: u64, cx: &mut App, f: impl FnOnce(&mut Pending)
 
 type Build = Box<dyn FnOnce(bool) -> AnyElement>;
 
+/// `row` as the reveal target of `anchor` (it rings itself while the anchor is opened).
+pub fn anchored(
+    anchor: &'static str,
+    row: dilla_desktop_ui::components::settings::row::SettingsRow,
+) -> AnyElement {
+    RevealTarget::row(anchor, move |ring| row.ring(ring).into_any_element()).into_any_element()
+}
+
+/// `child` (a group or a block) as the reveal target of `anchor`.
+pub fn anchored_block(anchor: &'static str, child: impl IntoElement + 'static) -> AnyElement {
+    RevealTarget::block(anchor, child).into_any_element()
+}
+
 /// Where an anchor is drawn in its section: a row (which rings itself, `SettingsRow::ring`) or a group (the target draws
 /// the ring around it). Its debug name is `settings-anchor-<anchor>`.
 #[derive(IntoElement)]

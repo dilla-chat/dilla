@@ -716,7 +716,15 @@ impl Body {
             }
             group = group.card(list);
         }
-        let mut emoji_block = div().flex().flex_col().child(group);
+        // The custom emoji group is the search anchor of Add emoji (`settings_index`).
+        let mut emoji_block =
+            div()
+                .flex()
+                .flex_col()
+                .child(crate::screens::settings_reveal::anchored_block(
+                    "emoji-add",
+                    group,
+                ));
         if let Some(empty) = empty {
             emoji_block = emoji_block.child(div().mt(settings::NOTE_TO_CARD).child(empty));
         }

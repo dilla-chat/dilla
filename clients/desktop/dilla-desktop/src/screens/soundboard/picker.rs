@@ -25,7 +25,7 @@ use dilla_client::state::{AppState, CommunityId};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::components::tooltip::{SHOW_DELAY, tooltip};
 use dilla_desktop_ui::components::voice_settings::slider::Slider;
@@ -1184,6 +1184,7 @@ fn remove_dialog(w: WindowId, server: &str, cx: &App) -> Option<AnyElement> {
             t("soundboard.remove.confirm"),
             t("soundboard.remove.cancel"),
         )
+        .tone(Tone::Danger)
         .busy(d.busy)
         .error(d.error.clone().map(Into::into))
         .can_close(!d.busy)

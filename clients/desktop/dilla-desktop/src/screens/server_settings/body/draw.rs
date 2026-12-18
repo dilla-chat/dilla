@@ -182,7 +182,10 @@ impl Body {
                     "overview-identity",
                     t("settingsRedesign.overview.group.identity"),
                 )
-                .card(vec![icon_row, name_row.into_any_element()]),
+                .card(vec![
+                    icon_row,
+                    crate::screens::settings_reveal::anchored("overview-name", name_row),
+                ]),
             );
         }
         // Voice: the inactive timeout, part of the Overview draft (ruling R4), with units ("1 min" to "1 hour").
@@ -238,14 +241,10 @@ impl Body {
             });
         groups = groups.child(
             SettingsGroup::new("overview-voice", t("settingsRedesign.overview.group.voice")).card(
-                vec![
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(afk)
-                        .children(afk_error)
-                        .into_any_element(),
-                ],
+                vec![crate::screens::settings_reveal::anchored_block(
+                    "overview-afk",
+                    div().flex().flex_col().child(afk).children(afk_error),
+                )],
             ),
         );
         let section = Section::new(section_head(
@@ -338,7 +337,10 @@ impl Body {
             .flex()
             .flex_col()
             .min_w_0()
-            .child(row);
+            .child(crate::screens::settings_reveal::anchored(
+                "overview-icon",
+                row,
+            ));
         if let Some(key) = picture_flow::error_of(wid, owner, cx) {
             cell = cell.child(
                 div()
@@ -402,7 +404,8 @@ impl Body {
         let overwrites =
             dilla_client::state::server_admin::overwrites_in(&self.state, self.community);
         let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
-        blocks = blocks.child(
+        blocks = blocks.child(crate::screens::settings_reveal::anchored_block(
+            "channels-new-category",
             div().flex().child(crate::tracked_box(
                 "new-category",
                 Button::new("new-category-button", t("admin.channels.newCategory"))
@@ -414,12 +417,13 @@ impl Body {
                         cx.notify();
                     })),
             )),
-        );
+        ));
         if let Some(e) = &self.move_error {
             blocks = blocks.child(alert(e.clone()));
         }
         // One group per category (the channels outside any first): the category's own buttons in its heading line, its
         // channels as Tight rows with their four buttons named in full; moves apply at once.
+        let mut edit_anchor = true;
         for group in &groups {
             let head_name: String = group.category.map_or_else(
                 || t("admin.channels.noCategory").to_owned(),
@@ -460,7 +464,13 @@ impl Body {
             if rows.is_empty() {
                 rows.push(div().min_h(settings::TIGHT_MIN).into_any_element());
             }
-            blocks = blocks.child(g.card(rows));
+            // The first group is the search anchor of a channel's Edit (`settings_index`).
+            blocks = blocks.child(if edit_anchor {
+                edit_anchor = false;
+                crate::screens::settings_reveal::anchored_block("channels-edit", g.card(rows))
+            } else {
+                g.card(rows).into_any_element()
+            });
         }
         let mut out: Vec<AnyElement> = vec![
             Section::new(section_head(
@@ -547,7 +557,8 @@ impl Body {
         div()
             .flex()
             .flex_col()
-            .child(
+            .child(crate::screens::settings_reveal::anchored(
+                "releases",
                 SettingsRow::new("releases-row", t("admin.releases.label"))
                     .hint(hint)
                     .child(
@@ -558,7 +569,7 @@ impl Body {
                             .child(framed)
                             .child(switch),
                     ),
-            )
+            ))
             .children(refusal.map(|r| r.px(settings::ROW_PAD_X).pb(settings::ROW_PAD_Y)))
             .into_any_element()
     }
@@ -1354,6 +1365,7 @@ impl Body {
             t("admin.channelDelete.busy"),
             t("admin.cancel"),
         )
+        .tone(Tone::Danger)
         .open(open)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
@@ -1514,7 +1526,8 @@ impl Body {
                 .map(|r| (r.wire(), t(&format!("gif.rating.{}", r.wire()))))
                 .collect();
             let rating = t("settingsRedesign.emojiGifs.rating");
-            rows.push(
+            rows.push(crate::screens::settings_reveal::anchored(
+                "gifs-rating",
                 SettingsRow::new("gif-rating-row", rating)
                     .hint(t("settingsRedesign.emojiGifs.ratingHint"))
                     .status(crate::screens::settings_status::status(
@@ -1534,9 +1547,8 @@ impl Body {
                                     this.pick_rating(r, window, cx);
                                 }
                             })),
-                    )
-                    .into_any_element(),
-            );
+                    ),
+            ));
             group = group.card(rows);
         }
         let mut block = div().w_full().min_w_0().child(group);
@@ -1612,8 +1624,9 @@ impl Body {
         let expires = t("serverSettings.invites.expires");
         let uses_label = t("serverSettings.invites.uses");
         let mut make_rows: Vec<AnyElement> = vec![
-            SettingsRow::new("invite-ttl-row", expires)
-                .child(
+            crate::screens::settings_reveal::anchored(
+                "invites-expiry",
+                SettingsRow::new("invite-ttl-row", expires).child(
                     Segmented::new("invite-ttl", &ttl_pairs, ttl.to_string())
                         .settings()
                         .label(expires)
@@ -1623,10 +1636,11 @@ impl Body {
                             }
                             cx.notify();
                         })),
-                )
-                .into_any_element(),
-            SettingsRow::new("invite-uses-row", uses_label)
-                .child(
+                ),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "invites-uses",
+                SettingsRow::new("invite-uses-row", uses_label).child(
                     Segmented::new("invite-uses-choice", &uses_pairs, uses.to_string())
                         .settings()
                         .label(uses_label)
@@ -1636,8 +1650,8 @@ impl Body {
                             }
                             cx.notify();
                         })),
-                )
-                .into_any_element(),
+                ),
+            ),
         ];
         if let Some(made) = &self.made {
             make_rows.push(
@@ -2056,8 +2070,12 @@ impl Body {
             if nobody && members_known {
                 hand = hand.reason(t("admin.transfer.none").into());
             }
-            rows.push(hand.into_any_element());
-            rows.push(
+            rows.push(crate::screens::settings_reveal::anchored(
+                "danger-hand-over",
+                hand,
+            ));
+            rows.push(crate::screens::settings_reveal::anchored(
+                "danger-delete",
                 SettingsRow::new("delete-row", t("settingsRedesign.danger.delete"))
                     .hint(t("settingsRedesign.danger.deleteHint"))
                     .child(
@@ -2067,11 +2085,11 @@ impl Body {
                             .on_click(act_click(cx, |this, window, cx| {
                                 this.open_typed(Dialogue::DeleteServer, window, cx)
                             })),
-                    )
-                    .into_any_element(),
-            );
+                    ),
+            ));
         } else {
-            rows.push(
+            rows.push(crate::screens::settings_reveal::anchored(
+                "danger-leave",
                 SettingsRow::new(
                     "leave-row",
                     tf("settingsRedesign.danger.leave", &[("server", &name)]),
@@ -2089,9 +2107,8 @@ impl Body {
                             this.dialogue_error = None;
                             cx.notify();
                         })),
-                ))
-                .into_any_element(),
-            );
+                )),
+            ));
         }
         let intro = if owner {
             tf("settingsRedesign.danger.introOwner", &[("server", &name)])

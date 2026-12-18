@@ -842,7 +842,8 @@ impl UserSettings {
             .w_full()
             .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP);
         if !this_rows.is_empty() {
-            groups = groups.child(
+            groups = groups.child(crate::screens::settings_reveal::anchored_block(
+                "devices-this",
                 div()
                     .debug_selector(|| "devices-group-this".to_owned())
                     .child(
@@ -852,7 +853,7 @@ impl UserSettings {
                         )
                         .card(this_rows),
                     ),
-            );
+            ));
         }
         // README §9: while a list not yet known is read, a loading card; a read that failed, "Could not load devices."
         // with Try again (the code is never said), over the rows already known. This device's row stays above either,

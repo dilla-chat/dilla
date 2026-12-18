@@ -1,12 +1,13 @@
-//! The settings `row` (packages/ui/src/SettingsRow): at least 56px, 10px 16px of padding, wrapping on narrow widths: an
-//! optional 32px icon tile, the label (12.5/600) over its hint (11px `--fg-2`), and the control at the right. Consecutive
+//! The settings `row` (packages/ui/src/SettingsRow): at least 56px, 10px 16px of padding, wrapping on narrow widths: the
+//! label (12.5/600) over its hint (11px `--fg-2`), and the control at the right. Consecutive
 //! rows draw one group with a 10px radius and hairlines between them: the host says where a row sits ([`GroupPosition`]), the
 //! first adds the top edge, the last the bottom edge, and a group of n is `56n + 2` tall.
 //!
 //! The redesign (METRICS.md, Rows): a row is 58px tall at least with 13px 16px of padding, no border of its own (the card
 //! draws the hairlines between rows), a 20px gap from the text to the controls and 8px between controls; it adds a leading
 //! picture, a "Saved" slot, a failed state with Try again, a reason in `--warn`, and the Tight and Action-only variants.
-//! A row that still says `.position(..)` keeps the old bordered shell and metrics until Task 21 removes it.
+//! A row that still says `.position(..)` keeps the old bordered shell and metrics: the DM screens' rows and the Keyboard
+//! table, which the redesign has not reached.
 //!
 //! A row with a `menu` is a tab stop that opens its context menu with a right click, Shift+F10 or the Menu key; a button
 //! label adds a visible `⋯` trigger as well.
@@ -24,7 +25,6 @@ use super::super::button::{Button, ButtonSize, ButtonVariant};
 use super::super::tag::{SettingsTag, TagTone};
 use super::states::SavedSlot;
 use crate::a11y::{Accessible, Role};
-use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{LABEL_TRACKING, focus_ring};
 use crate::text::{line, line_height, paragraph};
@@ -190,7 +190,6 @@ pub struct SettingsRow {
     id: ElementId,
     label: SharedString,
     hint: Option<SharedString>,
-    icon: Option<IconName>,
     tag: Option<SharedString>,
     tag_tone: TagTone,
     layout: Layout,
@@ -215,7 +214,6 @@ impl SettingsRow {
             id: id.into(),
             label: label.into(),
             hint: None,
-            icon: None,
             tag: None,
             tag_tone: TagTone::Accent,
             layout: Layout::Inline,
@@ -236,11 +234,6 @@ impl SettingsRow {
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
-        self
-    }
-
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
         self
     }
 
@@ -814,20 +807,6 @@ impl RenderOnce for SettingsRow {
                 });
         }
         if legacy {
-            // The old tile; the redesign's rows have no icon.
-            if let Some(icon) = self.icon {
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(32.0))
-                        .rounded(radius::LG)
-                        .bg(color::SURFACE_TILE)
-                        .child(Icon::new(icon).size(px(15.0)).color(color::ACCENT)),
-                );
-            }
             return row.child(text_col).child(control).children(menus);
         }
         // The context menu's host draws nothing and takes no room: out of the flow, so no gap is made for it.

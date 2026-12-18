@@ -770,6 +770,7 @@ impl SignInSection {
                         busy,
                         t("factorSettings.cancel"),
                     )
+                    .tone(Tone::Danger)
                     // No fields: the focus starts on Cancel, never on the destructive button (README §7 rule 3).
                     .tone(confirm_tone(&purpose))
                     .busy(self.busy)

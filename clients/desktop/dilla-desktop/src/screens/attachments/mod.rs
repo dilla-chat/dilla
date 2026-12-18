@@ -1197,7 +1197,8 @@ pub fn dm_gif_privacy(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option
     let on = client.gifs().dm_consent();
     let w = window.window_handle().window_id();
     let status = crate::screens::settings_status::status(w, dm_gifs_row(), cx);
-    Some(
+    Some(crate::screens::settings_reveal::anchored(
+        "privacy-dm-gifs",
         dilla_desktop_ui::components::settings::row::SettingsRow::new(
             "privacy-dm-gifs",
             t("gif.dm.title"),
@@ -1216,9 +1217,8 @@ pub fn dm_gif_privacy(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option
                     .fit(dilla_desktop_ui::components::toggle::Fit::Row)
                     .on_change(move |v, window, cx| set_dm_gifs(client.clone(), v, window, cx)),
                 ),
-        )
-        .into_any_element(),
-    )
+        ),
+    ))
 }
 
 /// The GIFs row's key in `settings_status` (a fixed name, never a value).

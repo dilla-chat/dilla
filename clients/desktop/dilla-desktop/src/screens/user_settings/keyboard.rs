@@ -90,11 +90,28 @@ pub fn is_apple() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub action: &'static str,
+    /// The row's search anchor (`settings_index`: `keyboard-<action>`).
+    pub anchor: &'static str,
     pub keys: Vec<String>,
     /// The voice action the row rebinds; `None`: a fixed shortcut.
     pub voice: Option<VoiceAction>,
     /// The row's key is not its default (Reset shows).
     pub changed: bool,
+}
+
+/// The search anchor of the row whose action is the key `action`.
+fn anchor_of(action: &str) -> &'static str {
+    match action {
+        "signalSettings.keyboard.search" => "keyboard-search",
+        "signalSettings.keyboard.mute" => "keyboard-mute",
+        "signalSettings.keyboard.deafen" => "keyboard-deafen",
+        "signalSettings.keyboard.ptt" => "keyboard-ptt",
+        "signalSettings.keyboard.close" => "keyboard-close",
+        "signalSettings.keyboard.jump" => "keyboard-jump",
+        "signalSettings.keyboard.searchSlash" => "keyboard-search-slash",
+        "keyboard.dmCallAction" => "keyboard-dm-call",
+        _ => "keyboard-jump-unread",
+    }
 }
 
 /// The rows of the table, in the order of [`SHORTCUTS`] with push to talk after Deafen, the voice rows on `keys`.
@@ -103,6 +120,7 @@ pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
         let key = keys.get(action);
         Row {
             action: t(voice_keys::action_name(action)),
+            anchor: anchor_of(voice_keys::action_name(action)),
             keys: key.map_or_else(Vec::new, |k| chord_keys(k, apple)),
             voice: Some(action),
             changed: key != VoiceKeys::default_of(action),
@@ -115,6 +133,7 @@ pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
             Some(action) => out.push(voice_row(action)),
             None => out.push(Row {
                 action: t(s.action),
+                anchor: anchor_of(s.action),
                 keys: platform_keys(t(s.chord), apple),
                 voice: None,
                 changed: false,
@@ -513,7 +532,10 @@ impl Render for KeyboardSection {
                     }) {
                         settings_row = settings_row.hint(note);
                     }
-                    table.child(settings_row.child(control))
+                    table.child(crate::screens::settings_reveal::anchored(
+                        row.anchor,
+                        settings_row.child(control),
+                    ))
                 });
         let prompt = self.capturing.map(|_| match self.refusal {
             Some(refusal) => refusal_text(refusal),
@@ -527,7 +549,10 @@ impl Render for KeyboardSection {
             .child(
                 div()
                     .debug_selector(|| "keyboard-global-wrap".to_owned())
-                    .child(global_switch(cx)),
+                    .child(crate::screens::settings_reveal::anchored(
+                        "keyboard-global",
+                        global_switch(cx),
+                    )),
             )
             .child(
                 div()

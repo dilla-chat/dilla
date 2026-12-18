@@ -765,8 +765,8 @@ fn confirm_dialog_neutral_tone_uses_accent_free_confirm() {
     assert_ne!(confirm_variant(Tone::Neutral), ButtonVariant::Danger);
     assert_eq!(
         Tone::default(),
-        Tone::Danger,
-        "the default flips in Task 21"
+        Tone::Neutral,
+        "neutral unless a site says otherwise"
     );
 }
 

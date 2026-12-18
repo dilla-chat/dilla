@@ -181,7 +181,10 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                         t("settingsRedesign.safety.intro"),
                     )),
             )
-            .block(people)
+            .block(crate::screens::settings_reveal::anchored_block(
+                "safety-compare",
+                people,
+            ))
             .into_div(),
         )
         .into_any_element()

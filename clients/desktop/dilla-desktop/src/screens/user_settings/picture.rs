@@ -109,7 +109,10 @@ impl UserSettings {
             .flex()
             .flex_col()
             .min_w_0()
-            .child(row);
+            .child(crate::screens::settings_reveal::anchored(
+                "profile-picture",
+                row,
+            ));
         if let Some(key) = picture_flow::error_of(wid, owner, cx) {
             cell = cell.child(
                 div()

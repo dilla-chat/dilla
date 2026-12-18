@@ -31,7 +31,6 @@ use gpui::{
     div, px,
 };
 
-use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::onboarding::NavLink;
 use dilla_desktop_ui::components::segmented::Segmented;
@@ -437,7 +436,6 @@ pub fn view(model: &SectionModel, actions: Actions, statuses: &Statuses) -> AnyE
             MODES.iter().map(|m| (m.as_str(), mode_label(*m))).collect();
         let on_mode = actions.sink.clone();
         let mode_row = SettingsRow::new("notify-server", t("settingsRedesign.notify.mode"))
-            .icon(IconName::Bell)
             .status(status("notify-server"))
             .child(probed(
                 "notify-server-mode",
@@ -452,7 +450,6 @@ pub fn view(model: &SectionModel, actions: Actions, statuses: &Statuses) -> AnyE
             ));
         let on_everyone = actions.sink.clone();
         let everyone_row = SettingsRow::new("notify-everyone", t("notify.everyone.label"))
-            .icon(IconName::AtSign)
             .hint(t("notify.everyone.hint"))
             .status(status("notify-everyone"))
             .child(probed(
@@ -509,7 +506,6 @@ pub fn view(model: &SectionModel, actions: Actions, statuses: &Statuses) -> AnyE
 
     let on_desktop = actions.sink.clone();
     let mut desktop_row = SettingsRow::new("notify-desktop", t("notify.desktop.label"))
-        .icon(IconName::MonitorSmartphone)
         .status(status("notify-desktop"));
     desktop_row = match model.desktop_blocked {
         Some(why) => desktop_row.reason(t(why).into()),

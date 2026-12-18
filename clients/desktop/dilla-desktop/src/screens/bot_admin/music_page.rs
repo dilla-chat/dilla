@@ -11,7 +11,6 @@ use dilla_client::state::bot_admin::{
     Installation, MUSIC_IDLE_MINUTES, MUSIC_VOLUMES, ProviderSetup, ProviderStatusState,
 };
 use dilla_client::{Client, ClientError};
-use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::{Banner, BannerTone, SettingsGroup};
@@ -326,30 +325,31 @@ impl Render for MusicPage {
             }));
         let dj =
             SettingsGroup::new("music-dj-group", t("settingsRedesign.music.group.dj")).card(vec![
-                SettingsRow::new("music-dj", t("settingsRedesign.music.djLabel"))
-                    .icon(IconName::Disc3)
-                    .hint(dj_hint)
-                    .child(chips)
-                    .child(
-                        Button::new("music-dj-edit", t("settingsRedesign.bot.editInRoles"))
-                            .size(ButtonSize::SettingsRow)
-                            .on_click(move |_, window, cx| {
-                                // Roles, with the first DJ role open in its editor; a draft here asks first.
-                                if let Some(role) = dj_open {
-                                    crate::screens::members::roles::select_role(
-                                        window.window_handle().window_id(),
-                                        role,
+                crate::screens::settings_reveal::anchored(
+                    "music-dj",
+                    SettingsRow::new("music-dj", t("settingsRedesign.music.djLabel"))
+                        .hint(dj_hint)
+                        .child(chips)
+                        .child(
+                            Button::new("music-dj-edit", t("settingsRedesign.bot.editInRoles"))
+                                .size(ButtonSize::SettingsRow)
+                                .on_click(move |_, window, cx| {
+                                    // Roles, with the first DJ role open in its editor; a draft here asks first.
+                                    if let Some(role) = dj_open {
+                                        crate::screens::members::roles::select_role(
+                                            window.window_handle().window_id(),
+                                            role,
+                                            cx,
+                                        );
+                                    }
+                                    crate::screens::server_settings::open_section(
+                                        crate::router::ServerSection::Roles,
+                                        window,
                                         cx,
                                     );
-                                }
-                                crate::screens::server_settings::open_section(
-                                    crate::router::ServerSection::Roles,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                    .into_any_element(),
+                                }),
+                        ),
+                ),
             ]);
 
         // Playback: the volume and the idle minutes, one draft.
@@ -403,28 +403,30 @@ impl Render for MusicPage {
         let mut playback =
             SettingsGroup::new("music-playback", t("settingsRedesign.music.group.playback")).card(
                 vec![
-                    SettingsRow::new("music-volume", t("serverSettings.music.volume"))
-                        .icon(IconName::Volume2)
-                        .hint(t("serverSettings.music.volumeHint"))
-                        .child(pick(
-                            volume_options,
-                            "music-volume-choice",
-                            volume,
-                            true,
-                            "serverSettings.music.volume",
-                        ))
-                        .into_any_element(),
-                    SettingsRow::new("music-idle", t("serverSettings.music.idle"))
-                        .icon(IconName::Timer)
-                        .hint(tf("settingsRedesign.music.idleHint", &[("bot", &bot)]))
-                        .child(pick(
-                            idle_options,
-                            "music-idle-choice",
-                            idle,
-                            false,
-                            "serverSettings.music.idle",
-                        ))
-                        .into_any_element(),
+                    crate::screens::settings_reveal::anchored(
+                        "music-volume",
+                        SettingsRow::new("music-volume", t("serverSettings.music.volume"))
+                            .hint(t("serverSettings.music.volumeHint"))
+                            .child(pick(
+                                volume_options,
+                                "music-volume-choice",
+                                volume,
+                                true,
+                                "serverSettings.music.volume",
+                            )),
+                    ),
+                    crate::screens::settings_reveal::anchored(
+                        "music-idle",
+                        SettingsRow::new("music-idle", t("serverSettings.music.idle"))
+                            .hint(tf("settingsRedesign.music.idleHint", &[("bot", &bot)]))
+                            .child(pick(
+                                idle_options,
+                                "music-idle-choice",
+                                idle,
+                                false,
+                                "serverSettings.music.idle",
+                            )),
+                    ),
                 ],
             );
         if let Some(error) = &self.error {
@@ -437,7 +439,6 @@ impl Render for MusicPage {
             let this = cx.entity();
             let mut row =
                 SettingsRow::new("music-provider-youtube", t("serverSettings.music.youtube"))
-                    .icon(IconName::Youtube)
                     .hint(t(hint));
             if known_now == Some(ProviderSetup::Configured) {
                 row = row.tag(t("serverSettings.music.youtubeTag"));
@@ -456,7 +457,6 @@ impl Render for MusicPage {
         }
         if let Some(starts) = starts {
             let mut row = SettingsRow::new("music-start-timings", t("bot.music.timings"))
-                .icon(IconName::Timer)
                 .layout(Layout::Stacked);
             if starts.is_empty() {
                 row = row.hint(t("bot.music.noStarts"));
@@ -478,7 +478,10 @@ impl Render for MusicPage {
                         })),
                 );
             }
-            sources.push(row.into_any_element());
+            sources.push(crate::screens::settings_reveal::anchored(
+                "music-starts",
+                row,
+            ));
         }
         let sources = RevealTarget::block(
             "music-providers",

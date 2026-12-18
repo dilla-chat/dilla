@@ -245,7 +245,10 @@ impl UserSettings {
                         )),
                 );
             }
-            rows.push(archive.into_any_element());
+            rows.push(crate::screens::settings_reveal::anchored(
+                "sync-archive",
+                archive,
+            ));
         }
         SettingsGroup::new("devices-sync", t("settingsRedesign.devices.group.sync"))
             .card(rows)

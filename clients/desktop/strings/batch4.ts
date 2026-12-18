@@ -13,8 +13,6 @@ export const batch4 = {
   'block.block': 'Block',
   'block.unblock': 'Unblock',
   'block.collapsed': 'Blocked message — show',
-  'block.listTitle': 'Blocked people',
-  'block.listEmpty': 'You haven’t blocked anyone.',
   'block.listUnreadable': 'This device could not read your blocked list, so no blocks apply right now. Restart Dilla to read it again.',
   'block.listBody': 'Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this device only.',
   'block.blocked': '{name} is blocked.',

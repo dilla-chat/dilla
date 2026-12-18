@@ -146,8 +146,9 @@ fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
         t("settingsRedesign.about.copy")
     };
     let copy = line_text.clone();
-    SettingsRow::new("about-version", t("settingsRedesign.about.version"))
-        .child(
+    crate::screens::settings_reveal::anchored(
+        "about-version",
+        SettingsRow::new("about-version", t("settingsRedesign.about.version")).child(
             div()
                 .flex()
                 .items_center()
@@ -164,8 +165,8 @@ fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
                             flag.update(cx, |c, cx| c.flash(cx));
                         }),
                 ),
-        )
-        .into_any_element()
+        ),
+    )
 }
 
 /// The Updates row: the sentence under the label, the buttons at its end.
@@ -222,10 +223,12 @@ fn updates_row(window: &mut Window, cx: &mut App) -> AnyElement {
             );
         }
     }
-    SettingsRow::new("about-updates", t("settingsRedesign.about.updates"))
-        .hint(SharedString::from(sentence))
-        .child(buttons)
-        .into_any_element()
+    crate::screens::settings_reveal::anchored(
+        "about-updates",
+        SettingsRow::new("about-updates", t("settingsRedesign.about.updates"))
+            .hint(SharedString::from(sentence))
+            .child(buttons),
+    )
 }
 
 /// The Start at login row: a switch over the platform's own implementation.
@@ -240,13 +243,15 @@ fn startup_row() -> AnyElement {
             "desktop.autostart.windowsSettings",
         )));
     }
-    row.child(
-        Toggle::new("about-startup-switch", label, autostart::enabled())
-            .fit(Fit::Row)
-            .disabled(!changeable)
-            .on_change(|_, _, cx| autostart::toggle(cx)),
+    crate::screens::settings_reveal::anchored(
+        "about-startup",
+        row.child(
+            Toggle::new("about-startup-switch", label, autostart::enabled())
+                .fit(Fit::Row)
+                .disabled(!changeable)
+                .on_change(|_, _, cx| autostart::toggle(cx)),
+        ),
     )
-    .into_any_element()
 }
 
 /// Draws the About & updates section.

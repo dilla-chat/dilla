@@ -186,10 +186,12 @@ fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement 
         } else {
             ("blocked-empty", "settingsRedesign.privacy.blockedEmpty")
         };
-        return div()
-            .debug_selector(move || selector.to_owned())
-            .child(group.card(vec![EmptyCard::new(selector, t(key)).into_any_element()]))
-            .into_any_element();
+        return crate::screens::settings_reveal::anchored_block(
+            "privacy-blocked",
+            div()
+                .debug_selector(move || selector.to_owned())
+                .child(group.card(vec![EmptyCard::new(selector, t(key)).into_any_element()])),
+        );
     }
     let rows = people
         .into_iter()
@@ -234,7 +236,7 @@ fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement 
             .into_any_element()
         })
         .collect();
-    group.card(rows).into_any_element()
+    crate::screens::settings_reveal::anchored_block("privacy-blocked", group.card(rows))
 }
 
 /// The Link previews row's key in `settings_status` (a fixed name, never a value).
@@ -255,7 +257,8 @@ pub fn link_previews_row(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Opt
     Some(
         div()
             .debug_selector(|| "privacy-link-previews".to_owned())
-            .child(
+            .child(crate::screens::settings_reveal::anchored(
+                "privacy-link-previews",
                 SettingsRow::new("privacy-link-previews", t("previews.setting"))
                     .hint(t("previews.settingHelp"))
                     .status(settings_status::status(wid, link_previews_key(), cx))
@@ -281,7 +284,7 @@ pub fn link_previews_row(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Opt
                                 }),
                             ),
                     ),
-            )
+            ))
             .into_any_element(),
     )
 }

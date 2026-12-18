@@ -20,7 +20,6 @@ use dilla_client::features::bot_admin::{clean_code, new_request_id, split_refusa
 use dilla_client::state::bot_admin::{BotWebhook, Installation, health_line};
 use dilla_client::state::{ChannelId, CommunityId};
 use dilla_client::{Client, ClientError};
-use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y;
 use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
@@ -44,19 +43,35 @@ use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 
 /// The capability rows, in the Bot page's order (`CAPABILITY_OPTIONS`): the prototype's Music, Polls and Reminders first,
-/// then dilla's others. `(name, bit, icon)`.
-pub const CAPABILITIES: [(&str, u64, IconName); 10] = [
-    ("music", 1 << 0, IconName::Music),
-    ("polls", 1 << 8, IconName::Vote),
-    ("reminders", 1 << 9, IconName::AlarmClock),
-    ("welcome", 1 << 1, IconName::Hand),
-    ("roles", 1 << 2, IconName::UserPlus),
-    ("announcements", 1 << 3, IconName::Megaphone),
-    ("warnings", 1 << 4, IconName::TriangleAlert),
-    ("removal", 1 << 5, IconName::MessageSquareX),
-    ("kick", 1 << 6, IconName::UserX),
-    ("ban", 1 << 7, IconName::Ban),
+/// then dilla's others. `(name, bit)`.
+pub const CAPABILITIES: [(&str, u64); 10] = [
+    ("music", 1 << 0),
+    ("polls", 1 << 8),
+    ("reminders", 1 << 9),
+    ("welcome", 1 << 1),
+    ("roles", 1 << 2),
+    ("announcements", 1 << 3),
+    ("warnings", 1 << 4),
+    ("removal", 1 << 5),
+    ("kick", 1 << 6),
+    ("ban", 1 << 7),
 ];
+
+/// The search anchor of a capability's row (`settings_index`: `bot-cap-<name>`).
+fn cap_anchor(name: &str) -> &'static str {
+    match name {
+        "music" => "bot-cap-music",
+        "polls" => "bot-cap-polls",
+        "reminders" => "bot-cap-reminders",
+        "welcome" => "bot-cap-welcome",
+        "roles" => "bot-cap-roles",
+        "announcements" => "bot-cap-announcements",
+        "warnings" => "bot-cap-warnings",
+        "removal" => "bot-cap-removal",
+        "kick" => "bot-cap-kick",
+        _ => "bot-cap-ban",
+    }
+}
 
 /// Polls and Reminders (bits 8 and 9) start on, as the prototype shows them: a first enable offers both switched on. A
 /// disabled installation keeps the mask it was approved with.
@@ -1131,7 +1146,6 @@ impl Render for BotPage {
             );
             let picker = cx.entity();
             let mut row = SettingsRow::new("bot-glenn", bot.clone())
-                .icon(IconName::Bot)
                 .tag(t("serverSettings.bot.tag"))
                 .hint(card_hint);
             if !menu.is_empty() {
@@ -1185,11 +1199,11 @@ impl Render for BotPage {
                 Some(ts) => tf(key, &[("time", &crate::format::day_time(ts))]),
                 None => t(key).to_owned(),
             };
-            let mut row = SettingsRow::new("bot-health", label).icon(IconName::Activity);
+            let mut row = SettingsRow::new("bot-health", label);
             if let Some(fingerprint) = &catalog.fingerprint {
                 row = row.hint(tf("bot.key.fingerprint", &[("fingerprint", fingerprint)]));
             }
-            card_rows.push(row.into_any_element());
+            card_rows.push(crate::screens::settings_reveal::anchored("bot-health", row));
         }
 
         // Capabilities: a draft the settings footer saves.
@@ -1203,7 +1217,7 @@ impl Render for BotPage {
             .is_some_and(|i| i.state > 3 && i.state != 4);
         let caps: Vec<AnyElement> = CAPABILITIES
             .iter()
-            .map(|&(name, bit, icon)| {
+            .map(|&(name, bit)| {
                 let this = cx.entity();
                 let label = t(&format!("serverSettings.bot.cap.{name}"));
                 let hint = if matches!(name, "ban" | "kick" | "removal" | "warnings") {
@@ -1211,8 +1225,7 @@ impl Render for BotPage {
                 } else {
                     t(&format!("serverSettings.bot.cap.{name}.hint"))
                 };
-                SettingsRow::new(format!("bot-capability-{name}"), label)
-                    .icon(icon)
+                let row = SettingsRow::new(format!("bot-capability-{name}"), label)
                     .hint(hint)
                     .child(
                         Toggle::new(
@@ -1230,8 +1243,8 @@ impl Render for BotPage {
                                 cx.notify();
                             });
                         }),
-                    )
-                    .into_any_element()
+                    );
+                crate::screens::settings_reveal::anchored(cap_anchor(name), row)
             })
             .collect();
         let mut caps_group = SettingsGroup::new("bot-caps", t("settingsRedesign.bot.group.caps"))
@@ -1250,9 +1263,9 @@ impl Render for BotPage {
 
         // Voice.
         let voice = SettingsGroup::new("bot-voice-group", t("settingsRedesign.bot.group.voice"))
-            .card(vec![
+            .card(vec![crate::screens::settings_reveal::anchored(
+                "bot-voice",
                 SettingsRow::new("bot-voice", t("serverSettings.bot.voice"))
-                    .icon(IconName::Lock)
                     .hint(tf("serverSettings.bot.voiceHint", &[("bot", &bot)]))
                     .child(crate::tracked_box(
                         "bot-voice-roles",
@@ -1265,9 +1278,8 @@ impl Render for BotPage {
                                     cx,
                                 );
                             }),
-                    ))
-                    .into_any_element(),
-            ]);
+                    )),
+            )]);
 
         let intro = tf(
             "settingsRedesign.bot.intro",
@@ -1290,7 +1302,10 @@ impl Render for BotPage {
         .block(voice)
         .block(self.channels_group(enabled, manager, window, cx));
         if enabled && manager {
-            page = page.block(self.webhooks_group(cx));
+            page = page.block(crate::screens::settings_reveal::anchored_block(
+                "bot-webhooks",
+                self.webhooks_group(cx),
+            ));
         }
         if let Some(status) = &self.status {
             page = page.paragraph(a11y::paragraph(
@@ -1330,7 +1345,6 @@ impl BotPage {
                     .map(|(_, text)| text.clone());
                 let mut row =
                     SettingsRow::new(format!("bot-channel-{}", id.hex()), format!("#{name}"))
-                        .icon(IconName::Hash)
                         .tag(t("bot.channel.badge"));
                 if stale {
                     row = row.hint(note.unwrap_or_else(|| t("bot.channels.needsReAdd").to_owned()));
@@ -1418,7 +1432,6 @@ impl BotPage {
                 let (for_toggle, for_rotate, for_delete) =
                     (hook.clone(), hook.clone(), hook.clone());
                 SettingsRow::new(format!("bot-hook-{id_hex}"), hook.name.clone())
-                    .icon(IconName::Link)
                     .hint(tf(
                         "bot.webhooks.posts",
                         &[("channel", &name_of(hook.channel_id))],
@@ -1655,6 +1668,7 @@ impl BotPage {
             t("bot.webhooks.delete"),
             t("admin.cancel"),
         )
+        .tone(Tone::Danger)
         .open(self.deleting.is_some())
         .busy(busy)
         .on_confirm(move |window, cx| confirm.update(cx, |page, cx| page.remove(window, cx)))
@@ -1782,7 +1796,7 @@ mod tests {
             10
         );
         // Every row has its label and hint in the strings.
-        for (name, _, _) in CAPABILITIES {
+        for (name, _) in CAPABILITIES {
             assert!(
                 crate::strings::try_t(&format!("serverSettings.bot.cap.{name}")).is_some(),
                 "{name}"

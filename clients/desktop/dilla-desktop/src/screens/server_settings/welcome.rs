@@ -698,8 +698,8 @@ impl Body {
                 .child(frame),
         );
         group = group.card(vec![
-            channel_row.into_any_element(),
-            message_row.into_any_element(),
+            crate::screens::settings_reveal::anchored("welcome-channel", channel_row),
+            crate::screens::settings_reveal::anchored("welcome-message", message_row),
         ]);
         let mut block = div().flex().flex_col().child(group);
         if let (Some(retry), None) = (d.retry_op(), d.pending) {

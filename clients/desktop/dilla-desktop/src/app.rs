@@ -884,6 +884,15 @@ impl AppView {
                 cx,
             )
         });
+        // A row asked for before these settings were built (a search result or a route into this server's section from
+        // the shell, the user settings or another server's settings): building the view reset the section's open
+        // groups, so the section prepares for the row now (the Roles editor opens the group that holds it).
+        let wid = window.window_handle().window_id();
+        if let (Some(s), Some(anchor)) =
+            (section, crate::screens::settings_reveal::pending(wid, cx))
+        {
+            crate::screens::settings_host::prepare_anchor(SectionId::Server(s), anchor, wid, cx);
+        }
         let subscription =
             cx.subscribe_in(&view, window, |this, _, e: &ServerEvent, window, cx| {
                 match e {

@@ -21,10 +21,11 @@ use crate::tokens::{color, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
-    #[default]
     Danger,
     Accent,
-    /// Neither destructive nor the accent action: a filled neutral confirm (Task 21 makes it the default).
+    /// Neither destructive nor the accent action: a filled neutral confirm, the default (a destructive confirm says so
+    /// with `.tone(Tone::Danger)`).
+    #[default]
     Neutral,
 }
 
@@ -96,7 +97,7 @@ impl ConfirmDialog {
             confirm_label: confirm_label.into(),
             busy_label: busy_label.into(),
             cancel_label: cancel_label.into(),
-            tone: Tone::Danger,
+            tone: Tone::default(),
             busy: false,
             error: None,
             can_confirm: true,
@@ -321,8 +322,8 @@ mod tests {
         }
         assert_eq!(
             Tone::default(),
-            Tone::Danger,
-            "the default flips in Task 21"
+            Tone::Neutral,
+            "neutral unless a site says otherwise"
         );
     }
 

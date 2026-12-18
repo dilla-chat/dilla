@@ -612,7 +612,8 @@ fn panel_group(
         .collect();
     let picked = chosen.map(|c| c.hex()).unwrap_or_default();
     let ids: Vec<ChannelId> = channels.iter().map(|(id, _)| *id).collect();
-    rows.push(
+    rows.push(crate::screens::settings_reveal::anchored(
+        "self-roles-channel",
         SettingsRow::new("panel-channel", t("settingsRedesign.selfRoles.channel"))
             .hint(t("settingsRedesign.selfRoles.channelHint"))
             .child(
@@ -628,9 +629,8 @@ fn panel_group(
                     ui(w, cx).channel = ids.iter().copied().find(|c| c.hex() == v);
                     cx.refresh_windows();
                 }),
-            )
-            .into_any_element(),
-    );
+            ),
+    ));
     let (busy, pending, notice, published_at) = {
         let u = ui(w, cx);
         (u.busy, u.pending.clone(), u.notice.clone(), u.published_at)

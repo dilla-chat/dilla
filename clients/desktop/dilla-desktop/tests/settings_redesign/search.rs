@@ -111,7 +111,8 @@ fn window_id(vcx: &mut VisualTestContext) -> gpui::WindowId {
 // ---- results ----
 
 /// README §8: typing replaces the nav with the results under a count heading ("3 results"); each result is its label
-/// over its breadcrumb. "voi" finds Voice & audio, and its microphone test and call sounds rows.
+/// over its breadcrumb. "voi" finds Voice & audio, then its rows in the section's order (every row's breadcrumb holds
+/// "Voice"), up to the frame's 12 (Task 21: the full anchor list).
 #[gpui::test]
 fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
     let (host, vcx, _) = lone_user_host(cx, UserSection::Profile, AppState::default(), None);
@@ -119,7 +120,23 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
     search_for(vcx, "voi");
     let results = host.read_with(vcx, |h, _| h.search_results());
     let labels: Vec<&str> = results.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(labels, ["Voice & audio", "Let’s check", "Call sounds"]);
+    assert_eq!(
+        labels,
+        [
+            "Voice & audio",
+            "Let’s check",
+            "Push to talk key",
+            "Release delay",
+            "Corner",
+            "Input device",
+            "Input volume",
+            "Output device",
+            "Output volume",
+            "Set sensitivity automatically",
+            "Input mode",
+            "Noise suppression",
+        ]
+    );
     assert!(
         results
             .iter()
@@ -145,8 +162,9 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
         settings_host::count_heading(results.len()).to_uppercase(),
         "the drawn heading"
     );
-    assert_eq!(drawn.join(" "), "3 RESULTS");
-    assert_eq!(settings_host::count_heading(results.len()), "3 results");
+    assert_eq!(drawn.join(" "), "12 RESULTS");
+    assert_eq!(settings_host::count_heading(results.len()), "12 results");
+    assert_eq!(settings_host::count_heading(3), "3 results");
     assert_eq!(settings_host::count_heading(1), "1 result");
     for f in &results {
         let id = settings_host::result_id(f);

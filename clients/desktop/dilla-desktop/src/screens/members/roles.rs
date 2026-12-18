@@ -1234,7 +1234,10 @@ pub fn section(
         let name_row = name_row.child(crate::automation::bounds_probe(super::probe_id(
             "role-name",
         )));
-        display = display.child(name_row);
+        display = display.child(crate::screens::settings_reveal::anchored_block(
+            "role-name",
+            name_row,
+        ));
         if !is_everyone {
             let colours: Vec<(u32, SharedString)> =
                 dilla_client::features::members::signal_palette(colour)
@@ -1259,11 +1262,12 @@ pub fn section(
                     }
                 }
             });
-            display = display.child(
+            display = display.child(crate::screens::settings_reveal::anchored(
+                "role-colour",
                 SettingsRow::new("role-colour", t("roles.editor.color"))
                     .layout(Layout::Stacked)
                     .child(swatches(colours, colour, on_colour)),
-            );
+            ));
             if let Some(o) = view.options(hoist, mentionable) {
                 for (key, label, hint, on) in [
                     ("hoist", t("serverSettings.roles.menu.hoist"), None, o.hoist),

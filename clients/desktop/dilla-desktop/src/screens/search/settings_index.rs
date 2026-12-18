@@ -126,6 +126,11 @@ static REGISTRY: &[Entry] = &[
         &["account", "identity"],
         &[
             anchor(
+                "profile-picture",
+                "avatar.row.label",
+                &["avatar", "photo", "image", "picture"],
+            ),
+            anchor(
                 "profile-display",
                 "profile.display.label",
                 &["name", "nickname"],
@@ -191,7 +196,19 @@ static REGISTRY: &[Entry] = &[
             "verifications",
             "turn on",
         ],
-        &[],
+        &[
+            anchor(
+                "devices-this",
+                "settingsRedesign.devices.group.this",
+                &["sign out", "log out", "rename", "device"],
+            ),
+            anchor("sync", "settingsRedesign.sync.label", &["sync", "settings"]),
+            anchor(
+                "sync-archive",
+                "sync.archive",
+                &["backup", "history", "restore"],
+            ),
+        ],
     ),
     user(
         UserSection::Notifications,
@@ -220,11 +237,6 @@ static REGISTRY: &[Entry] = &[
                 "notify-desktop",
                 "notify.desktop.label",
                 &["browser", "permission", "desktop"],
-            ),
-            anchor(
-                "notify-sounds",
-                "notify.sounds.label",
-                &["join", "leave", "ring", "sound"],
             ),
         ],
     ),
@@ -255,11 +267,72 @@ static REGISTRY: &[Entry] = &[
                     "volume",
                 ],
             ),
-            // Design §5's anchor table (the rest of it is Task 21's).
+            anchor(
+                "voice-ptt-key",
+                "settingsRedesign.voice.pttKey",
+                &["ptt", "shortcut", "key"],
+            ),
+            anchor(
+                "voice-release",
+                "signalSettings.voice.release",
+                &["ptt", "delay"],
+            ),
+            anchor(
+                "voice-corner",
+                "signalSettings.voice.overlayCornerLabel",
+                &["overlay", "position"],
+            ),
+            anchor(
+                "voice-input",
+                "settings.voice.input",
+                &["microphone", "input"],
+            ),
+            anchor(
+                "voice-input-volume",
+                "settingsRedesign.voice.inputVolume",
+                &["microphone", "volume", "gain"],
+            ),
+            anchor(
+                "voice-output",
+                "settings.voice.output",
+                &["speaker", "headphones", "output"],
+            ),
+            anchor(
+                "voice-output-volume",
+                "settingsRedesign.voice.outputVolume",
+                &["speaker", "volume"],
+            ),
+            anchor(
+                "voice-auto",
+                "signalSettings.voice.auto",
+                &["sensitivity", "threshold", "gate"],
+            ),
+            anchor(
+                "voice-mode",
+                "signalSettings.voice.inputMode",
+                &["voice activity", "push to talk", "ptt"],
+            ),
+            anchor("voice-noise", "settings.voice.noise", &["noise", "rnnoise"]),
+            anchor(
+                "voice-echo",
+                "signalSettings.voice.echo",
+                &["echo", "feedback"],
+            ),
+            anchor("voice-agc", "signalSettings.voice.agc", &["gain", "agc"]),
             anchor(
                 "voice-call-sounds",
                 "settings.sound.voice",
                 &["join", "leave", "share", "camera", "sound"],
+            ),
+            anchor(
+                "voice-ring",
+                "settings.sound.ring",
+                &["ring", "ringtone", "incoming"],
+            ),
+            anchor(
+                "voice-overlay",
+                "signalSettings.voice.overlayShow",
+                &["overlay", "game"],
             ),
         ],
     ),
@@ -267,18 +340,60 @@ static REGISTRY: &[Entry] = &[
         UserSection::Keyboard,
         "workspace.keyboard",
         &["shortcut", "binding", "keys", "push to talk"],
-        &[],
+        &[
+            anchor(
+                "keyboard-search",
+                "signalSettings.keyboard.search",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-mute",
+                "signalSettings.keyboard.mute",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-deafen",
+                "signalSettings.keyboard.deafen",
+                &["shortcut", "key"],
+            ),
+            anchor("keyboard-ptt", "signalSettings.keyboard.ptt", &["ptt"]),
+            anchor(
+                "keyboard-close",
+                "signalSettings.keyboard.close",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-jump",
+                "signalSettings.keyboard.jump",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-search-slash",
+                "signalSettings.keyboard.searchSlash",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-dm-call",
+                "keyboard.dmCallAction",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-jump-unread",
+                "keyboard.jumpUnreadAction",
+                &["shortcut", "key"],
+            ),
+            anchor(
+                "keyboard-global",
+                "signalSettings.keyboard.global",
+                &["global", "system-wide"],
+            ),
+        ],
     ),
     user(
         UserSection::Appearance,
         "workspace.appearance",
         &["theme", "dark", "light", "contrast", "density", "motion"],
         &[
-            anchor(
-                "appearance-theme",
-                "appearance.theme.label",
-                &["dark", "light", "system", "contrast"],
-            ),
             anchor(
                 "appearance-density",
                 "workspace.density",
@@ -301,26 +416,80 @@ static REGISTRY: &[Entry] = &[
             "changed key",
             "compare",
         ],
-        &[],
+        &[
+            anchor("privacy-dm-gifs", "gif.dm.title", &["gif", "giphy"]),
+            anchor(
+                "privacy-link-previews",
+                "previews.setting",
+                &["link", "preview", "url"],
+            ),
+            anchor(
+                "privacy-blocked",
+                "settingsRedesign.privacy.group.blocked",
+                &["block", "unblock"],
+            ),
+        ],
     ),
     // The settings redesign's own sections (their rows' anchors come with their content).
     user(
         UserSection::SafetyNumbers,
         "settingsRedesign.nav.safetyNumbers",
         &["verify", "verification", "compare", "contacts", "people"],
-        &[],
+        &[anchor(
+            "safety-compare",
+            "privacy.title",
+            &["verify", "contact", "trust", "key"],
+        )],
     ),
     user(
         UserSection::About,
         "settingsRedesign.nav.about",
         &["version", "update", "updates", "start at login", "release"],
-        &[],
+        &[
+            anchor(
+                "about-version",
+                "settingsRedesign.about.version",
+                &["version", "build", "about"],
+            ),
+            anchor(
+                "about-updates",
+                "settingsRedesign.about.updates",
+                &["update", "upgrade", "release"],
+            ),
+            anchor(
+                "about-startup",
+                "settingsRedesign.about.startAtLogin",
+                &["autostart", "startup", "login", "boot"],
+            ),
+        ],
     ),
     user(
         UserSection::Diagnostics,
         "workspace.diagnostics",
         &["connection", "instance", "device", "error", "copy", "debug"],
-        &[],
+        &[
+            anchor(
+                "diag-connection",
+                "diagnostics.connection",
+                &["diagnostics"],
+            ),
+            anchor("diag-instance", "diagnostics.instance", &["diagnostics"]),
+            anchor(
+                "diag-devices",
+                "settingsRedesign.diag.devices",
+                &["diagnostics"],
+            ),
+            anchor(
+                "diag-key-packages",
+                "diagnostics.keyPackages",
+                &["diagnostics"],
+            ),
+            anchor(
+                "diag-generation",
+                "diagnostics.generation",
+                &["diagnostics"],
+            ),
+        ],
     ),
     server(
         ServerSection::Overview,
@@ -328,7 +497,11 @@ static REGISTRY: &[Entry] = &[
         "workspace.overview",
         Need::ManageCommunity,
         &["name", "afk", "timeout", "idle"],
-        &[],
+        &[
+            anchor("overview-icon", "avatar.icon.label", &["icon", "picture"]),
+            anchor("overview-name", "admin.overview.name", &["rename"]),
+            anchor("overview-afk", "admin.overview.afk", &["afk", "idle"]),
+        ],
     ),
     server(
         ServerSection::Channels,
@@ -336,7 +509,26 @@ static REGISTRY: &[Entry] = &[
         "workspace.channels",
         Need::ManageChannels,
         &["category", "text", "voice", "order", "permissions"],
-        &[],
+        &[
+            anchor(
+                "channels-new-category",
+                "admin.channels.newCategory",
+                &["category", "channel", "create"],
+            ),
+            anchor(
+                "channels-edit",
+                "admin.channel.open",
+                &[
+                    "channel",
+                    "topic",
+                    "slow mode",
+                    "history",
+                    "access",
+                    "private",
+                    "permissions",
+                ],
+            ),
+        ],
     ),
     // Emoji & GIFs (the settings redesign): the words of Emoji and of GIFs, the section it took in.
     server(
@@ -348,7 +540,19 @@ static REGISTRY: &[Entry] = &[
             "emoji", "custom", "reaction", "upload", "animated", "gifs", "giphy", "provider",
             "key", "rating",
         ],
-        &[],
+        &[
+            anchor("emoji-add", "emoji.add", &["emoji", "custom", "upload"]),
+            anchor(
+                "gifs",
+                "settingsRedesign.emojiGifs.giphyKey",
+                &["gif", "giphy", "api", "key"],
+            ),
+            anchor(
+                "gifs-rating",
+                "settingsRedesign.emojiGifs.rating",
+                &["gif", "rating"],
+            ),
+        ],
     ),
     server(
         ServerSection::Members,
@@ -356,7 +560,13 @@ static REGISTRY: &[Entry] = &[
         "workspace.members",
         Need::Member,
         &["people", "role", "kick", "ban", "timeout", "warn"],
-        &[],
+        &[anchor(
+            "members-list",
+            "workspace.members",
+            &[
+                "member", "people", "kick", "ban", "warn", "timeout", "roles",
+            ],
+        )],
     ),
     server(
         ServerSection::Roles,
@@ -364,7 +574,19 @@ static REGISTRY: &[Entry] = &[
         "workspace.roles",
         Need::ManageRoles,
         &["create", "edit", "order", "permissions"],
-        &[],
+        &[
+            anchor(
+                "role-perm-music",
+                "perm.music",
+                &["permission", "role", "dj"],
+            ),
+            anchor("role-name", "roles.editor.name", &["role", "name"]),
+            anchor(
+                "role-colour",
+                "roles.editor.color",
+                &["role", "colour", "color"],
+            ),
+        ],
     ),
     server(
         ServerSection::Invites,
@@ -372,7 +594,18 @@ static REGISTRY: &[Entry] = &[
         "workspace.invites",
         Need::CreateInvite,
         &["invitation", "join", "link"],
-        &[],
+        &[
+            anchor(
+                "invites-expiry",
+                "serverSettings.invites.expires",
+                &["invite", "expiry"],
+            ),
+            anchor(
+                "invites-uses",
+                "serverSettings.invites.uses",
+                &["invite", "uses"],
+            ),
+        ],
     ),
     server(
         ServerSection::SelfRoles,
@@ -380,7 +613,11 @@ static REGISTRY: &[Entry] = &[
         "workspace.selfRoles",
         Need::Member,
         &["self service", "personal roles", "role panel", "publish"],
-        &[],
+        &[anchor(
+            "self-roles-channel",
+            "settingsRedesign.selfRoles.channel",
+            &["role", "panel", "publish"],
+        )],
     ),
     server(
         ServerSection::Bot,
@@ -394,7 +631,70 @@ static REGISTRY: &[Entry] = &[
             "display name",
             "capabilities",
         ],
-        &[],
+        &[
+            anchor(
+                "bot-cap-music",
+                "serverSettings.bot.cap.music",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-polls",
+                "serverSettings.bot.cap.polls",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-reminders",
+                "serverSettings.bot.cap.reminders",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-welcome",
+                "serverSettings.bot.cap.welcome",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-roles",
+                "serverSettings.bot.cap.roles",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-announcements",
+                "serverSettings.bot.cap.announcements",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-warnings",
+                "serverSettings.bot.cap.warnings",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-removal",
+                "serverSettings.bot.cap.removal",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-kick",
+                "serverSettings.bot.cap.kick",
+                &["bot", "capability"],
+            ),
+            anchor(
+                "bot-cap-ban",
+                "serverSettings.bot.cap.ban",
+                &["bot", "capability"],
+            ),
+            anchor("bot-health", "bot.health.ok", &["bot", "health", "status"]),
+            anchor("bot-voice", "serverSettings.bot.voice", &["bot", "voice"]),
+            anchor(
+                "releases",
+                "admin.releases.label",
+                &["releases", "release notes", "channel"],
+            ),
+            anchor(
+                "bot-webhooks",
+                "settingsRedesign.bot.group.webhooks",
+                &["webhook", "address"],
+            ),
+        ],
     ),
     // New members (the settings redesign): the words of Welcome messages and of Join roles, the sections it took in. It
     // is Manage server's; its join-role group's own need (Manage roles too) comes with the group's anchor.
@@ -413,7 +713,23 @@ static REGISTRY: &[Entry] = &[
             "new member",
             "join role",
         ],
-        &[],
+        &[
+            anchor(
+                "welcome-channel",
+                "settingsRedesign.newMembers.channel",
+                &["welcome", "channel"],
+            ),
+            anchor(
+                "welcome-message",
+                "settingsRedesign.newMembers.message",
+                &["welcome", "message", "greeting"],
+            ),
+            anchor(
+                "join-role",
+                "settingsRedesign.newMembers.joinRole",
+                &["join role", "auto role"],
+            ),
+        ],
     ),
     server(
         ServerSection::Music,
@@ -421,11 +737,29 @@ static REGISTRY: &[Entry] = &[
         "workspace.music",
         Need::ManageCommunity,
         &["dj roles", "youtube", "provider", "playback"],
-        &[anchor(
-            "music-providers",
-            "workspace.providers.title",
-            &["youtube", "playback"],
-        )],
+        &[
+            anchor(
+                "music-dj",
+                "settingsRedesign.music.djLabel",
+                &["dj", "music", "control"],
+            ),
+            anchor(
+                "music-volume",
+                "serverSettings.music.volume",
+                &["music", "volume"],
+            ),
+            anchor(
+                "music-idle",
+                "serverSettings.music.idle",
+                &["music", "idle", "leave"],
+            ),
+            anchor(
+                "music-providers",
+                "workspace.providers.title",
+                &["youtube", "provider", "playback"],
+            ),
+            anchor("music-starts", "bot.music.timings", &["music", "timings"]),
+        ],
     ),
     server(
         ServerSection::ModerationLog,
@@ -433,7 +767,11 @@ static REGISTRY: &[Entry] = &[
         "workspace.moderationLog",
         Need::ViewAuditLog,
         &["audit", "cases", "evidence", "manual"],
-        &[],
+        &[anchor(
+            "moderation-log",
+            "workspace.moderationLog",
+            &["audit", "log", "cases", "warnings", "voice"],
+        )],
     ),
     server(
         ServerSection::Bans,
@@ -441,7 +779,11 @@ static REGISTRY: &[Entry] = &[
         "workspace.bans",
         Need::BanMembers,
         &["unban", "banned"],
-        &[],
+        &[anchor(
+            "bans-list",
+            "settingsRedesign.bans.unban",
+            &["ban", "unban", "banned"],
+        )],
     ),
     server(
         ServerSection::Danger,
@@ -449,9 +791,32 @@ static REGISTRY: &[Entry] = &[
         "workspace.danger",
         Need::Member,
         &["ownership", "transfer", "delete", "leave"],
-        &[],
+        &[
+            anchor(
+                "danger-hand-over",
+                "settingsRedesign.danger.handOver",
+                &["transfer", "owner"],
+            ),
+            anchor(
+                "danger-delete",
+                "settingsRedesign.danger.delete",
+                &["delete", "remove", "server"],
+            ),
+            anchor("danger-leave", "settingsRedesign.nav.leave", &["leave"]),
+        ],
     ),
 ];
+
+/// Every row anchor the index holds: its section, id, label key and words (tests check each one is drawn in its section,
+/// under a label from the copy, with static words).
+pub fn anchors()
+-> impl Iterator<Item = (Section, &'static str, &'static str, &'static [&'static str])> {
+    REGISTRY.iter().flat_map(|e| {
+        e.anchors
+            .iter()
+            .map(|a| (e.section, a.id, a.label, a.keywords))
+    })
+}
 
 /// One setting the palette lists.
 #[derive(Clone, Debug, PartialEq, Eq)]

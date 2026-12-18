@@ -21,7 +21,7 @@ use dilla_desktop_ui::components::qr_code::QrCode;
 use dilla_desktop_ui::components::row::Person;
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::select::Select;
-use dilla_desktop_ui::components::settings::footer::SettingsFooter;
+use dilla_desktop_ui::components::settings::footer::{DraftBar, DraftLabels};
 use dilla_desktop_ui::components::settings::frame::{SettingsFrame, group_heading, section_header};
 use dilla_desktop_ui::components::settings::nav::{NavItem, SettingsNav};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, SettingsRow};
@@ -452,7 +452,6 @@ impl Render for Gallery {
             .child(
                 SettingsRow::new("sr-1", "Display name")
                     .hint("Shown to everyone in the server.")
-                    .icon(IconName::User)
                     .position(GroupPosition::First)
                     .child(Button::new("sr-1-b", "Change")),
             )
@@ -507,10 +506,15 @@ impl Render for Gallery {
                 });
             }
         });
-        let footer = SettingsFooter::new("gallery-footer")
-            .status("Unsaved changes")
-            .action(Button::new("sf-reset", "Reset"))
-            .action(Button::new("sf-save", "Save").variant(ButtonVariant::Accent));
+        let labels = DraftLabels {
+            unsaved: "Unsaved changes".into(),
+            saving: "Saving…".into(),
+            saved: "Saved".into(),
+            failed: "Couldn’t save".into(),
+            reset: "Reset".into(),
+            save: "Save".into(),
+        };
+        let footer = DraftBar::new("gallery-footer").labels(labels.clone());
 
         let page = div()
             .id("gallery-page")
@@ -646,11 +650,7 @@ impl Render for Gallery {
                         ],
                         "profile",
                     ))
-                    .footer(
-                        SettingsFooter::new("frame-footer")
-                            .status("Unsaved changes")
-                            .action(Button::new("ff-save", "Save").variant(ButtonVariant::Accent)),
-                    )
+                    .footer(DraftBar::new("frame-footer").labels(labels))
                     .on_close(update_close(cx, |g| g.settings = false))
                     .child(section_header("Profile", Some("How others see you.")))
                     .child(group_heading("Identity"))

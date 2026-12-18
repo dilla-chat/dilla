@@ -22,7 +22,6 @@ use dilla_client::state::AppState;
 use dilla_client::state::voice_prefs::{
     AudioDevices, AudioNotice, MicTestState, Processor, ProcessorNote, VoicePrefsState,
 };
-use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::select::Select;
@@ -801,56 +800,60 @@ impl Render for VoiceSection {
                 })
         };
         let devices_rows = vec![
-            SettingsRow::new("voice-input", t("settings.voice.input"))
-                .icon(IconName::Mic)
-                .hint(t("settingsRedesign.voice.inputHint"))
-                .status(status("voice-input"))
-                .child(tracked_box("voice-input-select", input_select))
-                .into_any_element(),
-            SettingsRow::new(
+            crate::screens::settings_reveal::anchored(
+                "voice-input",
+                SettingsRow::new("voice-input", t("settings.voice.input"))
+                    .hint(t("settingsRedesign.voice.inputHint"))
+                    .status(status("voice-input"))
+                    .child(tracked_box("voice-input-select", input_select)),
+            ),
+            crate::screens::settings_reveal::anchored(
                 "voice-input-volume",
-                t("settingsRedesign.voice.inputVolume"),
-            )
-            .icon(IconName::Volume2)
-            .status(status("voice-input-volume"))
-            .child(tracked_box(
-                "voice-input-volume-box",
-                layout::slider_control(
-                    volume_slider(
-                        "voice-input-volume-range",
-                        v.input_volume,
-                        &handles.input_volume,
-                        true,
+                SettingsRow::new(
+                    "voice-input-volume",
+                    t("settingsRedesign.voice.inputVolume"),
+                )
+                .status(status("voice-input-volume"))
+                .child(tracked_box(
+                    "voice-input-volume-box",
+                    layout::slider_control(
+                        volume_slider(
+                            "voice-input-volume-range",
+                            v.input_volume,
+                            &handles.input_volume,
+                            true,
+                        ),
+                        format!("{}%", v.input_volume),
                     ),
-                    format!("{}%", v.input_volume),
-                ),
-            ))
-            .into_any_element(),
-            SettingsRow::new("voice-output", t("settings.voice.output"))
-                .icon(IconName::Volume2)
-                .hint(t("settingsRedesign.voice.outputHint"))
-                .status(status("voice-output"))
-                .child(tracked_box("voice-output-select", output_select))
-                .into_any_element(),
-            SettingsRow::new(
+                )),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "voice-output",
+                SettingsRow::new("voice-output", t("settings.voice.output"))
+                    .hint(t("settingsRedesign.voice.outputHint"))
+                    .status(status("voice-output"))
+                    .child(tracked_box("voice-output-select", output_select)),
+            ),
+            crate::screens::settings_reveal::anchored(
                 "voice-output-volume",
-                t("settingsRedesign.voice.outputVolume"),
-            )
-            .icon(IconName::Volume2)
-            .status(status("voice-output-volume"))
-            .child(tracked_box(
-                "voice-output-volume-box",
-                layout::slider_control(
-                    volume_slider(
-                        "voice-output-volume-range",
-                        v.output_volume,
-                        &handles.output_volume,
-                        false,
+                SettingsRow::new(
+                    "voice-output-volume",
+                    t("settingsRedesign.voice.outputVolume"),
+                )
+                .status(status("voice-output-volume"))
+                .child(tracked_box(
+                    "voice-output-volume-box",
+                    layout::slider_control(
+                        volume_slider(
+                            "voice-output-volume-range",
+                            v.output_volume,
+                            &handles.output_volume,
+                            false,
+                        ),
+                        format!("{}%", v.output_volume),
                     ),
-                    format!("{}%", v.output_volume),
-                ),
-            ))
-            .into_any_element(),
+                )),
+            ),
         ];
 
         // ---- Microphone: the test row, automatic sensitivity, the input mode, push to talk
@@ -994,20 +997,24 @@ impl Render for VoiceSection {
         };
         let mut mic_rows = vec![
             RevealTarget::block("voice-test", mic_test).into_any_element(),
-            SettingsRow::new("voice-auto", t("signalSettings.voice.auto"))
-                .hint(if v.sensitivity_auto {
-                    t("signalSettings.voice.autoHintOn")
-                } else {
-                    t("signalSettings.voice.autoHintOff")
-                })
-                .status(status("voice-auto"))
-                .child(tracked_box("voice-auto-switch", auto))
-                .into_any_element(),
-            SettingsRow::new("voice-mode", t("signalSettings.voice.inputMode"))
-                .hint(t("settingsRedesign.voice.modeHint"))
-                .status(status("voice-mode"))
-                .child(tracked_box("voice-mode-box", mode))
-                .into_any_element(),
+            crate::screens::settings_reveal::anchored(
+                "voice-auto",
+                SettingsRow::new("voice-auto", t("signalSettings.voice.auto"))
+                    .hint(if v.sensitivity_auto {
+                        t("signalSettings.voice.autoHintOn")
+                    } else {
+                        t("signalSettings.voice.autoHintOff")
+                    })
+                    .status(status("voice-auto"))
+                    .child(tracked_box("voice-auto-switch", auto)),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "voice-mode",
+                SettingsRow::new("voice-mode", t("signalSettings.voice.inputMode"))
+                    .hint(t("settingsRedesign.voice.modeHint"))
+                    .status(status("voice-mode"))
+                    .child(tracked_box("voice-mode-box", mode)),
+            ),
         ];
         if v.mode == InputMode::Ptt {
             // The chord as Settings -> Keyboard prints it (`Ctrl+Space`, `F13`).
@@ -1049,7 +1056,6 @@ impl Render for VoiceSection {
                 None => keyboard::ptt_prompt(cx).to_owned(),
             });
             let mut ptt_row = SettingsRow::new("voice-ptt-key", t("settingsRedesign.voice.pttKey"))
-                .icon(IconName::Keyboard)
                 .status(status("voice-ptt-key"));
             ptt_row = match prompt {
                 Some(prompt) => ptt_row.hint(prompt),
@@ -1081,16 +1087,16 @@ impl Render for VoiceSection {
                         }
                     })
             };
-            mic_rows.push(
+            mic_rows.push(crate::screens::settings_reveal::anchored(
+                "voice-release",
                 SettingsRow::new("voice-release", t("signalSettings.voice.release"))
                     .hint(t("signalSettings.voice.releaseHint"))
                     .status(status("voice-release"))
                     .child(tracked_box(
                         "voice-release-box",
                         layout::slider_control(release, format!("{} ms", v.ptt_release_ms)),
-                    ))
-                    .into_any_element(),
-            );
+                    )),
+            ));
         }
 
         // ---- Processing
@@ -1150,21 +1156,27 @@ impl Render for VoiceSection {
                 })
         };
         let processing_rows = vec![
-            SettingsRow::new("voice-noise", t("settings.voice.noise"))
-                .hint(noise_hint)
-                .status(status("voice-noise"))
-                .child(tracked_box("voice-noise-box", noise))
-                .into_any_element(),
-            SettingsRow::new("voice-echo", t("signalSettings.voice.echo"))
-                .hint(t("signalSettings.voice.echoHint"))
-                .status(status("voice-echo"))
-                .child(tracked_box("voice-echo-box", echo))
-                .into_any_element(),
-            SettingsRow::new("voice-agc", t("signalSettings.voice.agc"))
-                .hint(t("signalSettings.voice.agcHint"))
-                .status(status("voice-agc"))
-                .child(tracked_box("voice-agc-box", agc))
-                .into_any_element(),
+            crate::screens::settings_reveal::anchored(
+                "voice-noise",
+                SettingsRow::new("voice-noise", t("settings.voice.noise"))
+                    .hint(noise_hint)
+                    .status(status("voice-noise"))
+                    .child(tracked_box("voice-noise-box", noise)),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "voice-echo",
+                SettingsRow::new("voice-echo", t("signalSettings.voice.echo"))
+                    .hint(t("signalSettings.voice.echoHint"))
+                    .status(status("voice-echo"))
+                    .child(tracked_box("voice-echo-box", echo)),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "voice-agc",
+                SettingsRow::new("voice-agc", t("signalSettings.voice.agc"))
+                    .hint(t("signalSettings.voice.agcHint"))
+                    .status(status("voice-agc"))
+                    .child(tracked_box("voice-agc-box", agc)),
+            ),
         ];
 
         // ---- Sounds: the two switches Notifications used to hold, on the same stored keys
@@ -1205,7 +1217,6 @@ impl Render for VoiceSection {
             })
         };
         let call_row = SettingsRow::new("voice-call-sounds", t("settings.sound.voice"))
-            .icon(IconName::Volume2)
             .hint(t("settingsRedesign.voice.callSoundsHint"))
             .status(status("voice-call-sounds"))
             .child(tracked_box("voice-call-sounds-box", call_switch));
@@ -1214,12 +1225,13 @@ impl Render for VoiceSection {
                 call_row.ring(ring).into_any_element()
             })
             .into_any_element(),
-            SettingsRow::new("voice-ring-sound", t("settings.sound.ring"))
-                .icon(IconName::Bell)
-                .hint(t("notify.ring.hint"))
-                .status(status("voice-ring-sound"))
-                .child(tracked_box("voice-ring-sound-box", ring_switch))
-                .into_any_element(),
+            crate::screens::settings_reveal::anchored(
+                "voice-ring",
+                SettingsRow::new("voice-ring-sound", t("settings.sound.ring"))
+                    .hint(t("notify.ring.hint"))
+                    .status(status("voice-ring-sound"))
+                    .child(tracked_box("voice-ring-sound-box", ring_switch)),
+            ),
         ];
 
         // ---- Overlay
@@ -1241,17 +1253,15 @@ impl Render for VoiceSection {
         };
         let mut overlay_row =
             SettingsRow::new("voice-overlay", t("signalSettings.voice.overlayShow"))
-                .icon(IconName::Eye)
                 .status(status("voice-overlay"));
         overlay_row = match support {
             OverlaySupport::Available => overlay_row.hint(t("signalSettings.voice.overlayHelp")),
             OverlaySupport::Unavailable(key) => overlay_row.reason(t(key).into()),
         };
-        let mut overlay_rows = vec![
-            overlay_row
-                .child(tracked_box("voice-overlay-box", overlay_toggle))
-                .into_any_element(),
-        ];
+        let mut overlay_rows = vec![crate::screens::settings_reveal::anchored(
+            "voice-overlay",
+            overlay_row.child(tracked_box("voice-overlay-box", overlay_toggle)),
+        )];
         if overlay_on {
             let corners = [
                 (
@@ -1292,13 +1302,13 @@ impl Render for VoiceSection {
                     report("voice-corner", RowChange::Corner(corner), before.clone())(window, cx);
                 })
             };
-            overlay_rows.push(
+            overlay_rows.push(crate::screens::settings_reveal::anchored(
+                "voice-corner",
                 SettingsRow::new("voice-corner", t("signalSettings.voice.overlayCornerLabel"))
                     .hint(t("settingsRedesign.voice.cornerHint"))
                     .status(status("voice-corner"))
-                    .child(tracked_box("voice-overlay-corner-box", corner))
-                    .into_any_element(),
-            );
+                    .child(tracked_box("voice-overlay-corner-box", corner)),
+            ));
         }
 
         let group = |id: &'static str, heading: &'static str, rows: Vec<AnyElement>| {
