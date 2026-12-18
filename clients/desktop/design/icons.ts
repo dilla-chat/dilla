@@ -873,6 +873,18 @@ export const ICONS = {
     ['path', { d: 'M8 12h13' }],
     ['path', { d: 'M8 19h13' }],
   ],
+  // Dilla's own window-control glyphs (Jonas, 2026-12-18: standard minimize, maximize and restore), not from Lucide:
+  // a line, a square, and two stacked squares, on the same 24 × 24 grid and stroke as the rest.
+  'window-minimize': [
+    ['path', { d: 'M5 12h14' }],
+  ],
+  'window-maximize': [
+    ['rect', { x: '5', y: '5', width: '14', height: '14', rx: '2' }],
+  ],
+  'window-restore': [
+    ['rect', { x: '4', y: '9', width: '11', height: '11', rx: '2' }],
+    ['path', { d: 'M9 9V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3' }],
+  ],
 } as const satisfies Record<string, readonly IconElement[]>;
 
 export type IconName = keyof typeof ICONS;

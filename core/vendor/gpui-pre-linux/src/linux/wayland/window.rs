@@ -29,6 +29,8 @@ use wayland_protocols::{
     wp::fractional_scale::v1::client::wp_fractional_scale_v1,
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
+// DILLA PATCH (global menu): KDE's appmenu, per window.
+use wayland_protocols_plasma::appmenu::client::{org_kde_kwin_appmenu, org_kde_kwin_appmenu_manager};
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
@@ -110,6 +112,8 @@ pub struct WaylandWindowState {
     app_id: Option<String>,
     appearance: WindowAppearance,
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
+    // DILLA PATCH (global menu): the window's appmenu object, made on the first address.
+    kde_appmenu: Option<org_kde_kwin_appmenu::OrgKdeKwinAppmenu>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
     outputs: HashMap<ObjectId, Output>,
@@ -614,6 +618,8 @@ impl WaylandWindowState {
             surface,
             app_id: options.app_id,
             kde_blur: None,
+            // DILLA PATCH (global menu)
+            kde_appmenu: None,
             background_effects: None,
             viewport,
             globals,
@@ -792,6 +798,12 @@ impl Drop for WaylandWindow {
             blur.release();
         }
 
+        // DILLA PATCH (global menu): the appmenu object goes before its surface. Its `release` is in version 1 of
+        // org_kde_kwin_appmenu (only the manager's own `release` came with version 2).
+        if let Some(appmenu) = state.kde_appmenu.take() {
+            appmenu.release();
+        }
+
         // Destroy background effects, this has no dependencies.
         if let Some(background_effects) = &state.background_effects {
             background_effects.destroy();
@@ -904,6 +916,31 @@ impl WaylandWindowStatePtr {
 
     pub fn surface(&self) -> wl_surface::WlSurface {
         self.state.borrow().surface.clone()
+    }
+
+    /// DILLA PATCH (global menu): when this window's `wl_surface` is `surface`, sends KDE's appmenu address for it
+    /// (the object is made once; a new address re-uses it) and answers true. A window busy elsewhere answers false.
+    pub(crate) fn set_kde_appmenu_address(
+        &self,
+        surface: *mut c_void,
+        manager: &org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager,
+        qh: &wayland_client::QueueHandle<WaylandClientStatePtr>,
+        service: &str,
+        path: &str,
+    ) -> bool {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return false;
+        };
+        if state.surface.id().as_ptr().cast::<c_void>() != surface {
+            return false;
+        }
+        let appmenu = match state.kde_appmenu.take() {
+            Some(appmenu) => appmenu,
+            None => manager.create(&state.surface, qh, ()),
+        };
+        appmenu.set_address(service.to_owned(), path.to_owned());
+        state.kde_appmenu = Some(appmenu);
+        true
     }
 
     pub fn toplevel(&self) -> Option<xdg_toplevel::XdgToplevel> {

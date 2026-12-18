@@ -1,0 +1,67 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+1 in voice
+Midgard Crew
+1 online
+·
+1 in voice
+Lounge
+1
+MC
+Connection
+Good
+PING
+JITTER
+PACKET LOSS
+3
+ms
+1
+ms
+0.0
+%
+PING · LAST 60 S
+min 2 · avg 3 · max 5 ms
+opus 48k
+AUDIO
+Sending
+Opus · 48 kHz · 32 kb/s
+Receiving
+2 people · 64 kb/s
+AD
+Lost on the way out
+0 of 14 210 packets
+Noise suppression
+Lightweight
+ROUTE
+Media server
+media.example.org
+Path
+Direct · UDP
+Ada (you)
+Encryption
+End to end
+In this call for
+12 min · 0 reconnects
+Measured on this device, once a second while this is	open.
+Voice connected
+Lounge
+ · 3 ms
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+in Lounge
+3 ms · ↑ 2 ↓ 56 kb/s

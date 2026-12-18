@@ -395,8 +395,6 @@ pub mod settings {
     pub const HINT_MAX: Pixels = px(460.0);
     /// `--settings-hint-gap`: 2px
     pub const HINT_GAP: Pixels = px(2.0);
-    /// A redesigned row's hint line (12px text on a 17px line).
-    pub const HINT_LINE: Pixels = px(17.0);
     /// `--settings-stacked-top`: 14px
     pub const STACKED_TOP: Pixels = px(14.0);
     /// `--settings-stacked-bottom`: 16px
@@ -447,35 +445,6 @@ pub mod settings {
     pub const SEGMENTED_PAD_X: Pixels = px(11.0);
     /// `--settings-select-height`: 34px
     pub const SELECT_HEIGHT: Pixels = px(34.0);
-    /// The 160 wide select of METRICS.md's widths (Rating, Corner).
-    pub const SELECT_W: Pixels = px(160.0);
-    /// The 170 wide select of METRICS.md's widths (a channel or a role: Welcome channel, Join role).
-    pub const SELECT_W_CHANNEL: Pixels = px(170.0);
-    /// A small field: the role panel's reaction (Task 19).
-    pub const SMALL_FIELD_W: Pixels = px(72.0);
-    /// A section's own search field (Members, Bans): 260 wide, its count 12 to the right.
-    pub const SEARCH_W: Pixels = px(260.0);
-    /// METRICS.md §6, the Roles accordions: 8 between them, a 48px header padded 0 / 16 with 10 between its parts, a
-    /// 14px chevron.
-    pub const ACCORDION_GAP: Pixels = px(8.0);
-    pub const ACCORDION_HEADER: Pixels = px(48.0);
-    pub const ACCORDION_INNER_GAP: Pixels = px(10.0);
-    pub const ACCORDION_CHEVRON: Pixels = px(14.0);
-    /// The "Permissions" bar: 22 above, 8 below.
-    pub const PERM_BAR_ABOVE: Pixels = px(22.0);
-    pub const PERM_BAR_BELOW: Pixels = px(8.0);
-    /// The Roles layout: the list 220 wide, 24 from the editor; a list item 38 high, padded 0 / 12, its dot 9; the
-    /// editor header's dot 10, its parts 8 apart and 12 above the first accordion.
-    pub const ROLES_LIST_W: Pixels = px(220.0);
-    pub const ROLES_GAP: Pixels = px(24.0);
-    pub const ROLE_ROW_H: Pixels = px(38.0);
-    pub const ROLE_ROW_PAD_X: Pixels = px(12.0);
-    pub const ROLE_DOT: Pixels = px(9.0);
-    pub const ROLE_HEAD_DOT: Pixels = px(10.0);
-    pub const ROLE_HEAD_GAP: Pixels = px(8.0);
-    pub const ROLE_HEAD_BELOW: Pixels = px(12.0);
-    /// The current role's inset accent bar.
-    pub const ROLE_BAR: Pixels = px(2.0);
     /// `--settings-select-chevron`: 12px
     pub const SELECT_CHEVRON: Pixels = px(12.0);
     /// `--settings-select-pad-left`: 10px
@@ -496,6 +465,56 @@ pub mod settings {
     pub const ICON_BUTTON_GLYPH: Pixels = px(14.0);
     /// `--settings-more-glyph`: 15px
     pub const MORE_GLYPH: Pixels = px(15.0);
+    /// `--settings-hint-line`: 17px
+    pub const HINT_LINE: Pixels = px(17.0);
+    /// `--settings-select-w`: 160px
+    pub const SELECT_W: Pixels = px(160.0);
+    /// `--settings-select-w-channel`: 170px
+    pub const SELECT_W_CHANNEL: Pixels = px(170.0);
+    /// `--settings-small-field-w`: 72px
+    pub const SMALL_FIELD_W: Pixels = px(72.0);
+    /// `--settings-search-w`: 260px
+    pub const SEARCH_W: Pixels = px(260.0);
+    /// `--settings-accordion-gap`: 8px
+    pub const ACCORDION_GAP: Pixels = px(8.0);
+    /// `--settings-accordion-header`: 48px
+    pub const ACCORDION_HEADER: Pixels = px(48.0);
+    /// `--settings-accordion-inner-gap`: 10px
+    pub const ACCORDION_INNER_GAP: Pixels = px(10.0);
+    /// `--settings-accordion-chevron`: 14px
+    pub const ACCORDION_CHEVRON: Pixels = px(14.0);
+    /// `--settings-perm-bar-above`: 22px
+    pub const PERM_BAR_ABOVE: Pixels = px(22.0);
+    /// `--settings-perm-bar-below`: 8px
+    pub const PERM_BAR_BELOW: Pixels = px(8.0);
+    /// `--settings-roles-list-w`: 220px
+    pub const ROLES_LIST_W: Pixels = px(220.0);
+    /// `--settings-roles-gap`: 24px
+    pub const ROLES_GAP: Pixels = px(24.0);
+    /// `--settings-role-row-h`: 38px
+    pub const ROLE_ROW_H: Pixels = px(38.0);
+    /// `--settings-role-row-pad-x`: 12px
+    pub const ROLE_ROW_PAD_X: Pixels = px(12.0);
+    /// `--settings-role-dot`: 9px
+    pub const ROLE_DOT: Pixels = px(9.0);
+    /// `--settings-role-head-dot`: 10px
+    pub const ROLE_HEAD_DOT: Pixels = px(10.0);
+    /// `--settings-role-head-gap`: 8px
+    pub const ROLE_HEAD_GAP: Pixels = px(8.0);
+    /// `--settings-role-head-below`: 12px
+    pub const ROLE_HEAD_BELOW: Pixels = px(12.0);
+    /// `--settings-role-bar`: 2px
+    pub const ROLE_BAR: Pixels = px(2.0);
+}
+
+/// Connection statistics sizes (`--stats-<name>`): the popover header's 26px icon buttons and their glyph.
+pub mod stats {
+    use gpui::{Pixels, px};
+
+    /// `--stats-icon-button`: 26px
+    pub const ICON_BUTTON: Pixels = px(26.0);
+    /// `--stats-icon-button-glyph`: 14px
+    pub const ICON_BUTTON_GLYPH: Pixels = px(14.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).

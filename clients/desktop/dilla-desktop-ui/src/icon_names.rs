@@ -135,11 +135,14 @@ pub enum IconName {
     Info,
     UserCheck,
     List,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 129] = [
+    pub const ALL: [IconName; 132] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -269,6 +272,9 @@ impl IconName {
         IconName::Info,
         IconName::UserCheck,
         IconName::List,
+        IconName::WindowMinimize,
+        IconName::WindowMaximize,
+        IconName::WindowRestore,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -403,6 +409,9 @@ impl IconName {
             IconName::Info => "info",
             IconName::UserCheck => "user-check",
             IconName::List => "list",
+            IconName::WindowMinimize => "window-minimize",
+            IconName::WindowMaximize => "window-maximize",
+            IconName::WindowRestore => "window-restore",
         }
     }
 
@@ -538,6 +547,9 @@ impl IconName {
             IconName::Info => "icons/info.svg",
             IconName::UserCheck => "icons/user-check.svg",
             IconName::List => "icons/list.svg",
+            IconName::WindowMinimize => "icons/window-minimize.svg",
+            IconName::WindowMaximize => "icons/window-maximize.svg",
+            IconName::WindowRestore => "icons/window-restore.svg",
         }
     }
 
@@ -673,6 +685,9 @@ impl IconName {
             IconName::Info => include_bytes!("../assets/icons/info.svg"),
             IconName::UserCheck => include_bytes!("../assets/icons/user-check.svg"),
             IconName::List => include_bytes!("../assets/icons/list.svg"),
+            IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
+            IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
+            IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
         }
     }
 }

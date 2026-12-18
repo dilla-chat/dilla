@@ -291,6 +291,10 @@ fn ensure_focus(w: WindowId, window: &mut Window, cx: &mut App) {
 
 /// Opens the picker; focus goes to the search field (to the picker itself when it shows the empty card).
 pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
+    // One of three at a time (connection statistics spec): the statistics and "Your share" close, and the focus they held
+    // does not go back to their buttons.
+    crate::screens::voice::stats::close_quiet(w, cx);
+    crate::screens::voice::close_your_share_quiet(w, cx);
     ensure_focus(w, window, cx);
     let ui = ui_mut(w, cx);
     ui.open = true;
@@ -314,6 +318,17 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
         window.defer(cx, move |window, cx| target.focus(window, cx));
     }
     window.refresh();
+}
+
+/// Closes the picker (and its menu) without moving the focus (the statistics or "Your share" are opening and take it).
+pub fn close_quiet(w: WindowId, cx: &mut App) {
+    if ui_of(w, cx).is_none_or(|u| !u.open) {
+        return;
+    }
+    let ui = ui_mut(w, cx);
+    ui.open = false;
+    ui.menu = None;
+    cx.refresh_windows();
 }
 
 /// Closes the picker (and its menu); focus goes back to the button.

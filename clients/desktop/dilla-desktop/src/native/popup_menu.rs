@@ -1,11 +1,11 @@
-//! The title bar's menu as the OS's own popup (beta.5 `showWindowMenu`: `Menu.getApplicationMenu()?.popup(...)`): the
-//! application menu ([`super::menus::menus`]) with its submenus, disabled rows and, on macOS, the system's Services
-//! menu, popped up at a point of the window. macOS draws it with NSMenu (`popUpMenuPositioningItem:atLocation:inView:`)
-//! and Windows with `TrackPopupMenu`, both through `muda` (already here for the tray, through `tray-icon`); GPUI has no
-//! native popup menu of its own. Linux has no native menu without GTK, so the title bar draws its own list there
-//! ([`crate::screens::titlebar::window_menu`]).
+//! The title bar's menu as the OS's own popup on Windows (beta.5 `showWindowMenu`: `Menu.getApplicationMenu()?.popup(...)`):
+//! the application menu ([`super::menus::menus`]) with its submenus and disabled rows, popped up at a point of the
+//! window with `TrackPopupMenu`, through `muda` (already here for the tray, through `tray-icon`); GPUI has no native
+//! popup menu of its own. Linux has no native menu without GTK, so the title bar draws its own list there
+//! ([`crate::screens::titlebar::window_menu`]). macOS has the system's menu bar and no title-bar menu button (Jonas
+//! 2026-12-18), so nothing pops up there.
 //!
-//! Both popups run a modal loop of the OS until a row is chosen or the menu closes, and the windows keep drawing
+//! The popup runs a modal loop of the OS until a row is chosen or the menu closes, and the windows keep drawing
 //! meanwhile, so the popup is shown from a foreground task, outside any borrow of the app. The chosen row's action is
 //! then dispatched in the window, to the element that had the focus when the menu opened (Edit's rows act on the
 //! focused text field).
@@ -92,7 +92,7 @@ pub fn rows(menus: Vec<Menu>) -> (Vec<Row>, Vec<Box<dyn Action>>) {
 }
 
 /// Pops the application menu up at `at` (logical px from the window's top left) over `window`. Returns false where
-/// there is no native popup (Linux): the caller draws its own.
+/// there is no native popup (Linux, macOS): the caller draws its own.
 pub fn show(window: &mut Window, at: (f32, f32), cx: &mut App) -> bool {
     os::show(window, at, cx)
 }
@@ -102,7 +102,7 @@ pub fn route(id: &str) -> bool {
     os::route(id)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 mod os {
     use std::sync::Mutex;
 
@@ -175,19 +175,16 @@ mod os {
         out
     }
 
-    /// The window's native view (macOS `NSView`) or `HWND` (Windows), as a pointer-sized integer.
+    /// The window's `HWND`, as a pointer-sized integer.
     fn native_handle(window: &Window) -> Option<isize> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         match handle.as_raw() {
-            #[cfg(target_os = "macos")]
-            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
-            #[cfg(target_os = "windows")]
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
             _ => None,
         }
     }
 
-    // muda's popup entry points are `unsafe fn`s taking the raw NSView / HWND; the SAFETY note is at the call.
+    // muda's popup entry point is an `unsafe fn` taking the raw HWND; the SAFETY note is at the call.
     #[allow(unsafe_code)]
     pub fn show(window: &mut Window, at: (f32, f32), cx: &mut App) -> bool {
         let Some(native) = native_handle(window) else {
@@ -215,16 +212,9 @@ mod os {
                 f64::from(at.0),
                 f64::from(at.1),
             )));
-            // SAFETY: `native` is the live window's NSView or HWND, read a moment ago on this (the main) thread; the
-            // window is checked below before anything else touches it, and AppKit and Win32 ignore a popup whose window
-            // went away. The popup runs here, outside any borrow of the app, so the windows keep drawing during the
-            // OS's modal loop.
-            #[cfg(target_os = "macos")]
-            unsafe {
-                let _ =
-                    menu.show_context_menu_for_nsview(native as *const std::ffi::c_void, position);
-            }
-            #[cfg(target_os = "windows")]
+            // SAFETY: `native` is the live window's HWND, read a moment ago on this (the main) thread; the window is
+            // checked below before anything else touches it, and Win32 ignores a popup whose window went away. The
+            // popup runs here, outside any borrow of the app, so the windows keep drawing during the OS's modal loop.
             unsafe {
                 let _ = menu.show_context_menu_for_hwnd(native, position);
             }
@@ -252,7 +242,7 @@ mod os {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 mod os {
     use gpui::{App, Window};
 

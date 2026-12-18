@@ -249,7 +249,19 @@ export const structural = {
     segmented: '30px', segmentedOption: '26px', segmentedPadX: '11px',
     selectHeight: '34px', selectChevron: '12px', selectPadLeft: '10px', selectPadRight: '30px',
     button: '30px', buttonPadX: '12px', buttonIcon: '13px', buttonGap: '7px', iconButton: '30px', iconButtonGlyph: '14px', moreGlyph: '15px',
+    // A row's hint line (12px text on a 17px line); METRICS.md's select widths (160: Rating, Corner; 170: a channel or a
+    // role); the role panel's small reaction field; a section's own search field (Members, Bans).
+    hintLine: '17px', selectW: '160px', selectWChannel: '170px', smallFieldW: '72px', searchW: '260px',
+    // METRICS.md §6, the Roles accordions: 8 between them, a 48px header with 10 between its parts, a 14px chevron; the
+    // "Permissions" bar 22 above, 8 below.
+    accordionGap: '8px', accordionHeader: '48px', accordionInnerGap: '10px', accordionChevron: '14px', permBarAbove: '22px', permBarBelow: '8px',
+    // The Roles layout: the list 220 wide, 24 from the editor; a list item 38 high, padded 0 / 12, its dot 9; the editor
+    // header's dot 10, its parts 8 apart and 12 above the first accordion; the current role's 2px inset accent bar.
+    rolesListW: '220px', rolesGap: '24px', roleRowH: '38px', roleRowPadX: '12px', roleDot: '9px',
+    roleHeadDot: '10px', roleHeadGap: '8px', roleHeadBelow: '12px', roleBar: '2px',
   },
+  /** Connection statistics (2026-12-18): the popover header's 26px icon buttons and their 14px glyph. */
+  stats: { iconButton: '26px', iconButtonGlyph: '14px' },
   focusRing: '2px solid var(--accent)',
   motion: { knob: '150ms', toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '380ms',
     // Voice panel (2026-12-12): the exit, the rows' delay/stagger/fade/exit, the bars' pulse and stagger, and the hairline line.

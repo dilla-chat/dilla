@@ -104,6 +104,7 @@
     "user-settings-profile-picture.png": { "test": "user_settings::native_user_settings_profile_picture", "frame": "native-user-settings-profile-picture-gpui-2x.png" },
     "user-settings-sign-in.png": { "test": "user_settings::native_user_settings_sign_in", "frame": "native-user-settings-sign-in-gpui-2x.png" },
     "user-settings-sync-on.png": { "test": "user_settings::native_user_settings_sync_on", "frame": "native-user-settings-sync-on-gpui-2x.png" },
+    "voice-connection-stats.png": { "test": "voice::native_voice_stats_good", "frame": "native-voice-stats-good-gpui-2x.png", "crop": [112, 296, 800, 1184] },
     "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1282, 488, 318] },
     "voice-join-blocked.png": { "test": "voice::native_voice_join_blocked", "frame": "native-voice-join-blocked-gpui-2x.png" },
     "voice-moderated-markers.png": { "test": "voice::parity_voice_moderated_markers", "frame": "native-voice-moderated-markers-gpui-2x.png" },

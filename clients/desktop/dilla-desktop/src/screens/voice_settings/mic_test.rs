@@ -433,9 +433,12 @@ fn run(
                 MediaEvent::DevicesChanged(_) => {
                     on_event(TestEvent::Notice(AudioNotice::MicSwitched))
                 }
+                // A mic test has no room: it never reconnects.
                 MediaEvent::DefaultFollowed
                 | MediaEvent::SpeakerLost
-                | MediaEvent::SpeakerNotOpened => {}
+                | MediaEvent::SpeakerNotOpened
+                | MediaEvent::Reconnecting
+                | MediaEvent::Reconnected => {}
             }
         }
         while let Ok(event) = speaker_rx.try_recv() {

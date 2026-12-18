@@ -6,9 +6,9 @@ test('the committed tokens.rs, icon_names.rs and icon SVGs are what the generato
   assert.deepEqual(await stale(), [], 'stale generated files: run node scripts/gen-gpui-tokens.mjs');
 });
 
-test('the generator emits 129 icons and tokens.rs', async () => {
+test('the generator emits 132 icons and tokens.rs', async () => {
   const files = [...(await generate()).keys()];
-  assert.equal(files.filter((p) => p.endsWith('.svg')).length, 129);
+  assert.equal(files.filter((p) => p.endsWith('.svg')).length, 132);
   // Windows paths use '\'; compare separator-agnostically.
   assert.ok(files.some((p) => p.replaceAll('\\', '/').endsWith('src/tokens.rs')));
 });

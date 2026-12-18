@@ -23,6 +23,19 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 // DILLA PATCH: AltGr's state, for the app (platform.rs).
 pub use platform::{level3_shift_active, set_level3_shift_active};
+// DILLA PATCH (global menu): KDE's appmenu address for a Wayland window (wayland.rs).
+#[cfg(feature = "wayland")]
+pub use wayland::set_kde_appmenu_address;
+
+/// DILLA PATCH (global menu): without Wayland there is no Wayland window to give an address.
+#[cfg(not(feature = "wayland"))]
+pub fn set_kde_appmenu_address(
+    _surface: std::ptr::NonNull<std::ffi::c_void>,
+    _service: &str,
+    _path: &str,
+) -> bool {
+    false
+}
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
