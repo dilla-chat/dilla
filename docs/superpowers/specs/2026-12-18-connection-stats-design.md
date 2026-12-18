@@ -171,9 +171,8 @@ samples, the audio, video and route rows. When the panel closes it stops and its
 session keeps the dock's 2 s pings for the last minute (memory only, never persisted or logged), and the graph is
 seeded from them on open. Interpolated points are for drawing only: min/avg/max, the graph's name and Copy use real
 readings only, and Copy marks the 2 s readings "(earlier: every 2 s)". A gap over 5 s is never bridged; a single
-unread reading is joined across (visible breaks are a parked follow-up). Nothing is
-sent to the server because of it (`CALL_STATS` and the RTT report are untouched), and nothing here is logged (the
-new read does not log paths).
+unread reading is joined across (visible breaks are a parked follow-up). Nothing is sent to the server because of it (`CALL_STATS` and the RTT report are untouched), and
+nothing here is logged (the new read does not log paths).
 
 New values read from the same report (pure functions over recorded reports, like `rtt_ms_of`, in `dilla-media`):
 jitter (the largest audio jitter of the inbound streams and of the remote reports of what this device sends, in

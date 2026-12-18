@@ -1534,6 +1534,7 @@ pub fn simulate(
                 .and_then(|p| p.parse::<u32>().ok())
                 .ok_or_else(|| "`voice-sim link <person> <ms>` needs a ping in ms".to_owned())?;
             ui.sim.link = Some(ms);
+            ui.sim.link_loss = None;
         }
         let next = ui.sim.over(ui.state.clone());
         ui.take_state(next);

@@ -95,6 +95,10 @@ Space) to open **Connection**, the statistics, above the panel. Press the label,
 to go back to the call: the voice channel's stage, or the direct message of a DM call; on the call's own stage that does
 nothing more than focus it. Settings → Diagnostics shows the connection too.
 
+![Connection with a good link, open above the call panel: the Good pill, ping 3 ms, jitter 1 ms and packet loss 0.0 %,
+the flat 60-second ping graph, the audio rows, and the route through media.example.org, direct over UDP, end to end,
+12 min and 0 reconnects](screenshots/voice-connection-stats.png)
+
 **Connection** shows, from the top:
 
 - a pill, "Good", "Weak", "Bad", "Connecting" or "Paused", which follows the panel's own label;
@@ -109,9 +113,11 @@ nothing more than focus it. Settings → Diagnostics shows the connection too.
 - **Route**: the media server, the path to it ("Direct" or "Relayed", with UDP or TCP), the encryption, and how long
   you have been in the call and how many times the link reconnected.
 
-Everything is measured on your device, once a second while the statistics are open, and nothing is sent anywhere. The
+The numbers are measured on your device, once a second while the statistics are open; the minute before you opened them
+comes from the panel's own two-second readings. Copy and the statistics send nothing to the server. The
 **Copy** button puts the numbers on the clipboard as text for a bug report: it has no names, and it does include the
-media server's host. A media server given as an IP address shows "—" and is not copied. Escape, the close button,
+media server's host. Copy marks the older two-second readings with "(earlier: every 2 s)", and a gap of more than 5
+seconds stays empty in the graph. A media server given as an IP address shows "—" and is not copied. Escape, the close button,
 pressing the bars again or pressing outside closes it. If you move to a different channel the statistics stay open and
 show the new call's numbers. The statistics, the soundboard and **Your share** take turns: opening one closes the
 others, and while **Your share** is open at the panel it covers the bars, so open the statistics after closing it.
