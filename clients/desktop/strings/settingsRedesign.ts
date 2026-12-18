@@ -186,6 +186,7 @@ export const settingsRedesign = {
   'settingsRedesign.channels.downNamed': 'Move {name} down',
   'settingsRedesign.channels.editNamed': 'Edit {name}',
   'settingsRedesign.channels.deleteNamed': 'Delete {name}',
+  'settingsRedesign.channels.viewSetByAccess': 'Set by Who can access above.',
   'settingsRedesign.emojiGifs.intro': 'Custom emoji for this server, and GIF search in its channels.',
   'settingsRedesign.emojiGifs.group.emoji': 'Custom emoji',
   'settingsRedesign.emojiGifs.group.gifs': 'GIFs',
