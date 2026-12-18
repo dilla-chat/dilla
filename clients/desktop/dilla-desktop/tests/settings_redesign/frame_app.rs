@@ -607,23 +607,39 @@ fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
     }
 }
 
-/// Review focus 1 (Task 6): a link inside a section (Music's "Set up the Bot", which opens Bot) is a way out like the
-/// nav's: with a draft it asks first, Keep editing hands the focus back to where the person was, Discard goes.
+/// Review focus 1 (Task 6): a link inside a section (Music's "Open Bot", which opens Bot) is a way out like the nav's:
+/// with a draft it asks first, Keep editing hands the focus back to where the person was, Discard goes. The draft is
+/// the Music page's own since Task 20 (its playback rows are one section draft), over a Bot that is not ready yet.
 #[gpui::test]
 fn an_in_body_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
-    let (view, vcx, _) = lone_server_view(
-        cx,
+    let mut state = server_with(CommunityAccess {
+        loaded: true,
+        manage_community: true,
+        ..CommunityAccess::default()
+    });
+    state.bot_admin.installation.insert(
         COMMUNITY,
-        Some(ServerSection::Music),
-        server_with(CommunityAccess {
-            loaded: true,
-            manage_community: true,
-            ..CommunityAccess::default()
-        }),
+        dilla_client::state::bot_admin::Installation {
+            id: [4; 16],
+            state: 2,
+            revision: 1,
+            user_id: None,
+            capabilities: 1,
+            updated_at: 0,
+            restart_requested: 0,
+            restart_handled: 0,
+            version: None,
+            music_volume: 50,
+            music_idle_minutes: 15,
+        },
     );
-    let ws = view.read_with(vcx, |v, _| v.workspace());
-    attach(&ws, true);
+    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, Some(ServerSection::Music), state);
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(1600.0)));
     redraw(vcx);
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    click_node(vcx, "RadioButton", t("settingsRedesign.music.volume.75"));
+    redraw(vcx);
+    assert!(ws.borrow().flags().is_some_and(|f| f.dirty), "a draft");
     // The person was in the search field.
     let (x, y) = field_centre(vcx, t("settingsRedesign.search.placeholder"));
     vcx.simulate_click(

@@ -2184,6 +2184,29 @@ fn native_server_settings_welcome_b() {
 
 // ---- The Releases channel setting (Task 20) ----
 
+/// `name`'s fixture opened on the Bot section, where the Releases row lives since the settings redesign (Task 20): a copy
+/// with the route changed, in the temp directory (one per test, so tests running together never share it).
+#[cfg(feature = "automation")]
+fn on_bot_page(name: &str, test: &str) -> PathBuf {
+    let raw = std::fs::read_to_string(fixture(name)).expect("the fixture");
+    let mut json: serde_json::Value = serde_json::from_str(&raw).expect("fixture JSON");
+    json["route"] = serde_json::Value::String("/c/{midgard}/settings/bot".to_owned());
+    let path = std::env::temp_dir().join(format!(
+        "dilla-{name}-{test}-{}-bot.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, json.to_string()).expect("the fixture copy");
+    path
+}
+
+/// Scrolls the Bot page down to its Channels group, where the Releases row sits (below the window's first screen).
+#[cfg(feature = "automation")]
+fn show_releases(app: &mut dilla_parity::Driver) {
+    app.wait_for("bot-card", std::time::Duration::from_secs(60));
+    app.scroll("bot-card", -3000.0);
+    app.wait_idle();
+}
+
 /// The text on screen, line by line.
 #[cfg(feature = "automation")]
 fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
@@ -2194,10 +2217,16 @@ fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
 /// the row (the Bot is not installed; the instance runs no feed).
 #[test]
 #[cfg(feature = "automation")]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn the_switch_shows_the_reason_when_unavailable() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page(
+            "releases-unavailable",
+            "the_switch_shows_the_reason_when_unavailable",
+        ),
+        None,
+        &[],
+    );
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2205,10 +2234,16 @@ fn the_switch_shows_the_reason_when_unavailable() {
         .expect("the releases switch");
     assert!(switch.disabled, "the switch is held");
     assert_eq!(switch.toggled.as_deref(), Some("False"));
+    show_releases(&mut app);
     assert!(lines_of(&mut app).contains(&t("admin.releases.noBot").to_owned()));
     drop(app);
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("channels"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page("channels", "the_switch_shows_the_reason_when_unavailable"),
+        None,
+        &[],
+    );
     app.wait_idle();
+    show_releases(&mut app);
     let held = app
         .a11y_tree()
         .find("Switch", t("admin.releases.label"))
@@ -2220,11 +2255,15 @@ fn the_switch_shows_the_reason_when_unavailable() {
 /// Turning the channel off asks first (the channel stays, the confirm says so), and cancelling keeps the switch on.
 #[test]
 #[cfg(feature = "automation")]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn turning_off_asks_first_and_keeps_the_channel() {
     use dilla_desktop::strings::{t, tf};
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page("releases", "turning_off_asks_first_and_keeps_the_channel"),
+        None,
+        &[],
+    );
     app.wait_idle();
+    show_releases(&mut app);
     let on = |app: &mut dilla_parity::Driver| {
         app.a11y_tree()
             .find("Switch", t("admin.releases.label"))
@@ -2251,8 +2290,8 @@ fn turning_off_asks_first_and_keeps_the_channel() {
         "a cancelled confirm changes nothing"
     );
     assert!(
-        lines_of(&mut app).iter().any(|l| l == "releases"),
-        "the channel is still in the list"
+        lines_of(&mut app).iter().any(|l| l == "#releases"),
+        "the channel is still in the Bot channels"
     );
 }
 
@@ -2294,10 +2333,25 @@ fn a_typed_name_is_applied_when_releases_turns_on() {
 /// A refusal of the switch is announced (an alert), not only worded in the hint; the held switch carries its reason as its
 /// description.
 #[gpui::test]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
     use dilla_desktop::strings::tf;
-    let (body, vcx) = body_in(cx, ServerSection::Channels);
+    // The row is the Bot page's since the settings redesign (Task 20): the server settings open on Bot, whose page
+    // draws the body's Releases row.
+    cx.update(dilla_desktop::install);
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        dilla_desktop::screens::server_settings::ServerSettingsView::new(
+            community,
+            std::sync::Arc::new(managed_state(community)),
+            None,
+            dilla_desktop::screens::shell::Clock::Local,
+            Some(ServerSection::Bot),
+            window,
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+    let body = view.read_with(vcx, |v, _| v.body());
     body.update(vcx, |b, cx| b.fail_releases("E_FORBIDDEN", cx));
     let said = tf("admin.releases.error.other", &[("code", "E_FORBIDDEN")]);
     vcx.update(|window, cx| {
@@ -2324,10 +2378,16 @@ fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
 /// The held switch carries its reason as its description.
 #[test]
 #[cfg(feature = "automation")]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn the_held_switch_is_described_by_its_reason() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page(
+            "releases-unavailable",
+            "the_held_switch_is_described_by_its_reason",
+        ),
+        None,
+        &[],
+    );
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2343,10 +2403,16 @@ fn the_held_switch_is_described_by_its_reason() {
 /// Off, the name field starts as `releases`.
 #[test]
 #[cfg(feature = "automation")]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn the_name_field_defaults_to_releases() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page(
+            "releases-unavailable",
+            "the_name_field_defaults_to_releases",
+        ),
+        None,
+        &[],
+    );
     app.wait_idle();
     let tree = app.a11y_tree();
     let field = tree
@@ -2358,10 +2424,13 @@ fn the_name_field_defaults_to_releases() {
 /// The switch is a tab stop with a name and its state: Tab reaches it (on), Enter acts on it (it asks to stop).
 #[test]
 #[cfg(feature = "automation")]
-#[ignore = "settings redesign: the Releases row moves from Channels to Bot; re-pointed in Task 20"]
 fn the_switch_is_keyboard_operable_and_announced() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    let mut app = dilla_parity::Driver::launch_fixture(
+        &on_bot_page("releases", "the_switch_is_keyboard_operable_and_announced"),
+        None,
+        &[],
+    );
     app.wait_idle();
     let mut reached = None;
     for _ in 0..40 {

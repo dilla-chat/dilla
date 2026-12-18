@@ -12,16 +12,20 @@ use dilla_client::state::bot_admin::{
 };
 use dilla_client::{Client, ClientError};
 use dilla_desktop_ui::IconName;
-use dilla_desktop_ui::components::Button;
 use dilla_desktop_ui::components::segmented::Segmented;
-use dilla_desktop_ui::components::settings::frame::{SECTION_GAP, section_header_full};
-use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, SettingsRow};
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::{Banner, BannerTone, SettingsGroup};
+use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
+use dilla_desktop_ui::components::tag::{SettingsTag, TagTone};
+use dilla_desktop_ui::components::{Button, ButtonSize};
+use dilla_desktop_ui::tokens::settings;
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, px,
+    SharedString, Styled, Window, div,
 };
 
-use super::bot_page::error_line;
+use super::bot_page::{DraftAsks, draft_failed, error_line, publish_draft, recorded, take_asks};
+use crate::screens::settings_reveal::RevealTarget;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use dilla_client::state::roles::{CommunityAccess, RoleId, RoleSummary};
@@ -64,6 +68,11 @@ pub struct MusicPage {
     ctx: SlotCx,
     requested: Option<CommunityId>,
     error: Option<String>,
+    /// The volume and idle minutes picked and not saved yet: one draft, saved by the settings footer.
+    edited: Option<(u8, u8)>,
+    /// The draft's save is on its way.
+    saving: bool,
+    asks: Rc<std::cell::RefCell<DraftAsks>>,
 }
 
 fn now_s() -> u64 {
@@ -78,6 +87,9 @@ impl MusicPage {
             ctx,
             requested: None,
             error: None,
+            edited: None,
+            saving: false,
+            asks: Rc::default(),
         }
     }
 
@@ -135,23 +147,47 @@ impl MusicPage {
         drop(admin.refresh_provider_status(community, installation.id, now_s()));
     }
 
-    fn save(&mut self, volume: u8, idle: u8, window: &mut Window, cx: &mut Context<Self>) {
+    /// The footer's Save: the volume and idle minutes in one call.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((volume, idle)) = self.edited else {
+            return;
+        };
+        if recorded(|| format!("music {volume} {idle}"), cx) {
+            self.saved(Ok(()));
+            return;
+        }
         let (Some(admin), Some(community), Some(installation)) =
             (self.admin(), self.ctx.community, self.installation())
         else {
+            self.saved(Err(ClientError::Stopped));
             return;
         };
         self.error = None;
+        self.saving = true;
         let rx = admin.set_music_settings(community, installation.id, volume, idle);
         cx.spawn_in(window, async move |this, cx| {
             let answer: Result<Installation, ClientError> =
                 rx.await.unwrap_or(Err(ClientError::Stopped));
             let _ = this.update(cx, |this, cx| {
-                this.error = answer.err().map(|e| error_line(&e));
+                this.saved(answer.map(|_| ()));
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn saved(&mut self, answer: Result<(), ClientError>) {
+        self.saving = false;
+        match answer {
+            Ok(()) => {
+                self.edited = None;
+                self.error = None;
+            }
+            Err(e) => {
+                self.error = Some(error_line(&e));
+                draft_failed(&self.ctx);
+            }
+        }
     }
 }
 
@@ -194,32 +230,36 @@ pub fn dj_role_to_open(roles: &[RoleSummary], access: &CommunityAccess) -> Optio
 
 impl Render for MusicPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
         self.ensure_loaded();
         let community = self.ctx.community;
         let manager = self.is_manager();
         let installation = self.installation();
-        let bot = community
-            .and_then(|id| {
-                let user = installation.as_ref().and_then(|i| i.user_id)?;
-                self.ctx
-                    .state
-                    .members
-                    .get(&id)?
-                    .iter()
-                    .find(|m| m.user_id == user)
-                    .map(|m| {
-                        if m.display.is_empty() {
-                            m.username.clone()
-                        } else {
-                            m.display.clone()
-                        }
-                    })
-            })
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| t("serverSettings.bot.fallbackName").to_owned());
-        let volume = installation.as_ref().map_or(50, |i| i.music_volume);
-        let idle = installation.as_ref().map_or(15, |i| i.music_idle_minutes);
+        let bot = community.map_or_else(
+            || t("serverSettings.bot.fallbackName").to_owned(),
+            |id| super::community_bot_name(&self.ctx.state, id),
+        );
+
+        // The settings guard's asks first, so the flags published below are the page's after them.
+        let (save_asked, reset_asked) = take_asks(&self.asks);
+        if reset_asked {
+            self.edited = None;
+            self.error = None;
+        }
+        if save_asked {
+            self.save(window, cx);
+        }
+        let saved_volume = installation.as_ref().map_or(50, |i| i.music_volume);
+        let saved_idle = installation.as_ref().map_or(15, |i| i.music_idle_minutes);
+        let (volume, idle) = self.edited.unwrap_or((saved_volume, saved_idle));
+        let dirty = self.edited.is_some_and(|e| e != (saved_volume, saved_idle));
+        publish_draft(
+            &self.ctx,
+            &self.asks,
+            dirty,
+            self.saving,
+            manager && installation.is_some(),
+        );
+
         let provider = community
             .and_then(|id| self.ctx.state.bot_admin.provider.get(&id))
             .cloned()
@@ -238,79 +278,174 @@ impl Render for MusicPage {
             .and_then(|id| self.ctx.state.bot_admin.music_starts.get(&id))
             .cloned();
 
-        let mut rows: Vec<Box<dyn FnOnce(GroupPosition) -> AnyElement>> = Vec::new();
-        let (dj_hint, dj_open) = community.map_or_else(
-            || (t("serverSettings.music.djNone").to_owned(), None),
+        // Who can DJ: the roles with Control music as chips, edited in Roles.
+        let (dj_hint, dj_open, dj_names) = community.map_or_else(
+            || {
+                (
+                    t("serverSettings.music.djNone").to_owned(),
+                    None,
+                    Vec::new(),
+                )
+            },
             |id| {
                 let roles = self.ctx.state.roles.roles_of(id);
                 let access = self.ctx.state.roles.access_of(id);
-                (dj_hint(roles, &access), dj_role_to_open(roles, &access))
+                let names: Vec<String> = dj_roles(roles)
+                    .iter()
+                    .map(|r| {
+                        if Some(r.id) == access.everyone_id {
+                            t("roles.everyone").to_owned()
+                        } else {
+                            r.name.clone()
+                        }
+                    })
+                    .collect();
+                (
+                    dj_hint(roles, &access),
+                    dj_role_to_open(roles, &access),
+                    names,
+                )
             },
         );
-        rows.push(Box::new(move |position| {
-            SettingsRow::new("music-dj", t("serverSettings.music.dj"))
-                .full_measure()
-                .icon(IconName::Disc3)
-                .hint(dj_hint)
-                .position(position)
-                .child(
-                    Button::new("music-dj-edit", t("serverSettings.music.djEdit")).on_click(
-                        move |_, window, cx| {
-                            // Roles, with the first DJ role open in its editor.
-                            if let Some(role) = dj_open {
-                                crate::screens::members::roles::select_role(
-                                    window.window_handle().window_id(),
-                                    role,
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(settings::CONTROL_GAP)
+            .children(dj_names.into_iter().map(|name| {
+                let selector = format!("music-dj-chip-{name}");
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(SettingsTag::new(
+                        SharedString::from(format!("music-dj-chip-{name}")),
+                        name,
+                        TagTone::Neutral,
+                    ))
+            }));
+        let dj =
+            SettingsGroup::new("music-dj-group", t("settingsRedesign.music.group.dj")).card(vec![
+                SettingsRow::new("music-dj", t("settingsRedesign.music.djLabel"))
+                    .icon(IconName::Disc3)
+                    .hint(dj_hint)
+                    .child(chips)
+                    .child(
+                        Button::new("music-dj-edit", t("settingsRedesign.bot.editInRoles"))
+                            .size(ButtonSize::SettingsRow)
+                            .on_click(move |_, window, cx| {
+                                // Roles, with the first DJ role open in its editor; a draft here asks first.
+                                if let Some(role) = dj_open {
+                                    crate::screens::members::roles::select_role(
+                                        window.window_handle().window_id(),
+                                        role,
+                                        cx,
+                                    );
+                                }
+                                crate::screens::server_settings::open_section(
+                                    crate::router::ServerSection::Roles,
+                                    window,
                                     cx,
                                 );
-                            }
-                            crate::screens::server_settings::open_section(
-                                crate::router::ServerSection::Roles,
-                                window,
-                                cx,
-                            );
-                        },
-                    ),
+                            }),
+                    )
+                    .into_any_element(),
+            ]);
+
+        // Playback: the volume and the idle minutes, one draft.
+        let held = !manager || installation.is_none() || self.saving;
+        let volume_options: Vec<(String, String)> = MUSIC_VOLUMES
+            .iter()
+            .map(|v| {
+                (
+                    v.to_string(),
+                    t(&format!("settingsRedesign.music.volume.{v}")).to_owned(),
                 )
-                .into_any_element()
-        }));
+            })
+            .collect();
+        let idle_options: Vec<(String, String)> = MUSIC_IDLE_MINUTES
+            .iter()
+            .map(|v| {
+                (
+                    v.to_string(),
+                    t(&format!("settingsRedesign.music.idle.{v}")).to_owned(),
+                )
+            })
+            .collect();
+        let pick =
+            |options: Vec<(String, String)>, id: &'static str, value: u8, volume_row: bool| {
+                let this = cx.entity();
+                let pairs: Vec<(&str, &str)> = options
+                    .iter()
+                    .map(|(v, l)| (v.as_str(), l.as_str()))
+                    .collect();
+                Segmented::new(id, &pairs, value.to_string())
+                    .settings()
+                    .disabled(held)
+                    .on_change(move |value, _, cx| {
+                        let Ok(v) = value.parse::<u8>() else { return };
+                        this.update(cx, |page, cx| {
+                            let (vol, idle) = page.edited.unwrap_or_else(|| {
+                                page.installation()
+                                    .map_or((50, 15), |i| (i.music_volume, i.music_idle_minutes))
+                            });
+                            page.edited = Some(if volume_row { (v, idle) } else { (vol, v) });
+                            cx.notify();
+                        });
+                    })
+            };
+        let mut playback =
+            SettingsGroup::new("music-playback", t("settingsRedesign.music.group.playback")).card(
+                vec![
+                    SettingsRow::new("music-volume", t("serverSettings.music.volume"))
+                        .icon(IconName::Volume2)
+                        .hint(t("serverSettings.music.volumeHint"))
+                        .child(pick(volume_options, "music-volume-choice", volume, true))
+                        .into_any_element(),
+                    SettingsRow::new("music-idle", t("serverSettings.music.idle"))
+                        .icon(IconName::Timer)
+                        .hint(tf("settingsRedesign.music.idleHint", &[("bot", &bot)]))
+                        .child(pick(idle_options, "music-idle-choice", idle, false))
+                        .into_any_element(),
+                ],
+            );
+        if let Some(error) = &self.error {
+            playback = playback.footnote(error.clone());
+        }
+
+        // Sources: YouTube and the last music starts.
+        let mut sources: Vec<AnyElement> = Vec::new();
         {
             let this = cx.entity();
-            let installation_known = installation.is_some();
-            rows.push(Box::new(move |position| {
-                let mut row =
-                    SettingsRow::new("music-provider-youtube", t("serverSettings.music.youtube"))
-                        .full_measure()
-                        .icon(IconName::Youtube)
-                        .hint(t(hint))
-                        .position(position);
-                if known_now == Some(ProviderSetup::Configured) {
-                    row = row.tag(t("serverSettings.music.youtubeTag"));
-                }
+            let mut row =
+                SettingsRow::new("music-provider-youtube", t("serverSettings.music.youtube"))
+                    .icon(IconName::Youtube)
+                    .hint(t(hint));
+            if known_now == Some(ProviderSetup::Configured) {
+                row = row.tag(t("serverSettings.music.youtubeTag"));
+            }
+            sources.push(
                 row.child(
-                    // The web passes `size="sm"`, but `.d-settings-row__control .d-btn[data-size="sm"]` (SettingsRow.css:29) makes
-                    // it a row action again: 2rem high, 12px across, `--text-btn`, which is the default size.
                     Button::new("music-provider-check", t("serverSettings.music.checkAgain"))
-                        .disabled(!manager || !installation_known || busy)
+                        .size(ButtonSize::SettingsRow)
+                        .disabled(!manager || installation.is_none() || busy)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             this.update(cx, |page, _| page.check_provider());
                         }),
                 )
-                .into_any_element()
-            }));
+                .into_any_element(),
+            );
         }
         if let Some(starts) = starts {
-            rows.push(Box::new(move |position| {
-                let mut row = SettingsRow::new("music-start-timings", t("bot.music.timings"))
-                    .full_measure()
-                    .icon(IconName::Timer)
-                    .layout(Layout::Stacked)
-                    .position(position);
-                if starts.is_empty() {
-                    row = row.hint(t("bot.music.noStarts"));
-                } else {
-                    row = row.child(div().flex().flex_col().children(
-                        starts.iter().enumerate().map(|(i, s)| {
+            let mut row = SettingsRow::new("music-start-timings", t("bot.music.timings"))
+                .icon(IconName::Timer)
+                .layout(Layout::Stacked);
+            if starts.is_empty() {
+                row = row.hint(t("bot.music.noStarts"));
+            } else {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(starts.iter().enumerate().map(|(i, s)| {
                             let key = if s.cold {
                                 "bot.music.startCold"
                             } else {
@@ -320,114 +455,51 @@ impl Render for MusicPage {
                                 key,
                                 &[("ms", &s.first_frame_ms.to_string())],
                             )))
-                        }),
-                    ));
-                }
-                row.into_any_element()
-            }));
+                        })),
+                );
+            }
+            sources.push(row.into_any_element());
         }
-        {
-            let this = cx.entity();
-            let disabled = !manager || installation.is_none();
-            let options: Vec<(String, String)> = MUSIC_VOLUMES
-                .iter()
-                .map(|v| (v.to_string(), v.to_string()))
-                .collect();
-            rows.push(Box::new(move |position| {
-                let refs: Vec<(&str, &str)> = options
-                    .iter()
-                    .map(|(v, l)| (v.as_str(), l.as_str()))
-                    .collect();
-                SettingsRow::new("music-volume", t("serverSettings.music.volume"))
-                    .full_measure()
-                    .icon(IconName::Volume2)
-                    .hint(t("serverSettings.music.volumeHint"))
-                    .position(position)
-                    .child(
-                        Segmented::new("music-volume-choice", &refs, volume.to_string())
-                            .disabled(disabled)
-                            .on_change(move |value, window, cx| {
-                                let Ok(v) = value.parse::<u8>() else { return };
-                                this.update(cx, |page, cx| page.save(v, idle, window, cx));
-                            }),
-                    )
-                    .into_any_element()
-            }));
-        }
-        {
-            let this = cx.entity();
-            let disabled = !manager || installation.is_none();
-            let bot_name = bot.clone();
-            let options: Vec<(String, String)> = MUSIC_IDLE_MINUTES
-                .iter()
-                .map(|v| {
-                    (
-                        v.to_string(),
-                        tf(
-                            "serverSettings.music.idle.option",
-                            &[("minutes", &v.to_string())],
-                        ),
-                    )
-                })
-                .collect();
-            rows.push(Box::new(move |position| {
-                let refs: Vec<(&str, &str)> = options
-                    .iter()
-                    .map(|(v, l)| (v.as_str(), l.as_str()))
-                    .collect();
-                SettingsRow::new("music-idle", t("serverSettings.music.idle"))
-                    .full_measure()
-                    .icon(IconName::Timer)
-                    .hint(tf("serverSettings.music.idleHint", &[("bot", &bot_name)]))
-                    .position(position)
-                    .child(
-                        Segmented::new("music-idle-choice", &refs, idle.to_string())
-                            .disabled(disabled)
-                            .on_change(move |value, window, cx| {
-                                let Ok(v) = value.parse::<u8>() else { return };
-                                this.update(cx, |page, cx| page.save(volume, v, window, cx));
-                            }),
-                    )
-                    .into_any_element()
-            }));
-        }
-        let n = rows.len();
-        let group: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(i, b)| b(GroupPosition::of(i, n)))
-            .collect();
+        let sources = RevealTarget::block(
+            "music-providers",
+            SettingsGroup::new("music-sources", t("settingsRedesign.music.group.sources"))
+                .card(sources),
+        );
 
-        // BotSection.tsx: `data-measure="full"`, the intro takes the column's width.
-        let mut page = div().flex().flex_col().child(section_header_full(
-            t("serverSettings.music.title"),
-            Some(&tf("serverSettings.music.body", &[("bot", &bot)])),
+        let mut page = Section::new(section_head(
+            t("settingsRedesign.nav.group.bot"),
+            crate::screens::settings_map::label(
+                crate::slots::SectionId::Server(crate::router::ServerSection::Music),
+                false,
+            ),
+            tf("settingsRedesign.music.intro", &[("bot", &bot)]),
         ));
         if installation.as_ref().is_none_or(|i| i.state != 3) {
-            // `.dw-settings-section` steps its blocks `--group-gap` apart.
-            page = page.child(div().flex().pb(px(SECTION_GAP)).child(crate::tracked_box(
-                "music-open-bot",
-                Button::new("music-open-bot-b", t("workspace.botSetup")).on_click(
-                    |_: &ClickEvent, window, cx| {
-                        crate::screens::server_settings::open_section(
-                            crate::router::ServerSection::Bot,
-                            window,
-                            cx,
-                        );
-                    },
-                ),
-            )));
-        }
-        page = page.children(group);
-        if let Some(error) = &self.error {
-            page = page.child(
-                div()
-                    .id("music-error")
-                    .pt_3()
-                    .child(SharedString::from(error.clone())),
+            page = page.block(
+                Banner::new(
+                    "music-not-ready",
+                    BannerTone::Warn,
+                    tf("settingsRedesign.bot.notReady", &[("bot", &bot)]),
+                )
+                .action(crate::tracked_box(
+                    "music-open-bot",
+                    Button::new("music-open-bot-b", t("settingsRedesign.bot.openBot"))
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(|_: &ClickEvent, window, cx| {
+                            crate::screens::server_settings::open_section(
+                                crate::router::ServerSection::Bot,
+                                window,
+                                cx,
+                            );
+                        }),
+                )),
             );
         }
-        page
+        page.block(dj)
+            .block(playback)
+            .block(sources)
+            .into_div()
+            .id("settings-music")
     }
 }
 
