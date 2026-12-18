@@ -203,7 +203,7 @@ impl Pile {
         }
     }
 
-    /// Takes `take` off column `i` and sends it falling as loose pieces (at most `MAX_PIECES` in `out`).
+    /// Takes `take` off column `i` and sends it falling as loose pieces (at most `SHED_CAP` in `out`: the field thins what is over its budget evenly, so no pile is cut off).
     fn shed(&mut self, i: usize, take: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         if take <= 0.0 {
             return;
@@ -214,7 +214,7 @@ impl Pile {
         self.h[i] -= take;
         let flakes = (take / SNOW_PER_FLAKE).ceil() as usize;
         for _ in 0..flakes {
-            if out.len() >= super::field::MAX_PIECES {
+            if out.len() >= SHED_CAP {
                 break;
             }
             out.push(Piece {
@@ -321,6 +321,9 @@ fn same_place(a: &LedgeGeom, b: &LedgeGeom) -> bool {
 
 /// All piles of one window, keyed by the ledge's id and kept sorted by key (so that iteration, and with it which pile
 /// a piece lands on and what the rng draws, is the same on every run).
+/// The most pieces one pass of piles puts in `out`: only a safety stop, well over the field's budget.
+const SHED_CAP: usize = 4 * super::field::MAX_PIECES;
+
 pub struct Piles {
     entries: Vec<Entry>,
 }

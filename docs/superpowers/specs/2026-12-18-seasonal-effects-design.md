@@ -33,7 +33,7 @@ Rules decided by Jonas on 2026-12-18:
   quietly); one that hits a wall lower breaks into 2 to 3 small, white, gravity-driven fragments that drift out and
   down a few px and fade in about 300 ms. Nothing slides or rolls along a box or a wall. A flake that is gone, or
   found inside a box that appears or moves, comes again at the top, off-screen, at a random x after a random delay.
-  A box under a higher overlay is not solid. Loose pieces bounce off boxes. The budget is unchanged and flakes are
+  A box under a higher overlay is not solid. Loose pieces bounce off the sides and bottoms of boxes. The budget is unchanged and flakes are
   never reduced for this. A scroll removes the flakes it moves into a box, it never drags them. Snow keeps falling in
   the margins around a focused tile. A card shown full screen covers the window: the snow pauses.
 - **Piled snow falls off whenever the layout or the view changes, all of it (Jonas, 2026-12-18).** On a resize, a
@@ -43,6 +43,12 @@ Rules decided by Jonas on 2026-12-18:
   Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while the layer is paused (a
   viewer open, a full-screen card) or on Still.
   A flake that a box moves onto (the box moved, not the flake) is replaced quietly, with no burst.
+  Over the budget, the thrown snow is thinned evenly, so every pile keeps its share. Under battery saver or your own media
+  full screen the piled snow falls right away (only it moves, the layer is idle again when it is gone); a hidden window
+  throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
+  Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas, 2026-12-18).
+  An inactive window keeps snowing; only a hidden window, battery saver, your own media full screen, an open viewer or a
+  covering card stop it (Jonas, 2026-12-18, for now).
 - **No snow in the top bar.** Nothing is drawn, spawned or piled there, and it is the ceiling for loose pieces.
 - **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall (a flake that
   hits it breaks); it has no ledges. The channel sidebar is not included. With no top bar or rail, behaviour is as before.
@@ -373,7 +379,7 @@ holidays. Never covers what you read."; `.offUntil` "off until {date}";
 1. Balloons: accepted over the header for the birthday.
 2. Winter: 1 Dec to 6 Jan, as specified.
 3. Two switches (sounds, effects), one shared toast per holiday, as specified.
-4. Pauses: keep all three (30 s inactive, battery saver, own camera/share shown full). Settled things stay drawn, still, while paused (carried over from the snow decision).
+4. Pauses: keep all three (30 s inactive, battery saver, own camera/share shown full). (Changed 2026-12-18, for now: an inactive window keeps snowing.) Settled things stay drawn, still, while paused (carried over from the snow decision).
 5. Wayland: brush and command only; no shake, nothing guessed from the pointer, no KDE side channel.
 6. Ledges: measure against the real components; use the table where they match and bring Jonas only the differences, in the plan.
 7. Title-bar button: yes, a "seasonal" button shown only while an effect is active, its icon matching the active theme (snowflake in winter, and so on); it toggles Seasonal effects like the Settings switch.

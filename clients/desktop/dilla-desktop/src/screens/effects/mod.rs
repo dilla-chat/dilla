@@ -139,10 +139,7 @@ pub(crate) fn forget(window: WindowId, cx: &mut App) {
 }
 
 /// The window became the active one, or stopped being it.
-pub fn note_active(window: WindowId, active: bool, cx: &mut App) {
-    if let Some(layer) = layer_of(window, cx) {
-        layer.update(cx, |l, _| l.active = active);
-    }
+pub fn note_active(window: WindowId, _active: bool, cx: &mut App) {
     wake(window, cx);
 }
 

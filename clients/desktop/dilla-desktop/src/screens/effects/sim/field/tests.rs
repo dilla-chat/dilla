@@ -246,8 +246,57 @@ fn boxed(x0: f32, y0: f32, x1: f32, y1: f32) -> Solids {
     s
 }
 
+/// Whether `p` is where it must never be: inside a box. The one exception is Jonas's ruling of 2026-12-18 (a piece thrown
+/// off a wide box may sink into it before it fades; accepted for now): a loose piece, inside the very box it was thrown
+/// off, in its first `GRACE_MS`. Any flake, or a piece in another box or later, counts.
 fn inside(p: &Piece, solids: &Solids) -> bool {
-    solids.contains(p.x, p.y)
+    solids
+        .boxes()
+        .iter()
+        .any(|s| inside_box(p, s) && !graced(p, s))
+}
+
+#[test]
+fn the_wide_box_exception_is_narrow() {
+    let mut solids = Solids::with_capacity(4);
+    solids.push(Solid {
+        x0: 100.0,
+        y0: 100.0,
+        x1: 200.0,
+        y1: 300.0,
+    });
+    solids.push(Solid {
+        x0: 300.0,
+        y0: 100.0,
+        x1: 400.0,
+        y1: 300.0,
+    });
+    let thrown = Piece {
+        gx0: 100.0,
+        gx1: 200.0,
+        age: 100.0,
+        ..piece(150.0, 150.0, true)
+    };
+    assert!(!inside(&thrown, &solids), "its own box, in its grace");
+    assert!(inside(&piece(150.0, 150.0, false), &solids), "a flake");
+    assert!(
+        inside(&piece(150.0, 150.0, true), &solids),
+        "not thrown off it"
+    );
+    assert!(
+        inside(&Piece { x: 350.0, ..thrown }, &solids),
+        "a different box"
+    );
+    assert!(
+        inside(
+            &Piece {
+                age: GRACE_MS + 1.0,
+                ..thrown
+            },
+            &solids
+        ),
+        "after its 600 ms"
+    );
 }
 
 /// A pile on the top of the box `(100, 100)..(200, 300)`, 8 px at most.
@@ -607,7 +656,7 @@ fn a_loose_piece_thrown_inside_a_box_is_lifted_above_it() {
     let mut rng = EffectsRng::new(11);
     let solids = boxed(100.0, 100.0, 200.0, 300.0);
     let mut f = Field::new(0, 400.0, 300.0, &mut rng);
-    f.throw(&[piece(150.0, 150.0, true), piece(99.5, 180.0, true)]);
+    f.throw(&[piece(150.0, 150.0, true), piece(101.0, 180.0, true)]);
     let mut piles = Piles::new();
     f.step_in(16.7, &mut piles, &solids, &mut rng);
     assert_eq!(f.pieces().len(), 2);
@@ -1001,4 +1050,110 @@ fn no_flake_is_pinned_at_a_wall() {
         }
         last = f.pieces().iter().map(|p| (p.x, p.y)).collect();
     }
+}
+
+/// I1: four piles of 700 pieces thrown at once into a field with 130 flakes live: the budget is shared, every pile keeps
+/// about its share.
+#[test]
+fn an_over_budget_throw_gives_every_pile_its_share() {
+    let mut rng = EffectsRng::new(3);
+    let mut f = Field::new(WINTER_FLAKES, 1000.0, 300.0, &mut rng);
+    let mut piles = Piles::new();
+    f.step_in(16.7, &mut piles, &Solids::with_capacity(4), &mut rng);
+    let loose: Vec<Piece> = (0..2800)
+        .map(|i| {
+            piece(
+                10.0 + (i / 700) as f32 * 250.0 + (i % 700) as f32 * 0.3,
+                100.0,
+                true,
+            )
+        })
+        .collect();
+    let room = f.room();
+    f.throw(&loose);
+    assert!(f.pieces().len() <= MAX_PIECES);
+    for pile in 0..4 {
+        let (lo, hi) = (pile as f32 * 250.0, pile as f32 * 250.0 + 240.0);
+        let n = f
+            .pieces()
+            .iter()
+            .filter(|p| p.loose && p.x >= lo && p.x < hi)
+            .count();
+        assert!(
+            n + 2 >= room / 4,
+            "pile {pile} kept {n} of its share {}",
+            room / 4
+        );
+    }
+}
+
+/// M-a / M1: a hit within the corner band of a low top lands on it, whatever box (a taller overlapping one) is met first.
+#[test]
+fn a_corner_hit_lands_whatever_the_box_order() {
+    let low = Solid {
+        x0: 100.0,
+        y0: 100.0,
+        x1: 140.0,
+        y1: 300.0,
+    };
+    let tall = Solid {
+        x0: 98.0,
+        y0: 60.0,
+        x1: 120.0,
+        y1: 300.0,
+    };
+    for flip in [false, true] {
+        let mut solids = Solids::with_capacity(4);
+        if flip {
+            solids.push(tall);
+            solids.push(low);
+        } else {
+            solids.push(low);
+            solids.push(tall);
+        }
+        let p = piece(100.5, 103.0, false);
+        assert!(
+            matches!(contact(&p, 90.0, 103.0, &solids), Contact::Top { .. }),
+            "flip {flip}"
+        );
+    }
+}
+
+/// M4: under a top at the bar, nothing is put above the ceiling.
+#[test]
+fn a_lift_never_goes_over_the_ceiling() {
+    let mut rng = EffectsRng::new(5);
+    let mut solids = boxed(100.0, 41.0, 200.0, 300.0);
+    solids.set_ceiling(40.0);
+    let mut q = piece(150.0, 100.0, true);
+    lift(&mut q, &solids, &mut rng);
+    assert!(
+        q.y >= 40.0 - 0.01,
+        "the lift itself stays under the bar: {q:?}"
+    );
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    f.throw(&[piece(150.0, 100.0, true), piece(120.0, 200.0, true)]);
+    let mut piles = Piles::new();
+    for _ in 0..30 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        for p in f.pieces() {
+            assert!(p.y >= 40.0 - 0.01, "over the ceiling: {p:?}");
+        }
+    }
+}
+
+/// M5: a piece within its radius of a tall box's side is nudged out sideways, not put on the top.
+#[test]
+fn a_piece_at_a_side_is_nudged_out_not_lifted() {
+    let mut rng = EffectsRng::new(6);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    f.throw(&[Piece {
+        r: 2.5,
+        ..piece(99.0, 200.0, true)
+    }]);
+    let mut piles = Piles::new();
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    let p = f.pieces().first().expect("kept");
+    assert!(p.x < 100.0 && p.y > 150.0, "out sideways: {p:?}");
 }

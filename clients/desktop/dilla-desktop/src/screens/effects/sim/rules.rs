@@ -19,7 +19,6 @@ pub fn mode(scene: Option<Scene>, reduce_motion: bool) -> Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseReason {
     Hidden,
-    Inactive,
     BatterySaver,
     OwnMediaFull,
     /// An image or video is shown full screen in the window: it is always on top, and nothing of the snow is drawn.
@@ -30,20 +29,15 @@ pub enum PauseReason {
 
 pub struct PauseInputs {
     pub visible: bool,
-    pub inactive_for_ms: Option<u64>,
     pub low_power: bool,
     pub own_media_full: bool,
     pub viewer_open: bool,
     pub covered: bool,
 }
 
-pub const INACTIVE_MS: u64 = 30_000;
-
 pub fn pause_reason(p: &PauseInputs) -> Option<PauseReason> {
     if !p.visible {
         Some(PauseReason::Hidden)
-    } else if p.inactive_for_ms.is_some_and(|ms| ms >= INACTIVE_MS) {
-        Some(PauseReason::Inactive)
     } else if p.low_power {
         Some(PauseReason::BatterySaver)
     } else if p.own_media_full {
@@ -114,7 +108,6 @@ mod tests {
     fn ok() -> PauseInputs {
         PauseInputs {
             visible: true,
-            inactive_for_ms: None,
             low_power: false,
             own_media_full: false,
             viewer_open: false,
@@ -131,11 +124,6 @@ mod tests {
             pause_reason(&i)
         };
         assert_eq!(p(&|i| i.visible = false), Some(PauseReason::Hidden));
-        assert_eq!(p(&|i| i.inactive_for_ms = Some(29_999)), None);
-        assert_eq!(
-            p(&|i| i.inactive_for_ms = Some(30_000)),
-            Some(PauseReason::Inactive)
-        );
         assert_eq!(p(&|i| i.low_power = true), Some(PauseReason::BatterySaver));
         assert_eq!(
             p(&|i| i.own_media_full = true),

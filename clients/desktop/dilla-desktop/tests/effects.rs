@@ -613,24 +613,6 @@ fn own_tile(vcx: &mut VisualTestContext, id: WindowId, screen: bool) -> voice::T
 
 #[gpui::test]
 fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
-    // Inactive for 30 s.
-    {
-        let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), false);
-        frames(vcx, 1000, 29);
-        assert_eq!(paused(vcx, id), None, "29 s is not 30");
-        frames(vcx, 1000, 2);
-        assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
-        let (n, h) = (count(vcx, id), heights(vcx, id));
-        assert_eq!(pending(vcx), 0, "nothing asks for a frame");
-        frames(vcx, 16, 5);
-        assert_eq!(count(vcx, id), n, "frames stopped");
-        vcx.update(|window, _| window.activate_window());
-        vcx.update(|_, cx| effects::wake(id, cx));
-        vcx.run_until_parked();
-        assert_eq!(paused(vcx, id), None);
-        assert!(count(vcx, id) > n, "frames resumed");
-        assert_eq!(heights(vcx, id), h, "the piles were kept");
-    }
     // Low power.
     {
         let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
@@ -811,18 +793,15 @@ fn a_paused_layer_wakes_from_the_presence_poll(cx: &mut TestAppContext) {
     assert_eq!(paused(vcx, id), None);
 }
 
-/// An inactive window's pause still holds at the poll: no redraw of the root for it.
+/// Jonas, 2026-12-18 (for now): a visible window that is not the active one keeps snowing, however long.
 #[gpui::test]
-fn the_poll_does_not_wake_a_layer_whose_window_is_inactive(cx: &mut TestAppContext) {
-    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), false);
-    frames(vcx, 1000, 31);
-    assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
-    let woken = vcx.update(|_, cx| layer::woken(id, cx));
-    vcx.update(|_, cx| app.update(cx, |a, cx| a.start_presence_poll_for_tests(id, cx)));
-    vcx.executor().advance_clock(Duration::from_secs(31));
-    vcx.run_until_parked();
-    assert_eq!(vcx.update(|_, cx| layer::woken(id, cx)), woken);
-    assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
+fn an_inactive_window_keeps_snowing(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), false);
+    frames(vcx, 1000, 29);
+    let n = count(vcx, id);
+    frames(vcx, 1000, 40);
+    assert_eq!(paused(vcx, id), None, "70 s inactive is no pause");
+    assert!(count(vcx, id) > n, "frames go on");
 }
 
 #[gpui::test]
@@ -2026,34 +2005,45 @@ fn a_resize_throws_all_the_piled_snow(cx: &mut TestAppContext) {
     redraw_screen(vcx, &app);
     frames(vcx, 16, 1);
     let thrown = vcx.update(|_, cx| layer::loose(id, cx)) - loose_before;
-    assert!(thrown > 10, "the resize threw {thrown} pieces");
+    let expected = (before / 1.6) as usize;
+    assert!(
+        thrown + 2 >= expected.min(900 - 130),
+        "the resize threw {thrown} pieces for {before} px (at least {expected})"
+    );
     let cohort = vcx.update(|_, cx| layer::loose_aged(id, 0.0, 40.0, cx));
     frames(vcx, 16, 9);
     let alive = vcx.update(|_, cx| layer::loose_aged(id, 100.0, 300.0, cx));
     // (A piece thrown from where a pile was can fall onto another box that is now under it: that ends it.)
+    // The 5% allowance is the accepted wide-box limitation (Jonas, 2026-12-18): a piece thrown off a wide box may sink
+    // into it before it fades.
     assert!(
         alive * 100 >= cohort * 95,
         "none removed in its first 10 frames: {cohort} -> {alive}"
     );
 }
 
-/// A3: nothing is thrown while paused (a viewer open), and none on Still: what is piled just goes.
+/// A3: nothing is thrown under a viewer, not even on the resume (what was piled there just goes); and none on Still.
 #[gpui::test]
-fn nothing_is_thrown_while_paused_or_still(cx: &mut TestAppContext) {
+fn nothing_is_thrown_under_a_viewer_or_on_still(cx: &mut TestAppContext) {
     let (app, vcx, id) = two_card_stage(cx, false);
     frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
     open_viewer(vcx, id);
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
-    let loose = vcx.update(|_, cx| layer::loose(id, cx));
     vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
+    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
+    vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
+    vcx.run_until_parked();
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), None);
     assert_eq!(
         vcx.update(|_, cx| layer::loose(id, cx)),
-        loose,
-        "nothing falls under a viewer"
+        0,
+        "the snow of the old view is not thrown on the resume"
     );
     // Still: reduced motion draws no moving snow at all.
     let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
@@ -2064,6 +2054,49 @@ fn nothing_is_thrown_while_paused_or_still(cx: &mut TestAppContext) {
         Some(0),
         "Still has no flakes"
     );
+}
+
+/// I2: under battery saver (visible, paused) a view change lets the piled snow fall right away: only the thrown pieces
+/// move, the frames run until they are gone, and then none is asked for.
+#[gpui::test]
+fn piled_snow_falls_right_away_under_battery_saver(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    let flakes = vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0);
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 2);
+    let loose = vcx.update(|_, cx| layer::loose(id, cx));
+    assert!(loose > 10, "the piled snow falls: {loose}");
+    assert!(
+        vcx.update(|_, cx| layer::requests(id, cx)) > asked,
+        "frames run while it falls"
+    );
+    assert!(
+        vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) >= flakes,
+        "the frozen flakes are kept"
+    );
+    let (drawn, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(
+        drawn.len() <= vcx.update(|_, cx| layer::loose(id, cx)),
+        "only the falling snow is drawn, not the frozen flakes: {}",
+        drawn.len()
+    );
+    frames(vcx, 16, 600);
+    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0, "it is gone");
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 5);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "idle again"
+    );
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
 }
 
 /// M-f: the settings frame open in the real shell leaves no ghost bar or rail.

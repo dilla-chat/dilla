@@ -51,7 +51,8 @@ impl Frag {
     }
 }
 
-/// The most fragments alive at once (they count against the piece budget).
+/// The most fragments alive at once (they count against the piece budget). Past this a flake that hits a side is removed
+/// with no burst.
 pub const MAX_FRAGS: usize = 96;
 /// How long a fragment lives, ms.
 pub const FRAG_LIFE_MS: f32 = 300.0;
@@ -360,6 +361,30 @@ impl Field {
         solids: &Solids,
         rng: &mut EffectsRng,
     ) {
+        self.step_impl(dt_ms, piles, solids, rng, false);
+    }
+
+    /// [`Field::step_in`] for the thrown (loose) pieces and the fragments only: the falling flakes stay where they are
+    /// and none is added. A paused window (battery saver, own media full screen) lets its piled snow fall, and nothing
+    /// else moves.
+    pub fn step_loose(
+        &mut self,
+        dt_ms: f32,
+        piles: &mut Piles,
+        solids: &Solids,
+        rng: &mut EffectsRng,
+    ) {
+        self.step_impl(dt_ms, piles, solids, rng, true);
+    }
+
+    fn step_impl(
+        &mut self,
+        dt_ms: f32,
+        piles: &mut Piles,
+        solids: &Solids,
+        rng: &mut EffectsRng,
+        only_loose: bool,
+    ) {
         let dt = if dt_ms.is_finite() {
             dt_ms.clamp(0.0, MAX_DT_MS)
         } else {
@@ -369,10 +394,17 @@ impl Field {
         self.t_ms += f64::from(dt);
         let t = self.t_ms;
         let breeze = BREEZE_BASE + BREEZE_SWING * (t * BREEZE_RATE).sin() as f32;
-        let respread = std::mem::take(&mut self.respread);
-        let grow_share = std::mem::take(&mut self.grow_share);
+        let (respread, grow_share) = if only_loose {
+            (false, 0.0)
+        } else {
+            (
+                std::mem::take(&mut self.respread),
+                std::mem::take(&mut self.grow_share),
+            )
+        };
         let mut live = self.pieces.iter().filter(|p| !p.loose).count();
-        while live < self.target && self.pieces.len() + self.frags.len() < MAX_PIECES {
+        while !only_loose && live < self.target && self.pieces.len() + self.frags.len() < MAX_PIECES
+        {
             let p = self.spawn(false, rng, solids);
             self.pieces.push(p);
             live += 1;
@@ -382,6 +414,10 @@ impl Field {
         let mut i = 0;
         while i < self.pieces.len() {
             let mut p = self.pieces[i];
+            if only_loose && !p.loose {
+                i += 1;
+                continue;
+            }
             if p.loose {
                 if p.age == 0.0 && p.gx1 <= p.gx0 {
                     // Just thrown: from inside a box (or within its radius of one), it starts above it and arcs off.
@@ -485,12 +521,26 @@ impl Field {
         }
     }
 
-    /// Adds loose pieces, never past `MAX_PIECES` (the fragments count). There is no other cap: when the layout or the view
+    /// Adds loose pieces, never past `MAX_PIECES` (the fragments count); past it the pieces are thinned evenly, not cut off. There is no other cap: when the layout or the view
     /// changes, all of the piled snow falls off.
     pub fn throw(&mut self, loose: &[Piece]) {
-        let room = MAX_PIECES.saturating_sub(self.pieces.len() + self.frags.len());
-        self.pieces
-            .extend(loose.iter().take(room).map(|p| Piece { loose: true, ..*p }));
+        let room = self.room();
+        let n = loose.len();
+        if n <= room {
+            self.pieces
+                .extend(loose.iter().map(|p| Piece { loose: true, ..*p }));
+        } else {
+            // Over the budget: an evenly spaced selection, so every pile (they come one after another) keeps its share.
+            self.pieces.extend((0..room).map(|j| Piece {
+                loose: true,
+                ..loose[j * n / room]
+            }));
+        }
+    }
+
+    /// How many more pieces fit in the budget (fragments count).
+    pub fn room(&self) -> usize {
+        MAX_PIECES.saturating_sub(self.pieces.len() + self.frags.len())
     }
 
     /// How many pieces are loose (thrown off a pile).
@@ -544,13 +594,16 @@ fn contact(p: &Piece, prev_x: f32, prev_y: f32, solids: &Solids) -> Contact {
         if prev_y <= s.y0 {
             return Contact::Top { x: end_x, y: s.y0 };
         }
+        let was_in = overlaps(prev_x, prev_y, p.r, s);
+        if !was_in && p.y - s.y0 <= CORNER_BAND {
+            // A hit within the corner band lands on that top, whatever box was met first.
+            return Contact::Top { x: end_x, y: s.y0 };
+        }
         if !matches!(other, Contact::None) {
             continue;
         }
-        if overlaps(prev_x, prev_y, p.r, s) {
+        if was_in {
             other = Contact::Moved;
-        } else if p.y - s.y0 <= CORNER_BAND {
-            return Contact::Top { x: end_x, y: s.y0 };
         } else {
             let left = p.x - s.x0 < s.x1 - p.x;
             other = Contact::Side {
@@ -605,6 +658,17 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
             return true;
         };
         let dir = if p.x - s.x0 < s.x1 - p.x { -1.0 } else { 1.0 };
+        if p.x <= s.x0 || p.x >= s.x1 || s.y0 - p.r - HOLD < solids.ceiling() {
+            // Within its radius of the side (not over the box), or under a top at the bar (nothing is put over the
+            // ceiling): nudged out sideways, not put on the top.
+            p.x = if dir < 0.0 {
+                s.x0 - p.r - HOLD
+            } else {
+                s.x1 + p.r + HOLD
+            };
+            p.vx += dir * rng.range(0.8, 1.6);
+            continue;
+        }
         p.y = s.y0 - p.r - HOLD;
         p.vx += dir * rng.range(0.8, 1.6);
         p.vy = -rng.range(0.6, 1.4);

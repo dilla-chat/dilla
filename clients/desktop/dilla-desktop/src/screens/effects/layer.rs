@@ -87,8 +87,6 @@ pub struct EffectsLayer {
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     hidden: usize,
     rng: EffectsRng,
-    /// Since when the window has not been the active one.
-    inactive_since: Option<Instant>,
     /// The last running frame; `None` after a start, a resume or a pause (the next interval is not measured).
     last_frame: Option<Instant>,
     budget: FrameBudget,
@@ -100,9 +98,11 @@ pub struct EffectsLayer {
     idle: bool,
     /// Whether flakes are drawn this frame (moving, not paused).
     flakes: bool,
+    /// Paused (battery saver, own media full screen) with piled snow still falling off: only the thrown pieces and the
+    /// fragments move and are drawn this frame.
+    falling_only: bool,
     /// The window's visibility and activity as the last pass and the window's observers saw them (`wake` reads them).
     pub(super) visible: bool,
-    pub(super) active: bool,
     /// How many times `wake` ran the layer again, and how many times the layer asked for its next frame (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     woken: u64,
@@ -226,7 +226,6 @@ impl EffectsLayer {
             thick: Vec::with_capacity(OUTLINE_CAP),
             glow: Vec::with_capacity(OUTLINE_CAP),
             rng,
-            inactive_since: None,
             last_frame: None,
             budget: FrameBudget::default(),
             frames: 0,
@@ -234,8 +233,8 @@ impl EffectsLayer {
             paused: None,
             idle: false,
             flakes: false,
+            falling_only: false,
             visible: true,
-            active: true,
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             woken: 0,
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -251,7 +250,6 @@ impl EffectsLayer {
         // A pause that still holds is not worth a draw of the whole window (this is called on every pointer move).
         match self.paused {
             Some(PauseReason::Hidden) if !self.visible => return,
-            Some(PauseReason::Inactive) if !self.active => return,
             Some(PauseReason::BatterySaver) if Self::low_power(cx) => return,
             Some(PauseReason::OwnMediaFull)
                 if crate::screens::voice::own_media_shown_full(self.window, cx) =>
@@ -341,6 +339,7 @@ impl EffectsLayer {
             }
         }
         self.flakes = false;
+        self.falling_only = false;
         if mode == Mode::Off {
             self.paused = None;
             self.idle = true;
@@ -349,21 +348,12 @@ impl EffectsLayer {
         // Read in the paint (this runs in it): the full-screen view's nested pass has left its boxes by now.
         ledge::pictures(self.window, cx, &mut self.pictures, &mut self.over);
         self.visible = window.is_visible();
-        self.active = window.is_window_active();
-        if self.active {
-            self.inactive_since = None;
-        } else if self.inactive_since.is_none() {
-            self.inactive_since = Some(now);
-        }
         self.blank = crate::screens::attachments::viewer_open(self.window, cx);
         ledge::visible(self.window, cx, &mut self.ledges);
         self.fill_solids(cx);
         self.covered = self.solids_cover(bounds);
         self.paused = pause_reason(&PauseInputs {
             visible: window.is_visible(),
-            inactive_for_ms: self
-                .inactive_since
-                .map(|t| now.saturating_duration_since(t).as_millis() as u64),
             low_power: Self::low_power(cx),
             own_media_full: crate::screens::voice::own_media_shown_full(self.window, cx),
             viewer_open: self.blank,
@@ -378,7 +368,43 @@ impl EffectsLayer {
         if !running {
             // Still: a pile with nothing yet is drawn at its still height. Paused: what settled stays, and an empty
             // pile stays empty (snow does not appear from nothing).
-            self.reflow_loose.clear();
+            let falls = mode == Mode::Moving
+                && matches!(
+                    self.paused,
+                    Some(PauseReason::BatterySaver | PauseReason::OwnMediaFull)
+                );
+            if falls
+                && (!self.reflow_loose.is_empty()
+                    || self.field.loose_count() > 0
+                    || !self.field.frags().is_empty())
+            {
+                // The layout changed under a window that is visible but paused: the piled snow falls right away
+                // (only it moves), and the layer is idle again when it is gone.
+                if !self.reflow_loose.is_empty() {
+                    self.field.throw(&self.reflow_loose);
+                    self.reflow_loose.clear();
+                }
+                let dt = self.last_frame.map_or(0.0, |t| {
+                    now.saturating_duration_since(t).as_secs_f32() * 1000.0
+                });
+                let dt = if dt > RESTART_MS { 0.0 } else { dt };
+                self.field
+                    .step_loose(dt, &mut self.piles, &self.solids, &mut self.rng);
+                self.last_frame = Some(now);
+                self.falling_only = true;
+                self.idle = false;
+                let id = cx.entity_id();
+                window.on_next_frame(move |_, cx| cx.notify(id));
+                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                {
+                    self.requests += 1;
+                }
+                return;
+            }
+            // Hidden: nothing can be seen, so what was thrown waits (and falls on the resume). Anything else goes.
+            if self.paused != Some(PauseReason::Hidden) || mode != Mode::Moving {
+                self.reflow_loose.clear();
+            }
             self.last_frame = None;
             if mode == Mode::Still {
                 for pile in self.piles.iter_mut() {
@@ -495,7 +521,7 @@ impl EffectsLayer {
                 );
             }
         }
-        if self.flakes {
+        if self.flakes || self.falling_only {
             // Nothing is drawn in the top bar: the flakes are clipped at its bottom edge (they come out of it, not pop in).
             let ceiling = self.solids.ceiling();
             let mask = ContentMask {
@@ -515,6 +541,9 @@ impl EffectsLayer {
             let this = &*self;
             window.with_content_mask(Some(mask), |window| {
                 for p in this.field.pieces() {
+                    if this.falling_only && !p.loose {
+                        continue;
+                    }
                     let bounds = Bounds {
                         origin: point(px(p.x - p.r), px(p.y - p.r)),
                         size: size(px(p.r * 2.0), px(p.r * 2.0)),
