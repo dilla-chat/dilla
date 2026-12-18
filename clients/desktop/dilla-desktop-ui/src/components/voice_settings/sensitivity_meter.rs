@@ -3,6 +3,9 @@
 //! `--warn`); a 2px `--fg` line over the 6px padded box with a 3px `--bg` halo and its 9.5px label 16px above it; the scale
 //! 6px under it in 9.5px `--fg-faint`. The line is the slider: the whole meter is its track, the arrows move it 1 dB, Page
 //! Up and Page Down 10 dB. With automatic sensitivity it is fixed where dilla puts it and cannot be dragged.
+//!
+//! Its one user (the Voice section) writes synchronously, so a commit lets the draft go at once: a refused write puts the
+//! line back. (`Slider` has the same behaviour behind `reverts_on_commit`, as its other callers write a tick later.)
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -179,6 +182,12 @@ impl RenderOnce for SensitivityMeter {
                 memory.update(cx, |_, cx| cx.notify());
                 if let Some(handler) = &on_threshold {
                     handler(value, commit, window, cx);
+                }
+                // A commit ends the move and the writes here are synchronous: the next frame draws the stored value, so a write
+                // that was refused puts the control back (README section 4).
+                if commit {
+                    draft.set(None);
+                    memory.update(cx, |_, cx| cx.notify());
                 }
             })
         };

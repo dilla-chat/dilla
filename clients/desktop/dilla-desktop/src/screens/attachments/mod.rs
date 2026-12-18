@@ -1189,43 +1189,68 @@ fn gif_overlay(here: gpui::WindowId, window: &mut Window, cx: &mut App) -> Optio
 
 /// The DM GIF privacy setting (settings/DmGifPrivacySetting.tsx), drawn inside the Privacy section. Task 13's Privacy
 /// section calls it; Task 12 implements it. Fixed signature: change it only with the controller.
-pub fn dm_gif_privacy(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
+///
+/// A redesign row of Privacy's "What leaves this device" card (settings redesign Task 12): the switch saves at once and
+/// the row says Saved, or that it is back where it was, with Try again (`settings_status`).
+pub fn dm_gif_privacy(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let client = ctx.client.clone()?;
     let on = client.gifs().dm_consent();
-    let toggle_client = client.clone();
+    let w = window.window_handle().window_id();
+    let status = crate::screens::settings_status::status(w, dm_gifs_row(), cx);
     Some(
         dilla_desktop_ui::components::settings::row::SettingsRow::new(
             "privacy-dm-gifs",
             t("gif.dm.title"),
         )
-        .icon(IconName::Image)
         .hint(t("gif.dm.hint"))
+        .status(status)
         .child(
-            dilla_desktop_ui::components::toggle::Toggle::new(
-                "privacy-dm-gifs-toggle",
-                t("gif.dm.title"),
-                on,
-            )
-            .fit(dilla_desktop_ui::components::toggle::Fit::Row)
-            .on_change(move |v, window, cx| {
-                // DmGifPrivacySetting.tsx: enabling here is "on", which still asks with the server named on next use.
-                if toggle_client
-                    .gifs()
-                    .set_dm_consent(v.then_some("on"))
-                    .is_err()
-                {
-                    dilla_desktop_ui::components::toast::show_error_toast_in(
-                        Some(window.window_handle().window_id()),
-                        t("workspace.preference.error"),
-                        cx,
-                    );
-                }
-                cx.refresh_windows();
-            }),
+            div()
+                .debug_selector(|| "privacy-dm-gifs-toggle".to_owned())
+                .child(
+                    dilla_desktop_ui::components::toggle::Toggle::new(
+                        "privacy-dm-gifs-toggle",
+                        t("gif.dm.title"),
+                        on,
+                    )
+                    .fit(dilla_desktop_ui::components::toggle::Fit::Row)
+                    .on_change(move |v, window, cx| set_dm_gifs(client.clone(), v, window, cx)),
+                ),
         )
-        .position(dilla_desktop_ui::components::settings::row::GroupPosition::Only)
         .into_any_element(),
     )
+}
+
+/// The GIFs row's key in `settings_status` (a fixed name, never a value).
+fn dm_gifs_row() -> crate::screens::settings_status::RowKey {
+    (
+        crate::slots::SectionId::User(crate::router::UserSection::Privacy),
+        "dm-gifs".into(),
+    )
+}
+
+/// Turns DM GIFs on or off. DmGifPrivacySetting.tsx: enabling here is "on", which still asks with the server named on
+/// next use. A failed write leaves the consent as it was, so the switch is back where it was and the row says so.
+fn set_dm_gifs(client: Rc<dilla_client::Client>, on: bool, window: &mut Window, cx: &mut App) {
+    use crate::screens::settings_status::{mark_failed, mark_saved};
+    let w = window.window_handle().window_id();
+    if client.gifs().set_dm_consent(on.then_some("on")).is_ok() {
+        mark_saved(w, dm_gifs_row(), cx);
+    } else {
+        let previous = t(if on {
+            "settingsRedesign.row.off"
+        } else {
+            "settingsRedesign.row.on"
+        });
+        mark_failed(
+            w,
+            dm_gifs_row(),
+            previous.into(),
+            Rc::new(move |window, cx| set_dm_gifs(client.clone(), on, window, cx)),
+            cx,
+        );
+    }
+    cx.refresh_windows();
 }
 
 /// Whether a tray file is still working (the composer's send waits: `shell.tray.notReady`).

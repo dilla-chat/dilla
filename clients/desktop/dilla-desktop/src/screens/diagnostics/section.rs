@@ -7,14 +7,21 @@
 use dilla_client::features::diagnostics::{copy_text, stable_code};
 use dilla_client::state::diagnostics::{ErrorEntry, RouteTiming};
 use dilla_client::state::{AppState, ConnectionStatus};
-use gpui::{AnyElement, App, ClipboardItem, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{
+    AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, Styled, Window,
+    div, px,
+};
 
-use dilla_desktop_ui::components::button::Button;
-use dilla_desktop_ui::components::settings::frame::{Section, section_header};
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
+use dilla_desktop_ui::a11y::paragraph;
+use dilla_desktop_ui::components::button::{Button, ButtonSize};
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::SettingsRow;
+use dilla_desktop_ui::components::tag::{SettingsTag, TagTone};
 use dilla_desktop_ui::text::{MONO_ADVANCE, line, line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, text};
+use dilla_desktop_ui::tokens::{color, font, text};
 
+use crate::screens::user_settings::about::copied_flag;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use crate::{format, tracked_box, tracked_focus};
@@ -118,123 +125,155 @@ pub fn shown_routes(state: &AppState) -> &[RouteTiming] {
 }
 
 fn value(text_: impl Into<gpui::SharedString>) -> AnyElement {
-    div()
-        .child(line(text_, text::SM, line_height(text::SM, 1.4), color::FG))
-        .into_any_element()
+    let text_: gpui::SharedString = text_.into();
+    paragraph(
+        text_.clone(),
+        line(text_, text::SM, line_height(text::SM, 1.4), color::FG),
+    )
+    .into_any_element()
 }
 
-/// The slowest-requests table: one group (10px radius, a hairline between rows), mono at `--text-sm`; cells 10px 16px,
-/// the numbers right-aligned on one line, the route column taking what is left. Column widths are the widest cell of the
-/// column (a table's auto layout), from the mono advance.
-fn routes_table(routes: &[RouteTiming]) -> AnyElement {
-    let size = text::SM;
-    let head_size = text::XS;
+/// The localised, sentence-case words of the connection and the tag's tone.
+fn connection_tag(status: ConnectionStatus) -> AnyElement {
+    let (key, tone) = match status {
+        ConnectionStatus::Offline => ("settingsRedesign.diag.state.offline", TagTone::Danger),
+        ConnectionStatus::Connecting => ("settingsRedesign.diag.state.connecting", TagTone::Warn),
+        ConnectionStatus::Online => ("settingsRedesign.diag.state.online", TagTone::Ok),
+    };
+    paragraph(
+        t(key),
+        SettingsTag::new("diag-connection-tag", t(key), tone),
+    )
+    .into_any_element()
+}
+
+/// One table cell: 10px 16px, `selector` the cell's and its text's probes. Numbers sit at the cell's end.
+fn cell(text_: String, width: Option<f32>, head: bool, ids: (usize, usize)) -> AnyElement {
+    let size = if head { text::XS } else { text::SM };
+    let ink = if head { color::FG_2 } else { color::FG };
+    let body = line(text_.clone(), size, line_height(size, 1.5), ink);
+    let body = if head {
+        body.weight(font::WEIGHT_LABEL)
+    } else {
+        body
+    };
+    let (row, col) = ids;
+    let (cell_id, text_id) = if head {
+        (
+            format!("diag-head-cell-{col}"),
+            format!("diag-head-text-{col}"),
+        )
+    } else {
+        (
+            format!("diag-cell-{row}-{col}"),
+            format!("diag-text-{row}-{col}"),
+        )
+    };
+    let inner = paragraph(
+        text_.clone(),
+        div().debug_selector(move || text_id.clone()).child(body),
+    );
+    let base = div()
+        .debug_selector(move || cell_id.clone())
+        .px_4()
+        .py_2p5();
+    match width {
+        Some(w) => base
+            .flex_none()
+            .w(px(w))
+            .flex()
+            .justify_end()
+            .child(inner)
+            .into_any_element(),
+        None => base.flex_1().min_w_0().child(inner).into_any_element(),
+    }
+}
+
+/// The slowest-requests table as the rows of a card: a header row, then one row per route, the numbers right-aligned on
+/// one line and the route column taking what is left. Column widths are the widest cell of the column (a table's auto
+/// layout), from the mono advance.
+fn routes_rows(routes: &[RouteTiming]) -> Vec<AnyElement> {
     let ms = |v: u64| tf("diagnostics.slowRoutes.ms", &[("ms", &v.to_string())]);
     let rows: Vec<[String; 4]> = routes
         .iter()
         .map(|r| [r.pattern.clone(), ms(r.p50), ms(r.p95), r.count.to_string()])
         .collect();
     let heads = [
-        t("diagnostics.slowRoutes.route"),
-        t("diagnostics.slowRoutes.p50"),
-        t("diagnostics.slowRoutes.p95"),
-        t("diagnostics.slowRoutes.count"),
+        t("settingsRedesign.diag.col.request"),
+        t("settingsRedesign.diag.col.p50"),
+        t("settingsRedesign.diag.col.p95"),
+        t("settingsRedesign.diag.col.count"),
     ];
     // Widths of the three number columns: the widest of the header and its cells, plus the 16px either side.
     let mut widths = [0.0_f32; 3];
     for (i, width) in widths.iter_mut().enumerate() {
-        let head = heads[i + 1].chars().count() as f32 * f32::from(head_size) * MONO_ADVANCE;
+        let head = heads[i + 1].chars().count() as f32 * f32::from(text::XS) * MONO_ADVANCE;
         let cells = rows
             .iter()
-            .map(|r| r[i + 1].chars().count() as f32 * f32::from(size) * MONO_ADVANCE)
+            .map(|r| r[i + 1].chars().count() as f32 * f32::from(text::SM) * MONO_ADVANCE)
             .fold(0.0, f32::max);
         *width = head.max(cells) + 2.0 * CELL_PAD_X;
     }
-    let cell = |text_: String, width: Option<f32>, head: bool| {
-        let (size, ratio, colour) = if head {
-            (head_size, 1.5, color::FG_2)
-        } else {
-            (size, 1.5, color::FG)
-        };
-        let base = div().px_4().py_2p5();
-        let line = line(text_, size, line_height(size, ratio), colour);
-        let line = if head {
-            line.weight(font::WEIGHT_LABEL)
-        } else {
-            line
-        };
-        match width {
-            Some(w) => base.flex_none().w(px(w)).flex().justify_end().child(line),
-            None => base.flex_1().min_w_0().child(line),
-        }
-    };
-    let mut table = div()
-        .flex()
-        .flex_col()
-        .border_1()
-        .border_color(color::HAIRLINE)
-        .rounded(radius::XL)
-        .overflow_hidden();
-    let head = div()
-        .flex()
-        .child(cell(heads[0].to_owned(), None, true))
-        .child(cell(heads[1].to_owned(), Some(widths[0]), true))
-        .child(cell(heads[2].to_owned(), Some(widths[1]), true))
-        .child(cell(heads[3].to_owned(), Some(widths[2]), true));
-    table = table.child(head);
-    for row in rows {
-        let [route, p50, p95, count] = row;
-        table = table.child(
+    let width_of = |col: usize| (col > 0).then(|| widths[col - 1]);
+    let mut out = vec![
+        div()
+            .flex()
+            .children(
+                heads
+                    .iter()
+                    .enumerate()
+                    .map(|(col, h)| cell((*h).to_owned(), width_of(col), true, (0, col))),
+            )
+            .into_any_element(),
+    ];
+    for (r, row) in rows.into_iter().enumerate() {
+        out.push(
             div()
                 .flex()
-                .border_t_1()
-                .border_color(color::HAIRLINE)
-                .child(cell(route, None, false))
-                .child(cell(p50, Some(widths[0]), false))
-                .child(cell(p95, Some(widths[1]), false))
-                .child(cell(count, Some(widths[2]), false)),
+                .children(
+                    row.into_iter()
+                        .enumerate()
+                        .map(|(col, v)| cell(v, width_of(col), false, (r, col))),
+                )
+                .into_any_element(),
         );
     }
-    let heading = line(
-        t("diagnostics.slowRoutes"),
-        text::BASE,
-        dilla_desktop_ui::text::root_line_height(text::BASE),
-        color::FG_2,
-    );
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .min_w_0()
-        .child(heading)
-        .child(table)
-        .into_any_element()
+    out
 }
 
-/// The error list: each code with its time, newest last.
-fn errors_list(errors: &[ErrorEntry]) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .children(errors.iter().map(|e| {
+/// The error list as the rows of a card: each code with its time, newest last.
+fn errors_rows(errors: &[ErrorEntry]) -> Vec<AnyElement> {
+    errors
+        .iter()
+        .map(|e| {
             div()
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap_2()
-                .child(line(
+                .px_4()
+                .py_2p5()
+                .child(paragraph(
                     e.code.clone(),
-                    text::SM,
-                    dilla_desktop_ui::text::root_line_height(text::SM),
-                    color::FG,
+                    line(
+                        e.code.clone(),
+                        text::SM,
+                        line_height(text::SM, 1.5),
+                        color::FG,
+                    ),
                 ))
-                .child(line(
+                .child(paragraph(
                     format::clock(e.at_ms),
-                    text::SM,
-                    dilla_desktop_ui::text::root_line_height(text::SM),
-                    color::FG_2,
+                    line(
+                        format::clock(e.at_ms),
+                        text::SM,
+                        line_height(text::SM, 1.5),
+                        color::FG_2,
+                    ),
                 ))
-        }))
-        .into_any_element()
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// The section's content, for the settings host to put in the frame's body.
@@ -246,60 +285,88 @@ pub fn render(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
         })
         .read(cx)
         .clone();
+    let flag = copied_flag("diag-copied", window, cx);
+    let copied = flag.read(cx).on();
     let state = &ctx.state;
-    let fact_rows = facts(state);
-    let n = fact_rows.len() + 1;
-    let mut group = div().flex().flex_col();
-    for (i, fact) in fact_rows.iter().enumerate() {
-        group = group.child(tracked_box(
-            fact.id,
-            SettingsRow::new(fact.id, t(fact.label))
-                .position(GroupPosition::of(i, n))
-                .child(value(fact.value.clone())),
-        ));
+
+    // Connection: the status as a tag, then what the web showed.
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for fact in facts(state) {
+        let label = match fact.id {
+            "diag-devices" => t("settingsRedesign.diag.devices"),
+            _ => t(fact.label),
+        };
+        let row = SettingsRow::new(fact.id, label);
+        let row = if fact.id == "diag-connection" {
+            row.child(connection_tag(state.connection.status))
+        } else {
+            row.child(value(fact.value.clone()))
+        };
+        rows.push(tracked_box(fact.id, row).into_any_element());
     }
-    group = group.child(tracked_box(
-        "diag-keyPackages",
-        SettingsRow::new("diag-keyPackages", t("diagnostics.keyPackages"))
-            .position(GroupPosition::of(n - 1, n))
-            .child(value(key_packages_value(state))),
-    ));
-    let errors = shown_errors(state);
-    let routes = shown_routes(state);
-    let copy = copy_text(&state.diagnostics);
-    let mut section = Section::new(section_header(t("diagnostics.title"), None)).block(group);
-    if !routes.is_empty() {
-        section = section.block(routes_table(routes));
-    }
-    section = if errors.is_empty() {
-        section.paragraph(
-            div()
-                // `.d-settings-frame__body > section > p`: 12px `--fg-2`.
-                .child(line(
-                    t("diagnostics.empty"),
-                    text::UI,
-                    dilla_desktop_ui::text::root_line_height(text::UI),
-                    color::FG_2,
-                )),
+    rows.push(
+        tracked_box(
+            "diag-keyPackages",
+            SettingsRow::new("diag-keyPackages", t("diagnostics.keyPackages"))
+                .child(value(key_packages_value(state))),
         )
+        .into_any_element(),
+    );
+    let connection = SettingsGroup::new(
+        "diag-group-connection",
+        t("settingsRedesign.diag.group.connection"),
+    )
+    .card(rows);
+
+    let routes = shown_routes(state);
+    let errors = shown_errors(state);
+    // Copy codes stays in the heading with no errors too (it copies nothing, as before).
+    let copy = copy_text(&state.diagnostics);
+    let label = if copied {
+        t("settingsRedesign.diag.copied")
     } else {
-        section.block(errors_list(errors))
+        t("settingsRedesign.diag.copyCodes")
     };
-    section = section.block(tracked_box(
-        "diag-copy",
-        SettingsRow::new("diag-copy-row", t("diagnostics.copy"))
-            .child(tracked_focus(
+    let mut errors_group =
+        SettingsGroup::new("diag-errors", t("settingsRedesign.diag.group.errors")).right(
+            tracked_focus(
                 "diag-copy-button",
                 &copy_focus,
-                Button::new("diag-copy-button-b", t("diagnostics.copy"))
+                Button::new("diag-copy-button-b", label)
+                    .size(ButtonSize::SettingsRow)
                     .focus_handle(&copy_focus)
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        flag.update(cx, |c, cx| c.flash(cx));
                     }),
-            ))
-            .position(GroupPosition::Only),
-    ));
-    section.into_div().into_any_element()
+            ),
+        );
+    errors_group = if errors.is_empty() {
+        errors_group.note(t("diagnostics.empty"))
+    } else {
+        errors_group.card(errors_rows(errors))
+    };
+
+    let mut groups = div()
+        .flex()
+        .flex_col()
+        .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP)
+        .child(connection);
+    if !routes.is_empty() {
+        groups = groups.child(
+            SettingsGroup::new("diag-slowest", t("settingsRedesign.diag.group.slowest"))
+                .card(routes_rows(routes)),
+        );
+    }
+    groups = groups.child(errors_group);
+    Section::new(section_head(
+        t("settingsRedesign.nav.group.support"),
+        t("diagnostics.title"),
+        t("settingsRedesign.diag.intro"),
+    ))
+    .block(groups)
+    .into_div()
+    .into_any_element()
 }
 
 #[cfg(test)]

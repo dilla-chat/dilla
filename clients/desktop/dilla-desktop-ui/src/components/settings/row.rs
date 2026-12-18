@@ -187,6 +187,7 @@ pub struct SettingsRow {
     hint: Option<SharedString>,
     icon: Option<IconName>,
     tag: Option<SharedString>,
+    tag_tone: TagTone,
     layout: Layout,
     position: Option<GroupPosition>,
     leading: Option<Leading>,
@@ -207,6 +208,7 @@ impl SettingsRow {
             hint: None,
             icon: None,
             tag: None,
+            tag_tone: TagTone::Accent,
             layout: Layout::Inline,
             position: None,
             leading: None,
@@ -252,9 +254,15 @@ impl SettingsRow {
         self
     }
 
-    /// A small accent chip after the label.
+    /// A small chip after the label, on the label line; it leads the row's description, so it is said with the row.
     pub fn tag(mut self, tag: impl Into<SharedString>) -> Self {
         self.tag = Some(tag.into());
+        self
+    }
+
+    /// The tag's tone (METRICS.md, Tag); Accent unless set. The legacy shell keeps its own accent chip.
+    pub fn tag_tone(mut self, tone: TagTone) -> Self {
+        self.tag_tone = tone;
         self
     }
 
@@ -313,6 +321,17 @@ impl ParentElement for SettingsRow {
     }
 }
 
+/// A tag tone's name in debug selectors (`settings-row-<id>-tag-<tone>`).
+fn tone_name(tone: TagTone) -> &'static str {
+    match tone {
+        TagTone::Neutral => "neutral",
+        TagTone::Accent => "accent",
+        TagTone::Ok => "ok",
+        TagTone::Danger => "danger",
+        TagTone::Warn => "warn",
+    }
+}
+
 /// The search ring's width: the focus ring's 2px (METRICS.md "Focus ring").
 pub const RING_WIDTH: f32 = 2.0;
 
@@ -345,7 +364,13 @@ impl RenderOnce for SettingsRow {
             .or_else(|| self.hint.clone());
         let shown_color = hint_color(failed.is_some(), self.reason.is_some());
 
-        // The row's label and hint (the web's `<span>` and `<p>`): one node, named by the label, described by the hint.
+        // The row's label and hint (the web's `<span>` and `<p>`): one node, named by the label, described by its tag and
+        // the hint ("{tag}. {hint}").
+        let description: Option<SharedString> = match (&self.tag, &shown) {
+            (Some(tag), Some(hint)) => Some(format!("{tag}. {hint}").into()),
+            (Some(tag), None) => Some(tag.clone()),
+            (None, hint) => hint.clone(),
+        };
         let label_lh = if legacy {
             line_height(text::SM, 1.4)
         } else {
@@ -358,7 +383,7 @@ impl RenderOnce for SettingsRow {
                 move || selector.clone()
             })
             .a11y(Role::Label, self.label.clone())
-            .when_some(shown.clone(), |d, hint| d.aria_description(hint))
+            .when_some(description, |d, text| d.aria_description(text))
             .flex()
             .flex_col()
             .min_w_0();
@@ -391,7 +416,20 @@ impl RenderOnce for SettingsRow {
                     )
                     .into_any_element()
             } else {
-                SettingsTag::new((self.id.clone(), "tag"), tag.clone(), TagTone::Accent)
+                let tagged = format!("settings-row-{}-tag", self.id);
+                let toned = format!("{tagged}-{}", tone_name(self.tag_tone));
+                div()
+                    .flex_none()
+                    .debug_selector(move || tagged.clone())
+                    .child(
+                        div()
+                            .debug_selector(move || toned.clone())
+                            .child(SettingsTag::new(
+                                (self.id.clone(), "tag"),
+                                tag.clone(),
+                                self.tag_tone,
+                            )),
+                    )
                     .into_any_element()
             });
         }

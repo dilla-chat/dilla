@@ -55,6 +55,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.state.loading.invites='Loading invite links…'`
 - `settingsRedesign.state.loading.log='Loading the moderation log…'`
 - `settingsRedesign.state.loading.welcome='Loading the welcome settings…'`
+- `settingsRedesign.state.loading.gifs='Loading the GIF settings…'`
 - `settingsRedesign.state.couldNotLoad.devices='Could not load devices.'`
 - `settingsRedesign.state.couldNotLoad.bans='Could not load the ban list.'`
 - `settingsRedesign.state.couldNotLoad.members='Could not load members.'`
@@ -151,6 +152,8 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.about.copied='Copied'`
 - `settingsRedesign.about.updates='Updates'`
 - `settingsRedesign.about.upToDate='Dilla is up to date. Checked today at {time}.'`
+- `settingsRedesign.about.upToDateYesterday='Dilla is up to date. Checked yesterday at {time}.'`
+- `settingsRedesign.about.upToDateOn='Dilla is up to date. Checked {date} at {time}.'` ({date} as in the message day divider, e.g. "16 December")
 - `settingsRedesign.about.phase.idle='Dilla has not checked for updates yet.'`
 - `settingsRedesign.about.phase.checking='Checking for updates…'`
 - `settingsRedesign.about.phase.downloading='Downloading the update…'`
@@ -199,6 +202,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.emojiGifs.keySet='A key is set. It stays on this instance and is never shown again.'`
 - `settingsRedesign.emojiGifs.replace='Replace'`
 - `settingsRedesign.emojiGifs.remove='Remove'`
+- `settingsRedesign.emojiGifs.removeNamed='Remove :{name}:'`
 - `settingsRedesign.emojiGifs.rating='Rating'`
 - `settingsRedesign.emojiGifs.ratingHint='The highest rating members can find'`
 - `settingsRedesign.emojiGifs.removeEmoji.title='Remove :{name}:?'`
@@ -355,6 +359,7 @@ release notes' check list.
 - `settingsRedesign.state.loading.invites`
 - `settingsRedesign.state.loading.log`
 - `settingsRedesign.state.loading.welcome`
+- `settingsRedesign.state.loading.gifs`
 - `settingsRedesign.state.couldNotLoad.devices`
 - `settingsRedesign.state.couldNotLoad.members`
 - `settingsRedesign.state.couldNotLoad.invites`

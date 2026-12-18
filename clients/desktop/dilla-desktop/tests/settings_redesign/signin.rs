@@ -225,6 +225,119 @@ fn passkey_no_reason_when_allowed(cx: &mut TestAppContext) {
     assert!(!add.disabled);
 }
 
+/// README §9 "Off with a reason": the only second factor cannot be removed. Its row's hint (the date it was added) is
+/// replaced by the reason, said once (no "date · reason" line), and Remove stays, off; pressing it asks nothing.
+#[gpui::test]
+fn only_factor_row_is_off_with_its_reason(cx: &mut TestAppContext) {
+    let factors = Factors {
+        passkeys: Vec::new(),
+        ..full()
+    };
+    let (view, vcx) = section(cx, factors, true);
+    let reason = t("factorSettings.only");
+    let said = spoken(vcx);
+    assert!(
+        said.iter().any(|s| s.contains(reason)),
+        "the reason: {said:?}"
+    );
+    let added = t("factorSettings.totp.on")
+        .split("{date}")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !said.iter().any(|s| s.contains(&added) || s.contains(" · ")),
+        "the reason replaces the hint, not appended to it: {said:?}"
+    );
+    let tree = tree_now(vcx);
+    let remove = tree
+        .find("Button", t("factorSettings.totp.remove"))
+        .expect("Remove stays");
+    assert!(remove.disabled, "Remove is off");
+    click(vcx, "signin-totp-remove");
+    assert_eq!(showing(&view, vcx), Showing::Nothing, "it asks nothing");
+    assert_eq!(view.read_with(vcx, |s, _| s.holds()), (false, false, 0));
+}
+
+/// Cancel, in the step-up or in the change's confirm, lets go of everything: no token, no waiting change, no codes.
+/// (A fixture draws no step-up dialog; its Cancel and Escape end in the same `end` as [`SignInSection::close`].)
+#[gpui::test]
+fn cancel_lets_go_of_the_token_the_change_and_the_codes(cx: &mut TestAppContext) {
+    let (view, vcx) = section(cx, full(), true);
+    // Cancel in the step-up.
+    click(vcx, "signin-codes-make");
+    assert_eq!(view.read_with(vcx, |s, _| s.holds()), (false, true, 0));
+    view.update(vcx, |s, cx| s.close(cx));
+    vcx.run_until_parked();
+    assert_eq!(showing(&view, vcx), Showing::Nothing);
+    assert_eq!(view.read_with(vcx, |s, _| s.holds()), (false, false, 0));
+    // Cancel in the confirm, after the step-up: the token held for it goes too.
+    for button in [
+        "signin-codes-make",
+        "signin-totp-remove",
+        "signin-passkey-remove-0",
+    ] {
+        click(vcx, button);
+        step_up_answers(&view, vcx);
+        assert!(
+            matches!(showing(&view, vcx), Showing::Confirm { .. }),
+            "{button}"
+        );
+        assert_eq!(
+            view.read_with(vcx, |s, _| s.holds()),
+            (true, true, 0),
+            "{button}: the token waits for the confirm"
+        );
+        let tree = tree_now(vcx);
+        let cancel = tree
+            .find("Button", t("factorSettings.cancel"))
+            .expect("Cancel");
+        let (x, y) = crate::support::centre_of(cancel);
+        vcx.simulate_click(
+            gpui::point(gpui::px(x), gpui::px(y)),
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+        assert_eq!(showing(&view, vcx), Showing::Nothing, "{button}");
+        assert_eq!(
+            view.read_with(vcx, |s, _| s.holds()),
+            (false, false, 0),
+            "{button}: Cancel let go of the token and the change"
+        );
+    }
+}
+
+/// No confirm ever appears without its step-up: each change's button opens the step-up, never its confirm, and a token
+/// that arrives with no change waiting (a late or stray answer) opens nothing and is not kept.
+#[gpui::test]
+fn no_confirm_without_a_step_up(cx: &mut TestAppContext) {
+    let (view, vcx) = section(cx, full(), true);
+    for button in [
+        "signin-codes-make",
+        "signin-totp-remove",
+        "signin-passkey-remove-0",
+    ] {
+        click(vcx, button);
+        assert!(
+            matches!(showing(&view, vcx), Showing::StepUp(_)),
+            "{button}: the step-up, not the confirm"
+        );
+        assert!(
+            !view.read_with(vcx, |s, _| s.holds().0),
+            "{button}: no token before the step-up answers"
+        );
+        view.update(vcx, |s, cx| s.close(cx));
+        vcx.run_until_parked();
+    }
+    step_up_answers(&view, vcx);
+    assert_eq!(
+        showing(&view, vcx),
+        Showing::Nothing,
+        "a stray token opens nothing"
+    );
+    assert_eq!(view.read_with(vcx, |s, _| s.holds()), (false, false, 0));
+}
+
 /// README §7: "New codes" is destructive (the old codes stop working): it asks to confirm it is you, then confirms in
 /// `danger` with the codes left, the title unchanged, Cancel focused.
 #[gpui::test]
@@ -251,7 +364,7 @@ fn new_codes_confirm_is_danger_with_count_and_focus_on_cancel(cx: &mut TestAppCo
     let body = tf("settingsRedesign.signin.newCodes.body", &[("count", "8")]);
     assert!(mentions(vcx, &body), "the body with the count: {body}");
     assert!(
-        tree.find("Button", t("settingsRedesign.signin.newCodes.confirm"))
+        tree.find("Button", t("factorSettings.codes.makeConfirm"))
             .is_some(),
         "the confirm"
     );

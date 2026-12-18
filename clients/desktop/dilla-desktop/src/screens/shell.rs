@@ -2365,7 +2365,7 @@ impl Render for ShellView {
                         community,
                         channel: Some(channel),
                     },
-                    dms::Nav::Privacy => Route::Settings(Some(UserSection::Privacy)),
+                    dms::Nav::Privacy => Route::Settings(Some(UserSection::SafetyNumbers)),
                     dms::Nav::Devices => Route::Settings(Some(UserSection::Devices)),
                 };
                 let _ = nav.update(cx, |shell, cx| shell.navigate(route, cx));

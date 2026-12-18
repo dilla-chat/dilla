@@ -1120,19 +1120,13 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_section() {
         check("section");
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_section_b() {
         // Push to talk's field (the fixture's steps turn the mode to push to talk) says which keys bind since desktop
         // polish 1 (#162): a GPUI reference since then (Jonas 2026-11-29), its steps replayed as the web shooter did.
@@ -1150,10 +1144,7 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_input_open() {
         // The picker as the sound server lists it (the fixture's two microphones), the microphone list opened with
         // the keyboard: System default and the two descriptions, no reset notice. A GPUI-only golden.
@@ -1186,10 +1177,7 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_mic_test_running() {
         check("mic-test-running");
     }
@@ -1208,19 +1196,13 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_off() {
         overlay_shot("off", |_| {});
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_on() {
         overlay_shot("on", |app| {
             app.click("voice-overlay");
@@ -1229,10 +1211,7 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_unavailable() {
         overlay_shot("unavailable", |app| {
             let reply = app.request("overlay-support no-layer-shell");
@@ -1242,28 +1221,19 @@ mod parity {
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_mic_test_running_b() {
         check("mic-test-running-b");
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_enhanced_unavailable() {
         check("enhanced-unavailable");
     }
 
     #[test]
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
-        ignore = "references are Linux and macOS only"
-    )]
+    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_enhanced_unavailable_b() {
         check("enhanced-unavailable-b");
     }

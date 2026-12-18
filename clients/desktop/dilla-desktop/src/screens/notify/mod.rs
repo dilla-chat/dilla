@@ -1,15 +1,17 @@
-//! Area **notify** (Task 22): the Notifications section of the settings.
+//! Area **notify** (Task 22; rebuilt by the settings redesign's Task 10): the Notifications section of the settings.
 //!
-//! Port of `packages/web/src/screens/settings/Notifications.tsx`: the prototype's rows. The selected server's mode and its
-//! @everyone switch (absent with no server) and desktop notifications on this device; then, under "Sounds", two switches
-//! (live bug T9, Jonas 2026-12-04, as docs/user/voice.md describes): "Call sounds" and "Ring for calls", where
-//! the web has one for both. Every value is written through [`dilla_client::features::notify::Notify`], which keeps it in the
-//! instance's preferences; the section keeps no copy and draws what the settings hold on every redraw.
+//! Port of `packages/web/src/screens/settings/Notifications.tsx`, drawn on the redesign's row family. A Servers group whose
+//! heading holds a Select of every joined server (the web showed one server only) with that server's mode ("Notify me
+//! for") and its @everyone switch; a This device group with desktop notifications; and a footnote that says where the
+//! sounds went. "Call sounds" and "Ring for calls" now live in Voice & audio, where the speakers are chosen, on the same
+//! stored keys. Every choice saves at once through [`dilla_client::features::notify::Notify`], which keeps it in the
+//! instance's preferences; each row says "Saved" or that it did not save through `settings_status`. The section keeps no
+//! copy of a value and draws what the settings hold on every redraw.
 //!
 //! Activity (`screens/Activity.tsx`) is out of scope: the web client reaches it only from the phone's tab bar
 //! (`Shell.tsx`: `phonePane === 'list' && phoneTab === 'activity'`), and this plan draws desktop sizes only.
 //!
-//! The section is the area's `settings_section` hook: the settings frame (Task 6) and its host draw the nav, the identity and
+//! The section is the area's `settings_section` hook: the settings frame (Task 5) and its host draw the nav, the identity and
 //! the close button around it.
 
 pub mod keys;
@@ -21,21 +23,40 @@ use dilla_client::Client;
 use dilla_client::features::notify::{
     NotifyMode, Settings, SettingsSource, key_community_everyone, server_mode_shown,
 };
+use dilla_client::prefs::PrefsError;
 use dilla_client::state::unread::Permission;
 use dilla_client::state::{AppState, Community, CommunityId};
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, px,
+};
 
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::a11y::{Accessible, Role};
+use dilla_desktop_ui::components::onboarding::NavLink;
 use dilla_desktop_ui::components::segmented::Segmented;
-use dilla_desktop_ui::components::settings::frame::{group_heading, section_header};
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
+use dilla_desktop_ui::components::select::Select;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{RowStatus, SettingsRow};
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
+use dilla_desktop_ui::text::{line, line_height};
+use dilla_desktop_ui::tokens::{color, settings, text as tok};
 
+use crate::router::UserSection;
+use crate::screens::settings_reveal::RevealTarget;
+use crate::screens::settings_status::{self, Retry};
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 
+/// The section this area draws, as `settings_status` keys its rows.
+const SECTION: SectionId = SectionId::User(UserSection::Notifications);
+
 /// The three modes a server (or channel) can notify for, in the segmented control's order.
 const MODES: [NotifyMode; 3] = [NotifyMode::All, NotifyMode::Mentions, NotifyMode::Nothing];
+
+/// The Server select's width (METRICS.md).
+const SERVER_SELECT_W: f32 = 170.0;
 
 fn mode_label(mode: NotifyMode) -> &'static str {
     t(match mode {
@@ -48,15 +69,13 @@ fn mode_label(mode: NotifyMode) -> &'static str {
 /// What the section shows, from the state and the settings: no drawing, so the rules are testable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionModel {
-    /// The selected server and its mode and @everyone switch; `None` with no server (the first two rows are absent).
+    /// Every joined server, in the sidebar's order: the Select's options.
+    pub servers: Vec<(CommunityId, String)>,
+    /// The selected server and its mode and @everyone switch; `None` with no server (the Servers group is absent).
     pub server: Option<ServerRows>,
     pub desktop_on: bool,
     /// The OS permission blocks the switch (denied or unsupported): the hint says why.
     pub desktop_blocked: Option<&'static str>,
-    /// "Call sounds".
-    pub voice_sounds_on: bool,
-    /// "Ring for calls".
-    pub ring_sound_on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,8 +87,8 @@ pub struct ServerRows {
     pub everyone_notifies: bool,
 }
 
-/// The server the section is about: the one the view is on, else the first (Settings.tsx: `communityId ??
-/// fallbackCommunity`).
+/// The server the section is about: the one chosen, else the one the view is on, else the first (Settings.tsx:
+/// `communityId ?? fallbackCommunity`).
 fn server_of(state: &AppState, selected: Option<CommunityId>) -> Option<&Community> {
     selected
         .and_then(|id| state.communities.iter().find(|c| c.id == id))
@@ -90,6 +109,11 @@ pub fn model(
         Permission::Granted | Permission::Default => None,
     };
     SectionModel {
+        servers: state
+            .communities
+            .iter()
+            .map(|c| (c.id, c.name.clone()))
+            .collect(),
         server: server_of(state, selected).map(|c| ServerRows {
             id: c.id,
             name: c.name.clone(),
@@ -98,9 +122,13 @@ pub fn model(
         }),
         desktop_on: permission == Permission::Granted && settings.desktop_on(),
         desktop_blocked: blocked,
-        voice_sounds_on: settings.voice_sounds_on(),
-        ring_sound_on: settings.ring_sound_on(),
     }
+}
+
+/// What Voice & audio's Sounds rows show: "Call sounds" and "Ring for calls", from the keys Notifications used to draw.
+pub fn sounds(src: &dyn SettingsSource) -> (bool, bool) {
+    let settings = Settings(src);
+    (settings.voice_sounds_on(), settings.ring_sound_on())
 }
 
 /// One change the section's controls make.
@@ -110,25 +138,113 @@ pub enum Change {
     /// Whether the server's @everyone and @here notify.
     EveryoneNotifies(CommunityId, bool),
     Desktop(bool),
-    /// "Call sounds".
+    /// "Call sounds" (drawn in Voice & audio).
     VoiceSounds(bool),
-    /// "Ring for calls".
+    /// "Ring for calls" (drawn in Voice & audio).
     RingSound(bool),
 }
 
-/// Where the controls report: the client in the app, a recorder in a test.
-pub type Sink = Rc<dyn Fn(Change, &mut App)>;
+impl Change {
+    /// The row that shows this change's status (`settings_status` keys it with the row's section).
+    pub fn row(&self) -> (SectionId, &'static str) {
+        match self {
+            Self::ServerMode(..) => (SECTION, "notify-server"),
+            Self::EveryoneNotifies(..) => (SECTION, "notify-everyone"),
+            Self::Desktop(_) => (SECTION, "notify-desktop"),
+            Self::VoiceSounds(_) => (SectionId::User(UserSection::Voice), "voice-call-sounds"),
+            Self::RingSound(_) => (SectionId::User(UserSection::Voice), "voice-ring-sound"),
+        }
+    }
+}
 
-/// Writes `change` through the client's notify handle (which keeps it in the preferences and redraws the screens).
-pub fn apply(client: &Client, change: Change) {
+/// Where the controls report: the client in the app, a recorder in a test.
+pub type Sink = Rc<dyn Fn(Change, &mut Window, &mut App)>;
+
+/// What writes a change: the client's preferences, or a window's own without a client.
+type Writer = Rc<dyn Fn(Change, &mut App) -> Result<(), PrefsError>>;
+
+/// A server chosen in the Select.
+pub type Pick = Rc<dyn Fn(CommunityId, &mut Window, &mut App)>;
+
+/// The link's action: Voice & audio, through the host's guard.
+pub type OpenVoice = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What each row of the section says about its last change (`settings_status::status`), by row id.
+pub type Statuses = HashMap<&'static str, RowStatus>;
+
+/// What the view reports to.
+#[derive(Clone)]
+pub struct Actions {
+    pub sink: Sink,
+    pub pick: Pick,
+    pub open_voice: OpenVoice,
+}
+
+/// Writes `change` through the client's notify handle (which keeps it in the preferences and redraws the screens) and
+/// returns the reply, so the row can say "Saved" or that it did not save (`settings_status::track`).
+pub fn apply(client: &Client, change: Change) -> Result<(), PrefsError> {
     let notify = client.notify();
-    let _ = match change {
+    match change {
         Change::ServerMode(id, mode) => notify.set_community_mode(id, Some(mode)),
         Change::EveryoneNotifies(id, on) => notify.set_everyone_notifies(id, on),
         Change::Desktop(on) => notify.set_desktop(on),
         Change::VoiceSounds(on) => notify.set_voice_sounds(on),
         Change::RingSound(on) => notify.set_ring_sound(on),
+    }
+}
+
+/// Follows one immediate change in its row: `result` is what writing it answered; the row says "Saved", or that the control
+/// is back to `previous`, with `retry` to send the change again.
+pub fn follow<E: 'static>(
+    result: Result<(), E>,
+    (section, row): (SectionId, &'static str),
+    previous: SharedString,
+    retry: Retry,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = tx.send(result);
+    settings_status::track(rx, (section, row.into()), previous, retry, window, cx);
+}
+
+/// What `change`'s control is back to when it did not save: the value `model` holds.
+fn previous_of(model: &SectionModel, change: &Change) -> SharedString {
+    let on_off = |on: bool| {
+        t(if on {
+            "settingsRedesign.row.on"
+        } else {
+            "settingsRedesign.row.off"
+        })
     };
+    match (change, &model.server) {
+        (Change::ServerMode(..), Some(s)) => mode_label(s.mode).into(),
+        (Change::EveryoneNotifies(..), Some(s)) => on_off(s.everyone_notifies).into(),
+        (Change::Desktop(_), _) => on_off(model.desktop_on).into(),
+        _ => SharedString::default(),
+    }
+}
+
+/// Writes `change`, then says in its row how it went; "Try again" writes it again.
+pub fn send(
+    write: Writer,
+    change: Change,
+    previous: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let result = write(change.clone(), cx);
+    let retry: Retry = {
+        // The status store outlives the view: the retry holds the writer (and so the client) weakly and does nothing once
+        // the view that drew it is gone.
+        let (write, change, previous) = (Rc::downgrade(&write), change.clone(), previous.clone());
+        Rc::new(move |window, cx| {
+            if let Some(write) = write.upgrade() {
+                send(write, change.clone(), previous.clone(), window, cx);
+            }
+        })
+    };
+    follow(result, change.row(), previous, retry, window, cx);
 }
 
 /// A control with its automation id (the bounds the driver clicks); the id costs nothing in a release build.
@@ -148,6 +264,9 @@ fn probed(id: &'static str, control: impl IntoElement) -> AnyElement {
     }
 }
 
+/// The rows that keep a status here, in the order the section draws them.
+pub const ROWS: [&str; 3] = ["notify-server", "notify-everyone", "notify-desktop"];
+
 /// Draws one of this area's settings sections (`slots::settings_sections` points here).
 pub fn settings_section(
     _section: SectionId,
@@ -155,30 +274,98 @@ pub fn settings_section(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    // The server the Select chose (this window, while the section is drawn); with none chosen, the one the view is on.
+    let picked = window.use_keyed_state("notify-picked-server", cx, |_, _| None::<CommunityId>);
+    let selected = (*picked.read(cx)).or(ctx.community);
+    let pick: Pick = Rc::new(move |id, _, cx| {
+        picked.update(cx, |p, cx| {
+            *p = Some(id);
+            cx.notify();
+        });
+    });
+    let wid = window.window_handle().window_id();
+    let statuses: Statuses = ROWS
+        .iter()
+        .map(|row| {
+            (
+                *row,
+                settings_status::status(wid, (SECTION, (*row).into()), cx),
+            )
+        })
+        .collect();
+    let open_voice: OpenVoice = Rc::new(open_voice);
+
     let Some(client) = ctx.client.clone() else {
         // No client (a fixture's window): the choices are kept in the window, written as the client's preferences
         // would be, so a click shows what it shows in the app.
         let local = window.use_keyed_state("notify-local-prefs", cx, |_, _| {
             HashMap::<String, String>::new()
         });
-        let model = model(&ctx.state, ctx.community, local.read(cx));
-        let sink: Sink = Rc::new(move |change, cx| {
-            local.update(cx, |prefs, cx| {
-                apply_local(prefs, change);
-                cx.notify();
-            });
-        });
-        return view(&model, sink);
+        let model = model(&ctx.state, selected, local.read(cx));
+        let write: Writer = {
+            let local = local.clone();
+            Rc::new(move |change, cx| {
+                local.update(cx, |prefs, cx| {
+                    apply_local(prefs, change);
+                    cx.notify();
+                });
+                Ok(())
+            })
+        };
+        let sink = sink_of(write, model.clone());
+        return view(
+            &model,
+            Actions {
+                sink,
+                pick,
+                open_voice,
+            },
+            &statuses,
+        );
     };
     let prefs = client.prefs();
-    let model = model(&ctx.state, ctx.community, &prefs);
-    let sink: Sink = Rc::new(move |change, _| apply(&client, change));
-    view(&model, sink)
+    let model = model(&ctx.state, selected, &prefs);
+    let write: Writer = Rc::new(move |change, _| apply(&client, change));
+    let sink = sink_of(write, model.clone());
+    view(
+        &model,
+        Actions {
+            sink,
+            pick,
+            open_voice,
+        },
+        &statuses,
+    )
+}
+
+/// The sink of a section drawn from `model`: every change is written, then followed in its row.
+fn sink_of(write: Writer, model: SectionModel) -> Sink {
+    Rc::new(move |change, window, cx| {
+        let previous = previous_of(&model, &change);
+        send(write.clone(), change, previous, window, cx);
+    })
+}
+
+/// The footnote's link: Voice & audio, as the settings nav asks for it (an unsaved draft asks first).
+fn open_voice(window: &mut Window, cx: &mut App) {
+    if crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx) {
+        return;
+    }
+    // No user settings host in this window: the app's own route, so the link never does nothing.
+    if let Some(Some(app)) = window.root::<crate::app::AppView>() {
+        app.update(cx, |app, cx| {
+            app.open_route(
+                &crate::router::Route::Settings(Some(UserSection::Voice)),
+                window,
+                cx,
+            );
+        });
+    }
 }
 
 /// Writes `change` into `prefs` under the keys and values the client's notify handle writes (desktop notifications ask
 /// the system first: without a client nothing asks, so they stay as they are).
-fn apply_local(prefs: &mut HashMap<String, String>, change: Change) {
+pub fn apply_local(prefs: &mut HashMap<String, String>, change: Change) {
     let mut write = |key: String, value: Option<&str>| match value {
         Some(v) => {
             prefs.insert(key, v.to_owned());
@@ -208,126 +395,163 @@ fn apply_local(prefs: &mut HashMap<String, String>, change: Change) {
     }
 }
 
-/// The section for `model`; the controls report their changes to `sink`.
-pub fn view(model: &SectionModel, sink: Sink) -> AnyElement {
-    let rows = 2 * usize::from(model.server.is_some()) + 1;
-    let mut index = 0;
-    let mut next = || {
-        let at = GroupPosition::of(index, rows);
-        index += 1;
-        at
+/// The footnote: the sentence with its link (METRICS.md: a footnote, 10 under the card), `Voice & audio` opening that
+/// section.
+fn moved_footnote(open_voice: OpenVoice) -> AnyElement {
+    let sentence = t("settingsRedesign.notify.moved");
+    let link = t("settingsRedesign.notify.movedLink");
+    let (before, after) = sentence.split_once(link).unwrap_or((sentence, ""));
+    let plain = |s: &str| {
+        line(
+            s.to_owned(),
+            tok::BTN,
+            line_height(tok::BTN, 1.5),
+            color::FG_2,
+        )
     };
-    let mut group = div().flex().flex_col();
+    div()
+        .id("notify-moved")
+        .a11y(Role::Paragraph, sentence)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .w_full()
+        .mt(settings::FOOTNOTE_GAP)
+        .child(plain(before))
+        .child(
+            NavLink::new("notify-moved-link", link)
+                .on_click(move |_, window, cx| open_voice(window, cx)),
+        )
+        .child(plain(after))
+        .into_any_element()
+}
+
+/// The section for `model`; the controls report their changes to `actions.sink`.
+pub fn view(model: &SectionModel, actions: Actions, statuses: &Statuses) -> AnyElement {
+    let status = |row: &str| statuses.get(row).cloned().unwrap_or(RowStatus::Idle);
+    let mut groups = div().flex().flex_col().gap(settings::GROUP_GAP);
 
     if let Some(server) = &model.server {
         let id = server.id;
-        let on_mode = sink.clone();
         let options: Vec<(&str, &str)> =
             MODES.iter().map(|m| (m.as_str(), mode_label(*m))).collect();
-        group = group.child(
-            SettingsRow::new("notify-server", server.name.clone())
-                .icon(IconName::Bell)
-                .hint(t("notify.server.hint"))
-                .position(next())
-                .child(probed(
-                    "notify-server-mode",
-                    Segmented::new("notify-server-mode", &options, server.mode.as_str()).on_change(
-                        move |value, _, cx| {
-                            if let Some(mode) = NotifyMode::parse(value) {
-                                on_mode(Change::ServerMode(id, mode), cx);
-                            }
-                        },
-                    ),
-                )),
-        );
-        let on_everyone = sink.clone();
-        group = group.child(
-            SettingsRow::new("notify-everyone", t("notify.everyone.label"))
-                .icon(IconName::AtSign)
-                .hint(t("notify.everyone.hint"))
-                .position(next())
-                .child(probed(
+        let on_mode = actions.sink.clone();
+        let mode_row = SettingsRow::new("notify-server", t("settingsRedesign.notify.mode"))
+            .icon(IconName::Bell)
+            .status(status("notify-server"))
+            .child(probed(
+                "notify-server-mode",
+                Segmented::new("notify-server-mode", &options, server.mode.as_str())
+                    .settings()
+                    .label(tf("notify.server.label", &[("server", &server.name)]))
+                    .on_change(move |value, window, cx| {
+                        if let Some(mode) = NotifyMode::parse(value) {
+                            on_mode(Change::ServerMode(id, mode), window, cx);
+                        }
+                    }),
+            ));
+        let on_everyone = actions.sink.clone();
+        let everyone_row = SettingsRow::new("notify-everyone", t("notify.everyone.label"))
+            .icon(IconName::AtSign)
+            .hint(t("notify.everyone.hint"))
+            .status(status("notify-everyone"))
+            .child(probed(
+                "notify-everyone-switch",
+                Toggle::new(
                     "notify-everyone-switch",
-                    Toggle::new(
-                        "notify-everyone-switch",
-                        t("notify.everyone.label"),
-                        server.everyone_notifies,
-                    )
-                    .fit(Fit::Row)
-                    .on_change(move |on, _, cx| on_everyone(Change::EveryoneNotifies(id, on), cx)),
-                )),
+                    t("notify.everyone.label"),
+                    server.everyone_notifies,
+                )
+                .fit(Fit::Row)
+                .on_change(move |on, window, cx| {
+                    on_everyone(Change::EveryoneNotifies(id, on), window, cx);
+                }),
+            ));
+
+        let hexes: Vec<(String, &str)> = model
+            .servers
+            .iter()
+            .map(|(id, name)| (id.hex(), name.as_str()))
+            .collect();
+        let pairs: Vec<(&str, &str)> = hexes.iter().map(|(h, n)| (h.as_str(), *n)).collect();
+        let servers = model.servers.clone();
+        let on_pick = actions.pick.clone();
+        let select = probed(
+            "notify-server-select",
+            Select::new(
+                "notify-server-select",
+                t("settingsRedesign.notify.server"),
+                &pairs,
+                id.hex(),
+            )
+            .settings(px(SERVER_SELECT_W))
+            .on_change(move |value, window, cx| {
+                if let Some((id, _)) = servers.iter().find(|(id, _)| id.hex() == value) {
+                    on_pick(*id, window, cx);
+                }
+            }),
+        );
+        groups = groups.child(
+            SettingsGroup::new("notify-servers", t("settingsRedesign.notify.group.servers"))
+                .right(select)
+                .card(vec![
+                    RevealTarget::row("notify-server", move |ring| {
+                        mode_row.ring(ring).into_any_element()
+                    })
+                    .into_any_element(),
+                    RevealTarget::row("notify-everyone", move |ring| {
+                        everyone_row.ring(ring).into_any_element()
+                    })
+                    .into_any_element(),
+                ]),
         );
     }
 
-    let on_desktop = sink.clone();
-    let desktop_hint = model
-        .desktop_blocked
-        .map_or_else(|| t("notify.desktop.hint"), t);
-    group = group.child(
-        SettingsRow::new("notify-desktop", t("notify.desktop.label"))
-            .icon(IconName::MonitorSmartphone)
-            .hint(desktop_hint)
-            .position(next())
-            .child(probed(
-                "notify-desktop-switch",
-                Toggle::new(
-                    "notify-desktop-switch",
-                    t("notify.desktop.label"),
-                    model.desktop_on,
-                )
-                .fit(Fit::Row)
-                .disabled(model.desktop_blocked.is_some())
-                .on_change(move |on, _, cx| on_desktop(Change::Desktop(on), cx)),
-            )),
+    let on_desktop = actions.sink.clone();
+    let mut desktop_row = SettingsRow::new("notify-desktop", t("notify.desktop.label"))
+        .icon(IconName::MonitorSmartphone)
+        .status(status("notify-desktop"));
+    desktop_row = match model.desktop_blocked {
+        Some(why) => desktop_row.reason(t(why).into()),
+        None => desktop_row.hint(t("notify.desktop.hint")),
+    };
+    let desktop_row = desktop_row.child(probed(
+        "notify-desktop-switch",
+        Toggle::new(
+            "notify-desktop-switch",
+            t("notify.desktop.label"),
+            model.desktop_on,
+        )
+        .fit(Fit::Row)
+        .disabled(model.desktop_blocked.is_some())
+        .on_change(move |on, window, cx| on_desktop(Change::Desktop(on), window, cx)),
+    ));
+    groups = groups.child(
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                SettingsGroup::new("notify-device", t("settingsRedesign.notify.group.device"))
+                    .card(vec![
+                        RevealTarget::row("notify-desktop", move |ring| {
+                            desktop_row.ring(ring).into_any_element()
+                        })
+                        .into_any_element(),
+                    ]),
+            )
+            .child(moved_footnote(actions.open_voice)),
     );
 
-    // Sounds: a group of its own under its heading.
-    let on_voice = sink.clone();
-    let on_ring = sink;
-    let sounds = div()
-        .flex()
-        .flex_col()
-        .child(
-            SettingsRow::new("notify-sound-voice", t("settings.sound.voice"))
-                .icon(IconName::Volume2)
-                .hint(t("notify.voice.hint"))
-                .position(GroupPosition::of(0, 2))
-                .child(probed(
-                    "notify-sound-voice-switch",
-                    Toggle::new(
-                        "notify-sound-voice-switch",
-                        t("settings.sound.voice"),
-                        model.voice_sounds_on,
-                    )
-                    .fit(Fit::Row)
-                    .on_change(move |on, _, cx| on_voice(Change::VoiceSounds(on), cx)),
-                )),
-        )
-        .child(
-            SettingsRow::new("notify-sound-ring", t("settings.sound.ring"))
-                .icon(IconName::Bell)
-                .hint(t("notify.ring.hint"))
-                .position(GroupPosition::of(1, 2))
-                .child(probed(
-                    "notify-sound-ring-switch",
-                    Toggle::new(
-                        "notify-sound-ring-switch",
-                        t("settings.sound.ring"),
-                        model.ring_sound_on,
-                    )
-                    .fit(Fit::Row)
-                    .on_change(move |on, _, cx| on_ring(Change::RingSound(on), cx)),
-                )),
-        );
-
+    let head = section_head(
+        t("settingsRedesign.nav.group.app"),
+        t("notify.title"),
+        t("notify.sub"),
+    );
     div()
         .id("notify-section")
         .flex()
         .flex_col()
-        .child(section_header(t("notify.title"), Some(t("notify.sub"))))
-        .child(group)
-        .child(group_heading(t("settings.notify.sounds")))
-        .child(sounds)
+        .child(Section::new(head).block(groups).into_div())
         .into_any_element()
 }
 
@@ -380,7 +604,8 @@ mod tests {
         assert_eq!(server.name, "Midgard Crew");
         assert_eq!(server.mode, NotifyMode::Mentions);
         assert!(server.everyone_notifies);
-        assert!(m.voice_sounds_on && m.ring_sound_on);
+        assert_eq!(sounds(&settings(&[])), (true, true));
+        assert_eq!(m.servers.len(), 2);
         let m = model(&AppState::default(), None, &settings(&[]));
         assert!(m.server.is_none());
     }
@@ -422,17 +647,17 @@ mod tests {
     /// a change writes only its own key, under the value the client writes.
     #[test]
     fn the_sound_switches_show_and_write_their_own_keys() {
-        let m = model(&state(), None, &settings(&[(KEY_SOUNDS, "off")]));
-        assert!(!m.voice_sounds_on && !m.ring_sound_on);
+        let m = sounds(&settings(&[(KEY_SOUNDS, "off")]));
+        assert_eq!(m, (false, false));
         let mut prefs = settings(&[(KEY_SOUNDS, "off")]);
         apply_local(&mut prefs, Change::VoiceSounds(true));
-        let m = model(&state(), None, &prefs);
-        assert!(m.voice_sounds_on && !m.ring_sound_on);
+        let m = sounds(&prefs);
+        assert_eq!(m, (true, false));
         assert_eq!(prefs.get(KEY_SOUND_VOICE).map(String::as_str), Some("on"));
         apply_local(&mut prefs, Change::RingSound(true));
         apply_local(&mut prefs, Change::VoiceSounds(false));
-        let m = model(&state(), None, &prefs);
-        assert!(!m.voice_sounds_on && m.ring_sound_on);
+        let m = sounds(&prefs);
+        assert_eq!(m, (false, true));
         assert_eq!(prefs.get(KEY_SOUND_RING).map(String::as_str), Some("on"));
     }
 }

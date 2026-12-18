@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2898] = [
+pub static STRINGS: [(&str, &str); 2902] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1918,6 +1918,8 @@ pub static STRINGS: [(&str, &str); 2898] = [
     ("settingsRedesign.about.startAtLogin", "Start Dilla at login"),
     ("settingsRedesign.about.startAtLoginHint", "Opens Dilla in the background when you sign in to this computer."),
     ("settingsRedesign.about.upToDate", "Dilla is up to date. Checked today at {time}."),
+    ("settingsRedesign.about.upToDateOn", "Dilla is up to date. Checked {date} at {time}."),
+    ("settingsRedesign.about.upToDateYesterday", "Dilla is up to date. Checked yesterday at {time}."),
     ("settingsRedesign.about.updates", "Updates"),
     ("settingsRedesign.about.version", "Version"),
     ("settingsRedesign.about.versionValue", "Dilla {version} · {os}"),
@@ -2024,6 +2026,7 @@ pub static STRINGS: [(&str, &str); 2898] = [
     ("settingsRedesign.emojiGifs.removeEmoji.title", "Remove :{name}:?"),
     ("settingsRedesign.emojiGifs.removeKey.body", "Members can’t search GIFs until a new key is set."),
     ("settingsRedesign.emojiGifs.removeKey.title", "Remove the Giphy key?"),
+    ("settingsRedesign.emojiGifs.removeNamed", "Remove :{name}:"),
     ("settingsRedesign.emojiGifs.replace", "Replace"),
     ("settingsRedesign.error.generic", "That did not work. Try again."),
     ("settingsRedesign.identity.role.member", "Member"),
@@ -2205,6 +2208,7 @@ pub static STRINGS: [(&str, &str); 2898] = [
     ("settingsRedesign.state.couldNotLoad.welcome", "Could not load the welcome settings."),
     ("settingsRedesign.state.loading.bans", "Loading the ban list…"),
     ("settingsRedesign.state.loading.devices", "Loading devices…"),
+    ("settingsRedesign.state.loading.gifs", "Loading the GIF settings…"),
     ("settingsRedesign.state.loading.invites", "Loading invite links…"),
     ("settingsRedesign.state.loading.log", "Loading the moderation log…"),
     ("settingsRedesign.state.loading.members", "Loading members…"),
