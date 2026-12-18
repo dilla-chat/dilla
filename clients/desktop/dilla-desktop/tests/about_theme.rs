@@ -377,3 +377,31 @@ fn a_call_while_decoding_never_starts_it(cx: &mut TestAppContext) {
     stays_silent(vcx, "a call came while decoding", 300);
     show_about(&host, vcx, false);
 }
+
+/// "Call sounds" turned off while the theme decodes: it never starts (may_play must still hold when the decode ends).
+#[gpui::test]
+fn call_sounds_off_while_decoding_never_starts_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let key = dilla_client::features::notify::KEY_SOUND_VOICE.to_owned();
+    cx.update(|cx| {
+        cx.set_global(about_theme::TestDecodeDelay(Duration::from_secs(30)));
+        cx.set_global(about_theme::TestSamples(Some(Arc::from(vec![
+            1000i16;
+            48_000
+        ]))));
+        cx.set_global(about_theme::TestPrefs(std::collections::HashMap::from([(
+            key.clone(),
+            "on".to_owned(),
+        )])));
+    });
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    vcx.update(|_, cx| {
+        cx.set_global(about_theme::TestPrefs(std::collections::HashMap::from([(
+            key,
+            "off".to_owned(),
+        )])))
+    });
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    stays_silent(vcx, "Call sounds went off while decoding", 300);
+    show_about(&host, vcx, false);
+}

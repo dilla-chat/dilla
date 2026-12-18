@@ -12,8 +12,10 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use dilla_client::Client;
 use dilla_client::calls::CallPhase;
 use dilla_client::state::AppState;
 use gpui::{App, Entity, Task, Window};
@@ -198,8 +200,9 @@ pub struct AboutTheme {
     playing: Option<Playing>,
     /// Stopped by a call: nothing starts again while About stays open.
     stopped: bool,
-    /// The running instances' states, read again when the decode ends.
+    /// The running instances' states and the window's client, read again when the decode ends.
     states: Vec<tokio::sync::watch::Receiver<Arc<AppState>>>,
+    client: Option<Rc<Client>>,
     _decode: Option<Task<()>>,
     _calls: Vec<Task<()>>,
 }
@@ -211,11 +214,17 @@ fn in_call(state: &AppState) -> bool {
 /// "Call sounds" and the output volume of the window's instance. A window with no client (a fixture's) has the
 /// defaults: "Call sounds" on (review M2).
 fn instance_sounds(ctx: &SlotCx, cx: &App) -> (bool, u32) {
-    match &ctx.client {
-        Some(client) => (
-            notify::sounds(&client.prefs()).0,
-            client.voice_prefs().load().output_volume,
-        ),
+    let volume = match &ctx.client {
+        Some(client) => client.voice_prefs().load().output_volume,
+        None => ctx.state.voice_prefs.values.output_volume,
+    };
+    (call_sounds(ctx.client.as_ref(), cx), volume)
+}
+
+/// "Call sounds" of the window's instance now: its client's preferences, or the defaults with no client.
+fn call_sounds(client: Option<&Rc<Client>>, cx: &App) -> bool {
+    match client {
+        Some(client) => notify::sounds(&client.prefs()).0,
         None => {
             let on = notify::sounds(&HashMap::<String, String>::new()).0;
             #[cfg(feature = "test-hooks")]
@@ -225,7 +234,7 @@ fn instance_sounds(ctx: &SlotCx, cx: &App) -> (bool, u32) {
             #[cfg(feature = "test-hooks")]
             let on = cx.try_global::<LocalCallSounds>().map_or(on, |l| l.0);
             let _ = cx;
-            (on, ctx.state.voice_prefs.values.output_volume)
+            on
         }
     }
 }
@@ -289,8 +298,9 @@ impl AboutTheme {
                     let task = decoding(cx);
                     decode = Some(cx.spawn(async move |this, cx| {
                         let samples = task.await;
-                        let _ = this
-                            .update(cx, |theme: &mut AboutTheme, _| theme.decoded(samples, gain));
+                        let _ = this.update(cx, |theme: &mut AboutTheme, cx| {
+                            theme.decoded(samples, gain, cx)
+                        });
                     }));
                 }
             }
@@ -317,17 +327,19 @@ impl AboutTheme {
             playing,
             stopped: false,
             states: running_states(cx),
+            client: ctx.client.clone(),
             _decode: decode,
             _calls: calls,
         }
     }
 
-    /// The decode ended: the theme starts, unless a call stopped it meanwhile or one is on now. (About closed meanwhile
-    /// dropped this state, and the decode's task with it.)
-    fn decoded(&mut self, samples: Option<Arc<[i16]>>, gain: f32) {
+    /// The decode ended: the theme starts if it still may ([`may_play`]: "Call sounds" on and no call now), and no call
+    /// stopped it meanwhile. (About closed meanwhile dropped this state, and the decode's task with it.)
+    fn decoded(&mut self, samples: Option<Arc<[i16]>>, gain: f32, cx: &App) {
+        let any_call = self.states.iter().any(|s| in_call(&s.borrow()));
         if self.stopped
             || self.playing.is_some()
-            || self.states.iter().any(|s| in_call(&s.borrow()))
+            || !may_play(call_sounds(self.client.as_ref(), cx), any_call)
         {
             return;
         }
