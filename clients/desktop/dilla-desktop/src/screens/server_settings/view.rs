@@ -131,7 +131,9 @@ struct NewMembersSection {
 impl Section for NewMembersSection {
     fn save(&mut self) -> bool {
         let p = self.parts.get();
-        if p.welcome_save {
+        // A never-configured Welcome's filled-in default can be saved but is no change of the person's: it is sent only
+        // when Save is for it (nothing else changed), never as a side effect of a join-role save.
+        if p.welcome_save && (p.welcome_dirty || !p.join_dirty) {
             self.welcome.save();
         }
         if p.join_save {
@@ -765,5 +767,69 @@ mod tests {
         };
         assert!(!held.can_save());
         assert!(!NewMembersParts::default().can_save(), "nothing to save");
+
+        // Review fix 1: a never-configured Welcome's filled-in default (savable, no change of the person's) is not sent
+        // when only the join role changed ...
+        let default_welcome = NewMembersParts {
+            welcome_save: true,
+            welcome_dirty: false,
+            ..join_only
+        };
+        assert!(default_welcome.can_save());
+        let (mut s, welcome, join) = section(default_welcome);
+        s.save();
+        assert!(join.borrow().save_requested, "the join role is sent");
+        assert!(
+            !welcome.borrow().save_requested,
+            "no Welcome config the person never asked for"
+        );
+        // ... but is, as before the merge, when Save is for it alone.
+        let (mut s, welcome, _) = section(NewMembersParts {
+            welcome_save: true,
+            ..NewMembersParts::default()
+        });
+        s.save();
+        assert!(welcome.borrow().save_requested);
+    }
+
+    /// Reset with only the join role changed puts the saved role back and leaves the Welcome page as it is (an unsaved
+    /// default form stays read); with the Welcome changed too, the Welcome page resets as its own Reset did.
+    #[test]
+    fn new_members_reset_with_only_the_join_role_changed() {
+        use dilla_client::state::roles::RoleId;
+
+        use super::super::body::JoinRoleSetting;
+        let saved: Option<RoleId> = Some([5; 16]);
+        let seed = |welcome: &Rc<RefCell<WelcomeDraft>>, join: &Rc<RefCell<JoinRoleDraft>>| {
+            let mut w = welcome.borrow_mut();
+            w.loaded = true;
+            w.template = "typed".to_owned();
+            let mut j = join.borrow_mut();
+            j.loaded = Some(Some(JoinRoleSetting {
+                role: saved,
+                installation: [4; 16],
+            }));
+            j.value = None;
+        };
+        let join_only = NewMembersParts {
+            join_save: true,
+            join_dirty: true,
+            ..NewMembersParts::default()
+        };
+        let (mut s, welcome, join) = section(join_only);
+        seed(&welcome, &join);
+        s.reset();
+        assert_eq!(join.borrow().value, saved, "the saved role again");
+        assert!(welcome.borrow().loaded, "the Welcome form stays read");
+        assert_eq!(welcome.borrow().template, "typed", "and untouched");
+
+        let (mut s, welcome, join) = section(NewMembersParts {
+            welcome_dirty: true,
+            ..join_only
+        });
+        seed(&welcome, &join);
+        s.reset();
+        assert_eq!(join.borrow().value, saved);
+        assert_ne!(welcome.borrow().template, "typed", "the Welcome page reset");
     }
 }
