@@ -110,14 +110,15 @@ the flat 60-second ping graph, the audio rows, and the route through media.examp
   noise suppression mode;
 - **Your share** (and **Your camera**), while you share or have the camera on: the size and frame rate, the codec and
   bitrate, and what holds it back;
-- **Route**: the media server, the path to it ("Direct" or "Relayed", with UDP or TCP), the encryption, and how long
+- **Route**: the media server, the path to it ("Direct" or "Relayed", over UDP, TCP or TLS), the encryption, and how long
   you have been in the call and how many times the link reconnected.
 
-The numbers are measured on your device, once a second while the statistics are open; the minute before you opened them
-comes from the panel's own two-second readings. Copy and the statistics send nothing to the server. The
+The numbers are measured on your device. Ping and Packet loss show the panel's own two-second values; the graph and
+the rest update once a second while the statistics are open. The minute before you opened them comes from the panel's
+two-second readings. Copy and the statistics send nothing to the server. The
 **Copy** button puts the numbers on the clipboard as text for a bug report: it has no names, and it does include the
 media server's host. Copy marks the older two-second readings with "(earlier: every 2 s)", and a gap of more than 5
-seconds stays empty in the graph. A media server given as an IP address shows "—" and is not copied. Escape, the close button,
+seconds is never filled in with made-up readings. A media server given as an IP address shows "—" and is not copied. Escape, the close button,
 pressing the bars again or pressing outside closes it. If you move to a different channel the statistics stay open and
 show the new call's numbers. The statistics, the soundboard and **Your share** take turns: opening one closes the
 others, and while **Your share** is open at the panel it covers the bars, so open the statistics after closing it.

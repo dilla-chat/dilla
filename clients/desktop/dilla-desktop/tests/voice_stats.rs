@@ -1656,6 +1656,23 @@ fn turning_reduced_motion_off_keeps_the_readings(cx: &mut TestAppContext) {
     );
 }
 
+/// Under reduced motion a draw at rest takes no reading again and formats nothing: only the change of the setting resets.
+#[gpui::test]
+fn under_reduced_motion_a_draw_at_rest_formats_nothing(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    r.redraw();
+    let (takes, formats, draws) = (r.probe().takes, r.probe().formats, r.probe().draws);
+    for _ in 0..5 {
+        r.redraw();
+    }
+    let p = r.probe();
+    assert!(p.draws >= draws + 5);
+    assert_eq!(p.takes, takes, "no reading taken again at rest");
+    assert_eq!(p.formats, formats, "nothing formatted at rest");
+}
+
 // ---- the graph's history -------------------------------------------------------------------------------------------
 
 /// A graph filled from the dock's pings as it opened: 20 and 40 two seconds apart drew 20, 30, 40, then a 1 s read of 50.

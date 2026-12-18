@@ -5664,6 +5664,10 @@ fn shoot_stats(
 
 /// Frame 1: the pointer on the signal bars lights them and shows the four-value tooltip with "Press for more".
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_voice_stats_hover() {
     shoot_stats("voice-stats-hover", "good", true, |driver| {
         driver.hover("voice-dock-bars");
@@ -5674,6 +5678,10 @@ fn native_voice_stats_hover() {
 
 /// Frame 2: pressing the bars opens Connection with a good link.
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_voice_stats_good() {
     shoot_stats("voice-stats-good", "good", false, |driver| {
         driver.click("voice-dock-bars");
@@ -5682,6 +5690,10 @@ fn native_voice_stats_good() {
 
 /// Frame 3: a weak link (248 ms, 41 ms jitter, 3.1 % loss, relayed over TCP, 3 reconnects) with the hint sentence.
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_voice_stats_weak() {
     shoot_stats("voice-stats-weak", "weak", false, |driver| {
         driver.click("voice-dock-bars");
@@ -5690,6 +5702,10 @@ fn native_voice_stats_weak() {
 
 /// Frame 4: while sharing, after Copy ("Copied. Paste it into a bug report.").
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_voice_stats_sharing_copied() {
     shoot_stats("voice-stats-sharing", "sharing", false, |driver| {
         driver.click("voice-dock-bars");

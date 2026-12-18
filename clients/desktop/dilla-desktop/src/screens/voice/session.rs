@@ -984,8 +984,6 @@ pub struct MediaSession {
     app_sound: Arc<Mutex<Option<dilla_media::app_audio::AppSource>>>,
     /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
     camera_stop: CameraStop,
-    /// The call's reconnects ([`MediaSession::link_health`]).
-    health: Arc<Mutex<super::conn::LinkHealth>>,
     /// The connection statistics' latest snapshot ([`MediaSession::conn_snapshot`]).
     conn: super::conn::ConnSlot,
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
@@ -1171,7 +1169,7 @@ impl MediaSession {
             screen_sound: screen_sound.clone(),
             app_sound: app_sound.clone(),
             camera_stop: camera_stop.clone(),
-            health: health.clone(),
+            health,
             conn: conn.clone(),
             sources,
             host,
@@ -1197,7 +1195,6 @@ impl MediaSession {
             screen_sound,
             app_sound,
             camera_stop,
-            health,
             conn,
             #[cfg(feature = "test-hooks")]
             hold,
@@ -1224,7 +1221,6 @@ impl MediaSession {
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
             camera_stop: CameraStop::default(),
-            health: Arc::default(),
             conn: super::conn::ConnSlot::default(),
             hold,
             recorded: Some(Mutex::new(rx)),
@@ -1385,14 +1381,6 @@ impl MediaSession {
     /// Every remote video stream's newest frame.
     pub fn videos(&self) -> RemoteVideos {
         self.videos
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    /// The call's reconnects now (connection statistics): a copy.
-    pub fn link_health(&self) -> super::conn::LinkHealth {
-        self.health
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
@@ -2342,7 +2330,7 @@ async fn in_call(
                 read = conn_read.answer() => {
                     // A read in flight when the statistics closed fills nothing.
                     if conn_ticks.is_open() {
-                        let failed: u64 = call.stats().failed.values().sum();
+                        let failed = call.failed_total();
                         let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
                         let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, failed);
                         drop(health);

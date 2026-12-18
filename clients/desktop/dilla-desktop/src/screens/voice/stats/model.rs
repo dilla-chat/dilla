@@ -951,7 +951,7 @@ pub fn view_of(input: &StatsInput) -> StatsView {
     let jitter = snap.and_then(|s| s.jitter_ms);
     let path = snap.and_then(|s| s.path.as_ref());
     let mic = snap.and_then(|s| s.mic.as_ref());
-    let reconnects = snap.map_or(0, |s| s.reconnects);
+    let reconnects = snap.map(|s| s.reconnects);
     let decrypt_failed = snap.map_or(0, |s| s.decrypt_failed);
     let ms = |v: Option<u32>| v.map_or_else(|| copy::UNREAD.to_owned(), |v| format!("{v} ms"));
 
@@ -1100,11 +1100,17 @@ pub fn view_of(input: &StatsInput) -> StatsView {
     }
     let (since, since_tint) = match input.since {
         Some(d) => {
-            let n = reconnects.to_string();
-            let shown_reconnects = if reconnects == 1 {
-                t("voice.stats.reconnects.one").to_owned()
-            } else {
-                tf("voice.stats.reconnects.other", &[("n", &n)])
+            // Before the first read the reconnects are unread: never a made-up "0 reconnects".
+            let (shown_reconnects, copied_reconnects) = match reconnects {
+                None => (UNREAD.to_owned(), copy::UNREAD.to_owned()),
+                Some(1) => (
+                    t("voice.stats.reconnects.one").to_owned(),
+                    copy::reconnects(1),
+                ),
+                Some(n) => (
+                    tf("voice.stats.reconnects.other", &[("n", &n.to_string())]),
+                    copy::reconnects(n),
+                ),
             };
             let shown = tf(
                 "voice.stats.since",
@@ -1113,8 +1119,11 @@ pub fn view_of(input: &StatsInput) -> StatsView {
                     ("reconnects", &shown_reconnects),
                 ],
             );
-            let copied = format!("{} · {}", copy::duration(d), copy::reconnects(reconnects));
-            (Fact { shown, copied }, reconnects_tint(reconnects))
+            let copied = format!("{} · {}", copy::duration(d), copied_reconnects);
+            (
+                Fact { shown, copied },
+                reconnects_tint(reconnects.unwrap_or(0)),
+            )
         }
         None => (Fact::unread(), Tint::Normal),
     };
@@ -1702,6 +1711,24 @@ mod tests {
         let mut i = input(&call, Some(&snap));
         i.since = None;
         assert_eq!(row(&view_of(&i), route, label).value.as_ref(), UNREAD);
+    }
+
+    #[test]
+    fn before_the_first_read_the_reconnects_are_unread_not_zero() {
+        let call = weak_call();
+        let route = t("voice.stats.section.route");
+        let label = t("voice.stats.row.since");
+        let view = view_of(&input(&call, None));
+        let shown = row(&view, route, label).value.to_string();
+        assert!(shown.contains(UNREAD), "{shown}");
+        assert!(!shown.contains("reconnect"), "{shown}");
+        let text = copy_text(&view, "v", "t");
+        assert!(!text.contains("0 reconnects"), "{text}");
+        assert!(
+            text.lines()
+                .any(|l| l.starts_with("In this call for: ") && l.ends_with(" · -")),
+            "{text}"
+        );
     }
 
     #[test]

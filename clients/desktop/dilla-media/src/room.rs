@@ -1942,6 +1942,11 @@ impl Call {
         self.media.stats()
     }
 
+    /// The frames this call's transform dropped, over every reason ([`CallMedia::failed_total`]): no copy of the stats.
+    pub fn failed_total(&self) -> u64 {
+        self.media.failed_total()
+    }
+
     /// Deafens or undeafens: every remote source plays silence (the echo reference with it), and
     /// nothing queues up meanwhile.
     /// WB security I1: the core's gate refused the call group's newest epoch, so every media key is dropped and

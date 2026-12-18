@@ -125,6 +125,8 @@ pub struct StatsUi {
     smooth: model::Smooth,
     /// What the popover shows, taken once per reading ([`take`]).
     taken: Option<Rc<Taken>>,
+    /// Whether the last draw ran under reduced motion: the smoothing and the held reading start over when it changes.
+    was_reduced: bool,
     /// What the last draw showed (feature `test-hooks`).
     #[cfg(feature = "test-hooks")]
     probe: Option<StatsProbe>,
@@ -140,6 +142,7 @@ pub struct StatsUi {
 struct Counts {
     frames: u64,
     reads: u64,
+    takes: u64,
     asked: bool,
     formats: u64,
     draws: u64,
@@ -163,6 +166,8 @@ pub struct StatsProbe {
     pub frames: u64,
     /// Snapshots copied out of the session since the popover opened.
     pub reads: u64,
+    /// Readings taken into a view since the popover opened.
+    pub takes: u64,
     /// Strings a draw formatted outside of taking a reading, since the popover opened.
     pub formats: u64,
     /// Draws since the popover opened.
@@ -731,11 +736,7 @@ fn shown_at(
     cx: &mut App,
 ) -> (Shown, bool) {
     if reduced {
-        // Nothing eases: should motion come back with the popover open, the next draw takes the reading again so the
-        // smoothing sees it (and shows it at once).
-        let stats = &mut super::ui_mut(w, cx).stats;
-        stats.smooth = model::Smooth::default();
-        stats.taken = None;
+        // Nothing eases, and nothing is reset here: the draw that turned reduced motion on or off did that.
         let shown = Shown {
             ping: view.ping,
             jitter: view.jitter,
@@ -839,6 +840,10 @@ fn take(
         range,
     });
     stats.taken = Some(taken.clone());
+    #[cfg(feature = "test-hooks")]
+    {
+        stats.counts.takes += 1;
+    }
     Some(taken)
 }
 
@@ -1166,6 +1171,16 @@ pub fn popover(
     }
     let reduced = cx.reduce_motion();
     let now = cx.background_executor().now();
+    {
+        // Reduced motion turned on or off: nothing eased so far counts. The next take reads the snapshot again, so the
+        // smoothing sees it and shows it at once. Only the change resets: at rest a draw takes nothing again.
+        let stats = &mut super::ui_mut(w, cx).stats;
+        if stats.was_reduced != reduced {
+            stats.was_reduced = reduced;
+            stats.smooth = model::Smooth::default();
+            stats.taken = None;
+        }
+    }
     let taken = take(w, state, reduced, now, cx)?;
     let view = &taken.view;
     let (mut shown, moving) = shown_at(w, view, reduced, now, cx);
@@ -1303,6 +1318,7 @@ fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, cx: &mut App) {
         asked_frame: counts.asked,
         frames: counts.frames,
         reads: counts.reads,
+        takes: counts.takes,
         formats: counts.formats,
         draws: counts.draws,
     });

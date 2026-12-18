@@ -94,6 +94,11 @@ Parts, top to bottom:
    and values ease between samples (direct under reduced motion). The graph scrolls steadily while samples arrive
    and rests when they stop. (Jonas: continuous scroll.) The graph is seeded from the dock's remembered minute on
    open (see Sampling); interpolated points are for drawing only.
+   Smoothing (binding): number values ease over 800 ms (`NUMBER_RUN`) on CSS ease-in-out, from what is on screen when
+   a reading arrives mid-ease. The graph's scale grows at once on a spike, so it is never cut at the top, and eases only
+   when it shrinks. The graph glides linearly over each 1 s sample interval (`GLIDE_RUN`). Frames are requested only
+   while something is moving, the popover is open, motion is allowed and readings arrive; at rest nothing is drawn
+   again or formatted. Reduced motion means no animation: readings show as they are and no frame is asked for.
 4. **Hint**, when one of the sentences below applies and the pill is not Connecting or Paused: padding 8 / 10,
    radius 8, 1 px `WARN` at 30 % alpha, fill `WARN` at 7 % (both `DANGER` when the pill says Bad), a 13 px alert
    icon (`triangle-alert`), 8 px, one sentence 11 / 16. The first that applies:
