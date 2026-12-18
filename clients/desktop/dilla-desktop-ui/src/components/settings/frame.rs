@@ -120,6 +120,13 @@ pub mod layout {
     pub const INTRO_LEADING: f32 = 18.0;
     pub const INTRO_MAX: f32 = 560.0;
     pub const HEAD_TO_GROUP: f32 = 22.0;
+    /// The close button (METRICS.md "Close button"): a 36 × 36 circle in 1px `hairline-2`, filled `bg`; its "ESC" caption
+    /// `text-chip` 9.5 in `fg-3`, tracking 0.08em.
+    pub const CLOSE_SIZE: f32 = 36.0;
+    pub const CLOSE_EDGE: gpui::Hsla = crate::tokens::color::HAIRLINE_2;
+    pub const CLOSE_FILL: gpui::Hsla = crate::tokens::color::BG;
+    pub const ESC_COLOR: gpui::Hsla = crate::tokens::color::FG_3;
+    pub const ESC_TRACKING: f32 = 0.08;
 }
 
 /// The content column's width: 720px, `wide` 920px, never more than the pane.
@@ -572,14 +579,22 @@ impl RenderOnce for SettingsFrame {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(36.0))
+                    .debug_selector(|| "settings-close-ring".to_owned())
+                    .size(px(layout::CLOSE_SIZE))
                     .rounded(radius::PILL)
                     .border_1()
-                    .border_color(color::CONTROL_EDGE)
+                    .border_color(layout::CLOSE_EDGE)
+                    .bg(layout::CLOSE_FILL)
                     .child(Icon::new(IconName::X).size(px(16.0)).color(color::FG_2)),
             )
             .child(
-                line("ESC", text::CHIP, line_height(text::CHIP, 1.5), color::FG_2).tracking(0.1),
+                line(
+                    "ESC",
+                    text::CHIP,
+                    line_height(text::CHIP, 1.5),
+                    layout::ESC_COLOR,
+                )
+                .tracking(layout::ESC_TRACKING),
             );
 
         // The pane: the activity bar, the scrolling body, the sticky footer.

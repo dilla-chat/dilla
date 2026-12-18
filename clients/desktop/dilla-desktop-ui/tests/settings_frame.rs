@@ -9,7 +9,7 @@ use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::settings::footer::{
     DraftBar, DraftLabels, DraftState, draft_border,
 };
-use dilla_desktop_ui::components::settings::frame::{SettingsFrame, section_head};
+use dilla_desktop_ui::components::settings::frame::{SettingsFrame, layout, section_head};
 use dilla_desktop_ui::components::settings::nav::{
     Audience, AudienceSwitch, IdentityBlock, NavItem, NavResult, NavSearch, SettingsNav,
     label_color,
@@ -228,6 +228,19 @@ fn close_button_stays_at_22_16_when_scrolled_and_in_a_call(cx: &mut TestAppConte
     let close = at(vcx, "settings-close");
     assert_eq!(f(close.top()), 22.0, "it does not scroll");
     assert_eq!(1280.0 - f(close.right()), 16.0);
+    // METRICS.md "Close button": a 36 × 36 circle in 1px hairline-2 on bg; "ESC" text-chip 9.5, fg-3, 0.08em. GPUI
+    // gives no painted colour back, so the constants the button draws with are checked, and the ring's size measured.
+    let ring = at(vcx, "settings-close-ring");
+    assert_eq!(f(ring.size.width), 36.0);
+    assert_eq!(f(ring.size.height), 36.0);
+    assert_eq!(f(ring.top()), 22.0);
+    assert_eq!(layout::CLOSE_SIZE, 36.0);
+    assert_eq!(layout::CLOSE_EDGE, color::HAIRLINE_2);
+    assert_eq!(layout::CLOSE_FILL, color::BG);
+    assert_eq!(layout::ESC_COLOR, color::FG_3);
+    assert_eq!(layout::ESC_TRACKING, 0.08);
+    // The caption sits 4 under the ring.
+    assert!(f(close.bottom()) > f(ring.bottom()) + 4.0);
 }
 
 #[gpui::test]
@@ -374,6 +387,31 @@ fn nav_item_is_32_high_padding_10_icon_15_gap_10(cx: &mut TestAppContext) {
     );
     let next = at(vcx, "nav-item-devices");
     assert_eq!(f(next.top()) - f(item.bottom()), 2.0, "items 2 apart");
+}
+
+/// METRICS.md "Item": hover fills bg-2 and turns the label fg. A painted line keeps its colour, so a non-current item
+/// carries an fg copy of its label over the fg-2 one, which the row's group hover shows (opacity 0 → 1, no transition).
+/// GPUI gives no painted opacity back to a test, so this checks the layer is there, covers the label exactly, and is
+/// absent where hover does not change the label (the current item, a danger item).
+#[gpui::test]
+fn nav_item_hover_turns_the_label_fg(cx: &mut TestAppContext) {
+    let vcx = open(cx, 800.0, 600.0, || nav_in_column("voice"));
+    let label = at(vcx, "nav-label-profile");
+    let hover = at(vcx, "nav-label-hover-profile");
+    assert_eq!(hover, label, "the fg copy lies exactly over the label");
+    assert!(
+        vcx.debug_bounds("nav-label-hover-voice").is_none(),
+        "the current label is fg already"
+    );
+    assert!(
+        vcx.debug_bounds("nav-label-hover-leave").is_none(),
+        "a danger label stays danger"
+    );
+    // Hovering the row keeps the layout as it was (the swap is paint only).
+    let item = at(vcx, "nav-item-profile");
+    vcx.simulate_mouse_move(item.center(), None, Modifiers::none());
+    redraw(vcx);
+    assert_eq!(at(vcx, "nav-label-hover-profile"), hover);
 }
 
 #[gpui::test]

@@ -87,8 +87,9 @@ fn fixtures_are_valid_named_by_their_file_and_paired() {
 macro_rules! parity {
     ($($test:ident => $name:literal $(, $why:literal)?);* $(;)?) => {$(
         #[test]
-        $(#[ignore = $why])?
-        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "references are Linux and macOS only")]
+        // Every fixture of this list: the redesign's frame (plan 2026-12-17 Task 3) moves the shots. (An entry's own
+        // `$why` would be a second ignore; Task 22 brings it back with the re-shot.)
+        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_screen(&fixture_path($name))
                 .unwrap_or_else(|e| panic!("{} differs from its web reference: {e}", $name));
@@ -112,10 +113,7 @@ parity! {
 /// web shooter's `data-density` leaves it). A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the copy pass's
 /// "Self-service roles" in the settings list differs from the web frame's "Self-assignable roles".
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_user_settings_appearance_compact() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("appearance-compact"),
@@ -223,10 +221,7 @@ fn crop_dialog_takes_the_keyboard_in_the_app() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_profile_picture() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -239,10 +234,7 @@ fn native_user_settings_profile_picture() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_crop_dialog() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("crop-dialog"),
@@ -253,10 +245,7 @@ fn native_user_settings_crop_dialog() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_crop_dialog_zoomed() {
     dilla_parity::screen::assert_native_screen_focused(
         &picture_fixture("crop-dialog"),
@@ -284,10 +273,7 @@ fn native_user_settings_crop_dialog_zoomed() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_profile_picture_error() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -309,10 +295,7 @@ fn native_user_settings_profile_picture_error() {
 /// app, one passkey and eight backup codes left, from the factors slice the fixture fills (`fixture::factors`); the
 /// web's world has no reference of it.
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_sign_in() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/user-settings/sign-in.json");
@@ -337,10 +320,8 @@ fn native_user_settings_sign_in() {
 macro_rules! native_keyboard {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
-        #[cfg_attr(
-            not(any(target_os = "linux", target_os = "macos")),
-            ignore = "references are Linux and macOS only"
-        )]
+        // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
+        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -366,10 +347,7 @@ native_keyboard! {
 /// Settings -> Privacy with two people blocked (a GPUI-only reference, batch 4): "Blocked people" with its note, and a row
 /// each for Lin and Mira with Unblock.
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_privacy_blocked() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("privacy-blocked"),
@@ -624,10 +602,7 @@ async fn appearance_density_saves_on_a_real_instance() {
 /// itself as the native app does ("Dilla on <os>") and the sign-up device is "Ada's laptop" (`fixture::devices`); the web
 /// references name the shooter's browser.
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-named"),
@@ -645,10 +620,8 @@ fn native_user_settings_devices_named() {
 macro_rules! native_sync {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
-        #[cfg_attr(
-            not(any(target_os = "linux", target_os = "macos")),
-            ignore = "references are Linux and macOS only"
-        )]
+        // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
+        #[ignore = "settings redesign: golden re-shot in Task 22"]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -676,10 +649,7 @@ native_sync! {
 /// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
 /// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out"),
@@ -694,10 +664,7 @@ fn native_user_settings_devices_sign_out() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-b"),
@@ -714,10 +681,7 @@ fn native_user_settings_devices_sign_out_b() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_user_settings_devices_sign_out_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-named"),

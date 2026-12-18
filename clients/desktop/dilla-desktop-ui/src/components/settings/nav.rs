@@ -609,25 +609,50 @@ impl RenderOnce for SettingsNav {
                 );
             }
             let label_sel = format!("nav-label-{}", item.id);
-            row = row.child(
-                div()
-                    .debug_selector(move || label_sel.clone())
-                    .min_w_0()
+            let weight = if current {
+                font::WEIGHT_LABEL
+            } else {
+                font::WEIGHT_BODY
+            };
+            let label_line = |ink| {
+                line(
+                    item.label.clone(),
+                    text::SM,
+                    line_height(text::SM, 1.5),
+                    ink,
+                )
+                .weight(weight)
+                .ellipsis()
+            };
+            let mut label = div()
+                .debug_selector(move || label_sel.clone())
+                .relative()
+                .min_w_0();
+            if current || item.danger {
+                label = label.child(label_line(ink));
+            } else {
+                // Hover turns the label `--fg` (METRICS.md "Item"): a painted line keeps its colour, so the `--fg` copy
+                // lies over the `--fg-2` one and the row's hover swaps them, with no transition.
+                let group: SharedString = format!("nav-row-{}", item.id).into();
+                let hover_sel = format!("nav-label-hover-{}", item.id);
+                row = row.group(group.clone());
+                label = label
                     .child(
-                        line(
-                            item.label.clone(),
-                            text::SM,
-                            line_height(text::SM, 1.5),
-                            ink,
-                        )
-                        .weight(if current {
-                            font::WEIGHT_LABEL
-                        } else {
-                            font::WEIGHT_BODY
-                        })
-                        .ellipsis(),
-                    ),
-            );
+                        div()
+                            .group_hover(group.clone(), |s| s.opacity(0.0))
+                            .child(label_line(ink)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || hover_sel.clone())
+                            .absolute()
+                            .inset_0()
+                            .opacity(0.0)
+                            .group_hover(group, |s| s.opacity(1.0))
+                            .child(label_line(color::FG)),
+                    );
+            }
+            row = row.child(label);
             if let Some(handler) = self.on_select.clone() {
                 let id = item.id.clone();
                 row = row.on_click(move |_, window, cx| handler(&id, window, cx));
