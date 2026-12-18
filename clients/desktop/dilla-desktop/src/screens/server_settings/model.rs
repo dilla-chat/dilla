@@ -285,14 +285,18 @@ pub fn in_time(expires: u64, now: u64) -> String {
 }
 
 /// The time left as [`in_time`] rounds it, without its "in": "6 days", "3 hours", "12 minutes" (an invite row's
-/// "expires in {when}"). The words are the app's existing duration labels.
+/// "expires in {when}").
 pub fn time_left(expires: u64, now: u64) -> String {
     match left_of(expires, now) {
-        Left::Minutes(m) => tf("admin.afk.minutes", &[("n", &m.to_string())]),
-        Left::Hours(1) => t("poll.hour").to_owned(),
-        Left::Hours(h) => tf("poll.hours", &[("count", &h.to_string())]),
-        Left::Days(1) => t("serverSettings.invites.ttl.day").to_owned(),
-        Left::Days(d) => tf("poll.days", &[("count", &d.to_string())]),
+        Left::Minutes(1) => t("settingsRedesign.duration.minute").to_owned(),
+        Left::Minutes(m) => tf(
+            "settingsRedesign.duration.minutes",
+            &[("n", &m.to_string())],
+        ),
+        Left::Hours(1) => t("settingsRedesign.duration.hour").to_owned(),
+        Left::Hours(h) => tf("settingsRedesign.duration.hours", &[("n", &h.to_string())]),
+        Left::Days(1) => t("settingsRedesign.duration.day").to_owned(),
+        Left::Days(d) => tf("settingsRedesign.duration.days", &[("n", &d.to_string())]),
     }
 }
 
@@ -751,6 +755,8 @@ mod tests {
         assert_eq!(time_left(1000 + 86_400, 1000), "1 day");
         assert_eq!(time_left(1000 + 3 * 3600, 1000), "3 hours");
         assert_eq!(time_left(1000 + 12 * 60, 1000), "12 minutes");
+        assert_eq!(time_left(1000 + 60, 1000), "1 minute");
+        assert_eq!(time_left(1000 + 3600, 1000), "1 hour");
     }
 
     #[test]
