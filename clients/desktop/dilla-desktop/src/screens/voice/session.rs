@@ -1625,6 +1625,9 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
         let link = links.borrow_and_update().clone();
         if let Some(link) = link {
             in_call(&ctx, &link, &mut links, &mut commands, &mut pending).await;
+            // A state published while the call ran (a leave's Idle) counts now: the `continue` below skips the idle
+            // wait when the next link is already here, and a rejoin of the same channel is then a new call.
+            catch_up_call_state(&mut states, &ctx.health);
             // The call's media ended: a command for it still queued (a press as it ended, which the loop's last pass did
             // not take) never runs, not even in a rejoin of the same call.
             while let Ok(c) = commands.try_recv() {
@@ -1659,6 +1662,28 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
     }
 }
 
+/// The client's latest call state, applied to the link health and marked seen.
+fn apply_call_state(
+    states: &mut watch::Receiver<Arc<AppState>>,
+    health: &Mutex<super::conn::LinkHealth>,
+) {
+    let state = states.borrow_and_update();
+    health
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .call_state(state.voice.call.phase, state.voice.call.next);
+}
+
+/// [`apply_call_state`] if the client published a state not yet seen (a closed channel has none).
+fn catch_up_call_state(
+    states: &mut watch::Receiver<Arc<AppState>>,
+    health: &Mutex<super::conn::LinkHealth>,
+) {
+    if states.has_changed().unwrap_or(false) {
+        apply_call_state(states, health);
+    }
+}
+
 /// [`run`] with no call's media: waits for the next link (`true`) or the session's end (`false`). Biased, the session's
 /// end first: a dropped session whose link changed at the same moment joins nothing. A command meanwhile is kept for the
 /// call it names, which the next link may be (the client reports a call `In` before this loop has seen its link).
@@ -1686,11 +1711,7 @@ async fn idle_until_link(
                     states_open = false;
                     continue;
                 }
-                let state = states.borrow_and_update();
-                health
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .call_state(state.voice.call.phase, state.voice.call.next);
+                apply_call_state(states, health);
             }
             r = links.changed() => {
                 if r.is_err() {
@@ -3360,6 +3381,38 @@ mod tests {
         assert_eq!(
             h.reconnects, 0,
             "a new call in the same channel starts at 0"
+        );
+    }
+
+    /// Connection statistics, re-review minor: a leave's Idle published while the call's media ran is applied as soon as
+    /// the call's loop returns, so a rejoin of the same channel that is already linked (no idle wait) starts at 0. A state
+    /// already seen changes nothing.
+    #[test]
+    fn a_leave_published_during_the_call_is_caught_up_before_a_rejoin() {
+        use super::super::conn::LinkHealth;
+        use dilla_client::calls::CallPhase;
+        use dilla_client::state::ChannelId;
+        let a = ChannelId([7; 16]);
+        let state = |phase, channel: Option<ChannelId>| {
+            let mut s = AppState::default();
+            s.voice.call.phase = phase;
+            s.voice.call.channel = channel;
+            Arc::new(s)
+        };
+        let (states_tx, mut states) = watch::channel(state(CallPhase::In, Some(a)));
+        states.borrow_and_update();
+        let health = Mutex::new(LinkHealth::default());
+        health.lock().unwrap().joined(a);
+        health.lock().unwrap().event(&MediaEvent::Reconnected);
+        catch_up_call_state(&mut states, &health);
+        assert_eq!(health.lock().unwrap().reconnects, 1, "nothing new: kept");
+        states_tx.send_replace(state(CallPhase::Idle, None));
+        catch_up_call_state(&mut states, &health);
+        let mut h = health.lock().unwrap();
+        h.joined(a);
+        assert_eq!(
+            h.reconnects, 0,
+            "the leave was caught up: the rejoin is a new call"
         );
     }
 
