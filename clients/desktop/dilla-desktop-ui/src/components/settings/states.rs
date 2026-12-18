@@ -12,6 +12,7 @@ use gpui::{
 
 use super::super::button::{Button, ButtonSize, ButtonVariant};
 use super::group::card;
+use super::row::RetryHandler;
 use crate::a11y::{Accessible, Live, Role, announce};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -86,7 +87,7 @@ pub struct CouldNotLoad {
     id: ElementId,
     message: SharedString,
     retry_label: SharedString,
-    on_retry: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_retry: RetryHandler,
 }
 
 impl CouldNotLoad {

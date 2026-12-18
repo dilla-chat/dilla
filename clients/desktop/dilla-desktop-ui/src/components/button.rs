@@ -161,7 +161,6 @@ pub(crate) fn settings_palette(variant: ButtonVariant, pressed: bool, disabled: 
             border: color::HAIRLINE_2,
             hover_fg: color::FG,
             hover_bg: color::SURFACE_HI,
-            ..base
         },
         ButtonVariant::Ghost => Palette {
             fg: color::FG_STRONG,

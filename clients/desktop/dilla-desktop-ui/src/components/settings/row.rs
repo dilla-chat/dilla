@@ -109,6 +109,9 @@ trait MapRound: Styled + Sized {
 }
 impl<T: Styled + Sized> MapRound for T {}
 
+/// What a Try again button runs.
+pub type RetryHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What a row says about its own change: nothing, a short "Saved", or that the change failed.
 #[derive(Clone)]
 pub enum RowStatus {
@@ -122,7 +125,7 @@ pub enum RowStatus {
     Failed {
         message: SharedString,
         retry_label: SharedString,
-        on_retry: Rc<dyn Fn(&mut Window, &mut App)>,
+        on_retry: RetryHandler,
     },
 }
 
