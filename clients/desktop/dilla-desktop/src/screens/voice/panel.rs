@@ -940,12 +940,15 @@ fn status_block(
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
             .on_click(|_, window, cx| super::open_call(super::wid(window), cx))
-            // Enter and Space press it (handled here, so the key-up does not press it again).
+            // Enter and Space press it (handled here, so the key-up does not press it again). A key repeat is not a
+            // press: a held key opens the call once.
             .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
                 let k = &e.keystroke;
                 if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
                     cx.stop_propagation();
-                    super::open_call(super::wid(window), cx);
+                    if !e.is_held {
+                        super::open_call(super::wid(window), cx);
+                    }
                 }
             });
     }
@@ -997,7 +1000,11 @@ fn bars_button(
                 .debug_selector(|| "voice-dock-bars-glyph".to_owned())
                 .flex_none()
                 .child(bars),
-        );
+        )
+        // Where the button is, so a press on it is its own toggle and not "a press outside" the statistics.
+        .child(super::stats::record_bounds(
+            super::ui_of(w, cx).map(|ui| ui.stats.bars_bounds.clone()),
+        ));
     if super::ui_of(w, cx).is_some_and(|ui| ui.dock_bars_focus.is_none()) {
         let handle = cx.focus_handle().tab_stop(true);
         super::ui_mut(w, cx).dock_bars_focus = Some(handle);
@@ -1012,12 +1019,14 @@ fn bars_button(
             cx.stop_propagation();
             super::stats::toggle(super::wid(window), window, cx);
         })
-        // Enter and Space press it (handled here, so the key-up does not press it again).
+        // Enter and Space press it (handled here, so the key-up does not press it again). A key repeat is not a press.
         .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
             let k = &e.keystroke;
             if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
                 cx.stop_propagation();
-                super::stats::toggle(super::wid(window), window, cx);
+                if !e.is_held {
+                    super::stats::toggle(super::wid(window), window, cx);
+                }
             }
         });
     let rows = link_details(call)

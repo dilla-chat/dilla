@@ -10,19 +10,27 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::calls::CallPhase;
+use dilla_client::state::soundboard::{Catalog, SoundEntry};
 use dilla_client::state::voice::{OwnCall, VoiceParticipant, flags};
 use dilla_client::state::{
     AppState, Channel, ChannelGroupState, ChannelId, Community, CommunityId, DeviceId, UserId,
 };
 use dilla_desktop::router::Route;
+use dilla_desktop::screens::soundboard::{self as sb, TestSounds};
 use dilla_desktop::screens::voice;
+use dilla_desktop::screens::voice::conn::{ConnSnapshot, MicLine, VideoLine};
+use dilla_desktop::screens::voice::session::{Command, MediaSession};
+use dilla_desktop::screens::voice::stats::model;
 use dilla_desktop::strings::{t, tf};
 use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
 use dilla_desktop_ui::tokens::motion;
+use dilla_media::room::{IceCandidateType, LinkPath, LinkProtocol};
+use dilla_media::{Limitation, ShareKind};
 use gpui::{
-    Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, Styled,
-    TestAppContext, VisualTestContext, Window, WindowId, div,
+    Context, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, ParentElement,
+    Render, Styled, TestAppContext, VisualTestContext, Window, WindowId, div,
 };
+use std::time::Duration;
 
 const VOICE: ChannelId = ChannelId([9; 16]);
 const COMMUNITY: CommunityId = CommunityId([1; 16]);
@@ -73,7 +81,58 @@ fn state() -> AppState {
         rate_kbps: Some((32, 48)),
         ..OwnCall::default()
     };
+    s.soundboard.catalogs.insert(
+        COMMUNITY,
+        Catalog {
+            entries: vec![SoundEntry {
+                asset: dilla_client::features::soundboard::AssetId([1; 16]),
+                name: "airhorn".to_owned(),
+                icon: "megaphone".to_owned(),
+                duration_ms: 2_000,
+                uploader: ME,
+                suffix: 0,
+                cached: true,
+                bad: false,
+                favourite: false,
+            }],
+            complete: true,
+            live_refs: 1,
+        },
+    );
     s
+}
+
+/// A calm read: jitter 12 ms, three pings, a direct path, no hint.
+fn calm() -> ConnSnapshot {
+    ConnSnapshot {
+        jitter_ms: Some(12),
+        pings: vec![20, 23, 25],
+        mic: Some(MicLine {
+            mime: "audio/opus".into(),
+            clock_hz: 48_000,
+            kbps: Some(32),
+            packets_sent: 14_210,
+            remote_lost: Some(0),
+        }),
+        receiving_kbps: Some(64),
+        people: 2,
+        path: Some(LinkPath {
+            candidate: IceCandidateType::Host,
+            protocol: LinkProtocol::Udp,
+            relay: None,
+        }),
+        ..ConnSnapshot::default()
+    }
+}
+
+/// An uneven read: jitter 41 ms (the hint says so), three reconnects.
+fn uneven() -> ConnSnapshot {
+    ConnSnapshot {
+        jitter_ms: Some(41),
+        pings: vec![44, 120, 248, 302],
+        reconnects: 3,
+        ..calm()
+    }
 }
 
 /// The sidebar's column: the voice panel at the sidebar's width, Tab moves the focus.
@@ -105,6 +164,7 @@ struct Rig<'a> {
     vcx: &'a mut VisualTestContext,
     w: WindowId,
     opened: Rc<RefCell<Vec<Route>>>,
+    session: Rc<MediaSession>,
 }
 
 fn rig(cx: &mut TestAppContext, reduced: bool) -> Rig<'_> {
@@ -120,7 +180,19 @@ fn rig(cx: &mut TestAppContext, reduced: bool) -> Rig<'_> {
     vcx.update(|_, cx| {
         voice::set_open_route(w, Rc::new(move |r, _| record.borrow_mut().push(r)), cx);
     });
-    let mut r = Rig { vcx, w, opened };
+    // A recording media session: what the UI asks of its media is seen in `sent()`, and a test sets the 1 s read.
+    let session = Rc::new(MediaSession::recording());
+    let kept = session.clone();
+    vcx.update(|_, cx| {
+        voice::set_test_session(w, kept, cx);
+        sb::set_test_sounds(w, Rc::new(TestSounds::default()), cx);
+    });
+    let mut r = Rig {
+        vcx,
+        w,
+        opened,
+        session,
+    };
     r.put(state());
     r
 }
@@ -174,6 +246,49 @@ impl Rig<'_> {
         let at = self.bounds(id).center();
         self.vcx.simulate_mouse_move(at, None, Modifiers::none());
         self.later(SHOW_DELAY);
+    }
+
+    /// The newest 1 s read the popover shows.
+    fn snap(&mut self, s: ConnSnapshot) {
+        self.session.set_conn_snapshot(Some(s));
+        self.redraw();
+    }
+
+    /// The `ConnStats` commands the UI sent so far, in order (`true` opens the 1 s read, `false` stops it).
+    fn reads(&mut self) -> Vec<bool> {
+        self.session
+            .sent()
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::ConnStats(on) => Some(on),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A click on the bars: opens the statistics, and the focus moves into them.
+    fn open_stats(&mut self) {
+        self.click("voice-dock-bars");
+        self.redraw();
+        self.redraw();
+        assert!(self.open(), "the statistics opened");
+        assert!(self.has("voice-stats"), "and are drawn");
+    }
+
+    fn focused_name(&mut self) -> Option<String> {
+        self.tree()
+            .focused()
+            .and_then(|n| n.name().map(str::to_owned))
+    }
+
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        self.vcx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        self.vcx.run_until_parked();
+        self.redraw();
     }
 
     fn open(&mut self) -> bool {
@@ -260,14 +375,18 @@ fn pressing_the_bars_sets_expanded(cx: &mut TestAppContext) {
     r.click("voice-dock-bars");
     assert!(r.open());
     assert_eq!(r.expanded(), Some(true), "a click opens");
-    // Enter and Space press it from the keyboard: the click left the focus on the bars.
+    // Opening moves the focus into the statistics; Esc closes them and gives it back to the bars, where Enter and Space
+    // press it from the keyboard.
+    r.press("escape");
     assert_eq!(
         r.tree().focused().and_then(|n| n.name().map(str::to_owned)),
         Some(t("voice.stats.bars").to_owned()),
         "the bars hold the focus"
     );
+    assert_eq!(r.expanded(), Some(false), "Esc closes");
     r.press("enter");
-    assert_eq!(r.expanded(), Some(false), "Enter closes");
+    assert_eq!(r.expanded(), Some(true), "Enter opens");
+    r.press("escape");
     r.press("space");
     assert_eq!(r.expanded(), Some(true), "Space opens");
     assert!(r.open());
@@ -384,4 +503,698 @@ fn voice_panel_lint_is_clean(cx: &mut TestAppContext) {
     let second = r.tree().focused().and_then(|n| n.name().map(str::to_owned));
     assert_eq!(first.as_deref(), Some(t("voice.stats.bars")));
     assert_eq!(second, Some(open_label()));
+}
+
+// ---- Task 6 review items --------------------------------------------------------------------------------------------
+
+#[gpui::test]
+fn the_bars_glyph_does_not_move_when_the_statistics_open(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    let closed = r.bounds("voice-dock-bars-glyph");
+    r.open_stats();
+    let open = r.bounds("voice-dock-bars-glyph");
+    assert_eq!(open, closed, "the 1 px border sits inside the 24 px box");
+}
+
+#[gpui::test]
+fn a_held_enter_on_the_bars_does_not_press_again(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.press("tab");
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.bars")));
+    r.key_down("enter", true);
+    assert!(!r.open(), "a key repeat is not a press");
+    r.key_down("space", true);
+    assert!(!r.open(), "nor is a held Space");
+    r.key_down("enter", false);
+    assert!(r.open(), "the first press is");
+}
+
+#[gpui::test]
+fn a_held_enter_on_the_status_block_does_not_open_the_call_again(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.press("tab");
+    r.press("tab");
+    assert_eq!(r.focused_name(), Some(open_label()));
+    r.key_down("enter", true);
+    r.key_down("space", true);
+    assert_eq!(r.opened.borrow().len(), 0, "key repeats are not presses");
+    r.key_down("enter", false);
+    assert_eq!(r.opened.borrow().len(), 1, "the first press is");
+}
+
+// ---- Task 7: the popover --------------------------------------------------------------------------------------------
+
+fn bounds_of(r: &mut Rig<'_>, id: &'static str) -> (f32, f32, f32, f32) {
+    let b = r.bounds(id);
+    (
+        f32::from(b.left()),
+        f32::from(b.top()),
+        f32::from(b.size.width),
+        f32::from(b.size.height),
+    )
+}
+
+#[gpui::test]
+fn popover_is_380_wide_8_in_and_8_above_the_panel(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let pop = r.bounds("voice-stats");
+    let dock = r.bounds("voice-dock");
+    assert_eq!(f32::from(pop.size.width), 380.0);
+    assert_eq!(f32::from(pop.left() - dock.left()), 8.0);
+    assert_eq!(f32::from(dock.top() - pop.bottom()), 8.0);
+}
+
+#[gpui::test]
+fn popover_parts_are_12_apart_with_10_padding(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let pop = r.bounds("voice-stats");
+    let parts = [
+        "voice-stats-header",
+        "voice-stats-tiles",
+        "voice-stats-graph-part",
+        "voice-stats-audio",
+        "voice-stats-route",
+        "voice-stats-footer",
+    ];
+    assert!(!r.has("voice-stats-hint"), "a calm read has no hint");
+    let first = r.bounds(parts[0]);
+    assert_eq!(
+        f32::from(first.top() - pop.top()),
+        1.0 + 10.0,
+        "the border and the padding"
+    );
+    assert_eq!(f32::from(first.size.height), 28.0, "the header");
+    for pair in parts.windows(2) {
+        let (above, below) = (r.bounds(pair[0]), r.bounds(pair[1]));
+        assert_eq!(
+            f32::from(below.top() - above.bottom()),
+            12.0,
+            "{} to {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    let last = r.bounds("voice-stats-footer");
+    assert_eq!(f32::from(pop.bottom() - last.bottom()), 10.0 + 1.0);
+    for part in parts {
+        let b = r.bounds(part);
+        assert_eq!(f32::from(b.left() - pop.left()), 1.0 + 10.0, "{part}");
+        assert_eq!(f32::from(b.size.width), 380.0 - 2.0 - 20.0, "{part}");
+    }
+}
+
+#[gpui::test]
+fn the_three_tiles_are_equal_and_6_apart(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let tiles = [
+        "voice-stats-tile-ping",
+        "voice-stats-tile-jitter",
+        "voice-stats-tile-loss",
+    ];
+    let b: Vec<_> = tiles.iter().map(|id| r.bounds(id)).collect();
+    // 358 less two gaps is 346: three tiles, laid out on whole pixels, are 115 or 116 wide.
+    let wide = |i: usize| f32::from(b[i].size.width);
+    assert!((wide(0) - wide(1)).abs() <= 1.0 && (wide(1) - wide(2)).abs() <= 1.0);
+    assert_eq!(f32::from(b[1].left() - b[0].right()), 6.0);
+    assert_eq!(f32::from(b[2].left() - b[1].right()), 6.0);
+    let row = r.bounds("voice-stats-tiles");
+    assert_eq!(b[0].left(), row.left());
+    assert_eq!(b[2].right(), row.right());
+}
+
+#[gpui::test]
+fn graph_box_is_334_by_40_inside_6_12_padding(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let (bx, by, _, bh) = bounds_of(&mut r, "voice-stats-graph-box");
+    let (gx, gy, gw, gh) = bounds_of(&mut r, "voice-stats-graph");
+    assert_eq!((gw, gh), (334.0, 40.0));
+    assert_eq!(gx - bx, 1.0 + 12.0, "the border and the side padding");
+    assert_eq!(gy - by, 1.0 + 6.0, "the border and the top padding");
+    assert_eq!(bh, 1.0 + 6.0 + 40.0 + 6.0 + 1.0);
+}
+
+#[gpui::test]
+fn popover_top_never_above_8_and_scrolls_when_short(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(400.0)));
+    r.snap(uneven());
+    r.open_stats();
+    r.redraw();
+    let pop = r.bounds("voice-stats");
+    let dock = r.bounds("voice-dock");
+    assert!(f32::from(pop.top()) >= 8.0, "top {:?}", pop.top());
+    assert_eq!(f32::from(dock.top() - pop.bottom()), 8.0, "still 8 above");
+    let content = r.bounds("voice-stats-content");
+    assert!(
+        content.size.height > pop.size.height,
+        "the content scrolls inside"
+    );
+}
+
+#[gpui::test]
+fn a_tall_window_does_not_scroll(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(uneven());
+    r.open_stats();
+    let pop = r.bounds("voice-stats");
+    let content = r.bounds("voice-stats-content");
+    assert_eq!(
+        f32::from(content.size.height) + 2.0 + 20.0,
+        f32::from(pop.size.height)
+    );
+}
+
+#[gpui::test]
+fn opening_moves_focus_into_the_dialog_and_tab_goes_copy_then_close(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let tree = r.tree();
+    let dialog = tree.find("Dialog", t("voice.stats.title"));
+    assert!(dialog.is_some(), "a dialog named Connection");
+    assert_eq!(
+        r.focused_name().as_deref(),
+        Some(t("voice.stats.title")),
+        "the focus is in the dialog"
+    );
+    r.press("tab");
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.copy")));
+    r.press("tab");
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.close")));
+}
+
+#[gpui::test]
+fn esc_closes_and_focus_returns_to_the_bars(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    r.press("escape");
+    assert!(!r.open());
+    assert!(!r.has("voice-stats"));
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.bars")));
+    assert_eq!(r.expanded(), Some(false));
+}
+
+#[gpui::test]
+fn close_button_closes_and_focus_returns_to_the_bars(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    r.click("voice-stats-close");
+    r.redraw();
+    assert!(!r.open());
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.bars")));
+}
+
+#[gpui::test]
+fn a_second_press_closes(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    r.click("voice-dock-bars");
+    r.redraw();
+    assert!(
+        !r.open(),
+        "the press on the bars is a toggle, not an outside press"
+    );
+    assert!(!r.has("voice-stats"));
+    assert_eq!(r.reads(), vec![true, false]);
+}
+
+#[gpui::test]
+fn a_press_outside_closes_without_moving_focus_back(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    r.vcx.simulate_click(
+        gpui::point(gpui::px(700.0), gpui::px(100.0)),
+        Modifiers::none(),
+    );
+    r.vcx.run_until_parked();
+    r.redraw();
+    assert!(!r.open());
+    assert_ne!(
+        r.focused_name().as_deref(),
+        Some(t("voice.stats.bars")),
+        "the press put the focus where it landed"
+    );
+}
+
+// ---- exclusivity ----------------------------------------------------------------------------------------------------
+
+fn picker_open(r: &mut Rig<'_>) -> bool {
+    let w = r.w;
+    r.vcx
+        .update(|_, cx| sb::ui_of(w, cx).is_some_and(|u| u.open))
+}
+
+fn sharing() -> AppState {
+    let mut s = state();
+    s.voice.share.screen = true;
+    s
+}
+
+fn focus_is_in(r: &mut Rig<'_>, id: &'static str) -> bool {
+    let inside = r.bounds(id);
+    let tree = r.tree();
+    tree.focused()
+        .and_then(|n| n.bounds)
+        .is_some_and(|[x, y, w, h]| {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            inside.contains(&gpui::point(gpui::px(cx as f32), gpui::px(cy as f32)))
+        })
+}
+
+#[gpui::test]
+fn opening_the_stats_closes_the_picker_and_keeps_focus_in_the_stats(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.click("voice-dock-soundboard");
+    r.redraw();
+    assert!(picker_open(&mut r) && r.has("soundboard-picker"));
+    r.click("voice-dock-bars");
+    r.redraw();
+    r.redraw();
+    assert!(r.open(), "the statistics opened");
+    assert!(!picker_open(&mut r), "the picker closed");
+    assert!(!r.has("soundboard-picker"));
+    assert!(
+        focus_is_in(&mut r, "voice-stats"),
+        "focus is in the statistics, not on the soundboard's button"
+    );
+}
+
+#[gpui::test]
+fn opening_the_picker_closes_the_stats_and_focus_goes_to_the_picker(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    r.click("voice-dock-soundboard");
+    r.redraw();
+    r.redraw();
+    assert!(picker_open(&mut r), "the picker opened");
+    assert!(!r.open(), "the statistics closed");
+    assert!(!r.has("voice-stats"));
+    assert!(
+        focus_is_in(&mut r, "soundboard-picker"),
+        "focus is in the picker"
+    );
+    assert_eq!(r.reads(), vec![true, false]);
+}
+
+#[gpui::test]
+fn opening_the_stats_closes_your_share_and_the_reverse(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.put(sharing());
+    // From the panel: its share button opens "Your share" while sharing. It hangs over the status row, so the bars are
+    // pressed as the keyboard does (their toggle), not under a pointer.
+    let toggle = |r: &mut Rig<'_>| {
+        let w = r.w;
+        r.vcx
+            .update(|window, cx| voice::stats::toggle(w, window, cx));
+        r.redraw();
+        r.redraw();
+    };
+    r.click("voice-dock-share");
+    r.redraw();
+    assert!(r.has("voice-share-menu"), "Your share is open");
+    toggle(&mut r);
+    assert!(r.open());
+    assert!(!r.has("voice-share-menu"), "Your share closed");
+    assert!(focus_is_in(&mut r, "voice-stats"));
+    r.click("voice-dock-share");
+    r.redraw();
+    r.redraw();
+    assert!(r.has("voice-share-menu"), "Your share opened again");
+    assert!(!r.open(), "the statistics closed");
+    assert!(focus_is_in(&mut r, "voice-share-menu"));
+    // From the stage's bar: the same opening call.
+    toggle(&mut r);
+    assert!(r.open());
+    assert!(!r.has("voice-share-menu"));
+    r.vcx.update(|window, cx| {
+        voice::open_your_share(voice::YourShareAt::Bar, None, window, cx);
+    });
+    r.redraw();
+    assert!(!r.open(), "Your share at the bar closes the statistics too");
+}
+
+// ---- lifetime -------------------------------------------------------------------------------------------------------
+
+#[gpui::test]
+fn leaving_the_call_closes_it(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    let mut ended = state();
+    ended.voice.call = OwnCall::default();
+    r.put(ended);
+    assert!(!r.open());
+    assert!(!r.has("voice-stats"));
+    assert_eq!(r.reads(), vec![true, false]);
+}
+
+#[gpui::test]
+fn a_same_channel_rejoin_keeps_the_stats_open(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    // The given-up room rejoins: Idle with the next call set, then In again.
+    let mut between = state();
+    between.voice.call = OwnCall {
+        phase: CallPhase::Idle,
+        next: Some(VOICE),
+        ..OwnCall::default()
+    };
+    r.put(between);
+    assert!(r.open(), "an Idle with a next call is not a leave");
+    r.put(state());
+    r.redraw();
+    assert!(r.open() && r.has("voice-stats"));
+    assert_eq!(r.reads(), vec![true], "the 1 s read was never stopped");
+}
+
+#[gpui::test]
+fn a_reconnect_keeps_the_stats_open_and_the_pill_says_connecting(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    assert!(r.tree().has("Label", t("voice.stats.pill.good")));
+    r.snap(ConnSnapshot {
+        reconnecting: true,
+        ..calm()
+    });
+    assert!(r.open() && r.has("voice-stats"));
+    assert!(
+        r.tree().has("Label", t("voice.stats.pill.connecting")),
+        "Connecting while the media link reconnects"
+    );
+    assert!(!r.has("voice-stats-hint"), "no hint while connecting");
+}
+
+#[gpui::test]
+fn closing_sends_conn_stats_off_and_leaving_drops_the_snapshot(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    assert_eq!(r.reads(), Vec::<bool>::new(), "closed: no read asked");
+    r.open_stats();
+    assert_eq!(r.reads(), vec![true]);
+    r.press("escape");
+    assert_eq!(r.reads(), vec![false]);
+    r.open_stats();
+    let mut ended = state();
+    ended.voice.call = OwnCall::default();
+    r.put(ended);
+    assert_eq!(
+        r.reads(),
+        vec![true, false],
+        "leaving stops the read, which drops the snapshot"
+    );
+}
+
+// ---- content --------------------------------------------------------------------------------------------------------
+
+#[gpui::test]
+fn works_in_a_dm_call(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    let dm = ChannelId([7; 16]);
+    let mut s = state();
+    s.channels.push(Channel {
+        id: dm,
+        community_id: CommunityId([0; 16]),
+        kind: 0,
+        mode: 0,
+        name: "Bob".into(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: None,
+        group: ChannelGroupState::Unsupported,
+        private: false,
+    });
+    s.voice.place(
+        dm,
+        Some(dm.0),
+        vec![VoiceParticipant {
+            user_id: ME,
+            device_id: DeviceId([100; 16]),
+            flags: flags::IN_CALL,
+            own: true,
+        }],
+    );
+    s.voice.call.channel = Some(dm);
+    s.voice.call.community = None;
+    s.voice.call.call_id = Some(dm.0);
+    r.put(s);
+    assert!(
+        !r.has("voice-dock-soundboard"),
+        "a DM call has no soundboard"
+    );
+    r.snap(calm());
+    r.open_stats();
+    assert!(r.has("voice-stats-route"));
+}
+
+#[gpui::test]
+fn in_this_call_for_shows_under_reduced_motion(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    // A real leave, then a join: the tracker saw this call connect.
+    let mut idle = state();
+    idle.voice.call = OwnCall::default();
+    r.put(idle);
+    let mut joining = state();
+    joining.voice.call.phase = CallPhase::Joining;
+    r.put(joining);
+    r.put(state());
+    r.later(Duration::from_secs(41 * 60));
+    r.snap(uneven());
+    r.open_stats();
+    let want = format!(
+        "{}, {}",
+        t("voice.stats.row.since"),
+        tf(
+            "voice.stats.since",
+            &[("time", "41 min"), ("reconnects", "3 reconnects")]
+        )
+    );
+    assert!(r.tree().has("Group", &want), "{want}");
+}
+
+#[gpui::test]
+fn rows_are_read_as_label_value(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let tree = r.tree();
+    for want in [
+        "Sending, Opus · 48 kHz · 32 kb/s",
+        "Receiving, 2 people · 64 kb/s",
+        "Path, Direct · UDP",
+        "Encryption, End to end",
+    ] {
+        assert!(tree.has("Group", want), "{want}");
+    }
+}
+
+#[gpui::test]
+fn the_hint_draws_with_its_alert_icon_and_danger_when_bad(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(uneven());
+    r.open_stats();
+    assert!(r.has("voice-stats-hint"), "jitter 41 ms says why");
+    assert!(r.tree().has("Label", t("voice.stats.hint.jitter")));
+    let icon = r.bounds("voice-stats-hint-icon");
+    assert_eq!(
+        (f32::from(icon.size.width), f32::from(icon.size.height)),
+        (13.0, 13.0)
+    );
+    // Bad: ping over 300 ms.
+    let mut bad = state();
+    bad.voice.call.ping_ms = Some(400);
+    r.put(bad);
+    r.snap(calm());
+    assert!(r.tree().has("Label", t("voice.stats.pill.bad")));
+    assert!(r.tree().has("Label", t("voice.stats.hint.ping")));
+}
+
+#[gpui::test]
+fn an_unread_snapshot_draws_dashes_and_the_graph_is_empty(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.open_stats();
+    let tree = r.tree();
+    assert!(tree.has("Group", &format!("{}, —", t("voice.stats.row.sending"))));
+    assert!(tree.has("Image", t("voice.stats.graph.nameEmpty")));
+}
+
+#[gpui::test]
+fn a_share_adds_its_section(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(ConnSnapshot {
+        videos: vec![VideoLine {
+            source: ShareKind::Screen,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            limit: Limitation::Bandwidth,
+            mime: "video/VP8".into(),
+            kbps: Some(2_400),
+        }],
+        ..calm()
+    });
+    r.open_stats();
+    assert!(r.has("voice-stats-share"));
+    let tree = r.tree();
+    assert!(tree.has("Group", "Sending, 1920 × 1080 · 30 fps"));
+    assert!(tree.has("Group", "Held back by, Your upload speed"));
+}
+
+#[gpui::test]
+fn copy_writes_the_text_and_shows_copied_for_2s(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(uneven());
+    r.open_stats();
+    assert!(r.tree().has("Label", t("voice.stats.footer")));
+    r.click("voice-stats-copy");
+    r.redraw();
+    let seq = r
+        .vcx
+        .update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx));
+    let said = r
+        .vcx
+        .update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
+    assert_eq!(said.as_deref(), Some("Copied."), "announced once");
+    let clip = r
+        .vcx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|c| c.text())
+        .expect("the clipboard holds the text");
+    // The same facts `copy_text` prints (the call and the read the rig holds), with the time of the press.
+    let call = state().voice.call;
+    let view = model::view_of(&model::StatsInput {
+        call: &call,
+        label: voice::panel::label_of(&call).unwrap(),
+        snap: Some(&uneven()),
+        host: None,
+        noise: state().voice_prefs.values.noise,
+        speaking: false,
+        since: None,
+    });
+    let want = model::copy_text(&view, env!("CARGO_PKG_VERSION"), "");
+    let (got, want): (Vec<&str>, Vec<&str>) = (clip.lines().collect(), want.lines().collect());
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got[0], want[0], "the version");
+    assert!(got[1].starts_with("Time (UTC): 20"), "{}", got[1]);
+    assert_eq!(got[1].len(), "Time (UTC): 2026-12-18 14:03:22".len());
+    assert_eq!(&got[2..], &want[2..], "every other line");
+    assert!(r.tree().has("Label", t("voice.stats.copied")), "the footer");
+    assert!(r.has("voice-stats-copy-done"), "the check");
+    r.later(Duration::from_millis(1_900));
+    assert!(r.tree().has("Label", t("voice.stats.copied")), "1.9 s");
+    r.later(Duration::from_millis(200));
+    assert!(!r.tree().has("Label", t("voice.stats.copied")), "2.1 s");
+    assert!(r.tree().has("Label", t("voice.stats.footer")));
+    assert!(!r.has("voice-stats-copy-done"));
+    let after = r
+        .vcx
+        .update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx));
+    assert_eq!(seq, after, "announced once, not again");
+}
+
+fn graph_name(r: &mut Rig<'_>) -> String {
+    r.tree()
+        .nodes
+        .iter()
+        .find(|n| n.role == "Image")
+        .and_then(|n| n.name().map(str::to_owned))
+        .expect("the graph has a name")
+}
+
+#[gpui::test]
+fn graph_name_updates_at_most_every_10s(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(uneven());
+    r.open_stats();
+    let (min, avg, max) = model::graph_range(&[44, 120, 248, 302]).unwrap();
+    let first = tf(
+        "voice.stats.graph.name",
+        &[
+            ("min", &min.to_string()),
+            ("avg", &avg.to_string()),
+            ("max", &max.to_string()),
+        ],
+    );
+    assert_eq!(graph_name(&mut r), first);
+    r.snap(ConnSnapshot {
+        pings: vec![500, 510],
+        ..uneven()
+    });
+    r.later(Duration::from_secs(5));
+    assert_eq!(graph_name(&mut r), first, "5 s later: the same");
+    r.later(Duration::from_secs(5));
+    r.later(Duration::from_millis(500));
+    assert_ne!(graph_name(&mut r), first, "10.5 s later: the new one");
+}
+
+#[gpui::test]
+fn values_are_not_announced_each_second(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    let seq = r
+        .vcx
+        .update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx));
+    for ms in [30u32, 40, 50, 60, 70] {
+        r.snap(ConnSnapshot {
+            jitter_ms: Some(ms),
+            pings: vec![ms],
+            ..calm()
+        });
+        r.later(Duration::from_secs(1));
+    }
+    let after = r
+        .vcx
+        .update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx));
+    assert_eq!(seq, after, "nothing is announced as the values change");
+}
+
+#[gpui::test]
+fn the_popover_redraws_each_second_while_open_and_not_before(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    let draws = |r: &mut Rig<'_>| {
+        let w = r.w;
+        dilla_desktop::screens::redraws::draws(
+            w,
+            dilla_desktop::screens::redraws::Panel::VoicePanel,
+        )
+    };
+    let closed = draws(&mut r);
+    r.vcx.executor().advance_clock(Duration::from_secs(3));
+    r.vcx.run_until_parked();
+    assert_eq!(draws(&mut r), closed, "closed: nothing ticks");
+    r.open_stats();
+    let open = draws(&mut r);
+    r.vcx.executor().advance_clock(Duration::from_secs(3));
+    r.vcx.run_until_parked();
+    assert!(draws(&mut r) >= open + 3, "open: a redraw a second");
+}
+
+#[gpui::test]
+fn stats_lint_is_clean(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(uneven());
+    r.open_stats();
+    let tree = r.tree();
+    let problems: Vec<String> = tree.lint().iter().map(ToString::to_string).collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    for id in ["voice-stats-copy", "voice-stats-close"] {
+        let b = r.bounds(id);
+        assert_eq!(f32::from(b.size.width), 26.0, "{id}");
+        assert_eq!(f32::from(b.size.height), 26.0, "{id}");
+    }
 }

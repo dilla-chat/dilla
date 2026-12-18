@@ -58,9 +58,9 @@ use crate::{tracked, tracked_box};
 use session::MediaSession;
 use stage::{refresh_images, repaint_on_video};
 pub use your_share::{
-    YourShareAt, change_share, choose_share_sound, close_your_share, open_your_share,
-    set_share_quality, share_dialog_closed, sound_unsupported, stop_share, toggle_your_share,
-    your_share_sounds,
+    YourShareAt, change_share, choose_share_sound, close_your_share, close_your_share_quiet,
+    open_your_share, set_share_quality, share_dialog_closed, sound_unsupported, stop_share,
+    toggle_your_share, your_share_sounds,
 };
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
@@ -1750,6 +1750,10 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     {
         // The call ended: a tile shown full screen goes, and the window with it.
         exit_tile_fullscreen(window, cx);
+    }
+    // The call ended (a rejoin of the same call, `next` set, is not that): the statistics close and their 1 s read stops.
+    if state.voice.call.phase == CallPhase::Idle && state.voice.call.next.is_none() {
+        stats::close_quiet(window, cx);
     }
     let ui = ui_mut(window, cx);
     if ui.state.voice.call.phase != CallPhase::Idle && state.voice.call.phase == CallPhase::Idle {
@@ -3750,6 +3754,10 @@ pub fn dock(
     } else {
         Vec::new()
     };
+    // The connection statistics (the voice panel's signal bars) hang from the same corner, in every call.
+    let stats = live
+        .then(|| stats::popover(w, &drawn, window, cx))
+        .flatten();
     // "Your share", when the panel's share button opened it, hangs above that button.
     let yours = live
         .then(|| {
@@ -3769,6 +3777,7 @@ pub fn dock(
             .flex()
             .flex_col()
             .children(sounds)
+            .children(stats)
             .children(yours)
             .child(tracked_box(
                 "voice-dock",
