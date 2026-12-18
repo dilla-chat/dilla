@@ -117,8 +117,9 @@ pub struct StatsUi {
     graph_name: Option<(Instant, SharedString)>,
     /// Where the bars button was drawn: a press on it is its own toggle, not a press outside the popover.
     pub(super) bars_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The top of the dock as last drawn (the popover hangs above it and may not reach the window's top).
-    anchor_y: Rc<Cell<Option<Pixels>>>,
+    /// The dock as last drawn (the popover hangs above it and may not reach the window's top); the dock records it on
+    /// every draw, so the first frame of the popover is already clamped.
+    pub(super) dock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// The bars' press: opens the statistics, or closes them (the focus goes back to the bars).
@@ -155,10 +156,13 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
         stats.close_focus = Some(close);
     }
     let was = is_open(w, cx);
+    let handle = window.window_handle();
     let ticker = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(CONN_EVERY).await;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _| window.refresh());
+            });
         }
     });
     let stats = &mut super::ui_mut(w, cx).stats;
@@ -222,7 +226,7 @@ fn view_for(w: WindowId, state: &AppState, cx: &App) -> Option<StatsView> {
         let url = link.borrow().as_ref().map(|l| l.url.clone())?;
         model::host_of(&url)
     });
-    let speaking = super::own_device(state).is_some_and(|d| state.voice.speaking.contains(&d));
+    let speaking = speaking_of(state, ptt_mode(ui));
     Some(model::view_of(&StatsInput {
         call,
         label,
@@ -232,6 +236,31 @@ fn view_for(w: WindowId, state: &AppState, cx: &App) -> Option<StatsView> {
         speaking,
         since: ui.connected.since(cx.background_executor().now()),
     }))
+}
+
+/// Whether this device is speaking for the Sending row's colour: in the speaking set and its microphone sends (a
+/// soundboard sound or a ring also puts it in the set, with the microphone shut).
+fn speaking_of(state: &AppState, ptt_mode: bool) -> bool {
+    super::session::own_gate(state, ptt_mode)
+        && super::own_device(state).is_some_and(|d| state.voice.speaking.contains(&d))
+}
+
+/// The call's microphone is in push-to-talk mode (the client's voice values).
+fn ptt_mode(ui: &super::VoiceUi) -> bool {
+    use dilla_client::features::voice_prefs::values::{InputMode, VoiceValues};
+    ui.client
+        .as_ref()
+        .is_some_and(|c| VoiceValues::read(&c.prefs()).mode == InputMode::Ptt)
+}
+
+/// The call went Idle with a next call set (a same-channel rejoin) and the leave's `Forget` made the session stop the
+/// 1 s read: an open popover asks for it again.
+pub(super) fn reassert(w: WindowId, cx: &App) {
+    if is_open(w, cx)
+        && let Some(session) = super::session_of(w, cx)
+    {
+        session.conn_stats(true);
+    }
 }
 
 /// Copy: the report goes to the clipboard, the footer and the button say so for [`m::COPIED_FOR`], and a reader is told
@@ -756,12 +785,12 @@ pub fn popover(
         .stats
         .copied_at
         .is_some_and(|at| now.saturating_duration_since(at) < m::COPIED_FOR);
-    let anchor = ui.stats.anchor_y.clone();
+    let anchor = ui.stats.dock_bounds.clone();
     let bars = ui.stats.bars_bounds.clone();
     // The popover's bottom is `POPOVER_INSET` above the dock and its top at least `TOP_MARGIN` below the window's top.
     let room = anchor
         .get()
-        .unwrap_or_else(|| window.viewport_size().height);
+        .map_or_else(|| window.viewport_size().height, |b| b.origin.y);
     let max_h = (f32::from(room) - m::POPOVER_INSET - m::TOP_MARGIN).max(m::MIN_H);
     let dialog = ui.stats.dialog_focus.clone();
     let content = div()
@@ -814,14 +843,6 @@ pub fn popover(
             .absolute()
             .top_0()
             .left_0()
-            .child(
-                canvas(
-                    move |bounds, _, _| anchor.set(Some(bounds.origin.y)),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_0(),
-            )
             .child(
                 deferred(
                     anchored()
@@ -887,5 +908,41 @@ mod tests {
         for pill in [Pill::Good, Pill::Weak, Pill::Connecting, Pill::Paused] {
             assert_eq!(hint_color(pill), color::WARN);
         }
+    }
+
+    fn state_with(speaking: bool, muted: bool) -> AppState {
+        use dilla_client::state::voice::{VoiceParticipant, flags};
+        use dilla_client::state::{ChannelId, DeviceId, UserId};
+        let (channel, device) = (ChannelId([9; 16]), DeviceId([100; 16]));
+        let mut s = AppState::default();
+        s.voice.place(
+            channel,
+            Some(channel.0),
+            vec![VoiceParticipant {
+                user_id: UserId([0; 16]),
+                device_id: device,
+                flags: flags::IN_CALL,
+                own: true,
+            }],
+        );
+        s.voice.call.phase = dilla_client::calls::CallPhase::In;
+        s.voice.call.channel = Some(channel);
+        s.voice.self_mute = muted;
+        if speaking {
+            s.voice.speaking.insert(device);
+        }
+        s
+    }
+
+    #[test]
+    fn speaking_needs_an_open_gate_and_the_speaking_set() {
+        assert!(speaking_of(&state_with(true, false), false));
+        assert!(!speaking_of(&state_with(false, false), false), "silent");
+        // A soundboard sound or a ring puts this device in the set while its microphone is shut.
+        assert!(!speaking_of(&state_with(true, true), false), "muted");
+        let mut ptt = state_with(true, false);
+        assert!(!speaking_of(&ptt, true), "push to talk is up");
+        ptt.voice.ptt_held = true;
+        assert!(speaking_of(&ptt, true), "push to talk is held");
     }
 }

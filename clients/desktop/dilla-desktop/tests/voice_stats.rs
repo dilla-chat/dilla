@@ -266,6 +266,20 @@ impl Rig<'_> {
             .collect()
     }
 
+    /// Every command the UI sent so far, as words: the 1 s read on or off, the forget a leave sends, anything else.
+    fn raw(&mut self) -> Vec<&'static str> {
+        self.session
+            .sent()
+            .into_iter()
+            .map(|c| match c {
+                Command::ConnStats(true) => "on",
+                Command::ConnStats(false) => "off",
+                Command::Forget => "forget",
+                _ => "other",
+            })
+            .collect()
+    }
+
     /// A click on the bars: opens the statistics, and the focus moves into them.
     fn open_stats(&mut self) {
         self.click("voice-dock-bars");
@@ -875,7 +889,12 @@ fn a_same_channel_rejoin_keeps_the_stats_open(cx: &mut TestAppContext) {
     r.put(state());
     r.redraw();
     assert!(r.open() && r.has("voice-stats"));
-    assert_eq!(r.reads(), vec![true], "the 1 s read was never stopped");
+    // The leave forgets what the session kept, which also stops its 1 s read: the popover asks for it again.
+    assert_eq!(
+        r.raw(),
+        vec!["on", "forget", "on"],
+        "the read is running again after the rejoin"
+    );
 }
 
 #[gpui::test]
@@ -1197,4 +1216,62 @@ fn stats_lint_is_clean(cx: &mut TestAppContext) {
         assert_eq!(f32::from(b.size.width), 26.0, "{id}");
         assert_eq!(f32::from(b.size.height), 26.0, "{id}");
     }
+}
+
+#[gpui::test]
+fn the_popover_is_clamped_on_its_first_frame(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.vcx
+        .simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(400.0)));
+    r.snap(uneven());
+    r.redraw();
+    let w = r.w;
+    r.vcx
+        .update(|window, cx| voice::stats::toggle(w, window, cx));
+    // One draw, no more: the dock's top was recorded while the popover was closed.
+    r.vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let pop = r.bounds("voice-stats");
+    assert!(f32::from(pop.top()) >= 8.0, "top {:?}", pop.top());
+}
+
+#[gpui::test]
+fn shift_tab_back_to_the_bars_and_enter_closes(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    for _ in 0..8 {
+        if r.focused_name().as_deref() == Some(t("voice.stats.bars")) {
+            break;
+        }
+        r.press("shift-tab");
+    }
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.bars")));
+    r.press("enter");
+    assert!(!r.open(), "Enter on the bars closes");
+    assert_eq!(r.reads().last(), Some(&false), "and the read stops");
+}
+
+#[gpui::test]
+fn enter_on_copy_copies(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    r.press("tab");
+    assert_eq!(r.focused_name().as_deref(), Some(t("voice.stats.copy")));
+    // A press and release of Enter: GPUI's keyboard activation clicks on the release.
+    r.key_down("enter", false);
+    r.vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    r.vcx.run_until_parked();
+    r.redraw();
+    let clip = r.vcx.update(|_, cx| cx.read_from_clipboard());
+    assert!(
+        clip.and_then(|c| c.text())
+            .is_some_and(|t| t.starts_with("Dilla desktop: "))
+    );
+    assert!(r.has("voice-stats-copy-done"));
 }

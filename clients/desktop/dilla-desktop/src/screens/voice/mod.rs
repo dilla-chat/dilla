@@ -1744,6 +1744,10 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         if let Some(s) = session_of(window, cx) {
             s.forget_kept();
         }
+        // The leave's Forget stopped the session's 1 s read, which a rejoin of the same call needs again.
+        if state.voice.call.next.is_some() {
+            stats::reassert(window, cx);
+        }
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle
@@ -3776,6 +3780,9 @@ pub fn dock(
             .relative()
             .flex()
             .flex_col()
+            .child(stats::record_bounds(
+                ui_of(w, cx).map(|ui| ui.stats.dock_bounds.clone()),
+            ))
             .children(sounds)
             .children(stats)
             .children(yours)
