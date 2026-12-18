@@ -195,7 +195,8 @@ fn show(
     } else {
         TOAST_MS
     };
-    let focus = action.as_ref().map(|_| cx.focus_handle());
+    // A tab stop: a handle the button is given keeps its own `tab_stop`, which a new handle has off.
+    let focus = action.as_ref().map(|_| cx.focus_handle().tab_stop(true));
     let (n, frozen) = {
         let toasts = cx.global_mut::<Toasts>();
         toasts.n += 1;

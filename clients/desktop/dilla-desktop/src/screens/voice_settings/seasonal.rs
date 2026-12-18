@@ -6,12 +6,19 @@
 //! (`DateOverride::from_env`), whose state never reaches the file. A refused switch write puts [`Local`]'s switch back.
 
 use dilla_client::prefs::{Prefs, PrefsError, SeasonalPrefs};
-use gpui::{App, Global};
+use std::rc::Rc;
+
+use dilla_desktop_ui::components::toast::{
+    ToastAction, ToastKind, ToastPress, show_error_toast_in, show_toast_in,
+    show_toast_with_action_in,
+};
+use gpui::{App, Global, Window, WindowId};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::format::day_month;
 use crate::screens::voice::keys as voice_keys;
+use crate::seasonal::announce::{self, Parts, notice_key};
 use crate::seasonal::calendar::{Theme, has_theme};
 use crate::seasonal::{DateOverride, active_date, switch, today};
 use crate::strings::{t, tf};
@@ -33,6 +40,18 @@ pub struct RefuseWrites(pub bool);
 
 #[cfg(feature = "test-hooks")]
 impl Global for RefuseWrites {}
+
+/// Tests (feature `test-hooks`): a window with no client counts as one that shows a running instance, with this "Call
+/// sounds" and this call (an instance needs a server, which these tests do not have).
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug)]
+pub struct TestInstance {
+    pub call_sounds_on: bool,
+    pub in_call: bool,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Global for TestInstance {}
 
 fn refused(cx: &App) -> bool {
     #[cfg(feature = "test-hooks")]
@@ -154,4 +173,65 @@ pub fn row_hint(cx: &App) -> String {
 /// each play, so an app open over midnight changes set with no timer.
 pub fn current_set(cx: &App) -> Option<Theme> {
     switch::set_for(active_date(cx)?, off_through(cx))
+}
+
+/// The person is at Dilla in `window` now (S9): the holiday's toast, when one is due and its sounds play for them. The
+/// window is recorded as the toast shows, in [`Local`] first, so a device file that refuses the write still toasts once
+/// a session; that write is not retried. The toast plays no sound and takes no focus (S10).
+pub fn on_active(window: WindowId, call_sounds_on: bool, cx: &mut App) {
+    let Some(today) = active_date(cx) else {
+        return;
+    };
+    let Some(due) = announce::due(today, &announced(cx)) else {
+        return;
+    };
+    let parts = Parts {
+        sounds: switch::is_on(today, off_through(cx)) && call_sounds_on && due.theme.has_sounds(),
+        effects: false,
+    };
+    let Some(key) = notice_key(&due, parts) else {
+        return;
+    };
+    let theme = t(due.theme.name_key());
+    let text = tf(key, &[("theme", theme), ("date", &day_month(due.end))]);
+    let on_press: ToastPress = Rc::new(move |window: &mut Window, cx: &mut App| {
+        turn_off_from_toast(window.window_handle().window_id(), theme, cx);
+        window.refresh();
+    });
+    show_toast_with_action_in(
+        Some(window),
+        text,
+        ToastKind::Info,
+        ToastAction {
+            id: "seasonal-toast-turn-off".into(),
+            label: t("seasonal.toast.turnOff").into(),
+            on_press,
+        },
+        cx,
+    );
+    let list = announce::record(&announced(cx), &due, today);
+    local(cx).announced = list.clone();
+    if !refused(cx)
+        && let Some(prefs) = file(cx)
+    {
+        let _ = SeasonalPrefs::set_announced(&prefs, &list);
+    }
+}
+
+/// The toast's Turn off: what the switch does, then until when, or that it failed and where to try again.
+fn turn_off_from_toast(window: WindowId, theme: &str, cx: &mut App) {
+    match turn_off(cx) {
+        Ok(through) => {
+            let back = through
+                .checked_add(1.day())
+                .map(day_month)
+                .unwrap_or_default();
+            let text = tf(
+                "seasonal.toast.turnedOff",
+                &[("theme", theme), ("date", &back)],
+            );
+            show_toast_in(Some(window), text, cx);
+        }
+        Err(_) => show_error_toast_in(Some(window), t("seasonal.toast.turnOffFailed"), cx),
+    }
 }

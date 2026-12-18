@@ -403,3 +403,459 @@ fn seasonal_row_has_no_icon_and_is_a11y_clean(cx: &mut TestAppContext) {
     }
     panic!("Tab never reached Ring for calls: {order:?}");
 }
+
+// ---- Task 7: the toast, once per holiday, only when the person is here (spec S9, S10) ----
+
+use dilla_desktop::app::{AppView, Launch};
+use dilla_desktop::screens::voice_settings::seasonal::{
+    RefuseWrites, TestInstance, announced, is_on, turn_off,
+};
+use dilla_desktop_ui::components::toast::{
+    ToastKind, action_focus_in, action_in, current_in, kind_in, shown_count,
+};
+use std::time::Duration;
+
+const CHRISTMAS: &str = "Christmas sounds are on until 26 Dec.";
+
+/// The app's window on `day` (no override: `None`), its instance running with "Call sounds" `call_sounds` (the
+/// `TestInstance` stand-in: a client needs a server), over the device prefs at `dir`. The window is not active yet.
+fn app<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &Path,
+    day: Option<Date>,
+    call_sounds: bool,
+    in_call: bool,
+) -> (Entity<AppView>, &'a mut VisualTestContext) {
+    app_with(cx, dir, day, call_sounds, in_call, Launch::empty())
+}
+
+/// [`app`] showing the shell of a fixture (its sign-in card keeps Tab inside it, where the toast is not).
+#[cfg(feature = "automation")]
+fn shell_app<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &Path,
+    day: Date,
+) -> (Entity<AppView>, &'a mut VisualTestContext) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/messages/links.json");
+    let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the fixture loads");
+    app_with(cx, dir, Some(day), true, false, Launch::fixture(loaded))
+}
+
+fn app_with<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &Path,
+    day: Option<Date>,
+    call_sounds: bool,
+    in_call: bool,
+    launch: Launch,
+) -> (Entity<AppView>, &'a mut VisualTestContext) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        dilla_desktop::screens::voice::keys::use_device(Prefs::app(dir), cx);
+        if let Some(day) = day {
+            cx.set_global(DateOverride {
+                date: Some(day),
+                from_env: false,
+            });
+        }
+        cx.set_global(TestInstance {
+            call_sounds_on: call_sounds,
+            in_call,
+        });
+    });
+    let (view, vcx) = cx.add_window_view(move |window, cx| AppView::new(launch, window, cx));
+    vcx.run_until_parked();
+    (view, vcx)
+}
+
+fn wid(vcx: &mut VisualTestContext) -> gpui::WindowId {
+    vcx.update(|window, _| window.window_handle().window_id())
+}
+
+fn activate(vcx: &mut VisualTestContext) {
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+}
+
+fn toast(vcx: &mut VisualTestContext) -> Option<String> {
+    let w = wid(vcx);
+    vcx.update(|_, cx| current_in(w, cx).map(|s| s.to_string()))
+}
+
+fn shown(vcx: &mut VisualTestContext) -> u64 {
+    vcx.update(|_, cx| shown_count(cx))
+}
+
+fn session_announced(vcx: &mut VisualTestContext) -> Vec<String> {
+    vcx.update(|_, cx| announced(cx))
+}
+
+fn file_announced(dir: &Path) -> Vec<String> {
+    SeasonalPrefs::announced(&Prefs::app(dir))
+}
+
+fn tick(view: &Entity<AppView>, vcx: &mut VisualTestContext, idle: Duration) {
+    view.update(vcx, |app, cx| app.presence_tick(Some(idle), cx));
+    vcx.run_until_parked();
+}
+
+fn mouse_move(vcx: &mut VisualTestContext) {
+    vcx.simulate_mouse_move(
+        gpui::point(gpui::px(40.0), gpui::px(40.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+}
+
+/// Opened on Christmas Eve with the instance running, the window's first activation shows the toast. In these tests
+/// it comes through hook 1, the window's activation (no client starts here, so hook 2, the client starting while the
+/// window is active, has nothing to fire on); opening a test window does not activate it by itself.
+#[gpui::test]
+fn the_first_activation_at_launch_is_seen(cx: &mut TestAppContext) {
+    let dir = root("first-activation");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    assert_eq!(toast(vcx), None, "not before the window is active");
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Info));
+    assert_eq!(
+        vcx.update(|_, cx| action_in(w, cx)).as_deref(),
+        Some("Turn off")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The record persists: a second launch on the same root, on the same day, shows nothing.
+#[gpui::test]
+fn two_launches_toast_once(cx: &mut TestAppContext, cx_b: &mut TestAppContext) {
+    let dir = root("two-launches");
+    {
+        let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+        activate(vcx);
+        assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    }
+    assert_eq!(
+        file_announced(&dir),
+        vec!["christmas:2027-12-24".to_owned()]
+    );
+    let (_view, vcx) = app(cx_b, &dir, Some(date(2027, 12, 24)), true, false);
+    activate(vcx);
+    mouse_move(vcx);
+    assert_eq!(toast(vcx), None);
+    assert_eq!(shown(vcx), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Active on the 23rd, idle over midnight: the date changing shows nothing (no timer of its own); the first presence
+/// poll that finds the person here shows the toast.
+#[gpui::test]
+fn idle_over_midnight_toasts_on_return(cx: &mut TestAppContext) {
+    let dir = root("idle-midnight");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 23)), true, false);
+    activate(vcx);
+    assert_eq!(shown(vcx), 0);
+    set_day(vcx, date(2027, 12, 24), false);
+    vcx.executor().advance_clock(Duration::from_secs(120));
+    vcx.run_until_parked();
+    assert_eq!(shown(vcx), 0, "nothing until the person is seen");
+    tick(&view, vcx, Duration::from_secs(10 * 60));
+    assert_eq!(shown(vcx), 0, "away ten minutes: not here");
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A call counts as here for presence, not for the toast: idle in a call over midnight shows nothing and records
+/// nothing.
+#[gpui::test]
+fn in_a_call_idle_over_midnight_shows_no_toast(cx: &mut TestAppContext) {
+    let dir = root("call-midnight");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 23)), true, true);
+    activate(vcx);
+    set_day(vcx, date(2027, 12, 24), false);
+    tick(&view, vcx, Duration::from_secs(10 * 60));
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Away for all of Christmas: nothing on the 27th, and New Year's toast on the 31st, never Christmas's.
+#[gpui::test]
+fn a_missed_window_is_never_toasted(cx: &mut TestAppContext) {
+    let dir = root("missed");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 23)), true, false);
+    activate(vcx);
+    set_day(vcx, date(2027, 12, 27), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    mouse_move(vcx);
+    assert_eq!(shown(vcx), 0);
+    set_day(vcx, date(2027, 12, 31), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("New Year sounds are on until 1 Jan.")
+    );
+    assert_eq!(shown(vcx), 1);
+    assert_eq!(
+        session_announced(vcx),
+        vec!["new-year:2027-12-31".to_owned()]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// April Fools' Day inside Easter: Easter's toast, April Fools', then Easter resuming is not new.
+#[gpui::test]
+fn easter_resuming_after_april_fools_does_not_toast(cx: &mut TestAppContext) {
+    let dir = root("easter-fools");
+    let (view, vcx) = app(cx, &dir, Some(date(2029, 3, 30)), true, false);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Easter sounds are on until 2 Apr.")
+    );
+    set_day(vcx, date(2029, 4, 1), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("April Fools’ sounds are on today.")
+    );
+    set_day(vcx, date(2029, 4, 2), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nobody hears of sounds they never get: switched off, or "Call sounds" off, nothing shows and nothing is recorded.
+#[gpui::test]
+fn no_toast_while_switched_off_or_call_sounds_off(
+    cx: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let dir = root("off");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    vcx.update(|_, cx| turn_off(cx)).expect("switched off");
+    activate(vcx);
+    mouse_move(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = root("call-sounds-off");
+    let (_view, vcx) = app(cx_b, &dir, Some(date(2027, 12, 24)), false, false);
+    activate(vcx);
+    mouse_move(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A test build has no date of its own: without an override nothing is due.
+#[gpui::test]
+fn no_toast_without_an_override_in_a_test_build(cx: &mut TestAppContext) {
+    let dir = root("no-override");
+    let (view, vcx) = app(cx, &dir, None, true, false);
+    activate(vcx);
+    mouse_move(vcx);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A device file that refuses writes: the toast shows once, the session keeps the record, so input a moment later
+/// shows nothing more; the file holds no record.
+#[gpui::test]
+fn refused_writes_still_toast_once_per_session(cx: &mut TestAppContext) {
+    let dir = root("refused-record");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    vcx.update(|_, cx| cx.set_global(RefuseWrites(true)));
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    mouse_move(vcx);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 1);
+    assert_eq!(
+        session_announced(vcx),
+        vec!["christmas:2027-12-24".to_owned()]
+    );
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Turn off does what the switch does, and says until when.
+#[gpui::test]
+fn turn_off_from_the_toast_switches_off_for_the_run(cx: &mut TestAppContext) {
+    let dir = root("turn-off");
+    let (_view, vcx) = app(cx, &dir, Some(date(2029, 3, 30)), true, false);
+    activate(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), Some(date(2029, 4, 2)));
+    assert_eq!(
+        SeasonalPrefs::off_through(&Prefs::app(&dir)).as_deref(),
+        Some("2029-04-02")
+    );
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Easter sounds are off until 3 Apr.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Success));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A refused switch write: the error toast, the switch still on, and the toast's record kept in the session.
+#[gpui::test]
+fn turn_off_failure_shows_the_error_toast(cx: &mut TestAppContext) {
+    let dir = root("turn-off-fails");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    activate(vcx);
+    vcx.update(|_, cx| cx.set_global(RefuseWrites(true)));
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Seasonal sounds could not be turned off. Try again in Voice & audio.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+    assert!(vcx.update(|_, cx| is_on(cx)), "the switch still reads on");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), None);
+    assert_eq!(
+        session_announced(vcx),
+        vec!["christmas:2027-12-24".to_owned()]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The toast takes no focus; Tab from the window's content (the shell) reaches Turn off.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_turn_off_button_is_reached_by_tab(cx: &mut TestAppContext) {
+    let dir = root("tab");
+    let (_view, vcx) = shell_app(cx, &dir, date(2027, 12, 24));
+    let before = vcx.update(|window, cx| window.focused(cx));
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    assert_eq!(vcx.update(|window, cx| window.focused(cx)), before);
+    let w = wid(vcx);
+    let button = vcx
+        .update(|_, cx| action_focus_in(w, cx))
+        .expect("the button's handle");
+    for _ in 0..40 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        if vcx.update(|window, _| button.is_focused(window)) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+    }
+    panic!("Tab never reached Turn off");
+}
+
+/// The toast adds nothing the lint finds, its button sits inside the status, and its sentence is read once.
+#[gpui::test]
+fn the_toast_a11y_is_lint_clean(cx: &mut TestAppContext) {
+    let dir = root("a11y");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    let lint_of = |vcx: &mut VisualTestContext| -> Vec<String> {
+        tree_now(vcx)
+            .lint()
+            .iter()
+            .map(|v| format!("{}: {}", v.rule, v.node))
+            .collect()
+    };
+    let before = lint_of(vcx);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let after = lint_of(vcx);
+    let new: Vec<_> = after.iter().filter(|v| !before.contains(v)).collect();
+    assert!(new.is_empty(), "{new:?}");
+    let tree = tree_now(vcx);
+    assert!(tree.has("Button", "Turn off"));
+    let spoken = tree
+        .nodes
+        .iter()
+        .filter(|n| n.name().is_some_and(|name| name.contains(CHRISTMAS)))
+        .count();
+    assert_eq!(spoken, 1, "the sentence is read once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The toast plays nothing (the fake speaker is `--features automation`'s).
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_toast_is_silent(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::voice_settings::sounds;
+    use dilla_desktop::screens::voice_settings::testing::FakeHost;
+    let dir = root("silent");
+    let host = FakeHost::new();
+    sounds::set_host(Arc::new(host.clone()));
+    sounds::set_output_device(None);
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let mut loud = 0;
+    for _ in 0..30 {
+        loud += host.pull(480).iter().filter(|s| **s != 0).count();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(loud, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Showing the toast moves no focus, and its button is not focused.
+#[gpui::test]
+fn the_toast_never_takes_focus(cx: &mut TestAppContext) {
+    let dir = root("focus");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 23)), true, false);
+    activate(vcx);
+    let before = vcx.update(|window, cx| window.focused(cx));
+    set_day(vcx, date(2027, 12, 31), false);
+    mouse_move(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("New Year sounds are on until 1 Jan.")
+    );
+    assert_eq!(vcx.update(|window, cx| window.focused(cx)), before);
+    let w = wid(vcx);
+    let button = vcx
+        .update(|_, cx| action_focus_in(w, cx))
+        .expect("a handle");
+    assert!(!vcx.update(|window, _| button.is_focused(window)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The toast shows in the window the person is in, not in another window of the app.
+#[gpui::test]
+fn the_toast_names_its_window(cx: &mut TestAppContext) {
+    let dir = root("names-window");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    let other = vcx
+        .cx
+        .add_window(|window, cx| AppView::new(Launch::empty(), window, cx));
+    let other_id = other.window_id();
+    vcx.run_until_parked();
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    assert_eq!(vcx.update(|_, cx| current_in(other_id, cx)), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A presence poll in a window that is not the active one does nothing.
+#[gpui::test]
+fn a_poll_in_an_inactive_window_does_nothing(cx: &mut TestAppContext) {
+    let dir = root("inactive-poll");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 23)), true, false);
+    activate(vcx);
+    vcx.deactivate_window();
+    set_day(vcx, date(2027, 12, 24), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
