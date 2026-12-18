@@ -943,7 +943,7 @@ impl BotPage {
         let no_channel = channels.is_empty();
         let n = hooks.as_ref().map_or(0, Vec::len) + 1;
         let mut head =
-            SettingsRow::new("bot-webhooks", t("bot.webhooks.title")).icon(IconName::Link);
+            SettingsRow::new("bot-webhooks", t("bot.webhooks.title")).icon(IconName::Link).position(GroupPosition::Only);
         if no_channel {
             head = head.hint(t("bot.webhooks.needsChannel"));
         } else if hooks.as_ref().is_some_and(Vec::is_empty) {

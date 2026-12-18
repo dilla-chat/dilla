@@ -295,7 +295,7 @@ pub fn render(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
                 }),
-        )),
+        )).position(GroupPosition::Only),
     ));
     section.into_div().into_any_element()
 }

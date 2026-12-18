@@ -213,7 +213,14 @@ impl RenderOnce for Select {
             .border_1()
             .border_color(edge)
             .hover(|s| s.border_color(color::FG_3))
-            .focus_visible(|s| s.border_color(color::ACCENT))
+            .map(|f| {
+                if fixed.is_some() {
+                    // The 2px accent ring on every settings control (`metrics::focus_ring`).
+                    f.focus_visible(|s| s.shadow(focus_ring()))
+                } else {
+                    f.focus_visible(|s| s.border_color(color::ACCENT))
+                }
+            })
             // The native `<select>`'s value is an inner block with 4px of its own start padding (`line-height: normal`, the
             // font's rounded ascent and descent: 17px at 12.5px), so it sits 4px further in and a pixel lower than a line at
             // the root's leading would.
@@ -391,11 +398,6 @@ trait WhenBg: Styled + Sized {
     }
 }
 impl<T: Styled + Sized> WhenBg for T {}
-
-#[allow(dead_code)]
-fn _ring() -> Vec<gpui::BoxShadow> {
-    focus_ring()
-}
 
 #[cfg(test)]
 mod tests {

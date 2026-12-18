@@ -267,7 +267,7 @@ pub fn link_previews_row(ctx: &SlotCx) -> Option<AnyElement> {
                                 cx.refresh_windows();
                             }),
                         ),
-                ),
+                ).position(GroupPosition::Only),
             )
             .into_any_element(),
     )

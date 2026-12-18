@@ -394,22 +394,32 @@ impl RenderOnce for SettingsRow {
                 hint_lh,
                 shown_color,
             ));
+        } else if let Some(hint) = shown.as_ref().filter(|_| !legacy) {
+            // The redesign's hint wraps where the column lays out, never wider than 460, so it cannot run under a
+            // control that has squeezed the column.
+            text_col = text_col.child(
+                div()
+                    .mt(settings::HINT_GAP)
+                    .w_full()
+                    .max_w(px(self.hint_width.unwrap_or(f32::from(settings::HINT_MAX))))
+                    .debug_selector({
+                        let selector = format!("settings-row-{}-hint", self.id);
+                        move || selector.clone()
+                    })
+                    .child(crate::text::flow_paragraph(
+                        hint.clone(),
+                        hint_size,
+                        hint_lh,
+                        shown_color,
+                    )),
+            );
         } else if let Some(hint) = &shown {
-            let measure = self.hint_width.unwrap_or(if legacy {
-                hint_width()
-            } else {
-                f32::from(settings::HINT_MAX)
-            });
+            let measure = self.hint_width.unwrap_or_else(hint_width);
             let lines = paragraph(hint, hint_size, hint_lh, shown_color, measure);
             // Each line at its own fractional top (15.390625 apart), as the web lays them out: GPUI's device-pixel line
             // boxes (15.5) would put the third line a pixel low.
             let block = lines.len() as f32 * hint_lh;
-            let gap = if legacy {
-                0.0
-            } else {
-                f32::from(settings::HINT_GAP)
-            };
-            text_h += gap + block;
+            text_h += block;
             let hint_box = div()
                 .relative()
                 .w_full()
@@ -425,11 +435,11 @@ impl RenderOnce for SettingsRow {
                         .enumerate()
                         .map(|(k, l)| l.exact(0.0, k as f32 * hint_lh)),
                 );
-            text_col = text_col.child(div().mt(px(gap)).child(hint_box));
+            text_col = text_col.child(hint_box);
         }
         // The text sizes the row (its fractional line boxes, on Chromium's layout unit; the layout snap puts the row's
         // edges where the web paints them).
-        if !flow || shown.is_none() {
+        if legacy && (!flow || shown.is_none()) {
             text_col = text_col.h(px(text_h));
         }
 
@@ -671,19 +681,46 @@ impl RenderOnce for SettingsRow {
             row = row.child(leading.draw());
         }
         if stacked {
-            return row.child(text_col).child(control).child(menus);
+            // The status sits on the label line, at the right; the control is full width under them.
+            let head = div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(settings::TEXT_GAP)
+                .w_full()
+                .child(text_col.flex_1())
+                .children(slot);
+            return row.child(head).child(control).child(menus);
         }
         if action_only {
-            return row
-                .child(
+            let mut row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(settings::SAVED_GAP)
+                    .children(slot)
+                    .child(control),
+            );
+            // The row has no text of its own, but a failure or a reason is still said, beside the button.
+            if let Some(message) = failed.clone().or_else(|| self.reason.clone()) {
+                row = row.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(settings::SAVED_GAP)
-                        .children(slot)
-                        .child(control),
-                )
-                .child(menus);
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(settings::HINT_MAX)
+                        .debug_selector({
+                            let selector = format!("settings-row-{}-hint", self.id);
+                            move || selector.clone()
+                        })
+                        .child(crate::text::flow_paragraph(
+                            message,
+                            hint_size,
+                            hint_lh,
+                            shown_color,
+                        )),
+                );
+            }
+            return row.child(menus);
         }
         let right = div()
             .flex()

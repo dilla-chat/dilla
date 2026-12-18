@@ -234,7 +234,7 @@ pub fn global_switch(cx: &App) -> SettingsRow {
             // A switch that is on can always be turned off (review M1).
             .disabled(matches!(support, Some(Err(_))) && !global_keys::on(cx))
             .on_change(|on, _, cx| global_keys::set_enabled(on, cx)),
-        )
+        ).position(GroupPosition::Only)
 }
 
 /// The section's state: which voice row listens, why the last chord was refused, the Change buttons' focus, and push to

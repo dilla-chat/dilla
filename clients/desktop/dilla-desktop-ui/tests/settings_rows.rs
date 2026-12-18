@@ -803,3 +803,96 @@ fn every_settings_control_has_the_focus_ring(cx: &mut TestAppContext) {
     }
     assert_eq!(stops, 5, "five controls, five tab stops");
 }
+
+// Fix round 1 ----------------------------------------------------------------------------------------------------------
+
+#[gpui::test]
+fn a_long_hint_stays_20_left_of_a_wide_control(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        SettingsRow::new("r", "Name")
+            .hint(
+                "A long hint that runs on and on so that it must wrap well before the control. "
+                    .repeat(4),
+            )
+            .child(block("c", 220.0, 34.0))
+            .menu(
+                "Name",
+                vec![MenuItem::new("a", "A")],
+                Some("Actions for Name"),
+                |_, _, _| {},
+            )
+            .into_any_element()
+    });
+    let (hint, c) = (at(vcx, "settings-row-r-hint"), at(vcx, "c"));
+    assert!(
+        f(hint.right()) <= f(c.left()) - 20.0 + 0.5,
+        "{hint:?} {c:?}"
+    );
+    assert!(f(hint.size.width) <= 460.0);
+    let text = at(vcx, "settings-row-r-text");
+    assert!(
+        f(text.bottom()) >= f(hint.bottom()),
+        "the column holds its hint: {text:?} {hint:?}"
+    );
+}
+
+#[gpui::test]
+fn stacked_row_shows_its_failure_and_try_again(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        SettingsRow::new("r", "Description")
+            .layout(Layout::Stacked)
+            .status(RowStatus::Failed {
+                message: "Couldn’t save that.".into(),
+                retry_label: "Try again".into(),
+                on_retry: Rc::new(|_, _| {}),
+            })
+            .child(block("field", 200.0, 38.0))
+            .into_any_element()
+    });
+    let (nodes, _) = tree(vcx);
+    assert!(named(&nodes, "Button", "Try again").is_some());
+    assert!(
+        vcx.debug_bounds("settings-row-r-hint").is_some(),
+        "the failure text is drawn"
+    );
+    let (row, field) = (at(vcx, "settings-row-r"), at(vcx, "field"));
+    assert!(f(field.bottom()) <= f(row.bottom()));
+}
+
+#[gpui::test]
+fn stacked_row_shows_and_says_saved(cx: &mut TestAppContext) {
+    let since = Instant::now();
+    let vcx = open(cx, move |_, _| {
+        SettingsRow::new("r", "Description")
+            .layout(Layout::Stacked)
+            .status(RowStatus::Saved {
+                since,
+                label: "Saved".into(),
+            })
+            .child(block("field", 200.0, 38.0))
+            .into_any_element()
+    });
+    assert!(vcx.debug_bounds("settings-saved-r-saved").is_some());
+    vcx.update(|window, cx| {
+        assert_eq!(last_announcement(window, cx).as_deref(), Some("Saved"));
+    });
+}
+
+#[gpui::test]
+fn action_only_row_shows_its_failure(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        SettingsRow::new("r", "Sign out")
+            .layout(Layout::ActionOnly)
+            .status(RowStatus::Failed {
+                message: "Couldn’t sign out.".into(),
+                retry_label: "Try again".into(),
+                on_retry: Rc::new(|_, _| {}),
+            })
+            .child(block("b", 100.0, 30.0))
+            .into_any_element()
+    });
+    assert!(
+        vcx.debug_bounds("settings-row-r-hint").is_some(),
+        "the failure text is drawn"
+    );
+}

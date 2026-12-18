@@ -23,7 +23,7 @@ use gpui::Pixels;
 
 use crate::screens::channel_list::css as head;
 use dilla_desktop_ui::components::row::Person;
-use dilla_desktop_ui::components::settings::row::SettingsRow;
+use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use gpui::{ParentElement, Styled, div};
 
@@ -316,7 +316,7 @@ pub fn opt_in_details(dm: ChannelId, on: bool, client: Option<Rc<Client>>) -> An
                             drop(client.dms().set_history_opt_in(dm, on));
                         }
                     }),
-            ),
+            ).position(GroupPosition::Only),
     )
     .into_any_element()
 }

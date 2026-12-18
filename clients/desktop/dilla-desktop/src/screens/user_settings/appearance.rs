@@ -87,7 +87,7 @@ impl UserSettings {
                 "appearance-theme",
                 &[("signal", t("appearance.theme.signal"))],
                 "signal",
-            ));
+            )).position(GroupPosition::Only);
         let density_row = SettingsRow::new("appearance-density-row", t("workspace.density"))
             .icon(IconName::LayoutGrid)
             .child(
@@ -107,7 +107,7 @@ impl UserSettings {
                         this.update(cx, |s, cx| s.set_density(&v, window, cx));
                     }
                 }),
-            );
+            ).position(GroupPosition::Only);
         let motion_row = SettingsRow::new("appearance-motion-row", t("workspace.motion"))
             .icon(IconName::Activity)
             .child(
@@ -128,7 +128,7 @@ impl UserSettings {
                         this.update(cx, |s, cx| s.set_motion(&v, cx));
                     }
                 }),
-            );
+            ).position(GroupPosition::Only);
 
         // The three rows touch (`.d-settings-row + .d-settings-row`): one group, its edges shared.
         let rows = div()
