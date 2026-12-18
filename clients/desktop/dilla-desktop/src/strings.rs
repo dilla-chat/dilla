@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2902] = [
+pub static STRINGS: [(&str, &str); 2903] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1967,6 +1967,7 @@ pub static STRINGS: [(&str, &str); 2902] = [
     ("settingsRedesign.channels.editNamed", "Edit {name}"),
     ("settingsRedesign.channels.intro", "Categories and channels, in the order people see them. Moves apply at once."),
     ("settingsRedesign.channels.upNamed", "Move {name} up"),
+    ("settingsRedesign.channels.viewSetByAccess", "Set by Who can access above."),
     ("settingsRedesign.danger.delete", "Delete server"),
     ("settingsRedesign.danger.deleteHint", "Every channel, message and file is removed for everyone. This cannot be undone."),
     ("settingsRedesign.danger.group", "Danger zone"),

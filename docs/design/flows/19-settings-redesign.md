@@ -191,6 +191,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.channels.downNamed='Move {name} down'`
 - `settingsRedesign.channels.editNamed='Edit {name}'`
 - `settingsRedesign.channels.deleteNamed='Delete {name}'`
+- `settingsRedesign.channels.viewSetByAccess='Set by Who can access above.'` (the View channel cells' description while an access change is pending)
 - `settingsRedesign.emojiGifs.intro='Custom emoji for this server, and GIF search in its channels.'`
 - `settingsRedesign.emojiGifs.group.emoji='Custom emoji'`
 - `settingsRedesign.emojiGifs.group.gifs='GIFs'`

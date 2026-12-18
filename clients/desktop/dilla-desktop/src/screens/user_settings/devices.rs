@@ -5,9 +5,7 @@
 //! stored, and a nameless one "Unnamed device" (never a guess). The device's own id is on every row (a label is the server's to
 //! change): "Active now · d3f9a1" for this device (its "This device" tag says which), "Active 2 days ago · 8b20ce" for another.
 
-use dilla_client::features::devices::{
-    DEVICE_NAME_MAX, device_label, order_devices, own_platform_tag,
-};
+use dilla_client::features::devices::{DEVICE_NAME_MAX, device_label, order_devices};
 use dilla_client::state::profile::DeviceEntry;
 
 use crate::strings::{t, tf};
@@ -129,11 +127,6 @@ pub fn can_rename(d: &DeviceEntry) -> bool {
 /// The rows in display order.
 pub fn ordered(devices: &[DeviceEntry]) -> Vec<DeviceEntry> {
     order_devices(devices)
-}
-
-/// This device's tag: "Desktop · Linux"; none in a browser (a drawn fixture's, `browser`), as the web shows none there.
-pub fn own_tag(browser: Option<&str>) -> Option<String> {
-    browser.is_none().then(own_platform_tag)
 }
 
 /// The text a rename dialog starts on: the current name; this device without one, the suggestion.
@@ -320,15 +313,13 @@ mod tests {
         assert_eq!(title_of(&d, None), "Laptop");
         let own = device(2, true, 1, None, true);
         assert!(title_of(&own, None).starts_with("Dilla on "));
-        assert!(own_tag(None).is_some());
     }
 
-    /// A drawn fixture's own device is the shooter's browser: named from it, with no platform tag (the web's row).
+    /// A drawn fixture's own device is the shooter's browser: named from it.
     #[test]
     fn a_fixture_s_own_device_is_the_shooter_s_browser() {
         let own = device(2, true, 1, None, true);
         assert!(title_of(&own, Some("Chrome")).starts_with("Chrome on "));
-        assert_eq!(own_tag(Some("Chrome")), None);
     }
 
     /// Devices.tsx: this device signs out, every other live device is removed (with the key when the signed list names it),

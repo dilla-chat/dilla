@@ -2,7 +2,7 @@
 //! `s_devices` prototype).
 //!
 //! The row sits in a card (the card draws the hairlines between rows): 58px at least, 13px 16px of padding, the name
-//! (12.5/600) with its tags (neutral for where it runs, accent for "This device") over the meta line (11.5/17 `--fg-2`,
+//! (12.5/600) with its "This device" tag (accent) over the meta line (11.5/17 `--fg-2`,
 //! "Active now · d3f9a1"), and 20px from the text the controls, 8px apart: the ghost **Rename** (named "Rename {name}", so a
 //! screen reader knows which device it renames) and the row's action (Sign out or Remove, red-bordered: README §7.8).
 //!
@@ -22,8 +22,8 @@ use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem, opens_cont
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::tag::{SettingsTag, TagTone};
 use dilla_desktop_ui::metrics::focus_ring;
-use dilla_desktop_ui::text::{flow_paragraph, line, line_height, root_line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
+use dilla_desktop_ui::text::{flow_paragraph, line, line_height};
+use dilla_desktop_ui::tokens::{color, font, settings, text};
 
 /// The gap between the text and the controls when they wrap under it (as `SettingsRow`'s 10px).
 const WRAP_GAP: f32 = 10.0;
@@ -59,7 +59,6 @@ pub struct DeviceRow {
     id: ElementId,
     name: SharedString,
     own_label: Option<SharedString>,
-    platform_label: Option<SharedString>,
     state: Option<SharedString>,
     seen: Option<SharedString>,
     rename: Option<Rename>,
@@ -75,7 +74,6 @@ impl DeviceRow {
             id: id.into(),
             name: name.into(),
             own_label: None,
-            platform_label: None,
             state: None,
             seen: None,
             rename: None,
@@ -88,12 +86,6 @@ impl DeviceRow {
     /// The "This device" tag of this device's row.
     pub fn own_label(mut self, label: impl Into<SharedString>) -> Self {
         self.own_label = Some(label.into());
-        self
-    }
-
-    /// Where the device runs ("Desktop · Linux"): informational, never a trust signal.
-    pub fn platform_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.platform_label = Some(label.into());
         self
     }
 
@@ -173,40 +165,6 @@ struct Memory {
     focus: gpui::FocusHandle,
 }
 
-/// A ghost settings-row button (30px, 0 12px, 11.5 `--fg-strong`, hover `--surface-hi`) whose accessible name says more
-/// than its text: `Button` names itself by its text only.
-fn named_ghost(id: ElementId, rename: Rename) -> impl IntoElement {
-    let press = rename.on_press;
-    div()
-        .id(id)
-        .a11y(Role::Button, rename.name)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(settings::BUTTON)
-        .px(settings::BUTTON_PAD_X)
-        .rounded(radius::MD)
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .font_family(font::MONO)
-        .text_size(text::BTN)
-        .font_weight(font::WEIGHT_BTN)
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(|s| s.bg(color::SURFACE_HI))
-        .focus_visible(|s| s.shadow(focus_ring()))
-        .on_click(move |e, window, cx| press(e, window, cx))
-        .child(
-            line(
-                rename.label,
-                text::BTN,
-                root_line_height(text::BTN),
-                color::FG_STRONG,
-            )
-            .weight(font::WEIGHT_BTN),
-        )
-}
-
 impl RenderOnce for DeviceRow {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "row"), cx, |_, cx| Memory {
@@ -243,13 +201,6 @@ impl RenderOnce for DeviceRow {
                 )
                 .weight(font::WEIGHT_LABEL),
             );
-        if let Some(label) = &self.platform_label {
-            head = head.child(SettingsTag::new(
-                (self.id.clone(), "platform"),
-                label.clone(),
-                TagTone::Neutral,
-            ));
-        }
         if let Some(label) = &self.own_label {
             head = head.child(SettingsTag::new(
                 (self.id.clone(), "own"),
@@ -300,7 +251,15 @@ impl RenderOnce for DeviceRow {
             .justify_end()
             .gap(settings::CONTROL_GAP);
         if let Some(rename) = self.rename.take() {
-            actions = actions.child(named_ghost((self.id.clone(), "rename").into(), rename));
+            // The shared ghost row button; its accessible name says which device ("Rename Ulmtop").
+            let press = rename.on_press;
+            actions = actions.child(
+                Button::new((self.id.clone(), "rename"), rename.label)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::SettingsRow)
+                    .a11y_name(rename.name)
+                    .on_click(move |e, window, cx| press(e, window, cx)),
+            );
         }
         if let Some(action) = &self.action {
             let press = action.on_press.clone();
