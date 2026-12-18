@@ -166,7 +166,8 @@ fn ptt_is_read_only_here_and_button_opens_voice_at_the_row(cx: &mut TestAppConte
     );
     let pending =
         cx.update(|window, cx| settings_reveal::pending(window.window_handle().window_id(), cx));
-    assert_eq!(pending, Some(PTT_ANCHOR), "the row is asked for");
+    // Without a client the Voice section is not in push-to-talk mode: its key row is not drawn, so none is asked for.
+    assert_eq!(pending, None, "no row is asked for outside push to talk");
 }
 
 /// An unsaved draft in the open section holds the button: it asks first, and Keep editing stays.

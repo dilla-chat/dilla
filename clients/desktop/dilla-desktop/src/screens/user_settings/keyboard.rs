@@ -144,7 +144,14 @@ pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
 pub fn refusal_text(refusal: Refusal) -> String {
     match refusal {
         Refusal::TypesText => t("settings.voice.pttRefused").to_owned(),
-        Refusal::UsedBy(action) => tf("signalSettings.keyboard.usedBy", &[("action", t(action))]),
+        Refusal::UsedBy(action) => {
+            // A shortcut of the table is named as its row is ("Open search"); a binding elsewhere by its own name.
+            let name = SHORTCUTS
+                .iter()
+                .find(|s| s.action == action)
+                .map_or(action, |s| s.label);
+            tf("signalSettings.keyboard.usedBy", &[("action", t(name))])
+        }
     }
 }
 
@@ -252,9 +259,18 @@ pub fn global_switch(cx: &App) -> SettingsRow {
 
 /// "Voice & audio": that section through the host's guard (a draft asks first), then its "Push to talk key" row. Without a
 /// host in this window, the app's own route.
-fn open_voice(window: &mut Window, cx: &mut App) {
+///
+/// The "Push to talk key" row is drawn only in push-to-talk mode, and the Input mode row has no reveal anchor, so in another
+/// mode the section just opens ([`reveal_anchor`]).
+fn open_voice(ptt_mode: bool, window: &mut Window, cx: &mut App) {
+    let anchor = reveal_anchor(ptt_mode);
+    let reveal = move |window: &Window, cx: &mut App| {
+        if let Some(anchor) = anchor {
+            settings_reveal::request(window.window_handle(), anchor, cx);
+        }
+    };
     if crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx) {
-        settings_reveal::request(window.window_handle(), PTT_ANCHOR, cx);
+        reveal(window, cx);
         return;
     }
     if let Some(Some(app)) = window.root::<crate::app::AppView>() {
@@ -265,8 +281,13 @@ fn open_voice(window: &mut Window, cx: &mut App) {
                 cx,
             );
         });
-        settings_reveal::request(window.window_handle(), PTT_ANCHOR, cx);
+        reveal(window, cx);
     }
+}
+
+/// The row of Voice & audio the button asks for: the push-to-talk key when that row is drawn, else none.
+pub fn reveal_anchor(ptt_mode: bool) -> Option<&'static str> {
+    ptt_mode.then_some(PTT_ANCHOR)
 }
 
 /// The status key of a voice row.
@@ -571,6 +592,9 @@ impl Render for KeyboardSection {
         let apple = is_apple();
         let wid = window.window_handle().window_id();
         let keys = self.keys(cx);
+        let ptt_mode = self.client.as_ref().is_some_and(|c| {
+            c.voice_prefs().values().mode == dilla_client::features::voice_prefs::InputMode::Ptt
+        });
 
         // ---- Voice keys
         let mut voice = Vec::new();
@@ -588,12 +612,15 @@ impl Render for KeyboardSection {
                 })
             } else if let Some(key) = &dropped {
                 Some(tf("signalSettings.keyboard.dropped", &[("key", key)]))
-            } else if registration.is_some() {
-                registration
             } else if action == VoiceAction::PushToTalk {
-                Some(t("settingsRedesign.keyboard.pttHint").to_owned())
+                // Where its release delay is set, then what became of the shortcut in other apps.
+                let hint = t("settingsRedesign.keyboard.pttHint");
+                Some(match registration {
+                    Some(note) => format!("{hint}. {note}"),
+                    None => hint.to_owned(),
+                })
             } else {
-                None
+                registration
             };
             let mut settings_row = SettingsRow::new(id, row.action)
                 .status(settings_status::status(wid, (SECTION, id.into()), cx));
@@ -612,7 +639,7 @@ impl Render for KeyboardSection {
                             t("settingsRedesign.keyboard.openVoice"),
                         )
                         .size(ButtonSize::SettingsRow)
-                        .on_click(|_, window, cx| open_voice(window, cx)),
+                        .on_click(move |_, window, cx| open_voice(ptt_mode, window, cx)),
                     )
                     .into_any_element()
             } else {
@@ -692,6 +719,17 @@ pub fn view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The button asks for the push-to-talk key row only where that row is drawn; a refusal names the row as drawn.
+    #[test]
+    fn the_button_reveals_the_ptt_row_only_in_ptt_mode_and_refusals_use_row_names() {
+        assert_eq!(reveal_anchor(true), Some(PTT_ANCHOR));
+        assert_eq!(reveal_anchor(false), None);
+        assert_eq!(
+            refusal_text(Refusal::UsedBy("signalSettings.keyboard.search")),
+            "Already used for Open search"
+        );
+    }
 
     #[test]
     fn a_chord_is_one_keycap_per_key() {
@@ -840,8 +878,8 @@ mod tests {
     #[test]
     fn a_refusal_names_its_reason() {
         assert_eq!(
-            refusal_text(Refusal::UsedBy("signalSettings.keyboard.search")),
-            "Already used for Search"
+            refusal_text(Refusal::UsedBy("signalSettings.keyboard.mute")),
+            "Already used for Mute"
         );
         assert_eq!(
             refusal_text(Refusal::TypesText),

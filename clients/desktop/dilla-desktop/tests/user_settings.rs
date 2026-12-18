@@ -451,6 +451,11 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             };
             let keystroke = match s.voice {
                 Some(action) => keys.get(action).unwrap().to_owned(),
+                None if s.action == "settingsRedesign.keyboard.openSettings"
+                    && cfg!(target_os = "macos") =>
+                {
+                    "cmd-,".to_owned()
+                }
                 None => s.keystroke.to_owned(),
             };
             let keystroke: &'static str = Box::leak(keystroke.into_boxed_str());
@@ -504,7 +509,14 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
         })
     }
     for s in SHORTCUTS {
-        let want = action_of(s.keystroke, cx);
+        // Open settings is one chord per OS (the shell binds Cmd+, on macOS, Ctrl+, elsewhere): this platform's own.
+        let own =
+            if s.action == "settingsRedesign.keyboard.openSettings" && cfg!(target_os = "macos") {
+                "cmd-,"
+            } else {
+                s.keystroke
+            };
+        let want = action_of(own, cx);
         if want.is_empty() {
             // Escape: the dialogs' own key listeners (see the test above).
             continue;
