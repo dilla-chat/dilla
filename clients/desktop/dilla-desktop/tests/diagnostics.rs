@@ -36,10 +36,6 @@ fn fixture_path(name: &str) -> PathBuf {
 const NEEDS_HOST: &str = "the diagnostics/section fixture loads in the settings host";
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
 #[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section() {
     assert_screen(&fixture_path("diagnostics/section"))
@@ -47,10 +43,6 @@ fn parity_diagnostics_section() {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
 #[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_diagnostics_section_b() {
     assert_screen(&fixture_path("diagnostics/section-b"))
@@ -59,7 +51,8 @@ fn parity_diagnostics_section_b() {
 
 // ---- Keyboard (S6) ----------------------------------------------------------------------------------------------
 
-/// Tab through the section: the only stop is Copy codes (the facts are rows, not controls), and Enter on it is a press.
+/// Tab through the page until Copy codes: the search box and the nav come first, then the section's only stop (the facts are
+/// rows, not controls).
 /// The area has no shortcut of its own (settings/Keyboard.tsx lists none for Diagnostics).
 #[test]
 fn keyboard_diagnostics_focus_order() {
