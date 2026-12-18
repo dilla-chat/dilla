@@ -34,6 +34,9 @@ pub mod autostart;
 pub mod badge;
 /// System-wide mute, deafen and push to talk (desktop polish 1, #161): observed, never grabbed.
 pub mod global_keys;
+/// Dilla's menu exported over `com.canonical.dbusmenu` for KDE's Global Menu (Linux only).
+#[cfg(target_os = "linux")]
+pub mod global_menu;
 /// How long since the last input anywhere on the computer, for presence (alpha.30 Task 20).
 pub mod idle;
 pub mod links;
