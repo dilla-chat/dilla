@@ -17,7 +17,7 @@
 # Every wait has a deadline; on exit the script kills what it started, and the workflow's cleanup step does too.
 #
 # Expected values come from the app's sources: the manager window's words from screens/instances/copy.rs, the tray and
-# autostart rows from native/{tray,autostart}.rs, the update row from strings.rs, the app menu from native/menus.rs
+# instances row from native/tray.rs, the start-at-login and update rows from strings.rs, the app menu from native/menus.rs
 # (`mac_app_items`, the standard macOS app menu Jonas approved on 2026-11-16).
 set -uo pipefail
 
@@ -360,7 +360,8 @@ agent_off() { [ ! -e "$AGENT" ]; }
 # the app menu (which mirrors the tray's rows), and the agent is gone.
 check_autostart() {
   local label
-  label=$(rust_const "$SRC/native/autostart.rs" START_AT_LOGIN)
+  label=$(string_key settingsRedesign.about.startAtLogin)
+  [ -n "$label" ] || { fail Autostart 'the start-at-login row is not in strings.rs'; return; }
   agent_off || { fail Autostart "$AGENT exists before the toggle"; return; }
   if ! tray_click "$label"; then
     fail Autostart "the tray's '$label' could not be clicked; trying the app menu"
@@ -386,11 +387,12 @@ check_autostart() {
 check_tray() {
   local instances autostart check checking retry got
   instances=$(rust_const "$SRC/native/tray.rs" YOUR_INSTANCES)
-  autostart=$(rust_const "$SRC/native/autostart.rs" START_AT_LOGIN)
+  autostart=$(string_key settingsRedesign.about.startAtLogin)
   check=$(string_key desktop.update.check)
   checking=$(string_key desktop.update.checking)
   retry=$(string_key desktop.update.retry)
-  [ -n "$check" ] && [ -n "$checking" ] && [ -n "$retry" ] || { fail Tray 'the update rows are not in strings.rs'; return; }
+  [ -n "$autostart" ] && [ -n "$check" ] && [ -n "$checking" ] && [ -n "$retry" ] \
+    || { fail Tray 'the start-at-login or update rows are not in strings.rs'; return; }
   tray_open || fail Tray 'a click on the status item opened no menu'
   menu_rows "$TRAY_MENU" > "$OUT/menu-tray.txt" || fail Tray 'the status item has no readable menu'
   se 10 'key code 53' >/dev/null
