@@ -3,7 +3,7 @@
 //!
 //! A device is titled by what the client knows ("Desktop on Linux"), never by an opaque id. Any other device shows the label it
 //! stored, and a nameless one "Unnamed device" (never a guess). The device's own id is on every row (a label is the server's to
-//! change): "active now · d3f9a1" for this device (its "This device" tag says which), "active 2 days ago · 8b20ce" for another.
+//! change): "Active now · d3f9a1" for this device (its "This device" tag says which), "Active 2 days ago · 8b20ce" for another.
 
 use dilla_client::features::devices::{
     DEVICE_NAME_MAX, device_label, order_devices, own_platform_tag,
@@ -83,11 +83,12 @@ pub fn meta_of(d: &DeviceEntry, now: u64) -> Meta {
         None
     };
     let id6 = short_id(d, 6);
+    // The settings redesign: sentence case ("Active now · d3f9a1"); this device's "This device" is its tag and group.
     let seen = if d.own {
-        tf("devices.subOwn", &[("id", &id6)])
+        tf("settingsRedesign.devices.meta", &[("id", &id6)])
     } else if d.last_seen > 0 {
         tf(
-            "devices.subOther",
+            "settingsRedesign.devices.metaSince",
             &[("when", &time_ago(d.last_seen, now)), ("id", &id6)],
         )
     } else {
@@ -120,7 +121,7 @@ pub fn action_of(d: &DeviceEntry) -> Option<RowAction> {
     }
 }
 
-/// Rename is in a live row's context menu.
+/// Rename is a live row's visible button and in its context menu.
 pub fn can_rename(d: &DeviceEntry) -> bool {
     d.revoked_at.is_none()
 }
@@ -295,9 +296,9 @@ mod tests {
         let own = device(0xd3, true, 5, None, true);
         let other = device(0x8b, false, 1_000_000_000 - 2 * 86_400, None, true);
         let m = meta_of(&own, 1_000_000_000);
-        assert_eq!(m.seen, "active now · d3d3d3");
+        assert_eq!(m.seen, "Active now · d3d3d3");
         let m = meta_of(&other, 1_000_000_000);
-        assert_eq!(m.seen, "active 2 days ago · 8b8b8b");
+        assert_eq!(m.seen, "Active 2 days ago · 8b8b8b");
         assert_eq!(m.state, None);
         let never = device(0x11, false, 0, None, true);
         assert_eq!(meta_of(&never, 5).seen, "111111");

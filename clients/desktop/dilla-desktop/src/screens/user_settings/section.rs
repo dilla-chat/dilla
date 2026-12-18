@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use zeroize::Zeroizing;
@@ -21,9 +21,9 @@ use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
-use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP};
-use dilla_desktop_ui::components::settings::row::GroupPosition;
+use dilla_desktop_ui::components::settings::frame::FIELD_AIR;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::text::{flow_paragraph, line};
@@ -113,12 +113,17 @@ pub struct UserSettings {
     _subscriptions: Vec<Subscription>,
 }
 
-/// What the Profile and Appearance sections ask of the client: a Profile save, the density, the motion choice.
+/// What the Profile, Appearance and Devices & sync sections ask of the client: a Profile save, the density, the motion
+/// choice, a device's name (`Devices::rename`), a sync pass (`Sync::sync_now`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileCall {
     Update(ProfilePatch),
     Density(DensitySetting),
     Motion(MotionSetting),
+    /// `client.devices().rename(id, label)`: `None` clears the name.
+    RenameDevice(DeviceId, Option<String>),
+    /// `client.sync().sync_now()`, which answers nothing: its reply is `Ok` at once.
+    SyncNow,
 }
 
 /// The client's answer to a [`ProfileCall`].
@@ -330,11 +335,21 @@ impl UserSettings {
             return Some(rx);
         }
         let _ = cx;
-        let profile = self.ctx.client.as_ref()?.profile();
+        let client = self.ctx.client.as_ref()?;
+        let profile = client.profile();
         Some(match call {
             ProfileCall::Update(patch) => profile.update(patch),
             ProfileCall::Density(d) => profile.set_density(d),
             ProfileCall::Motion(m) => profile.set_reduce_motion(m),
+            ProfileCall::RenameDevice(id, label) => {
+                dilla_client::waited(|| client.devices().rename(id, label))
+            }
+            ProfileCall::SyncNow => {
+                client.sync().sync_now();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = tx.send(Ok(()));
+                rx
+            }
         })
     }
 
@@ -663,12 +678,12 @@ impl UserSettings {
                 return;
             }
         };
-        let Some(client) = self.ctx.client.clone() else {
+        // `client.devices().rename(id, label)` (or, in a test window, its record); nothing without a client.
+        let Some(rx) = self.call(ProfileCall::RenameDevice(id, label), cx) else {
             return;
         };
         self.rename_busy = true;
         self.rename_error = None;
-        let rx = dilla_client::waited(|| client.devices().rename(id, label));
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -709,88 +724,133 @@ impl UserSettings {
         rows
     }
 
+    /// One device's row: its name and tags, the meta line, the visible Rename (named by the device), its action (Sign out
+    /// for this device, Remove for the others: each opens its own confirm, unchanged) and the context menu.
+    fn device_row(&self, i: usize, d: &DeviceEntry, now: u64, cx: &mut Context<Self>) -> DeviceRow {
+        let this = cx.entity();
+        let id = d.id;
+        let browser = self.ctx.state.profile.fixture_browser.as_deref();
+        let name = title_of(d, browser);
+        let meta = meta_of(d, now);
+        let mut row = DeviceRow::new(("device", i), name.clone()).seen(meta.seen);
+        if let Some(state) = meta.state {
+            row = row.state(state);
+        }
+        // The automation build names the row's action (`device-<i>-action`, the fixtures' steps).
+        #[cfg(feature = "automation")]
+        {
+            row = row.action_probe(crate::screens::channel_list::probe_id(
+                "device",
+                &format!("{i}-action"),
+            ));
+        }
+        if d.own {
+            if let Some(tag) = own_tag(browser) {
+                row = row.platform_label(tag);
+            }
+            row = row.own_label(t("devices.thisBrowser"));
+        }
+        if can_rename(d) {
+            let open = this.clone();
+            row = row.rename(
+                t("devices.rename"),
+                tf("settingsRedesign.devices.renameNamed", &[("name", &name)]),
+                move |_, window, cx| {
+                    open.update(cx, |v, cx| {
+                        v.open_dialog(SettingsDialog::Rename(id), window, cx);
+                    });
+                },
+            );
+            let open = this.clone();
+            row = row.menu(
+                tf("signalSettings.menu.device", &[("name", &name)]),
+                vec![MenuItem::new("rename", t("devices.rename"))],
+                move |_, window, cx| {
+                    open.update(cx, |v, cx| {
+                        v.open_dialog(SettingsDialog::Rename(id), window, cx);
+                    });
+                },
+            );
+        }
+        if let Some(action) = action_of(d) {
+            let label = match action {
+                RowAction::SignOut => t("workspace.signOut"),
+                RowAction::Revoke | RowAction::RemoveUnlisted => t("devices.revoke"),
+            };
+            row = row.action(label, move |_, window, cx| {
+                this.update(cx, |v, cx| {
+                    let dialog = match action {
+                        RowAction::SignOut => SettingsDialog::SignOut,
+                        RowAction::Revoke => SettingsDialog::Revoke(id),
+                        RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
+                    };
+                    v.open_dialog(dialog, window, cx);
+                });
+            });
+        }
+        row
+    }
+
+    /// Devices & sync (README §5, the `s_devices` prototype): This device, Other devices (with its note; drawn while there
+    /// are any) and Sync, 28px apart under the section head. The Sync group is where `/settings/sync` opens (ruling R6).
     fn devices_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.ctx.clock.now();
-        let rows = self.rows();
-        let n = rows.len();
-        let this = cx.entity();
-        // workspace.css: in the settings frame the device list has no gap (`.d-settings-frame .dw-device-list { gap: 0 }`):
-        // its rows are one group, each after the first drawing the hairline between.
-        let mut list = div().flex().flex_col();
-        for (i, d) in rows.iter().enumerate() {
-            let id = d.id;
-            let meta = meta_of(d, now);
-            let mut row = DeviceRow::new(
-                ("device", i),
-                title_of(d, self.ctx.state.profile.fixture_browser.as_deref()),
-            )
-            .position(GroupPosition::of(i, n))
-            .seen(meta.seen);
-            if let Some(state) = meta.state {
-                row = row.state(state);
-            }
-            // The automation build names the row's action (`device-<i>-action`, the fixtures' steps).
-            #[cfg(feature = "automation")]
-            {
-                row = row.action_probe(crate::screens::channel_list::probe_id(
-                    "device",
-                    &format!("{i}-action"),
-                ));
-            }
+        let mut this_rows = Vec::new();
+        let mut other_rows = Vec::new();
+        for (i, d) in self.rows().iter().enumerate() {
+            let row = self.device_row(i, d, now, cx).into_any_element();
             if d.own {
-                if let Some(tag) = own_tag(self.ctx.state.profile.fixture_browser.as_deref()) {
-                    row = row.platform_label(tag);
-                }
-                row = row.own_label(t("devices.thisBrowser"));
+                this_rows.push(row);
+            } else {
+                other_rows.push(row);
             }
-            if let Some(action) = action_of(d) {
-                let this = this.clone();
-                let (label, danger) = match action {
-                    RowAction::SignOut => (t("workspace.signOut"), false),
-                    RowAction::Revoke | RowAction::RemoveUnlisted => (t("devices.revoke"), true),
-                };
-                row = row.action(label, danger, move |_, window, cx| {
-                    this.update(cx, |v, cx| {
-                        let dialog = match action {
-                            RowAction::SignOut => SettingsDialog::SignOut,
-                            RowAction::Revoke => SettingsDialog::Revoke(id),
-                            RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
-                        };
-                        v.open_dialog(dialog, window, cx);
-                    });
-                });
-            }
-            if can_rename(d) {
-                let this = this.clone();
-                row = row.menu(
-                    tf(
-                        "signalSettings.menu.device",
-                        &[(
-                            "name",
-                            &title_of(d, self.ctx.state.profile.fixture_browser.as_deref()),
-                        )],
-                    ),
-                    vec![MenuItem::new("rename", t("devices.rename"))],
-                    move |_, window, cx| {
-                        this.update(cx, |v, cx| {
-                            v.open_dialog(SettingsDialog::Rename(id), window, cx);
-                        });
-                    },
-                );
-            }
-            list = list.child(row);
         }
-
-        let mut col = div()
+        let mut groups = div()
             .flex()
             .flex_col()
             .w_full()
-            .child(section_header(t("devices.title"), Some(t("devices.body"))));
-        // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
-        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
-            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(banner));
+            .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP);
+        if !this_rows.is_empty() {
+            groups = groups.child(
+                div()
+                    .debug_selector(|| "devices-group-this".to_owned())
+                    .child(
+                        SettingsGroup::new(
+                            "devices-this",
+                            t("settingsRedesign.devices.group.this"),
+                        )
+                        .card(this_rows),
+                    ),
+            );
         }
-        col.child(list).into_any_element()
+        if !other_rows.is_empty() {
+            groups = groups.child(
+                div()
+                    .debug_selector(|| "devices-group-other".to_owned())
+                    .child(
+                        SettingsGroup::new(
+                            "devices-other",
+                            t("settingsRedesign.devices.group.other"),
+                        )
+                        .note(t("settingsRedesign.devices.other.note"))
+                        .card(other_rows),
+                    ),
+            );
+        }
+        groups = groups.child(crate::screens::settings_reveal::RevealTarget::block(
+            "sync",
+            self.sync_group(cx),
+        ));
+
+        let mut section = Section::new(section_head(
+            t("settingsRedesign.nav.group.account"),
+            t("settingsRedesign.nav.devicesSync"),
+            t("settingsRedesign.devices.intro"),
+        ));
+        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
+            section = section.block(banner);
+        }
+        section.block(groups).into_div().into_any_element()
     }
 
     /// The subject line of a remove dialog: the device's name and the first characters of its id (a label is the server's to
@@ -871,6 +931,8 @@ impl UserSettings {
             )
             .open(renaming)
             .can_close(!self.rename_busy)
+            // README §7.3: in a dialog with a field, the focus starts in the field.
+            .initial_focus(InitialFocus::Handle(self.rename.read(cx).focus_handle(cx)))
             .body(field)
             .footer(save)
             .on_close(close.clone())
@@ -933,7 +995,8 @@ impl UserSettings {
                 t("devices.removeUnlistedBody"),
                 t("devices.confirmRevoke"),
                 t("devices.working"),
-                t("settings.editing.keepEditing"),
+                // README §6: "Cancel" (was "Keep editing", which is the unsaved-changes prompt's alone).
+                t("factorSettings.cancel"),
             )
             .open(unlisted.is_some())
             .tone(Tone::Danger)
@@ -1031,21 +1094,8 @@ impl Render for UserSettings {
         }
         let body = match self.which {
             UserSection::Profile => self.profile_view(window, cx),
-            // Devices & sync (the settings redesign): the devices, then the Sync rows (once their own section), each as
-            // it was drawn (the redesign's groups come later).
-            UserSection::Devices => div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .child(self.devices_view(cx))
-                // The Sync group is where `/settings/sync` opens (ruling R6).
-                .child(div().pt(gpui::px(SECTION_GAP)).child(
-                    crate::screens::settings_reveal::RevealTarget::block(
-                        "sync",
-                        self.sync_view(cx),
-                    ),
-                ))
-                .into_any_element(),
+            // Devices & sync: the devices, then the Sync group (once its own section).
+            UserSection::Devices => self.devices_view(cx),
             UserSection::Appearance => self.appearance_view(window, cx),
             _ => div().into_any_element(),
         };

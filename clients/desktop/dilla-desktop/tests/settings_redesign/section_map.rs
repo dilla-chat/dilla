@@ -357,6 +357,24 @@ fn sync_fixture(name: &str) -> dilla_desktop::fixture::Fixture {
     dilla_desktop::fixture::Fixture::load(&path, None).expect("the sync fixture")
 }
 
+/// The Sync row's hint: the accessible description of the row labelled "Sync" (Task 8: the status sentence moved there).
+#[cfg(feature = "automation")]
+fn sync_hint(vcx: &mut gpui::VisualTestContext) -> String {
+    let _ = support::tree_now(vcx);
+    vcx.update(|window, _| {
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.label() == Some(t("settingsRedesign.sync.label"))
+                    && format!("{:?}", n.role()) == "Label"
+            })
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+            .unwrap_or_default()
+    })
+}
+
 /// Devices & sync draws the devices, then the Sync rows, on the state and handlers the Sync section had: the existing
 /// `sync-on` fixture (routed by its old `/settings/sync`) shows when it last synced, Sync now and the History backup row;
 /// `sync-off` offers Turn on sync, which opens the same recovery-key dialog (`Sync::turn_on` on confirm).
@@ -371,8 +389,9 @@ fn sync_rows_keep_their_prefs_in_devices(cx: &mut gpui::TestAppContext) {
         support::says(&tree, t("devices.title")),
         "the devices first"
     );
+    // Task 8: the status sentence is the Sync row's hint (its description), no longer its label.
     assert!(
-        support::says(&tree, "Synced 5 minutes ago"),
+        sync_hint(vcx).contains("Synced 5 minutes ago"),
         "the sync line"
     );
     assert!(tree.has("Button", t("sync.now")), "Sync now");
@@ -383,7 +402,7 @@ fn sync_rows_keep_their_prefs_in_devices(cx: &mut gpui::TestAppContext) {
     assert_eq!(off.route, Route::Settings(Some(UserSection::Devices)));
     let (_view, vcx) = support::user_view(cx, UserSection::Devices, off.state.clone(), off.now);
     let tree = support::tree_now(vcx);
-    assert!(support::says(&tree, t("sync.off")));
+    assert!(sync_hint(vcx).contains(t("sync.off")));
     assert!(
         !support::says(&tree, t("sync.archive")),
         "no backup while off"
