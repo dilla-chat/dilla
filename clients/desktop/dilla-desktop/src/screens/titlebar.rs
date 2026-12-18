@@ -45,16 +45,14 @@ mod css {
     /// DesktopTitlebar.css `html[data-desktop] .d-topbar { padding-left: 46px }`: the menu button (6px in, 32px wide)
     /// sits left of the brand.
     pub const DESKTOP_LEFT: f32 = 46.0;
-    /// `.dw-desktop-titlebar__menu`: `top: 8px; left: 6px` (`78px` on macOS), 32x28.
+    /// `.dw-desktop-titlebar__menu`: `top: 8px; left: 6px`, 32x28 (not drawn on macOS, which has the system's menu bar).
     pub const MENU_TOP: f32 = 8.0;
     pub const MENU_LEFT: f32 = 6.0;
-    pub const MENU_LEFT_DARWIN: f32 = 78.0;
     pub const MENU_W: f32 = 32.0;
     pub const MENU_H: f32 = 28.0;
-    /// DesktopTitlebar.css `html[data-desktop-platform="darwin"] .d-topbar { padding-left: 112px }`: the macOS traffic
-    /// lights (at 12, 16; `crate::MAC_WINDOW_BUTTONS`) and beta.5's menu button (`left: 78px`, 32px wide) sit left of
-    /// the brand.
-    pub const DARWIN_LEFT: f32 = 112.0;
+    /// The macOS bar's left padding (Jonas 2026-12-18: no menu button on macOS): the traffic lights (at 12, 16;
+    /// `crate::MAC_WINDOW_BUTTONS`) end at 66px and 14px of space follow, as beta.5 manager.css's darwin inset.
+    pub const DARWIN_LEFT: f32 = 80.0;
     /// `.dw-desktop-card-close` in the compact (starting and authentication) windows: 22px, 6px in from the top right,
     /// its glyph 14px.
     pub const CARD_CLOSE: f32 = 22.0;
@@ -64,8 +62,9 @@ mod css {
     pub const CARD_DRAG_RIGHT: f32 = 34.0;
 }
 
-/// The bar's left padding: beta.5's 112px on macOS, where the traffic lights sit in the bar, else TopBar.css's 14px. A
-/// fixture (no window controls) draws the web's bar on every platform.
+/// The bar's left padding: 80px on macOS, where the traffic lights sit in the bar and there is no menu button; with
+/// window controls elsewhere the menu button's 46px; else TopBar.css's 14px. A fixture (no window controls) draws the
+/// web's bar on every platform.
 pub fn left_inset(mac: bool, controls: bool) -> f32 {
     match (controls, mac) {
         (false, _) => css::LEFT,
@@ -74,18 +73,14 @@ pub fn left_inset(mac: bool, controls: bool) -> f32 {
     }
 }
 
-/// Where the menu button sits (DesktopTitlebar.css:9-10): 6px in, 78px on macOS (right of the traffic lights); 8px down.
-pub fn menu_button_left(mac: bool) -> f32 {
-    if mac {
-        css::MENU_LEFT_DARWIN
-    } else {
-        css::MENU_LEFT
-    }
+/// Where the menu button sits (DesktopTitlebar.css:9-10): 6px in, 8px down. macOS draws none.
+pub fn menu_button_left() -> f32 {
+    css::MENU_LEFT
 }
 
-/// Where the menu opens (beta.5 `showWindowMenu`: `x: process.platform === 'darwin' ? 80 : 8, y: 32`).
-pub fn menu_popup_at(mac: bool) -> (f32, f32) {
-    (if mac { 80.0 } else { 8.0 }, 32.0)
+/// Where the menu opens (beta.5 `showWindowMenu`, off macOS: `x: 8, y: 32`).
+pub fn menu_popup_at() -> (f32, f32) {
+    (8.0, 32.0)
 }
 
 /// The windows whose drawn title-bar menu is open, by id, with the focus the window had when it opened (the menu's
@@ -115,10 +110,11 @@ fn set_window_menu(window: &mut Window, open: bool, cx: &mut App) -> Option<Focu
     before
 }
 
-/// The title bar's menu button was pressed: the OS's own popup of the application menu where there is one (macOS,
-/// Windows: [`crate::native::popup_menu`]), else the drawn list ([`window_menu`]) opens or closes.
+/// The title bar's menu button was pressed, or F10 ([`crate::native::menus::OpenWindowMenu`]): the OS's own popup of
+/// the application menu where there is one (Windows: [`crate::native::popup_menu`]), else the drawn list
+/// ([`window_menu`]) opens or closes.
 pub(crate) fn press_window_menu(window: &mut Window, cx: &mut App) {
-    let at = menu_popup_at(cfg!(target_os = "macos"));
+    let at = menu_popup_at();
     if crate::native::popup_menu::show(window, at, cx) {
         return;
     }
@@ -194,7 +190,7 @@ pub fn window_menu(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
         return None;
     }
     let (rows, actions) = menu_rows(crate::native::menus::menus(cx));
-    let (x, y) = menu_popup_at(cfg!(target_os = "macos"));
+    let (x, y) = menu_popup_at();
     Some(
         ActionMenu::new("window-menu-popup", MENU, rows)
             .open(true)
@@ -219,7 +215,7 @@ pub fn window_menu(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
 }
 
 /// The menu button (`.dw-desktop-titlebar__menu`): 32x28, 8px down, [`menu_button_left`] in, `--fg-2` on clear, the
-/// three-line glyph (14px, 1.5 stroke on a 16 grid). It opens and closes the window's menu.
+/// three-line glyph (14px, 1.5 stroke on a 16 grid). It opens and closes the window's menu. Not drawn on macOS.
 /// Its tooltip is the window's instance (DesktopTitlebar.tsx `title={info.instance}`).
 fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
     // `M2 4h12M2 8h12M2 12h12` in a 16px box drawn at 14px: 10.5px lines, 1.3px thick, at 3.5, 7 and 10.5.
@@ -243,7 +239,7 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
         .tab_index(0)
         .absolute()
         .top(Pixels::from(css::MENU_TOP))
-        .left(Pixels::from(menu_button_left(cfg!(target_os = "macos"))))
+        .left(Pixels::from(menu_button_left()))
         .w(Pixels::from(css::MENU_W))
         .h(Pixels::from(css::MENU_H))
         .flex()
@@ -686,10 +682,10 @@ pub fn render(
         .child(search)
         .child(end)
         .relative()
-        .when(model.controls, |bar| {
+        .when(model.controls && !cfg!(target_os = "macos"), |bar| {
             bar.child(menu_button(model.menu_open, model.instance.clone().into()))
-                .children(menu)
-        });
+        })
+        .when(model.controls, |bar| bar.children(menu));
     #[cfg(feature = "automation")]
     let bar = bar.child(crate::automation::bounds_probe("shell-topbar"));
     if model.controls {
@@ -780,32 +776,28 @@ mod tests {
         assert_eq!(OS_CAPTION, cfg!(target_os = "windows"));
     }
 
-    /// beta.5 DesktopTitlebar.css: the macOS bar starts its brand at 112px, right of the traffic lights; elsewhere, and
-    /// in a fixture without window controls, TopBar.css's 14px.
+    /// The macOS bar starts its brand at 80px, right of the traffic lights (no menu button there); elsewhere, and in a
+    /// fixture without window controls, TopBar.css's 14px.
     #[test]
     fn the_bar_leaves_room_for_the_traffic_lights_on_macos() {
-        assert_eq!(left_inset(true, true), 112.0);
+        assert_eq!(left_inset(true, true), 80.0);
+        // The traffic lights end at 66px, and 14px of space follow.
+        assert!(80.0 >= crate::MAC_TRAFFIC_LIGHTS.0 + crate::MAC_TRAFFIC_LIGHTS.2 + 14.0);
         assert_eq!(left_inset(true, false), 14.0);
         assert_eq!(left_inset(false, true), 46.0);
         assert_eq!(left_inset(false, false), 14.0);
     }
 
-    /// DesktopTitlebar.css:9-10 and main.ts:123: the menu button at 6px (78px on macOS), its menu at (8, 32) ((80, 32)
-    /// on macOS); the brand starts 8px right of the button.
+    /// DesktopTitlebar.css:9-10 and main.ts:123: the menu button at 6px, its menu at (8, 32); the brand starts 8px right
+    /// of the button.
     #[test]
     fn the_menu_button_sits_where_beta5_put_it() {
-        assert_eq!(menu_button_left(false), 6.0);
-        assert_eq!(menu_button_left(true), 78.0);
-        assert_eq!(menu_popup_at(false), (8.0, 32.0));
-        assert_eq!(menu_popup_at(true), (80.0, 32.0));
-        // The brand clears the button: 8px after it elsewhere (6 + 32 + 8 = 46), 2px on macOS (78 + 32 + 2 = 112).
+        assert_eq!(menu_button_left(), 6.0);
+        assert_eq!(menu_popup_at(), (8.0, 32.0));
+        // The brand clears the button: 8px after it (6 + 32 + 8 = 46).
         assert_eq!(
-            menu_button_left(false) + css::MENU_W + 8.0,
+            menu_button_left() + css::MENU_W + 8.0,
             left_inset(false, true)
-        );
-        assert_eq!(
-            menu_button_left(true) + css::MENU_W + 2.0,
-            left_inset(true, true)
         );
     }
 
@@ -860,13 +852,15 @@ mod tests {
     struct BarHost {
         renders: usize,
         controls: bool,
+        /// A focusable element in the window, for the focus to come back to.
+        field: Option<FocusHandle>,
     }
 
     impl gpui::Render for BarHost {
         fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
             self.renders += 1;
             let noop: super::super::shell::Action = std::rc::Rc::new(|_, _| {});
-            render(
+            let bar = render(
                 &TitlebarModel {
                     controls: self.controls,
                     search_hint: "Ctrl K",
@@ -884,8 +878,80 @@ mod tests {
                 None,
                 None,
                 cx,
-            )
+            );
+            match &self.field {
+                Some(field) => div()
+                    .size_full()
+                    .track_focus(field)
+                    .child(bar)
+                    .into_any_element(),
+                None => bar.into_any_element(),
+            }
         }
+    }
+
+    /// Jonas 2026-12-18: macOS has the system's menu bar, so its title bar has no "Dilla menu" button; Linux and Windows
+    /// have exactly one.
+    #[gpui::test]
+    fn macos_has_no_menu_button(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (_, vcx) = cx.add_window_view(|_, _| BarHost {
+            renders: 0,
+            controls: true,
+            field: None,
+        });
+        let buttons = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            u.nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some(MENU))
+                .map(|(_, n)| n.role())
+                .collect::<Vec<_>>()
+        });
+        if cfg!(target_os = "macos") {
+            assert!(buttons.is_empty(), "the menu button is gone: {buttons:?}");
+        } else {
+            assert_eq!(buttons, [gpui::accesskit::Role::Button]);
+        }
+    }
+
+    /// Jonas 2026-12-18: F10 opens the same menu as the menu button (the drawn list on Linux; Windows has the OS's popup),
+    /// and closing it gives the focus back to the field that had it.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn f10_opens_the_drawn_menu_and_escape_gives_the_focus_back(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::install(cx);
+            crate::native::menus::install(cx);
+        });
+        let field = cx.update(|cx| cx.focus_handle());
+        let (_, vcx) = cx.add_window_view({
+            let field = field.clone();
+            move |_, _| BarHost {
+                renders: 0,
+                controls: true,
+                field: Some(field),
+            }
+        });
+        vcx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&field, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| assert!(window_menu_open(window, cx), "F10 opened the menu"));
+        vcx.update(|window, cx| {
+            if let Some(focus) = set_window_menu(window, false, cx) {
+                window.focus(&focus, cx);
+            }
+            assert!(!window_menu_open(window, cx));
+            assert!(field.is_focused(window), "the field has the focus again");
+        });
     }
 
     /// Jonas 2026-11-25 ("remove the blinking [] next to DILLA in the top"), over the Signal prototype's TopBar `d-caret`:
@@ -897,6 +963,7 @@ mod tests {
         let (host, vcx) = cx.add_window_view(|_, _| BarHost {
             renders: 0,
             controls: false,
+            field: None,
         });
         vcx.run_until_parked();
         let before = host.read_with(vcx, |h, _| h.renders);
@@ -925,6 +992,7 @@ mod tests {
         let (_, vcx) = cx.add_window_view(|_, _| BarHost {
             renders: 0,
             controls: true,
+            field: None,
         });
         for width in [1280.0_f32, 890.0, 760.0, 640.0] {
             vcx.simulate_resize(gpui::size(Pixels::from(width), Pixels::from(600.0)));

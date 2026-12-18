@@ -36,6 +36,8 @@ actions!(
         CloseWindow,
         /// Window → Bring All to Front (macOS).
         BringAllToFront,
+        /// F10 (Linux, Windows): opens the window menu, as the title bar's ☰ does.
+        OpenWindowMenu,
         /// Dilla → About Dilla (macOS: the system's About panel).
         About,
         /// Dilla → Hide Dilla (macOS).
@@ -81,6 +83,17 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenWindowMenu, cx| {
+        // The action runs inside the window's own key dispatch, which holds the window: the press waits for the
+        // effect cycle, as the window is free again then.
+        cx.defer(|cx| {
+            if let Some(w) = cx.active_window() {
+                let _ = w.update(cx, |_, window, cx| {
+                    crate::screens::titlebar::press_window_menu(window, cx)
+                });
+            }
+        });
+    });
     cx.on_action(|_: &About, _| mac::about());
     cx.on_action(|_: &BringAllToFront, _| mac::bring_all_to_front());
     cx.bind_keys(key_bindings(cfg!(target_os = "macos")));
@@ -88,7 +101,8 @@ pub fn install(cx: &mut App) {
 }
 
 /// The application menu's keys: full screen everywhere (Control-⌘-F on macOS, F11 elsewhere); on macOS also Quit ⌘Q,
-/// Hide ⌘H, Hide Others ⌥⌘H and Minimize ⌘M, as an AppKit app has them. Settings ⌘, is the shell's own binding
+/// Hide ⌘H, Hide Others ⌥⌘H and Minimize ⌘M, as an AppKit app has them. Elsewhere F10 opens the window menu (macOS has
+/// the system's menu bar and no ☰). Settings ⌘, is the shell's own binding
 /// (`screens::shell::keys`).
 pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
     if mac {
@@ -100,7 +114,10 @@ pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
             KeyBinding::new("cmd-m", Minimize, None),
         ]
     } else {
-        vec![KeyBinding::new("f11", ToggleFullScreen, None)]
+        vec![
+            KeyBinding::new("f11", ToggleFullScreen, None),
+            KeyBinding::new("f10", OpenWindowMenu, None),
+        ]
     }
 }
 
@@ -297,7 +314,7 @@ mod tests {
         assert!(action.partial_eq(&super::super::Quit), "the guarded quit");
     }
 
-    /// macOS: ⌘Q is the quit action (through the quit guards), with ⌘H, ⌥⌘H and ⌘M; Linux and Windows bind only F11.
+    /// macOS: ⌘Q is the quit action (through the quit guards), with ⌘H, ⌥⌘H and ⌘M; Linux and Windows bind F11 and F10.
     #[test]
     fn the_mac_keymap_binds_cmd_q_to_quit() {
         let mac = key_bindings(true);
@@ -313,7 +330,24 @@ mod tests {
         assert!(bound("cmd-m").is_some_and(|a| a.partial_eq(&Minimize)));
         assert!(bound("ctrl-cmd-f").is_some_and(|a| a.partial_eq(&ToggleFullScreen)));
         let other = key_bindings(false);
-        assert_eq!(other.len(), 1);
+        assert_eq!(other.len(), 2);
         assert!(other[0].action().partial_eq(&ToggleFullScreen));
+    }
+
+    /// Jonas 2026-12-18: F10 opens the window menu on Linux and Windows; macOS has the system's menu bar.
+    #[test]
+    fn f10_opens_the_window_menu_off_macos() {
+        let f10 = gpui::Keystroke::parse("f10").unwrap();
+        let on = |mac: bool| {
+            key_bindings(mac)
+                .into_iter()
+                .filter(|b| matches!(b.keystrokes(), [k] if *k.inner() == f10))
+                .map(|b| b.action().boxed_clone())
+                .collect::<Vec<_>>()
+        };
+        let other = on(false);
+        assert_eq!(other.len(), 1);
+        assert!(other[0].partial_eq(&OpenWindowMenu));
+        assert!(on(true).is_empty());
     }
 }
