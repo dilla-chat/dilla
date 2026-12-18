@@ -15,6 +15,7 @@ pub mod body;
 pub mod emoji;
 pub mod keys;
 pub mod model;
+pub mod seam;
 mod view;
 pub mod welcome;
 

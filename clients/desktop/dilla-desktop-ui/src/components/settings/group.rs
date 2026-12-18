@@ -55,6 +55,14 @@ fn card_with(
         .border_1()
         .border_color(edge)
         .rounded(radius::XL);
+    // A danger zone's card says so to the tests that find it (`settings-danger-edge-…`), as its edge does: an
+    // out-of-flow marker, so the card lays out as any other.
+    if edge == color::DANGER_BORDER {
+        body = body.child(div().absolute().debug_selector({
+            let selector = format!("settings-danger-edge-{id}");
+            move || selector.clone()
+        }));
+    }
     for (i, row) in rows.into_iter().enumerate() {
         if i > 0 {
             body = body.child(div().h(px(1.0)).w_full().flex_none().bg(color::HAIRLINE));

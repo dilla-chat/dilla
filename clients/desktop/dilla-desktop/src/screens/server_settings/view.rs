@@ -373,6 +373,12 @@ impl ServerSettingsView {
         self.request(Dest::Close, cx);
     }
 
+    /// Tests (feature `test-hooks`): the sections' own body (its server admin calls can be recorded).
+    #[cfg(feature = "test-hooks")]
+    pub fn body(&self) -> Entity<Body> {
+        self.body.clone()
+    }
+
     /// The guard of these settings, as their sections see it.
     pub fn workspace(&self) -> SettingsWorkspace {
         self.workspace.clone()

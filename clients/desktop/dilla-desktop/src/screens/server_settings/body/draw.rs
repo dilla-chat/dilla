@@ -3,6 +3,7 @@
 use dilla_client::features::server_admin::{AFK_TIMEOUTS, Direction, SLOW_STEPS, is_private, nfc};
 use dilla_client::state::Channel;
 use dilla_client::state::server_admin::GifRating;
+use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
@@ -20,18 +21,20 @@ use dilla_desktop_ui::components::server_settings::layout;
 use dilla_desktop_ui::components::server_settings::permission_grid::{
     GridGroup, GridRow, PermissionGrid,
 };
-use dilla_desktop_ui::components::settings::frame::{section_header, section_header_full};
-use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, SettingsRow};
+use dilla_desktop_ui::components::settings::frame::{Section, section_head, section_header};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, Leading, SettingsRow};
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, EmptyCard};
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::trailing_slot::TrailingSlot;
 use dilla_desktop_ui::metrics::Density;
 use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, text};
+use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
 
 use super::{Body, Dialogue};
 use crate::router::ServerSection;
-use crate::screens::picture_flow::{self, PictureOwner, Row as PictureRow};
+use crate::screens::picture_flow::{self, PictureOwner};
 use crate::screens::server_settings::model;
 use crate::strings::{t, tf};
 
@@ -139,6 +142,20 @@ fn slow_label(seconds: u32) -> &'static str {
     })
 }
 
+/// The revoke confirm's tone (README §7: revoking ends the link, so the confirm is `danger`).
+pub const REVOKE_TONE: Tone = Tone::Danger;
+
+/// The inactive timeout's option label, with its unit ("1 min" to "1 hour").
+fn timeout_label(seconds: u64) -> &'static str {
+    t(match seconds {
+        60 => "settingsRedesign.overview.timeout.1m",
+        300 => "settingsRedesign.overview.timeout.5m",
+        900 => "settingsRedesign.overview.timeout.15m",
+        1800 => "settingsRedesign.overview.timeout.30m",
+        _ => "settingsRedesign.overview.timeout.1h",
+    })
+}
+
 fn shown_name(m: &dilla_client::state::Member) -> String {
     if m.display.is_empty() {
         m.username.clone()
@@ -158,53 +175,14 @@ impl Body {
         let access = self.access();
         let name = self.server_name();
         let draft = self.overview.borrow().clone();
-        let mut out: Vec<AnyElement> =
-            vec![section_header(t("admin.overview.title"), Some(&name)).into_any_element()];
-        let mut rows = div().flex().flex_col();
+        let mut out: Vec<AnyElement> = Vec::new();
+        let mut groups = div().flex().flex_col().gap(settings::GROUP_GAP);
         if access.loaded && access.manage_community {
-            // The icon first: its row, and the crop dialog it opens (spec 2026-12-15; Manage server is what offers Overview).
+            // Identity: the icon (saved at once through the crop dialog, never part of the draft) and the name (the draft).
             let wid = window.window_handle().window_id();
             let owner = PictureOwner::Server(self.community);
-            rows = rows.child(
-                SettingsRow::new("server-icon", t("avatar.icon.label"))
-                    .icon(IconName::Image)
-                    .position(GroupPosition::First)
-                    // The picture and its buttons on the label's line, as the sibling rows' controls; a refusal on its
-                    // own line under them, as the name field's (review I2 of avatars Task 8).
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap(layout::LABEL_GAP)
-                            .child(
-                                PictureRow {
-                                    drop_id: "server-icon-drop",
-                                    change_id: "server-icon-change",
-                                    remove_id: "server-icon-remove",
-                                    owner,
-                                    name: name.clone(),
-                                    picture: crate::screens::avatars::server_icon(
-                                        wid,
-                                        self.community,
-                                        cx,
-                                    ),
-                                    set: self.state.avatars.icons.contains_key(&self.community),
-                                    step: self
-                                        .state
-                                        .avatars
-                                        .icon_saving
-                                        .get(&self.community)
-                                        .copied(),
-                                }
-                                .controls(wid, cx),
-                            )
-                            .children(
-                                picture_flow::error_of(wid, owner, cx).map(|key| alert(t(key))),
-                            ),
-                    ),
-            );
             out.extend(picture_flow::dialog(wid, owner, cx));
+            let icon_row = self.server_icon_row(wid, &name, cx);
             let mut field = TextField::new("server-name", t("admin.overview.name"), &self.name)
                 .disabled(draft.busy);
             let refused = !draft.afk_failure && draft.error.is_some();
@@ -221,17 +199,21 @@ impl Body {
                     .overflow_hidden()
                     .child(div().mt(layout::hidden_label_offset()).child(field))
             };
-            rows = rows.child(
-                SettingsRow::new("server-name-row", t("admin.overview.name"))
-                    .icon(IconName::Server)
-                    .hint(t("admin.overview.hint"))
-                    .position(GroupPosition::Middle)
-                    .child(framed),
+            let name_row = SettingsRow::new("server-name-row", t("admin.overview.name"))
+                .hint(t("admin.overview.hint"))
+                .child(framed);
+            groups = groups.child(
+                SettingsGroup::new(
+                    "overview-identity",
+                    t("settingsRedesign.overview.group.identity"),
+                )
+                .card(vec![icon_row, name_row.into_any_element()]),
             );
         }
+        // Voice: the inactive timeout, part of the Overview draft (ruling R4), with units ("1 min" to "1 hour").
         let options: Vec<(String, &'static str)> = AFK_TIMEOUTS
             .iter()
-            .map(|n| (n.to_string(), t(&format!("admin.overview.afk.{n}"))))
+            .map(|n| (n.to_string(), timeout_label(*n)))
             .collect();
         let pairs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), *l)).collect();
         let on_pick = {
@@ -249,62 +231,156 @@ impl Body {
                 }
             }
         };
-        let mut afk = SettingsRow::new("afk-row", t("admin.overview.afk"))
-            .position(if access.loaded && access.manage_community {
-                GroupPosition::Middle
-            } else {
-                GroupPosition::First
-            })
-            .icon(IconName::Moon)
-            .hint(t("admin.overview.afkHint"))
-            .child(
-                Segmented::new("afk-timeout", &pairs, draft.timeout.to_string())
-                    .disabled(draft.timeout_base.is_none() || draft.busy)
-                    .on_change(on_pick),
-            );
-        if self
+        let afk_failed = self
             .state
             .server_admin
             .afk_load_failed
             .get(&self.community)
             .copied()
-            .unwrap_or(false)
-        {
-            afk = afk.child(alert(t("admin.afk.loadError")));
+            .unwrap_or(false);
+        let mut afk = SettingsRow::new("afk-row", t("admin.overview.afk"))
+            .hint(t("admin.overview.afkHint"))
+            .child(
+                Segmented::new("afk-timeout", &pairs, draft.timeout.to_string())
+                    .settings()
+                    .label(t("admin.overview.afk"))
+                    .disabled(draft.timeout_base.is_none() || draft.busy)
+                    .on_change(on_pick),
+            );
+        if afk_failed {
+            afk = afk.reason(t("admin.afk.loadError").into());
         }
-        if draft.afk_failure
-            && let Some(e) = &draft.error
-        {
-            afk = afk.child(alert(e.clone()));
-        }
-        rows = rows.child(afk);
-        let mut leave = SettingsRow::new("leave-row", t("admin.overview.leave"))
-            .position(GroupPosition::Last)
-            .icon(IconName::LogOut)
-            .hint(t("admin.overview.leaveHint"))
-            .child(crate::tracked_focus(
-                "server-settings-leave",
-                &self.leave_focus,
-                Button::new("leave-server", t("admin.leave.confirm"))
-                    .focus_handle(&self.leave_focus)
-                    .variant(ButtonVariant::Danger)
-                    .on_click(act_click(cx, |this, _, cx| {
-                        if this.access().owner {
-                            this.owner_note = true;
-                        } else {
-                            this.dialogue = Dialogue::Leave;
-                            this.dialogue_error = None;
-                        }
-                        cx.notify();
-                    })),
-            ));
-        if self.owner_note {
-            leave = leave.child(dim(tf("admin.leave.owner", &[("server", &name)])));
-        }
-        rows = rows.child(leave);
-        out.push(rows.into_any_element());
-        out.push(self.leave_dialog(&name, cx));
+        // The timeout's own refusal shows under its row (the draft bar says the save failed).
+        let afk_error = draft
+            .afk_failure
+            .then(|| draft.error.clone())
+            .flatten()
+            .map(|e| {
+                div()
+                    .px(settings::ROW_PAD_X)
+                    .pb(settings::ROW_PAD_Y)
+                    .child(alert(e))
+            });
+        groups = groups.child(
+            SettingsGroup::new("overview-voice", t("settingsRedesign.overview.group.voice")).card(
+                vec![
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(afk)
+                        .children(afk_error)
+                        .into_any_element(),
+                ],
+            ),
+        );
+        let section = Section::new(section_head(
+            t("settingsRedesign.nav.group.server"),
+            t("admin.overview.title"),
+            t("settingsRedesign.overview.intro"),
+        ))
+        .block(groups);
+        out.insert(0, section.into_div().into_any_element());
         out
+    }
+
+    /// Overview's "Server icon" row: the icon (a drop target) before the label, the hint, Change and Remove; it saves at
+    /// once through the crop dialog, outside the draft. A refusal shows under the row.
+    fn server_icon_row(
+        &self,
+        wid: gpui::WindowId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use dilla_desktop_ui::components::avatar::{Animate, Avatar, AvatarSize};
+        let owner = PictureOwner::Server(self.community);
+        let step = self.state.avatars.icon_saving.get(&self.community).copied();
+        let busy = picture_flow::busy(wid, owner, cx) || step.is_some();
+        let set = self.state.avatars.icons.contains_key(&self.community);
+        let avatar = Avatar::new(
+            (gpui::ElementId::from("server-icon-drop"), "avatar"),
+            name.to_owned(),
+        )
+        .size(AvatarSize::Confirm)
+        .shape(owner.shape())
+        .picture(crate::screens::avatars::server_icon(
+            wid,
+            self.community,
+            cx,
+        ))
+        .animate(Animate::Always);
+        let target = div()
+            .id((gpui::ElementId::from("server-icon-drop"), "target"))
+            .flex_none()
+            .rounded(radius::XXL)
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(color::HOVER))
+            .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+                picture_flow::dropped(owner, paths, window, cx);
+            })
+            .child(avatar);
+        let mut row = SettingsRow::new("server-icon", t("avatar.icon.label"))
+            .hint(t("settingsRedesign.overview.iconHint"))
+            .leading(Leading::ServerIcon(
+                crate::tracked_box("server-icon-drop", target).into_any_element(),
+            ));
+        let progress = step
+            .map(picture_flow::step_key)
+            .or_else(|| busy.then_some("avatar.saving.processing"))
+            .map(t);
+        if let Some(text_) = progress {
+            row = row.child(
+                div()
+                    .id("picture-progress")
+                    .debug_selector(|| "picture-progress".to_owned())
+                    .a11y(Role::Label, text_)
+                    .live(Live::Polite)
+                    .child(line(
+                        text_,
+                        text::XS,
+                        dilla_desktop_ui::text::root_line_height(text::XS),
+                        color::FG_3,
+                    )),
+            );
+        }
+        row = row.child(crate::tracked_box(
+            "server-icon-change",
+            Button::new("server-icon-change", t("avatar.change"))
+                .size(ButtonSize::SettingsRow)
+                .disabled(busy)
+                .on_click(move |_, window, cx| picture_flow::pick(owner, window, cx)),
+        ));
+        if set {
+            row = row.child(crate::tracked_box(
+                "server-icon-remove",
+                Button::new("server-icon-remove", t("avatar.remove"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::SettingsRow)
+                    .disabled(busy)
+                    .on_click(move |_, window, cx| picture_flow::remove(owner, window, cx)),
+            ));
+        }
+        let mut cell = div()
+            .id("server-icon-cell")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(row);
+        if let Some(key) = picture_flow::error_of(wid, owner, cx) {
+            cell = cell.child(
+                div()
+                    .id("server-icon-error")
+                    .a11y(Role::Alert, t(key))
+                    .live(Live::Assertive)
+                    .px(settings::ROW_PAD_X)
+                    .pb(settings::ROW_PAD_Y)
+                    .child(dilla_desktop_ui::text::flow_paragraph(
+                        t(key),
+                        text::BTN,
+                        dilla_desktop_ui::text::root_line_height(text::BTN),
+                        color::DANGER,
+                    )),
+            );
+        }
+        cell.into_any_element()
     }
 
     fn close_dialogue(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -1565,29 +1641,6 @@ impl Body {
         let name = self.server_name();
         let (ttl, uses) = model::clamp_choice(self.ttl, self.uses, manager);
         let now = self.clock.now();
-        let mut out: Vec<AnyElement> = vec![
-            section_header_full(
-                t("admin.invites.title"),
-                Some(&tf("serverSettings.invites.body", &[("server", &name)])),
-            )
-            .into_any_element(),
-        ];
-        if let Some(e) = &self.invite_load_error {
-            out.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(layout::FIELD_GAP)
-                    .child(alert(e.clone()))
-                    .child(
-                        Button::new("invites-retry", t("invite.retry"))
-                            .on_click(act_click(cx, |this, window, cx| {
-                                this.load_for(ServerSection::Invites, window, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
         let ttl_options: Vec<(String, &str)> = model::ttl_options(manager)
             .into_iter()
             .map(|(s, key)| (s.to_string(), t(key)))
@@ -1602,91 +1655,49 @@ impl Body {
             .iter()
             .map(|(v, l)| (v.as_str(), l.as_str()))
             .collect();
-        let choice = |label: &str, control: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(layout::LABEL_GAP)
-                .child(line(
-                    label.to_owned(),
-                    text::XS,
-                    dilla_desktop_ui::text::root_line_height(text::XS),
-                    color::FG_2,
-                ))
-                .child(control)
-        };
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(layout::SECTION_GAP)
-            .p(layout::INVITE_PAD_X)
-            .border_1()
-            .border_color(color::HAIRLINE)
-            .rounded(radius::XL)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(layout::CHOICE_GAP)
-                    .child(choice(
-                        t("serverSettings.invites.expires"),
-                        Segmented::new("invite-ttl", &ttl_pairs, ttl.to_string())
-                            .on_change(act_value(cx, |this, value, _w, cx| {
-                                if let Ok(v) = value.parse() {
-                                    this.ttl = v;
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ))
-                    .child(choice(
-                        t("serverSettings.invites.uses"),
-                        Segmented::new("invite-uses-choice", &uses_pairs, uses.to_string())
-                            .on_change(act_value(cx, |this, value, _w, cx| {
-                                if let Ok(v) = value.parse() {
-                                    this.uses = v;
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    )),
-            );
-        if !manager {
-            panel = panel.child(dim(t("serverSettings.invites.managersOnly")));
-        }
-        if self.made.is_none() {
-            panel = panel.child(
-                div().flex().child(
-                    Button::new(
-                        "invite-make",
-                        if self.making {
-                            t("serverSettings.invites.making")
-                        } else {
-                            t("serverSettings.invites.make")
-                        },
-                    )
-                    .icon(IconName::Plus)
-                    .variant(ButtonVariant::Accent)
-                    .size(ButtonSize::Panel)
-                    .disabled(self.making)
-                    .on_click(act_click(cx, |this, window, cx| {
-                        this.make_invite(window, cx)
-                    })),
-                ),
-            );
-        }
+
+        // Make a link: the two choices, then the action-only row (or the link just made, shown once).
+        let expires = t("serverSettings.invites.expires");
+        let uses_label = t("serverSettings.invites.uses");
+        let mut make_rows: Vec<AnyElement> = vec![
+            SettingsRow::new("invite-ttl-row", expires)
+                .child(
+                    Segmented::new("invite-ttl", &ttl_pairs, ttl.to_string())
+                        .settings()
+                        .label(expires)
+                        .on_change(act_value(cx, |this, value, _w, cx| {
+                            if let Ok(v) = value.parse() {
+                                this.ttl = v;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            SettingsRow::new("invite-uses-row", uses_label)
+                .child(
+                    Segmented::new("invite-uses-choice", &uses_pairs, uses.to_string())
+                        .settings()
+                        .label(uses_label)
+                        .on_change(act_value(cx, |this, value, _w, cx| {
+                            if let Ok(v) = value.parse() {
+                                this.uses = v;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        ];
         if let Some(made) = &self.made {
-            panel = panel.child(
+            make_rows.push(
                 SettingsRow::new("invite-link", t("serverSettings.invites.link"))
                     .hint(made.note.clone())
                     .layout(Layout::Stacked)
-                    .position(GroupPosition::Only)
                     // InvitePanel.css:16: the made link rises in (`d-invite-up` over `--duration-slow`, `--ease-out`).
                     .child(dilla_desktop_ui::motion::invite_up_in(
                         div()
                             .flex()
                             .items_center()
-                            .gap(layout::FIELD_GAP)
+                            .gap(settings::CONTROL_GAP)
                             .child(
                                 div().flex_1().min_w_0().child(
                                     line(
@@ -1700,24 +1711,55 @@ impl Body {
                             )
                             .child(
                                 Button::new("invite-copy", t("serverSettings.invites.copy"))
+                                    .size(ButtonSize::SettingsRow)
                                     .on_click(act_click(cx, |this, _, cx| this.copy_invite(cx))),
                             ),
                         "invite-made-enter",
                         dilla_desktop_ui::tokens::motion::SLOW,
                         dilla_desktop_ui::tokens::motion::EASE_OUT,
                         cx,
-                    )),
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            make_rows.push(
+                SettingsRow::new("invite-make-row", t("serverSettings.invites.make"))
+                    .layout(Layout::ActionOnly)
+                    .child(
+                        Button::new(
+                            "invite-make",
+                            if self.making {
+                                t("serverSettings.invites.making")
+                            } else {
+                                t("serverSettings.invites.make")
+                            },
+                        )
+                        .icon(IconName::Plus)
+                        .variant(ButtonVariant::Accent)
+                        .size(ButtonSize::SettingsRow)
+                        .disabled(self.making)
+                        .on_click(act_click(cx, |this, window, cx| {
+                            this.make_invite(window, cx)
+                        })),
+                    )
+                    .into_any_element(),
             );
         }
+        let mut make = SettingsGroup::new("invites-make", t("settingsRedesign.invites.group.make"))
+            .card(make_rows);
+        if !manager {
+            make = make.footnote(t("serverSettings.invites.managersOnly"));
+        }
+        let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP).child(make);
         if let Some((message, is_alert)) = &self.invite_message {
-            panel = panel.child(if *is_alert {
+            blocks = blocks.child(if *is_alert {
                 alert(message.clone())
             } else {
                 dim(message.clone())
             });
         }
-        out.push(panel.into_any_element());
 
+        // Active links — n: its note, then the links (each with Revoke, which asks first) or the empty card.
         let invites = self
             .state
             .server_admin
@@ -1727,89 +1769,64 @@ impl Body {
             .unwrap_or_default();
         let me = self.state.account.user_id;
         let members = self.state.members.get(&self.community).cloned();
-        out.push(
-            div()
-                .pt(layout::HEADING_TOP)
-                .pb(layout::ROW_GAP)
-                .child(
-                    line(
-                        tf(
-                            "serverSettings.invites.active",
-                            &[("count", &invites.len().to_string())],
-                        )
-                        .to_uppercase(),
-                        text::MICRO,
-                        dilla_desktop_ui::text::root_line_height(text::MICRO),
-                        color::FG_3,
-                    )
-                    .weight(font::WEIGHT_LABEL)
-                    .tracking(0.12),
-                )
-                .into_any_element(),
-        );
         // Until the members are read a maker cannot be named, so no row is listed rather than naming one wrongly.
         let shown: Vec<_> = if members.is_none() {
             Vec::new()
         } else {
             invites
         };
-        // The live links are one rounded card of 48px rows (`.d-invite-panel__list`): the masked code, then uses and
-        // expiry at a fixed width each (the expiry wraps inside it), then Revoke.
         let host = if self.state.server_admin.host.is_empty() {
             self.host.clone()
         } else {
             self.state.server_admin.host.clone()
         };
-        if !shown.is_empty() {
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(color::HAIRLINE)
-                .rounded(radius::XL)
-                .overflow_hidden();
-            for (i, invite) in shown.into_iter().enumerate() {
+        let active = SettingsGroup::new(
+            "invites-active",
+            tf(
+                "settingsRedesign.invites.activeCount",
+                &[("n", &shown.len().to_string())],
+            ),
+        )
+        .note(t("settingsRedesign.invites.note"));
+        let mut active_block = div().flex().flex_col();
+        if let Some(e) = &self.invite_load_error {
+            active_block =
+                active_block
+                    .child(active)
+                    .child(div().mt(settings::NOTE_TO_CARD).child(CouldNotLoad::new(
+                        "invites-load",
+                        e.clone(),
+                        t("settingsRedesign.state.retry"),
+                        act(cx, |this, window, cx| {
+                            this.load_for(ServerSection::Invites, window, cx)
+                        }),
+                    )));
+        } else if shown.is_empty() {
+            active_block =
+                active_block
+                    .child(active)
+                    .child(div().mt(settings::NOTE_TO_CARD).child(EmptyCard::new(
+                        "invites-empty",
+                        t("settingsRedesign.invites.empty"),
+                    )));
+        } else {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for invite in shown {
                 let texts = model::invite_texts(&invite, &host, now);
                 let may_revoke = manager || (me.is_some() && invite.created_by == me);
                 let id = invite.id;
-                let meta_width = layout::INVITE_META_W;
-                let mut row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(layout::FIELD_GAP)
-                    .min_h(layout::LIST_ROW_H)
-                    .px(layout::INVITE_PAD_X)
-                    .py(layout::ROW_GAP)
-                    .border_color(color::HAIRLINE)
-                    .when(i > 0, |r| r.border_t_1())
-                    .child(
-                        div()
-                            .flex_auto()
-                            .w(layout::INVITE_CODE_BASIS)
-                            .min_w_0()
-                            .child(line(
-                                texts.code,
-                                text::UI,
-                                dilla_desktop_ui::text::root_line_height(text::UI),
-                                color::FG,
-                            )),
-                    )
-                    .child(div().w(meta_width).child(line(
-                        texts.uses,
-                        text::XS,
-                        dilla_desktop_ui::text::root_line_height(text::XS),
-                        color::FG_2,
-                    )))
-                    .child(div().w(meta_width).flex().flex_col().children(
-                        dilla_desktop_ui::text::paragraph(
-                            &texts.expires,
-                            text::XS,
-                            dilla_desktop_ui::text::root_line_height(text::XS),
-                            color::FG_2,
-                            f32::from(meta_width),
-                        ),
-                    ));
+                let mut row = SettingsRow::new(
+                    SharedString::from(format!("invite-row-{}", id.hex())),
+                    texts.code,
+                )
+                .layout(Layout::Tight)
+                .hint(texts.uses)
+                .child(line(
+                    texts.expires,
+                    text::XS,
+                    dilla_desktop_ui::text::root_line_height(text::XS),
+                    color::FG_2,
+                ));
                 if may_revoke {
                     row = row.child(
                         Button::new(
@@ -1817,26 +1834,65 @@ impl Body {
                             t("serverSettings.invites.revoke"),
                         )
                         .variant(ButtonVariant::Danger)
-                        .size(ButtonSize::Row)
+                        .size(ButtonSize::SettingsRow)
                         .disabled(self.busy_invite.is_some())
-                        .on_click(act_click(cx, move |this, window, cx| {
-                            this.revoke_invite(id, window, cx)
-                        })),
+                        .on_click(act_click(cx, move |this, _, cx| this.ask_revoke(id, cx))),
                     );
                 }
-                // InvitePanel.css:27: each row rises in (`d-invite-up` over `--duration-slow`, `--ease-out`) when it joins the
-                // list.
-                card = card.child(dilla_desktop_ui::motion::invite_up_in(
-                    row,
-                    SharedString::from(format!("invite-row-enter-{}", id.hex())),
-                    dilla_desktop_ui::tokens::motion::SLOW,
-                    dilla_desktop_ui::tokens::motion::EASE_OUT,
-                    cx,
-                ));
+                // InvitePanel.css:27: each row rises in (`d-invite-up` over `--duration-slow`, `--ease-out`) when it joins
+                // the list.
+                rows.push(
+                    dilla_desktop_ui::motion::invite_up_in(
+                        div().w_full().child(row),
+                        SharedString::from(format!("invite-row-enter-{}", id.hex())),
+                        dilla_desktop_ui::tokens::motion::SLOW,
+                        dilla_desktop_ui::tokens::motion::EASE_OUT,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
             }
-            out.push(card.into_any_element());
+            active_block = active_block.child(active.card(rows));
         }
-        out
+        blocks = blocks.child(active_block);
+
+        let section = Section::new(section_head(
+            t("settingsRedesign.nav.group.people"),
+            t("admin.invites.title"),
+            tf("settingsRedesign.invites.intro", &[("server", &name)]),
+        ))
+        .block(blocks);
+        vec![
+            section.into_div().into_any_element(),
+            self.revoke_dialog(cx),
+        ]
+    }
+
+    /// The revoke confirm (README §7): danger, focus on Cancel, the new copy.
+    fn revoke_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let open = match self.dialogue {
+            Dialogue::Revoke(id) => Some(id),
+            _ => None,
+        };
+        ConfirmDialog::new(
+            "revoke-dialog",
+            t("settingsRedesign.invites.revoke.title"),
+            t("settingsRedesign.invites.revoke.body"),
+            t("settingsRedesign.invites.revoke.confirm"),
+            t("settingsRedesign.invites.revoke.confirm"),
+            t("admin.cancel"),
+        )
+        .tone(REVOKE_TONE)
+        .open(open.is_some())
+        .busy(self.dialogue_busy)
+        .error(self.dialogue_error.clone())
+        .on_confirm(act(cx, move |this, window, cx| {
+            if let Some(id) = open {
+                this.revoke_invite(id, window, cx);
+            }
+        }))
+        .on_close(self.close_dialogue(cx))
+        .into_any_element()
     }
 
     // ---- New members (Welcome messages and Join roles) ----
@@ -2020,68 +2076,81 @@ impl Body {
             .unwrap_or_default();
         let members_known = self.state.members.contains_key(&self.community);
         let title = t(if owner {
-            "admin.nav.delete"
+            "settingsRedesign.nav.ownership"
         } else {
-            "admin.nav.leave"
+            "settingsRedesign.nav.leave"
         });
-        let mut out: Vec<AnyElement> = vec![if owner {
-            section_header(title, Some(&tf("admin.leave.owner", &[("server", &name)])))
-                .into_any_element()
-        } else {
-            section_header(title, None).into_any_element()
-        }];
-        let mut rows = div().flex().flex_col();
+        let mut rows: Vec<AnyElement> = Vec::new();
         if owner {
-            if members_known && others.is_empty() {
-                rows = rows.child(dim(t("admin.transfer.none")));
-            }
-            if !others.is_empty() {
-                rows = rows.child(
-                    SettingsRow::new("transfer-row", t("admin.nav.transfer"))
-                        .position(GroupPosition::First)
-                        .icon(IconName::Crown)
-                        .child(
-                            Button::new("transfer-open", t("admin.nav.transfer")).on_click(
-                                act_click(cx, |this, window, cx| {
-                                    this.open_typed(Dialogue::Transfer, window, cx)
-                                }),
-                            ),
-                        ),
+            // Hand over: off, with the reason, while there is nobody to hand the server to.
+            let nobody = others.is_empty();
+            let mut hand = SettingsRow::new("transfer-row", t("settingsRedesign.danger.handOver"))
+                .hint(t("settingsRedesign.danger.handOverHint"))
+                .child(
+                    Button::new("transfer-open", t("settingsRedesign.danger.handOverButton"))
+                        .variant(ButtonVariant::Danger)
+                        .size(ButtonSize::SettingsRow)
+                        .disabled(nobody)
+                        .on_click(act_click(cx, |this, window, cx| {
+                            this.open_typed(Dialogue::Transfer, window, cx)
+                        })),
                 );
+            if nobody && members_known {
+                hand = hand.reason(t("admin.transfer.none").into());
             }
-            rows = rows.child(
-                SettingsRow::new("delete-row", t("admin.nav.delete"))
-                    .position(if others.is_empty() {
-                        GroupPosition::Only
-                    } else {
-                        GroupPosition::Last
-                    })
-                    .icon(IconName::Trash2)
+            rows.push(hand.into_any_element());
+            rows.push(
+                SettingsRow::new("delete-row", t("settingsRedesign.danger.delete"))
+                    .hint(t("settingsRedesign.danger.deleteHint"))
                     .child(
-                        Button::new("delete-open", t("admin.nav.delete"))
+                        Button::new("delete-open", t("settingsRedesign.danger.delete"))
                             .variant(ButtonVariant::Danger)
+                            .size(ButtonSize::SettingsRow)
                             .on_click(act_click(cx, |this, window, cx| {
                                 this.open_typed(Dialogue::DeleteServer, window, cx)
                             })),
-                    ),
+                    )
+                    .into_any_element(),
             );
         } else {
-            rows = rows.child(
-                SettingsRow::new("leave-row", t("admin.nav.leave"))
-                    .icon(IconName::LogOut)
-                    .child(
-                        Button::new("leave-open", t("admin.leave.open"))
-                            .variant(ButtonVariant::Danger)
-                            .on_click(act_click(cx, |this, _, cx| {
-                                this.dialogue = Dialogue::Leave;
-                                this.dialogue_error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .position(GroupPosition::Only),
+            rows.push(
+                SettingsRow::new(
+                    "leave-row",
+                    tf("settingsRedesign.danger.leave", &[("server", &name)]),
+                )
+                .hint(t("settingsRedesign.danger.leaveHint"))
+                .child(crate::tracked_focus(
+                    "server-settings-leave",
+                    &self.leave_focus,
+                    Button::new("leave-open", t("settingsRedesign.danger.leaveButton"))
+                        .focus_handle(&self.leave_focus)
+                        .variant(ButtonVariant::Danger)
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(act_click(cx, |this, _, cx| {
+                            this.dialogue = Dialogue::Leave;
+                            this.dialogue_error = None;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element(),
             );
         }
-        out.push(rows.into_any_element());
+        let intro = if owner {
+            tf("settingsRedesign.danger.introOwner", &[("server", &name)])
+        } else {
+            tf("settingsRedesign.danger.introLeave", &[("server", &name)])
+        };
+        let section = Section::new(section_head(
+            t("settingsRedesign.nav.group.server"),
+            title,
+            intro,
+        ))
+        .block(
+            SettingsGroup::new("danger-zone", t("settingsRedesign.danger.group"))
+                .danger(true)
+                .card(rows),
+        );
+        let mut out: Vec<AnyElement> = vec![section.into_div().into_any_element()];
         out.push(self.leave_dialog(&name, cx));
         out.push(self.delete_server_dialog(&name, field_w, cx));
         out.push(self.transfer_dialog(&name, &others, field_w, cx));
@@ -2121,7 +2190,8 @@ impl Body {
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
         .can_confirm(self.matches_name(cx))
-        .fields(fields, None)
+        // README §7 rule 3: in a dialog with a field, the focus starts in the field.
+        .fields(fields, Some(&self.typed.focus_handle(cx)))
         .on_confirm(act(cx, |this, window, cx| this.delete_server(window, cx)))
         .on_close(self.close_dialogue(cx))
         .into_any_element()
@@ -2183,7 +2253,8 @@ impl Body {
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
         .can_confirm(can)
-        .fields(fields, None)
+        // README §7 rule 3: the focus starts in the field the confirm waits for (the typed name).
+        .fields(fields, Some(&self.typed.focus_handle(cx)))
         .on_confirm(act(cx, move |this, window, cx| {
             let to = chosen.as_ref().map(|m| (m.user_id, shown_name(m)));
             if let Some((id, name)) = to {

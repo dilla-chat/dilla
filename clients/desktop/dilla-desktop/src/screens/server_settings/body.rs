@@ -38,6 +38,7 @@ use crate::router::ServerSection;
 use crate::screens::messages::actions::failure_text;
 use crate::screens::shell::Clock;
 use crate::strings::{t, tf};
+pub use draw::REVOKE_TONE;
 
 /// What a section tells its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +245,8 @@ enum Dialogue {
     PrivateAsk(ChannelId, bool),
     /// Turning the releases channel off asks first.
     ReleasesOff,
+    /// Revoking an invite link asks first (README §7).
+    Revoke(InviteId),
 }
 
 /// A link made and not yet copied (shown once).
@@ -299,15 +302,13 @@ pub struct Body {
     // The Channels list.
     move_error: Option<SharedString>,
     moving: bool,
-    // The overview's leave note for an owner.
-    owner_note: bool,
     // GIFs.
     gif_key: Entity<InputState>,
     gif_editing: bool,
     // Emoji (wire 10).
     pub(super) emoji: super::emoji::Panel,
     gif_busy: bool,
-    /// The Overview's Leave button's focus (the automation id `server-settings-leave`).
+    /// The Leave server section's Leave button's focus (the automation id `server-settings-leave`).
     leave_focus: gpui::FocusHandle,
     // The open channel's own permissions: entries just added (empty until set), the one open, the Add choice.
     perm_added: Vec<(u8, [u8; 16])>,
@@ -331,6 +332,9 @@ pub struct Body {
     busy_invite: Option<InviteId>,
     host: String,
     requested: Vec<ServerSection>,
+    /// Tests (feature `test-hooks`): the server admin calls go here instead of to a client.
+    #[cfg(feature = "test-hooks")]
+    test_admin: Option<Rc<super::seam::TestAdmin>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -555,7 +559,6 @@ impl Body {
             transfer_to: None,
             move_error: None,
             moving: false,
-            owner_note: false,
             gif_key,
             gif_editing: false,
             emoji: super::emoji::Panel::new(emoji_name),
@@ -578,6 +581,8 @@ impl Body {
             busy_invite: None,
             host,
             requested: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            test_admin: None,
             _subscriptions: subscriptions,
         };
         // What the state already holds (a fixture's, or a running client's last snapshot) is the draft's baseline.
@@ -632,7 +637,6 @@ impl Body {
             self.section = section;
             self.dialogue = Dialogue::None;
             self.emoji.reset();
-            self.owner_note = false;
         }
     }
 
@@ -674,6 +678,36 @@ impl Body {
     }
 
     // ---- requests ----
+
+    /// Tests (feature `test-hooks`): this body's server admin calls are recorded by `test` instead of sent.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_admin(&mut self, test: Rc<super::seam::TestAdmin>) {
+        self.test_admin = Some(test);
+    }
+
+    /// Who the sections send to: the client, or a test's stand-in; `None` with neither (a fixture).
+    pub(super) fn admin(&self) -> Option<super::seam::Admin> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = &self.test_admin {
+            return Some(super::seam::Admin::Test(test.clone()));
+        }
+        super::seam::Admin::of(self.client.as_ref())
+    }
+
+    /// [`Self::run`] for an answer of [`super::seam::Admin`].
+    fn run_answer<T: 'static>(
+        &mut self,
+        answer: super::seam::Answer<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<T, AdminError>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| then(this, result, window, cx));
+        })
+        .detach();
+    }
 
     /// Runs `reply` and hands its answer to `then` on the UI thread.
     fn run<T: 'static>(
@@ -929,18 +963,17 @@ impl Body {
             )
         };
         cx.notify();
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             self.overview.borrow_mut().busy = false;
             return;
         };
-        let admin = client.server_admin();
         let community = self.community;
         let draft = self.overview.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut renamed = None;
             let mut failure: Option<(AdminError, bool)> = None;
             if let Some(name) = &rename {
-                match admin.rename(community, name).wait().await {
+                match admin.rename(community, name).await {
                     Ok(()) => renamed = Some(name.clone()),
                     Err(e) => failure = Some((e, false)),
                 }
@@ -949,7 +982,7 @@ impl Body {
             if failure.is_none()
                 && let Some(seconds) = timeout
             {
-                match admin.set_afk(community, seconds).wait().await {
+                match admin.set_afk(community, seconds).await {
                     Ok(()) => saved_timeout = Some(seconds),
                     Err(e) => failure = Some((e, true)),
                 }
@@ -999,14 +1032,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = dilla_client::waited(|| client.server_admin().leave(self.community));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.leave(self.community);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -1033,14 +1066,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = dilla_client::waited(|| client.server_admin().delete_community(self.community));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.delete_community(self.community);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -1077,15 +1110,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply =
-            dilla_client::waited(|| client.server_admin().transfer_ownership(self.community, to));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.transfer_ownership(self.community, to);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -2081,33 +2113,52 @@ impl Body {
         cx.notify();
     }
 
-    fn revoke_invite(&mut self, invite: InviteId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+    /// Revoke asks first (README §7): the confirm opens on the link.
+    pub(super) fn ask_revoke(&mut self, invite: InviteId, cx: &mut Context<Self>) {
         if self.busy_invite.is_some() {
             return;
         }
+        self.dialogue = Dialogue::Revoke(invite);
+        self.dialogue_error = None;
+        cx.notify();
+    }
+
+    /// The revoke confirm's Revoke: the link stops working; the confirm closes, or says why it did not.
+    pub(super) fn revoke_invite(
+        &mut self,
+        invite: InviteId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy_invite.is_some() || self.dialogue_busy {
+            return;
+        }
+        let Some(admin) = self.admin() else {
+            return;
+        };
         self.busy_invite = Some(invite);
+        self.dialogue_busy = true;
+        self.dialogue_error = None;
         self.invite_message = None;
-        let reply = client.server_admin().revoke_invite(self.community, invite);
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.revoke_invite(self.community, invite);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.busy_invite = None;
+            this.dialogue_busy = false;
             match result {
                 Ok(()) => {
+                    this.dialogue = Dialogue::None;
                     this.made = after_revoke(this.made.take(), invite);
                     this.say(t("admin.invites.revoked").to_owned(), cx);
                 }
                 Err(e) => {
-                    this.invite_message = Some((
+                    this.dialogue_error = Some(
                         if e.forbidden() {
                             t("admin.invites.error.forbidden").to_owned()
                         } else {
                             tf("admin.invites.error.other", &[("code", &e.code)])
                         }
                         .into(),
-                        true,
-                    ));
+                    );
                 }
             }
             cx.notify();
