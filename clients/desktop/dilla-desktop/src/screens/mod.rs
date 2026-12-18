@@ -23,6 +23,7 @@ pub mod attachments;
 pub mod bot_admin;
 pub mod commands;
 pub mod dms;
+pub mod effects;
 pub mod members;
 pub mod notify;
 pub mod overlay;
