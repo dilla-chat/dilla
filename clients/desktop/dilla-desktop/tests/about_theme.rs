@@ -261,3 +261,119 @@ fn a_bad_about_file_opens_silently(cx: &mut TestAppContext) {
     stays_silent(vcx, "no samples", 300);
     show_about(&host, vcx, false);
 }
+
+// ---- review I1: the shipping half of the call rule (other instances' calls, the instance's own preferences) ----
+
+/// Another running instance, as a running client's state (`about_theme::TestCalls`).
+fn other_instance(
+    cx: &mut TestAppContext,
+    phase: CallPhase,
+) -> tokio::sync::watch::Sender<Arc<AppState>> {
+    let (tx, rx) = tokio::sync::watch::channel(state(phase, 100));
+    cx.update(|cx| cx.set_global(about_theme::TestCalls(vec![rx])));
+    tx
+}
+
+/// A call already on another running instance when About opens: silence.
+#[gpui::test]
+fn a_call_on_another_instance_at_open_is_silent(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let _other = other_instance(cx, CallPhase::In);
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    stays_silent(vcx, "another instance is in a call", 300);
+    show_about(&host, vcx, false);
+}
+
+/// A call starting on another running instance while the theme plays fades it out.
+#[gpui::test]
+fn a_call_starting_on_another_instance_stops_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let other = other_instance(cx, CallPhase::Idle);
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    playing(vcx);
+    other.send_replace(state(CallPhase::Joining, 100));
+    let fading = wait_for(vcx, "the fade", |s| s.is_none_or(|s| s.fading));
+    assert!(
+        fading.is_some(),
+        "stopped with the fade, not cut: the slot was already empty"
+    );
+    silent(vcx, "a call started on another instance");
+    show_about(&host, vcx, false);
+}
+
+/// "Call sounds" off in the instance's own preferences (a client's prefs source): silence.
+#[gpui::test]
+fn call_sounds_off_in_the_instance_prefs_is_silent(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let prefs = std::collections::HashMap::from([(
+        dilla_client::features::notify::KEY_SOUND_VOICE.to_owned(),
+        "off".to_owned(),
+    )]);
+    cx.update(|cx| cx.set_global(about_theme::TestPrefs(prefs)));
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    stays_silent(vcx, "Call sounds off in the prefs", 300);
+    show_about(&host, vcx, false);
+}
+
+// ---- review I2: the decode is off the UI thread ----
+
+/// About draws while the theme is still decoding; it starts once the decode ends.
+#[gpui::test]
+fn about_draws_before_the_decode_is_done(cx: &mut TestAppContext) {
+    let _turn = lock();
+    cx.update(|cx| {
+        cx.set_global(about_theme::TestDecodeDelay(Duration::from_secs(30)));
+        cx.set_global(about_theme::TestSamples(Some(Arc::from(vec![
+            1000i16;
+            48_000
+        ]))));
+    });
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    assert!(
+        vcx.debug_bounds("settings-row-about-updates-text")
+            .is_some(),
+        "About is drawn"
+    );
+    stays_silent(vcx, "still decoding", 200);
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    playing(vcx);
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// About closed before the decode ends: the theme never starts.
+#[gpui::test]
+fn closing_before_the_decode_ends_never_starts_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    cx.update(|cx| {
+        cx.set_global(about_theme::TestDecodeDelay(Duration::from_secs(30)));
+        cx.set_global(about_theme::TestSamples(Some(Arc::from(vec![
+            1000i16;
+            48_000
+        ]))));
+    });
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    show_about(&host, vcx, false);
+    vcx.cx.update(|_| {});
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    stays_silent(vcx, "closed while decoding", 300);
+}
+
+/// A call starting in the window while the theme decodes: it never starts.
+#[gpui::test]
+fn a_call_while_decoding_never_starts_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    cx.update(|cx| {
+        cx.set_global(about_theme::TestDecodeDelay(Duration::from_secs(30)));
+        cx.set_global(about_theme::TestSamples(Some(Arc::from(vec![
+            1000i16;
+            48_000
+        ]))));
+    });
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    set_state(&host, vcx, state(CallPhase::Joining, 100));
+    set_state(&host, vcx, state(CallPhase::Idle, 100));
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    stays_silent(vcx, "a call came while decoding", 300);
+    show_about(&host, vcx, false);
+}

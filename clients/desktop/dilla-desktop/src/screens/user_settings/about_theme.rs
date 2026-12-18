@@ -111,9 +111,11 @@ pub fn decode_count() -> usize {
     DECODED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The theme's samples, decoded once; `None` (logged once) when the file cannot be read.
+static THEME: OnceLock<Option<Arc<[i16]>>> = OnceLock::new();
+
+/// The theme's samples, decoded once; `None` (logged once) when the file cannot be read. The first call decodes 37 s
+/// of Vorbis: call it off the UI thread ([`AboutTheme`] does).
 pub fn samples() -> Option<Arc<[i16]>> {
-    static THEME: OnceLock<Option<Arc<[i16]>>> = OnceLock::new();
     THEME
         .get_or_init(|| {
             #[cfg(feature = "test-hooks")]
@@ -141,13 +143,42 @@ pub struct TestSamples(pub Option<Arc<[i16]>>);
 #[cfg(feature = "test-hooks")]
 impl gpui::Global for TestSamples {}
 
-/// Tests (feature `test-hooks`): "Call sounds" for a window with no client (a fixture's window keeps its sounds in the
-/// section's own preferences, which start at the defaults).
+/// Tests (feature `test-hooks`): "Call sounds" for a window with no client (a fixture's window has the defaults:
+/// "Call sounds" on).
 #[cfg(feature = "test-hooks")]
 pub struct LocalCallSounds(pub bool);
 
 #[cfg(feature = "test-hooks")]
 impl gpui::Global for LocalCallSounds {}
+
+/// Tests (feature `test-hooks`): the states of running instances, watched as a running client's are (a client needs a
+/// server).
+#[cfg(feature = "test-hooks")]
+pub struct TestCalls(pub Vec<tokio::sync::watch::Receiver<Arc<AppState>>>);
+
+#[cfg(feature = "test-hooks")]
+impl gpui::Global for TestCalls {}
+
+/// Tests (feature `test-hooks`): the window's instance preferences, read as a running client's are.
+#[cfg(feature = "test-hooks")]
+pub struct TestPrefs(pub HashMap<String, String>);
+
+#[cfg(feature = "test-hooks")]
+impl gpui::Global for TestPrefs {}
+
+/// Tests (feature `test-hooks`): the decode takes this long (on the executor's clock), so a test sees About before it
+/// ends.
+#[cfg(feature = "test-hooks")]
+pub struct TestDecodeDelay(pub std::time::Duration);
+
+#[cfg(feature = "test-hooks")]
+impl gpui::Global for TestDecodeDelay {}
+
+fn start(samples: Arc<[i16]>, gain: f32) -> Playing {
+    Playing {
+        id: sounds::start_loop(samples, gain),
+    }
+}
 
 /// The loop that plays: dropping it fades it out.
 pub struct Playing {
@@ -160,9 +191,16 @@ impl Drop for Playing {
     }
 }
 
-/// The About view's keyed state: the theme while it plays, and the watches of the running instances' calls.
+/// The About view's keyed state: the theme while it plays, the decode it waits for, and the watches of the running
+/// instances' calls. Only the instances running when About opens are watched; one started later while About stays
+/// open does not stop the theme (review M1).
 pub struct AboutTheme {
     playing: Option<Playing>,
+    /// Stopped by a call: nothing starts again while About stays open.
+    stopped: bool,
+    /// The running instances' states, read again when the decode ends.
+    states: Vec<tokio::sync::watch::Receiver<Arc<AppState>>>,
+    _decode: Option<Task<()>>,
     _calls: Vec<Task<()>>,
 }
 
@@ -170,7 +208,8 @@ fn in_call(state: &AppState) -> bool {
     state.voice.call.phase != CallPhase::Idle
 }
 
-/// "Call sounds" and the output volume of the window's instance (no client: the defaults the section starts from).
+/// "Call sounds" and the output volume of the window's instance. A window with no client (a fixture's) has the
+/// defaults: "Call sounds" on (review M2).
 fn instance_sounds(ctx: &SlotCx, cx: &App) -> (bool, u32) {
     match &ctx.client {
         Some(client) => (
@@ -180,6 +219,10 @@ fn instance_sounds(ctx: &SlotCx, cx: &App) -> (bool, u32) {
         None => {
             let on = notify::sounds(&HashMap::<String, String>::new()).0;
             #[cfg(feature = "test-hooks")]
+            let on = cx
+                .try_global::<TestPrefs>()
+                .map_or(on, |p| notify::sounds(&p.0).0);
+            #[cfg(feature = "test-hooks")]
             let on = cx.try_global::<LocalCallSounds>().map_or(on, |l| l.0);
             let _ = cx;
             (on, ctx.state.voice_prefs.values.output_volume)
@@ -187,34 +230,71 @@ fn instance_sounds(ctx: &SlotCx, cx: &App) -> (bool, u32) {
     }
 }
 
-fn theme_samples(cx: &App) -> Option<Arc<[i16]>> {
+/// The running instances' states: their clients', and a test's.
+fn running_states(cx: &App) -> Vec<tokio::sync::watch::Receiver<Arc<AppState>>> {
+    #[allow(unused_mut)]
+    let mut states: Vec<_> = crate::windows::running_instances(cx)
+        .into_iter()
+        .filter_map(|id| crate::windows::running_client(cx, id))
+        .map(|client| client.state())
+        .collect();
+    #[cfg(feature = "test-hooks")]
+    if let Some(test) = cx.try_global::<TestCalls>() {
+        states.extend(test.0.iter().cloned());
+    }
+    states
+}
+
+/// The theme's samples now, when they are decoded already (or a test gives them at once); else `None`, and
+/// [`decoding`] gets them.
+fn ready_samples(cx: &App) -> Option<Option<Arc<[i16]>>> {
     #[cfg(feature = "test-hooks")]
     if let Some(test) = cx.try_global::<TestSamples>() {
-        return test.0.clone();
+        return (!cx.has_global::<TestDecodeDelay>()).then(|| test.0.clone());
     }
     let _ = cx;
-    samples()
+    THEME.get().cloned()
+}
+
+/// The theme's samples, decoded off the UI thread.
+fn decoding(cx: &App) -> Task<Option<Arc<[i16]>>> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(delay) = cx.try_global::<TestDecodeDelay>() {
+        let timer = cx.background_executor().timer(delay.0);
+        let test = cx.try_global::<TestSamples>().map(|t| t.0.clone());
+        return cx.background_executor().spawn(async move {
+            timer.await;
+            test.unwrap_or_else(samples)
+        });
+    }
+    cx.background_executor().spawn(async { samples() })
 }
 
 impl AboutTheme {
     fn new(ctx: &SlotCx, cx: &mut gpui::Context<Self>) -> Self {
-        let states: Vec<_> = crate::windows::running_instances(cx)
-            .into_iter()
-            .filter_map(|id| crate::windows::running_client(cx, id))
-            .map(|client| client.state())
-            .collect();
+        let states = running_states(cx);
         let any_call = in_call(&ctx.state) || states.iter().any(|s| in_call(&s.borrow()));
         let (call_sounds, volume) = instance_sounds(ctx, cx);
+        let gain = GAIN * volume as f32 / 100.0;
         // A test build plays only to an audio host a test gave: a fixture's About never sounds on the machine's speaker.
         let host_ok = !cfg!(any(test, feature = "test-hooks"))
             || crate::screens::voice_settings::audio_host_is_set();
-        let playing = if host_ok && may_play(call_sounds, any_call) {
-            theme_samples(cx).map(|samples| Playing {
-                id: sounds::start_loop(samples, GAIN * volume as f32 / 100.0),
-            })
-        } else {
-            None
-        };
+        let mut playing = None;
+        let mut decode = None;
+        if host_ok && may_play(call_sounds, any_call) {
+            match ready_samples(cx) {
+                Some(samples) => playing = samples.map(|s| start(s, gain)),
+                // The first open decodes off the UI thread; About draws meanwhile.
+                None => {
+                    let task = decoding(cx);
+                    decode = Some(cx.spawn(async move |this, cx| {
+                        let samples = task.await;
+                        let _ = this
+                            .update(cx, |theme: &mut AboutTheme, _| theme.decoded(samples, gain));
+                    }));
+                }
+            }
+        }
         // The first call to start on any running instance stops the theme for as long as About stays open.
         let calls = states
             .into_iter()
@@ -235,13 +315,30 @@ impl AboutTheme {
             .collect();
         Self {
             playing,
+            stopped: false,
+            states: running_states(cx),
+            _decode: decode,
             _calls: calls,
         }
     }
 
-    /// Fades the theme out; it does not start again while About stays open.
+    /// The decode ended: the theme starts, unless a call stopped it meanwhile or one is on now. (About closed meanwhile
+    /// dropped this state, and the decode's task with it.)
+    fn decoded(&mut self, samples: Option<Arc<[i16]>>, gain: f32) {
+        if self.stopped
+            || self.playing.is_some()
+            || self.states.iter().any(|s| in_call(&s.borrow()))
+        {
+            return;
+        }
+        self.playing = samples.map(|s| start(s, gain));
+    }
+
+    /// Fades the theme out, or keeps it from starting; it does not start again while About stays open.
     fn stop(&mut self) {
         self.playing = None;
+        self.stopped = true;
+        self._decode = None;
     }
 
     /// Whether the theme plays.
@@ -254,7 +351,7 @@ impl AboutTheme {
 /// the theme out) when About stops drawing. The window's own state stops it when a call starts there.
 pub fn keep(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Entity<AboutTheme> {
     let theme = window.use_keyed_state("about-theme", cx, |_, cx| AboutTheme::new(ctx, cx));
-    if in_call(&ctx.state) && theme.read(cx).playing() {
+    if in_call(&ctx.state) && !theme.read(cx).stopped {
         theme.update(cx, |t, _| t.stop());
     }
     theme
