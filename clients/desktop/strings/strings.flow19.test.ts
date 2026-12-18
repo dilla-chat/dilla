@@ -44,6 +44,7 @@ describe('flow 19 (the settings redesign)', () => {
       'roles.shownSeparately', // a summary fragment: "Blue, shown separately"
       'diag.col.p50', 'diag.col.p95', // the percentile names
       'keyboard.openSettingsKeys', // a chord
+      'invites.expiresIn', 'invites.neverExpires', // the middle of "3 of 10 uses · expires in 6 days · made by Ada"
     ].map(k => PREFIX + k));
     for (const [key, value] of own) {
       if (lower.has(key)) assert.match(value, /^[a-z0-9⌘]/, key);

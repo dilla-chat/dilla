@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2887] = [
+pub static STRINGS: [(&str, &str); 2892] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2027,13 +2027,18 @@ pub static STRINGS: [(&str, &str); 2887] = [
     ("settingsRedesign.invites.activeCount", "Active links — {n}"),
     ("settingsRedesign.invites.empty", "No active links."),
     ("settingsRedesign.invites.emptyHint", "Make one above."),
+    ("settingsRedesign.invites.expiresIn", "expires in {when}"),
     ("settingsRedesign.invites.group.active", "Active links"),
     ("settingsRedesign.invites.group.make", "Make a link"),
     ("settingsRedesign.invites.intro", "Anyone with a link can join {server}."),
+    ("settingsRedesign.invites.meta", "{uses} · {expires} · made by {name}"),
+    ("settingsRedesign.invites.neverExpires", "never expires"),
     ("settingsRedesign.invites.note", "A link is shown in full only once, when it is made."),
     ("settingsRedesign.invites.revoke.body", "Nobody can join with it any more. People who already joined stay."),
     ("settingsRedesign.invites.revoke.confirm", "Revoke"),
     ("settingsRedesign.invites.revoke.title", "Revoke this invite link?"),
+    ("settingsRedesign.invites.usesOf", "{used} of {max} uses"),
+    ("settingsRedesign.invites.usesUnlimited", "{used} uses, no limit"),
     ("settingsRedesign.keyboard.group.fixed", "Fixed shortcuts"),
     ("settingsRedesign.keyboard.group.voice", "Voice keys"),
     ("settingsRedesign.keyboard.intro", "Shortcuts work while the Dilla window is active."),
