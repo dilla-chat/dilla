@@ -111,6 +111,9 @@ pub const HIDE_TEXT_VAR: &str = "DILLA_AUTOMATION_HIDE_TEXT";
 
 /// Set to `noop`, the session draws with GPUI's `NoopTextSystem` (no glyph at all): the glyph test's negative control.
 pub const TEXT_SYSTEM_VAR: &str = "DILLA_AUTOMATION_TEXT_SYSTEM";
+/// A date (`2026-12-24`): the session draws the seasonal effects as on that day. This module exists only with the
+/// `automation` feature, so no other build reads it.
+pub const EFFECTS_VAR: &str = "DILLA_AUTOMATION_EFFECTS";
 
 /// Set, a shell fixture draws the shipping window's title bar (`ShellView::with_controls`): on macOS the bar's inset for
 /// the traffic lights, which a fixture otherwise leaves out to match the web's frame.
@@ -844,12 +847,23 @@ impl Session {
                 (window.into(), None)
             }
         };
+        let effects = std::env::var(EFFECTS_VAR)
+            .ok()
+            .and_then(|v| v.parse::<jiff::civil::Date>().ok());
         let mut session = Self {
             cx,
             window,
             fixture,
             _platform: platform,
         };
+        if let Some(date) = effects {
+            session.cx.update(|cx| {
+                crate::screens::effects::set_gate(
+                    crate::screens::effects::gate::EffectsGate::On(date),
+                    cx,
+                )
+            });
+        }
         let window = session.window;
         session.activate(window);
         session.frame();

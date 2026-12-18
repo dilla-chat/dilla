@@ -129,6 +129,7 @@ pub fn install(cx: &mut App) {
         dilla_desktop_ui::text::ShapedAdvances::new(cx.text_system().clone()),
     ));
     gpui_component::init(cx);
+    screens::effects::install(cx);
     signal_theme(cx);
     keys::bind_all(cx);
     keys::register_all(cx);

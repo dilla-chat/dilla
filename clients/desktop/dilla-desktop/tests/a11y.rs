@@ -556,3 +556,23 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
         "the announcement leaves the tree again"
     );
 }
+
+/// The seasonal effects layer adds no node: the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
+/// only by the automation build) is the tree of the same fixture drawn without, with the same lint.
+#[test]
+fn effects_add_no_accessibility_node() {
+    for name in ["messages/link-preview", "voice/stage"] {
+        let path = fixture(name);
+        let loaded = dilla_parity::fixture::load(&path, Os::current()).expect("the fixture loads");
+        let tree = |env: &[(&str, &str)]| {
+            let mut app = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), env);
+            app.wait_idle();
+            let tree = app.a11y_tree();
+            (tree.nodes.len(), lint(&tree))
+        };
+        let off = tree(&[]);
+        let on = tree(&[("DILLA_AUTOMATION_EFFECTS", "2026-12-24")]);
+        assert_eq!(on, off, "{name}: the layer changed the accessibility tree");
+        assert!(off.0 > 0, "{name}: the tree has nodes");
+    }
+}

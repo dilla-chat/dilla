@@ -244,6 +244,8 @@ pub struct AppView {
     shell_observed: Option<Subscription>,
     /// Whether the shell was the screen at the last draw: a change of screen clears the window's ledges.
     ledge_shell: bool,
+    /// Seasonal effects: this window's layer, while a scene is on (`screens::effects::child`).
+    effects_layer: Option<Entity<crate::screens::effects::EffectsLayer>>,
     /// What this view draws, as two cached views (smooth video fix round 3): the screen with its chrome, under the video
     /// layer, and the quit question, live region and toasts over it. A call's frame redraws neither: this view's own draw
     /// is the root's frame alone.
@@ -296,11 +298,13 @@ impl AppView {
                 if !window.is_window_active() {
                     crate::screens::voice::window_deactivated(w, cx);
                 }
+                crate::screens::effects::wake(w, cx);
             }),
             _subscriptions: Vec::new(),
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
             ledge_shell: false,
+            effects_layer: None,
             body: AppPart::new(cx.weak_entity(), false, cx),
             top: AppPart::new(cx.weak_entity(), true, cx),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -1724,6 +1728,7 @@ impl AppView {
         if !window.is_window_active() {
             return;
         }
+        crate::screens::effects::wake(crate::screens::voice::wid(window), cx);
         let now = std::time::Instant::now();
         self.window_input = Some(now);
         if !self.activity.due(now) {
@@ -1865,6 +1870,8 @@ impl Render for AppView {
         }
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
+        // Seasonal effects: the layer opens the window's ledge store when it is made, so it comes before any `begin`.
+        let effects = crate::screens::effects::child(&mut self.effects_layer, window, cx);
         // Seasonal effects: another screen holds none of the last one's ledges.
         // The clear comes first: it drops every owner, this view too, which `begin` then leaves anew.
         let on_shell = matches!(self.screen, Screen::Shell(_));
@@ -1946,7 +1953,9 @@ impl Render for AppView {
                             .left_0()
                             .size_full(),
                     ),
-                ),
+                )
+                // Seasonal effects: last, drawn deferred over everything, with no hitbox, focus or a11y node.
+                .children(effects),
         )
     }
 }

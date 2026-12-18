@@ -383,6 +383,11 @@ impl Piles {
         self.entries.iter().map(|e| &e.pile)
     }
 
+    /// The piles with the key of the ledge each sits on.
+    pub fn iter_keyed(&self) -> impl Iterator<Item = (u64, &Pile)> {
+        self.entries.iter().map(|e| (e.key, &e.pile))
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Pile> {
         self.entries.iter_mut().map(|e| &mut e.pile)
     }

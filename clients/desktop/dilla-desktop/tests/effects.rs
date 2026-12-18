@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dilla_client::calls::CallPhase;
 use dilla_client::state::voice::{OwnCall, SfuRemote, VoiceParticipant, flags};
@@ -10,6 +11,9 @@ use dilla_client::state::{
     AppState, Channel, ChannelGroupState, ChannelId, CommunityId, DeviceId, Member, UserId,
 };
 use dilla_desktop::app::{AppView, Launch};
+use dilla_desktop::screens::effects::gate::EffectsGate;
+use dilla_desktop::screens::effects::sim::rules::PauseReason;
+use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::screens::voice;
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::dialog::Dialog;
@@ -362,5 +366,394 @@ fn ledges_sit_on_the_components_top_edge(cx: &mut TestAppContext) {
         found,
         "the link card's ledge matches its drawn box: {:?}",
         card.bounds
+    );
+}
+
+// ---- Task A4: the layer ----
+
+fn dec(day: i8) -> EffectsGate {
+    EffectsGate::On(jiff::civil::date(2026, 12, day))
+}
+
+/// A main window drawing `name`'s fixture, with `gate` set before it opens, the window active and the layer's flakes
+/// seeded. The ledge store is the layer's own.
+fn snow<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    gate: EffectsGate,
+    active: bool,
+) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
+    snow_with(cx, name, gate, active, false)
+}
+
+/// [`snow`] with the reduced-motion setting `reduce` (a fixture window turns it on, so it is set after the window opens).
+fn snow_with<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    gate: EffectsGate,
+    active: bool,
+    reduce: bool,
+) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| effects::set_gate(gate, cx));
+    let loaded = dilla_desktop::fixture::Fixture::load(&fixture(name), None)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let size = gpui::size(px(loaded.window.0), px(loaded.window.1));
+    let (app, vcx) =
+        cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+    // A fixture window draws still; the setting is the test's.
+    vcx.update(|_, cx| cx.set_reduce_motion(reduce));
+    if active {
+        vcx.update(|window, _| window.activate_window());
+    }
+    vcx.simulate_resize(size);
+    vcx.run_until_parked();
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    redraw(vcx, &app);
+    vcx.update(|_, cx| layer::seed(id, 7, cx));
+    (app, vcx, id)
+}
+
+/// `n` frames of the layer, `ms` apart on the test clock.
+fn frames(vcx: &mut VisualTestContext, ms: u64, n: usize) {
+    for _ in 0..n {
+        vcx.executor().advance_clock(Duration::from_millis(ms));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+    }
+}
+
+fn count(vcx: &mut VisualTestContext, id: WindowId) -> Option<u64> {
+    vcx.update(|_, cx| layer::frames(id, cx))
+}
+
+fn heights(vcx: &mut VisualTestContext, id: WindowId) -> Vec<(LedgeKind, Vec<f32>)> {
+    vcx.update(|_, cx| layer::heights(id, cx))
+}
+
+fn paused(vcx: &mut VisualTestContext, id: WindowId) -> Option<PauseReason> {
+    vcx.update(|_, cx| layer::paused(id, cx)).flatten()
+}
+
+#[gpui::test]
+fn tests_never_snow_by_the_real_clock(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Auto, true);
+    frames(vcx, 16, 5);
+    assert_eq!(
+        count(vcx, id),
+        None,
+        "the real clock never turns a test build's effects on"
+    );
+}
+
+#[gpui::test]
+fn outside_winter_nothing_exists(cx: &mut TestAppContext) {
+    let gate = EffectsGate::On(jiff::civil::date(2026, 11, 30));
+    let (_, vcx, id) = snow(cx, "messages/link-preview", gate, true);
+    frames(vcx, 16, 5);
+    assert_eq!(count(vcx, id), None);
+}
+
+#[gpui::test]
+fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
+    vcx.executor().advance_clock(Duration::from_secs(1));
+    vcx.run_until_parked();
+    assert_eq!(count(vcx, id), None);
+    assert_eq!(
+        vcx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "no frame was requested"
+    );
+    assert_eq!(
+        vcx.update(|_, cx| ledge::held(id, cx)),
+        0,
+        "no store was opened"
+    );
+}
+
+#[gpui::test]
+fn reduced_motion_draws_still_piles_and_requests_no_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
+    let first = count(vcx, id).expect("the layer exists");
+    assert_eq!(first, 0, "still piles are drawn without a running frame");
+    frames(vcx, 16, 10);
+    assert_eq!(count(vcx, id), Some(first), "no frame after the first draw");
+    assert_eq!(
+        vcx.update(|_, cx| layer::pieces(id, cx)),
+        Some(0),
+        "nothing falls"
+    );
+    let piles = heights(vcx, id);
+    assert!(!piles.is_empty(), "the ledges hold still piles");
+    for (kind, h) in &piles {
+        let top = h.iter().copied().fold(0.0, f32::max);
+        assert!(
+            top > 0.0 && top <= 0.4 * kind.max() + 1e-3,
+            "{kind:?}: {top}"
+        );
+    }
+    assert!(
+        piles
+            .iter()
+            .any(|(k, h)| { (h.iter().copied().fold(0.0, f32::max) - 0.4 * k.max()).abs() < 1e-3 }),
+        "a ledge with room holds exactly 0.4 of its maximum"
+    );
+}
+
+/// The layer has no hitbox: a click goes to the control under the snow, whatever the layer draws there.
+#[gpui::test]
+fn a_click_under_a_flake_and_a_pile_presses_the_button(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 400);
+    assert!(
+        heights(vcx, id)
+            .iter()
+            .any(|(_, h)| h.iter().any(|v| *v > 1.0)),
+        "snow has settled on a ledge"
+    );
+    let b = vcx.debug_bounds("composer-box").expect("the composer");
+    let at = gpui::point(
+        b.origin.x + b.size.width / 2.0,
+        b.origin.y + b.size.height / 2.0,
+    );
+    vcx.update(|window, cx| window.blur(cx));
+    vcx.simulate_click(at, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    let focused = vcx.update(|window, cx| window.focused(cx).is_some());
+    assert!(focused, "the composer took the click with the layer on");
+}
+
+/// The Tab walk is the same with the layer on and off: it owns no focus handle.
+#[gpui::test]
+fn effects_never_take_focus(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let walk = |vcx: &mut VisualTestContext| {
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            vcx.simulate_keystrokes("tab");
+            seen.push(vcx.update(|window, cx| window.focused(cx)));
+        }
+        seen
+    };
+    vcx.update(|window, cx| window.blur(cx));
+    let on = walk(vcx);
+    assert!(count(vcx, id).is_some());
+    vcx.update(|_, cx| effects::set_gate(EffectsGate::Off, cx));
+    redraw(vcx, &app);
+    assert_eq!(count(vcx, id), None, "the layer is gone");
+    vcx.update(|window, cx| window.blur(cx));
+    let off = walk(vcx);
+    assert_eq!(on, off);
+}
+
+fn own_tile(vcx: &mut VisualTestContext, id: WindowId, screen: bool) -> voice::TileKey {
+    vcx.update(|_, cx| {
+        let ui = voice::ui_of(id, cx).expect("a voice area");
+        let ch = ui
+            .state
+            .voice
+            .call
+            .channel
+            .expect("the fixture is in a call");
+        let own = ui
+            .state
+            .voice
+            .participants(ch)
+            .iter()
+            .find(|p| p.own)
+            .map(|p| (p.user_id, p.device_id))
+            .expect("an own participant");
+        voice::TileKey {
+            user: own.0,
+            device: own.1,
+            screen,
+        }
+    })
+}
+
+#[gpui::test]
+fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
+    // Inactive for 30 s.
+    {
+        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), false);
+        frames(vcx, 1000, 29);
+        assert_eq!(paused(vcx, id), None, "29 s is not 30");
+        frames(vcx, 1000, 2);
+        assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
+        let (n, h) = (count(vcx, id), heights(vcx, id));
+        frames(vcx, 16, 5);
+        assert_eq!(count(vcx, id), n, "frames stopped");
+        vcx.update(|window, _| window.activate_window());
+        vcx.update(|_, cx| effects::wake(id, cx));
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), None);
+        assert!(count(vcx, id) > n, "frames resumed");
+        assert_eq!(heights(vcx, id), h, "the piles were kept");
+    }
+    // Low power.
+    {
+        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), true);
+        frames(vcx, 16, 5);
+        vcx.update(|_, cx| effects::set_low_power(true, cx));
+        frames(vcx, 16, 1);
+        assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+        let (n, h) = (count(vcx, id), heights(vcx, id));
+        frames(vcx, 16, 5);
+        assert_eq!(count(vcx, id), n);
+        vcx.update(|_, cx| {
+            effects::set_low_power(false, cx);
+            effects::wake(id, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), None);
+        assert!(count(vcx, id) > n);
+        assert_eq!(heights(vcx, id), h);
+    }
+    // Your own tile, focused large among others in the stage.
+    {
+        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), true);
+        frames(vcx, 16, 5);
+        // Two people in the call: this device's tile is the large one of two.
+        vcx.update(|_, cx| voice::ui_mut(id, cx).state = call_state());
+        let key = own_tile(vcx, id, false);
+        vcx.update(|_, cx| voice::ui_mut(id, cx).focused = Some(key));
+        vcx.update(|_, cx| effects::wake(id, cx));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), Some(PauseReason::OwnMediaFull));
+        let (n, h) = (count(vcx, id), heights(vcx, id));
+        frames(vcx, 16, 5);
+        assert_eq!(count(vcx, id), n, "frames stopped");
+        vcx.update(|_, cx| {
+            voice::ui_mut(id, cx).focused = None;
+            effects::wake(id, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), None);
+        assert!(count(vcx, id) > n, "frames resumed");
+        assert_eq!(heights(vcx, id), h);
+    }
+    // Your own camera, full screen.
+    {
+        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), true);
+        frames(vcx, 16, 5);
+        let key = own_tile(vcx, id, false);
+        vcx.update(|window, cx| voice::toggle_tile_fullscreen(key, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), Some(PauseReason::OwnMediaFull));
+        let n = count(vcx, id);
+        frames(vcx, 16, 5);
+        assert_eq!(count(vcx, id), n);
+        vcx.update(|_, cx| voice::exit_tile_fullscreen(id, cx));
+        vcx.run_until_parked();
+        assert_eq!(paused(vcx, id), None);
+        assert!(count(vcx, id) > n);
+        // (The tile fills the window, so the shell's ledges and their piles are gone while it does: nothing to compare.)
+    }
+}
+
+#[gpui::test]
+fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
+    // Three intervals of 25 ms halve them (the layer was already running: its first frame was drawn).
+    frames(vcx, 25, 1);
+    frames(vcx, 25, 1);
+    assert_eq!(
+        vcx.update(|_, cx| layer::flake_target(id, cx)),
+        Some(130),
+        "two slow frames are not three"
+    );
+    frames(vcx, 25, 1);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
+    // The session keeps it: a layer made later starts with half.
+    vcx.update(|_, cx| effects::set_gate(EffectsGate::Off, cx));
+    redraw(vcx, &app);
+    vcx.update(|_, cx| effects::set_gate(dec(24), cx));
+    redraw(vcx, &app);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
+}
+
+#[gpui::test]
+fn the_call_overlay_window_has_no_layer(cx: &mut TestAppContext) {
+    use dilla_client::prefs::OverlayCorner;
+    use dilla_desktop::screens::overlay::view::OverlayView;
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| effects::set_gate(dec(24), cx));
+    let (_main, vmain) = cx.add_window_view(|_, _| DockHost);
+    let main = vmain.update(|window, _| window.window_handle().window_id());
+    let (_, vcx) = cx.add_window_view(|_, _| OverlayView::new(main, OverlayCorner::TopRight));
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert_eq!(count(vcx, id), None);
+    assert_eq!(vcx.update(|_, cx| ledge::held(id, cx)), 0);
+}
+
+#[gpui::test]
+fn a_quiet_window_allocates_nothing_per_frame(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 40);
+    let before = vcx.update(|_, cx| layer::capacities(id, cx));
+    frames(vcx, 16, 300);
+    assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
+    assert_eq!(
+        before.map(|c| c[0]),
+        Some(900),
+        "the piece buffer was allocated once, whole"
+    );
+}
+
+/// The test-only overrides exist in test builds only: the env var is read in `automation.rs`, whose module is declared
+/// under the `automation` feature, and the hooks module under the test cfg.
+#[test]
+fn the_test_overrides_are_cfg_gated() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let read = |p: &str| std::fs::read_to_string(src.join(p)).expect(p);
+    let lib = read("lib.rs");
+    assert!(
+        lib.contains("#[cfg(feature = \"automation\")]\npub mod automation;"),
+        "the automation module is gated"
+    );
+    let effects = read("screens/effects/mod.rs");
+    assert!(
+        effects.contains(
+            "#[cfg(any(test, feature = \"automation\", feature = \"test-hooks\"))]\npub mod hooks;"
+        ),
+        "the hooks module is gated"
+    );
+    // The env var is named in the automation module only, and no ungated line of the layer names the override.
+    let mut stack = vec![src.clone()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(dir).expect("src") {
+            let path = e.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read");
+                if path.file_name().is_some_and(|n| n != "automation.rs") {
+                    assert!(
+                        !text.contains("DILLA_AUTOMATION_EFFECTS"),
+                        "{} reads the automation variable",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    let layer_src = read("screens/effects/layer.rs");
+    let at = layer_src
+        .find("hooks::low_power")
+        .expect("the override is read");
+    let gate_line = layer_src[..at]
+        .lines()
+        .rev()
+        .find(|l| l.contains("#[cfg("))
+        .expect("a cfg");
+    assert!(
+        gate_line.contains("test-hooks") && gate_line.contains("automation"),
+        "{gate_line}"
     );
 }

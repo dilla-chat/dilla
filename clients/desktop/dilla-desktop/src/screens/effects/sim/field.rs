@@ -92,6 +92,19 @@ impl Field {
         self.target = n.min(MAX_PIECES);
     }
 
+    pub fn target(&self) -> usize {
+        self.target
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        (self.w, self.h)
+    }
+
+    /// The piece buffer's capacity (it is allocated once, at `MAX_PIECES`).
+    pub fn capacity(&self) -> usize {
+        self.pieces.capacity()
+    }
+
     fn spawn(&self, start: bool, rng: &mut EffectsRng) -> Piece {
         let r = rng.range(R_RANGE.0, R_RANGE.1);
         let vy = 0.35 + r.min(R_RANGE.1) * 0.38 + rng.unit() * 0.25;
