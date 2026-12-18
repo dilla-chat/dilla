@@ -114,12 +114,37 @@ fn set_window_menu(window: &mut Window, open: bool, cx: &mut App) -> Option<Focu
 /// the application menu where there is one (Windows: [`crate::native::popup_menu`]), else the drawn list
 /// ([`window_menu`]) opens or closes.
 pub(crate) fn press_window_menu(window: &mut Window, cx: &mut App) {
+    // A window that draws no menu (the compact sign-in and start windows) has none to open.
+    if !draws_menu(window, cx) {
+        return;
+    }
     let at = menu_popup_at();
     if crate::native::popup_menu::show(window, at, cx) {
         return;
     }
     let open = window_menu_open(window, cx);
-    set_window_menu(window, !open, cx);
+    let before = set_window_menu(window, !open, cx);
+    // Closing the list (a second F10, as a second click on the button) gives the focus back, as Escape does.
+    if open && let Some(focus) = before {
+        window.focus(&focus, cx);
+    }
+}
+
+/// The windows that draw a menu (the shell's top bar and the instances manager), by id.
+#[derive(Default)]
+struct MenuWindows(std::collections::HashSet<gpui::WindowId>);
+
+impl gpui::Global for MenuWindows {}
+
+/// `window` draws the title-bar menu (its button, or F10's list): called as the window renders its title bar.
+pub fn note_menu_window(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<MenuWindows>().0.insert(id);
+}
+
+fn draws_menu(window: &Window, cx: &App) -> bool {
+    cx.try_global::<MenuWindows>()
+        .is_some_and(|m| m.0.contains(&window.window_handle().window_id()))
 }
 
 /// The menu's rows: the application menu's (beta.5 popped `Menu.getApplicationMenu()` up, so the button shows what the
@@ -857,8 +882,15 @@ mod tests {
     }
 
     impl gpui::Render for BarHost {
-        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
             self.renders += 1;
+            if self.controls {
+                note_menu_window(window, cx);
+            }
             let noop: super::super::shell::Action = std::rc::Rc::new(|_, _| {});
             let bar = render(
                 &TitlebarModel {
@@ -945,6 +977,15 @@ mod tests {
         vcx.run_until_parked();
         vcx.simulate_keystrokes("f10");
         vcx.update(|window, cx| assert!(window_menu_open(window, cx), "F10 opened the menu"));
+        // A second F10 closes it and the field has the focus again.
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| {
+            assert!(!window_menu_open(window, cx), "the second F10 closed it");
+            assert!(field.is_focused(window), "the field has the focus again");
+        });
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| assert!(window_menu_open(window, cx), "F10 opens it again"));
+        // Escape closes it through the menu's dismiss.
         vcx.update(|window, cx| {
             if let Some(focus) = set_window_menu(window, false, cx) {
                 window.focus(&focus, cx);
@@ -952,6 +993,24 @@ mod tests {
             assert!(!window_menu_open(window, cx));
             assert!(field.is_focused(window), "the field has the focus again");
         });
+    }
+
+    /// A window that draws no menu (the compact sign-in and start windows) ignores F10.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn f10_does_nothing_in_a_window_without_a_menu(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::install(cx);
+            crate::native::menus::install(cx);
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| BarHost {
+            renders: 0,
+            controls: false,
+            field: None,
+        });
+        vcx.update(|window, _| window.activate_window());
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| assert!(!window_menu_open(window, cx)));
     }
 
     /// Jonas 2026-11-25 ("remove the blinking [] next to DILLA in the top"), over the Signal prototype's TopBar `d-caret`:

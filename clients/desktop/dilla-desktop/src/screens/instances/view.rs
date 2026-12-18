@@ -740,6 +740,7 @@ impl Render for ManagerView {
         .then(|| {
             crate::screens::shell::resize::render(f32::from(size.width), f32::from(size.height))
         });
+        crate::screens::titlebar::note_menu_window(window, cx);
         let menu_open = crate::screens::titlebar::window_menu_open(window, cx);
         div()
             .id("instances")

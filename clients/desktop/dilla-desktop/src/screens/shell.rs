@@ -2530,6 +2530,9 @@ impl Render for ShellView {
         let (reminders_due, reminders_open) =
             crate::screens::commands::reminders::bell_state(wid, &state, cx);
         let bell_focus = crate::screens::commands::reminders::bell_focus(wid, cx);
+        if self.controls {
+            titlebar::note_menu_window(window, cx);
+        }
         let titlebar = titlebar::render(
             &titlebar::TitlebarModel {
                 controls: self.controls,

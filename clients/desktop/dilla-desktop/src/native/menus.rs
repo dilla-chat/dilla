@@ -65,34 +65,30 @@ pub fn prepare(app: &Application) {
     app.on_reopen(NativeShell::show_app);
 }
 
-fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window) + 'static) {
-    if let Some(window) = cx.active_window() {
-        let _ = window.update(cx, |_, window, _| f(window));
-    }
+/// Runs `f` on the window in front. An action runs inside that window's own key dispatch, which holds the window, so a
+/// direct update would fail: `f` waits for the effect cycle, when the window is free again.
+fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, cx| f(window, cx));
+        }
+    });
 }
 
 /// Called once by [`super::install`]: the actions, their keys and the menu bar.
 pub fn install(cx: &mut App) {
     cx.on_action(|row: &TrayRow, cx| super::tray::choose(row.generation, row.path.clone(), cx));
-    cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w| w.toggle_fullscreen()));
-    cx.on_action(|_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
-    cx.on_action(|_: &ZoomWindow, cx| on_window(cx, |w| w.zoom_window()));
-    cx.on_action(|_: &CloseWindow, cx| on_window(cx, |w| w.remove_window()));
+    cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+    cx.on_action(|_: &Minimize, cx| on_window(cx, |w, _| w.minimize_window()));
+    cx.on_action(|_: &ZoomWindow, cx| on_window(cx, |w, _| w.zoom_window()));
+    cx.on_action(|_: &CloseWindow, cx| on_window(cx, |w, _| w.remove_window()));
     // Quit with no window in front (the app in the tray, the menu bar still up); a window's root takes it first.
     cx.on_action(|_: &super::Quit, cx| NativeShell::request_quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &OpenWindowMenu, cx| {
-        // The action runs inside the window's own key dispatch, which holds the window: the press waits for the
-        // effect cycle, as the window is free again then.
-        cx.defer(|cx| {
-            if let Some(w) = cx.active_window() {
-                let _ = w.update(cx, |_, window, cx| {
-                    crate::screens::titlebar::press_window_menu(window, cx)
-                });
-            }
-        });
+        on_window(cx, crate::screens::titlebar::press_window_menu)
     });
     cx.on_action(|_: &About, _| mac::about());
     cx.on_action(|_: &BringAllToFront, _| mac::bring_all_to_front());
@@ -102,8 +98,7 @@ pub fn install(cx: &mut App) {
 
 /// The application menu's keys: full screen everywhere (Control-⌘-F on macOS, F11 elsewhere); on macOS also Quit ⌘Q,
 /// Hide ⌘H, Hide Others ⌥⌘H and Minimize ⌘M, as an AppKit app has them. Elsewhere F10 opens the window menu (macOS has
-/// the system's menu bar and no ☰). Settings ⌘, is the shell's own binding
-/// (`screens::shell::keys`).
+/// the system's menu bar and no ☰). Settings ⌘, is the shell's own binding (`screens::shell::keys`).
 pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
     if mac {
         vec![
@@ -332,6 +327,23 @@ mod tests {
         let other = key_bindings(false);
         assert_eq!(other.len(), 2);
         assert!(other[0].action().partial_eq(&ToggleFullScreen));
+    }
+
+    /// A key's action runs inside the window's own key dispatch; F11 still reaches the window in front.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn f11_toggles_full_screen_on_a_key_press(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(key_bindings(false));
+            cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+        });
+        let window = cx.add_empty_window();
+        window.update(|window, _| window.activate_window());
+        assert!(!window.update(|window, _| window.is_fullscreen()));
+        window.simulate_keystrokes("f11");
+        assert!(window.update(|window, _| window.is_fullscreen()));
+        window.simulate_keystrokes("f11");
+        assert!(!window.update(|window, _| window.is_fullscreen()));
     }
 
     /// Jonas 2026-12-18: F10 opens the window menu on Linux and Windows; macOS has the system's menu bar.
