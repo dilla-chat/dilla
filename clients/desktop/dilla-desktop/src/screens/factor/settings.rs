@@ -1,8 +1,9 @@
-//! Settings → Sign-in (web `settings/SignInFactors.tsx` and `PasswordDialog.tsx`): the password, the authenticator app,
-//! the passkeys and the backup codes, each a factor row with its action. Every change that touches a factor asks
-//! "Confirm it is you" first ([`StepUpDialog`]) and spends the token on that one change; a refused token (spent,
-//! expired) asks again, saying so. The password change is its own step-up (the old password). New backup codes are shown
-//! once, in a dialog, from a zeroizing buffer.
+//! Settings → Sign-in (web `settings/SignInFactors.tsx` and `PasswordDialog.tsx`; settings redesign README §5–§7): two
+//! groups of redesign rows, Password, and Second factors (the authenticator app, the passkeys, each passkey an ordinary
+//! row, and the backup codes) under its note. Every change that touches a factor asks "Confirm it is you" first
+//! ([`StepUpDialog`]), then shows its own dialog, and spends the token on that one change; a refused token (spent,
+//! expired) asks again, saying so. The password change is its own step-up (the old password); a first password on an
+//! account that holds a factor asks first. New backup codes are shown once, in a dialog, from a zeroizing buffer.
 
 use std::rc::Rc;
 
@@ -11,30 +12,32 @@ use dilla_client::features::factors::{
     BackupCodes, FactorError, FactorKind, InstanceDoc, StepUpToken,
 };
 use dilla_client::state::factors::Factors as FactorsView;
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Window, div, px,
 };
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use zeroize::Zeroizing;
 
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
-use dilla_desktop_ui::components::button::{Button, ButtonVariant};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::factor::{CodeList, code_list_columns, copy_text};
-use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::SettingsRow;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::icon_names::IconName;
 
 use super::setup::{Choice, FactorSetupView, Lost, Origin, SetupEvent, dialog_refusal};
 use super::step_up::{Notice, Proof, StepUpDialog, StepUpEvent};
+use crate::screens::settings_reveal::RevealTarget;
 use crate::strings::{t, tf};
 use crate::tracked_box;
 
-/// The section's rhythm: 12px between its parts, the passkeys' list 8px under its heading.
+/// The password dialog's rhythm: 12px between its fields; the codes dialog's between its parts.
 const GAP: f32 = 12.0;
 /// A settings dialog's content width, for the code list's columns (`Dialog` form width less its padding).
 const DIALOG_CONTENT: f32 = 432.0;
@@ -58,7 +61,9 @@ enum Purpose {
 #[derive(Clone)]
 enum Modal {
     None,
-    StepUp(Entity<StepUpDialog>),
+    /// "Confirm it is you", asked for the section's `purpose`. A screen fixture has no client to ask with: it waits here
+    /// with no dialog to draw.
+    StepUp(Option<Entity<StepUpDialog>>),
     Confirm(Purpose),
     Add(Entity<FactorSetupView>),
     Codes,
@@ -77,6 +82,8 @@ pub struct SignInSection {
     server: url::Url,
     factors: Option<FactorsView>,
     instance: InstanceDoc,
+    /// Whether `instance` is the instance's answer (a fixture's, or a read that came back), not the default before it.
+    instance_known: bool,
     load_error: Option<String>,
     purpose: Option<Purpose>,
     token: Option<StepUpToken>,
@@ -91,6 +98,8 @@ pub struct SignInSection {
     password_error: Option<String>,
     /// The open modal's subscription (the step-up dialog or the add dialog): one at a time, replaced.
     modal_sub: Option<Subscription>,
+    /// Enter in any of the password dialog's fields submits it (README §7 rule 6).
+    _enter: [Subscription; 3],
 }
 
 impl SignInSection {
@@ -118,6 +127,7 @@ impl SignInSection {
     ) -> Self {
         let mut this = Self::build(None, factors_of(state), server, window, cx);
         this.instance = instance;
+        this.instance_known = true;
         this
     }
 
@@ -132,14 +142,31 @@ impl SignInSection {
         let masked = |window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).masked(true))
         };
+        let (old, new, again) = (masked(window, cx), masked(window, cx), masked(window, cx));
+        let enter = |field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
+            cx.subscribe_in(field, window, |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. })
+                    && matches!(this.modal, Modal::Password)
+                {
+                    this.save_password(window, cx);
+                }
+            })
+        };
+        let _enter = [
+            enter(&old, window, cx),
+            enter(&new, window, cx),
+            enter(&again, window, cx),
+        ];
         Self {
-            old: masked(window, cx),
-            new: masked(window, cx),
-            again: masked(window, cx),
+            old,
+            new,
+            again,
+            _enter,
             client,
             server,
             factors,
             instance: InstanceDoc::default(),
+            instance_known: false,
             load_error: None,
             purpose: None,
             token: None,
@@ -174,6 +201,7 @@ impl SignInSection {
                 }
                 if let Ok(doc) = doc {
                     this.instance = doc;
+                    this.instance_known = true;
                 }
                 cx.notify();
             });
@@ -196,12 +224,15 @@ impl SignInSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
         self.purpose = Some(purpose);
         self.token = None;
         self.error = None;
+        let Some(client) = self.client.clone() else {
+            // A screen fixture: asked, with nobody to ask (the dialog needs the client's factors).
+            self.modal = Modal::StepUp(None);
+            cx.notify();
+            return;
+        };
         let dialog = cx.new(|cx| {
             StepUpDialog::new(
                 client.factors(),
@@ -220,12 +251,12 @@ impl SignInSection {
                 StepUpEvent::Close => this.end(cx),
             },
         ));
-        self.modal = Modal::StepUp(dialog);
+        self.modal = Modal::StepUp(Some(dialog));
         cx.notify();
     }
 
     fn got_token(&mut self, token: StepUpToken, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(purpose), Some(client)) = (self.purpose.clone(), self.client.clone()) else {
+        let Some(purpose) = self.purpose.clone() else {
             return;
         };
         // Only a change this section makes itself keeps the token; an add hands it to its dialog.
@@ -237,6 +268,9 @@ impl SignInSection {
         }
         match purpose {
             Purpose::Totp | Purpose::Passkey => {
+                let Some(client) = self.client.clone() else {
+                    return;
+                };
                 let start = if matches!(purpose, Purpose::Totp) {
                     Choice::App
                 } else {
@@ -284,9 +318,9 @@ impl SignInSection {
                 ));
                 self.modal = Modal::Add(view);
             }
-            Purpose::Remove { .. } => self.modal = Modal::Confirm(purpose),
-            Purpose::Codes => self.regenerate(window, cx),
-            Purpose::FirstPassword => self.modal = Modal::Password,
+            // README §7 rule 6: the step-up first, then the change's own confirm.
+            Purpose::Remove { .. } | Purpose::Codes => self.modal = Modal::Confirm(purpose),
+            Purpose::FirstPassword => self.open_password(window, cx),
         }
         cx.notify();
     }
@@ -365,13 +399,15 @@ impl SignInSection {
             return;
         };
         let reply = dilla_client::waited(|| client.factors().regenerate_backup_codes(token));
+        // The confirm stays, saying "Making codes…", until the codes or a refusal come back.
         self.busy = true;
-        self.modal = Modal::None;
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let answer: Result<BackupCodes, FactorError> = reply.await;
             let _ = this.update_in(cx, |this, window, cx| match answer {
                 Ok(codes) => {
                     this.busy = false;
+                    this.error = None;
                     this.codes = codes.0;
                     this.modal = Modal::Codes;
                     this.status = Some(t("factorSettings.codesMade").to_owned());
@@ -393,11 +429,25 @@ impl SignInSection {
             Some(f) if !f.has_password && f.holds_factor() => {
                 self.ask(Purpose::FirstPassword, None, window, cx)
             }
-            _ => {
-                self.modal = Modal::Password;
-                cx.notify();
-            }
+            _ => self.open_password(window, cx),
         }
+    }
+
+    /// The password dialog, with the keyboard in its first field (README §7 rule 3).
+    fn open_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Modal::Password;
+        let first = if self.has_password() {
+            &self.old
+        } else {
+            &self.new
+        };
+        first.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Whether the account has a password (until the factors are read, it is taken to have one).
+    fn has_password(&self) -> bool {
+        self.factors.as_ref().is_none_or(|f| f.has_password)
     }
 
     fn save_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -469,21 +519,13 @@ impl SignInSection {
         .detach();
     }
 
-    fn rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The section's two groups (README §5): Password, then Second factors under its note. Each row the search names
+    /// (`settings_index`: `signin-password`, `signin-totp`, `signin-passkeys`, `signin-codes`) is a reveal target.
+    fn groups(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(f) = self.factors.clone() else {
-            return vec![div().child(t("factorSettings.loading")).into_any_element()];
+            return div().child(t("factorSettings.loading")).into_any_element();
         };
         let only = (f.count() <= 1).then(|| t("factorSettings.only"));
-        let mut out = vec![
-            div()
-                .text_size(dilla_desktop_ui::tokens::text::SM)
-                .text_color(dilla_desktop_ui::tokens::color::FG_2)
-                .child(t("factorSettings.body"))
-                .into_any_element(),
-        ];
-        // One bordered group of settings rows with hairlines between them: each has a 32px icon tile, its title and the
-        // sub-line directly under it, and its action on the right.
-        let mut rows: Vec<SettingsRow> = Vec::new();
         // The password.
         let detail = if !f.has_password {
             t("factorSettings.password.none").to_owned()
@@ -500,52 +542,56 @@ impl SignInSection {
                 })
                 .unwrap_or_default()
         };
-        rows.push(
-            SettingsRow::new("signin-password", t("factorSettings.password"))
-                .icon(IconName::Lock)
-                .hint(detail)
-                .child(tracked_box(
+        let password = SettingsRow::new("signin-password", t("factorSettings.password"))
+            .hint(detail)
+            .child(tracked_box(
+                "signin-password-action",
+                Button::new(
                     "signin-password-action",
-                    Button::new(
-                        "signin-password-action",
-                        t(if f.has_password {
-                            "settings.password.change"
-                        } else {
-                            "settings.password.add"
-                        }),
-                    )
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.ask_password(window, cx)
-                        }),
-                    ),
-                ))
-                .position(GroupPosition::Only),
-        );
+                    t(if f.has_password {
+                        "settings.password.change"
+                    } else {
+                        "settings.password.add"
+                    }),
+                )
+                .size(ButtonSize::SettingsRow)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.ask_password(window, cx)),
+                ),
+            ));
+        let password_group = SettingsGroup::new(
+            "signin-group-password",
+            t("settingsRedesign.signin.group.password"),
+        )
+        .card(vec![
+            RevealTarget::row("signin-password", move |ring| {
+                password.ring(ring).into_any_element()
+            })
+            .into_any_element(),
+        ]);
+
+        let mut rows: Vec<AnyElement> = Vec::new();
         // The authenticator app.
         let totp = match f.totp {
             None => SettingsRow::new("signin-totp", t("factorSettings.totp"))
-                .icon(IconName::Smartphone)
                 .hint(t("factorSettings.totp.off"))
                 .child(tracked_box(
                     "signin-totp-add",
-                    Button::new("signin-totp-add", t("factorSettings.totp.add")).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                    Button::new("signin-totp-add", t("factorSettings.totp.add"))
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.ask(Purpose::Totp, None, window, cx)
-                        }),
-                    ),
-                ))
-                .position(GroupPosition::Only),
+                        })),
+                )),
             Some(at) => {
                 let detail = tf(
                     "factorSettings.totp.on",
                     &[("date", &crate::format::day(at))],
                 );
-                let row = SettingsRow::new("signin-totp", t("factorSettings.totp"))
-                    .icon(IconName::Smartphone)
-                    .position(GroupPosition::Only);
+                let row = SettingsRow::new("signin-totp", t("factorSettings.totp"));
                 let button = Button::new("signin-totp-remove", t("factorSettings.totp.remove"))
-                    .variant(ButtonVariant::Danger);
+                    .variant(ButtonVariant::Danger)
+                    .size(ButtonSize::SettingsRow);
                 match only {
                     Some(reason) => row
                         .hint(format!("{detail} · {reason}"))
@@ -567,25 +613,40 @@ impl SignInSection {
                 }
             }
         };
-        rows.push(totp);
-        // The passkeys: the first row names them and carries "Add passkey" at its right, one passkey per row below.
-        let mut head = SettingsRow::new("signin-passkeys", t("factorSettings.passkeys"))
-            .icon(IconName::Key)
-            .position(GroupPosition::Only);
+        rows.push(
+            RevealTarget::row("signin-totp", move |ring| {
+                totp.ring(ring).into_any_element()
+            })
+            .into_any_element(),
+        );
+        // The passkeys: "Add passkey" at the head's right, one ordinary row per passkey below. An instance that does not
+        // allow them says so where the hint was, in `--warn`, and the button stays, off (README §5).
+        let mut head = SettingsRow::new("signin-passkeys", t("factorSettings.passkeys"));
         if f.passkeys.is_empty() {
             head = head.hint(t("factorSettings.passkeys.none"));
         }
-        if self.instance.passkeys {
-            head = head.child(tracked_box(
-                "signin-passkey-add",
-                Button::new("signin-passkey-add", t("factorSettings.passkeys.add")).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.ask(Purpose::Passkey, None, window, cx)
-                    }),
-                ),
-            ));
+        let refused = self.instance_known && !self.instance.passkeys;
+        if refused {
+            head = head.reason(t("settingsRedesign.signin.passkeyOff").into());
         }
-        rows.push(head);
+        let add = Button::new("signin-passkey-add", t("factorSettings.passkeys.add"))
+            .icon(IconName::Plus)
+            .size(ButtonSize::SettingsRow);
+        // Until the instance answers, Add passkey waits, off, with no reason.
+        let add = if self.instance_known && self.instance.passkeys {
+            add.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.ask(Purpose::Passkey, None, window, cx)
+            }))
+        } else {
+            add.disabled(true)
+        };
+        let head = head.child(tracked_box("signin-passkey-add", add));
+        rows.push(
+            RevealTarget::row("signin-passkeys", move |ring| {
+                head.ring(ring).into_any_element()
+            })
+            .into_any_element(),
+        );
         for (i, p) in f.passkeys.iter().enumerate() {
             let name = p.name.clone();
             let id = p.id.clone();
@@ -593,20 +654,22 @@ impl SignInSection {
             let row = SettingsRow::new(
                 gpui::ElementId::Name(format!("signin-passkey-{i}").into()),
                 p.name.clone(),
-            )
-            .icon(IconName::Fingerprint)
-            .position(GroupPosition::Only);
+            );
+            let selector = format!("signin-passkey-remove-{i}");
             let button = Button::new(
-                gpui::ElementId::Name(format!("signin-passkey-remove-{i}").into()),
+                gpui::ElementId::Name(selector.clone().into()),
                 t("factorSettings.passkeys.remove"),
             )
-            .variant(ButtonVariant::Danger);
-            rows.push(match only {
-                Some(reason) => row
-                    .hint(format!("{detail} · {reason}"))
-                    .child(button.disabled(true)),
-                None => row.hint(detail).child(button.on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| {
+            .variant(ButtonVariant::Danger)
+            .size(ButtonSize::SettingsRow);
+            let (row, button) = match only {
+                Some(reason) => (
+                    row.hint(format!("{detail} · {reason}")),
+                    button.disabled(true),
+                ),
+                None => (
+                    row.hint(detail),
+                    button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.ask(
                             Purpose::Remove {
                                 kind: FactorKind::Passkey(id.clone()),
@@ -616,9 +679,18 @@ impl SignInSection {
                             window,
                             cx,
                         )
-                    },
-                ))),
-            });
+                    })),
+                ),
+            };
+            rows.push(
+                row.child(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .flex_none()
+                        .child(button),
+                )
+                .into_any_element(),
+            );
         }
         // The backup codes.
         let left = match f.backup_codes_left {
@@ -626,43 +698,43 @@ impl SignInSection {
             1 => t("factorSettings.codes.one").to_owned(),
             n => tf("factorSettings.codes.other", &[("count", &n.to_string())]),
         };
+        let codes = SettingsRow::new("signin-codes", t("factorSettings.codes"))
+            .hint(left)
+            .child(tracked_box(
+                "signin-codes-make",
+                Button::new("signin-codes-make", t("factorSettings.codes.make"))
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.ask(Purpose::Codes, None, window, cx)
+                    })),
+            ));
         rows.push(
-            SettingsRow::new("signin-codes", t("factorSettings.codes"))
-                .icon(IconName::Shield)
-                .hint(left)
-                .child(tracked_box(
-                    "signin-codes-make",
-                    Button::new("signin-codes-make", t("factorSettings.codes.make")).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.purpose = Some(Purpose::Codes);
-                            this.modal = Modal::Confirm(Purpose::Codes);
-                            cx.notify();
-                        }),
-                    ),
-                ))
-                .position(GroupPosition::Only),
+            RevealTarget::row("signin-codes", move |ring| {
+                codes.ring(ring).into_any_element()
+            })
+            .into_any_element(),
         );
-        let n = rows.len();
-        out.push(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .children(
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(i, row)| row.position(GroupPosition::of(i, n))),
-                )
-                .into_any_element(),
-        );
-        out
+        let factors_group = SettingsGroup::new(
+            "signin-group-factors",
+            t("settingsRedesign.signin.group.factors"),
+        )
+        .note(t("settingsRedesign.signin.factors.note"))
+        .card(rows);
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP)
+            .child(password_group)
+            .child(factors_group)
+            .into_any_element()
     }
 
     fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         match self.modal.clone() {
             Modal::None => None,
-            Modal::StepUp(dialog) => Some(dialog.into_any_element()),
+            Modal::StepUp(dialog) => dialog.map(IntoElement::into_any_element),
             Modal::Add(view) => Some(view.into_any_element()),
             Modal::Confirm(purpose) => {
                 let (title, body, confirm, busy) = match &purpose {
@@ -671,19 +743,20 @@ impl SignInSection {
                         ..
                     } => (
                         t("factorSettings.removeTitle.totp").to_owned(),
-                        t("factorSettings.removeBody"),
+                        t("factorSettings.removeBody").to_owned(),
                         t("factorSettings.removeConfirm"),
                         t("factorSettings.removeBusy"),
                     ),
                     Purpose::Remove { name, .. } => (
                         tf("factorSettings.removeTitle.passkey", &[("name", name)]),
-                        t("factorSettings.removeBody"),
+                        t("factorSettings.removeBody").to_owned(),
                         t("factorSettings.removeConfirm"),
                         t("factorSettings.removeBusy"),
                     ),
+                    // README §7: the title and the button are unchanged; the body counts the codes that stop working.
                     _ => (
                         t("factorSettings.codes.makeTitle").to_owned(),
-                        t("factorSettings.codes.makeBody"),
+                        new_codes_body(self.factors.as_ref().map_or(0, |f| f.backup_codes_left)),
                         t("factorSettings.codes.makeConfirm"),
                         t("factorSettings.codes.makeBusy"),
                     ),
@@ -694,12 +767,13 @@ impl SignInSection {
                     ConfirmDialog::new(
                         "signin-confirm",
                         title,
-                        body,
+                        SharedString::from(body),
                         confirm,
                         busy,
                         t("factorSettings.cancel"),
                     )
-                    .tone(if is_codes { Tone::Accent } else { Tone::Danger })
+                    // No fields: the focus starts on Cancel, never on the destructive button (README §7 rule 3).
+                    .tone(confirm_tone(&purpose))
                     .busy(self.busy)
                     .error(self.error.clone().map(Into::into))
                     .on_confirm(move |window, cx| {
@@ -756,7 +830,9 @@ impl SignInSection {
                 )
             }
             Modal::Password => {
-                let has = self.factors.as_ref().is_none_or(|f| f.has_password);
+                let has = self.has_password();
+                // The keyboard starts in the first field (README §7 rule 3); Enter in any field submits (`_enter`).
+                let first = if has { &self.old } else { &self.new }.focus_handle(cx);
                 let (save, close) = (this.clone(), this);
                 let mut fields = div().flex().flex_col().gap(px(GAP));
                 if has {
@@ -804,7 +880,7 @@ impl SignInSection {
                     .tone(Tone::Accent)
                     .busy(self.busy)
                     .error(self.password_error.clone().map(Into::into))
-                    .fields(fields, None)
+                    .fields(fields, Some(&first))
                     .on_confirm(move |window, cx| {
                         let _ = save.update(cx, |this, cx| this.save_password(window, cx));
                     })
@@ -818,27 +894,137 @@ impl SignInSection {
     }
 }
 
+/// Automation: which change a step-up or a confirm is for, as a test names it.
+#[cfg(feature = "automation")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    AddApp,
+    AddPasskey,
+    RemoveApp,
+    RemovePasskey,
+    NewCodes,
+    FirstPassword,
+}
+
+/// Automation: what the section shows over its rows.
+#[cfg(feature = "automation")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    Nothing,
+    /// "Confirm it is you", asked for this change.
+    StepUp(Asked),
+    /// The change's own confirm, in this tone.
+    Confirm {
+        asked: Asked,
+        tone: Tone,
+    },
+    /// The add dialog (the authenticator app or a passkey).
+    Add,
+    /// The new backup codes.
+    Codes,
+    /// The password dialog.
+    Password,
+}
+
+#[cfg(feature = "automation")]
+impl Purpose {
+    fn asked(&self) -> Asked {
+        match self {
+            Self::Totp => Asked::AddApp,
+            Self::Passkey => Asked::AddPasskey,
+            Self::Remove {
+                kind: FactorKind::Totp,
+                ..
+            } => Asked::RemoveApp,
+            Self::Remove { .. } => Asked::RemovePasskey,
+            Self::Codes => Asked::NewCodes,
+            Self::FirstPassword => Asked::FirstPassword,
+        }
+    }
+}
+
+#[cfg(feature = "automation")]
+impl SignInSection {
+    /// What the section shows over its rows.
+    pub fn showing(&self) -> Showing {
+        match &self.modal {
+            Modal::None => Showing::Nothing,
+            Modal::StepUp(_) => self
+                .purpose
+                .as_ref()
+                .map_or(Showing::Nothing, |p| Showing::StepUp(p.asked())),
+            Modal::Confirm(p) => Showing::Confirm {
+                asked: p.asked(),
+                tone: confirm_tone(p),
+            },
+            Modal::Add(_) => Showing::Add,
+            Modal::Codes => Showing::Codes,
+            Modal::Password => Showing::Password,
+        }
+    }
+
+    /// The step-up answered with `token`, as the dialog's [`StepUpEvent::Token`] does.
+    pub fn stepped_up(&mut self, token: StepUpToken, window: &mut Window, cx: &mut Context<Self>) {
+        self.got_token(token, window, cx);
+    }
+
+    /// Whatever is open closes, as its Cancel does.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.end(cx);
+    }
+
+    /// The password dialog's fields: the old password, the new one, the new one again.
+    pub fn password_fields(&self) -> [Entity<InputState>; 3] {
+        [self.old.clone(), self.new.clone(), self.again.clone()]
+    }
+}
+
+/// A change's confirm tone (README §7 rule 2): `danger` for anything that removes or cannot be undone. Removing a factor
+/// removes it; New codes ends the old codes (it was `accent` before the redesign).
+fn confirm_tone(purpose: &Purpose) -> Tone {
+    match purpose {
+        Purpose::Remove { .. } | Purpose::Codes => Tone::Danger,
+        // No confirm asks for these; an add or a password has its own dialog.
+        Purpose::Totp | Purpose::Passkey | Purpose::FirstPassword => Tone::Accent,
+    }
+}
+
+/// The New codes confirm's body: the codes that stop working, counted. With one or none left the count reads wrong
+/// ("Your 1 remaining codes"), so it says the old codes stop working, as before.
+fn new_codes_body(left: u32) -> String {
+    if left >= 2 {
+        tf(
+            "settingsRedesign.signin.newCodes.body",
+            &[("count", &left.to_string())],
+        )
+    } else {
+        t("factorSettings.codes.makeBody").to_owned()
+    }
+}
+
 impl Render for SignInSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows(cx);
+        let groups = self.groups(cx);
         let modal = self.modal(window, cx);
         let retry = cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx));
+        let mut section = Section::new(section_head(
+            t("settingsRedesign.nav.group.account"),
+            t("factorSettings.title"),
+            t("settingsRedesign.signin.intro"),
+        ));
+        if let Some(e) = self.load_error.clone() {
+            section = section.block(
+                Banner::new("signin-load", BannerTone::Danger, e)
+                    .action(t("factorSettings.retry"), retry),
+            );
+        }
+        section = section.block(groups);
+        if let Some(s) = self.status.clone() {
+            section = section.block(div().text_size(dilla_desktop_ui::tokens::text::SM).child(s));
+        }
         div()
             .id("signin-section")
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .child(section_header(t("factorSettings.title"), None))
-            .when_some(self.load_error.clone(), |d, e| {
-                d.child(
-                    Banner::new("signin-load", BannerTone::Danger, e)
-                        .action(t("factorSettings.retry"), retry),
-                )
-            })
-            .children(rows)
-            .when_some(self.status.clone(), |d, s| {
-                d.child(div().text_size(dilla_desktop_ui::tokens::text::SM).child(s))
-            })
+            .child(section.into_div())
             .children(modal)
     }
 }
