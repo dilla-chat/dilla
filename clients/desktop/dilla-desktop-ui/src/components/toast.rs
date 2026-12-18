@@ -689,4 +689,49 @@ mod tests {
         assert!(status_has_button, "a Turn off button inside the status");
         assert_eq!(buttons, 1);
     }
+
+    /// The window's root, holding the focus, and the toast.
+    struct Rooted {
+        root: FocusHandle,
+    }
+    impl gpui::Render for Rooted {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .id("root")
+                .track_focus(&self.root)
+                .size_full()
+                .relative()
+                .child(ToastHost::new("t"))
+        }
+    }
+
+    /// Tab (`focus_next`) from the window's root reaches the action button: its handle is a tab stop.
+    #[gpui::test]
+    fn focus_next_from_the_root_reaches_the_button(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = cx.add_window_view(|_, cx| Rooted {
+            root: cx.focus_handle(),
+        });
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        let root = view.read_with(vcx, |v, _| v.root.clone());
+        vcx.update(|window, cx| window.focus(&root, cx));
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        vcx.update(|_, cx| {
+            show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count), cx)
+        });
+        vcx.run_until_parked();
+        let button = vcx
+            .update(|_, cx| action_focus_in(w, cx))
+            .expect("a handle");
+        assert!(!vcx.update(|window, _| button.is_focused(window)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+        });
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|window, _| button.is_focused(window)),
+            "Tab reaches Turn off"
+        );
+    }
 }

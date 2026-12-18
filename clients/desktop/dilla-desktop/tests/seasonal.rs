@@ -859,3 +859,24 @@ fn a_poll_in_an_inactive_window_does_nothing(cx: &mut TestAppContext) {
     assert!(session_announced(vcx).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The env audition (`from_env`) toasts as usual, but its record stays in the session: the device file is untouched.
+#[gpui::test]
+fn env_audition_toasts_but_writes_no_record(cx: &mut TestAppContext) {
+    let dir = root("env-record");
+    let (_view, vcx) = app(cx, &dir, None, true, false);
+    vcx.update(|_, cx| {
+        cx.set_global(DateOverride {
+            date: Some(date(2027, 12, 24)),
+            from_env: true,
+        })
+    });
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    assert_eq!(
+        session_announced(vcx),
+        vec!["christmas:2027-12-24".to_owned()]
+    );
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
