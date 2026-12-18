@@ -64,7 +64,9 @@ pub struct EffectsLayer {
     solid_boxes: Vec<Bounds<Pixels>>,
     /// A viewer (the lightbox, a video full screen) is open in the window: nothing of the snow is drawn.
     blank: bool,
-    /// The loose snow of piles that moved or went away: all of it is thrown (Jonas, 2026-12-18), within the 900 budget.
+    /// The loose snow of piles that moved or went away, as much as the 900 budget has room for (Jonas, 2026-12-18): the rest
+    /// stays piled on its box until the next reflow (only snow over its cap falls as room frees), and the snow of a gone
+    /// view stays as orphan piles that shed it over the next frames.
     /// (A shake's loose snow comes in its own buffer, never this one.)
     reflow_loose: Vec<Piece>,
     /// Whether a box covers the window below the top bar (a full-screen card): nothing of the snow is seen.
@@ -344,6 +346,7 @@ impl EffectsLayer {
             self.reflow_loose.clear();
             self.last_frame = None;
             if mode == Mode::Still {
+                self.piles.drop_orphans();
                 self.field.clear_falling();
             }
         }
@@ -368,7 +371,17 @@ impl EffectsLayer {
             viewer_open: self.blank,
             covered: self.covered,
         });
-        self.piles.set_limit(self.field.room());
+        // Whether snow may fall this frame: running, falling (battery saver, own media) or hidden (held for the resume).
+        // Under a viewer, a covering card or Still nothing is shed at all: the piles follow their boxes with all their snow.
+        let sheds = mode == Mode::Moving
+            && matches!(
+                self.paused,
+                None | Some(
+                    PauseReason::Hidden | PauseReason::BatterySaver | PauseReason::OwnMediaFull
+                )
+            );
+        self.piles
+            .set_limit(if sheds { self.field.room() } else { 0 });
         self.piles.sync(
             self.ledges.iter().map(|l| (l.key, geom(l))),
             &mut self.rng,
@@ -386,6 +399,7 @@ impl EffectsLayer {
             if falls
                 && (!self.reflow_loose.is_empty()
                     || self.field.loose_count() > 0
+                    || self.piles.orphans() > 0
                     || !self.field.frags().is_empty())
             {
                 // The layout changed under a window that is visible but paused: the piled snow falls right away
@@ -417,10 +431,9 @@ impl EffectsLayer {
             }
             self.last_frame = None;
             if mode == Mode::Still {
+                // (Still piles are drawn at their still height, wherever their ledges are now.)
                 for pile in self.piles.iter_mut() {
-                    if pile.heights().iter().all(|h| *h == 0.0) {
-                        pile.fill_still();
-                    }
+                    pile.fill_still();
                 }
             }
             self.idle = true;
@@ -746,6 +759,11 @@ mod probes {
         layer(window, cx).map_or(0, |l| l.read(cx).field.loose_count())
     }
 
+    /// How many gone piles still shed their snow.
+    pub fn orphans(window: WindowId, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| l.read(cx).piles.orphans())
+    }
+
     /// How many loose pieces have flown for `lo..hi` ms.
     pub fn loose_aged(window: WindowId, lo: f32, hi: f32, cx: &App) -> usize {
         layer(window, cx).map_or(0, |l| {
@@ -813,7 +831,7 @@ mod probes {
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
     capacities, flake_target, fragments, frames, heights, hidden, hides_at, loose, loose_aged,
-    loose_xs, motion, painted, paused, pieces, piles, requests, seed, woken,
+    loose_xs, motion, orphans, painted, paused, pieces, piles, requests, seed, woken,
 };
 
 #[cfg(test)]

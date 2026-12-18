@@ -439,31 +439,329 @@ fn all_of_it_falls_when_there_is_room() {
     assert!(out.len() >= flakes - 4 * 200 / 4 && out.len() <= flakes + 10);
 }
 
-/// The only snow that is lost: piles whose ledge is gone (a view change) and that did not fit in the room.
+/// Jonas, 2026-12-18: snow of a view that is gone falls over the next frames as room frees; none is lost.
 #[test]
-fn only_a_pile_without_its_box_loses_snow() {
+fn a_gone_views_snow_falls_over_time() {
     let mut rng = EffectsRng::new(5);
     let (mut piles, geoms) = four_full_piles(&mut rng);
     let before: f32 = snow_in(&piles).iter().sum();
     piles.set_limit(770);
     let mut out = Vec::new();
     piles.sync(std::iter::empty(), &mut rng, &mut out);
-    assert_eq!(piles.iter().count(), 0);
-    assert!(out.len() <= 770 && out.len() > 700);
-    for g in &geoms {
-        let n = thrown_over(&out, g);
+    assert_eq!(piles.iter().count(), 0, "not drawn");
+    assert_eq!(piles.orphans(), 4, "kept, to fall");
+    assert!(out.len() <= 770 && out.len() > 700, "{}", out.len());
+    let mut thrown = out.len();
+    let mut per_pile = [0usize; 4];
+    for g in 0..4 {
+        per_pile[g] += thrown_over(&out, &geoms[g]);
+    }
+    let mut frames = 1;
+    while piles.orphans() > 0 && frames < 200 {
+        // A frame later: what fell has gone (the field's room is free again).
+        out.clear();
+        piles.sync(std::iter::empty(), &mut rng, &mut out);
+        assert!(out.len() <= 770);
+        thrown += out.len();
+        for g in 0..4 {
+            per_pile[g] += thrown_over(&out, &geoms[g]);
+        }
+        frames += 1;
+    }
+    assert_eq!(piles.orphans(), 0, "the queue empties");
+    assert_eq!(piles.lost(), 0.0, "nothing is lost");
+    // (A column's last flake rounds up, so a little more than the snow falls, never less.)
+    let fell = thrown as f32 * SNOW_PER_FLAKE;
+    assert!(
+        fell >= 0.97 * before && fell <= 1.3 * before,
+        "all of it fell: {fell} of {before}"
+    );
+    for g in 0..4 {
         assert!(
-            n + 40 >= out.len() / 4 && n <= out.len() / 4 + 40,
-            "a fair share each: {n} of {}",
-            out.len()
+            per_pile[g] > thrown / 4 - thrown / 20,
+            "pile {g} fell its share: {per_pile:?}"
         );
     }
-    let lost = piles.lost();
-    eprintln!(
-        "lost {lost} px of {before} px ({:.0}%)",
-        100.0 * lost / before
+    eprintln!("drain: {frames} frames of room 770 for {thrown} flakes");
+}
+
+/// A further view change appends to the queue.
+#[test]
+fn a_second_view_change_appends_to_the_queue() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(300);
+    let mut out = Vec::new();
+    piles.sync(std::iter::empty(), &mut rng, &mut out);
+    assert_eq!(piles.orphans(), 4);
+    // The next view has piles of its own, keyed differently, and then goes too.
+    out.clear();
+    piles.sync(
+        geoms.iter().enumerate().map(|(i, g)| (10 + i as u64, *g)),
+        &mut rng,
+        &mut out,
     );
-    assert!(lost > 0.0 && lost < before);
+    piles.iter_mut().for_each(Pile::fill_still);
+    out.clear();
+    piles.sync(std::iter::empty(), &mut rng, &mut out);
+    assert_eq!(piles.orphans(), 8, "the two views' piles wait together");
+    assert_eq!(piles.lost(), 0.0);
+}
+
+/// More gone piles than the queue holds: the oldest are released, and it is counted.
+#[test]
+fn an_overflowing_queue_releases_the_oldest() {
+    let mut rng = EffectsRng::new(5);
+    let g = |i: usize| LedgeGeom {
+        x: 10.0 + i as f32 * 30.0,
+        top: 100.0,
+        w: 25.0,
+        max: 8.0,
+        room: 100.0,
+        outline: Outline::Rounded(0.0),
+    };
+    let mut piles = Piles::new();
+    piles.sync(
+        (0..300).map(|i| (i as u64, g(i))),
+        &mut rng,
+        &mut Vec::new(),
+    );
+    piles.iter_mut().for_each(Pile::fill_still);
+    piles.set_limit(0);
+    piles.sync(std::iter::empty(), &mut rng, &mut Vec::new());
+    assert_eq!(piles.orphans(), MAX_ORPHANS);
+    assert!(piles.lost() > 0.0, "the oldest 44 were released");
+}
+
+/// A key that comes back takes its snow back (no view change after all).
+#[test]
+fn a_key_that_returns_takes_its_snow_back() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    let before = snow_in(&piles);
+    piles.set_limit(0);
+    let mut out = Vec::new();
+    piles.sync(std::iter::empty(), &mut rng, &mut out);
+    assert_eq!(piles.orphans(), 4);
+    piles.sync(
+        geoms.iter().enumerate().map(|(i, g)| (i as u64, *g)),
+        &mut rng,
+        &mut out,
+    );
+    assert_eq!(piles.orphans(), 0);
+    assert!(out.is_empty());
+    let after = snow_in(&piles);
+    for i in 0..4 {
+        assert!(
+            (after[i] - before[i]).abs() < 1e-2,
+            "{i}: {} vs {}",
+            before[i],
+            after[i]
+        );
+    }
+}
+
+/// A ledge that shrinks below the minimum width is gone, and its snow waits as an orphan (M3).
+#[test]
+fn a_ledge_that_shrinks_away_keeps_its_snow_to_fall() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(0);
+    piles.sync(
+        std::iter::once((
+            0u64,
+            LedgeGeom {
+                w: 10.0,
+                ..geoms[0]
+            },
+        )),
+        &mut rng,
+        &mut Vec::new(),
+    );
+    assert_eq!(piles.orphans(), 4);
+    assert_eq!(piles.lost(), 0.0);
+}
+
+/// I-A: while nothing may fall (limit 0: a viewer, a covering card, Still) a reflow sheds nothing: the piles follow their
+/// boxes with all their snow.
+#[test]
+fn with_no_room_a_reflow_sheds_nothing() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    let before = snow_in(&piles);
+    piles.set_limit(0);
+    let mut out = Vec::new();
+    piles.sync(
+        geoms
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (i as u64, LedgeGeom { x: g.x + 9.0, ..*g })),
+        &mut rng,
+        &mut out,
+    );
+    assert!(out.is_empty());
+    let after = snow_in(&piles);
+    for i in 0..4 {
+        assert!((after[i] - before[i]).abs() < 1e-2);
+    }
+}
+
+/// I-B: a ledge that changes width keeps the same amount of snow (its area): narrower piles grow taller.
+#[test]
+fn a_width_change_keeps_the_amount_of_snow() {
+    for (w0, w1) in [
+        (400.0, 200.0),
+        (200.0, 400.0),
+        (400.0, 333.0),
+        (120.0, 800.0),
+    ] {
+        let mut rng = EffectsRng::new(5);
+        let g = LedgeGeom {
+            w: w0,
+            max: 14.0,
+            room: 1000.0,
+            ..geom(w0, 14.0)
+        };
+        let mut piles = Piles::new();
+        piles.sync([(1, g)].into_iter(), &mut rng, &mut Vec::new());
+        piles.iter_mut().for_each(Pile::fill_still);
+        let area = |piles: &Piles| {
+            piles
+                .iter()
+                .map(|p| p.heights().iter().sum::<f32>() * p.geom.w / p.heights().len() as f32)
+                .sum::<f32>()
+        };
+        let before = area(&piles);
+        piles.set_limit(0);
+        let mut out = Vec::new();
+        piles.sync(
+            [(1, LedgeGeom { w: w1, ..g })].into_iter(),
+            &mut rng,
+            &mut out,
+        );
+        assert!(out.is_empty());
+        let after = area(&piles);
+        assert!(
+            (after - before).abs() < 1e-2 * before.max(1.0),
+            "{w0} to {w1}: {before} vs {after}"
+        );
+    }
+}
+
+/// I-C: snow over its cap (waiting to fall) is not drawn over the cap.
+#[test]
+fn snow_over_its_cap_is_drawn_at_the_cap() {
+    let mut rng = EffectsRng::new(5);
+    let g = LedgeGeom {
+        max: 14.0,
+        room: 1000.0,
+        ..geom(100.0, 14.0)
+    };
+    let mut piles = Piles::new();
+    piles.sync([(1, g)].into_iter(), &mut rng, &mut Vec::new());
+    piles.iter_mut().for_each(Pile::fill_still);
+    piles.set_limit(0);
+    let tight = LedgeGeom { room: 4.0, ..g };
+    piles.sync([(1, tight)].into_iter(), &mut rng, &mut Vec::new());
+    let p = piles.iter().next().unwrap();
+    assert!(
+        p.heights().iter().any(|h| *h > 4.5),
+        "the snow is still stored"
+    );
+    let mut outline = Vec::new();
+    assert!(p.outline(&mut outline));
+    let top = outline.iter().map(|(_, y)| *y).fold(f32::MAX, f32::min);
+    assert!(top >= g.top - 4.0 - 0.01, "drawn over the cap: {top}");
+}
+
+/// I-D: what is left in a pile that still has its box stays there until the next reflow; only snow over the cap falls.
+#[test]
+fn the_leftover_stays_piled_until_the_next_reflow() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(770);
+    let moved: Vec<(u64, LedgeGeom)> = geoms
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (i as u64, LedgeGeom { x: g.x + 3.0, ..*g }))
+        .collect();
+    piles.sync(moved.iter().copied(), &mut rng, &mut Vec::new());
+    let after = snow_in(&piles);
+    piles.set_limit(900);
+    for _ in 0..10 {
+        let mut out = Vec::new();
+        piles.sync(moved.iter().copied(), &mut rng, &mut out);
+        assert!(out.is_empty());
+    }
+    assert_eq!(snow_in(&piles), after);
+}
+
+/// M1: random rounding makes no snow: what left the piles is what the flakes stand for, over many seeds.
+#[test]
+fn rounding_does_not_make_snow() {
+    for seed in 1..20 {
+        let mut rng = EffectsRng::new(seed);
+        let (mut piles, geoms) = four_full_piles(&mut rng);
+        let before: f32 = snow_in(&piles).iter().sum();
+        piles.set_limit(770);
+        let mut out = Vec::new();
+        piles.sync(
+            geoms
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (i as u64, LedgeGeom { x: g.x + 3.0, ..*g })),
+            &mut rng,
+            &mut out,
+        );
+        let after: f32 = snow_in(&piles).iter().sum();
+        let thrown = out.len() as f32 * SNOW_PER_FLAKE;
+        assert!(
+            (before - (after + thrown)).abs() < 0.02 * before,
+            "seed {seed}: {before} vs {after} + {thrown}"
+        );
+        // M2: the room is used (the second pass hands on what rounding left).
+        assert!(out.len() >= 745, "seed {seed}: {}", out.len());
+    }
+}
+
+/// M5: a drag-resize reshapes the columns in place: nothing is allocated once they have been as wide.
+#[test]
+fn reshaping_allocates_nothing_after_the_first_reflows() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(0);
+    let caps = |piles: &Piles| -> Vec<usize> {
+        piles.entries.iter().map(|e| e.pile.h.capacity()).collect()
+    };
+    let step = |piles: &mut Piles, rng: &mut EffectsRng, k: usize| {
+        let w = if k.is_multiple_of(2) {
+            400.0
+        } else {
+            220.0 + (k % 5) as f32 * 20.0
+        };
+        piles.sync(
+            geoms.iter().enumerate().map(|(i, g)| {
+                (
+                    i as u64,
+                    LedgeGeom {
+                        w,
+                        x: g.x + k as f32,
+                        ..*g
+                    },
+                )
+            }),
+            rng,
+            &mut Vec::new(),
+        );
+    };
+    for k in 0..4 {
+        step(&mut piles, &mut rng, k);
+    }
+    let warm = caps(&piles);
+    for k in 4..24 {
+        step(&mut piles, &mut rng, k);
+    }
+    assert_eq!(caps(&piles), warm);
 }
 
 /// Hidden: reflows pile up in `out` without ever passing the room, and nothing is lost while the boxes exist.

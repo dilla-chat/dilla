@@ -2040,12 +2040,14 @@ fn a_resize_throws_all_the_piled_snow(cx: &mut TestAppContext) {
     );
 }
 
-/// A3: nothing is thrown under a viewer, not even on the resume (what was piled there just goes); and none on Still.
+/// A3, I-A: nothing falls under a viewer, and nothing is deleted either: the snow of the old view waits and falls on the
+/// resume. And none on Still.
 #[gpui::test]
-fn nothing_is_thrown_under_a_viewer_or_on_still(cx: &mut TestAppContext) {
+fn nothing_falls_under_a_viewer_but_none_is_lost_or_on_still(cx: &mut TestAppContext) {
     let (app, vcx, id) = two_card_stage(cx, false);
     frames(vcx, 16, 900);
-    assert!(piled(vcx, id) > 4.0);
+    let before = piled(vcx, id);
+    assert!(before > 4.0);
     open_viewer(vcx, id);
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
@@ -2054,15 +2056,22 @@ fn nothing_is_thrown_under_a_viewer_or_on_still(cx: &mut TestAppContext) {
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
+    assert!(
+        vcx.update(|_, cx| layer::orphans(id, cx)) > 0,
+        "kept for the resume"
+    );
     vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
     vcx.run_until_parked();
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), None);
-    assert_eq!(
-        vcx.update(|_, cx| layer::loose(id, cx)),
-        0,
-        "the snow of the old view is not thrown on the resume"
+    let thrown = vcx.update(|_, cx| layer::loose(id, cx));
+    assert!(
+        thrown + 2 >= ((before / 1.6) as usize).min(900 - 130),
+        "the snow of the old view falls on the resume: {thrown} for {before} px"
     );
+    // And it all falls, then the queue is empty.
+    frames(vcx, 16, 900);
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
     // Still: reduced motion draws no moving snow at all.
     let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
     frames(vcx, 16, 30);
@@ -2237,4 +2246,21 @@ fn repeated_reflows_while_hidden_stay_within_the_budget(cx: &mut TestAppContext)
     frames(vcx, 16, 1);
     assert!(vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) <= 900);
     assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
+}
+
+/// Jonas, 2026-12-18: the snow of a view that is gone falls over the next seconds; the frames run until it is down, and
+/// then the queue is empty.
+#[gpui::test]
+fn a_gone_views_snow_falls_over_time_and_the_queue_empties(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 2);
+    // (Never over the budget, while it falls.)
+    for _ in 0..300 {
+        frames(vcx, 16, 1);
+        assert!(vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) <= 900);
+    }
+    assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
 }

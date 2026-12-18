@@ -83,8 +83,8 @@ Every task follows these. A task's own text never relaxes them.
   - is drawn in **one** paint pass with **no element per particle** (one `canvas`, with `paint_quad` and
     `paint_path` inside it).
 - **No frames are requested** while off, paused or under reduced motion. Paused means: hidden or minimised; inactive
-  for 30 s; `cx.power_mode() == PowerMode::LowPower`; your own camera or share shown full in the stage. While paused, (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
-  settled things stay drawn, still (§13.4).
+  for 30 s (superseded 2026-12-18: dropped, an inactive window keeps snowing); `cx.power_mode() == PowerMode::LowPower`;
+  your own camera or share shown full in the stage. While paused, settled things stay drawn, still (§13.4).
 - Reduced motion (`cx.reduce_motion()`) gives still piles at 40 % of each tapered maximum. Nothing falls, and there is
   no shake, brush or command.
 - Shake works only where `cx.compositor_name() != "Wayland"` (§13.5). It is never guessed from the pointer, and no

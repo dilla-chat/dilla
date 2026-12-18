@@ -43,12 +43,16 @@ Rules decided by Jonas on 2026-12-18:
   Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while a
   viewer is open or a full-screen card covers the layer, or on Still.
   A flake that a box moves onto (the box moved, not the flake) is replaced quietly, with no burst.
-  Snow is never thinned: what cannot fall at once stays piled on its box (Jonas, 2026-12-18). The room in the 900 budget
-  is shared by the piles that shed, the same share of each, and the rest stays in its pile, which follows its ledge and
-  falls as room frees. The only snow ever lost is that of a pile whose ledge is gone (a view change) and that did not fit
-  in the room: with four full piles (about 2 700 flakes) and 770 of room, about 75% of it. Under battery saver or your own media
-  full screen the piled snow falls right away (only it moves, the layer is idle again when it is gone); a hidden window
-  throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
+  Snow is never thinned: what cannot fall at once stays (Jonas, 2026-12-18). The room in the 900 budget is shared by the
+  piles that shed, the same share of each. The rest stays piled on its box until the next reflow, following the ledge
+  (only snow over the cap falls as room frees). Snow from a view that is gone falls over the next seconds as room frees
+  up; none is lost (Jonas, 2026-12-18): a gone pile is kept (up to 256 gone piles, the oldest released first beyond
+  that, the only way snow is ever lost), not drawn, and sheds from where it lay; the frames run until it is down (four
+  full piles, about 3 100 flakes, take about 8 s). A pile whose box changes width keeps the same amount of snow: narrower
+  piles grow taller, and what goes over the cap falls (follows "never thinned", 2026-12-18). Nothing is shed under a
+  viewer, a covering card or Still: the piles follow their boxes and the gone ones wait for the resume. Under battery
+  saver or your own media full screen the piled snow falls right away (only it moves, the layer is idle again when it is
+  gone); a hidden window throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
   Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas, 2026-12-18).
   An inactive window keeps snowing; only a hidden window, battery saver, your own media full screen, an open viewer or a
   covering card stop it (Jonas, 2026-12-18, for now).

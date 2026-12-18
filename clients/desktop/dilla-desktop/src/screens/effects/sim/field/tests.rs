@@ -1205,3 +1205,52 @@ fn a_lift_that_would_jump_ends_the_piece() {
         f.pieces()
     );
 }
+
+/// Jonas, 2026-12-18: a gone view's snow falls over the next seconds. With four full piles (about 2 700 flakes) and 130
+/// flakes live, the budget (900) is never passed, nothing is lost, and the queue empties.
+#[test]
+fn a_gone_views_snow_drains_within_the_budget() {
+    let mut rng = EffectsRng::new(17);
+    let mut f = Field::new(WINTER_FLAKES, 2200.0, 600.0, &mut rng);
+    let mut piles = Piles::new();
+    let geoms: Vec<LedgeGeom> = (0..4)
+        .map(|i| LedgeGeom {
+            x: 50.0 + i as f32 * 500.0,
+            top: 100.0,
+            w: 400.0,
+            max: 14.0,
+            room: 1000.0,
+            outline: Outline::Rounded(8.0),
+        })
+        .collect();
+    piles.sync(
+        geoms.iter().enumerate().map(|(i, g)| (i as u64, *g)),
+        &mut rng,
+        &mut Vec::new(),
+    );
+    piles
+        .iter_mut()
+        .for_each(crate::screens::effects::sim::pile::Pile::fill_still);
+    let solids = Solids::with_capacity(4);
+    for _ in 0..30 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+    }
+    let mut out = Vec::new();
+    let mut frames = 0;
+    while frames == 0 || ((piles.orphans() > 0 || f.loose_count() > 0) && frames < 3000) {
+        out.clear();
+        piles.set_limit(f.room());
+        piles.sync(std::iter::empty(), &mut rng, &mut out);
+        f.throw(&out);
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        assert!(f.pieces().len() + f.frags().len() <= MAX_PIECES);
+        frames += 1;
+    }
+    assert_eq!(piles.orphans(), 0, "the queue empties");
+    assert_eq!(f.loose_count(), 0);
+    assert_eq!(piles.lost(), 0.0);
+    eprintln!(
+        "drain: {frames} frames = {:.1} s",
+        frames as f32 * 16.7 / 1000.0
+    );
+}
