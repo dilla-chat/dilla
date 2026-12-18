@@ -236,8 +236,22 @@ export const structural = {
   emoji: { inline: '20px', chip: '16px', picker: '28px', pickerW: '352px', pickerH: '420px', pickerCell: '34px' },
   /** Link previews (2026-12-16): the card's widest width, its picture's side and its left rule. */
   preview: { width: '432px', image: '80px', rule: '3px' },
+  /**
+   * Settings redesign (2026-12-17, METRICS.md): the row family, the groups and the controls. Row: min height, padding,
+   * the text-to-control gap, the controls' gap, the hint's measure and its gap under the label; the variants' padding;
+   * the group's spacing (heading, note, card, footnote); and the controls' heights.
+   */
+  settings: {
+    rowMin: '58px', rowPadY: '13px', rowPadX: '16px', textGap: '20px', controlGap: '8px', hintMax: '460px', hintGap: '2px',
+    stackedTop: '14px', stackedBottom: '16px', stackedGap: '10px', tightMin: '46px', tightPadY: '8px', tightPadRight: '10px', actionPadY: '12px',
+    savedGap: '8px', leadingGap: '20px', avatar: '32px', picture: '44px', serverIcon: '44px', emojiTile: '32px',
+    headingGap: '8px', noteGap: '6px', noteToCard: '10px', cardGap: '12px', groupGap: '28px', footnoteGap: '10px', bannerAbove: '16px', menuTop: '34px',
+    segmented: '30px', segmentedOption: '26px', segmentedPadX: '11px',
+    selectHeight: '34px', selectChevron: '12px', selectPadLeft: '10px', selectPadRight: '30px',
+    button: '30px', buttonPadX: '12px', buttonIcon: '13px', buttonGap: '7px', iconButton: '30px', iconButtonGlyph: '14px', moreGlyph: '15px',
+  },
   focusRing: '2px solid var(--accent)',
-  motion: { toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '380ms',
+  motion: { knob: '150ms', toggle: '240ms', track: '200ms', press: '120ms', fast: '150ms', normal: '220ms', slow: '300ms', enter: '380ms', badge: '450ms', pop: '400ms', turn: '200ms', aside: '280ms', easeOut: 'cubic-bezier(0.16, 1, 0.3, 1)', toast: '220ms', pulse: '2s', caret: '1s', flash: '1.4s', meter: '120ms', hover: '140ms', tab: '160ms', spin: '180ms', dock: '380ms',
     // Voice panel (2026-12-12): the exit, the rows' delay/stagger/fade/exit, the bars' pulse and stagger, and the hairline line.
     dockOut: '220ms', dockRowDelay: '60ms', dockRowStagger: '50ms', dockRowFade: '260ms', dockRowOut: '100ms', dockPulse: '600ms', dockBarStagger: '60ms', dockEdge: '900ms',
     railBadge: '500ms', popover: '200ms',

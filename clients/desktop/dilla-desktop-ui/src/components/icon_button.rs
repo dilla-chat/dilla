@@ -12,11 +12,13 @@ use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{OPACITY_DISABLED, focus_ring};
-use crate::tokens::{color, radius};
+use crate::tokens::{color, radius, settings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IconButtonSize {
     S28,
+    /// A settings row's icon button (METRICS.md): 30px with a 14px glyph.
+    S30,
     #[default]
     S32,
     S40,
@@ -28,6 +30,7 @@ impl IconButtonSize {
     pub fn side(self) -> Pixels {
         match self {
             Self::S28 => px(28.0),
+            Self::S30 => settings::ICON_BUTTON,
             Self::S32 => px(32.0),
             Self::S40 => px(40.0),
             Self::S44 => px(44.0),
@@ -38,6 +41,7 @@ impl IconButtonSize {
     pub fn glyph(self) -> Pixels {
         match self {
             Self::S28 => px(15.0),
+            Self::S30 => settings::ICON_BUTTON_GLYPH,
             Self::S32 => px(18.0),
             Self::S40 | Self::S44 => px(20.0),
         }
@@ -56,6 +60,7 @@ pub struct IconButton {
     tooltip: bool,
     disabled: bool,
     danger: bool,
+    danger_hover: bool,
     tab_stop: bool,
     on_click: Option<ClickHandler>,
 }
@@ -73,6 +78,7 @@ impl IconButton {
             tooltip: true,
             disabled: false,
             danger: false,
+            danger_hover: false,
             tab_stop: true,
             on_click: None,
         }
@@ -115,6 +121,12 @@ impl IconButton {
         self
     }
 
+    /// A delete button in a settings row: `--fg-2` at rest, `--danger` on `--danger-soft` under the pointer.
+    pub fn danger_hover(mut self) -> Self {
+        self.danger_hover = true;
+        self
+    }
+
     /// Whether Tab reaches the button (the default). A hover toolbar that is not shown turns it off, so the keyboard
     /// walks past it until its row holds the focus; a press still works.
     pub fn tab_stop(mut self, tab_stop: bool) -> Self {
@@ -139,7 +151,7 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pressed = self.pressed == Some(true);
-        let danger = self.danger;
+        let (danger, danger_hover) = (self.danger, self.danger_hover);
         let fg = if pressed {
             color::ACCENT
         } else if self.danger {
@@ -158,7 +170,12 @@ impl RenderOnce for IconButton {
             .rounded(radius::MD)
             .text_color(fg)
             .a11y(Role::Button, self.label.clone())
-            .child(Icon::new(self.icon).size(self.size.glyph()).color(fg));
+            .child(if self.danger_hover {
+                // The glyph follows the button's text colour, so the hover turns it too.
+                Icon::new(self.icon).size(self.size.glyph())
+            } else {
+                Icon::new(self.icon).size(self.size.glyph()).color(fg)
+            });
         if let Some(on) = self.pressed {
             button = button.toggled(on);
         }
@@ -187,7 +204,9 @@ impl RenderOnce for IconButton {
         let mut button = button
             .cursor_pointer()
             .hover(move |s| {
-                if danger {
+                if danger_hover {
+                    s.bg(color::DANGER_SOFT).text_color(color::DANGER)
+                } else if danger {
                     s.bg(color::DANGER).text_color(color::DANGER_INK)
                 } else {
                     s.bg(color::HOVER).text_color(color::FG)
@@ -217,6 +236,7 @@ mod tests {
     fn sizes_and_glyphs_match_icon_button_tsx() {
         let sizes = [
             (IconButtonSize::S28, 28.0, 15.0),
+            (IconButtonSize::S30, 30.0, 14.0),
             (IconButtonSize::S32, 32.0, 18.0),
             (IconButtonSize::S40, 40.0, 20.0),
             (IconButtonSize::S44, 44.0, 20.0),

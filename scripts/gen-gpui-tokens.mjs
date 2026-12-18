@@ -88,6 +88,9 @@ export async function generate() {
   out.push('/// Link preview card sizes (`--preview-<name>`): the card\'s widest width, its picture\'s side and its left rule.', 'pub mod preview {', '    use gpui::{Pixels, px};', '');
   for (const [key, value] of Object.entries(structural.preview)) out.push(`    /// \`--preview-${kebab(key)}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
   out.push('}', '');
+  out.push('/// Settings row, group and control sizes (`--settings-<name>`, METRICS.md).', 'pub mod settings {', '    use gpui::{Pixels, px};', '');
+  for (const [key, value] of Object.entries(structural.settings)) out.push(`    /// \`--settings-${kebab(key)}\`: ${value}`, `    pub const ${constName(key)}: Pixels = px(${f(px(value))});`);
+  out.push('}', '');
   out.push('/// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).', 'pub mod font {', '    use gpui::FontWeight;', '');
   out.push('    /// The family name the registered JetBrains Mono Variable font answers to.', '    pub const MONO: &str = "JetBrains Mono";');
   out.push('    /// The family name the registered DM Serif Display Italic font answers to.', '    pub const SERIF_ITALIC: &str = "DM Serif Display";');

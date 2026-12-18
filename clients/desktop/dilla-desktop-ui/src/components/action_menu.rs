@@ -154,6 +154,8 @@ pub struct ActionMenu {
     trigger_content: Option<(SharedString, SharedString, AnyElement)>,
     /// The popup opens above the trigger, this far from it (`data-placement="top"` plus the caller's margin).
     above: Option<Pixels>,
+    /// The gap between a trigger and the popup under it, when it is not the 2px of the plain menu.
+    popup_gap: Option<Pixels>,
     look: MenuLook,
     /// The popup's layer (`deferred` priority): 5 unless the menu opens over a higher layer (`POPOVER_PRIORITY` inside a
     /// settings page or a dialog).
@@ -184,6 +186,7 @@ impl ActionMenu {
             head: None,
             trigger_content: None,
             above: None,
+            popup_gap: None,
             look: MenuLook::Context,
             priority: 5,
             on_open_change: None,
@@ -207,6 +210,13 @@ impl ActionMenu {
     /// The popup opens above the trigger, `gap` from it, at its left edge.
     pub fn above(mut self, gap: Pixels) -> Self {
         self.above = Some(gap);
+        self
+    }
+
+    /// The popup opens under the trigger this far from it (2px unless set): a settings row's `⋯` puts it 34px under the
+    /// button's top, 4px under its 30px box.
+    pub fn popup_gap(mut self, gap: Pixels) -> Self {
+        self.popup_gap = Some(gap);
         self
     }
 
@@ -592,7 +602,7 @@ impl RenderOnce for ActionMenu {
                 .absolute()
                 .top_full()
                 .right_0()
-                .pt(px(2.0))
+                .pt(self.popup_gap.unwrap_or(px(2.0)))
                 .child(popup)
                 .into_any_element(),
         };

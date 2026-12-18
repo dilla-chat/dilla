@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px,
+    App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px,
 };
 
 use crate::a11y::{Accessible, Role};
@@ -15,7 +15,7 @@ use crate::icon_names::IconName;
 use crate::metrics::{OPACITY_MUTED, focus_ring, shadow_menu};
 use crate::roving::menu_next;
 use crate::text::line;
-use crate::tokens::{color, radius, text};
+use crate::tokens::{color, radius, settings, text};
 use gpui::prelude::FluentBuilder as _;
 
 type PickHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
@@ -52,6 +52,7 @@ pub struct Select {
     options: Vec<(SharedString, SharedString)>,
     disabled: bool,
     show_label: bool,
+    settings: Option<f32>,
     on_change: Option<PickHandler>,
 }
 
@@ -80,8 +81,18 @@ impl Select {
                 .collect(),
             disabled: false,
             show_label: true,
+            settings: None,
             on_change: None,
         }
+    }
+
+    /// The settings redesign's field (METRICS.md): `width` wide and 34 high, 12px text-colour chevron 10px from the right,
+    /// 10px of padding at the start and 30 at the end, `--text-sm` text on `--surface-2` in the `--edge` edge. A bare
+    /// field: the row names it.
+    pub fn settings(mut self, width: Pixels) -> Self {
+        self.settings = Some(f32::from(width));
+        self.show_label = false;
+        self
     }
 
     /// Draws the bare field: the host shows the label itself (the Voice page's `.d-voice-settings__label`, 8px over a native
@@ -159,8 +170,11 @@ impl RenderOnce for Select {
             }
         };
 
+        let fixed = self.settings;
         let edge = if open {
             color::ACCENT
+        } else if fixed.is_some() {
+            color::EDGE
         } else {
             color::CONTROL_EDGE_FIELD
         };
@@ -178,10 +192,24 @@ impl RenderOnce for Select {
             .justify_between()
             .gap(px(8.0))
             .w_full()
-            .h(px(36.0))
-            .px(px(10.0))
+            .h(if fixed.is_some() {
+                settings::SELECT_HEIGHT
+            } else {
+                px(36.0)
+            })
+            .map(|f| match fixed {
+                Some(_) => f
+                    .relative()
+                    .pl(settings::SELECT_PAD_LEFT)
+                    .pr(settings::SELECT_PAD_RIGHT),
+                None => f.px(px(10.0)),
+            })
             .bg(color::SURFACE_2)
-            .rounded(radius::SEG)
+            .rounded(if fixed.is_some() {
+                radius::MD
+            } else {
+                radius::SEG
+            })
             .border_1()
             .border_color(edge)
             .hover(|s| s.border_color(color::FG_3))
@@ -189,22 +217,45 @@ impl RenderOnce for Select {
             // The native `<select>`'s value is an inner block with 4px of its own start padding (`line-height: normal`, the
             // font's rounded ascent and descent: 17px at 12.5px), so it sits 4px further in and a pixel lower than a line at
             // the root's leading would.
-            .child(
-                div()
+            .child(match fixed {
+                Some(_) => div().min_w_0().child(
+                    line(
+                        current,
+                        text::SM,
+                        crate::text::root_line_height(text::SM),
+                        color::FG,
+                    )
+                    .ellipsis(),
+                ),
+                None => div()
                     .min_w_0()
                     .ml(px(SELECT_VALUE_INSET))
                     .child(line(current, text::SM, select_value_line(), color::FG).ellipsis()),
-            )
+            })
             // The web's field is a native <select>: Chromium draws its arrow in the text colour, 9 x 5.5px with its right
             // tip 5px in from the outer edge, past the 10px padding. A 16px chevron-down (whose path spans 6..18 of 24)
             // reaching 10px into that padding draws the same.
-            .child(
-                div().flex_none().mr(px(-10.0)).child(
+            .child(match fixed {
+                Some(_) => div()
+                    .debug_selector(|| "select-chevron".to_owned())
+                    .absolute()
+                    // 10px from the outer edge: the 1px border is outside the inset.
+                    .right(px(9.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(settings::SELECT_CHEVRON)
+                            .color(color::FG),
+                    ),
+                None => div().flex_none().mr(px(-10.0)).child(
                     Icon::new(IconName::ChevronDown)
                         .size(px(16.0))
                         .color(color::FG),
                 ),
-            );
+            });
         field = if disabled {
             field
                 .opacity(OPACITY_MUTED)
@@ -314,6 +365,9 @@ impl RenderOnce for Select {
         }
 
         let mut root = div().id(self.id).flex().flex_col().gap(px(6.0)).min_w_0();
+        if let Some(width) = fixed {
+            root = root.w(px(width)).flex_none();
+        }
         if self.show_label {
             root = root.child(line(
                 self.label,

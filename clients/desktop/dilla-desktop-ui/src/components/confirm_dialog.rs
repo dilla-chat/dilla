@@ -24,6 +24,17 @@ pub enum Tone {
     #[default]
     Danger,
     Accent,
+    /// Neither destructive nor the accent action: a filled neutral confirm (Task 21 makes it the default).
+    Neutral,
+}
+
+/// The confirm button's variant for a tone.
+pub fn confirm_variant(tone: Tone) -> ButtonVariant {
+    match tone {
+        Tone::Danger => ButtonVariant::Danger,
+        Tone::Accent => ButtonVariant::Accent,
+        Tone::Neutral => ButtonVariant::Neutral,
+    }
 }
 
 /// What the confirm button says and whether it can be pressed.
@@ -197,10 +208,7 @@ impl RenderOnce for ConfirmDialog {
         } else {
             self.confirm_label
         };
-        let variant = match self.tone {
-            Tone::Danger => ButtonVariant::Danger,
-            Tone::Accent => ButtonVariant::Accent,
-        };
+        let variant = confirm_variant(self.tone);
         let mut confirm = Button::new((self.id.clone(), "confirm"), label)
             .variant(variant)
             .size(ButtonSize::Dialog)
@@ -286,6 +294,23 @@ impl RenderOnce for ConfirmDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::color;
+
+    #[test]
+    fn a_neutral_confirm_is_filled_without_the_accent() {
+        let p = super::super::button::dialog_palette(confirm_variant(Tone::Neutral), false);
+        assert_eq!((p.fg, p.bg), (color::FG, color::SURFACE_HI));
+        for c in [p.fg, p.bg, p.hover_bg, p.border] {
+            assert_ne!(c, color::ACCENT);
+            assert_ne!(c, color::ACCENT_2);
+            assert_ne!(c, color::DANGER);
+        }
+        assert_eq!(
+            Tone::default(),
+            Tone::Danger,
+            "the default flips in Task 21"
+        );
+    }
 
     #[test]
     fn the_confirm_button_is_off_while_busy_or_not_confirmable() {

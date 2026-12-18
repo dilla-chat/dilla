@@ -105,6 +105,74 @@ pub fn look(kind: TagKind) -> Look {
     }
 }
 
+/// The colours of a settings tag (METRICS.md, Tag): neutral is `--hairline-2` edged `--fg-2`; the others are a tint with its
+/// ink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagTone {
+    Neutral,
+    Accent,
+    Ok,
+    Danger,
+    Warn,
+}
+
+impl TagTone {
+    /// (text, fill, edge)
+    pub fn colors(self) -> (Hsla, Hsla, Hsla) {
+        let clear = gpui::transparent_black();
+        match self {
+            Self::Neutral => (color::FG_2, clear, color::HAIRLINE_2),
+            Self::Accent => (color::ACCENT_2, color::ACCENT_TAG, clear),
+            Self::Ok => (color::OK, color::OK_TINT, clear),
+            Self::Danger => (color::DANGER, color::DANGER_SOFT, clear),
+            Self::Warn => (color::WARN, color::WARN_TINT, clear),
+        }
+    }
+}
+
+/// A settings tag: about 18px high, `--text-chip` 9.5 at 600, uppercase, tracking 0.08em, 6px of padding across and 1px
+/// above and below, radius 3 (every tone has the 1px edge, clear for the tints, so they are all 18 high).
+#[derive(IntoElement)]
+pub struct SettingsTag {
+    id: ElementId,
+    text: gpui::SharedString,
+    tone: TagTone,
+}
+
+impl SettingsTag {
+    pub fn new(
+        id: impl Into<ElementId>,
+        text: impl Into<gpui::SharedString>,
+        tone: TagTone,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            tone,
+        }
+    }
+}
+
+impl RenderOnce for SettingsTag {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (fg, bg, edge) = self.tone.colors();
+        div()
+            .id(self.id)
+            .flex_none()
+            .px(px(6.0))
+            .py(px(1.0))
+            .rounded(radius::TAG)
+            .bg(bg)
+            .border_1()
+            .border_color(edge)
+            .child(
+                line(self.text.to_uppercase(), text::CHIP, 14.0, fg)
+                    .weight(gpui::FontWeight(600.0))
+                    .tracking(LABEL_TRACKING),
+            )
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Tag {
     id: ElementId,

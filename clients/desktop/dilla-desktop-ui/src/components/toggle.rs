@@ -3,14 +3,14 @@
 //! Space and Enter activate it, as the native button does on the web.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Animation, AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::a11y::{Accessible, Role};
 use crate::metrics::{OPACITY_MUTED, focus_ring, shadow_knob};
 use crate::text::flow_paragraph;
-use crate::tokens::{color, radius, text};
+use crate::tokens::{color, motion, radius, text};
 use gpui::prelude::FluentBuilder as _;
 
 pub(crate) type ChangeHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
@@ -110,9 +110,27 @@ impl Toggle {
     }
 }
 
+/// What a switch remembers between frames: the state it last drew and, once it has changed, which state it moved to, so
+/// the knob's 150 ms run goes on across the frames it takes (a switch first drawn on or off does not animate).
+struct Travel {
+    drawn: bool,
+    moved_to: Option<bool>,
+}
+
 impl RenderOnce for Toggle {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on = self.checked;
+        let travel = window.use_keyed_state((self.id.clone(), "travel"), cx, |_, _| Travel {
+            drawn: on,
+            moved_to: None,
+        });
+        if travel.read(cx).drawn != on {
+            travel.update(cx, |t, _| {
+                t.drawn = on;
+                t.moved_to = Some(on);
+            });
+        }
+        let animate = !cx.reduce_motion() && travel.read(cx).moved_to == Some(on);
         // A disabled switch is dimmed as one group (`.d-toggle__switch[aria-disabled="true"] { opacity: var(--opacity-muted) }`):
         // the knob is 0.8 of white over the page, not over the track beneath it. GPUI's element opacity dims each quad on
         // its own, so the colours are laid over the page here and drawn solid ([`Toggle::backdrop`]).
@@ -124,6 +142,7 @@ impl RenderOnce for Toggle {
             }
         };
         let track = div()
+            .debug_selector(|| "toggle-track".to_owned())
             .relative()
             .flex_none()
             .w(px(TRACK_W))
@@ -140,8 +159,9 @@ impl RenderOnce for Toggle {
                 color::CONTROL_EDGE
             })
             .bg(dimmed(if on { color::ACCENT } else { color::TRACK_OFF }))
-            .child(
-                div()
+            .child({
+                let knob = div()
+                    .debug_selector(|| "toggle-knob".to_owned())
                     .absolute()
                     // `top: 1px; left: 1px` in the track's padding box (inside its 1px edge), then 1rem across when on.
                     .top(px(1.0))
@@ -149,8 +169,21 @@ impl RenderOnce for Toggle {
                     .size(px(KNOB))
                     .rounded(radius::PILL)
                     .bg(dimmed(color::KNOB))
-                    .shadow(shadow_knob()),
-            );
+                    .shadow(shadow_knob());
+                if animate {
+                    // The knob travels from where the other state put it, on `--duration-knob` and `--ease-out`.
+                    let (from, to) = (knob_left(!on), knob_left(on));
+                    knob.with_animation(
+                        (self.id.clone(), if on { "to-on" } else { "to-off" }),
+                        Animation::new(motion::KNOB)
+                            .with_easing(|t| crate::motion::cubic_bezier(motion::EASE_OUT, t)),
+                        move |knob, delta| knob.left(px(from + (to - from) * delta)),
+                    )
+                    .into_any_element()
+                } else {
+                    knob.into_any_element()
+                }
+            });
         let disabled = self.disabled;
         let on_change = self.on_change;
         // `role="switch" aria-checked`, named by its label (shown or not) and described by its hint.

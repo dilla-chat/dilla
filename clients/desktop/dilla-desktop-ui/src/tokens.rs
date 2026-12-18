@@ -377,6 +377,96 @@ pub mod preview {
     pub const RULE: Pixels = px(3.0);
 }
 
+/// Settings row, group and control sizes (`--settings-<name>`, METRICS.md).
+pub mod settings {
+    use gpui::{Pixels, px};
+
+    /// `--settings-row-min`: 58px
+    pub const ROW_MIN: Pixels = px(58.0);
+    /// `--settings-row-pad-y`: 13px
+    pub const ROW_PAD_Y: Pixels = px(13.0);
+    /// `--settings-row-pad-x`: 16px
+    pub const ROW_PAD_X: Pixels = px(16.0);
+    /// `--settings-text-gap`: 20px
+    pub const TEXT_GAP: Pixels = px(20.0);
+    /// `--settings-control-gap`: 8px
+    pub const CONTROL_GAP: Pixels = px(8.0);
+    /// `--settings-hint-max`: 460px
+    pub const HINT_MAX: Pixels = px(460.0);
+    /// `--settings-hint-gap`: 2px
+    pub const HINT_GAP: Pixels = px(2.0);
+    /// `--settings-stacked-top`: 14px
+    pub const STACKED_TOP: Pixels = px(14.0);
+    /// `--settings-stacked-bottom`: 16px
+    pub const STACKED_BOTTOM: Pixels = px(16.0);
+    /// `--settings-stacked-gap`: 10px
+    pub const STACKED_GAP: Pixels = px(10.0);
+    /// `--settings-tight-min`: 46px
+    pub const TIGHT_MIN: Pixels = px(46.0);
+    /// `--settings-tight-pad-y`: 8px
+    pub const TIGHT_PAD_Y: Pixels = px(8.0);
+    /// `--settings-tight-pad-right`: 10px
+    pub const TIGHT_PAD_RIGHT: Pixels = px(10.0);
+    /// `--settings-action-pad-y`: 12px
+    pub const ACTION_PAD_Y: Pixels = px(12.0);
+    /// `--settings-saved-gap`: 8px
+    pub const SAVED_GAP: Pixels = px(8.0);
+    /// `--settings-leading-gap`: 20px
+    pub const LEADING_GAP: Pixels = px(20.0);
+    /// `--settings-avatar`: 32px
+    pub const AVATAR: Pixels = px(32.0);
+    /// `--settings-picture`: 44px
+    pub const PICTURE: Pixels = px(44.0);
+    /// `--settings-server-icon`: 44px
+    pub const SERVER_ICON: Pixels = px(44.0);
+    /// `--settings-emoji-tile`: 32px
+    pub const EMOJI_TILE: Pixels = px(32.0);
+    /// `--settings-heading-gap`: 8px
+    pub const HEADING_GAP: Pixels = px(8.0);
+    /// `--settings-note-gap`: 6px
+    pub const NOTE_GAP: Pixels = px(6.0);
+    /// `--settings-note-to-card`: 10px
+    pub const NOTE_TO_CARD: Pixels = px(10.0);
+    /// `--settings-card-gap`: 12px
+    pub const CARD_GAP: Pixels = px(12.0);
+    /// `--settings-group-gap`: 28px
+    pub const GROUP_GAP: Pixels = px(28.0);
+    /// `--settings-footnote-gap`: 10px
+    pub const FOOTNOTE_GAP: Pixels = px(10.0);
+    /// `--settings-banner-above`: 16px
+    pub const BANNER_ABOVE: Pixels = px(16.0);
+    /// `--settings-menu-top`: 34px
+    pub const MENU_TOP: Pixels = px(34.0);
+    /// `--settings-segmented`: 30px
+    pub const SEGMENTED: Pixels = px(30.0);
+    /// `--settings-segmented-option`: 26px
+    pub const SEGMENTED_OPTION: Pixels = px(26.0);
+    /// `--settings-segmented-pad-x`: 11px
+    pub const SEGMENTED_PAD_X: Pixels = px(11.0);
+    /// `--settings-select-height`: 34px
+    pub const SELECT_HEIGHT: Pixels = px(34.0);
+    /// `--settings-select-chevron`: 12px
+    pub const SELECT_CHEVRON: Pixels = px(12.0);
+    /// `--settings-select-pad-left`: 10px
+    pub const SELECT_PAD_LEFT: Pixels = px(10.0);
+    /// `--settings-select-pad-right`: 30px
+    pub const SELECT_PAD_RIGHT: Pixels = px(30.0);
+    /// `--settings-button`: 30px
+    pub const BUTTON: Pixels = px(30.0);
+    /// `--settings-button-pad-x`: 12px
+    pub const BUTTON_PAD_X: Pixels = px(12.0);
+    /// `--settings-button-icon`: 13px
+    pub const BUTTON_ICON: Pixels = px(13.0);
+    /// `--settings-button-gap`: 7px
+    pub const BUTTON_GAP: Pixels = px(7.0);
+    /// `--settings-icon-button`: 30px
+    pub const ICON_BUTTON: Pixels = px(30.0);
+    /// `--settings-icon-button-glyph`: 14px
+    pub const ICON_BUTTON_GLYPH: Pixels = px(14.0);
+    /// `--settings-more-glyph`: 15px
+    pub const MORE_GLYPH: Pixels = px(15.0);
+}
+
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
 pub mod font {
     use gpui::FontWeight;
@@ -402,6 +492,8 @@ pub mod font {
 pub mod motion {
     use std::time::Duration;
 
+    /// `--duration-knob`: 150ms
+    pub const KNOB: Duration = Duration::from_millis(150);
     /// `--duration-toggle`: 240ms
     pub const TOGGLE: Duration = Duration::from_millis(240);
     /// `--duration-track`: 200ms
