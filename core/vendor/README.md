@@ -414,6 +414,24 @@ now keeps the identifier (`app_id`, `chat.dilla.Dilla` from `window_app_id()`), 
 
 Keep this patch until gpui sends the app's desktop entry with its notifications.
 
+A fourth change (2026-12-18, the global menu), marked `DILLA PATCH (global menu)`: a Wayland window can name its
+`com.canonical.dbusmenu` address to KDE. On Plasma the Global Menu finds a Wayland window's menu through
+`org_kde_kwin_appmenu` (`wayland-protocols-plasma`'s `appmenu`, already built for the blur), and gpui keeps the window's
+`wl_surface` and its Wayland connection private. The other route, making the protocol object in the app from GPUI's raw
+handles, needs `unsafe` FFI and a second event queue reading GPUI's Wayland socket in the app (plan D4), so the crate
+does it. `src/linux/wayland/client.rs` binds `org_kde_kwin_appmenu_manager` (versions 1 to 2) beside the blur manager,
+adds its two no-event `delegate_noop!` lines, and keeps the thread's client in a thread-local (`CURRENT`, weak, so a
+switch to headless leaves nothing to reach). `src/linux/wayland/window.rs` keeps each window's `org_kde_kwin_appmenu`
+(made on the first address, re-used for a new one) and releases it in `Drop` before the surface goes, beside the blur.
+`src/linux/wayland.rs` adds the one public function, `set_kde_appmenu_address(surface, service, path) -> bool` (the
+surface is the window's raw handle; false without the manager or without such a window), re-exported from
+`src/linux.rs` and `src/gpui_linux.rs` beside `level3_shift_active`; without the `wayland` feature a stub answers false.
+The desktop's `src/native/global_menu/register.rs` calls it. Tested by hand on KWin (Plasma 6, `WAYLAND_DEBUG=1` shows
+`org_kde_kwin_appmenu_manager.create` and `set_address`); CI has no compositor, so, like the notification patch's
+window-less note, it is not pinned in `vendored_patches.rs`.
+
+Keep this patch until gpui exposes KDE's appmenu or the window's Wayland objects.
+
 ## Retired: sqlite-wasm-vfs 0.2.0
 
 Vendored from 2026-10-08 until the RUSTSEC-2026-0459 fix moved the browser core to sqlite-wasm-rs

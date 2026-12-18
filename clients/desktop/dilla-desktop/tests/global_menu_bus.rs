@@ -1,5 +1,5 @@
-//! The dbusmenu export and the registrar watch over a real bus. It claims a well-known name, so it runs only on a
-//! private session bus: `dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --test global_menu_bus`.
+//! The dbusmenu export, the registrar watch, `RegisterWindow` and the session's `LayoutUpdated` over a real bus. It
+//! claims a well-known name, so it runs only on a private session bus: `dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --test global_menu_bus`.
 //! Without `DILLA_PRIVATE_BUS=1` it skips itself, and never touches the user's own bus.
 #![cfg(target_os = "linux")]
 
@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use dilla_desktop::native::global_menu::dbusmenu::{Activation, DbusMenu, LayoutItem, Snapshot};
 use dilla_desktop::native::global_menu::layout::{Ids, build};
-use dilla_desktop::native::global_menu::{REGISTRAR, watch_registrar};
-use gpui::{Menu, MenuItem};
+use dilla_desktop::native::global_menu::register::x11_registrar;
+use dilla_desktop::native::global_menu::{self, REGISTRAR, watch_registrar};
+use dilla_desktop::native::{NativeShell, TrayItem, TraySection, TraySlot};
+use gpui::{Context, IntoElement, Menu, MenuItem, Render, TestAppContext, Window, div};
 use tokio::sync::mpsc::unbounded_channel;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::{MatchRule, message};
 
 gpui::actions!(global_menu_bus_test, [One, Two]);
 
@@ -39,8 +42,29 @@ fn recv<T>(rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>) -> Option<T> {
     }
 }
 
-#[test]
-fn the_menu_and_the_registrar_over_a_private_bus() {
+/// A registrar that records each `RegisterWindow`.
+struct FakeRegistrar {
+    calls: std::sync::mpsc::Sender<(u32, String)>,
+}
+
+#[zbus::interface(name = "com.canonical.AppMenu.Registrar")]
+impl FakeRegistrar {
+    fn register_window(&self, window_id: u32, menu_object_path: ObjectPath<'_>) {
+        let _ = self.calls.send((window_id, menu_object_path.to_string()));
+    }
+}
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+// One test, in order: its parts claim the same well-known name and watch the same path.
+#[gpui::test]
+fn the_menu_and_the_registrar_over_a_private_bus(cx: &mut TestAppContext) {
     if std::env::var("DILLA_PRIVATE_BUS").as_deref() != Ok("1") {
         eprintln!("skipped: DILLA_PRIVATE_BUS=1 not set (needs a private session bus)");
         return;
@@ -153,4 +177,61 @@ fn the_menu_and_the_registrar_over_a_private_bus() {
         }
     });
     assert_eq!(seen.recv_timeout(TIMEOUT).unwrap(), (2, 0));
+
+    // RegisterWindow reaches a registrar (C).
+    let (calls_tx, calls) = std::sync::mpsc::channel();
+    let registrar = Connection::session().unwrap();
+    assert!(
+        registrar
+            .object_server()
+            .at(
+                "/com/canonical/AppMenu/Registrar",
+                FakeRegistrar { calls: calls_tx }
+            )
+            .unwrap()
+    );
+    registrar.request_name(REGISTRAR).unwrap();
+    x11_registrar(&app, 0x1234, "/MenuBar/1").unwrap();
+    assert_eq!(
+        calls.recv_timeout(TIMEOUT).unwrap(),
+        (0x1234, "/MenuBar/1".to_owned())
+    );
+    registrar.release_name(REGISTRAR).unwrap();
+
+    // The session's own update path: a menu change sends LayoutUpdated on an attached window's path.
+    let rule = MatchRule::builder()
+        .msg_type(message::Type::Signal)
+        .interface("com.canonical.dbusmenu")
+        .unwrap()
+        .member("LayoutUpdated")
+        .unwrap()
+        .path("/MenuBar/1")
+        .unwrap()
+        .build();
+    let signals = MessageIterator::for_match_rule(rule, &client, None).unwrap();
+    cx.update(|cx| {
+        dilla_desktop::native::tray::install_sections(cx);
+        global_menu::install(cx);
+    });
+    let window = cx.add_window(|_, _| Blank);
+    window
+        .update(cx, |_, window, cx| global_menu::attach(window, cx))
+        .unwrap();
+    let (layout_tx, layout) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(Ok(signal)) = signals.into_iter().next() {
+            let body: (u32, i32) = signal.body().deserialize().unwrap();
+            let _ = layout_tx.send(body);
+        }
+    });
+    cx.update(|cx| {
+        NativeShell::add_tray_section(
+            TraySection::new(TraySlot::Update, |_| {
+                vec![TrayItem::action("A new row", |_| {})]
+            }),
+            cx,
+        );
+        global_menu::update(cx);
+    });
+    assert_eq!(layout.recv_timeout(TIMEOUT).unwrap(), (2, 0));
 }

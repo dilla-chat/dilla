@@ -7,6 +7,7 @@
 
 pub mod dbusmenu;
 pub mod layout;
+pub mod register;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -60,8 +61,10 @@ struct Registration {
     handle: AnyWindowHandle,
     slot: u32,
     path: String,
-    /// Set by the registration step (Task 4); false until then.
+    /// The desktop knows this window's menu ([`register::Outcome::Registered`]).
     registered: bool,
+    /// An X11 window's id, to register it again when a registrar appears.
+    xid: Option<u32>,
 }
 
 /// The session's facts (a GPUI global, UI thread).
@@ -76,6 +79,8 @@ pub struct GlobalMenu {
     windows: HashMap<WindowId, Registration>,
     next_slot: u32,
     events: Option<UnboundedSender<Activation>>,
+    /// Dilla's own X connection for the windows' properties, opened on the first X11 window.
+    x11: register::X11,
     _pumps: Vec<Task<()>>,
     _closed: Option<Subscription>,
 }
@@ -94,6 +99,7 @@ impl Default for GlobalMenu {
             windows: HashMap::new(),
             next_slot: 0,
             events: None,
+            x11: register::X11::default(),
             _pumps: Vec::new(),
             _closed: None,
         }
@@ -217,7 +223,7 @@ pub fn update(cx: &mut App) {
     }
 }
 
-/// Serves `window`'s path (`/MenuBar/<slot>`), once per window. Registering it with the desktop is Task 4's part.
+/// Serves `window`'s path (`/MenuBar/<slot>`) and registers it with the desktop, once per window.
 pub fn attach(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     let id = handle.window_id();
@@ -247,15 +253,35 @@ pub fn attach(window: &mut Window, cx: &mut App) {
     }
     let menu = cx.global_mut::<GlobalMenu>();
     menu.next_slot = slot;
+    // The service is the connection's unique name (D4); a connection without one (never on a bus) registers nothing.
+    let outcome = match conn.unique_name() {
+        Some(service) => register::window(
+            window,
+            service.as_str(),
+            &path,
+            menu.registrar.then_some(&conn),
+            &mut menu.x11,
+        ),
+        None => register::Outcome::Failed,
+    };
+    if outcome == register::Outcome::Failed {
+        log::warn!("dilla-desktop: a window was not registered with the global menu");
+    }
+    let registered = matches!(outcome, register::Outcome::Registered);
     menu.windows.insert(
         id,
         Registration {
             handle,
             slot,
             path,
-            registered: false,
+            registered,
+            xid: register::x11_window(window),
         },
     );
+    if registered {
+        // The title bar asks `shown` again.
+        window.refresh();
+    }
 }
 
 /// Whether `window` draws its menu button now.
@@ -304,12 +330,19 @@ fn activate(a: Activation, cx: &mut App) {
     let _ = handle.update(cx, |_, window, cx| window.dispatch_action(action, cx));
 }
 
-/// The registrar appeared or went: remember it and let every window's title bar ask [`shown`] again.
+/// The registrar appeared or went: remember it and let every window's title bar ask [`shown`] again. One that appears
+/// is told about every registered X11 window (`RegisterWindow`, off the UI thread).
 fn set_registrar(present: bool, cx: &mut App) {
-    // Task 4: on `true`, register every window with the registrar again.
     let handles: Vec<AnyWindowHandle> = {
         let menu = cx.global_mut::<GlobalMenu>();
         menu.registrar = present;
+        if present && let Some(conn) = &menu.conn {
+            for window in menu.windows.values().filter(|w| w.registered) {
+                if let Some(xid) = window.xid {
+                    register::x11_registrar_later(conn, xid, &window.path);
+                }
+            }
+        }
         menu.windows.values().map(|w| w.handle).collect()
     };
     for handle in handles {
@@ -433,6 +466,7 @@ mod tests {
                     slot: 1,
                     path: "/MenuBar/1".to_owned(),
                     registered: false,
+                    xid: None,
                 },
             );
             menu.snapshot.lock().unwrap().revision = 3;
@@ -451,6 +485,91 @@ mod tests {
 
         send(cx, 1, 7, 3);
         assert!(hit(cx));
+    }
+
+    /// Two ends of an in-process peer-to-peer D-Bus connection: an object server without any bus.
+    fn p2p() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
+        let (a, b) = zbus::connection::socket::Channel::pair();
+        let guid = zbus::Guid::generate();
+        let end = |socket| {
+            zbus::blocking::connection::Builder::authenticated_socket(socket, guid.clone())
+                .unwrap()
+                .p2p()
+                .build()
+                .unwrap()
+        };
+        (end(a), end(b))
+    }
+
+    /// A session on `conn`, as `install` makes one.
+    fn on(conn: &zbus::blocking::Connection) -> GlobalMenu {
+        GlobalMenu {
+            conn: Some(conn.clone()),
+            events: Some(unbounded_channel().0),
+            ..GlobalMenu::default()
+        }
+    }
+
+    fn served(conn: &zbus::blocking::Connection, path: &str) -> bool {
+        conn.object_server().interface::<_, DbusMenu>(path).is_ok()
+    }
+
+    #[gpui::test]
+    fn attach_serves_one_path_per_window(cx: &mut TestAppContext) {
+        let (conn, _peer) = p2p();
+        let window = cx.add_window(|_, cx| Root {
+            hit: false,
+            focus: cx.focus_handle(),
+        });
+        cx.update(|cx| cx.set_global(on(&conn)));
+        for _ in 0..2 {
+            window
+                .update(cx, |_, window, cx| attach(window, cx))
+                .unwrap();
+        }
+        let id = window.window_id();
+        cx.update(|cx| {
+            let menu = cx.global::<GlobalMenu>();
+            assert_eq!(menu.windows.len(), 1, "one entry per window");
+            assert_eq!(menu.next_slot, 1, "one slot per window");
+            let entry = &menu.windows[&id];
+            assert_eq!(entry.path, "/MenuBar/1");
+            assert!(
+                !entry.registered,
+                "the test platform has no native handle to register"
+            );
+        });
+        assert!(served(&conn, "/MenuBar/1"));
+        assert!(!served(&conn, "/MenuBar/2"));
+        let shown_now = window
+            .update(cx, |_, window, cx| shown(window, cx))
+            .unwrap();
+        assert!(shown_now);
+        cx.update(|cx| set_registrar(true, cx));
+        let shown_now = window
+            .update(cx, |_, window, cx| shown(window, cx))
+            .unwrap();
+        assert!(shown_now, "a registrar alone does not hide the button");
+    }
+
+    #[gpui::test]
+    fn close_window_drops_the_path_and_the_entry(cx: &mut TestAppContext) {
+        let (conn, _peer) = p2p();
+        let window = cx.add_window(|_, cx| Root {
+            hit: false,
+            focus: cx.focus_handle(),
+        });
+        cx.update(|cx| cx.set_global(on(&conn)));
+        window
+            .update(cx, |_, window, cx| attach(window, cx))
+            .unwrap();
+        assert!(served(&conn, "/MenuBar/1"));
+        let id = window.window_id();
+        for _ in 0..2 {
+            cx.update(|cx| close_window(cx, id));
+            assert!(cx.update(|cx| cx.global::<GlobalMenu>().windows.is_empty()));
+            assert!(!served(&conn, "/MenuBar/1"));
+        }
     }
 
     #[gpui::test]
