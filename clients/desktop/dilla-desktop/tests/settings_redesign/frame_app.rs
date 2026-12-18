@@ -608,8 +608,9 @@ fn every_way_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
 }
 
 /// Review focus 1 (Task 6): a link inside a section (Music's "Open Bot", which opens Bot) is a way out like the nav's:
-/// with a draft it asks first, Keep editing hands the focus back to where the person was, Discard goes. The draft is
-/// the Music page's own since Task 20 (its playback rows are one section draft), over a Bot that is not ready yet.
+/// with something unsaved it asks first, Keep editing hands the focus back to where the person was, Discard goes. The
+/// link shows over a Bot that is not ready yet, where Music's own rows are held (Task 20 review), so what is unsaved is
+/// an operation still on its way (the web's `useSettingsPendingOperation`).
 #[gpui::test]
 fn an_in_body_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
     let mut state = server_with(CommunityAccess {
@@ -637,9 +638,8 @@ fn an_in_body_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
     vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(1600.0)));
     redraw(vcx);
     let ws = view.read_with(vcx, |v, _| v.workspace());
-    click_node(vcx, "RadioButton", t("settingsRedesign.music.volume.75"));
+    ws.borrow_mut().set_pending_operations(1);
     redraw(vcx);
-    assert!(ws.borrow().flags().is_some_and(|f| f.dirty), "a draft");
     // The person was in the search field.
     let (x, y) = field_centre(vcx, t("settingsRedesign.search.placeholder"));
     vcx.simulate_click(
@@ -662,10 +662,6 @@ fn an_in_body_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
     assert_eq!(
         view.read_with(vcx, |v, _| v.active()),
         Some(ServerSection::Music)
-    );
-    assert!(
-        ws.borrow().flags().is_some_and(|f| f.dirty),
-        "the draft stays"
     );
     assert_eq!(focused(vcx), before, "the focus is back where it was");
     click_selector(vcx, "music-open-bot");

@@ -143,15 +143,65 @@ fn restart_answer(
     })
 }
 
-/// Whether `call` was written for a test instead of sent (always `false` outside tests).
-pub(super) fn recorded(call: impl FnOnce() -> String, cx: &App) -> bool {
+/// Tests (feature `test-hooks`): recorded calls that start with one of these words fail with its code.
+#[cfg(feature = "test-hooks")]
+struct TestFailures(Vec<(String, String)>);
+
+#[cfg(feature = "test-hooks")]
+impl Global for TestFailures {}
+
+/// Tests (feature `test-hooks`): from now on a recorded call starting with `word` fails with `code` (`(word, code)`
+/// pairs; an empty list lets every call land again).
+#[cfg(feature = "test-hooks")]
+pub fn fail_calls_for_tests(failing: &[(&str, &str)], cx: &mut App) {
+    cx.set_global(TestFailures(
+        failing
+            .iter()
+            .map(|(w, c)| ((*w).to_owned(), (*c).to_owned()))
+            .collect(),
+    ));
+}
+
+/// `Some(answer)` when `call` was written for a test instead of sent (it lands, or fails as the test said); `None`
+/// outside tests.
+pub(super) fn recorded(call: impl FnOnce() -> String, cx: &App) -> Option<Result<(), ClientError>> {
     #[cfg(feature = "test-hooks")]
     if let Some(calls) = cx.try_global::<TestCalls>() {
-        calls.0.borrow_mut().push(call());
-        return true;
+        let call = call();
+        calls.0.borrow_mut().push(call.clone());
+        let failed = cx.try_global::<TestFailures>().and_then(|f| {
+            f.0.iter()
+                .find(|(word, _)| call.starts_with(word.as_str()))
+                .map(|(_, code)| code.clone())
+        });
+        return Some(failed.map_or(Ok(()), |code| Err(ClientError::Sync(code))));
     }
     let _ = (call, cx);
-    false
+    None
+}
+
+/// Clears the "asking" flag of a save waiting for its second factor when the step-up drops its callback uncalled (the
+/// person cancelled, or there was nothing to ask with).
+struct AskGuard(Rc<std::cell::Cell<bool>>);
+
+impl Drop for AskGuard {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+/// What the card's last action came to, said in its hint beside the presence line.
+#[derive(Clone, Debug)]
+enum CardNote {
+    /// A line said once (`error` in the assertive voice). An error is dropped once the installation's state or
+    /// revision moves on from `at`.
+    Line {
+        text: String,
+        error: bool,
+        at: Option<(u8, u64)>,
+    },
+    /// A Restart was asked up to `requested`: "restarted" once the installation's handled count reaches it.
+    Restart { requested: u64 },
 }
 
 /// What the settings guard asked of a page's draft since its last draw (the footer's Save, or Reset and Discard).
@@ -215,7 +265,7 @@ fn request_id() -> [u8; 16] {
 }
 
 /// 32 lower-case hex digits.
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -275,12 +325,21 @@ pub struct BotPage {
     name_override: Option<(dilla_client::state::UserId, String)>,
     /// A status read from the menu is in flight.
     refreshing: bool,
-    /// What the card's last action (Restart, Enable, Disable, Rename) came to: its hint, until the next one.
-    card_note: Option<String>,
+    /// What the card's last action (Restart, Enable, Disable, Rename, Refresh) came to.
+    card_note: Option<CardNote>,
+    /// A card outcome to announce on the next draw: (text, error).
+    announce: Option<(String, bool)>,
+    /// The restart note last read as done (so its flip to "restarted" is announced once).
+    restart_done: bool,
     /// The Disable confirm is open.
     disabling: bool,
     /// The capabilities' save (the draft's Save, or Enable) is on its way.
     saving: bool,
+    /// The capabilities' save waits for its second factor (cleared by the step-up's callback, or when it is dropped).
+    asking: Rc<std::cell::Cell<bool>>,
+    /// The mask the last save landed with and the revision it was sent at, until the state moves past that revision
+    /// (the switches keep the mask meanwhile, with no frame of the old one).
+    landed: Option<(u64, Option<u64>)>,
     /// What the settings guard asked of the capabilities' draft.
     asks: Rc<std::cell::RefCell<DraftAsks>>,
     /// Why the capabilities' last save failed (under the Capabilities card).
@@ -344,8 +403,12 @@ impl BotPage {
             name_override: None,
             refreshing: false,
             card_note: None,
+            announce: None,
+            restart_done: false,
             disabling: false,
             saving: false,
+            asking: Rc::default(),
+            landed: None,
             asks: Rc::default(),
             caps_error: None,
         }
@@ -518,7 +581,7 @@ impl BotPage {
         if self.restarting {
             return;
         }
-        if recorded(|| "restart".to_owned(), cx) {
+        if recorded(|| "restart".to_owned(), cx).is_some() {
             self.restarted(restart_answer(cx));
             cx.notify();
             return;
@@ -531,21 +594,49 @@ impl BotPage {
         self.run(rx, window, cx, |this, answer, _, _| this.restarted(answer));
     }
 
-    /// Restart answered: "restarted" once the Bot's acknowledged count has caught up with the requests, "pending"
-    /// otherwise (ruled with the coordinator, Task 20); a failure says why.
+    /// Restart answered. The instance answers the requests counted so far (this one included, or the pending one it
+    /// joined) and the handled count from before it: the card says "pending" until the installation's own handled
+    /// count reaches the requests (it is read again as the Bot acknowledges), then "restarted". A failure says why.
     fn restarted(
         &mut self,
         answer: Result<dilla_client::features::bot_admin::RestartCounts, ClientError>,
     ) {
         self.restarting = false;
-        let bot = self.bot_name();
-        self.card_note = Some(match answer {
-            Ok(c) if c.handled >= c.requested => {
-                tf("serverSettings.bot.restarted", &[("bot", &bot)])
+        match answer {
+            Ok(c) => {
+                self.card_note = Some(CardNote::Restart {
+                    requested: c.requested,
+                });
+                let done = self.restart_text(c.requested);
+                self.restart_done = done.1;
+                self.announce = Some((done.0, false));
             }
-            Ok(_) => tf("serverSettings.bot.restartPending", &[("bot", &bot)]),
-            Err(e) => error_line(&e),
-        });
+            Err(e) => self.note(error_line(&e), true),
+        }
+    }
+
+    /// The restart note for `requested`: its text, and whether the Bot has handled it.
+    fn restart_text(&self, requested: u64) -> (String, bool) {
+        let bot = self.bot_name();
+        let handled = self
+            .installation()
+            .is_some_and(|i| i.restart_handled >= requested);
+        if handled {
+            (tf("serverSettings.bot.restarted", &[("bot", &bot)]), true)
+        } else {
+            (
+                tf("serverSettings.bot.restartPending", &[("bot", &bot)]),
+                false,
+            )
+        }
+    }
+
+    /// The card says `text` beside its presence line (and it is announced, assertively for an error), until the
+    /// installation's state or revision moves on.
+    fn note(&mut self, text: String, error: bool) {
+        let at = self.installation().map(|i| (i.state, i.revision));
+        self.announce = Some((text.clone(), error));
+        self.card_note = Some(CardNote::Line { text, error, at });
     }
 
     /// The Bot's member row (the installation's user), when the member list holds it.
@@ -588,9 +679,6 @@ impl BotPage {
 
     /// BotSection.tsx `saveBotName`: a blank name is refused in place; the saved name closes the dialog.
     fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(admin), Some(community)) = (self.admin(), self.ctx.community) else {
-            return;
-        };
         if self.busy || !self.is_manager() || self.bot_member().is_none() {
             return;
         }
@@ -600,23 +688,42 @@ impl BotPage {
             cx.notify();
             return;
         }
-        self.busy = true;
         self.name_error = None;
         let user = self.bot_member().map(|m| m.user_id);
+        if let Some(answer) = recorded(|| format!("rename {display}"), cx) {
+            self.renamed(answer.map(|()| display), user, window, cx);
+            cx.notify();
+            return;
+        }
+        let (Some(admin), Some(community)) = (self.admin(), self.ctx.community) else {
+            return;
+        };
+        self.busy = true;
         let rx = dilla_client::waited(|| admin.rename_bot(community, &display));
         self.run(rx, window, cx, move |this, answer, window, cx| {
-            this.busy = false;
-            match answer {
-                Ok(saved) => {
-                    this.renaming = false;
-                    this.card_note = Some(t("admin.bot.name.saved").to_owned());
-                    this.name_override = user.map(|u| (u, saved.clone()));
-                    this.bot_name
-                        .update(cx, |input, cx| input.set_value(saved, window, cx));
-                }
-                Err(e) => this.name_error = Some(error_line(&e)),
-            }
+            this.renamed(answer, user, window, cx);
         });
+    }
+
+    /// Rename answered: the dialog closes and the card says so, or the field says why not.
+    fn renamed(
+        &mut self,
+        answer: Result<String, ClientError>,
+        user: Option<dilla_client::state::UserId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match answer {
+            Ok(saved) => {
+                self.renaming = false;
+                self.name_override = user.map(|u| (u, saved.clone()));
+                self.note(t("admin.bot.name.saved").to_owned(), false);
+                self.bot_name
+                    .update(cx, |input, cx| input.set_value(saved, window, cx));
+            }
+            Err(e) => self.name_error = Some(error_line(&e)),
+        }
     }
 
     /// BotSection.tsx `refreshStatus`: reads the installation and the Bot's status again; a failed read says why.
@@ -634,7 +741,7 @@ impl BotPage {
         self.run(rx, window, cx, |this, answer, _, _| {
             this.refreshing = false;
             if let Err(e) = answer {
-                this.card_note = Some(error_line(&e));
+                this.note(error_line(&e), true);
             }
         });
     }
@@ -653,8 +760,8 @@ impl BotPage {
             return;
         };
         self.disabling = false;
-        if recorded(|| "disable".to_owned(), cx) {
-            self.disabled(Ok(()));
+        if let Some(answer) = recorded(|| "disable".to_owned(), cx) {
+            self.disabled(answer);
             cx.notify();
             return;
         }
@@ -673,9 +780,10 @@ impl BotPage {
         match answer {
             Ok(()) => {
                 self.edited = None;
-                self.card_note = Some(t("admin.bot.disabledNotice").to_owned());
+                self.landed = None;
+                self.note(t("admin.bot.disabledNotice").to_owned(), false);
             }
-            Err(e) => self.card_note = Some(error_line(&e)),
+            Err(e) => self.note(error_line(&e), true),
         }
     }
 
@@ -688,7 +796,7 @@ impl BotPage {
         let (revision, id) = (self.installation().map(|i| i.revision), request_id());
         let Some(step_up) = cx.try_global::<StepUp>().cloned() else {
             if enable {
-                self.card_note = Some(t("admin.bot.stepUpMissing").to_owned());
+                self.note(t("admin.bot.stepUpMissing").to_owned(), true);
             } else {
                 self.caps_error = Some(t("admin.bot.stepUpMissing").to_owned());
                 draft_failed(&self.ctx);
@@ -697,27 +805,36 @@ impl BotPage {
             return;
         };
         let this = cx.entity();
-        // A step-up the person cancels never calls back: nothing is on its way until the token comes.
+        // The save is on its way from the request: the footer stays busy (and its Saved or failed state follows the
+        // save) while the step-up is asked. A step-up the person cancels drops its callback uncalled, and the guard
+        // lets the draft go back to editable.
+        self.asking.set(true);
+        let guard = AskGuard(self.asking.clone());
         // Asked once this update ends: the ask may come from the page's own draw (the footer's Save), and a step-up that
         // answers at once must find the page free to update.
         window.defer(cx, move |window, cx| {
             (step_up.0)(
                 Box::new(move |token, window, cx| {
                     this.update(cx, |page, cx| {
-                        if recorded(|| format!("configure {mask}"), cx) {
-                            page.capabilities_saved(enable, Ok(()));
+                        page.saving = true;
+                        drop(guard);
+                        if let Some(answer) = recorded(|| format!("configure {mask}"), cx) {
+                            page.capabilities_saved(enable, (mask, revision), answer);
                             cx.notify();
                             return;
                         }
                         let (Some(admin), Some(community)) = (page.admin(), page.ctx.community)
                         else {
-                            page.capabilities_saved(enable, Err(ClientError::Stopped));
+                            page.capabilities_saved(
+                                enable,
+                                (mask, revision),
+                                Err(ClientError::Stopped),
+                            );
                             return;
                         };
-                        page.saving = true;
                         let rx = admin.configure_installation(community, id, revision, mask, token);
                         page.run(rx, window, cx, move |page, answer, _, _| {
-                            page.capabilities_saved(enable, answer.map(|_| ()));
+                            page.capabilities_saved(enable, (mask, revision), answer.map(|_| ()));
                         });
                     });
                 }),
@@ -727,17 +844,24 @@ impl BotPage {
         });
     }
 
-    fn capabilities_saved(&mut self, enable: bool, answer: Result<(), ClientError>) {
+    /// The capabilities' save answered. A landed mask stays on the switches until the state shows it (no frame of the
+    /// old mask in between).
+    fn capabilities_saved(
+        &mut self,
+        enable: bool,
+        sent: (u64, Option<u64>),
+        answer: Result<(), ClientError>,
+    ) {
         self.saving = false;
         match answer {
             Ok(()) => {
-                self.edited = None;
+                self.landed = Some(sent);
                 self.caps_error = None;
                 if enable {
-                    self.card_note = Some(t("admin.bot.enabledNotice").to_owned());
+                    self.note(t("admin.bot.enabledNotice").to_owned(), false);
                 }
             }
-            Err(e) if enable => self.card_note = Some(error_line(&e)),
+            Err(e) if enable => self.note(error_line(&e), true),
             Err(e) => {
                 self.caps_error = Some(error_line(&e));
                 draft_failed(&self.ctx);
@@ -825,10 +949,18 @@ impl Render for BotPage {
         let (save_asked, reset_asked) = take_asks(&self.asks);
         if reset_asked {
             self.edited = None;
+            self.landed = None;
             self.caps_error = None;
         }
         if save_asked {
             self.save_capabilities(false, window, cx);
+        }
+        // A landed save leaves the switches once the state moved past the revision it was sent at.
+        if let Some((_, sent_at)) = self.landed
+            && installation.as_ref().map(|i| i.revision) != sent_at
+        {
+            self.landed = None;
+            self.edited = None;
         }
         let mask = self
             .edited
@@ -837,11 +969,39 @@ impl Render for BotPage {
         // enabled the switches are what Enable sends.
         let drafted = installation.as_ref().is_some_and(|i| i.state <= 3);
         let dirty = drafted
+            && self.landed.is_none_or(|(landed, _)| landed != mask)
             && installation
                 .as_ref()
                 .is_some_and(|i| mask != i.capabilities);
-        publish_draft(&self.ctx, &self.asks, dirty, self.saving, manager);
-        let busy = self.busy || self.saving;
+        let asking = self.asking.get();
+        publish_draft(&self.ctx, &self.asks, dirty, self.saving || asking, manager);
+        let busy = self.busy || self.saving || asking;
+
+        // A card outcome is said once; a Line note goes once the installation moves on; a restart note is said again
+        // when the Bot picks the restart up.
+        // An error is about the installation as it was: it goes once the state or revision moves on. An outcome stays
+        // beside the live presence line (the line itself shows the state that came of it).
+        if let Some(CardNote::Line {
+            at, error: true, ..
+        }) = &self.card_note
+            && *at != installation.as_ref().map(|i| (i.state, i.revision))
+        {
+            self.card_note = None;
+        }
+        if let Some(CardNote::Restart { requested }) = self.card_note {
+            let (text, done) = self.restart_text(requested);
+            if done && !self.restart_done {
+                self.restart_done = true;
+                self.announce = Some((text, false));
+            }
+        }
+        if let Some((text, error)) = self.announce.take() {
+            if error {
+                a11y::announce_now(text, window, cx);
+            } else {
+                a11y::announce(text, window, cx);
+            }
+        }
 
         // `{bot}`: the card, then the health line.
         let presence = match installation.as_ref() {
@@ -850,19 +1010,24 @@ impl Render for BotPage {
             Some(i) if i.state == 4 => t("serverSettings.bot.offline").to_owned(),
             Some(i) => t(state_key(i.state)).to_lowercase(),
         };
-        let card_hint = self
-            .card_note
-            .clone()
-            .unwrap_or_else(|| match installation.as_ref() {
-                None => t("admin.bot.none").to_owned(),
-                Some(i) => match &i.version {
-                    Some(v) => tf(
-                        "serverSettings.bot.cardVersion",
-                        &[("presence", &presence), ("version", v)],
-                    ),
-                    None => tf("serverSettings.bot.card", &[("presence", &presence)]),
-                },
-            });
+        let presence_line = match installation.as_ref() {
+            None => t("admin.bot.none").to_owned(),
+            Some(i) => match &i.version {
+                Some(v) => tf(
+                    "serverSettings.bot.cardVersion",
+                    &[("presence", &presence), ("version", v)],
+                ),
+                None => tf("serverSettings.bot.card", &[("presence", &presence)]),
+            },
+        };
+        // The last action's outcome sits beside the live presence line, never in its place.
+        let card_hint = match &self.card_note {
+            None => presence_line,
+            Some(CardNote::Line { text, .. }) => format!("{presence_line} · {text}"),
+            Some(CardNote::Restart { requested }) => {
+                format!("{presence_line} · {}", self.restart_text(*requested).0)
+            }
+        };
         let mut card_rows: Vec<AnyElement> = Vec::new();
         {
             let menu = card_menu(
@@ -979,6 +1144,9 @@ impl Render for BotPage {
         let mut caps_group = SettingsGroup::new("bot-caps", t("settingsRedesign.bot.group.caps"))
             .note(if not_ready {
                 tf("settingsRedesign.bot.notReady", &[("bot", &bot)])
+            } else if !drafted {
+                // No installation yet, or a disabled one: the switches are not saved on their own, Enable sends them.
+                tf("settingsRedesign.bot.capsOnEnable", &[("bot", &bot)])
             } else {
                 t("settingsRedesign.bot.capsNote").to_owned()
             })
@@ -1446,7 +1614,7 @@ impl BotPage {
                 cx.notify();
             });
         });
-        // Disable confirms in the danger tone; its Disable asks for the second factor next.
+        // Disable confirms in the danger tone, then sends (no second factor: the instance's disable takes none).
         let (go, keep) = (cx.entity(), cx.entity());
         let server = self
             .ctx

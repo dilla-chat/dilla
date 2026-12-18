@@ -152,8 +152,8 @@ impl MusicPage {
         let Some((volume, idle)) = self.edited else {
             return;
         };
-        if recorded(|| format!("music {volume} {idle}"), cx) {
-            self.saved(Ok(()));
+        if let Some(answer) = recorded(|| format!("music {volume} {idle}"), cx) {
+            self.saved(answer);
             return;
         }
         let (Some(admin), Some(community), Some(installation)) =
@@ -201,19 +201,32 @@ pub fn dj_roles(roles: &[RoleSummary]) -> Vec<&RoleSummary> {
 
 /// The Who-can-DJ row's hint: the DJ roles by name (@everyone as `roles.everyone`), or that none has the permission.
 pub fn dj_hint(roles: &[RoleSummary], access: &CommunityAccess) -> String {
-    let dj = dj_roles(roles);
+    hint_of(&dj_names(roles, access))
+}
+
+/// The DJ roles with the names their chips show (@everyone as `roles.everyone`).
+fn dj_names(roles: &[RoleSummary], access: &CommunityAccess) -> Vec<(RoleId, String)> {
+    dj_roles(roles)
+        .iter()
+        .map(|r| {
+            let name = if Some(r.id) == access.everyone_id {
+                t("roles.everyone").to_owned()
+            } else {
+                r.name.clone()
+            };
+            (r.id, name)
+        })
+        .collect()
+}
+
+/// The Who-can-DJ hint for these DJ roles.
+fn hint_of(dj: &[(RoleId, String)]) -> String {
     if dj.is_empty() {
         return t("serverSettings.music.djNone").to_owned();
     }
     let names = dj
         .iter()
-        .map(|r| {
-            if Some(r.id) == access.everyone_id {
-                t("roles.everyone").to_owned()
-            } else {
-                r.name.clone()
-            }
-        })
+        .map(|(_, name)| name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     tf("serverSettings.music.djRoles", &[("roles", &names)])
@@ -290,21 +303,8 @@ impl Render for MusicPage {
             |id| {
                 let roles = self.ctx.state.roles.roles_of(id);
                 let access = self.ctx.state.roles.access_of(id);
-                let names: Vec<String> = dj_roles(roles)
-                    .iter()
-                    .map(|r| {
-                        if Some(r.id) == access.everyone_id {
-                            t("roles.everyone").to_owned()
-                        } else {
-                            r.name.clone()
-                        }
-                    })
-                    .collect();
-                (
-                    dj_hint(roles, &access),
-                    dj_role_to_open(roles, &access),
-                    names,
-                )
+                let names = dj_names(roles, &access);
+                (hint_of(&names), dj_role_to_open(roles, &access), names)
             },
         );
         let chips = div()
@@ -312,12 +312,14 @@ impl Render for MusicPage {
             .flex_wrap()
             .items_center()
             .gap(settings::CONTROL_GAP)
-            .children(dj_names.into_iter().map(|name| {
-                let selector = format!("music-dj-chip-{name}");
+            .children(dj_names.into_iter().map(|(role, name)| {
+                // Keyed by the role's id: two roles may share a name.
+                let key = format!("music-dj-chip-{}", super::bot_page::hex(&role));
+                let selector = key.clone();
                 div()
                     .debug_selector(move || selector.clone())
                     .child(SettingsTag::new(
-                        SharedString::from(format!("music-dj-chip-{name}")),
+                        SharedString::from(key),
                         name,
                         TagTone::Neutral,
                     ))
@@ -351,7 +353,8 @@ impl Render for MusicPage {
             ]);
 
         // Playback: the volume and the idle minutes, one draft.
-        let held = !manager || installation.is_none() || self.saving;
+        // Held until the Bot is ready (state 3): the settings go to a running Bot.
+        let held = !manager || installation.as_ref().is_none_or(|i| i.state != 3) || self.saving;
         let volume_options: Vec<(String, String)> = MUSIC_VOLUMES
             .iter()
             .map(|v| {
@@ -370,40 +373,57 @@ impl Render for MusicPage {
                 )
             })
             .collect();
-        let pick =
-            |options: Vec<(String, String)>, id: &'static str, value: u8, volume_row: bool| {
-                let this = cx.entity();
-                let pairs: Vec<(&str, &str)> = options
-                    .iter()
-                    .map(|(v, l)| (v.as_str(), l.as_str()))
-                    .collect();
-                Segmented::new(id, &pairs, value.to_string())
-                    .settings()
-                    .disabled(held)
-                    .on_change(move |value, _, cx| {
-                        let Ok(v) = value.parse::<u8>() else { return };
-                        this.update(cx, |page, cx| {
-                            let (vol, idle) = page.edited.unwrap_or_else(|| {
-                                page.installation()
-                                    .map_or((50, 15), |i| (i.music_volume, i.music_idle_minutes))
-                            });
-                            page.edited = Some(if volume_row { (v, idle) } else { (vol, v) });
-                            cx.notify();
+        let pick = |options: Vec<(String, String)>,
+                    id: &'static str,
+                    value: u8,
+                    volume_row: bool,
+                    label: &'static str| {
+            let this = cx.entity();
+            let pairs: Vec<(&str, &str)> = options
+                .iter()
+                .map(|(v, l)| (v.as_str(), l.as_str()))
+                .collect();
+            Segmented::new(id, &pairs, value.to_string())
+                .settings()
+                // Named by its row's label for a screen reader.
+                .label(t(label))
+                .disabled(held)
+                .on_change(move |value, _, cx| {
+                    let Ok(v) = value.parse::<u8>() else { return };
+                    this.update(cx, |page, cx| {
+                        let (vol, idle) = page.edited.unwrap_or_else(|| {
+                            page.installation()
+                                .map_or((50, 15), |i| (i.music_volume, i.music_idle_minutes))
                         });
-                    })
-            };
+                        page.edited = Some(if volume_row { (v, idle) } else { (vol, v) });
+                        cx.notify();
+                    });
+                })
+        };
         let mut playback =
             SettingsGroup::new("music-playback", t("settingsRedesign.music.group.playback")).card(
                 vec![
                     SettingsRow::new("music-volume", t("serverSettings.music.volume"))
                         .icon(IconName::Volume2)
                         .hint(t("serverSettings.music.volumeHint"))
-                        .child(pick(volume_options, "music-volume-choice", volume, true))
+                        .child(pick(
+                            volume_options,
+                            "music-volume-choice",
+                            volume,
+                            true,
+                            "serverSettings.music.volume",
+                        ))
                         .into_any_element(),
                     SettingsRow::new("music-idle", t("serverSettings.music.idle"))
                         .icon(IconName::Timer)
                         .hint(tf("settingsRedesign.music.idleHint", &[("bot", &bot)]))
-                        .child(pick(idle_options, "music-idle-choice", idle, false))
+                        .child(pick(
+                            idle_options,
+                            "music-idle-choice",
+                            idle,
+                            false,
+                            "serverSettings.music.idle",
+                        ))
                         .into_any_element(),
                 ],
             );

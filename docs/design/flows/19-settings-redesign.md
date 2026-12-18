@@ -278,6 +278,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.bot.group.voice='Voice'`
 - `settingsRedesign.bot.group.channels='Channels'`
 - `settingsRedesign.bot.group.webhooks='Webhooks'`
+- `settingsRedesign.bot.capsOnEnable='These switches aren’t saved on their own. Enable turns {bot} on with them.'` (no installation yet, or a disabled one)
 - `settingsRedesign.bot.capsNote='Switch off what you don’t use and its commands leave the picker. Changes are saved together, and saving asks for your second factor.'`
 - `settingsRedesign.bot.channelsNote='Mark a text channel as a Bot channel in its settings, under Channels.'`
 - `settingsRedesign.bot.editInRoles='Edit in Roles'`

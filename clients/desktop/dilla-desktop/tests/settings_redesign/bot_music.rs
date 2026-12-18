@@ -1,14 +1,15 @@
 //! Task 20: Bot and Music (README §4). The Bot page's groups: `{bot}` (the status card, the health row second),
 //! Capabilities (a section draft whose Save asks for a second factor, then sends the set), Voice, Channels (with the
-//! Releases row that left Channels) and Webhooks. Disable confirms in the danger tone, then asks for the second factor;
-//! the card's actions say how they went in its hint. Music: Who can DJ (role chips, edited in Roles), Playback and
-//! Sources, its rows one section draft.
+//! Releases row that left Channels) and Webhooks. Disable confirms in the danger tone, then sends (the instance's disable
+//! takes no second factor); the card's actions say how they went beside its presence line, and are announced. Music:
+//! Who can DJ (role chips, edited in Roles), Playback and Sources, its rows one section draft, held until the Bot is
+//! ready.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use dilla_client::state::AppState;
 use dilla_client::state::server_admin::{ReleasesAvailability, ReleasesSettings};
+use dilla_client::state::{AppState, UserId};
 use dilla_desktop::router::ServerSection;
 use dilla_desktop::screens::bot_admin::bot_page::{self, StepUp};
 use dilla_desktop::screens::settings_host::Dest;
@@ -19,6 +20,23 @@ use zeroize::Zeroizing;
 
 use crate::frame_app::{focused, lone_server_view, press, redraw};
 use crate::support::{COMMUNITY, click_node, managed_state, says, tree_now};
+
+/// The Bot's installation in `s`.
+fn installation(s: &mut AppState) -> &mut dilla_client::state::bot_admin::Installation {
+    s.bot_admin
+        .installation
+        .get_mut(&COMMUNITY)
+        .expect("an installation")
+}
+
+/// The window's latest announcement: its text and whether it interrupts (assertive).
+fn announced(vcx: &mut VisualTestContext) -> Option<(String, bool)> {
+    vcx.update(|window, cx| {
+        let text = dilla_desktop_ui::a11y::last_announcement(window, cx)?;
+        let assertive = dilla_desktop_ui::a11y::last_announcement_assertive(window, cx)?;
+        Some((text.to_string(), assertive))
+    })
+}
 
 type View = gpui::Entity<dilla_desktop::screens::server_settings::ServerSettingsView>;
 
@@ -177,12 +195,18 @@ fn bot_disable_confirms_then_sends(cx: &mut TestAppContext) {
         description_of(vcx, bot()).is_some_and(|d| d.contains(t("admin.bot.disabledNotice"))),
         "the card says so"
     );
+    assert_eq!(
+        announced(vcx),
+        Some((t("admin.bot.disabledNotice").to_owned(), false))
+    );
 }
 
 /// Restart says how it went in the card's hint: "restarted" once the Bot's acknowledged count caught up.
 #[gpui::test]
 fn bot_actions_report_in_card_hint(cx: &mut TestAppContext) {
-    let (_view, vcx, calls) = open(cx, ServerSection::Bot, state());
+    let mut s = state();
+    installation(&mut s).restart_handled = 1;
+    let (_view, vcx, calls) = open(cx, ServerSection::Bot, s);
     click_node(vcx, "Button", t("serverSettings.bot.restart"));
     redraw(vcx);
     assert_eq!(*calls.borrow(), vec!["restart".to_owned()]);
@@ -204,19 +228,44 @@ fn bot_actions_report_in_card_hint(cx: &mut TestAppContext) {
     assert!(heading_y(vcx, "settingsRedesign.bot.group.caps") > y(bot()).expect("the card"));
 }
 
-/// A restart the Bot has not acknowledged yet says it is pending.
+/// A restart the Bot has not acknowledged yet says it is pending, beside the presence line; once the installation's
+/// handled count reaches the requests the card says "restarted" (and announces it). The replies are server-shaped:
+/// the requests so far and the handled count from before the request.
 #[gpui::test]
 fn a_restart_not_picked_up_yet_says_pending(cx: &mut TestAppContext) {
-    let (_view, vcx, calls) = open(cx, ServerSection::Bot, state());
+    let mut s = state();
+    installation(&mut s).restart_requested = 2;
+    installation(&mut s).restart_handled = 2;
+    let (view, vcx, calls) = open(cx, ServerSection::Bot, s.clone());
     vcx.update(|_, cx| bot_page::answer_restart_for_tests(Ok((3, 2)), cx));
     click_node(vcx, "Button", t("serverSettings.bot.restart"));
     redraw(vcx);
     assert_eq!(*calls.borrow(), vec!["restart".to_owned()]);
     let pending = tf("serverSettings.bot.restartPending", &[("bot", bot())]);
+    let restarted = tf("serverSettings.bot.restarted", &[("bot", bot())]);
+    let hint = description_of(vcx, bot()).expect("the card's hint");
+    assert!(hint.contains(&pending), "pending: {hint}");
     assert!(
-        description_of(vcx, bot()).is_some_and(|d| d.contains(&pending)),
-        "pending"
+        hint.contains(&tf(
+            "serverSettings.bot.card",
+            &[("presence", t("serverSettings.bot.online"))]
+        )),
+        "beside the presence line: {hint}"
     );
+    assert_eq!(announced(vcx), Some((pending.clone(), false)));
+    // The request reaches the installation, not yet handled: still pending.
+    installation(&mut s).restart_requested = 3;
+    view.update(vcx, |v, cx| v.set_state(std::sync::Arc::new(s.clone()), cx));
+    redraw(vcx);
+    assert!(description_of(vcx, bot()).is_some_and(|d| d.contains(&pending)));
+    // The Bot picks it up.
+    installation(&mut s).restart_handled = 3;
+    view.update(vcx, |v, cx| v.set_state(std::sync::Arc::new(s.clone()), cx));
+    redraw(vcx);
+    let hint = description_of(vcx, bot()).expect("the card's hint");
+    assert!(hint.contains(&restarted), "restarted: {hint}");
+    assert!(!hint.contains(&pending));
+    assert_eq!(announced(vcx), Some((restarted, false)));
 }
 
 /// A failed restart says why in the card's hint.
@@ -235,6 +284,151 @@ fn a_failed_restart_says_why_in_the_card(cx: &mut TestAppContext) {
         !description_of(vcx, bot())
             .is_some_and(|d| d.contains(&tf("serverSettings.bot.restarted", &[("bot", bot())]))),
     );
+    assert_eq!(announced(vcx), Some((why, true)), "said at once");
+}
+
+/// A capabilities save that fails keeps the draft, and the settings footer shows the failed state with the reason
+/// under the switches.
+#[gpui::test]
+fn a_failed_capabilities_save_shows_the_failed_bar(cx: &mut TestAppContext) {
+    let (view, vcx, calls) = open(cx, ServerSection::Bot, state());
+    vcx.update(|_, cx| bot_page::fail_calls_for_tests(&[("configure", "E_CONFLICT")], cx));
+    click_node(vcx, "Switch", t("serverSettings.bot.cap.polls"));
+    redraw(vcx);
+    workspace(&view, vcx).borrow_mut().save();
+    redraw(vcx);
+    redraw(vcx);
+    let mask = (1u64 << 1) | (1 << 8);
+    assert_eq!(
+        *calls.borrow(),
+        vec!["step-up".to_owned(), format!("configure {mask}")]
+    );
+    assert!(dirty(&view, vcx), "the draft stays");
+    let footer = workspace(&view, vcx).borrow().footer().expect("the bar");
+    assert!(footer.failed, "the failed bar");
+    assert!(footer.save_enabled, "Save again");
+    let why = bot_page::error_line(&dilla_client::ClientError::Sync("E_CONFLICT".to_owned()));
+    assert!(says(&tree_now(vcx), &why), "{why}");
+}
+
+/// While the second factor is asked the draft is saving (the bar busy); a step-up the person cancels leaves the draft
+/// as it was, the bar usable and nothing sent.
+#[gpui::test]
+fn a_cancelled_step_up_keeps_the_draft_usable(cx: &mut TestAppContext) {
+    let (view, vcx, calls) = open(cx, ServerSection::Bot, state());
+    type Then = Box<dyn FnOnce(Zeroizing<String>, &mut gpui::Window, &mut gpui::App)>;
+    let held: Rc<RefCell<Option<Then>>> = Rc::default();
+    let (keep, asked) = (held.clone(), calls.clone());
+    vcx.update(|_, cx| {
+        cx.set_global(StepUp(Rc::new(move |then, _, _| {
+            asked.borrow_mut().push("step-up".to_owned());
+            *keep.borrow_mut() = Some(then);
+        })));
+    });
+    click_node(vcx, "Switch", t("serverSettings.bot.cap.polls"));
+    redraw(vcx);
+    workspace(&view, vcx).borrow_mut().save();
+    redraw(vcx);
+    redraw(vcx);
+    assert_eq!(*calls.borrow(), vec!["step-up".to_owned()]);
+    let footer = workspace(&view, vcx).borrow().footer().expect("the bar");
+    assert!(footer.busy, "saving while the factor is asked");
+    // Cancelled: the step-up drops its callback uncalled.
+    drop(held.borrow_mut().take());
+    redraw(vcx);
+    let footer = workspace(&view, vcx).borrow().footer().expect("the bar");
+    assert!(
+        !footer.busy && !footer.failed && footer.save_enabled,
+        "{footer:?}"
+    );
+    assert!(dirty(&view, vcx), "the draft stays");
+    assert_eq!(*calls.borrow(), vec!["step-up".to_owned()], "nothing sent");
+    let _ = tree_now(vcx);
+    let polls = vcx.update(|window, _| {
+        window
+            .a11y_tree_update()
+            .expect("accessibility is on")
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.label() == Some(t("serverSettings.bot.cap.polls")) && n.toggled().is_some()
+            })
+            .and_then(|(_, n)| n.toggled())
+            .map(|t| format!("{t:?}"))
+    });
+    assert_eq!(polls.as_deref(), Some("True"), "the switch keeps the edit");
+}
+
+/// A disabled Bot: the switches are what Enable sends (the note says so); Enable asks for the second factor, sends,
+/// and the card says it is enabled (announced).
+#[gpui::test]
+fn enable_reports_in_card_hint(cx: &mut TestAppContext) {
+    let mut s = state();
+    installation(&mut s).state = 4;
+    let (view, vcx, calls) = open(cx, ServerSection::Bot, s);
+    assert!(says(
+        &tree_now(vcx),
+        &tf("settingsRedesign.bot.capsOnEnable", &[("bot", bot())])
+    ));
+    click_node(vcx, "Switch", t("serverSettings.bot.cap.polls"));
+    redraw(vcx);
+    assert!(!dirty(&view, vcx), "no draft on a disabled Bot");
+    click_node(vcx, "Button", t("serverSettings.bot.enable"));
+    redraw(vcx);
+    redraw(vcx);
+    let mask = (1u64 << 1) | (1 << 8);
+    assert_eq!(
+        *calls.borrow(),
+        vec!["step-up".to_owned(), format!("configure {mask}")]
+    );
+    let notice = t("admin.bot.enabledNotice");
+    assert!(
+        description_of(vcx, bot()).is_some_and(|d| d.contains(notice)),
+        "the card says so"
+    );
+    assert_eq!(announced(vcx), Some((notice.to_owned(), false)));
+}
+
+/// Rename (the card's menu) saves the name and the card says so (announced).
+#[gpui::test]
+fn rename_reports_in_card_hint(cx: &mut TestAppContext) {
+    let glenn = UserId([12; 16]);
+    let mut s = state();
+    installation(&mut s).user_id = Some(glenn);
+    s.members.insert(
+        COMMUNITY,
+        vec![dilla_client::state::Member {
+            user_id: glenn,
+            username: "glenn".into(),
+            display: "Glenn".into(),
+            kind: 1,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }],
+    );
+    let (_view, vcx, calls) = open(cx, ServerSection::Bot, s);
+    click_node(
+        vcx,
+        "Button",
+        &tf("serverSettings.bot.moreActions", &[("bot", "Glenn")]),
+    );
+    redraw(vcx);
+    click_node(
+        vcx,
+        "MenuItem",
+        &tf("serverSettings.bot.menu.rename", &[("bot", "Glenn")]),
+    );
+    redraw(vcx);
+    click_node(vcx, "Button", t("admin.bot.name.save"));
+    redraw(vcx);
+    assert_eq!(*calls.borrow(), vec!["rename Glenn".to_owned()]);
+    let saved = t("admin.bot.name.saved");
+    assert!(
+        description_of(vcx, "Glenn").is_some_and(|d| d.contains(saved)),
+        "the card says so"
+    );
+    assert_eq!(announced(vcx), Some((saved.to_owned(), false)));
 }
 
 // ---- Releases ----
@@ -301,6 +495,37 @@ fn music_rows_share_one_draft(cx: &mut TestAppContext) {
     assert!(!hint.contains("30"));
 }
 
+/// Playback waits for a ready Bot: before it is, the choices are shown but cannot change. Each choice is named by its
+/// row's label.
+#[gpui::test]
+fn music_waits_for_a_ready_bot(cx: &mut TestAppContext) {
+    let (_view, vcx, _calls) = open(cx, ServerSection::Music, state());
+    let tree = tree_now(vcx);
+    for label in ["serverSettings.music.volume", "serverSettings.music.idle"] {
+        assert!(tree.has("RadioGroup", t(label)), "{label} names its group");
+    }
+    assert!(
+        !tree
+            .find("RadioButton", t("settingsRedesign.music.volume.75"))
+            .expect("75%")
+            .disabled
+    );
+    let mut s = state();
+    installation(&mut s).state = 1;
+    let (view, vcx, calls) = open(cx, ServerSection::Music, s);
+    assert!(
+        tree_now(vcx)
+            .find("RadioButton", t("settingsRedesign.music.volume.75"))
+            .expect("75%")
+            .disabled,
+        "held"
+    );
+    click_node(vcx, "RadioButton", t("settingsRedesign.music.volume.75"));
+    redraw(vcx);
+    assert!(!dirty(&view, vcx));
+    assert!(calls.borrow().is_empty());
+}
+
 /// The roles with Control music show as chips; Edit in Roles goes through the settings guard (a draft asks first).
 #[gpui::test]
 fn dj_roles_show_as_chips_and_edit_in_roles_goes_through_guard(cx: &mut TestAppContext) {
@@ -335,10 +560,9 @@ fn dj_roles_show_as_chips_and_edit_in_roles_goes_through_guard(cx: &mut TestAppC
     );
     let (view, vcx, _calls) = open(cx, ServerSection::Music, s);
     assert!(says(&tree_now(vcx), t("settingsRedesign.music.djLabel")));
-    assert!(
-        vcx.debug_bounds("music-dj-chip-Djs").is_some(),
-        "Djs is a chip"
-    );
+    // Keyed by the role's id (two roles may share a name).
+    let chip = format!("music-dj-chip-{}", "1f".repeat(16));
+    assert!(vcx.debug_bounds(chip.leak()).is_some(), "Djs is a chip");
     click_node(vcx, "RadioButton", t("settingsRedesign.music.volume.75"));
     redraw(vcx);
     click_node(vcx, "Button", t("settingsRedesign.bot.editInRoles"));
@@ -388,6 +612,10 @@ fn bot_music_a11y_lint_clean(cx: &mut TestAppContext) {
         walk.iter()
             .any(|n| n == t("settingsRedesign.music.volume.50"))
     );
+    for v in [25, 75, 100] {
+        let name = t(&format!("settingsRedesign.music.volume.{v}"));
+        assert!(!walk.iter().any(|n| n == name), "{v}% is no Tab stop");
+    }
     for _ in 0..80 {
         if focused(vcx).is_some_and(|(_, n)| n == t("settingsRedesign.music.volume.50")) {
             break;

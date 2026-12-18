@@ -2184,10 +2184,30 @@ fn native_server_settings_welcome_b() {
 
 // ---- The Releases channel setting (Task 20) ----
 
-/// `name`'s fixture opened on the Bot section, where the Releases row lives since the settings redesign (Task 20): a copy
-/// with the route changed, in the temp directory (one per test, so tests running together never share it).
+/// A fixture copy in the temp directory, removed when the test is done with it.
 #[cfg(feature = "automation")]
-fn on_bot_page(name: &str, test: &str) -> PathBuf {
+struct TempFixture(PathBuf);
+
+#[cfg(feature = "automation")]
+impl std::ops::Deref for TempFixture {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+#[cfg(feature = "automation")]
+impl Drop for TempFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `name`'s fixture opened on the Bot section, where the Releases row lives since the settings redesign (Task 20): a copy
+/// with the route changed, in the temp directory (one per test, so tests running together never share it), removed
+/// when the returned guard drops (keep it until the app is closed).
+#[cfg(feature = "automation")]
+fn on_bot_page(name: &str, test: &str) -> TempFixture {
     let raw = std::fs::read_to_string(fixture(name)).expect("the fixture");
     let mut json: serde_json::Value = serde_json::from_str(&raw).expect("fixture JSON");
     json["route"] = serde_json::Value::String("/c/{midgard}/settings/bot".to_owned());
@@ -2196,7 +2216,7 @@ fn on_bot_page(name: &str, test: &str) -> PathBuf {
         std::process::id()
     ));
     std::fs::write(&path, json.to_string()).expect("the fixture copy");
-    path
+    TempFixture(path)
 }
 
 /// Scrolls the Bot page down to its Channels group, where the Releases row sits (below the window's first screen).
@@ -2219,14 +2239,11 @@ fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
 #[cfg(feature = "automation")]
 fn the_switch_shows_the_reason_when_unavailable() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page(
-            "releases-unavailable",
-            "the_switch_shows_the_reason_when_unavailable",
-        ),
-        None,
-        &[],
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_switch_shows_the_reason_when_unavailable",
     );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2237,11 +2254,8 @@ fn the_switch_shows_the_reason_when_unavailable() {
     show_releases(&mut app);
     assert!(lines_of(&mut app).contains(&t("admin.releases.noBot").to_owned()));
     drop(app);
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page("channels", "the_switch_shows_the_reason_when_unavailable"),
-        None,
-        &[],
-    );
+    let copy2 = on_bot_page("channels", "the_switch_shows_the_reason_when_unavailable");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy2, None, &[]);
     app.wait_idle();
     show_releases(&mut app);
     let held = app
@@ -2257,11 +2271,8 @@ fn the_switch_shows_the_reason_when_unavailable() {
 #[cfg(feature = "automation")]
 fn turning_off_asks_first_and_keeps_the_channel() {
     use dilla_desktop::strings::{t, tf};
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page("releases", "turning_off_asks_first_and_keeps_the_channel"),
-        None,
-        &[],
-    );
+    let copy = on_bot_page("releases", "turning_off_asks_first_and_keeps_the_channel");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     show_releases(&mut app);
     let on = |app: &mut dilla_parity::Driver| {
@@ -2380,14 +2391,11 @@ fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
 #[cfg(feature = "automation")]
 fn the_held_switch_is_described_by_its_reason() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page(
-            "releases-unavailable",
-            "the_held_switch_is_described_by_its_reason",
-        ),
-        None,
-        &[],
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_held_switch_is_described_by_its_reason",
     );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2405,14 +2413,11 @@ fn the_held_switch_is_described_by_its_reason() {
 #[cfg(feature = "automation")]
 fn the_name_field_defaults_to_releases() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page(
-            "releases-unavailable",
-            "the_name_field_defaults_to_releases",
-        ),
-        None,
-        &[],
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_name_field_defaults_to_releases",
     );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let field = tree
@@ -2426,11 +2431,8 @@ fn the_name_field_defaults_to_releases() {
 #[cfg(feature = "automation")]
 fn the_switch_is_keyboard_operable_and_announced() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(
-        &on_bot_page("releases", "the_switch_is_keyboard_operable_and_announced"),
-        None,
-        &[],
-    );
+    let copy = on_bot_page("releases", "the_switch_is_keyboard_operable_and_announced");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let mut reached = None;
     for _ in 0..40 {

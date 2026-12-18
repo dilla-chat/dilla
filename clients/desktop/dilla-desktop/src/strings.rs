@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2907] = [
+pub static STRINGS: [(&str, &str); 2908] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1948,6 +1948,7 @@ pub static STRINGS: [(&str, &str); 2907] = [
     ("settingsRedesign.bot.capHint.removal", "Remove messages, logged in the moderation log"),
     ("settingsRedesign.bot.capHint.warnings", "Warn and timeout, logged in the moderation log"),
     ("settingsRedesign.bot.capsNote", "Switch off what you don’t use and its commands leave the picker. Changes are saved together, and saving asks for your second factor."),
+    ("settingsRedesign.bot.capsOnEnable", "These switches aren’t saved on their own. Enable turns {bot} on with them."),
     ("settingsRedesign.bot.channelsNote", "Mark a text channel as a Bot channel in its settings, under Channels."),
     ("settingsRedesign.bot.disable.body", "Its commands stop working in {server} until you enable it again."),
     ("settingsRedesign.bot.disable.confirm", "Disable"),

@@ -246,7 +246,11 @@ impl RenderOnce for Segmented {
                     }
                 });
             option = if disabled {
-                option.cursor_not_allowed().opacity(OPACITY_MUTED)
+                // A reader hears it cannot be changed (`aria-disabled`), as a held Switch or Select says.
+                option
+                    .cursor_not_allowed()
+                    .opacity(OPACITY_MUTED)
+                    .node_props(|n| n.set_disabled())
             } else if checked {
                 option.cursor_pointer()
             } else {
