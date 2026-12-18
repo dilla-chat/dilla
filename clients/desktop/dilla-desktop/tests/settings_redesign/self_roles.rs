@@ -522,6 +522,39 @@ fn a_queued_change_builds_from_the_newest_list(cx: &mut TestAppContext) {
     );
 }
 
+/// Review (Task 19, drain): a change asked after one answered but before the next draw waits with the queue, and never
+/// leaves the switches locked: every change goes, and the switches are on again at the end.
+#[gpui::test]
+fn a_change_asked_while_draining_never_locks_the_switches(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::members::self_roles::{answer_for_tests, offer_for_tests};
+    let (_view, vcx, calls) = open_recording(cx, midgard(true, true));
+    click_node(vcx, "Switch", "Deck");
+    redraw(vcx);
+    let w = window(vcx);
+    vcx.update(|_, cx| {
+        offer_for_tests(w, COMMUNITY, MAST, true, cx);
+        // Deck answers: Mast goes on the next draw. Before it, Deck is asked off.
+        assert!(answer_for_tests(w, Ok(true), cx));
+        offer_for_tests(w, COMMUNITY, DECK, false, cx);
+    });
+    redraw(vcx);
+    assert_eq!(calls.borrow().len(), 2, "Mast went: {:?}", calls.borrow());
+    answer(vcx, Ok(true));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().len(),
+        3,
+        "Deck off went: {:?}",
+        calls.borrow()
+    );
+    answer(vcx, Ok(true));
+    redraw(vcx);
+    assert!(
+        switch_in(vcx, "Mast", offer_group()).is_some_and(|(.., off)| !off),
+        "the switches are on again"
+    );
+}
+
 /// Review (Task 19, 2): the read after a change failed: the next change reads the list first.
 #[gpui::test]
 fn a_failed_read_makes_the_next_change_read_first(cx: &mut TestAppContext) {

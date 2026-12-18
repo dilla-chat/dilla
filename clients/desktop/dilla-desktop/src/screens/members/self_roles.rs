@@ -236,7 +236,8 @@ fn send_change(w: WindowId, community: CommunityId, change: Change, cx: &mut App
     if ui(w, cx).community != Some(community) {
         return;
     }
-    if !begin_roles(w, cx) || ui(w, cx).drain {
+    // The queue waiting for its draw goes first (checked before `begin_roles`, which would mark the roles busy).
+    if ui(w, cx).drain || !begin_roles(w, cx) {
         let row = change.row();
         let queue = &mut ui(w, cx).queued;
         queue.retain(|(_, c)| c.row() != row);
