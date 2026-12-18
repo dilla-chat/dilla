@@ -22,7 +22,9 @@ pub mod welcome;
 pub use body::{Body, BodyEvent};
 #[cfg(feature = "automation")]
 pub use view::simulate_emoji_pick;
-pub use view::{AccessChange, ServerSettingsView, SettingsEvent, access_change, open_section};
+pub use view::{
+    AccessChange, ServerSettingsView, SettingsEvent, access_change, open_section, releases_row,
+};
 
 use gpui::{AnyElement, App, Empty, IntoElement, Window};
 

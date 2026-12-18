@@ -4,9 +4,11 @@
 
 use std::rc::Rc;
 
-use dilla_client::features::server_admin::{AdminError, Reply, ServerAdmin};
-use dilla_client::state::server_admin::InviteId;
-use dilla_client::state::{CommunityId, UserId};
+use dilla_client::Client;
+use dilla_client::features::channel_access::AccessDraft;
+use dilla_client::features::server_admin::{AdminError, Direction, Parent, Reply, ServerAdmin};
+use dilla_client::state::server_admin::{GifRating, InviteId};
+use dilla_client::state::{ChannelId, CommunityId, UserId};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -21,6 +23,27 @@ pub enum AdminCall {
     DeleteServer,
     Transfer(UserId),
     RevokeInvite(InviteId),
+    /// Channels: a move, at once.
+    MoveChannel(ChannelId, Direction),
+    /// The Edit dialog's Save: the fields (name, topic, category, slow mode).
+    UpdateChannel(ChannelId),
+    /// The Edit dialog's Save: the history depth for new members.
+    SetHistory(ChannelId, i64),
+    /// The Edit dialog's Save: the access picker's draft.
+    SaveAccess(ChannelId),
+    /// The Edit dialog's Save: one entry of Advanced permissions (both masks 0 removes it).
+    SetOverwrite {
+        channel: ChannelId,
+        kind: u8,
+        target: [u8; 16],
+        allow: u32,
+        deny: u32,
+    },
+    /// The Edit dialog's Save: the Bot channel switch.
+    MarkBotChannel(ChannelId, bool),
+    SetGifKey,
+    ClearGifKey,
+    SetGifRating(GifRating),
 }
 
 /// Tests (feature `test-hooks`): the client stands in here. Every call is recorded and answers `Ok`, or a refusal while
@@ -38,14 +61,14 @@ pub type Answer<T> = Pin<Box<dyn Future<Output = Result<T, AdminError>>>>;
 /// The one the sections send to.
 #[derive(Clone)]
 pub enum Admin {
-    Client(ServerAdmin),
+    Client(Rc<Client>),
     #[cfg(feature = "test-hooks")]
     Test(Rc<TestAdmin>),
 }
 
 impl Admin {
     pub fn of(client: Option<&Rc<dilla_client::Client>>) -> Option<Self> {
-        client.map(|c| Self::Client(c.server_admin()))
+        client.map(|c| Self::Client(c.clone()))
     }
 
     fn send<T: 'static>(
@@ -56,10 +79,11 @@ impl Admin {
         real: impl FnOnce(&ServerAdmin) -> Reply<T>,
     ) -> Answer<T> {
         match self {
-            Self::Client(admin) => {
+            Self::Client(client) => {
                 drop((call, ok));
-                // A confirm dialog's action (leave, delete, hand over, revoke) runs under `dilla_client::waited`, which is meant
-                // for a confirm dialog's request; an immediate control's (rename, AFK) does not.
+                let admin = &client.server_admin();
+                // A confirm dialog's action (leave, delete, hand over, revoke, remove the Giphy key) runs under
+                // `dilla_client::waited`, which is meant for a confirm dialog's request; an immediate one does not.
                 let reply = if dialog {
                     dilla_client::waited(|| real(admin))
                 } else {
@@ -130,5 +154,136 @@ impl Admin {
             || (),
             |a| a.revoke_invite(community, invite),
         )
+    }
+
+    pub fn move_channel(&self, channel: ChannelId, direction: Direction) -> Answer<()> {
+        self.send(
+            AdminCall::MoveChannel(channel, direction),
+            false,
+            || (),
+            |a| a.move_channel(channel, direction),
+        )
+    }
+
+    pub fn update_channel(
+        &self,
+        channel: ChannelId,
+        name: Option<&str>,
+        topic: Option<&str>,
+        parent: Parent,
+        slowmode: Option<u32>,
+    ) -> Answer<()> {
+        self.send(
+            AdminCall::UpdateChannel(channel),
+            false,
+            || (),
+            |a| a.update_channel(channel, name, topic, parent, slowmode),
+        )
+    }
+
+    pub fn set_history_policy(&self, channel: ChannelId, depth: i64) -> Answer<()> {
+        self.send(
+            AdminCall::SetHistory(channel, depth),
+            false,
+            || (),
+            |a| a.set_history_policy(channel, depth),
+        )
+    }
+
+    pub fn save_access(&self, channel: ChannelId, draft: AccessDraft) -> Answer<()> {
+        self.send(
+            AdminCall::SaveAccess(channel),
+            false,
+            || (),
+            |a| a.save_access(channel, draft),
+        )
+    }
+
+    pub fn set_overwrite(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        entry: (u8, [u8; 16]),
+        allow: u32,
+        deny: u32,
+    ) -> Answer<()> {
+        let call = AdminCall::SetOverwrite {
+            channel,
+            kind: entry.0,
+            target: entry.1,
+            allow,
+            deny,
+        };
+        self.send(
+            call,
+            false,
+            || (),
+            |a| a.set_overwrite(community, channel, entry.0, entry.1, allow, deny),
+        )
+    }
+
+    pub fn set_gif_key(
+        &self,
+        community: CommunityId,
+        key: zeroize::Zeroizing<String>,
+    ) -> Answer<()> {
+        self.send(
+            AdminCall::SetGifKey,
+            false,
+            || (),
+            |a| a.set_gif_key(community, key),
+        )
+    }
+
+    pub fn clear_gif_key(&self, community: CommunityId) -> Answer<()> {
+        self.send(
+            AdminCall::ClearGifKey,
+            true,
+            || (),
+            |a| a.clear_gif_key(community),
+        )
+    }
+
+    pub fn set_gif_rating(&self, community: CommunityId, rating: GifRating) -> Answer<()> {
+        self.send(
+            AdminCall::SetGifRating(rating),
+            false,
+            || (),
+            |a| a.set_gif_rating(community, rating),
+        )
+    }
+
+    /// The Bot channel mark (the Bot admin's request): `None` once it went through, else the refusal's code.
+    pub fn mark_bot_channel(
+        &self,
+        community: CommunityId,
+        channel: ChannelId,
+        on: bool,
+    ) -> Pin<Box<dyn Future<Output = Option<String>>>> {
+        match self {
+            Self::Client(client) => {
+                let admin = client.bot_admin();
+                let reply = if on {
+                    admin.mark_bot_channel(community, channel)
+                } else {
+                    admin.unmark_bot_channel(community, channel)
+                };
+                Box::pin(async move {
+                    match reply.await {
+                        Ok(Ok(())) => None,
+                        Ok(Err(e)) => Some(crate::screens::bot_admin::bot_page::refusal_of(&e).0),
+                        Err(_) => Some("E_DROPPED".to_owned()),
+                    }
+                })
+            }
+            #[cfg(feature = "test-hooks")]
+            Self::Test(test) => {
+                test.calls
+                    .borrow_mut()
+                    .push(AdminCall::MarkBotChannel(channel, on));
+                let failed = test.fail.get().then(|| "E_NETWORK".to_owned());
+                Box::pin(async move { failed })
+            }
+        }
     }
 }

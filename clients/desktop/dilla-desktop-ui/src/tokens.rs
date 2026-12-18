@@ -445,6 +445,8 @@ pub mod settings {
     pub const SEGMENTED_PAD_X: Pixels = px(11.0);
     /// `--settings-select-height`: 34px
     pub const SELECT_HEIGHT: Pixels = px(34.0);
+    /// The 160 wide select of METRICS.md's widths (Rating, Corner).
+    pub const SELECT_W: Pixels = px(160.0);
     /// `--settings-select-chevron`: 12px
     pub const SELECT_CHEVRON: Pixels = px(12.0);
     /// `--settings-select-pad-left`: 10px

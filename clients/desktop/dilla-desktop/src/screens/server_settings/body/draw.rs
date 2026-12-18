@@ -6,7 +6,7 @@ use dilla_client::state::server_admin::GifRating;
 use gpui::Focusable as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, Styled, Window, div, px,
 };
 
 use dilla_desktop_ui::IconName;
@@ -29,7 +29,7 @@ use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::trailing_slot::TrailingSlot;
 use dilla_desktop_ui::metrics::Density;
-use dilla_desktop_ui::text::{line, line_height};
+use dilla_desktop_ui::text::line;
 use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
 
 use super::{Body, Dialogue};
@@ -56,9 +56,6 @@ pub(in crate::screens::server_settings) fn track_id(id: String) -> &'static str 
         leaked
     })
 }
-
-/// The GIF key's row as the column measures it: its label and its buttons' labels.
-type GifKeyRow<'a> = Option<(&'a str, &'a [&'a str])>;
 
 /// A handler of the settings' own entity, for the components that take a plain closure.
 pub(in crate::screens::server_settings) fn act(
@@ -106,25 +103,6 @@ pub(in crate::screens::server_settings) fn alert(text_: impl Into<SharedString>)
             dilla_desktop_ui::text::root_line_height(text::SM),
             color::DANGER,
         ))
-        .into_any_element()
-}
-
-/// A small accent chip after a channel's name (`.dw-admin-tag`).
-fn tag(label: &str) -> AnyElement {
-    div()
-        .flex_none()
-        .px(layout::TAG_PAD_X)
-        .rounded(radius::TAG)
-        .bg(color::ACCENT_CHIP)
-        .child(
-            line(
-                label.to_uppercase(),
-                text::CHIP,
-                line_height(text::CHIP, 1.4),
-                color::ACCENT_2,
-            )
-            .weight(font::WEIGHT_LABEL),
-        )
         .into_any_element()
 }
 
@@ -415,8 +393,98 @@ impl Body {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let density = Density::of(window, cx);
-        // The releases name field follows the channel's name until it is edited (the read, or a rename elsewhere, moves it).
+        let afk = self.afk_channel();
+        let all = self.channels();
+        let groups = model::grouped(&all);
+        let categories: Vec<&Channel> = groups.iter().filter_map(|g| g.category).collect();
+        let access = self.access();
+        // Re-review N4: the one overwrites slice; `None` while unread (then no channel is called private).
+        let overwrites =
+            dilla_client::state::server_admin::overwrites_in(&self.state, self.community);
+        let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
+        blocks = blocks.child(
+            div().flex().child(crate::tracked_box(
+                "new-category",
+                Button::new("new-category-button", t("admin.channels.newCategory"))
+                    .icon(IconName::Plus)
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(act_click(cx, |this, _, cx| {
+                        this.dialogue = Dialogue::Category;
+                        this.dialogue_error = None;
+                        cx.notify();
+                    })),
+            )),
+        );
+        if let Some(e) = &self.move_error {
+            blocks = blocks.child(alert(e.clone()));
+        }
+        // One group per category (the channels outside any first): the category's own buttons in its heading line, its
+        // channels as Tight rows with their four buttons named in full; moves apply at once.
+        for group in &groups {
+            let head_name: String = group.category.map_or_else(
+                || t("admin.channels.noCategory").to_owned(),
+                |c| c.name.clone(),
+            );
+            let gid = group.category.map_or_else(
+                || "channels-top".to_owned(),
+                |c| format!("channels-{}", c.id.hex()),
+            );
+            let mut g = SettingsGroup::new(SharedString::from(gid), head_name);
+            if let Some(category) = group.category {
+                let (up, down) = model::category_slots(&categories, category);
+                g = g.right(self.row_controls(category, up, down, false, cx));
+            }
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for c in &group.channels {
+                let (up, down) = model::move_slots(group, afk, c);
+                let fixed = model::fixed(c, afk);
+                let private = access.everyone.is_some_and(|e| {
+                    overwrites
+                        .as_ref()
+                        .is_some_and(|rows| is_private(rows, c.id, e))
+                });
+                let mut row = SettingsRow::new(
+                    SharedString::from(format!("channel-row-{}", c.id.hex())),
+                    model::shown(c),
+                )
+                .layout(Layout::Tight);
+                if private {
+                    row = row.tag(t("chperm.privateTag"));
+                }
+                rows.push(
+                    row.child(self.row_controls(c, up, down, fixed, cx))
+                        .into_any_element(),
+                );
+            }
+            // An empty category keeps its card: its heading still holds the category's buttons.
+            if rows.is_empty() {
+                rows.push(div().min_h(settings::TIGHT_MIN).into_any_element());
+            }
+            blocks = blocks.child(g.card(rows));
+        }
+        let mut out: Vec<AnyElement> = vec![
+            Section::new(section_head(
+                t("settingsRedesign.nav.group.server"),
+                t("admin.channels.title"),
+                t("settingsRedesign.channels.intro"),
+            ))
+            .block(blocks)
+            .into_div()
+            .into_any_element(),
+        ];
+        out.push(self.edit_dialog(window, cx));
+        out.push(self.delete_dialog(cx));
+        out.push(self.category_dialog(window, cx));
+        out.push(self.private_dialog(cx));
+        out
+    }
+
+    /// The releases name field follows the channel's name until it is edited (the read, or a rename elsewhere, moves it).
+    pub(in crate::screens::server_settings) fn follow_releases_name(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let base = model::releases_name_base(&self.state, self.community);
         if base != self.releases_name_base {
             let untouched = self.releases_name.read(cx).value().as_ref() == self.releases_name_base;
@@ -426,127 +494,14 @@ impl Body {
                     .update(cx, |s, cx| s.set_value(base, window, cx));
             }
         }
-        let afk = self.afk_channel();
-        let all = self.channels();
-        let groups = model::grouped(&all);
-        let categories: Vec<&Channel> = groups.iter().filter_map(|g| g.category).collect();
-        let access = self.access();
-        // Re-review N4: the one overwrites slice; `None` while unread (then no channel is called private).
-        let overwrites =
-            dilla_client::state::server_admin::overwrites_in(&self.state, self.community);
-        let mut out: Vec<AnyElement> =
-            vec![section_header(t("admin.channels.title"), None).into_any_element()];
-        out.push(
-            div()
-                .flex()
-                .pb(layout::SECTION_GAP)
-                .child(crate::tracked_box(
-                    "new-category",
-                    Button::new("new-category-button", t("admin.channels.newCategory")).on_click(
-                        act_click(cx, |this, _, cx| {
-                            this.dialogue = Dialogue::Category;
-                            this.dialogue_error = None;
-                            cx.notify();
-                        }),
-                    ),
-                ))
-                .into_any_element(),
-        );
-        out.push(self.releases_row(cx));
-        if let Some(e) = &self.move_error {
-            out.push(alert(e.clone()));
-        }
-        for group in &groups {
-            let mut block = div().flex().flex_col().pb(layout::GROUP_GAP);
-            let head_name: String = group.category.map_or_else(
-                || t("admin.channels.noCategory").to_owned(),
-                |c| c.name.clone(),
-            );
-            let mut head = div()
-                .flex()
-                .items_center()
-                .gap(layout::INVITE_GAP)
-                .h(layout::HEAD_H)
-                .pr(layout::LIST_PAD_X)
-                // `.dw-admin-group`: its head and its card `--row-gap` apart.
-                .mb(density.row_gap())
-                .child(
-                    div().flex_1().min_w_0().child(
-                        // The `h3` inherits the page's `--text-base` (`.dw-admin-grouphead h3 { font-size: inherit }`).
-                        line(
-                            head_name,
-                            text::BASE,
-                            dilla_desktop_ui::text::root_line_height(text::BASE),
-                            color::FG,
-                        )
-                        .weight(font::WEIGHT_DISPLAY)
-                        .ellipsis(),
-                    ),
-                );
-            if let Some(category) = group.category {
-                let (up, down) = model::category_slots(&categories, category);
-                head = head.child(self.row_controls(category, up, down, false, cx));
-            }
-            block = block.child(head);
-            // The list is one bordered card; its rows are divided by hairlines, 1px apart.
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap(layout::LIST_GAP)
-                .border_1()
-                .border_color(color::HAIRLINE)
-                .rounded(radius::XL)
-                .overflow_hidden();
-            for (i, c) in group.channels.iter().enumerate() {
-                let (up, down) = model::move_slots(group, afk, c);
-                let fixed = model::fixed(c, afk);
-                let private = access.everyone.is_some_and(|e| {
-                    overwrites
-                        .as_ref()
-                        .is_some_and(|rows| is_private(rows, c.id, e))
-                });
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap(layout::INVITE_GAP)
-                    .h(layout::LIST_ROW_H)
-                    .px(layout::LIST_PAD_X)
-                    .border_color(color::HAIRLINE)
-                    .when(i > 0, |r| r.border_t_1())
-                    .child(
-                        // `.dw-admin-name` takes the page's `--text-base`.
-                        div().flex_1().min_w_0().child(
-                            line(
-                                model::shown(c),
-                                text::BASE,
-                                dilla_desktop_ui::text::root_line_height(text::BASE),
-                                color::FG,
-                            )
-                            .ellipsis(),
-                        ),
-                    );
-                if private {
-                    row = row.child(tag(t("chperm.privateTag")));
-                }
-                row = row.child(self.row_controls(c, up, down, fixed, cx));
-                card = card.child(row);
-            }
-            // An empty category keeps its list (the web renders the empty `ul`): its two edges draw one line under the
-            // heading.
-            block = block.child(card);
-            out.push(block.into_any_element());
-        }
-        out.push(self.edit_dialog(window, cx));
-        out.push(self.delete_dialog(cx));
-        out.push(self.category_dialog(window, cx));
-        out.push(self.private_dialog(cx));
-        out.push(self.releases_dialog(cx));
-        out
     }
 
     /// The "Releases channel" setting: the switch with its name field, held with its reason when the instance cannot post
     /// releases here. Its state is the switch's own (on or off, held or not), which a screen reader announces as it changes.
-    fn releases_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::screens::server_settings) fn releases_row(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let settings = self.state.server_admin.releases.get(&self.community);
         let on = settings.is_some_and(|s| s.enabled);
         let reason = model::releases_reason(settings);
@@ -592,30 +547,27 @@ impl Body {
         div()
             .flex()
             .flex_col()
-            .pb(layout::SECTION_GAP)
             .child(
-                div().flex().child(
-                    div().flex_1().min_w_0().child(
-                        SettingsRow::new("releases-row", t("admin.releases.label"))
-                            .hint(hint)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(layout::INVITE_GAP)
-                                    .child(framed)
-                                    .child(switch),
-                            )
-                            .position(GroupPosition::Only),
+                SettingsRow::new("releases-row", t("admin.releases.label"))
+                    .hint(hint)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(settings::CONTROL_GAP)
+                            .child(framed)
+                            .child(switch),
                     ),
-                ),
             )
-            .children(refusal)
+            .children(refusal.map(|r| r.px(settings::ROW_PAD_X).pb(settings::ROW_PAD_Y)))
             .into_any_element()
     }
 
     /// The confirm before the releases channel stops: the channel stays, as a read-only channel.
-    fn releases_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::screens::server_settings) fn releases_dialog(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let name = model::releases_name_base(&self.state, self.community);
         ConfirmDialog::new(
             "releases-off-dialog",
@@ -658,14 +610,14 @@ impl Body {
         let button = |key: &'static str, icon: IconName, label: String, enabled: bool| {
             // The web's IconButton default: 32px with an 18px glyph, filling the 32px slot.
             IconButton::new(SharedString::from(format!("{key}-{hex}")), icon, label)
-                .size(IconButtonSize::S32)
+                .size(IconButtonSize::S30)
                 .disabled(!enabled)
         };
         let up_slot = (!fixed).then(|| {
             button(
                 "move-up",
                 IconName::ArrowUp,
-                tf("admin.channels.upLabel", &[("name", &c.name)]),
+                tf("settingsRedesign.channels.upNamed", &[("name", &c.name)]),
                 up,
             )
             .on_click(act_click(cx, move |this, window, cx| {
@@ -676,7 +628,7 @@ impl Body {
             button(
                 "move-down",
                 IconName::ArrowDown,
-                tf("admin.channels.downLabel", &[("name", &c.name)]),
+                tf("settingsRedesign.channels.downNamed", &[("name", &c.name)]),
                 down,
             )
             .on_click(act_click(cx, move |this, window, cx| {
@@ -686,7 +638,7 @@ impl Body {
         let edit = button(
             "edit",
             IconName::SquarePen,
-            tf("admin.channels.editLabel", &[("name", &c.name)]),
+            tf("settingsRedesign.channels.editNamed", &[("name", &c.name)]),
             true,
         )
         .on_click(act_click(cx, move |this, window, cx| {
@@ -696,7 +648,10 @@ impl Body {
             button(
                 "delete",
                 IconName::X,
-                tf("admin.channels.deleteLabel", &[("name", &c.name)]),
+                tf(
+                    "settingsRedesign.channels.deleteNamed",
+                    &[("name", &c.name)],
+                ),
                 true,
             )
             .on_click(act_click(cx, move |this, _, cx| {
@@ -854,13 +809,13 @@ impl Body {
                         Toggle::new(
                             "bot-channel",
                             t("bot.channel.toggle"),
-                            model::is_bot_channel(&self.state, &c),
+                            self.bot_channel_shown(&c),
                         )
                         .fit(Fit::Row)
                         .backdrop(color::SURFACE)
-                        .disabled(self.bot_marking)
+                        .disabled(self.dialogue_busy)
                         .on_change(act_bool(cx, move |this, on, cx| {
-                            this.mark_bot_channel(id, on, cx)
+                            this.set_bot_channel(id, on, cx)
                         })),
                     )
                     .position(GroupPosition::Only),
@@ -1066,12 +1021,8 @@ impl Body {
                 .into_any_element();
         };
         let ctx = inputs.ctx();
-        let mine: Vec<_> = inputs
-            .rows
-            .iter()
-            .filter(|o| o.channel == c.id)
-            .copied()
-            .collect();
+        // The channel's overwrites as the dialog's Save would leave them (README §4: they wait for it).
+        let mine: Vec<_> = self.with_perm_draft(c.id, &inputs.rows);
         let entries = perm_entries(&mine, &self.perm_added, &ctx);
         let options = add_options(&entries, &ctx);
         let my_bits = my_channel_bits(&mine, &ctx);
@@ -1240,7 +1191,7 @@ impl Body {
                                 return;
                             };
                             let _ = view.update(app, |this, cx| {
-                                this.perm_change(id, key, bit, value, window, cx)
+                                this.perm_set(id, key, bit, value, window, cx)
                             });
                         }
                     }),
@@ -1465,166 +1416,165 @@ impl Body {
 
     // ---- GIFs ----
 
-    pub(super) fn gifs_section(
+    /// Emoji & GIFs' GIFs group: its note, the Giphy key (set: the "key is set" hint with Replace and Remove, which
+    /// asks first; else the field and Save) and Rating (at once, with the row's Saved).
+    pub(in crate::screens::server_settings) fn gifs_section(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let wid = window.window_handle().window_id();
         let gifs = self.state.server_admin.gifs.get(&self.community).copied();
-        let mut out: Vec<AnyElement> =
-            vec![section_header(t("workspace.gifs"), None).into_any_element()];
-        let (set_row, form): (GifKeyRow<'_>, Option<Vec<&str>>) = match gifs {
-            Some(g) if g.on && !self.gif_editing => (
-                Some((
-                    t("gif.settings.maskedLabel"),
-                    &[t("gif.settings.replace"), t("gif.settings.remove")][..],
-                )),
-                None,
-            ),
-            Some(g) => (
-                None,
-                Some(if g.on {
-                    vec![t("gif.settings.save"), t("gif.settings.cancel")]
-                } else {
-                    vec![t("gif.settings.save")]
-                }),
-            ),
-            None => (None, None),
-        };
-        let mut inner = div()
-            .flex()
-            .flex_col()
-            .gap(layout::GIFS_GAP)
-            .w(layout::gifs_column_width(
-                t("gif.settings.getKey"),
-                set_row,
-                form.as_deref(),
-            ))
-            // Review m9: the web's content-sized track shrinks to a narrow row and its parts wrap; the column never
-            // grows past its row.
-            .max_w(gpui::relative(1.0))
-            .min_w_0();
-        // The link is the page's own type (`--text-base`).
-        inner = inner.child(line(
-            t("gif.settings.getKey"),
-            text::BASE,
-            dilla_desktop_ui::text::root_line_height(text::BASE),
-            color::FG_LINK,
-        ));
-        match gifs {
-            None if self.client.is_some() => {}
-            None => {}
-            Some(g) => {
-                let showing_field = !g.on || self.gif_editing;
-                if g.on && !self.gif_editing {
-                    inner = inner.child(
-                        // The column is this row's own width: it fits on one line.
+        let mut group =
+            SettingsGroup::new("emoji-gifs", t("settingsRedesign.emojiGifs.group.gifs"))
+                .note(t("settingsRedesign.emojiGifs.gifsNote"));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(g) = gifs {
+            let key_label = t("settingsRedesign.emojiGifs.giphyKey");
+            if g.on && !self.gif_editing {
+                let row = SettingsRow::new("gif-key-row", key_label)
+                    .hint(t("settingsRedesign.emojiGifs.keySet"))
+                    .child(
+                        Button::new("gif-replace", t("settingsRedesign.emojiGifs.replace"))
+                            .size(ButtonSize::SettingsRow)
+                            .on_click(act_click(cx, |this, _, cx| {
+                                this.gif_editing = true;
+                                this.gif_error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("gif-remove", t("settingsRedesign.emojiGifs.remove"))
+                            .variant(ButtonVariant::Danger)
+                            .size(ButtonSize::SettingsRow)
+                            .disabled(self.gif_busy)
+                            .on_click(act_click(cx, |this, _, cx| this.ask_remove_gif_key(cx))),
+                    );
+                if let Some(e) = &self.gif_error {
+                    rows.push(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(layout::GIFS_FORM_GAP)
-                            .child(div().mr(layout::ROW_GAP).child(line(
-                                t("gif.settings.maskedLabel"),
-                                text::BASE,
-                                dilla_desktop_ui::text::root_line_height(text::BASE),
-                                color::FG,
-                            )))
+                            .flex_col()
+                            .child(row)
                             .child(
-                                Button::new("gif-replace", t("gif.settings.replace")).on_click(
-                                    act_click(cx, |this, _, cx| {
-                                        this.gif_editing = true;
-                                        this.gif_error = None;
-                                        cx.notify();
-                                    }),
-                                ),
+                                div()
+                                    .px(settings::ROW_PAD_X)
+                                    .pb(settings::ROW_PAD_Y)
+                                    .child(alert(e.clone())),
                             )
-                            .child(
-                                Button::new("gif-remove", t("gif.settings.remove"))
-                                    .variant(ButtonVariant::Danger)
-                                    .disabled(self.gif_busy)
-                                    .on_click(act_click(cx, |this, window, cx| {
-                                        this.remove_gif_key(window, cx)
-                                    })),
-                            ),
+                            .into_any_element(),
+                    );
+                } else {
+                    rows.push(row.into_any_element());
+                }
+            } else {
+                let mut field = TextField::new("gif-key", t("gif.settings.key"), &self.gif_key);
+                if let Some(e) = &self.gif_error {
+                    field = field.error(e.clone());
+                }
+                let field = div().flex_1().min_w_0().child(field);
+                // The automation build records the field's bounds too (the narrow-body test: the widest part).
+                #[cfg(feature = "automation")]
+                let field = field
+                    .relative()
+                    .child(crate::automation::bounds_probe("gif-key-field"));
+                let mut form = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(settings::CONTROL_GAP)
+                    .w_full()
+                    .min_w_0()
+                    .child(field)
+                    .child(
+                        Button::new("gif-save", t("gif.settings.save"))
+                            .variant(ButtonVariant::Accent)
+                            .size(ButtonSize::SettingsRow)
+                            .disabled(self.gif_busy)
+                            .on_click(act_click(cx, |this, window, cx| {
+                                this.save_gif_key(window, cx)
+                            })),
+                    );
+                if g.on {
+                    form = form.child(
+                        Button::new("gif-cancel", t("gif.settings.cancel"))
+                            .size(ButtonSize::SettingsRow)
+                            .on_click(act_click(cx, |this, _, cx| {
+                                this.gif_editing = false;
+                                this.gif_error = None;
+                                cx.notify();
+                            })),
                     );
                 }
-                if showing_field {
-                    let mut field = TextField::new("gif-key", t("gif.settings.key"), &self.gif_key);
-                    if let Some(e) = &self.gif_error {
-                        field = field.error(e.clone());
-                    }
-                    // `.dw-gifs-settings__form`: the field's 20rem basis takes the line, Save wraps under it.
-                    let field = div().w_full().child(field);
-                    // The automation build records the field's bounds too (the narrow-body test: the widest part).
-                    #[cfg(feature = "automation")]
-                    let field = field
-                        .relative()
-                        .child(crate::automation::bounds_probe("gif-key-field"));
-                    let mut form = div()
-                        .flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap(layout::GIFS_FORM_GAP)
-                        .child(field)
-                        .child(
-                            Button::new("gif-save", t("gif.settings.save"))
-                                .variant(ButtonVariant::Accent)
-                                .disabled(self.gif_busy)
-                                .on_click(act_click(cx, |this, window, cx| {
-                                    this.save_gif_key(window, cx)
-                                })),
-                        );
-                    if g.on {
-                        form = form.child(
-                            Button::new("gif-cancel", t("gif.settings.cancel")).on_click(
-                                act_click(cx, |this, _, cx| {
-                                    this.gif_editing = false;
-                                    this.gif_error = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                    }
-                    inner = inner.child(form);
-                } else if let Some(e) = &self.gif_error {
-                    inner = inner.child(alert(e.clone()));
-                }
-                let options: Vec<(&str, &str)> = GifRating::ALL
-                    .iter()
-                    .map(|r| (r.wire(), t(&format!("gif.rating.{}", r.wire()))))
-                    .collect();
-                inner = inner.child(
-                    Select::new(
-                        "gif-rating",
-                        t("gif.settings.rating"),
-                        &options,
-                        g.rating.wire(),
-                    )
-                    .disabled(self.gif_busy)
-                    .on_change(act_value(cx, |this, value, window, cx| {
-                        if let Some(r) = GifRating::from_wire(value) {
-                            this.pick_rating(r, window, cx);
-                        }
-                    })),
+                rows.push(
+                    SettingsRow::new("gif-key-row", key_label)
+                        .layout(Layout::Stacked)
+                        .child(form)
+                        .into_any_element(),
                 );
             }
+            let options: Vec<(&str, &str)> = GifRating::ALL
+                .iter()
+                .map(|r| (r.wire(), t(&format!("gif.rating.{}", r.wire()))))
+                .collect();
+            let rating = t("settingsRedesign.emojiGifs.rating");
+            rows.push(
+                SettingsRow::new("gif-rating-row", rating)
+                    .hint(t("settingsRedesign.emojiGifs.ratingHint"))
+                    .status(crate::screens::settings_status::status(
+                        wid,
+                        (
+                            crate::slots::SectionId::Server(ServerSection::Emoji),
+                            "gif-rating".into(),
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Select::new("gif-rating", rating, &options, g.rating.wire())
+                            .settings(settings::SELECT_W)
+                            .disabled(self.gif_busy)
+                            .on_change(act_value(cx, |this, value, window, cx| {
+                                if let Some(r) = GifRating::from_wire(value) {
+                                    this.pick_rating(r, window, cx);
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            group = group.card(rows);
         }
-        // The automation build records the column's bounds (the narrow-body test).
+        let block = div().w_full().min_w_0().child(group);
+        // The automation build records the group's bounds (the narrow-body test).
         #[cfg(feature = "automation")]
-        {
-            inner = inner
-                .relative()
-                .child(crate::automation::bounds_probe("gif-settings"));
-        }
-        out.push(
-            SettingsRow::new("gif-row", t("gif.settings.title"))
-                .hint(t("gif.settings.hint"))
-                .layout(Layout::Stacked)
-                .child(inner)
-                .position(GroupPosition::Only)
-                .into_any_element(),
-        );
-        out
+        let block = block
+            .relative()
+            .child(crate::automation::bounds_probe("gif-settings"));
+        vec![block.into_any_element(), self.gif_remove_dialog(cx)]
+    }
+
+    /// The Giphy key's Remove confirm (README §7, O1): danger, focus on Cancel.
+    fn gif_remove_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        ConfirmDialog::new(
+            "gif-remove-dialog",
+            t("settingsRedesign.emojiGifs.removeKey.title"),
+            t("settingsRedesign.emojiGifs.removeKey.body"),
+            t("settingsRedesign.emojiGifs.remove"),
+            t("settingsRedesign.emojiGifs.remove"),
+            t("admin.cancel"),
+        )
+        .tone(Tone::Danger)
+        .open(self.dialogue == Dialogue::RemoveGifKey)
+        .busy(self.gif_busy)
+        .error(self.dialogue_error.clone())
+        .on_confirm(act(cx, |this, window, cx| this.remove_gif_key(window, cx)))
+        .on_close(act(cx, |this, _, cx| {
+            if !this.gif_busy {
+                this.dialogue = Dialogue::None;
+                this.dialogue_error = None;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
     // ---- Invites ----

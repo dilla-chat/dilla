@@ -679,6 +679,31 @@ pub fn open_section(section: ServerSection, window: &mut Window, cx: &mut gpui::
     }
 }
 
+/// The "Releases channel" row (and its confirm) of this window's server settings on `community`, for the Bot page
+/// (Task 20): it left Channels. `None`: no settings of that server are open in this window.
+pub fn releases_row(
+    community: CommunityId,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Option<gpui::AnyElement> {
+    let id = window.window_handle().window_id();
+    let host = cx
+        .try_global::<OpenHosts>()
+        .and_then(|h| h.0.get(&id))
+        .and_then(gpui::WeakEntity::upgrade)?;
+    let body = host.read(cx).body.clone();
+    if body.read(cx).community() != community {
+        return None;
+    }
+    Some(body.update(cx, |b, cx| {
+        b.follow_releases_name(window, cx);
+        gpui::div()
+            .child(b.releases_row(cx))
+            .child(b.releases_dialog(cx))
+            .into_any_element()
+    }))
+}
+
 /// Automation (`emoji-sim pick`): the Emoji section of this window's server settings takes `bytes` as the file the system's
 /// picker returned, named `name`, and opens its add dialog on it. Its Save then records, as a test's does: a fixture has
 /// no client.

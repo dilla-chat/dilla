@@ -418,11 +418,17 @@ fn gifs_rows_keep_their_api_in_emoji(cx: &mut gpui::TestAppContext) {
     );
     let (_body, vcx) = support::server_body(cx, ServerSection::Emoji, state);
     let tree = support::tree_now(vcx);
-    assert!(support::says(&tree, t("emoji.section")), "the emoji first");
-    assert!(support::says(&tree, t("workspace.gifs")), "then the GIFs");
-    assert!(tree.has("Button", t("gif.settings.replace")));
-    assert!(tree.has("Button", t("gif.settings.remove")));
-    support::click_node(vcx, "Button", t("gif.settings.replace"));
+    assert!(
+        support::says(&tree, t("settingsRedesign.emojiGifs.group.emoji")),
+        "the emoji first"
+    );
+    assert!(
+        support::says(&tree, t("settingsRedesign.emojiGifs.group.gifs")),
+        "then the GIFs"
+    );
+    assert!(tree.has("Button", t("settingsRedesign.emojiGifs.replace")));
+    assert!(tree.has("Button", t("settingsRedesign.emojiGifs.remove")));
+    support::click_node(vcx, "Button", t("settingsRedesign.emojiGifs.replace"));
     let tree = support::tree_now(vcx);
     assert!(tree.has("Button", t("gif.settings.save")), "the key form");
 }
