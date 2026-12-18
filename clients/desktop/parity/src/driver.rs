@@ -479,7 +479,7 @@ impl Driver {
         self.expect_ok(&format!("key {key}"));
     }
 
-    /// Whether the window draws the seasonal effects layer (`DILLA_AUTOMATION_EFFECTS` turns it on).
+    /// Whether the window draws the seasonal effects layer (`DILLA_AUTOMATION_EFFECTS` and `DILLA_AUTOMATION_EFFECTS_MOTION` turn it on).
     pub fn effects_layer(&mut self) -> bool {
         self.request("effects") == "ok on"
     }

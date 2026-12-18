@@ -558,7 +558,7 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
 }
 
 /// The seasonal effects layer adds no node: the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
-/// only by the automation build) is the tree of the same fixture drawn without, with the same lint.
+/// only by the automation build, with `DILLA_AUTOMATION_EFFECTS_MOTION` to keep motion on) is the tree of the same fixture drawn without, with the same lint.
 #[test]
 fn effects_add_no_accessibility_node() {
     for name in ["messages/link-preview", "voice/stage"] {
@@ -572,9 +572,16 @@ fn effects_add_no_accessibility_node() {
             (layer, tree.nodes.len(), lint(&tree))
         };
         let off = tree(&[]);
-        let on = tree(&[("DILLA_AUTOMATION_EFFECTS", "2026-12-24")]);
+        // A pinned date alone keeps the session's reduced motion, which hides the season: no layer (a seasonal golden
+        // pinned to a December day must not draw random snow).
+        let pinned = tree(&[("DILLA_AUTOMATION_EFFECTS", "2026-12-24")]);
+        assert!(!pinned.0, "{name}: a pinned date alone draws no layer");
+        let on = tree(&[
+            ("DILLA_AUTOMATION_EFFECTS", "2026-12-24"),
+            ("DILLA_AUTOMATION_EFFECTS_MOTION", "1"),
+        ]);
         assert!(!off.0, "{name}: no layer without the variable");
-        assert!(on.0, "{name}: the variable turns the layer on");
+        assert!(on.0, "{name}: the variables turn the layer on");
         assert_eq!(
             (on.1, &on.2),
             (off.1, &off.2),
