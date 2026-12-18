@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2892] = [
+pub static STRINGS: [(&str, &str); 2898] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2002,6 +2002,12 @@ pub static STRINGS: [(&str, &str); 2892] = [
     ("settingsRedesign.draft.saved", "Saved"),
     ("settingsRedesign.draft.saving", "Saving…"),
     ("settingsRedesign.draft.unsaved", "Unsaved changes"),
+    ("settingsRedesign.duration.day", "1 day"),
+    ("settingsRedesign.duration.days", "{n} days"),
+    ("settingsRedesign.duration.hour", "1 hour"),
+    ("settingsRedesign.duration.hours", "{n} hours"),
+    ("settingsRedesign.duration.minute", "1 minute"),
+    ("settingsRedesign.duration.minutes", "{n} minutes"),
     ("settingsRedesign.emojiGifs.addedBy", "Added by {name}"),
     ("settingsRedesign.emojiGifs.count", "{n} of 250"),
     ("settingsRedesign.emojiGifs.emojiNote", "Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or GIF image up to 2 MB."),
