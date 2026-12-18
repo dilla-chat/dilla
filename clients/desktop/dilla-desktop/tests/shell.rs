@@ -742,8 +742,8 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
                 };
                 vcx.simulate_mouse_move(point(px(x), mid), None, gpui::Modifiers::none());
                 if reused {
-                    // Only the parent is notified: the shell's paint is reused (the hover the move caused is not drawn
-                    // fresh, whatever it notified).
+                    // The move's own hover redraw has already happened; notifying only the parent then draws a frame
+                    // that reuses the cached shell, and that frame is the one hit-tested.
                     vcx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
                     vcx.run_until_parked();
                 }
