@@ -93,7 +93,9 @@ git push origin :refs/tags/v0.0.0-dryrun.1
   `tag` job refuses a mismatch.
 - Failed during the upload: it may have left a **draft**. Delete it (`gh release delete <tag> --yes`, keeping the tag)
   and run the workflow by hand as above. A release that already exists, draft or published, is refused.
-- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
+  release tag, published or not. Delete its draft if there is one, land the fix, and release the next version (bump
+  the version in the notes file name) from the fixed commit. The old tag stays, unreleased.
 - A refused gate: an open `ci-nightly` issue, no green `server` run on the tree, or a tag on a `main` commit whose
   `server` run was cancelled. `docs/dev/testing.md` has the recovery for each.
 
@@ -191,7 +193,7 @@ dry-run tag builds no MSIX (its version cannot map to a Store version).
 **The `listed` gate and the bridge.** `clients/desktop/packaging/windows/store-identity.json` holds `"listed"`. It was
 `false` until the first certification passed (2026-12-16, version 2.0.39.0). While it is false, the installer updates as
 before, the feed names no Store page, and `store-submit` skips with the notice "Store submission skipped: not listed
-yet". **It is `true` from desktop-v0.2.0-alpha.42**, the switch release, and alpha.42 is the first CI Store submission.
+yet". **It is `true` from desktop-v0.2.0-alpha.43**, the switch release, and alpha.43 is the first CI Store submission.
 The switch release's pull request flipped it together with dropping the "until the Store listing is live" sentences from
 the README and `docs/user/desktop.md`. With it true, `build-win` builds a **bridge**: a last installer that
 tells its users to move to the Store, and the feed names the Store page, so `/download/win-x64` redirects there. After
@@ -199,7 +201,7 @@ the switch release is published, **pin the bridge**: commit `clients/desktop/pac
 switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releases then carry that same setup
 (downloaded and checked against the pin) instead of building a new one.
 
-**Store checklist for the switch release (alpha.42).**
+**Store checklist for the switch release (alpha.43).**
 1. `store-identity.json` says `"listed": true`, and the README and the desktop guide no longer say the listing is not
    live (the Microsoft Store build updates through the Store).
 2. Finish or submit any manual draft in Partner Center first: `store-submit` deletes a pending draft.
@@ -287,7 +289,10 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   from the tag; its success starts a fresh sign run, which runs main's current file.
 - If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
   job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
-- A tag on the wrong commit: delete the tag (and its draft) before anything is published, then tag again.
+- A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
+  release tag, published or not. Delete its draft if there is one, land the fix, and release the next alpha (bump
+  `version` in `clients/desktop/dilla-desktop/Cargo.toml` with its `Cargo.lock` line, and rename the notes file) from the
+  fixed commit. The old tag stays, unreleased: alpha.42 was skipped this way.
 - A sign run that never started: the release run failed, or was not for a desktop tag. The gate's log says which check
   refused.
 

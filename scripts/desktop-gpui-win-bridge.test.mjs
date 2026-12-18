@@ -116,7 +116,7 @@ test('the CLI prints the mode from store-identity.json and the pin, and refuses 
   const dir = tempDir();
   const pinFile = join(dir, 'bridge.json');
   writeFileSync(pinFile, JSON.stringify(PIN));
-  // store-identity.json is committed with listed: true (from alpha.42), so the pin decides: a pinned bridge is carried.
+  // store-identity.json is committed with listed: true (from alpha.43), so the pin decides: a pinned bridge is carried.
   const mode = spawnSync(process.execPath, [SCRIPT, 'mode', '--pin', pinFile], { encoding: 'utf8' });
   assert.equal(mode.status, 0, mode.stderr);
   assert.equal(mode.stdout, 'carry\n');
