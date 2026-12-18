@@ -567,12 +567,19 @@ fn effects_add_no_accessibility_node() {
         let tree = |env: &[(&str, &str)]| {
             let mut app = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), env);
             app.wait_idle();
+            let layer = app.effects_layer();
             let tree = app.a11y_tree();
-            (tree.nodes.len(), lint(&tree))
+            (layer, tree.nodes.len(), lint(&tree))
         };
         let off = tree(&[]);
         let on = tree(&[("DILLA_AUTOMATION_EFFECTS", "2026-12-24")]);
-        assert_eq!(on, off, "{name}: the layer changed the accessibility tree");
-        assert!(off.0 > 0, "{name}: the tree has nodes");
+        assert!(!off.0, "{name}: no layer without the variable");
+        assert!(on.0, "{name}: the variable turns the layer on");
+        assert_eq!(
+            (on.1, &on.2),
+            (off.1, &off.2),
+            "{name}: the layer changed the accessibility tree"
+        );
+        assert!(off.1 > 0, "{name}: the tree has nodes");
     }
 }

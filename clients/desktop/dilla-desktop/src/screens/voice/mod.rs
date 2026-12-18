@@ -834,8 +834,11 @@ pub fn own_media_shown_full(w: WindowId, cx: &App) -> bool {
     let (Some(k), Some(channel)) = (ui.focused.as_ref(), ui.state.voice.call.channel) else {
         return false;
     };
-    let keys = tiles(&ui.state, channel);
-    k.device == own && !media_hidden(&ui.state, channel) && keys.len() > 1 && keys.contains(k)
+    // The cheap tests first: `tiles` allocates, so it is asked only of the one case that can pause the layer.
+    k.device == own && !media_hidden(&ui.state, channel) && {
+        let keys = tiles(&ui.state, channel);
+        keys.len() > 1 && keys.contains(k)
+    }
 }
 
 /// The tile `w` shows full screen, if any.

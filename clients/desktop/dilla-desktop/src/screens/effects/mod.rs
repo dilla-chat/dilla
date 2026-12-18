@@ -54,20 +54,26 @@ pub fn today(_: &App) -> jiff::civil::Date {
     jiff::Zoned::now().date()
 }
 
+/// The scene for `gate` on the day `today()` gives (asked only where the clock can decide). `test_build`: the real clock
+/// never turns an effect on.
+pub fn scene_at(
+    gate: EffectsGate,
+    today: impl FnOnce() -> jiff::civil::Date,
+    test_build: bool,
+) -> Option<Scene> {
+    let date = match gate {
+        EffectsGate::Off => return None,
+        EffectsGate::On(d) => d,
+        EffectsGate::Auto if test_build => return None,
+        EffectsGate::Auto => today(),
+    };
+    gate::scene_for(gate, date, test_build)
+}
+
 /// The scene drawn now, if any. Read at every draw, so it changes at midnight with no timer.
 pub fn scene(cx: &App) -> Option<Scene> {
     let gate = cx.try_global::<EffectsGate>().copied().unwrap_or_default();
-    if gate == EffectsGate::Off {
-        return None;
-    }
-    let test_build = cfg!(any(test, feature = "test-hooks"));
-    // The clock is read only where it can decide.
-    let date = match gate {
-        EffectsGate::On(d) => d,
-        _ if test_build => return None,
-        _ => today(cx),
-    };
-    gate::scene_for(gate, date, test_build)
+    scene_at(gate, || today(cx), cfg!(any(test, feature = "test-hooks")))
 }
 
 /// What the layer does now: nothing, still piles, or snow falling.
@@ -112,9 +118,24 @@ pub fn child(
             .0
             .insert(id, layer.downgrade());
         *slot = Some(layer);
-        cx.notify(window.current_view());
+        // The root draws again, and with it its cached parts, so that each leaves its ledges in the new store. Not
+        // `cx.notify` here: this runs in prepaint, where a notify of the view being drawn does nothing.
+        let root = window.current_view();
+        window.defer(cx, move |window, cx| {
+            cx.notify(root);
+            window.refresh();
+        });
     }
     slot.clone().map(|l| l.into_any_element())
+}
+
+/// The window is gone (or its layer): its store is closed and its entry forgotten, unless a newer layer holds them.
+pub(crate) fn forget(window: WindowId, cx: &mut App) {
+    if layer_of(window, cx).is_some() {
+        return;
+    }
+    cx.default_global::<Layers>().0.remove(&window);
+    dilla_desktop_ui::ledge::close(window, cx);
 }
 
 /// The layer of `window` looks again: the window became active, took input, or what pauses it changed. Does nothing
@@ -130,4 +151,40 @@ pub fn wake(window: WindowId, cx: &mut App) {
 pub fn set_gate(gate: EffectsGate, cx: &mut App) {
     cx.set_global(gate);
     cx.refresh_windows();
+}
+
+/// How many windows have a layer (tests).
+#[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+pub fn layers_len(cx: &App) -> usize {
+    cx.try_global::<Layers>().map_or(0, |l| l.0.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    /// The real clock is not asked, and nothing snows, in a test build on a December day.
+    #[test]
+    fn scene_at_never_reads_the_clock_in_a_test_build() {
+        let dec = date(2026, 12, 18);
+        assert_eq!(
+            scene_at(EffectsGate::Auto, || panic!("the clock was read"), true),
+            None
+        );
+        assert_eq!(
+            scene_at(EffectsGate::Auto, || dec, false),
+            Some(Scene::Winter)
+        );
+        assert_eq!(scene_at(EffectsGate::Auto, || dec, true), None);
+        assert_eq!(
+            scene_at(
+                EffectsGate::On(date(2026, 12, 24)),
+                || panic!("no clock"),
+                true
+            ),
+            Some(Scene::Winter)
+        );
+        assert_eq!(scene_at(EffectsGate::Off, || dec, false), None);
+    }
 }

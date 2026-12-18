@@ -66,6 +66,8 @@ pub const BRUSH_SHARE: f32 = 0.8;
 /// The pile outline hangs this far below the ledge at its ends, and at most this far under it elsewhere.
 const OUTLINE_END_DROP: f32 = 0.6;
 const OUTLINE_UNDER_MAX: f32 = 1.2;
+/// A column smoothed lower than this has no outline.
+const OUTLINE_MIN_SM: f32 = 0.12;
 /// Two geometries within this are the same ledge (layout is not bit-exact).
 const SAME_PX: f32 = 0.05;
 
@@ -233,6 +235,17 @@ impl Pile {
     /// The pile's closed outline into `out` (cleared first): the smoothed (1-2-3-2-1) top edge left to right, then
     /// back along a lower edge at most `OUTLINE_UNDER_MAX` under the base. False if every column is nearly empty.
     pub fn outline(&self, out: &mut Vec<(f32, f32)>) -> bool {
+        self.build_outline(out, None)
+    }
+
+    /// [`Pile::outline`], and in `thick` (cleared first) the smoothed height of each column, which is the thickness the
+    /// outline has there: the glow follows it.
+    pub fn outline_thick(&self, out: &mut Vec<(f32, f32)>, thick: &mut Vec<f32>) -> bool {
+        thick.clear();
+        self.build_outline(out, Some(thick))
+    }
+
+    fn build_outline(&self, out: &mut Vec<(f32, f32)>, thick: Option<&mut Vec<f32>>) -> bool {
         out.clear();
         if self.h.iter().all(|h| *h <= DRAW_MIN_H) {
             return false;
@@ -241,19 +254,27 @@ impl Pile {
         let cw = self.col_w();
         let g = &self.geom;
         let at = |i: isize| self.h[i.clamp(0, n as isize - 1) as usize];
+        // A column whose smoothed height is a hair is not drawn: along an empty stretch the outline closes on itself
+        // (its top and lower edge are the base), and paints nothing.
         let sm = |i: usize| {
             let i = i as isize;
-            (at(i - 2) + 2.0 * at(i - 1) + 3.0 * at(i) + 2.0 * at(i + 1) + at(i + 2)) / 9.0
+            let v = (at(i - 2) + 2.0 * at(i - 1) + 3.0 * at(i) + 2.0 * at(i + 1) + at(i + 2)) / 9.0;
+            if v < OUTLINE_MIN_SM { 0.0 } else { v }
         };
         let base = |i: usize| g.top + self.dip(i);
         let cx = |i: usize| g.x + (i as f32 + 0.5) * cw;
-        out.push((g.x, base(0) + OUTLINE_END_DROP));
+        // The ends hang below the ledge only where there is snow against them.
+        let drop = |i: usize| if sm(i) > 0.0 { OUTLINE_END_DROP } else { 0.0 };
+        out.push((g.x, base(0) + drop(0)));
         for i in 0..n {
             out.push((cx(i), base(i) - sm(i)));
         }
-        out.push((g.x + g.w, base(n - 1) + OUTLINE_END_DROP));
+        out.push((g.x + g.w, base(n - 1) + drop(n - 1)));
         for i in (0..n).rev() {
             out.push((cx(i), base(i) + sm(i).min(OUTLINE_UNDER_MAX)));
+        }
+        if let Some(thick) = thick {
+            thick.extend((0..n).map(sm));
         }
         true
     }

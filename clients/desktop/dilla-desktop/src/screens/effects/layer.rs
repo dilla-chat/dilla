@@ -24,7 +24,15 @@ const PILE_TOP: (u32, f32) = (0xFFFFFF, 0.96);
 const PILE_EDGE: (u32, f32) = (0xC4D8EC, 0.92);
 /// The pile's glow, `#8CC4F0`: two outlines under the pile, offset outward by `.0` px, at alpha `.1`.
 const GLOW: u32 = 0x8C_C4F0;
+/// (This is the plan's step-4 exception to "one path per pile": the glow is two more outlines, three paths a pile.)
 const GLOW_RINGS: [(f32, f32); 2] = [(3.0, 0.09), (1.5, 0.18)];
+/// The reference's glow is a blur (deviation 2.5) of the pile's own shape, so it is there only where there is snow and is
+/// the fainter the thinner the snow: a strip of thickness t keeps `erf(t / (2 * sqrt(2) * 2.5))` of the full strength,
+/// about 0.24 at 1.5 px and 0.6 at 4 px. The offset outlines have no such fall-off, so each vertex's offset is scaled by
+/// the snow's thickness at its column, full from `GLOW_FULL_H`, and nothing is offset where there is no snow.
+const GLOW_FULL_H: f32 = 4.0;
+/// A gap between two running frames longer than this (a hidden window, a stall) is not measured: the layer starts again.
+const RESTART_MS: f32 = 100.0;
 /// 180 degrees runs a gradient from its top to its bottom.
 const TOP_TO_BOTTOM: f32 = 180.0;
 /// Scratch capacities, allocated once.
@@ -44,6 +52,9 @@ pub struct EffectsLayer {
     ledges: Vec<LedgeRect>,
     loose: Vec<Piece>,
     outline: Vec<(f32, f32)>,
+    /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
+    thick: Vec<f32>,
+    glow: Vec<(f32, f32)>,
     rng: EffectsRng,
     /// Since when the window has not been the active one.
     inactive_since: Option<Instant>,
@@ -58,6 +69,8 @@ pub struct EffectsLayer {
     idle: bool,
     /// Whether flakes are drawn this frame (moving, not paused).
     flakes: bool,
+    /// How many times `wake` ran the layer again (tests).
+    woken: u64,
 }
 
 fn geom(l: &LedgeRect) -> LedgeGeom {
@@ -74,26 +87,38 @@ fn geom(l: &LedgeRect) -> LedgeGeom {
     }
 }
 
-/// A closed polygon through `points`: the pile's outline pushed outward by `grow` (the top edge up, the lower edge
-/// down, the ends sideways).
-fn polygon(points: &[(f32, f32)], grow: f32) -> Option<Path<Pixels>> {
-    let n = points.len();
-    if n < 4 {
+/// `points` (a pile's outline, see `Pile::outline_thick`) pushed outward by `grow`, scaled at each vertex by the snow's
+/// thickness `thick[column]`: the top edge up, the lower edge down, the ends sideways. Where there is no snow nothing moves.
+/// Into `out` (cleared first).
+fn glow_points(points: &[(f32, f32)], thick: &[f32], grow: f32, out: &mut Vec<(f32, f32)>) {
+    out.clear();
+    let n = thick.len();
+    if points.len() != 2 * n + 2 {
+        return;
+    }
+    let k = |col: usize| (thick[col] / GLOW_FULL_H).clamp(0.0, 1.0);
+    for (i, (x, y)) in points.iter().enumerate() {
+        let moved = if i == 0 {
+            (x - grow * k(0), *y)
+        } else if i <= n {
+            (*x, y - grow * k(i - 1))
+        } else if i == n + 1 {
+            (x + grow * k(n - 1), *y)
+        } else {
+            (*x, y + grow * k(2 * n + 1 - i))
+        };
+        out.push(moved);
+    }
+}
+
+/// A closed polygon through `points`.
+fn polygon(points: &[(f32, f32)]) -> Option<Path<Pixels>> {
+    if points.len() < 4 {
         return None;
     }
-    let columns = (n - 2) / 2;
     let mut b = PathBuilder::fill();
     for (i, (x, y)) in points.iter().enumerate() {
-        let (x, y) = if i == 0 {
-            (x - grow, *y)
-        } else if i == columns + 1 {
-            (x + grow, *y)
-        } else if i <= columns {
-            (*x, y - grow)
-        } else {
-            (*x, y + grow)
-        };
-        let p = point(px(x), px(y));
+        let p = point(px(*x), px(*y));
         if i == 0 {
             b.move_to(p);
         } else {
@@ -102,6 +127,24 @@ fn polygon(points: &[(f32, f32)], grow: f32) -> Option<Path<Pixels>> {
     }
     b.close();
     b.build().ok()
+}
+
+/// The reference's pile gradient runs from the top of the ledge's maximum pile (white) to 2 px under its edge (edge colour).
+/// A path's gradient spans the path, so the stops are the reference's colours at the pile's own top and bottom.
+fn fill_stops(max_h: f32, ledge_max: f32) -> (Hsla, Hsla) {
+    let span = ledge_max + 2.0;
+    let t_top = ((ledge_max - max_h) / span).clamp(0.0, 1.0);
+    let mix = |a: u32, b: u32, shift: u32| {
+        let (a, b) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
+        (a + (b - a) * t_top) / 255.0
+    };
+    let top = Rgba {
+        r: mix(PILE_TOP.0, PILE_EDGE.0, 16),
+        g: mix(PILE_TOP.0, PILE_EDGE.0, 8),
+        b: mix(PILE_TOP.0, PILE_EDGE.0, 0),
+        a: PILE_TOP.1 + (PILE_EDGE.1 - PILE_TOP.1) * t_top,
+    };
+    (top.into(), color(PILE_EDGE.0, PILE_EDGE.1))
 }
 
 impl EffectsLayer {
@@ -113,6 +156,9 @@ impl EffectsLayer {
         } else {
             WINTER_FLAKES
         };
+        // The window goes with its layer: the store is closed and the entry forgotten.
+        cx.on_release(move |_, cx| super::forget(window_id, cx))
+            .detach();
         Self {
             window: window_id,
             field: Field::new(
@@ -125,6 +171,8 @@ impl EffectsLayer {
             ledges: Vec::with_capacity(LEDGES_CAP),
             loose: Vec::with_capacity(MAX_PIECES),
             outline: Vec::with_capacity(OUTLINE_CAP),
+            thick: Vec::with_capacity(OUTLINE_CAP),
+            glow: Vec::with_capacity(OUTLINE_CAP),
             rng,
             inactive_since: None,
             last_frame: None,
@@ -134,15 +182,28 @@ impl EffectsLayer {
             paused: None,
             idle: false,
             flakes: false,
+            woken: 0,
         }
     }
 
     /// Runs the layer again if it had stopped (a pause that may be over, or snow that may fall again).
     pub fn wake(&mut self, cx: &mut Context<Self>) {
-        if self.idle && self.mode == Mode::Moving {
-            self.last_frame = None;
-            cx.notify();
+        if !(self.idle && self.mode == Mode::Moving) {
+            return;
         }
+        // A pause that still holds is not worth a draw of the whole window (this is called on every pointer move).
+        match self.paused {
+            Some(PauseReason::BatterySaver) if Self::low_power(cx) => return,
+            Some(PauseReason::OwnMediaFull)
+                if crate::screens::voice::own_media_shown_full(self.window, cx) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        self.woken += 1;
+        self.last_frame = None;
+        cx.notify();
     }
 
     fn low_power(cx: &gpui::App) -> bool {
@@ -195,21 +256,29 @@ impl EffectsLayer {
         );
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
-            // Still, or paused: what settled stays, still; a pile with nothing yet is drawn at its still height.
+            // Still: a pile with nothing yet is drawn at its still height. Paused: what settled stays, and an empty
+            // pile stays empty (snow does not appear from nothing).
             self.loose.clear();
             self.last_frame = None;
-            for pile in self.piles.iter_mut() {
-                if pile.heights().iter().all(|h| *h == 0.0) {
-                    pile.fill_still();
+            if mode == Mode::Still {
+                for pile in self.piles.iter_mut() {
+                    if pile.heights().iter().all(|h| *h == 0.0) {
+                        pile.fill_still();
+                    }
                 }
             }
             self.idle = true;
             return;
         }
         self.frames += 1;
-        let dt = self.last_frame.map_or(0.0, |t| {
+        let mut dt = self.last_frame.map_or(0.0, |t| {
             now.saturating_duration_since(t).as_secs_f32() * 1000.0
         });
+        if dt > RESTART_MS {
+            // Not a slow frame: nothing ran for a while.
+            self.last_frame = None;
+            dt = 0.0;
+        }
         if !self.loose.is_empty() {
             self.field.throw(&self.loose);
             self.loose.clear();
@@ -226,23 +295,30 @@ impl EffectsLayer {
         window.on_next_frame(move |_, cx| cx.notify(id));
     }
 
+    /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
+    /// ledges' boxes and the flakes' positions are.
     fn paint(&mut self, window: &mut Window) {
         for pile in self.piles.iter() {
-            if !pile.outline(&mut self.outline) {
+            if !pile.outline_thick(&mut self.outline, &mut self.thick) {
                 continue;
             }
             for (grow, alpha) in GLOW_RINGS {
-                if let Some(path) = polygon(&self.outline, grow) {
+                glow_points(&self.outline, &self.thick, grow, &mut self.glow);
+                if let Some(path) = polygon(&self.glow) {
                     window.paint_path(path, color(GLOW, alpha));
                 }
             }
-            if let Some(path) = polygon(&self.outline, 0.0) {
-                let fill = linear_gradient(
-                    TOP_TO_BOTTOM,
-                    linear_color_stop(color(PILE_TOP.0, PILE_TOP.1), 0.0),
-                    linear_color_stop(color(PILE_EDGE.0, PILE_EDGE.1), 1.0),
+            if let Some(path) = polygon(&self.outline) {
+                let tallest = self.thick.iter().copied().fold(0.0, f32::max);
+                let (top, edge) = fill_stops(tallest, pile.geom.max);
+                window.paint_path(
+                    path,
+                    linear_gradient(
+                        TOP_TO_BOTTOM,
+                        linear_color_stop(top, 0.0),
+                        linear_color_stop(edge, 1.0),
+                    ),
                 );
-                window.paint_path(path, fill);
             }
         }
         if self.flakes {
@@ -339,8 +415,8 @@ mod probes {
         Some(layer(window, cx)?.read(cx).field.pieces().len())
     }
 
-    /// The capacities of the piece buffer, the ledge scratch, the outline scratch and the loose scratch.
-    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 4]> {
+    /// The capacities of the piece buffer, the ledge, outline, loose, thickness and glow scratch.
+    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 6]> {
         let l = layer(window, cx)?;
         let l = l.read(cx);
         Some([
@@ -348,7 +424,30 @@ mod probes {
             l.ledges.capacity(),
             l.outline.capacity(),
             l.loose.capacity(),
+            l.thick.capacity(),
+            l.glow.capacity(),
         ])
+    }
+
+    /// Every pile with the ledge it sits on (the ledge's box and kind), ordered by key.
+    pub fn piles(window: WindowId, cx: &App) -> Vec<(LedgeRect, Vec<f32>)> {
+        let Some(l) = layer(window, cx) else {
+            return Vec::new();
+        };
+        let l = l.read(cx);
+        let mut out: Vec<(u64, LedgeRect, Vec<f32>)> = Vec::new();
+        for (key, pile) in l.piles.iter_keyed() {
+            if let Some(r) = l.ledges.iter().find(|r| r.key == key) {
+                out.push((key, *r, pile.heights().to_vec()));
+            }
+        }
+        out.sort_by_key(|(k, ..)| *k);
+        out.into_iter().map(|(_, r, h)| (r, h)).collect()
+    }
+
+    /// How many times `wake` ran the layer again.
+    pub fn woken(window: WindowId, cx: &App) -> Option<u64> {
+        Some(layer(window, cx)?.read(cx).woken)
     }
 
     /// The pause the last pass found.
@@ -358,4 +457,123 @@ mod probes {
 }
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-pub use probes::{capacities, flake_target, frames, heights, paused, pieces, seed};
+pub use probes::{capacities, flake_target, frames, heights, paused, pieces, piles, seed, woken};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::effects::sim::{LedgeGeom, Outline, Pile};
+
+    fn one_flake_in_the_middle() -> (Pile, f32) {
+        let g = LedgeGeom {
+            x: 50.0,
+            top: 100.0,
+            w: 100.0,
+            max: 8.0,
+            room: 100.0,
+            outline: Outline::Rounded(8.0),
+        };
+        let mut pile = Pile::new(g);
+        let mut rng = EffectsRng::new(3);
+        let x = 100.0;
+        let mut landed = false;
+        for _ in 0..8 {
+            landed |= pile.land(x, 99.0, 101.0, 1.2, &mut rng)
+                == crate::screens::effects::sim::Landing::Settled;
+        }
+        assert!(landed, "a flake landed");
+        (pile, x)
+    }
+
+    /// From the x-extent where the polygon has area (its top above its lower edge).
+    fn painted_span(points: &[(f32, f32)], n: usize) -> Option<(f32, f32)> {
+        let cols = (0..n).filter(|c| points[c + 1].1 < points[2 * n + 1 - c].1 - 1e-3);
+        let (lo, hi) = cols.fold((f32::MAX, f32::MIN), |(lo, hi), c| {
+            (lo.min(points[c + 1].0), hi.max(points[c + 1].0))
+        });
+        (lo <= hi).then_some((lo, hi))
+    }
+
+    /// One landed flake paints, fill and glow, around its own columns and nowhere near the ledge's ends or the rest of it.
+    #[test]
+    fn nothing_is_painted_over_columns_with_no_snow() {
+        let (pile, x) = one_flake_in_the_middle();
+        let (mut out, mut thick, mut glow) = (Vec::new(), Vec::new(), Vec::new());
+        assert!(pile.outline_thick(&mut out, &mut thick));
+        let n = thick.len();
+        // The fill.
+        let (lo, hi) = painted_span(&out, n).expect("the snow is drawn");
+        // Four columns each side (landing spreads over 2, smoothing over 2 more), 2 px each.
+        assert!(lo >= x - 10.0 && hi <= x + 10.0, "fill {lo}..{hi}");
+        // The glow of each ring: the same span plus its own offset.
+        for (grow, _) in GLOW_RINGS {
+            glow_points(&out, &thick, grow, &mut glow);
+            let (lo, hi) = painted_span(&glow, n).expect("the glow is drawn");
+            assert!(
+                lo >= x - 10.0 - grow && hi <= x + 10.0 + grow,
+                "glow {lo}..{hi}"
+            );
+            assert!(lo > 50.0 + 20.0 && hi < 150.0 - 20.0, "far from the ends");
+        }
+        // The ends hang below the ledge only against snow, and the empty stretch is a closed line: no vertex moved.
+        assert_eq!(out[0].1, 100.0 + pile.dip(0));
+        for c in 0..n {
+            if thick[c] == 0.0 {
+                assert_eq!(
+                    out[c + 1].1,
+                    out[2 * n + 1 - c].1,
+                    "column {c} closes on itself"
+                );
+            }
+        }
+    }
+
+    /// A thin even pile gets almost no glow; a full one all of it.
+    #[test]
+    fn the_glow_follows_the_thickness() {
+        let pts = [
+            (0.0, 10.0),
+            (1.0, 9.9),
+            (2.0, 9.9),
+            (2.0, 10.0),
+            (2.0, 10.1),
+            (1.0, 10.1),
+            (0.0, 10.1),
+        ];
+        let _ = pts;
+        let mut pile = Pile::new(LedgeGeom {
+            x: 0.0,
+            top: 10.0,
+            w: 40.0,
+            max: 8.0,
+            room: 100.0,
+            outline: Outline::Rounded(0.0),
+        });
+        pile.fill_still();
+        let (mut out, mut thick, mut glow) = (Vec::new(), Vec::new(), Vec::new());
+        pile.outline_thick(&mut out, &mut thick);
+        let n = thick.len();
+        glow_points(&out, &thick, 3.0, &mut glow);
+        let moved = (0..n)
+            .map(|c| (glow[c + 1].1 - out[c + 1].1).abs())
+            .fold(0.0, f32::max);
+        // still piles are 40 % of 8: 3.2 px at the middle, so the glow is 0.8 of its offset there
+        assert!((moved - 3.0 * (3.2 / GLOW_FULL_H)).abs() < 0.2, "{moved}");
+    }
+
+    /// A thin pile is the reference's lower part of the gradient (the edge colour), a full one starts white.
+    #[test]
+    fn the_fill_follows_the_reference_gradient() {
+        let (top, edge) = fill_stops(8.0, 8.0);
+        assert!(
+            (Rgba::from(top).r - 1.0).abs() < 1e-3,
+            "a full pile starts white"
+        );
+        let (thin, e2) = fill_stops(1.0, 8.0);
+        assert_eq!(edge, e2);
+        assert!(
+            Rgba::from(thin).r < 0.9,
+            "a thin pile is mostly the edge colour"
+        );
+    }
+}

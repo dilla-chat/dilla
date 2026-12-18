@@ -235,6 +235,8 @@ pub struct AppView {
     _activation: Subscription,
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
     _focus_lost: Subscription,
+    /// The window hidden, minimised or shown again: the seasonal layer looks again.
+    _visibility: Subscription,
     _subscriptions: Vec<Subscription>,
     /// The window's video layer (smooth video fix round 2): the call's pictures, drawn over the shell, which this view draws
     /// cached, so a frame redraws the pictures alone ([`crate::screens::voice::layer`]).
@@ -300,6 +302,11 @@ impl AppView {
                 }
                 crate::screens::effects::wake(w, cx);
             }),
+            _visibility: {
+                let w = crate::screens::voice::wid(window);
+                window
+                    .observe_window_visibility(move |_, _, cx| crate::screens::effects::wake(w, cx))
+            },
             _subscriptions: Vec::new(),
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
@@ -317,7 +324,7 @@ impl AppView {
         if this.launch.shipping {
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
-            this.poll_presence(cx);
+            this.poll_presence(crate::screens::voice::wid(window), cx);
         }
         #[cfg(feature = "automation")]
         if let Some(fixture) = this.launch.fixture.clone() {
@@ -1746,7 +1753,7 @@ impl AppView {
     /// anywhere and not only in this window, or while they are in a call. Every 30 s the OS is asked off the UI thread
     /// ([`crate::native::idle::system_idle`], at most 1 s), and [`crate::native::idle::should_report`] decides; so the
     /// poll reports at most once per 30 s. The window's own input path above stays as it is.
-    fn poll_presence(&mut self, cx: &mut Context<Self>) {
+    fn poll_presence(&mut self, window: gpui::WindowId, cx: &mut Context<Self>) {
         self._presence_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1756,13 +1763,27 @@ impl AppView {
                     .background_spawn(async { crate::native::idle::system_idle() })
                     .await;
                 if this
-                    .update(cx, |this, cx| this.report_presence(idle, cx))
+                    .update(cx, |this, cx| {
+                        // The seasonal layer looks again (a pause that may be over), as it does on input.
+                        crate::screens::effects::wake(window, cx);
+                        this.report_presence(idle, cx)
+                    })
                     .is_err()
                 {
                     return;
                 }
             }
         }));
+    }
+
+    /// Tests: the presence poll runs in this window as it does in a shipping one.
+    #[cfg(feature = "test-hooks")]
+    pub fn start_presence_poll_for_tests(
+        &mut self,
+        window: gpui::WindowId,
+        cx: &mut Context<Self>,
+    ) {
+        self.poll_presence(window, cx);
     }
 
     /// One presence poll: reports activity when the OS saw recent input, the account is in a call, or (the OS cannot

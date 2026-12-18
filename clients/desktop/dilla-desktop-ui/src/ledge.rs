@@ -110,7 +110,9 @@ impl Store {
     fn drop_owner(&mut self, owner: EntityId) {
         self.ledges.retain(|(o, _)| *o != owner);
         self.occluders.retain(|o| o.owner != owner);
-        self.keys = self.ledges.iter().map(|(_, l)| l.key).collect();
+        // In place: this runs at every draw of every owner, and a new set each time would allocate each time.
+        self.keys.clear();
+        self.keys.extend(self.ledges.iter().map(|(_, l)| l.key));
     }
 }
 
@@ -129,6 +131,23 @@ fn store(window: WindowId, cx: &mut App) -> Option<&mut Store> {
 fn is_open(window: WindowId, cx: &App) -> bool {
     cx.try_global::<Registry>()
         .is_some_and(|r| r.0.contains_key(&window))
+}
+
+/// Whether `window` has a store open (tests).
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn opened(window: WindowId, cx: &App) -> bool {
+    is_open(window, cx)
+}
+
+/// The capacities of the store's ledge list, occluder list and key set (tests: they must not change from frame to frame).
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 3]> {
+    let s = cx.try_global::<Registry>()?.0.get(&window)?;
+    Some([
+        s.ledges.capacity(),
+        s.occluders.capacity(),
+        s.keys.capacity(),
+    ])
 }
 
 /// `window` collects ledges from now on.

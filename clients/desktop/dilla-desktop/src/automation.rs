@@ -1192,6 +1192,14 @@ impl Session {
     /// The window's accessibility tree, as a screen reader would get it (Package 11): accessibility is switched on the
     /// first time (as an assistive technology connecting does), then a frame is drawn and its tree serialized by
     /// [`a11y_json`].
+    /// Whether the window has a seasonal effects layer.
+    fn effects_layer(&mut self) -> bool {
+        self.frame();
+        let window = self.window().window_id();
+        self.cx
+            .update(|cx| crate::screens::effects::layer::pieces(window, cx).is_some())
+    }
+
     fn a11y(&mut self) -> String {
         let window = self.window();
         let _ = self
@@ -1763,6 +1771,13 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
             json if json.is_empty() => "none".to_owned(),
             json => format!("ok {json}"),
         },
+        (Some("effects"), None, None) => {
+            if session.effects_layer() {
+                "ok on".to_owned()
+            } else {
+                "ok off".to_owned()
+            }
+        }
         (Some("fixture"), None, None) => match &session.fixture {
             Some(line) => format!("ok {line}"),
             None => "none".to_owned(),

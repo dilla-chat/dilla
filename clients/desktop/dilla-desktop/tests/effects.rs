@@ -423,6 +423,13 @@ fn frames(vcx: &mut VisualTestContext, ms: u64, n: usize) {
     }
 }
 
+/// How many frame callbacks are waiting (this runs them): 0 means nothing asked for a frame.
+fn pending(vcx: &mut VisualTestContext) -> usize {
+    let n = vcx.update(|window, cx| window.simulate_next_frame(cx));
+    vcx.run_until_parked();
+    n
+}
+
 fn count(vcx: &mut VisualTestContext, id: WindowId) -> Option<u64> {
     vcx.update(|_, cx| layer::frames(id, cx))
 }
@@ -470,6 +477,10 @@ fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
         0,
         "no store was opened"
     );
+    assert!(
+        !vcx.update(|_, cx| ledge::opened(id, cx)),
+        "no store is open"
+    );
 }
 
 #[gpui::test]
@@ -477,6 +488,11 @@ fn reduced_motion_draws_still_piles_and_requests_no_frames(cx: &mut TestAppConte
     let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
     let first = count(vcx, id).expect("the layer exists");
     assert_eq!(first, 0, "still piles are drawn without a running frame");
+    assert_eq!(
+        pending(vcx),
+        0,
+        "no frame is requested after the first draw"
+    );
     frames(vcx, 16, 10);
     assert_eq!(count(vcx, id), Some(first), "no frame after the first draw");
     assert_eq!(
@@ -501,30 +517,52 @@ fn reduced_motion_draws_still_piles_and_requests_no_frames(cx: &mut TestAppConte
     );
 }
 
-/// The layer has no hitbox: a click goes to the control under the snow, whatever the layer draws there.
+/// The layer has no hitbox: a click inside a pile's outline goes to the control under it, as with the layer off.
 #[gpui::test]
 fn a_click_under_a_flake_and_a_pile_presses_the_button(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
-    frames(vcx, 16, 400);
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 1500);
     assert!(
-        heights(vcx, id)
-            .iter()
-            .any(|(_, h)| h.iter().any(|v| *v > 1.0)),
-        "snow has settled on a ledge"
+        vcx.update(|_, cx| layer::pieces(id, cx))
+            .is_some_and(|n| n > 0),
+        "flakes fall"
     );
-    let b = vcx.debug_bounds("composer-box").expect("the composer");
+    // The composer's pile: the point is in its fullest column, in the text field under the pile (the pile's own outline
+    // lies in the box's padding, which takes no click). The layer's canvas covers the whole window, so it is under it.
+    let piles = vcx.update(|_, cx| layer::piles(id, cx));
+    let (rect, h) = piles
+        .iter()
+        .find(|(r, h)| r.kind == LedgeKind::Composer && h.iter().any(|v| *v > 0.3))
+        .expect("snow has settled on the composer");
+    let col_w = f32::from(rect.bounds.size.width) / h.len() as f32;
+    // The text field is inside the box's icons: the fullest column of its middle part.
+    let width = f32::from(rect.bounds.size.width);
+    let best = (0..h.len())
+        .filter(|c| {
+            let x = (*c as f32 + 0.5) * col_w;
+            x > 80.0 && x < width - 200.0
+        })
+        .max_by(|a, b| h[*a].total_cmp(&h[*b]))
+        .expect("columns");
     let at = gpui::point(
-        b.origin.x + b.size.width / 2.0,
-        b.origin.y + b.size.height / 2.0,
+        rect.bounds.origin.x + px((best as f32 + 0.5) * col_w),
+        rect.bounds.origin.y + px(20.0),
     );
     vcx.update(|window, cx| window.blur(cx));
+    vcx.simulate_mouse_move(at, None, gpui::Modifiers::default());
     vcx.simulate_click(at, gpui::Modifiers::default());
     vcx.run_until_parked();
-    let focused = vcx.update(|window, cx| window.focused(cx).is_some());
-    assert!(focused, "the composer took the click with the layer on");
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    let in_composer = vcx.update(|window, cx| {
+        let composer = shell.read(cx).composer_focus(cx);
+        composer.contains_focused(window, cx)
+    });
+    assert!(
+        in_composer,
+        "the click went through the pile to the composer"
+    );
 }
 
-/// The Tab walk is the same with the layer on and off: it owns no focus handle.
 #[gpui::test]
 fn effects_never_take_focus(cx: &mut TestAppContext) {
     let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
@@ -576,12 +614,13 @@ fn own_tile(vcx: &mut VisualTestContext, id: WindowId, screen: bool) -> voice::T
 fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
     // Inactive for 30 s.
     {
-        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), false);
+        let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), false);
         frames(vcx, 1000, 29);
         assert_eq!(paused(vcx, id), None, "29 s is not 30");
         frames(vcx, 1000, 2);
         assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
         let (n, h) = (count(vcx, id), heights(vcx, id));
+        assert_eq!(pending(vcx), 0, "nothing asks for a frame");
         frames(vcx, 16, 5);
         assert_eq!(count(vcx, id), n, "frames stopped");
         vcx.update(|window, _| window.activate_window());
@@ -593,12 +632,13 @@ fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
     }
     // Low power.
     {
-        let (_, vcx, id) = snow(cx, "voice/stage", dec(24), true);
+        let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
         frames(vcx, 16, 5);
         vcx.update(|_, cx| effects::set_low_power(true, cx));
         frames(vcx, 16, 1);
         assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
         let (n, h) = (count(vcx, id), heights(vcx, id));
+        assert_eq!(pending(vcx), 0, "nothing asks for a frame");
         frames(vcx, 16, 5);
         assert_eq!(count(vcx, id), n);
         vcx.update(|_, cx| {
@@ -675,6 +715,105 @@ fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
 }
 
+/// A long gap (a hidden window, a stall) restarts the measuring: it is not three slow frames.
+#[gpui::test]
+fn a_long_gap_is_not_a_slow_frame(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 400, 6);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
+}
+
+/// Fixed at 7e: the layer appears mid-session (midnight, or the gate set with no refresh): the cached parts of the
+/// window draw again, so their ledges are in the store.
+#[gpui::test]
+fn a_layer_that_appears_mid_session_finds_the_cached_parts_ledges(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
+    vcx.run_until_parked();
+    assert_eq!(count(vcx, id), None);
+    vcx.update(|_, cx| {
+        cx.set_global(dec(24));
+        cx.notify(app.entity_id());
+    });
+    vcx.run_until_parked();
+    frames(vcx, 16, 2);
+    vcx.run_until_parked();
+    let kinds = kinds(&visible(vcx, id));
+    assert!(
+        kinds.contains(&LedgeKind::Composer),
+        "the composer's ledge is held: {kinds:?}"
+    );
+}
+
+#[gpui::test]
+fn a_paused_layer_wakes_from_the_presence_poll(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 3);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 1);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    let n = count(vcx, id);
+    vcx.update(|_, cx| {
+        app.update(cx, |a, cx| a.start_presence_poll_for_tests(id, cx));
+        effects::set_low_power(false, cx);
+    });
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    vcx.run_until_parked();
+    assert!(count(vcx, id) > n, "the poll woke the layer");
+    assert_eq!(paused(vcx, id), None);
+}
+
+#[gpui::test]
+fn a_pointer_move_does_not_wake_a_layer_whose_pause_holds(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 3);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 1);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    vcx.run_until_parked();
+    let before = count(vcx, id);
+    let woken = vcx.update(|_, cx| layer::woken(id, cx));
+    for i in 0..20 {
+        vcx.simulate_mouse_move(
+            gpui::point(px(100.0 + i as f32), px(200.0)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        vcx.run_until_parked();
+    }
+    assert_eq!(count(vcx, id), before);
+    assert_eq!(pending(vcx), 0, "no frame was asked for");
+    assert_eq!(
+        vcx.update(|_, cx| layer::woken(id, cx)),
+        woken,
+        "no move woke the layer"
+    );
+}
+
+/// Moving but paused: no snow appears from nothing.
+#[gpui::test]
+fn a_window_that_starts_paused_has_empty_piles(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| effects::set_low_power(true, cx));
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    let piles = heights(vcx, id);
+    assert!(!piles.is_empty(), "there are ledges");
+    assert!(piles.iter().all(|(_, h)| h.iter().all(|v| *v == 0.0)));
+}
+
+#[gpui::test]
+fn closing_the_window_closes_the_store_and_forgets_the_layer(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    assert!(vcx.update(|_, cx| ledge::opened(id, cx)));
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 1);
+    vcx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| ledge::held(id, cx)), 0);
+    assert!(!cx.update(|cx| ledge::opened(id, cx)));
+    assert_eq!(cx.update(|cx| effects::layers_len(cx)), 0);
+}
+
 #[gpui::test]
 fn the_call_overlay_window_has_no_layer(cx: &mut TestAppContext) {
     use dilla_client::prefs::OverlayCorner;
@@ -697,8 +836,10 @@ fn a_quiet_window_allocates_nothing_per_frame(cx: &mut TestAppContext) {
     let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
     frames(vcx, 16, 40);
     let before = vcx.update(|_, cx| layer::capacities(id, cx));
+    let store = vcx.update(|_, cx| ledge::capacities(id, cx));
     frames(vcx, 16, 300);
     assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
+    assert_eq!(vcx.update(|_, cx| ledge::capacities(id, cx)), store);
     assert_eq!(
         before.map(|c| c[0]),
         Some(900),
@@ -750,8 +891,8 @@ fn the_test_overrides_are_cfg_gated() {
     let gate_line = layer_src[..at]
         .lines()
         .rev()
-        .find(|l| l.contains("#[cfg("))
-        .expect("a cfg");
+        .nth(1)
+        .expect("a line above the use");
     assert!(
         gate_line.contains("test-hooks") && gate_line.contains("automation"),
         "{gate_line}"
