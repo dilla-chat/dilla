@@ -708,8 +708,9 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
         );
     }
 
-    // The same, every 3 px along the bar, on a frame that reuses the cached shell's paint (the bar's drag area used to
-    // vanish then, and Windows hit-tested the whole bar as client area).
+    // The same, every 3 px along the bar. First as the pointer finds it (a hover change redraws the shell fresh), then
+    // with only the caching parent notified after every move, so each probe reads a frame that reuses the cached shell's
+    // paint (the bar's drag area used to vanish then, and Windows hit-tested the whole bar as client area).
     let width = f32::from(vcx.update(|window, _| window.viewport_size().width));
     let buttons = |n: f32| {
         (
@@ -726,12 +727,12 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
     if !cfg!(target_os = "macos") {
         spans.extend([buttons(0.0), buttons(1.0), buttons(2.0)]);
     }
-    let sweep = |vcx: &mut VisualTestContext, when: &str| {
+    let sweep = |vcx: &mut VisualTestContext, when: &str, reused: bool| {
         let mut x = 1.0;
         while x < width {
-            // A point within 1 px of a control's edge may round either way.
+            // A point within 1.5 px of a control's edge may round either way (the gaps between buttons are 8 px).
             let near =
-                |a: f32, b: f32| (x > a - 4.0 && x < a + 4.0) || (x > b - 4.0 && x < b + 4.0);
+                |a: f32, b: f32| (x > a - 1.5 && x < a + 1.5) || (x > b - 1.5 && x < b + 1.5);
             let inside = spans.iter().any(|(a, b)| x >= *a && x <= *b);
             if !spans.iter().any(|(a, b)| near(*a, *b)) {
                 let want = if inside {
@@ -739,19 +740,20 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
                 } else {
                     Some(WindowControlArea::Drag)
                 };
-                assert_eq!(
-                    control_area_at(vcx, point(px(x), mid)),
-                    want,
-                    "{when}: at x = {x}"
-                );
+                vcx.simulate_mouse_move(point(px(x), mid), None, gpui::Modifiers::none());
+                if reused {
+                    // Only the parent is notified: the shell's paint is reused (the hover the move caused is not drawn
+                    // fresh, whatever it notified).
+                    vcx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+                    vcx.run_until_parked();
+                }
+                assert_eq!(vcx.hit_test_window_control(), want, "{when}: at x = {x}");
             }
             x += 3.0;
         }
     };
-    sweep(vcx, "after a full frame");
-    vcx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
-    vcx.run_until_parked();
-    sweep(vcx, "after a frame that reuses the cached shell");
+    sweep(vcx, "after a full frame", false);
+    sweep(vcx, "after a frame that reuses the cached shell", true);
 
     // The compact window's drag strip along the top, short of the close button in the corner (22 wide, 6 in).
     let mut launch = dilla_desktop::Launch::empty();
