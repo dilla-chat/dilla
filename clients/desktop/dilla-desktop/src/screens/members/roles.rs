@@ -427,6 +427,9 @@ pub struct RolesUi {
     saving: bool,
     /// Permission bits saved and not yet in the state's role (its event is on its way): a later patch is made on top.
     applied: Vec<Applied>,
+    /// The permission save on its way, and whether the state has shown its bit since it went: an ack for a bit the
+    /// state already showed (and someone may have flipped since) lays nothing over the state.
+    in_flight: Option<(Applied, bool)>,
     /// The line a failed move put up: a move that lands takes this one away, never another alert.
     move_line: Option<String>,
     /// A move is on its way: another press waits for it.
@@ -463,10 +466,33 @@ fn prune(applied: &mut Vec<Applied>, state: &AppState) {
     });
 }
 
+/// Whether `state` shows `entry`'s bit.
+fn shows(state: &AppState, (community, role, key, on): &Applied) -> bool {
+    state
+        .roles
+        .roles_of(*community)
+        .iter()
+        .find(|r| r.id == *role)
+        .is_some_and(|r| (r.allow & key.bit() != 0) == *on)
+}
+
+impl RolesUi {
+    /// A state seen: the saved bits it shows (or whose role it lost) are forgotten, and a save on its way notes that the
+    /// state showed its bit.
+    fn follow(&mut self, state: &AppState) {
+        prune(&mut self.applied, state);
+        if let Some((entry, seen)) = self.in_flight.as_mut()
+            && shows(state, entry)
+        {
+            *seen = true;
+        }
+    }
+}
+
 /// A new state: every window forgets the saved bits it shows and the roles it lost (an outside change after them is
 /// never undone by a later save).
 pub fn follow_state(state: &AppState, cx: &mut App) {
-    crate::per_window::each_mut::<RolesUi>(cx, |_, r| prune(&mut r.applied, state));
+    crate::per_window::each_mut::<RolesUi>(cx, |_, r| r.follow(state));
 }
 
 /// Tests (feature `test-hooks`): how many saved bits window `w` still lays over the state.
@@ -670,7 +696,7 @@ fn allow_now(
         .find(|r| r.id == role)?
         .allow;
     let r = roles_ui(w, cx);
-    prune(&mut r.applied, state);
+    r.follow(state);
     for (_, id, k, on) in &r.applied {
         if *id == role {
             allow = if *on {
@@ -729,7 +755,12 @@ fn pump(w: WindowId, cx: &mut App) {
             }
         }
     };
-    roles_ui(w, cx).saving = true;
+    let r = roles_ui(w, cx);
+    r.saving = true;
+    r.in_flight = match &next.what {
+        Change::Perm { key, on } => Some(((community, role, *key, *on), false)),
+        Change::Patch(_) => None,
+    };
     let finish = move |answer: Result<(), ApiError>, cx: &mut App| finish_save(w, next, answer, cx);
     #[cfg(feature = "test-hooks")]
     if testing {
@@ -765,14 +796,22 @@ fn finish_save(w: WindowId, done: Save, answer: Result<(), ApiError>, cx: &mut A
         (Err(_), Some(ctx)) => allow_now(w, &ctx.state, done.community, done.role, cx),
         _ => None,
     };
+    let state = ui(w, cx).ctx.as_ref().map(|c| c.state.clone());
     let r = roles_ui(w, cx);
     r.saving = false;
+    // The state showed this bit while it was on its way: it is the state's now (and may have been flipped since).
+    let seen = r.in_flight.take().is_some_and(|(_, seen)| seen);
     let more = !r.queue.is_empty();
     match (answer, &done.what) {
         (Ok(()), Change::Perm { key, on }) => {
             let (community, role, key, on) = (done.community, done.role, *key, *on);
             r.applied.retain(|(_, id, k, _)| *id != role || *k != key);
-            r.applied.push((community, role, key, on));
+            if !seen {
+                r.applied.push((community, role, key, on));
+            }
+            if let Some(state) = &state {
+                prune(&mut r.applied, state);
+            }
             settings_status::mark_saved(w, row_key(&role, key), cx);
         }
         (Ok(()), Change::Patch(_)) => r.status = None,
@@ -1047,7 +1086,7 @@ pub fn section(
 ) -> AnyElement {
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
-    prune(&mut roles_ui(w, cx).applied, &state);
+    roles_ui(w, cx).follow(&state);
     take_name_asks(w, cx);
     let chosen = ui(w, cx).role;
     let awaiting = roles_ui(w, cx).awaiting;

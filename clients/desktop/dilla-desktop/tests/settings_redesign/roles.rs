@@ -704,23 +704,50 @@ fn a_later_save_never_undoes_an_outside_change(cx: &mut TestAppContext) {
     );
 }
 
-/// (b) Send on, then off, both saved; the state jumps straight to off: nothing of the on is left to send.
+/// (b) Send on, then off, both acked back to back with no draw between: the off replaces the on, so nothing is left
+/// to lay over the state (without the replace the on would stay and be sent with the next save).
 #[gpui::test]
 fn on_then_off_leaves_nothing_behind(cx: &mut TestAppContext) {
-    let (view, vcx) = open(cx);
+    let (_view, vcx) = open(cx);
     let calls = recording(vcx);
     let pin = PermKey::Pin.bit();
     click_node(vcx, "Switch", t("perm.send"));
-    answer(vcx, None);
     click_node(vcx, "Switch", t("perm.send"));
-    answer(vcx, None);
+    assert_eq!(calls.borrow().len(), 1, "the off waits for the on");
+    let w = window_of(vcx);
+    vcx.update(|_, cx| {
+        assert!(roles::answer_save_for_tests(w, None, cx));
+        assert_eq!(roles::applied_for_tests(w, cx), 1, "the on, not yet shown");
+        assert!(roles::answer_save_for_tests(w, None, cx));
+        assert_eq!(roles::applied_for_tests(w, cx), 0, "the off replaced it");
+    });
+    assert_eq!(calls.borrow()[1], format!("save {} allow=0", hexed(&CREW)));
+    redraw(vcx);
+    click_node(vcx, "Switch", t("perm.pin"));
+    redraw(vcx);
     assert_eq!(
-        applied(vcx),
-        0,
-        "the off replaces the on, and the state already shows off"
+        calls.borrow().last().cloned(),
+        Some(format!("save {} allow={pin}", hexed(&CREW)))
     );
-    view.update(vcx, |v, cx| v.set_state(crew_at(Some(0)), cx));
-    assert_eq!(applied(vcx), 0);
+}
+
+/// The state shows Send while its save is on its way, someone turns it off, then the ack lands: the ack lays nothing
+/// over the state, so a later Pin never sends Send on again.
+#[gpui::test]
+fn an_ack_after_an_outside_flip_lays_nothing_over_the_state(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx);
+    let calls = recording(vcx);
+    let (send, pin) = (PermKey::Send.bit(), PermKey::Pin.bit());
+    click_node(vcx, "Switch", t("perm.send"));
+    view.update(vcx, |v, cx| {
+        v.set_state(crew_at(Some(send)), cx);
+        v.set_state(crew_at(Some(0)), cx);
+    });
+    let w = window_of(vcx);
+    vcx.update(|_, cx| {
+        assert!(roles::answer_save_for_tests(w, None, cx));
+        assert_eq!(roles::applied_for_tests(w, cx), 0);
+    });
     redraw(vcx);
     click_node(vcx, "Switch", t("perm.pin"));
     redraw(vcx);
