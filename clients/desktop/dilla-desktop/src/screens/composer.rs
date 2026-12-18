@@ -1662,7 +1662,8 @@ impl Render for Composer {
             .child(leading)
             .child(row)
             .child(foot)
-            // Seasonal effects: the box's top edge is a ledge (flat under a reply bar, which sits on top of it).
+            // Seasonal effects: the box's top edge is a ledge. A reply bar above it squares the box's top corners
+            // (`rounded_t_none` above), so the ledge is square then, as drawn (the plan's `LG` is the bar-less box).
             .child(dilla_desktop_ui::ledge::ledge(
                 dilla_desktop_ui::ledge::LedgeKind::Composer,
                 dilla_desktop_ui::ledge::LedgeShape::Rounded(if reply_bar.is_some() {

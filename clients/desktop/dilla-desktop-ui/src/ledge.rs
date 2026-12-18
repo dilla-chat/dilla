@@ -9,8 +9,16 @@
 //! entry belongs to the view that was current at its prepaint ([`gpui::Window::current_view`]), stays until that view
 //! draws again ([`begin`], which drops what the owner left and lets this draw leave it anew), or until the owner is
 //! released (dropped at the next [`visible`]) or the screen changes ([`clear`], [`forget`]).
+//!
+//! Both elements are `absolute().inset_0()`: taffy resolves that against the host's padding box (inside its border), so
+//! a ledge's top edge is the host's own padding and content never move it. A host's border (1px at most) is outside it:
+//! the edge is that much below the visible top, which [`EDGE_STRIP`] allows for when an occluder is tested.
+//!
+//! Layers compare as plain numbers: an occluder covers a ledge of a lower layer. gpui paints a deferred draw nested in
+//! another above it whatever its priority, so a component drawn that way (a popover in a dialog) must pass a layer
+//! above its parent's for the numbers to say what the screen shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use gpui::{
@@ -22,7 +30,7 @@ use gpui::{
 pub const MIN_WIDTH: f32 = 20.0;
 
 /// How far either side of a ledge's top edge an occluder must reach to cover it.
-const EDGE_STRIP: f32 = 1.0;
+const EDGE_STRIP: f32 = 2.0;
 
 /// What a ledge is (spec §5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +100,18 @@ struct Store {
     owners: HashMap<EntityId, AnyWeakEntity>,
     ledges: Vec<(EntityId, LedgeRect)>,
     occluders: Vec<Occluder>,
+    /// The keys of `ledges`, for the collision check.
+    keys: HashSet<u64>,
     viewport: Bounds<Pixels>,
+}
+
+impl Store {
+    /// Drops `owner`'s ledges and occluders.
+    fn drop_owner(&mut self, owner: EntityId) {
+        self.ledges.retain(|(o, _)| *o != owner);
+        self.occluders.retain(|o| o.owner != owner);
+        self.keys = self.ledges.iter().map(|(_, l)| l.key).collect();
+    }
 }
 
 #[derive(Default)]
@@ -134,8 +153,7 @@ pub fn begin<V: 'static>(window: &Window, cx: &mut Context<V>) {
     let owner = cx.entity_id();
     let weak: AnyWeakEntity = cx.weak_entity().into();
     if let Some(s) = store(id, cx) {
-        s.ledges.retain(|(o, _)| *o != owner);
-        s.occluders.retain(|o| o.owner != owner);
+        s.drop_owner(owner);
         s.owners.insert(owner, weak);
     }
 }
@@ -143,8 +161,7 @@ pub fn begin<V: 'static>(window: &Window, cx: &mut Context<V>) {
 /// The view `owner` draws nothing of this (its panel is not drawn now): its ledges and occluders are gone.
 pub fn forget(window: WindowId, owner: EntityId, cx: &mut App) {
     if let Some(s) = store(window, cx) {
-        s.ledges.retain(|(o, _)| *o != owner);
-        s.occluders.retain(|o| o.owner != owner);
+        s.drop_owner(owner);
         s.owners.remove(&owner);
     }
 }
@@ -155,6 +172,7 @@ pub fn clear(window: WindowId, cx: &mut App) {
         s.owners.clear();
         s.ledges.clear();
         s.occluders.clear();
+        s.keys.clear();
     }
 }
 
@@ -216,7 +234,7 @@ pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> 
                 };
                 window.with_global_id("ledge".into(), |gid, _| {
                     let mut key = key_of(owner, gid, kind);
-                    while s.ledges.iter().any(|(_, l)| l.key == key) {
+                    while !s.keys.insert(key) {
                         key = key.wrapping_add(1);
                     }
                     s.ledges.push((
@@ -237,7 +255,7 @@ pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> 
         |_, (), _, _| {},
     )
     .absolute()
-    .size_full()
+    .inset_0()
 }
 
 /// Something drawn over the window at deferred priority `layer`: ledges of a lower layer under its box hold nothing.
@@ -255,7 +273,7 @@ pub fn occluder(layer: usize) -> impl IntoElement {
         |_, (), _, _| {},
     )
     .absolute()
-    .size_full()
+    .inset_0()
 }
 
 /// The ledges that may hold snow now: the top edge is inside its clip and the window, the box is at least
@@ -272,8 +290,7 @@ pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
         .collect();
     for id in dead {
         s.owners.remove(&id);
-        s.ledges.retain(|(o, _)| *o != id);
-        s.occluders.retain(|o| o.owner != id);
+        s.drop_owner(id);
     }
     let viewport = s.viewport;
     for (_, l) in &s.ledges {

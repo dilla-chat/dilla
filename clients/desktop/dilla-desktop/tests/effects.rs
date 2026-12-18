@@ -266,30 +266,101 @@ fn hiding_the_members_aside_drops_its_ledges(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_screen_change_clears_the_ledges(cx: &mut TestAppContext) {
+fn a_screen_change_clears_the_ledges_and_the_shell_brings_them_back(cx: &mut TestAppContext) {
     let (app, vcx, id) = app(cx, "members/pane");
-    assert!(vcx.update(|_, cx| ledge::held(id, cx)) > 0);
-    let route = dilla_desktop::router::Route::Settings(None);
+    let avatars = |vcx: &mut VisualTestContext| {
+        visible(vcx, id)
+            .iter()
+            .filter(|r| matches!(r.kind, LedgeKind::MemberAvatar | LedgeKind::MessageAvatar))
+            .count()
+    };
+    let before = avatars(vcx);
+    assert!(before > 0, "the shell has avatar ledges");
     let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
     vcx.update(|_, cx| {
         shell.update(cx, |_, cx| {
-            cx.emit(dilla_desktop::screens::shell::OpenSettings(route))
+            cx.emit(dilla_desktop::screens::shell::OpenSettings(
+                dilla_desktop::router::Route::Settings(None),
+            ))
         })
     });
     vcx.run_until_parked();
     vcx.update(|window, _| window.refresh());
     vcx.run_until_parked();
-    assert_ne!(
-        vcx.update(|_, cx| app.read(cx).screen_name()),
-        "shell",
-        "the settings are the screen"
-    );
-    let rects = visible(vcx, id);
-    assert!(
-        rects
+    assert_ne!(vcx.update(|_, cx| app.read(cx).screen_name()), "shell");
+    assert_eq!(avatars(vcx), 0, "the shell's ledges went with its screen");
+    // Back to the shell: the same ledges are drawn again, and nothing panics.
+    let host = vcx
+        .update(|_, cx| app.read(cx).settings_host())
+        .expect("the settings host")
+        .0;
+    vcx.update(|_, cx| {
+        host.update(cx, |h, cx| {
+            h.request(dilla_desktop::screens::settings_host::Dest::Close, cx)
+        })
+    });
+    vcx.run_until_parked();
+    redraw(vcx, &app);
+    assert_eq!(vcx.update(|_, cx| app.read(cx).screen_name()), "shell");
+    assert_eq!(avatars(vcx), before, "the shell's ledges are back");
+}
+
+/// The composer is a view of its own that the shell leaves out of the voice stage: its ledge must not stay.
+#[gpui::test]
+fn a_composer_that_is_not_drawn_holds_no_ledge(cx: &mut TestAppContext) {
+    let (app, vcx, id) = app(cx, "voice/stage");
+    let composers = |vcx: &mut VisualTestContext| {
+        visible(vcx, id)
             .iter()
-            .all(|r| r.kind != LedgeKind::MemberAvatar && r.kind != LedgeKind::MessageAvatar),
-        "the shell's ledges went with its screen: {:?}",
-        kinds(&rects)
+            .filter(|r| r.kind == LedgeKind::Composer)
+            .count()
+    };
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    let (text, voice_channel) = vcx.update(|_, cx| {
+        let s = shell.read(cx).slot_cx().state;
+        let text = s.channels.iter().find(|c| c.kind == 0).expect("text").id;
+        let voice = s.channels.iter().find(|c| c.kind == 1).expect("voice").id;
+        (text, voice)
+    });
+    vcx.update(|_, cx| shell.update(cx, |sh, cx| sh.select(text, cx)));
+    redraw(vcx, &app);
+    assert_eq!(composers(vcx), 1, "a text channel draws the composer");
+    vcx.update(|_, cx| shell.update(cx, |sh, cx| sh.select(voice_channel, cx)));
+    redraw(vcx, &app);
+    assert_eq!(composers(vcx), 0, "the voice stage draws none");
+}
+
+/// The ledge is the component's own top edge (its padding box: within the 1px border of the visible box).
+#[gpui::test]
+fn ledges_sit_on_the_components_top_edge(cx: &mut TestAppContext) {
+    let (_, vcx, id) = app(cx, "messages/link-preview");
+    let rects = visible(vcx, id);
+    let near = |a: gpui::Bounds<Pixels>, b: gpui::Bounds<Pixels>| {
+        (f32::from(a.origin.x) - f32::from(b.origin.x)).abs() <= 1.0
+            && (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 1.0
+            && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 2.0
+    };
+    let composer = rects
+        .iter()
+        .find(|r| r.kind == LedgeKind::Composer)
+        .expect("the composer");
+    let box_ = vcx.debug_bounds("composer-box").expect("the composer box");
+    assert!(
+        near(composer.bounds, box_),
+        "{:?} vs {box_:?}",
+        composer.bounds
+    );
+    let card = rects
+        .iter()
+        .find(|r| r.kind == LedgeKind::Embed)
+        .expect("the link card");
+    let found = (0..40).any(|k| {
+        let name: &'static str = format!("link-preview-m{k}-0").leak();
+        vcx.debug_bounds(name).is_some_and(|b| near(card.bounds, b))
+    });
+    assert!(
+        found,
+        "the link card's ledge matches its drawn box: {:?}",
+        card.bounds
     );
 }

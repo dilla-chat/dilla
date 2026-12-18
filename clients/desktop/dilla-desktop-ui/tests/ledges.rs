@@ -224,6 +224,7 @@ fn a_released_owner_drops_its_ledges(cx: &mut TestAppContext) {
     assert_eq!(vcx.update(|_, cx| ledge::held(id, cx)), 0);
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 #[should_panic(expected = "ledge::begin")]
 fn a_ledge_without_begin_panics_in_debug(cx: &mut TestAppContext) {
@@ -349,4 +350,113 @@ fn kinds_have_the_spec_heights() {
     for (kind, max) in heights {
         assert_eq!(kind.max(), max, "{kind:?}");
     }
+}
+
+/// A padded, bordered host: the ledge and the occluder fill its padding box (inside the 1px border), not its content
+/// box, so the padding does not move the edge.
+struct Padded;
+
+impl Render for Padded {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ledge::begin(window, cx);
+        div()
+            .size_full()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(50.0))
+                    .top(px(60.0))
+                    .w(px(200.0))
+                    .h(px(100.0))
+                    .p(px(10.0))
+                    .border_1()
+                    .child(ledge::ledge(
+                        LedgeKind::Embed,
+                        LedgeShape::Rounded(px(6.0)),
+                        px(40.0),
+                        0,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(400.0))
+                    .top(px(60.0))
+                    .w(px(200.0))
+                    .h(px(100.0))
+                    .child(ledge::ledge(
+                        LedgeKind::Embed,
+                        LedgeShape::Rounded(px(6.0)),
+                        px(40.0),
+                        0,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(400.0))
+                    .top(px(60.0))
+                    .w(px(200.0))
+                    .h(px(100.0))
+                    .p(px(10.0))
+                    .border_1()
+                    .child(ledge::occluder(5)),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_ledge_sits_on_its_hosts_outer_edge_whatever_its_padding(cx: &mut TestAppContext) {
+    let (view, vcx) = cx.add_window_view(|_, _| Padded);
+    vcx.simulate_resize(size(px(1280.0), px(800.0)));
+    let id = window_id(vcx);
+    vcx.update(|_, cx| ledge::open(id, cx));
+    vcx.update(|_, cx| cx.notify(view.entity_id()));
+    draw(vcx);
+    let outer = Bounds::new(point(px(51.0), px(61.0)), size(px(198.0), px(98.0)));
+    let got = visible(vcx, id);
+    assert_eq!(
+        got.len(),
+        1,
+        "the padded occluder covers the ledge under it, from the host's edge: {got:?}"
+    );
+    assert_eq!(got[0].bounds, outer, "the ledge fills the padding box");
+}
+
+#[gpui::test]
+fn a_live_emoji_picker_registers_without_a_panic(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::reactions::picker::{EmojiPicker, PickerLabels};
+    use std::rc::Rc;
+    cx.update(gpui_component::init);
+    let labels = PickerLabels {
+        label: "Pick an emoji".into(),
+        search: "Search".into(),
+        tone: "Skin tone".into(),
+        empty: "Nothing".into(),
+        section: Rc::new(|_| "Section".into()),
+        tone_name: Rc::new(|_| "Tone".into()),
+        count: Rc::new(|n| format!("{n} emoji")),
+        custom: Rc::new(|n| format!("custom {n}").into()),
+    };
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        EmojiPicker::new(
+            "picker",
+            labels,
+            None,
+            Rc::new(|_, _| Vec::new()),
+            Rc::new(|_, _, _| Vec::new()),
+            window,
+            cx,
+        )
+    });
+    vcx.simulate_resize(size(px(1280.0), px(800.0)));
+    let id = window_id(vcx);
+    vcx.update(|_, cx| ledge::open(id, cx));
+    vcx.update(|_, cx| cx.notify(view.entity_id()));
+    draw(vcx);
+    let got = visible(vcx, id);
+    assert!(
+        got.iter().any(|l| l.kind == LedgeKind::Popover),
+        "the picker's panel is a popover ledge: {got:?}"
+    );
 }

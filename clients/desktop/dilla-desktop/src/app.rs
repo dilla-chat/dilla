@@ -1866,12 +1866,13 @@ impl Render for AppView {
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
         // Seasonal effects: another screen holds none of the last one's ledges.
-        dilla_desktop_ui::ledge::begin(window, cx);
+        // The clear comes first: it drops every owner, this view too, which `begin` then leaves anew.
         let on_shell = matches!(self.screen, Screen::Shell(_));
         if on_shell != self.ledge_shell {
             self.ledge_shell = on_shell;
             dilla_desktop_ui::ledge::clear(crate::screens::voice::wid(window), cx);
         }
+        dilla_desktop_ui::ledge::begin(window, cx);
         if self.shell_observed.is_none() {
             self.shell_observed = Some(cx.observe_self(|this, cx| {
                 if let Screen::Shell(shell) = &this.screen {

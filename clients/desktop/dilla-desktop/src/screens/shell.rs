@@ -1940,6 +1940,7 @@ impl ShellView {
         });
         // Shell.tsx `channelAside`: a voice channel's stage (and the AFK page) has no aside beside it.
         let aside = if channel.is_some_and(|c| c.kind == 1) {
+            crate::screens::threads::forget_ledges(window.window_handle().window_id(), cx);
             None
         } else {
             slots::aside(self.route(), window, cx)
@@ -2089,21 +2090,37 @@ impl ShellView {
                 cx,
             )
         });
+        // Seasonal effects: the composer is a view of its own, drawn only by the last branch below; in every other one it
+        // holds no ledge (a popover it opened included).
+        let composer_gone = self.composer.entity_id();
+        let this_window = window.window_handle().window_id();
         let main = match takeover {
-            Some(stage) => main.child(div().flex_1().min_h_0().flex().flex_col().child(stage)),
+            Some(stage) => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().flex().flex_col().child(stage))
+            }
             // Shell.tsx checks `noServerState` before it leaves `main` null, so the no-server view wins on `/dm` too.
             // The mentions inbox: the whole column, no header and no composer.
-            None if self.activity_view => main.child(div().flex_1().min_h_0().children(inbox)),
-            None if no_server => main.child(div().flex_1().min_h_0().relative().child(log)),
+            None if self.activity_view => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().children(inbox))
+            }
+            None if no_server => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().relative().child(log))
+            }
             // `/dm` with no conversation open: no header and no composer, and the column says what to do (Task 9; Shell.tsx
             // left it null).
-            None if dm_home_is_empty(self.dm_view, channel.is_some()) => main.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(color::BG)
-                    .child(dms::home::empty_view(self.community, self.client.clone())),
-            ),
+            None if dm_home_is_empty(self.dm_view, channel.is_some()) => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .bg(color::BG)
+                        .child(dms::home::empty_view(self.community, self.client.clone())),
+                )
+            }
             None => main
                 .child(header::render(
                     &header::HeaderModel {

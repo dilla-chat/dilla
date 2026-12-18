@@ -115,6 +115,9 @@ impl Select {
     }
 }
 
+/// The gap between a select's field and its open list (`top_full` and `pt(2.0)`): the only room above the list.
+const POPUP_GAP: f32 = 2.0;
+
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "select"), cx, |_, cx| Memory {
@@ -304,7 +307,7 @@ impl RenderOnce for Select {
                 .child(ledge::ledge(
                     LedgeKind::Popover,
                     LedgeShape::Rounded(radius::MENU),
-                    window.viewport_size().height,
+                    px(POPUP_GAP),
                     super::POPOVER_PRIORITY,
                 ))
                 .child(ledge::occluder(super::POPOVER_PRIORITY));

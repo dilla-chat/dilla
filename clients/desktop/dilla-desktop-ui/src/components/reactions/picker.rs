@@ -1141,6 +1141,8 @@ fn custom_picture(
 
 impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Seasonal effects: this view leaves its own ledge and occluder, anew at each draw.
+        ledge::begin(window, cx);
         // The zone follows the real focus: a click into the search field, or onto the panel, moves it.
         let search_focus = self.input.read(cx).focus_handle(cx);
         if search_focus.is_focused(window) {
@@ -1276,7 +1278,8 @@ impl Render for EmojiPicker {
             .child(ledge::ledge(
                 LedgeKind::Popover,
                 LedgeShape::Rounded(radius::XL),
-                window.viewport_size().height,
+                // The picker hangs against what it opens from (the bar's edge, the composer), so there is no room above.
+                Pixels::ZERO,
                 self.layer,
             ))
             .child(ledge::occluder(self.layer));

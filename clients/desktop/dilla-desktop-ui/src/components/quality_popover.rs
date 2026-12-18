@@ -240,7 +240,8 @@ pub fn quality_popover(
         .into_any_element()
 }
 
-/// The free room above the popover's edge it reports: the popover is drawn above its button, in a dialog.
+/// The free room above the popover's edge it reports: it floats above its button over the dialog's empty body, so
+/// the clip alone bounds it.
 const LEDGE_ROOM: f32 = 400.0;
 
 #[cfg(test)]

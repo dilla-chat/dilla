@@ -341,14 +341,19 @@ fn chip_view(
                 count,
             )
             .weight(font::WEIGHT_LABEL),
-        )
-        // Seasonal effects: the chip's top edge is a ledge; the room above it is the gap between lines.
-        .child(ledge::ledge(
+        );
+    // Seasonal effects: the chip's top edge is a ledge; the room above it is the gap between lines. The hidden copy that
+    // holds the place during a pop leaves none.
+    let body = if pop.live() {
+        body.child(ledge::ledge(
             LedgeKind::ReactionChip,
             LedgeShape::Rounded(radius::ROW * s),
             px(BAR_GAP),
             0,
-        ));
+        ))
+    } else {
+        body
+    };
     // The hidden copy that holds the chip's place while it pops is the picture alone: no id, focus, tab stop or press (a hidden
     // element is not painted, so it could be neither focused nor pressed). The chip itself, at rest or scaled, is the button.
     if !pop.live() {

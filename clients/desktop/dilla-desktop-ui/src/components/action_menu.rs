@@ -301,6 +301,9 @@ pub fn item_height(item: &MenuItem) -> f32 {
     if item.room { 30.0 } else { 32.0 }
 }
 
+/// The gap under the trigger of a menu that opens downward (`top_full` and `pt(2.0)`).
+const TRIGGER_GAP: f32 = 2.0;
+
 impl RenderOnce for ActionMenu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "menu"), cx, |_, cx| Memory {
@@ -575,11 +578,20 @@ impl RenderOnce for ActionMenu {
             MenuLook::Context => radius::MENU,
             MenuLook::Status => radius::LG,
         };
+        // The room above the popup is the gap its placement leaves: none for a menu anchored at a point, the `above` gap
+        // under a menu that opens upward, the trigger's 2px under one that opens downward.
+        let room = match self.at {
+            Some(_) if self.no_trigger => Pixels::ZERO,
+            _ => match self.above {
+                Some(gap) => gap,
+                None => px(TRIGGER_GAP),
+            },
+        };
         let popup = popup
             .child(ledge::ledge(
                 LedgeKind::Popover,
                 LedgeShape::Rounded(edge),
-                window.viewport_size().height,
+                room,
                 self.priority,
             ))
             .child(ledge::occluder(self.priority));

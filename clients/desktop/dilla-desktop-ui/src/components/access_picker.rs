@@ -392,6 +392,9 @@ impl gpui::EntityInputHandler for AddMemory {
     }
 }
 
+/// The gap between the combo and its open list (`top_full` and `pt(2.0)`): the only room above the list.
+const POPUP_GAP: f32 = 2.0;
+
 impl RenderOnce for AccessPicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let except_chips = self.except.clone().unwrap_or_default();
@@ -939,7 +942,7 @@ impl AccessPicker {
             .child(ledge::ledge(
                 LedgeKind::Popover,
                 LedgeShape::Rounded(radius::MENU),
-                window.viewport_size().height,
+                px(POPUP_GAP),
                 super::POPOVER_PRIORITY,
             ))
             .child(ledge::occluder(super::POPOVER_PRIORITY));
