@@ -9,8 +9,10 @@
 //! A switch saves at once and says so in its row (`settings_status`); a failure puts it back with Try again. While a
 //! change is in flight every switch is off (w2-bot-review I-B3), so no change is built from a list about to change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
 
 use dilla_client::Client;
 use dilla_client::features::role_panels::{PanelError, PanelOption, panel_valid};
@@ -28,7 +30,7 @@ use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
-use dilla_desktop_ui::components::settings::states::{EmptyCard, Skeleton};
+use dilla_desktop_ui::components::settings::states::{EmptyCard, SAVED_SHOWN, Skeleton};
 use dilla_desktop_ui::components::toggle::Toggle;
 use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, radius, settings, text};
@@ -62,10 +64,36 @@ struct PanelUi {
     /// SelfRolesSection.tsx's `busy` disables both fieldsets, so no click is built from a list that is about to change.
     roles_busy: bool,
     installation_asked: bool,
+    /// The newest state and client the section drew with: a change is built from them when it goes.
+    state: Option<Arc<AppState>>,
+    client: Option<Rc<Client>>,
+    /// The page's own read after a change failed: the next change reads the list first.
+    stale: bool,
+    /// Changes asked while another was on its way: sent, in order, once it answers.
+    queued: VecDeque<(CommunityId, Change)>,
+    /// What Post role panel found missing, with the reactions and channel it was said for: shown in the Post row
+    /// until either changes.
+    missing: Option<(String, Vec<String>, Option<ChannelId>)>,
+    /// When a panel was last published: "published" shows as long as "Saved" does elsewhere.
+    published_at: Option<Instant>,
     /// Tests: the changes are written here instead of being sent.
     #[cfg(feature = "test-hooks")]
     calls: Option<Rc<std::cell::RefCell<Vec<String>>>>,
+    /// Tests: the changes on their way, finished by [`answer_for_tests`].
+    #[cfg(feature = "test-hooks")]
+    answers: VecDeque<ChangeAnswer>,
+    /// Tests: the panel publication on its way, finished by [`answer_publish_for_tests`].
+    #[cfg(feature = "test-hooks")]
+    publish_answer: Option<PublishAnswer>,
 }
+
+/// What finishes a change once its answer is in (`Ok(read)`: whether the page's own read after it landed).
+#[cfg(feature = "test-hooks")]
+type ChangeAnswer = Box<dyn FnOnce(Result<bool, String>, &mut App)>;
+
+/// What finishes a panel publication once its answer is in.
+#[cfg(feature = "test-hooks")]
+type PublishAnswer = Box<dyn FnOnce(Result<(), PanelError>, &mut App)>;
 
 fn ui(w: WindowId, cx: &mut App) -> &mut PanelUi {
     crate::per_window::get_mut::<PanelUi>(w, cx)
@@ -126,8 +154,41 @@ fn row_key(list: &str, role: &RoleId) -> settings_status::RowKey {
     )
 }
 
-/// Tests (feature `test-hooks`): window `w`'s self-role changes are written to `calls` (`configure <hex>,<hex>`,
-/// `select <hex> on|off`) instead of being sent.
+/// A self-role change as the person asked it: one role offered or not, or my own choice of one role. The list a
+/// configure sends is built when it goes, from the newest list (a retry too), so a change made meanwhile stays.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    Offer(RoleId, bool),
+    Select(RoleId, bool),
+}
+
+impl Change {
+    fn row(self) -> settings_status::RowKey {
+        match self {
+            Change::Offer(id, _) => row_key("offer", &id),
+            Change::Select(id, _) => row_key("mine", &id),
+        }
+    }
+
+    fn on(self) -> bool {
+        match self {
+            Change::Offer(_, on) | Change::Select(_, on) => on,
+        }
+    }
+}
+
+/// The approved roles `approved` with `id` offered or not.
+fn offered(approved: &[RoleId], id: RoleId, on: bool) -> Vec<RoleId> {
+    let mut next: Vec<RoleId> = approved.iter().copied().filter(|x| *x != id).collect();
+    if on {
+        next.push(id);
+    }
+    next
+}
+
+/// Tests (feature `test-hooks`): window `w`'s self-role changes and panel publications are written to `calls`
+/// (`configure <hex>,<hex>`, `select <hex> on|off`, `publish <n>`; `read` first when the list is read again) instead of being sent, each waiting for
+/// [`answer_for_tests`] or [`answer_publish_for_tests`].
 #[cfg(feature = "test-hooks")]
 pub fn record_calls_for_tests(
     w: WindowId,
@@ -137,86 +198,130 @@ pub fn record_calls_for_tests(
     ui(w, cx).calls = Some(calls);
 }
 
-/// One self-role change, sent at once: its row says Saved, or that it is back to on or off with Try again.
-fn send_change(
-    w: WindowId,
-    client: Option<Rc<Client>>,
-    community: CommunityId,
-    change: Change,
-    row: settings_status::RowKey,
-    was: bool,
-    cx: &mut App,
-) {
-    #[cfg(feature = "test-hooks")]
-    if let Some(calls) = ui(w, cx).calls.clone() {
-        calls.borrow_mut().push(match &change {
-            Change::Configure(next) => format!(
-                "configure {}",
-                next.iter().map(|r| hex(r)).collect::<Vec<_>>().join(",")
-            ),
-            Change::Select(id, on) => {
-                format!("select {} {}", hex(id), if *on { "on" } else { "off" })
-            }
-        });
-        settings_status::mark_saved(w, row, cx);
-        cx.refresh_windows();
-        return;
-    }
-    let Some(client) = client else { return };
+/// Tests (feature `test-hooks`): answers window `w`'s oldest change on its way: `Ok(read)` landed (and whether the
+/// page's read after it did), `Err(code)` failed. Returns whether one was waiting.
+#[cfg(feature = "test-hooks")]
+pub fn answer_for_tests(w: WindowId, answer: Result<bool, &str>, cx: &mut App) -> bool {
+    let Some(finish) = ui(w, cx).answers.pop_front() else {
+        return false;
+    };
+    finish(answer.map_err(str::to_owned), cx);
+    true
+}
+
+/// Tests (feature `test-hooks`): answers window `w`'s panel publication on its way (`ok`, or refused as invalid).
+#[cfg(feature = "test-hooks")]
+pub fn answer_publish_for_tests(w: WindowId, ok: bool, cx: &mut App) -> bool {
+    let Some(finish) = ui(w, cx).publish_answer.take() else {
+        return false;
+    };
+    finish(if ok { Ok(()) } else { Err(PanelError::Invalid) }, cx);
+    true
+}
+
+/// Sends one self-role change: while another is on its way it waits its turn (the switches are off meanwhile); its
+/// row then says Saved, or that it is back to on or off with Try again.
+fn send_change(w: WindowId, community: CommunityId, change: Change, cx: &mut App) {
     if !begin_roles(w, cx) {
+        ui(w, cx).queued.push_back((community, change));
         return;
     }
     cx.refresh_windows();
-    let job = {
-        let change = change.clone();
-        client.roles().run(move |r| {
-            Box::pin(async move {
-                match change {
-                    Change::Configure(next) => r.configure_self_roles(community, &next).await,
-                    Change::Select(id, on) => {
-                        r.select_self_role(community, id, on, request_id()).await
-                    }
-                }
-            })
-        })
+    let approved: Vec<RoleId> = ui(w, cx)
+        .state
+        .as_ref()
+        .and_then(|s| s.roles.self_roles.get(&community))
+        .map(|l| l.iter().map(|r| r.id).collect())
+        .unwrap_or_default();
+    let stale = ui(w, cx).stale;
+    let finish = move |answer: Result<bool, String>, cx: &mut App| {
+        finish_change(w, community, change, answer, cx);
     };
-    cx.spawn(async move |cx| {
-        let answer = job.await;
-        cx.update(|cx| {
-            end_roles(w, cx);
-            if answer.is_ok() {
-                settings_status::mark_saved(w, row, cx);
-            } else {
-                let previous = t(if was {
-                    "settingsRedesign.row.on"
-                } else {
-                    "settingsRedesign.row.off"
-                });
-                let again_row = row.clone();
-                let again: settings_status::Retry = Rc::new(move |_w, cx| {
-                    send_change(
-                        w,
-                        Some(client.clone()),
-                        community,
-                        change.clone(),
-                        again_row.clone(),
-                        was,
-                        cx,
-                    )
-                });
-                settings_status::mark_failed(w, row, previous.into(), again, cx);
+    #[cfg(feature = "test-hooks")]
+    if let Some(calls) = ui(w, cx).calls.clone() {
+        if stale {
+            calls.borrow_mut().push("read".to_owned());
+        }
+        calls.borrow_mut().push(match change {
+            Change::Offer(id, on) => format!(
+                "configure {}",
+                offered(&approved, id, on)
+                    .iter()
+                    .map(|r| hex(r))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Change::Select(id, on) => {
+                format!("select {} {}", hex(&id), if on { "on" } else { "off" })
             }
-            cx.refresh_windows();
         });
+        ui(w, cx).answers.push_back(Box::new(finish));
+        return;
+    }
+    let Some(client) = ui(w, cx).client.clone() else {
+        end_roles(w, cx);
+        return;
+    };
+    let job = client.roles().run(move |r| async move {
+        // The page's last read failed: read the list again before building on it.
+        let approved = if stale {
+            r.load_self_roles(community)
+                .await?
+                .iter()
+                .map(|s| s.id)
+                .collect()
+        } else {
+            approved
+        };
+        match change {
+            Change::Offer(id, on) => {
+                r.configure_self_roles(community, &offered(&approved, id, on))
+                    .await?;
+            }
+            Change::Select(id, on) => {
+                r.select_self_role(community, id, on, request_id()).await?;
+            }
+        }
+        // The client reads the list after a change but does not say whether that read landed: the page reads it
+        // itself, and a failed read marks the page stale.
+        Ok(r.load_self_roles(community).await.is_ok())
+    });
+    cx.spawn(async move |cx| {
+        let answer = job.await.map_err(|e| e.code);
+        cx.update(|cx| finish(answer, cx));
     })
     .detach();
 }
 
-/// A self-role change: the approved set, or my own choice of one role.
-#[derive(Clone)]
-enum Change {
-    Configure(Vec<RoleId>),
-    Select(RoleId, bool),
+/// A change answered: its row says so, and a change asked meanwhile goes.
+fn finish_change(
+    w: WindowId,
+    community: CommunityId,
+    change: Change,
+    answer: Result<bool, String>,
+    cx: &mut App,
+) {
+    end_roles(w, cx);
+    match answer {
+        Ok(read) => {
+            ui(w, cx).stale = !read;
+            settings_status::mark_saved(w, change.row(), cx);
+        }
+        Err(_) => {
+            let previous = t(if change.on() {
+                "settingsRedesign.row.off"
+            } else {
+                "settingsRedesign.row.on"
+            });
+            let again: settings_status::Retry =
+                Rc::new(move |_w, cx| send_change(w, community, change, cx));
+            settings_status::mark_failed(w, change.row(), previous.into(), again, cx);
+        }
+    }
+    if let Some((c, next)) = ui(w, cx).queued.pop_front() {
+        send_change(w, c, next, cx);
+    }
+    cx.refresh_windows();
 }
 
 /// A role's colour dot before its name.
@@ -244,6 +349,7 @@ fn role_row(
     colour: u32,
     on: bool,
     disabled: bool,
+    group: &'static str,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -263,6 +369,8 @@ fn role_row(
                         on,
                     )
                     .disabled(disabled)
+                    // The same role is in both lists: its group tells the two switches apart.
+                    .description(group)
                     .on_change(on_change),
                 ),
         )
@@ -298,6 +406,8 @@ pub fn section(
         drop(client.bot_admin().refresh_installation(community));
     }
     let state = ctx.state.clone();
+    ui(w, cx).state = Some(state.clone());
+    ui(w, cx).client = ctx.client.clone();
     let access = state.roles.access_of(community);
     let head = section_head(
         t("settingsRedesign.nav.group.people"),
@@ -338,7 +448,7 @@ pub fn section(
         let rows = list
             .iter()
             .map(|r| {
-                let (client, id, was) = (ctx.client.clone(), r.id, r.self_selected);
+                let id = r.id;
                 role_row(
                     w,
                     "mine",
@@ -347,17 +457,8 @@ pub fn section(
                     colour_of(&r.id),
                     r.self_selected,
                     busy,
-                    move |on, _w, cx| {
-                        send_change(
-                            w,
-                            client.clone(),
-                            community,
-                            Change::Select(id, on),
-                            row_key("mine", &id),
-                            was,
-                            cx,
-                        );
-                    },
+                    t("settingsRedesign.selfRoles.group.yours"),
+                    move |on, _w, cx| send_change(w, community, Change::Select(id, on), cx),
                     cx,
                 )
             })
@@ -375,32 +476,17 @@ pub fn section(
         let rows = candidates
             .iter()
             .map(|r| {
-                let (client, id, now) = (ctx.client.clone(), r.id, approved.clone());
-                let was = approved.contains(&r.id);
+                let id = r.id;
                 role_row(
                     w,
                     "offer",
                     r.id,
                     &r.name,
                     r.color,
-                    was,
+                    approved.contains(&r.id),
                     busy,
-                    move |on, _w, cx| {
-                        let mut next: Vec<RoleId> =
-                            now.iter().copied().filter(|x| *x != id).collect();
-                        if on {
-                            next.push(id);
-                        }
-                        send_change(
-                            w,
-                            client.clone(),
-                            community,
-                            Change::Configure(next),
-                            row_key("offer", &id),
-                            was,
-                            cx,
-                        );
-                    },
+                    t("settingsRedesign.selfRoles.group.offer"),
+                    move |on, _w, cx| send_change(w, community, Change::Offer(id, on), cx),
                     cx,
                 )
             })
@@ -508,10 +594,30 @@ fn panel_group(
             )
             .into_any_element(),
     );
-    let (busy, pending, notice) = {
+    let (busy, pending, notice, published_at) = {
         let u = ui(w, cx);
-        (u.busy, u.pending.clone(), u.notice.clone())
+        (u.busy, u.pending.clone(), u.notice.clone(), u.published_at)
     };
+    // What Post found missing shows until the reactions or the channel change.
+    let now_typed = typed(w, list, cx);
+    let missing = ui(w, cx)
+        .missing
+        .clone()
+        .filter(|(_, typed_then, channel_then)| {
+            *typed_then == now_typed && *channel_then == ui(w, cx).channel
+        })
+        .map(|(text, ..)| text);
+    if missing.is_none() {
+        ui(w, cx).missing = None;
+    }
+    let published = published_at
+        .filter(|at| {
+            cx.background_executor()
+                .now()
+                .saturating_duration_since(*at)
+                < SAVED_SHOWN
+        })
+        .map(|_| t("admin.bot.rolePanel.published").to_owned());
     let client = ctx.client.clone();
     let roles: Vec<(RoleId, String)> = list.iter().map(|r| (r.id, r.name.clone())).collect();
     let button = if pending.as_ref().is_some_and(|p| p.uncertain) {
@@ -545,7 +651,9 @@ fn panel_group(
     let mut post = SettingsRow::new("panel-post", t("settingsRedesign.selfRoles.post"))
         .layout(Layout::ActionOnly)
         .child(crate::tracked_box("panel-publish", button));
-    if let Some(hint) = notice.or(caveat) {
+    // The publication on its way, then a fresh "published", then what is missing, then the setup caveat.
+    let progress = notice.filter(|_| pending.is_some());
+    if let Some(hint) = progress.or(published).or(missing).or(caveat) {
         post = post.hint(hint);
     }
     rows.push(post.into_any_element());
@@ -559,8 +667,22 @@ fn panel_group(
     .into_any_element()
 }
 
-/// SelfRolesSection.tsx `publishPanel`: the roles with an emoji, into the chosen channel; a Retry resends the pending
-/// request with its own id.
+/// The reactions typed for `list`'s roles, in its order.
+fn typed(w: WindowId, list: &[dilla_client::state::roles::SelfRole], cx: &mut App) -> Vec<String> {
+    list.iter()
+        .map(|r| {
+            ui(w, cx)
+                .emojis
+                .get(&r.id)
+                .cloned()
+                .map(|i| i.read(cx).value().trim().to_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// SelfRolesSection.tsx `publishPanel`: the roles with a reaction, into the chosen channel; a Retry resends the pending
+/// request with its own id. What is missing is said in the Post row first: the channel, then a reaction.
 fn publish(
     w: WindowId,
     community: CommunityId,
@@ -587,16 +709,33 @@ fn publish(
                     })
                 })
                 .collect();
-            let Some(channel) = ui(w, cx).channel else {
-                ui(w, cx).error = Some(t("admin.bot.rolePanel.invalid").to_owned());
-                cx.refresh_windows();
-                return;
+            let channel = ui(w, cx).channel;
+            let problem = if channel.is_none() {
+                Some("settingsRedesign.selfRoles.missing.channel")
+            } else if options.is_empty() {
+                Some("settingsRedesign.selfRoles.missing.reaction")
+            } else if !panel_valid(&options) {
+                Some("admin.bot.rolePanel.invalid")
+            } else {
+                None
             };
-            if !panel_valid(&options) {
-                ui(w, cx).error = Some(t("admin.bot.rolePanel.invalid").to_owned());
+            if let Some(key) = problem {
+                let typed_now: Vec<String> = roles
+                    .iter()
+                    .map(|(id, _)| {
+                        ui(w, cx)
+                            .emojis
+                            .get(id)
+                            .cloned()
+                            .map(|i| i.read(cx).value().trim().to_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                ui(w, cx).missing = Some((t(key).to_owned(), typed_now, channel));
                 cx.refresh_windows();
                 return;
             }
+            let Some(channel) = channel else { return };
             Pending {
                 request_id: request_id(),
                 channel,
@@ -605,12 +744,19 @@ fn publish(
             }
         }
     };
-    // What is missing is said before anything goes; without a client nothing goes.
-    let Some(client) = client else { return };
+    #[cfg(feature = "test-hooks")]
+    let testing = ui(w, cx).calls.clone();
+    #[cfg(not(feature = "test-hooks"))]
+    let testing: Option<()> = None;
+    if client.is_none() && testing.is_none() {
+        return;
+    }
     {
         let u = ui(w, cx);
         u.busy = true;
         u.error = None;
+        u.missing = None;
+        u.published_at = None;
         u.pending = Some(Pending {
             uncertain: false,
             ..current.clone()
@@ -618,6 +764,21 @@ fn publish(
         u.notice = Some(t("admin.bot.rolePanel.pending").to_owned());
     }
     cx.refresh_windows();
+    let finish = {
+        let current = current.clone();
+        move |answer: Result<(), PanelError>, cx: &mut App| {
+            published(w, community, current, answer, cx);
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    if let Some(calls) = testing {
+        calls
+            .borrow_mut()
+            .push(format!("publish {}", current.options.len()));
+        ui(w, cx).publish_answer = Some(Box::new(finish));
+        return;
+    }
+    let Some(client) = client else { return };
     let job = client.role_panels().publish_job(
         community,
         current.channel,
@@ -626,47 +787,66 @@ fn publish(
     );
     cx.spawn(async move |cx| {
         let answer = job.await;
-        cx.update(|cx| {
-            let u = ui(w, cx);
-            if u.community != Some(community) {
-                return;
-            }
-            u.busy = false;
-            match answer {
-                Ok(()) => {
-                    u.pending = None;
-                    u.notice = Some(t("admin.bot.rolePanel.published").to_owned());
-                }
-                Err(PanelError::Uncertain { .. }) => {
-                    u.pending = Some(Pending {
-                        uncertain: true,
-                        ..current
-                    });
-                    u.notice = Some(t("admin.bot.rolePanel.uncertain").to_owned());
-                }
-                Err(PanelError::Invalid) => {
-                    u.pending = None;
-                    u.notice = None;
-                    u.error = Some(t("admin.bot.rolePanel.invalid").to_owned());
-                }
-                Err(PanelError::Refused(code) | PanelError::Status(code)) => {
-                    u.pending = None;
-                    u.notice = None;
-                    u.error = Some(tf("admin.bot.rolePanel.error", &[("code", &code)]));
-                }
-            }
-            cx.refresh_windows();
-        });
+        cx.update(|cx| finish(answer, cx));
     })
     .detach();
+}
+
+/// A panel publication answered: "published" for as long as "Saved" shows elsewhere, Retry for an answer that did not
+/// come, or why it was refused.
+fn published(
+    w: WindowId,
+    community: CommunityId,
+    current: Pending,
+    answer: Result<(), PanelError>,
+    cx: &mut App,
+) {
+    let now = cx.background_executor().now();
+    let u = ui(w, cx);
+    if u.community != Some(community) {
+        return;
+    }
+    u.busy = false;
+    match answer {
+        Ok(()) => {
+            u.pending = None;
+            u.notice = None;
+            u.published_at = Some(now);
+            // Drawn again once it has faded.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(SAVED_SHOWN).await;
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+        }
+        Err(PanelError::Uncertain { .. }) => {
+            u.pending = Some(Pending {
+                uncertain: true,
+                ..current
+            });
+            u.notice = Some(t("admin.bot.rolePanel.uncertain").to_owned());
+        }
+        Err(PanelError::Invalid) => {
+            u.pending = None;
+            u.notice = None;
+            u.error = Some(t("admin.bot.rolePanel.invalid").to_owned());
+        }
+        Err(PanelError::Refused(code) | PanelError::Status(code)) => {
+            u.pending = None;
+            u.notice = None;
+            u.error = Some(tf("admin.bot.rolePanel.error", &[("code", &code)]));
+        }
+    }
+    cx.refresh_windows();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// w2-bot-review I-B3: while a configure or select is in flight both boxes are disabled and a second one is
-    /// dropped, so no click is built from the approved list the first one is changing; its answer enables them again.
+    /// w2-bot-review I-B3: while a configure or select is in flight both boxes are disabled and a second one waits its
+    /// turn (`send_change` queues it), so no click is built from the approved list the first one is changing; its answer
+    /// enables them again.
     #[gpui::test]
     fn the_boxes_are_disabled_while_a_save_is_in_flight(cx: &mut gpui::TestAppContext) {
         let w = cx
@@ -681,6 +861,54 @@ mod tests {
             assert!(!boxes_disabled(w, cx), "answered");
             ui(w, cx).busy = true;
             assert!(boxes_disabled(w, cx), "a panel publish");
+        });
+    }
+
+    /// Review (Task 19, 2): a change asked while another is on its way waits its turn and goes once the first answers,
+    /// its list built from the list as it is then.
+    #[cfg(feature = "test-hooks")]
+    #[gpui::test]
+    fn a_change_asked_while_busy_waits_its_turn(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::roles::SelfRole;
+        let w = cx
+            .add_empty_window()
+            .update(|w, _| w.window_handle().window_id());
+        let community = CommunityId([1; 16]);
+        let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let list = |ids: &[RoleId]| {
+            let mut s = AppState::default();
+            s.roles.self_roles.insert(
+                community,
+                ids.iter()
+                    .map(|id| SelfRole {
+                        id: *id,
+                        name: String::new(),
+                        position: 0,
+                        self_selected: false,
+                    })
+                    .collect(),
+            );
+            Some(Arc::new(s))
+        };
+        cx.update(|cx| {
+            ui(w, cx).calls = Some(calls.clone());
+            ui(w, cx).state = list(&[[1; 16]]);
+            send_change(w, community, Change::Offer([2; 16], true), cx);
+            send_change(w, community, Change::Offer([3; 16], true), cx);
+            assert_eq!(calls.borrow().len(), 1, "the second waits");
+            // The first landed and the list now holds it.
+            ui(w, cx).state = list(&[[1; 16], [2; 16]]);
+            assert!(answer_for_tests(w, Ok(true), cx));
+            assert_eq!(
+                calls.borrow().last().cloned(),
+                Some(format!(
+                    "configure {},{},{}",
+                    hex(&[1; 16]),
+                    hex(&[2; 16]),
+                    hex(&[3; 16])
+                )),
+                "built from the list as it is then"
+            );
         });
     }
 }

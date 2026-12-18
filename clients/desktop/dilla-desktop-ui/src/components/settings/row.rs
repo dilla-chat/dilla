@@ -856,8 +856,9 @@ impl RenderOnce for SettingsRow {
                     .children(slot)
                     .child(control),
             );
-            // The row has no text of its own, but a failure or a reason is still said, beside the button.
-            if let Some(message) = failed.clone().or_else(|| self.reason.clone()) {
+            // The row has no label of its own, but its line (a failure, else a reason, else its hint) is said beside
+            // the button, a paragraph a reader reads.
+            if let Some(message) = shown.clone() {
                 row = row.child(
                     div()
                         .flex_1()
@@ -867,11 +868,9 @@ impl RenderOnce for SettingsRow {
                             let selector = format!("settings-row-{}-hint", self.id);
                             move || selector.clone()
                         })
-                        .child(crate::text::flow_paragraph(
-                            message,
-                            hint_size,
-                            hint_lh,
-                            shown_color,
+                        .child(crate::a11y::paragraph(
+                            message.clone(),
+                            crate::text::flow_paragraph(message, hint_size, hint_lh, shown_color),
                         )),
                 );
             }

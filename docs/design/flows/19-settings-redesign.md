@@ -250,6 +250,8 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.selfRoles.channel='Text channel'`
 - `settingsRedesign.selfRoles.channelHint='A Bot channel'`
 - `settingsRedesign.selfRoles.post='Post role panel'`
+- `settingsRedesign.selfRoles.missing.channel='Choose a text channel for the panel first.'`
+- `settingsRedesign.selfRoles.missing.reaction='Give at least one role a reaction first.'`
 - `settingsRedesign.invites.intro='Anyone with a link can join {server}.'`
 - `settingsRedesign.invites.group.make='Make a link'`
 - `settingsRedesign.invites.group.active='Active links'`

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2905] = [
+pub static STRINGS: [(&str, &str); 2907] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2190,6 +2190,8 @@ pub static STRINGS: [(&str, &str); 2905] = [
     ("settingsRedesign.selfRoles.group.panel", "Role panel"),
     ("settingsRedesign.selfRoles.group.yours", "Your roles"),
     ("settingsRedesign.selfRoles.intro", "Roles members can give themselves."),
+    ("settingsRedesign.selfRoles.missing.channel", "Choose a text channel for the panel first."),
+    ("settingsRedesign.selfRoles.missing.reaction", "Give at least one role a reaction first."),
     ("settingsRedesign.selfRoles.offerNote", "Only roles below your own highest, with no moderation permissions, can be offered. Others are not listed."),
     ("settingsRedesign.selfRoles.panelNote", "The Bot posts a message in the channel. Members react to it to get a role."),
     ("settingsRedesign.selfRoles.post", "Post role panel"),

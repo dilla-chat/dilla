@@ -16,6 +16,7 @@ use crate::support::{COMMUNITY, click_node, says, tree_now};
 
 const CREW: [u8; 16] = [21; 16];
 const DECK: [u8; 16] = [22; 16];
+const MAST: [u8; 16] = [23; 16];
 
 fn role(id: [u8; 16], name: &str, position: u32) -> RoleSummary {
     RoleSummary {
@@ -47,6 +48,7 @@ fn midgard(manager: bool, offered: bool) -> AppState {
             role([0; 16], "@everyone", 0),
             role(DECK, "Deck", 1),
             role(CREW, "Crew", 2),
+            role(MAST, "Mast", 3),
         ],
     );
     s.roles.self_roles.insert(
@@ -80,6 +82,167 @@ fn record(vcx: &mut VisualTestContext) -> Rc<RefCell<Vec<String>>> {
         dilla_desktop::screens::members::self_roles::record_calls_for_tests(w, c, cx)
     });
     calls
+}
+
+fn window(vcx: &mut VisualTestContext) -> gpui::WindowId {
+    vcx.update(|window, _| window.window_handle().window_id())
+}
+
+/// Answers the oldest self-role change on its way.
+fn answer(vcx: &mut VisualTestContext, answer: Result<bool, &str>) {
+    let w = window(vcx);
+    assert!(
+        vcx.update(|_, cx| {
+            dilla_desktop::screens::members::self_roles::answer_for_tests(w, answer, cx)
+        }),
+        "a change was on its way"
+    );
+    redraw(vcx);
+}
+
+/// The self-service list now `offered` (Crew chosen by the viewer), as the client's read after a change publishes it.
+fn publish_list(
+    view: &gpui::Entity<dilla_desktop::screens::server_settings::ServerSettingsView>,
+    vcx: &mut VisualTestContext,
+    offered: &[([u8; 16], &str)],
+) {
+    let mut s = midgard(true, true);
+    s.roles.self_roles.insert(
+        COMMUNITY,
+        offered
+            .iter()
+            .map(|(id, name)| SelfRole {
+                id: *id,
+                name: (*name).into(),
+                position: 2,
+                self_selected: *id == CREW,
+            })
+            .collect(),
+    );
+    view.update(vcx, |v, cx| v.set_state(std::sync::Arc::new(s), cx));
+    redraw(vcx);
+}
+
+/// The section with its view, its changes written to the returned log.
+fn open_recording(
+    cx: &mut TestAppContext,
+    state: AppState,
+) -> (
+    gpui::Entity<dilla_desktop::screens::server_settings::ServerSettingsView>,
+    &mut VisualTestContext,
+    Rc<RefCell<Vec<String>>>,
+) {
+    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, Some(ServerSection::SelfRoles), state);
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(2000.0)));
+    redraw(vcx);
+    let calls = record(vcx);
+    (view, vcx, calls)
+}
+
+/// The switch named `name` in the group described `group` ("Your roles" or the offer group).
+fn switch_in(vcx: &mut VisualTestContext, name: &str, group: &str) -> Option<(f32, f32, bool)> {
+    let _ = tree_now(vcx);
+    vcx.update(|window, _| {
+        let scale = f64::from(window.scale_factor());
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                format!("{:?}", n.role()) == "Switch"
+                    && n.label() == Some(name)
+                    && n.description() == Some(group)
+            })
+            .map(|(_, n)| {
+                let b = n.bounds().expect("bounds");
+                (
+                    ((b.x0 + b.x1) / 2.0 / scale) as f32,
+                    ((b.y0 + b.y1) / 2.0 / scale) as f32,
+                    n.is_disabled(),
+                )
+            })
+    })
+}
+
+fn click_at(vcx: &mut VisualTestContext, (x, y): (f32, f32)) {
+    vcx.simulate_click(
+        gpui::point(gpui::px(x), gpui::px(y)),
+        gpui::Modifiers::none(),
+    );
+}
+
+fn offer_group() -> &'static str {
+    t("settingsRedesign.selfRoles.group.offer")
+}
+
+/// The Post row's line, if it shows one of `keys`' copy (the row's line is a paragraph beside the button).
+fn post_hint(vcx: &mut VisualTestContext) -> Option<String> {
+    let tree = tree_now(vcx);
+    [
+        "settingsRedesign.selfRoles.missing.channel",
+        "settingsRedesign.selfRoles.missing.reaction",
+        "admin.bot.rolePanel.pending",
+        "admin.bot.rolePanel.published",
+        "admin.bot.rolePanel.requiresBot",
+        "admin.bot.rolePanel.noChannels",
+    ]
+    .into_iter()
+    .map(t)
+    .find(|text| tree.has("Paragraph", text))
+    .map(str::to_owned)
+}
+
+/// Whether some node is described (or named) `text`: a row's failed line is its description.
+fn described(vcx: &mut VisualTestContext, text: &str) -> bool {
+    let _ = tree_now(vcx);
+    vcx.update(|window, _| {
+        window
+            .a11y_tree_update()
+            .expect("accessibility is on")
+            .nodes
+            .iter()
+            .any(|(_, n)| n.description() == Some(text) || n.label() == Some(text))
+    })
+}
+
+/// Midgard's manager with a ready Bot holding Roles and `general` as its Bot channel.
+fn with_panel() -> AppState {
+    use dilla_client::state::bot::{BotCatalogView, BotStatus, BotStatusState};
+    let mut s = midgard(true, true);
+    let general = crate::support::managed_state(COMMUNITY).channels[0].clone();
+    let id = general.id;
+    s.channels.push(general);
+    s.bot_admin.installation.insert(
+        COMMUNITY,
+        dilla_client::state::bot_admin::Installation {
+            id: [4; 16],
+            state: 3,
+            revision: 1,
+            user_id: None,
+            capabilities: 4,
+            updated_at: 0,
+            restart_requested: 0,
+            restart_handled: 0,
+            version: None,
+            music_volume: 50,
+            music_idle_minutes: 15,
+        },
+    );
+    s.bot.catalogs.insert(
+        COMMUNITY,
+        BotCatalogView {
+            revision: 1,
+            commands: Vec::new(),
+            status: BotStatus {
+                state: BotStatusState::Ready,
+                since: None,
+            },
+            bot_channels: Some(vec![id]),
+            bot_user: None,
+            fingerprint: None,
+        },
+    );
+    s
 }
 
 fn hex(id: &[u8; 16]) -> String {
@@ -177,6 +340,7 @@ fn offer_toggle_saves_at_once_same_call(cx: &mut TestAppContext) {
         *calls.borrow(),
         vec![format!("configure {},{}", hex(&CREW), hex(&DECK))]
     );
+    answer(vcx, Ok(true));
     // My own choice: Crew off.
     let mine = tree
         .nodes
@@ -237,10 +401,213 @@ fn post_role_panel_is_an_action_row_reachable_by_keyboard(cx: &mut TestAppContex
         press(vcx, "tab");
     }
     assert_eq!(focused(vcx).map(|(_, n)| n), Some(post.to_owned()));
-    // Enter on the focused button posts: without emojis it says what is missing, and sends nothing.
+    // Enter on the focused button posts: without a channel it says so in the Post row, and sends nothing.
     press(vcx, "enter");
     redraw(vcx);
-    assert!(says(&tree_now(vcx), t("admin.bot.rolePanel.invalid")));
+    assert_eq!(
+        post_hint(vcx).as_deref(),
+        Some(t("settingsRedesign.selfRoles.missing.channel"))
+    );
+}
+
+/// Review (Task 19, 1): A fails, B lands, Try again on A: the list it sends is built from the list as it is now, so B
+/// stays.
+#[gpui::test]
+fn a_retry_keeps_a_change_that_landed_meanwhile(cx: &mut TestAppContext) {
+    let (view, vcx, calls) = open_recording(cx, midgard(true, true));
+    // A: Deck offered, which fails.
+    let (x, y, _) = switch_in(vcx, "Deck", offer_group()).expect("Deck");
+    click_at(vcx, (x, y));
+    redraw(vcx);
+    answer(vcx, Err("E_NETWORK"));
+    assert!(described(
+        vcx,
+        &tf(
+            "settingsRedesign.row.failed",
+            &[("previous", t("settingsRedesign.row.off"))]
+        )
+    ));
+    // B: Mast offered, which lands; the client's read says Crew and Mast are offered.
+    let (x, y, _) = switch_in(vcx, "Mast", offer_group()).expect("Mast");
+    click_at(vcx, (x, y));
+    redraw(vcx);
+    answer(vcx, Ok(true));
+    publish_list(&view, vcx, &[(CREW, "Crew"), (MAST, "Mast")]);
+    // Try again on A.
+    click_node(vcx, "Button", t("settingsRedesign.row.retry"));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().last().cloned(),
+        Some(format!(
+            "configure {},{},{}",
+            hex(&CREW),
+            hex(&MAST),
+            hex(&DECK)
+        )),
+        "Mast survives the retry"
+    );
+}
+
+/// Review (Task 19, 2): while a change is on its way the switches are drawn off, so a second click goes nowhere (no
+/// change is built from the list the first is changing); they are on again once it answers. (A click that lands before
+/// they are drawn off waits its turn: `self_roles`' own `a_change_asked_while_busy_waits_its_turn`.)
+#[gpui::test]
+fn the_switches_are_off_while_a_change_is_on_its_way(cx: &mut TestAppContext) {
+    let (_view, vcx, calls) = open_recording(cx, midgard(true, true));
+    let deck = switch_in(vcx, "Deck", offer_group()).expect("Deck");
+    let mast = switch_in(vcx, "Mast", offer_group()).expect("Mast");
+    click_at(vcx, (deck.0, deck.1));
+    redraw(vcx);
+    assert!(
+        switch_in(vcx, "Mast", offer_group()).is_some_and(|(.., off)| off),
+        "the switches are off while it is on its way"
+    );
+    click_at(vcx, (mast.0, mast.1));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().len(),
+        1,
+        "one at a time: {:?}",
+        calls.borrow()
+    );
+    answer(vcx, Ok(true));
+    assert!(
+        switch_in(vcx, "Mast", offer_group()).is_some_and(|(.., off)| !off),
+        "on again once it answered"
+    );
+}
+
+/// Review (Task 19, 2): the read after a change failed: the next change reads the list first.
+#[gpui::test]
+fn a_failed_read_makes_the_next_change_read_first(cx: &mut TestAppContext) {
+    let (_view, vcx, calls) = open_recording(cx, midgard(true, true));
+    click_node(vcx, "Switch", "Deck");
+    redraw(vcx);
+    answer(vcx, Ok(false));
+    click_node(vcx, "Switch", "Mast");
+    redraw(vcx);
+    assert_eq!(calls.borrow().len(), 3, "{:?}", calls.borrow());
+    assert_eq!(calls.borrow()[1], "read", "the list is read first");
+    answer(vcx, Ok(true));
+    click_node(vcx, "Switch", "Deck");
+    redraw(vcx);
+    assert_ne!(calls.borrow()[3], "read", "read again: no more");
+}
+
+/// My own switch failing says so in its row with Try again, which sends the same choice again.
+#[gpui::test]
+fn a_failed_switch_tries_again(cx: &mut TestAppContext) {
+    let (_view, vcx, calls) = open_recording(cx, midgard(true, true));
+    let mine =
+        switch_in(vcx, "Crew", t("settingsRedesign.selfRoles.group.yours")).expect("my Crew");
+    click_at(vcx, (mine.0, mine.1));
+    redraw(vcx);
+    answer(vcx, Err("E_NETWORK"));
+    assert!(described(
+        vcx,
+        &tf(
+            "settingsRedesign.row.failed",
+            &[("previous", t("settingsRedesign.row.on"))]
+        )
+    ));
+    click_node(vcx, "Button", t("settingsRedesign.row.retry"));
+    redraw(vcx);
+    let select = format!("select {} off", hex(&CREW));
+    assert_eq!(*calls.borrow(), vec![select.clone(), select]);
+    answer(vcx, Ok(true));
+    assert!(!described(
+        vcx,
+        &tf(
+            "settingsRedesign.row.failed",
+            &[("previous", t("settingsRedesign.row.on"))]
+        )
+    ));
+}
+
+/// A member without Manage roles sees the offered roles only: no offer group, no role panel.
+#[gpui::test]
+fn a_member_sees_only_the_offered_roles(cx: &mut TestAppContext) {
+    let vcx = open(cx, midgard(false, true));
+    let tree = tree_now(vcx);
+    let switches: Vec<_> = tree
+        .by_role("Switch")
+        .filter_map(|n| n.name().map(str::to_owned))
+        .collect();
+    assert_eq!(switches, vec!["Crew".to_owned()], "Crew only");
+    assert!(heading(&tree, "settingsRedesign.selfRoles.group.yours"));
+    assert!(!heading(&tree, "settingsRedesign.selfRoles.group.offer"));
+    assert!(!heading(&tree, "settingsRedesign.selfRoles.group.panel"));
+    assert!(!tree.has("Button", t("settingsRedesign.selfRoles.post")));
+}
+
+/// The two Crew switches are told apart by their group.
+#[gpui::test]
+fn the_same_role_in_two_lists_is_told_apart(cx: &mut TestAppContext) {
+    let vcx = open(cx, midgard(true, true));
+    assert!(switch_in(vcx, "Crew", t("settingsRedesign.selfRoles.group.yours")).is_some());
+    assert!(switch_in(vcx, "Crew", offer_group()).is_some());
+}
+
+/// Post with a part missing says which, in the Post row, until the person edits; with both it publishes, Post is off
+/// and the row says so while it is on its way, then "published" fades as Saved does.
+#[gpui::test]
+fn post_says_what_is_missing_then_publishes(cx: &mut TestAppContext) {
+    let (_view, vcx, calls) = open_recording(cx, with_panel());
+    let post = t("settingsRedesign.selfRoles.post");
+    assert_eq!(post_hint(vcx), None, "no progress before anything goes");
+    assert!(!described(vcx, t("admin.bot.rolePanel.pending")));
+    click_node(vcx, "Button", post);
+    redraw(vcx);
+    assert_eq!(
+        post_hint(vcx).as_deref(),
+        Some(t("settingsRedesign.selfRoles.missing.channel"))
+    );
+    click_node(vcx, "ComboBox", t("settingsRedesign.selfRoles.channel"));
+    redraw(vcx);
+    click_node(vcx, "ListBoxOption", "general");
+    redraw(vcx);
+    assert_eq!(post_hint(vcx), None, "an edit clears it");
+    click_node(vcx, "Button", post);
+    redraw(vcx);
+    assert_eq!(
+        post_hint(vcx).as_deref(),
+        Some(t("settingsRedesign.selfRoles.missing.reaction"))
+    );
+    click_node(
+        vcx,
+        "TextInput",
+        &tf("botCommand.rolepanel.emojiFor", &[("role", "Crew")]),
+    );
+    vcx.simulate_input("🎉");
+    redraw(vcx);
+    assert_eq!(post_hint(vcx), None, "typing clears it");
+    assert!(calls.borrow().is_empty());
+    click_node(vcx, "Button", post);
+    redraw(vcx);
+    assert_eq!(*calls.borrow(), vec!["publish 1".to_owned()]);
+    let tree = tree_now(vcx);
+    let button = tree
+        .by_role("Button")
+        .find(|n| n.name() == Some(t("admin.bot.rolePanel.publishing")))
+        .expect("Post, publishing");
+    assert!(button.disabled, "off while it is on its way");
+    assert_eq!(
+        post_hint(vcx).as_deref(),
+        Some(t("admin.bot.rolePanel.pending"))
+    );
+    let w = window(vcx);
+    assert!(vcx.update(|_, cx| {
+        dilla_desktop::screens::members::self_roles::answer_publish_for_tests(w, true, cx)
+    }));
+    redraw(vcx);
+    assert_eq!(
+        post_hint(vcx).as_deref(),
+        Some(t("admin.bot.rolePanel.published"))
+    );
+    vcx.executor()
+        .advance_clock(dilla_desktop_ui::components::settings::states::SAVED_SHOWN);
+    redraw(vcx);
+    assert_eq!(post_hint(vcx), None, "published fades");
 }
 
 #[gpui::test]

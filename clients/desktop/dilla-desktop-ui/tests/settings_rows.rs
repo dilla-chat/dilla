@@ -897,6 +897,20 @@ fn action_only_row_shows_its_failure(cx: &mut TestAppContext) {
     );
 }
 
+/// An action-only row's hint (Post role panel's progress or what it found missing) is drawn beside its button too.
+#[gpui::test]
+fn action_only_row_shows_its_hint(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        SettingsRow::new("r", "Post")
+            .layout(Layout::ActionOnly)
+            .hint("Publishing")
+            .child(block("b", 100.0, 30.0))
+            .into_any_element()
+    });
+    let (b, hint) = (at(vcx, "b"), at(vcx, "settings-row-r-hint"));
+    assert!(hint.left() > b.right(), "beside the button");
+}
+
 /// Task 6 (README §8): a row search opened draws the 2px accent ring around itself, inside its own box (out of the flow:
 /// the row keeps its size), and none without it. The host keeps it on for 1.2 s.
 #[gpui::test]

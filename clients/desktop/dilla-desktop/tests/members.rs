@@ -1103,12 +1103,18 @@ fn self_roles_draw_switch_rows() {
     let mut app = Driver::launch_fixture(&fixture_path("server-settings/self-roles"), None, &[]);
     let group = app.wait_for("self-roles-approve", Duration::from_secs(60));
     assert!(group.height > 0.0, "the offer group is drawn");
-    // The fixture's one approvable role is `crew`: a switch of its own.
+    // The fixture's one approvable role is `crew`: one switch row, and only it, inside the offer group.
     let tree = app.a11y_tree();
-    assert!(
-        tree.by_role("Switch").any(|n| n.name() == Some("crew")),
-        "a switch for crew"
-    );
+    let (top, bottom) = (f64::from(group.y), f64::from(group.y + group.height));
+    let inside: Vec<_> = tree
+        .by_role("Switch")
+        .filter(|n| {
+            n.bounds
+                .is_some_and(|b| b[1] >= top && b[1] + b[3] <= bottom)
+        })
+        .collect();
+    assert_eq!(inside.len(), 1, "one switch row in the offer group");
+    assert_eq!(inside[0].name(), Some("crew"), "named for its role");
     assert!(
         app.element("self-roles-fieldset").is_none(),
         "no browser-style fieldset"
