@@ -298,6 +298,69 @@ fn picker_private_and_grid_edit_both_land(cx: &mut TestAppContext) {
     );
 }
 
+/// Review ruling: the access picker owns View channel, and the grid has no View channel row to disagree with it
+/// (`channel_grid_bits` leaves viewing out), with or without an access draft.
+#[gpui::test]
+fn the_grid_has_no_view_channel_row(cx: &mut TestAppContext) {
+    let (view, vcx, _test, state) =
+        open(cx, "channel-permissions", ServerSection::Channels, |_| {});
+    let dev = channel(&state, "dev");
+    let body = body_of(&view, vcx);
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.open_edit(dev, window, cx)));
+    let community = state.communities[0].id;
+    let everyone = state
+        .roles
+        .access_of(community)
+        .everyone_id
+        .expect("@everyone");
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.perm_set(
+                dev,
+                (0, everyone),
+                perm::SEND_MESSAGES,
+                Tri::Deny,
+                window,
+                cx,
+            );
+        })
+    });
+    // Tall enough for the dialog's Advanced permissions and the grid under them.
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(2400.0)));
+    redraw(vcx);
+    click_in_dialog(vcx, "Button", t("chperm.advanced"));
+    redraw(vcx);
+    click_in_dialog(vcx, "Button", t("chperm.everyone"));
+    redraw(vcx);
+    // The grid is open, without viewing among its bits, and the access draft changes none of its rows.
+    assert!(!dilla_client::features::server_admin::channel_grid_bits(
+        perm::VIEW_CHANNEL
+    ));
+    let rows = |vcx: &mut VisualTestContext| {
+        tree_now(vcx)
+            .nodes
+            .iter()
+            .filter(|n| n.role == "RadioGroup")
+            .count()
+    };
+    let before = rows(vcx);
+    assert!(before > 0, "the grid is open");
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.access_remove(
+                dev,
+                dilla_desktop::screens::access_chips::EVERYONE_KEY,
+                window,
+                cx,
+            );
+            b.confirm_private(window, cx);
+        })
+    });
+    redraw(vcx);
+    assert!(body.read_with(vcx, |b, _| b.access_draft()).is_some());
+    assert_eq!(rows(vcx), before, "no row appears or goes with the draft");
+}
+
 /// Review round 2: a Save refused part-way keeps only what did not land, and the next Save sends that remainder:
 /// the second overwrite onward, then the access, then the Bot channel mark.
 #[gpui::test]
