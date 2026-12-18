@@ -426,7 +426,9 @@ pub struct RolesUi {
     queue: VecDeque<Save>,
     saving: bool,
     /// Permission bits saved and not yet in the state's role (its event is on its way): a later patch is made on top.
-    applied: Vec<(RoleId, PermKey, bool)>,
+    applied: Vec<Applied>,
+    /// The line a failed move put up: a move that lands takes this one away, never another alert.
+    move_line: Option<String>,
     /// A move is on its way: another press waits for it.
     moving: bool,
     /// A New role is on its way: another click is ignored until it answers, so one click makes one role (review I-E1).
@@ -444,6 +446,33 @@ pub struct RolesUi {
     /// Tests: the role saves sent and waiting for the test's answer.
     #[cfg(feature = "test-hooks")]
     saves: Option<VecDeque<SaveAnswer>>,
+}
+
+/// A permission bit saved and not yet shown by the state: its community, role, permission and value.
+type Applied = (CommunityId, RoleId, PermKey, bool);
+
+/// Forgets the saved bits `state` shows, and those of roles it no longer has.
+fn prune(applied: &mut Vec<Applied>, state: &AppState) {
+    applied.retain(|(community, role, key, on)| {
+        state
+            .roles
+            .roles_of(*community)
+            .iter()
+            .find(|r| r.id == *role)
+            .is_some_and(|r| (r.allow & key.bit() != 0) != *on)
+    });
+}
+
+/// A new state: every window forgets the saved bits it shows and the roles it lost (an outside change after them is
+/// never undone by a later save).
+pub fn follow_state(state: &AppState, cx: &mut App) {
+    crate::per_window::each_mut::<RolesUi>(cx, |_, r| prune(&mut r.applied, state));
+}
+
+/// Tests (feature `test-hooks`): how many saved bits window `w` still lays over the state.
+#[cfg(feature = "test-hooks")]
+pub fn applied_for_tests(w: WindowId, cx: &mut App) -> usize {
+    roles_ui(w, cx).applied.len()
 }
 
 /// What finishes a save once its answer is in.
@@ -640,11 +669,9 @@ fn allow_now(
         .iter()
         .find(|r| r.id == role)?
         .allow;
-    let base = allow;
     let r = roles_ui(w, cx);
-    r.applied
-        .retain(|(id, k, on)| *id != role || (base & k.bit() != 0) != *on);
-    for (id, k, on) in &r.applied {
+    prune(&mut r.applied, state);
+    for (_, id, k, on) in &r.applied {
         if *id == role {
             allow = if *on {
                 allow | k.bit()
@@ -682,6 +709,13 @@ fn pump(w: WindowId, cx: &mut App) {
         Change::Patch(p) => p.clone(),
         Change::Perm { key, on } => {
             let Some(allow) = allow_now(w, &state, community, role, cx) else {
+                // The role is gone: its change goes nowhere, and says nothing.
+                let r = roles_ui(w, cx);
+                if r.over.as_ref().is_some_and(|o| o.base.id == role) {
+                    r.over = None;
+                }
+                settings_status::clear(w, row_key(&role, *key), cx);
+                cx.refresh_windows();
                 return pump(w, cx);
             };
             let to = if *on {
@@ -726,19 +760,26 @@ fn pump(w: WindowId, cx: &mut App) {
 
 /// A queued change answered: its row (a permission's) or the status line says so, and the next one goes.
 fn finish_save(w: WindowId, done: Save, answer: Result<(), ApiError>, cx: &mut App) {
+    // A failed bit goes back to what the state (with the saves since) holds now.
+    let now = match (&answer, ui(w, cx).ctx.clone()) {
+        (Err(_), Some(ctx)) => allow_now(w, &ctx.state, done.community, done.role, cx),
+        _ => None,
+    };
     let r = roles_ui(w, cx);
     r.saving = false;
     let more = !r.queue.is_empty();
     match (answer, &done.what) {
         (Ok(()), Change::Perm { key, on }) => {
-            r.applied.push((done.role, *key, *on));
-            settings_status::mark_saved(w, row_key(&done.role, *key), cx);
+            let (community, role, key, on) = (done.community, done.role, *key, *on);
+            r.applied.retain(|(_, id, k, _)| *id != role || *k != key);
+            r.applied.push((community, role, key, on));
+            settings_status::mark_saved(w, row_key(&role, key), cx);
         }
         (Ok(()), Change::Patch(_)) => r.status = None,
         (Err(_), Change::Perm { key, on }) => {
             // Only this bit goes back: the shown role keeps the changes queued after it (no flicker while they go).
             if let Some(o) = r.over.as_mut().filter(|o| o.base.id == done.role) {
-                let was = o.base.allow & key.bit() != 0;
+                let was = now.unwrap_or(o.base.allow) & key.bit() != 0;
                 o.allow = if was {
                     o.allow | key.bit()
                 } else {
@@ -905,20 +946,20 @@ fn move_role(
 fn moved(w: WindowId, cx: &mut App) {
     let r = roles_ui(w, cx);
     r.moving = false;
-    if r.status.as_ref().is_some_and(|(_, alert)| *alert) {
+    if let Some(line) = r.move_line.take()
+        && r.status.as_ref().is_some_and(|(text, _)| *text == line)
+    {
         r.status = None;
     }
     cx.refresh_windows();
 }
 
 fn move_failed(w: WindowId, name: &str, code: &str, cx: &mut App) {
-    roles_ui(w, cx).moving = false;
-    say(
-        w,
-        tf("roles.error.move", &[("name", name), ("code", code)]),
-        true,
-        cx,
-    );
+    let line = tf("roles.error.move", &[("name", name), ("code", code)]);
+    let r = roles_ui(w, cx);
+    r.moving = false;
+    r.move_line = Some(line.clone());
+    say(w, line, true, cx);
 }
 
 /// Sets display option `option` (`"hoist"` or `"mentionable"`) of role `id` to `on`: the one path the role's menu and
@@ -1006,6 +1047,7 @@ pub fn section(
 ) -> AnyElement {
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
+    prune(&mut roles_ui(w, cx).applied, &state);
     take_name_asks(w, cx);
     let chosen = ui(w, cx).role;
     let awaiting = roles_ui(w, cx).awaiting;

@@ -301,6 +301,8 @@ impl ServerSettingsView {
     /// The window's newest state (the client's snapshot).
     pub fn set_state(&mut self, state: Arc<AppState>, cx: &mut Context<Self>) {
         self.state = state.clone();
+        // Saved role bits the state now shows (or whose role went) are forgotten at once.
+        crate::screens::members::roles::follow_state(&state, cx);
         self.follow_access(cx);
         let client = self.client.clone();
         self.body.update(cx, |b, cx| b.sync(state, client, cx));

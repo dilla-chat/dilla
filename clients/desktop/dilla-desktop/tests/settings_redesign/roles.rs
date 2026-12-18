@@ -399,6 +399,23 @@ fn a_landed_move_clears_a_failed_ones_line(cx: &mut TestAppContext) {
     vcx.update(|_, cx| roles::finish_move_for_tests(w, None, "Deck", cx));
     redraw(vcx);
     assert!(!says(&tree_now(vcx), &failed));
+    // A refusal that came after a failed move is not the move's: a landed move leaves it.
+    let up = tf("settingsRedesign.roles.moveUpNamed", &[("name", "Deck")]);
+    click_node(vcx, "Button", &up);
+    vcx.update(|_, cx| roles::finish_move_for_tests(w, Some("E_GONE"), "Deck", cx));
+    click_node(vcx, "Switch", t("serverSettings.roles.menu.hoist"));
+    vcx.update(|_, cx| {
+        assert!(roles::answer_save_for_tests(w, Some("E_X"), cx));
+    });
+    redraw(vcx);
+    let refused = tf("roles.error.other", &[("code", "E_X")]);
+    assert!(says(&tree_now(vcx), &refused));
+    click_node(vcx, "Button", &up);
+    vcx.update(|_, cx| roles::finish_move_for_tests(w, None, "Deck", cx));
+    redraw(vcx);
+    assert!(says(&tree_now(vcx), &refused), "not the move's line");
+    redraw(vcx);
+    assert!(!says(&tree_now(vcx), &failed));
 }
 
 /// Whether the button named `name` is drawn disabled.
@@ -643,6 +660,122 @@ fn a_retry_never_undoes_a_later_save(cx: &mut TestAppContext) {
     );
     answer(vcx, None);
     assert!(tree_now(vcx).has("Button", &header("general", &of(2, 9))));
+}
+
+/// Midgard with Crew's allow at `allow`, or without Crew.
+fn crew_at(allow: Option<u32>) -> std::sync::Arc<AppState> {
+    let mut s = midgard();
+    let roles = s.roles.roles.get_mut(&COMMUNITY).expect("roles");
+    match allow {
+        Some(a) => roles
+            .iter_mut()
+            .filter(|r| r.id == CREW)
+            .for_each(|r| r.allow = a),
+        None => roles.retain(|r| r.id != CREW),
+    }
+    std::sync::Arc::new(s)
+}
+
+fn applied(vcx: &mut VisualTestContext) -> usize {
+    let w = window_of(vcx);
+    vcx.update(|_, cx| roles::applied_for_tests(w, cx))
+}
+
+/// Re-review 2 (a): Send saved and shown by the state, then turned off by someone else: a later Pin never sends Send on
+/// again, even with no draw between the two states.
+#[gpui::test]
+fn a_later_save_never_undoes_an_outside_change(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx);
+    let calls = recording(vcx);
+    let (send, pin) = (PermKey::Send.bit(), PermKey::Pin.bit());
+    click_node(vcx, "Switch", t("perm.send"));
+    answer(vcx, None);
+    view.update(vcx, |v, cx| {
+        v.set_state(crew_at(Some(send)), cx);
+        v.set_state(crew_at(Some(0)), cx);
+    });
+    assert_eq!(applied(vcx), 0, "the state showed it: forgotten");
+    redraw(vcx);
+    click_node(vcx, "Switch", t("perm.pin"));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().last().cloned(),
+        Some(format!("save {} allow={pin}", hexed(&CREW)))
+    );
+}
+
+/// (b) Send on, then off, both saved; the state jumps straight to off: nothing of the on is left to send.
+#[gpui::test]
+fn on_then_off_leaves_nothing_behind(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx);
+    let calls = recording(vcx);
+    let pin = PermKey::Pin.bit();
+    click_node(vcx, "Switch", t("perm.send"));
+    answer(vcx, None);
+    click_node(vcx, "Switch", t("perm.send"));
+    answer(vcx, None);
+    assert_eq!(
+        applied(vcx),
+        0,
+        "the off replaces the on, and the state already shows off"
+    );
+    view.update(vcx, |v, cx| v.set_state(crew_at(Some(0)), cx));
+    assert_eq!(applied(vcx), 0);
+    redraw(vcx);
+    click_node(vcx, "Switch", t("perm.pin"));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().last().cloned(),
+        Some(format!("save {} allow={pin}", hexed(&CREW)))
+    );
+}
+
+/// (c) A role that goes takes its saved bits with it; a save still queued for it goes nowhere and leaves its row idle.
+#[gpui::test]
+fn a_deleted_role_takes_its_saves_with_it(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx);
+    let calls = recording(vcx);
+    click_node(vcx, "Switch", t("perm.send"));
+    answer(vcx, None);
+    assert_eq!(applied(vcx), 1);
+    click_node(vcx, "Switch", t("perm.view"));
+    click_node(vcx, "Switch", t("perm.pin"));
+    assert_eq!(calls.borrow().len(), 2, "Pin waits behind View");
+    view.update(vcx, |v, cx| v.set_state(crew_at(None), cx));
+    assert_eq!(applied(vcx), 0, "Crew went");
+    answer(vcx, None);
+    assert_eq!(
+        calls.borrow().len(),
+        2,
+        "Pin is never sent for a role that went"
+    );
+    assert!(matches!(
+        row_status(vcx, &CREW, PermKey::Pin),
+        RowStatus::Idle
+    ));
+}
+
+/// Review minor: Save in the unsaved-name prompt saves the name and opens the role that was chosen.
+#[gpui::test]
+fn save_in_the_name_prompt_opens_the_chosen_role(cx: &mut TestAppContext) {
+    let (view, vcx) = open(cx);
+    let calls = recording(vcx);
+    type_into(vcx, t("roles.editor.name"), " hands");
+    redraw(vcx);
+    let ws = view.read_with(vcx, |v, _| v.workspace());
+    click_node(vcx, "Button", "Deck, 1");
+    redraw(vcx);
+    assert!(ws.borrow().prompt().is_some(), "the prompt");
+    ws.borrow_mut().save();
+    redraw(vcx);
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow().first().cloned(),
+        Some(format!("save {} patch", hexed(&CREW))),
+        "the name is saved"
+    );
+    let up = tf("settingsRedesign.roles.moveUpNamed", &[("name", "Deck")]);
+    assert!(tree_now(vcx).has("Button", &up), "Deck opens");
 }
 
 // ---- the name draft ----

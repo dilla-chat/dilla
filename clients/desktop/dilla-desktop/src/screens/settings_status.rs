@@ -54,6 +54,16 @@ pub fn mark_failed(w: WindowId, row: RowKey, previous: SharedString, retry: Retr
         .insert((w, row), Stored::Failed { previous, retry });
 }
 
+/// The row's change went nowhere (its subject is gone): the row is idle again.
+pub fn clear(w: WindowId, row: RowKey, cx: &mut App) {
+    if let Some(store) = cx.try_global::<Store>()
+        && !store.0.contains_key(&(w, row.clone()))
+    {
+        return;
+    }
+    cx.default_global::<Store>().0.remove(&(w, row));
+}
+
 /// The row's status as a [`SettingsRow`](dilla_desktop_ui::components::settings::row::SettingsRow) draws it.
 pub fn status(w: WindowId, row: RowKey, cx: &App) -> RowStatus {
     let stored = cx
