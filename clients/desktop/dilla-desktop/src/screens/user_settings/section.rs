@@ -24,6 +24,7 @@ use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::components::settings::frame::FIELD_AIR;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::text::{flow_paragraph, line};
@@ -31,8 +32,8 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use super::device_row::DeviceRow;
 use super::devices::{
-    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, own_tag,
-    refusal_line, rename_label, rename_start, short_id, title_of,
+    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, refusal_line,
+    rename_label, rename_start, short_id, title_of,
 };
 use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
@@ -102,6 +103,8 @@ pub struct UserSettings {
     /// The section whose read failed, and its code (Profile, Devices and Appearance each say so in a banner, their own
     /// only).
     pub(super) load_error: Option<(UserSection, String)>,
+    /// The device list's read is in flight (Devices & sync shows its loading card).
+    devices_loading: bool,
     // Appearance
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
     pub(super) local_density: Option<dilla_client::state::profile::DensitySetting>,
@@ -124,6 +127,8 @@ pub enum ProfileCall {
     RenameDevice(DeviceId, Option<String>),
     /// `client.sync().sync_now()`, which answers nothing: its reply is `Ok` at once.
     SyncNow,
+    /// `client.devices().refresh()`: the device list read again (on opening, and Try again).
+    RefreshDevices,
 }
 
 /// The client's answer to a [`ProfileCall`].
@@ -136,6 +141,9 @@ pub(super) type Reply = tokio::sync::oneshot::Receiver<Result<(), ClientError>>;
 pub struct TestProfile {
     pub calls: RefCell<Vec<ProfileCall>>,
     pub fail: Cell<bool>,
+    /// While set, a call gets no answer yet: its sender waits in `held` (a read still loading).
+    pub hold: Cell<bool>,
+    pub held: RefCell<Vec<tokio::sync::oneshot::Sender<Result<(), ClientError>>>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -242,6 +250,7 @@ impl UserSettings {
             plain_busy: false,
             plain_error: None,
             load_error: None,
+            devices_loading: false,
             local_density: None,
             local_motion: None,
             _subscriptions: subs,
@@ -327,6 +336,10 @@ impl UserSettings {
         {
             test.calls.borrow_mut().push(call);
             let (tx, rx) = tokio::sync::oneshot::channel();
+            if test.hold.get() {
+                test.held.borrow_mut().push(tx);
+                return Some(rx);
+            }
             let _ = tx.send(if test.fail.get() {
                 Err(ClientError::Sync("E_NETWORK".into()))
             } else {
@@ -344,6 +357,7 @@ impl UserSettings {
             ProfileCall::RenameDevice(id, label) => {
                 dilla_client::waited(|| client.devices().rename(id, label))
             }
+            ProfileCall::RefreshDevices => client.devices().refresh(),
             ProfileCall::SyncNow => {
                 client.sync().sync_now();
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -358,6 +372,24 @@ impl UserSettings {
         if self.requested.contains(&which) {
             return;
         }
+        if which == UserSection::Devices {
+            // Through `call` (a test window records it); nothing without a client.
+            let Some(rx) = self.call(ProfileCall::RefreshDevices, cx) else {
+                return;
+            };
+            self.requested.push(which);
+            if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) {
+                self.load_error = None;
+            }
+            self.devices_loading = true;
+            cx.spawn(async move |this, cx| {
+                let r = rx.await;
+                let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         let Some(client) = self.ctx.client.clone() else {
             return;
         };
@@ -369,14 +401,6 @@ impl UserSettings {
         match which {
             UserSection::Profile => {
                 let rx = client.profile().load();
-                cx.spawn(async move |this, cx| {
-                    let r = rx.await;
-                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
-                })
-                .detach();
-            }
-            UserSection::Devices => {
-                let rx = client.devices().refresh();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
                     let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
@@ -404,6 +428,9 @@ impl UserSettings {
         r: Result<Result<(), ClientError>, E>,
         cx: &mut Context<Self>,
     ) {
+        if which == UserSection::Devices {
+            self.devices_loading = false;
+        }
         match r {
             Ok(Err(e)) => self.load_error = Some((which, code_of(&e))),
             Ok(Ok(())) if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) => {
@@ -745,9 +772,7 @@ impl UserSettings {
             ));
         }
         if d.own {
-            if let Some(tag) = own_tag(browser) {
-                row = row.platform_label(tag);
-            }
+            // The prototype: only the "This device" tag (the platform tag is gone with the redesign).
             row = row.own_label(t("devices.thisBrowser"));
         }
         if can_rename(d) {
@@ -791,6 +816,12 @@ impl UserSettings {
         row
     }
 
+    /// Try again after the device list could not be read: the same read, once more.
+    fn reread_devices(&mut self, cx: &mut Context<Self>) {
+        self.requested.retain(|s| *s != UserSection::Devices);
+        self.request(UserSection::Devices, cx);
+    }
+
     /// Devices & sync (README §5, the `s_devices` prototype): This device, Other devices (with its note; drawn while there
     /// are any) and Sync, 28px apart under the section head. The Sync group is where `/settings/sync` opens (ruling R6).
     fn devices_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -823,6 +854,30 @@ impl UserSettings {
                     ),
             );
         }
+        // README §9: while a list not yet known is read, a loading card; a read that failed, "Could not load devices."
+        // with Try again (the code is never said), over the rows already known. This device's row stays above either,
+        // so Sign out is always reachable.
+        let failed = self
+            .load_error
+            .as_ref()
+            .is_some_and(|(s, _)| *s == UserSection::Devices);
+        if self.devices_loading && self.ctx.state.profile.devices.is_empty() {
+            groups = groups.child(Skeleton::new(
+                "devices-loading",
+                2,
+                t("settingsRedesign.state.loading.devices"),
+            ));
+        } else if failed {
+            let this = cx.entity().downgrade();
+            groups = groups.child(CouldNotLoad::new(
+                "devices-load-error",
+                t("settingsRedesign.state.couldNotLoad.devices"),
+                t("settingsRedesign.state.retry"),
+                move |_, cx| {
+                    let _ = this.update(cx, |v, cx| v.reread_devices(cx));
+                },
+            ));
+        }
         if !other_rows.is_empty() {
             groups = groups.child(
                 div()
@@ -842,14 +897,11 @@ impl UserSettings {
             self.sync_group(cx),
         ));
 
-        let mut section = Section::new(section_head(
+        let section = Section::new(section_head(
             t("settingsRedesign.nav.group.account"),
             t("settingsRedesign.nav.devicesSync"),
             t("settingsRedesign.devices.intro"),
         ));
-        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
-            section = section.block(banner);
-        }
         section.block(groups).into_div().into_any_element()
     }
 

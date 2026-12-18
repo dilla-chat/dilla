@@ -402,7 +402,18 @@ fn sync_rows_keep_their_prefs_in_devices(cx: &mut gpui::TestAppContext) {
     assert_eq!(off.route, Route::Settings(Some(UserSection::Devices)));
     let (_view, vcx) = support::user_view(cx, UserSection::Devices, off.state.clone(), off.now);
     let tree = support::tree_now(vcx);
-    assert!(sync_hint(vcx).contains(t("sync.off")));
+    // Off: the hint is offHint alone (Task 8 fix 1); the Off tag says it is off (said first where the row says its tag).
+    let hint = sync_hint(vcx);
+    let tagged = format!("{}. ", t("settingsRedesign.sync.off"));
+    assert_eq!(
+        hint.strip_prefix(tagged.as_str()).unwrap_or(&hint),
+        t("settingsRedesign.sync.offHint"),
+        "{hint:?}"
+    );
+    assert_eq!(
+        dilla_desktop::screens::user_settings::sync::tag_of(&off.state.account.sync).0,
+        t("settingsRedesign.sync.off")
+    );
     assert!(
         !support::says(&tree, t("sync.archive")),
         "no backup while off"

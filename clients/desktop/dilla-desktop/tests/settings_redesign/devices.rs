@@ -119,6 +119,35 @@ fn open_in_host(
     (vcx, test)
 }
 
+/// The rename calls recorded (the host also reads the device list on opening).
+fn renames(test: &TestProfile) -> Vec<ProfileCall> {
+    test.calls
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, ProfileCall::RenameDevice(..)))
+        .cloned()
+        .collect()
+}
+
+/// How many times the device list was read.
+fn reads(test: &TestProfile) -> usize {
+    test.calls
+        .borrow()
+        .iter()
+        .filter(|c| matches!(c, ProfileCall::RefreshDevices))
+        .count()
+}
+
+/// Whether any node's label or value says an error code (`E_…`).
+fn says_a_code(vcx: &mut VisualTestContext) -> bool {
+    tree_now(vcx).nodes.iter().any(|n| {
+        [n.label.as_deref(), n.value.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|s| s.contains("E_"))
+    })
+}
+
 /// Tabs from where the focus is (the frame's start) until `name` has it; the names walked on the way.
 fn tab_to(vcx: &mut VisualTestContext, name: &str) -> Vec<String> {
     let mut walked = Vec::new();
@@ -397,7 +426,7 @@ fn rename_reachable_by_keyboard(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     press(vcx, "enter");
     assert_eq!(
-        *test.calls.borrow(),
+        renames(&test),
         vec![ProfileCall::RenameDevice(OWN, Some("Desk".into()))]
     );
     assert!(
@@ -415,7 +444,7 @@ fn rename_reachable_by_keyboard(cx: &mut TestAppContext) {
     vcx.simulate_input("Desk");
     vcx.run_until_parked();
     press(vcx, "enter");
-    let calls = test.calls.borrow();
+    let calls = renames(&test);
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0], calls[1], "the menu sends the same rename");
 }
@@ -456,13 +485,17 @@ fn sync_row_has_tag_and_hint_and_toggles_the_same_call(cx: &mut TestAppContext) 
     assert_eq!(*test.calls.borrow(), vec![ProfileCall::SyncNow]);
 
     let (_view, vcx, test) = open(cx, ada(SyncStatus::Off));
+    // Off: the hint is offHint alone and the tag reads Off (said before the hint where the row says its tag).
+    let (tag, _) = tag_of(&SyncState {
+        status: SyncStatus::Off,
+        checked: true,
+    });
+    assert_eq!(tag, "Off");
     let hint = description_of(vcx, "Label", t("settingsRedesign.sync.label")).unwrap_or_default();
-    assert!(
-        hint.ends_with(&format!(
-            "{} {}",
-            t("sync.off"),
-            t("settingsRedesign.sync.offHint")
-        )),
+    let tagged = format!("{tag}. ");
+    assert_eq!(
+        hint.strip_prefix(tagged.as_str()).unwrap_or(&hint),
+        t("settingsRedesign.sync.offHint"),
         "{hint:?}"
     );
     click_node(vcx, "Button", t("sync.turnOn"));
@@ -526,6 +559,75 @@ fn old_sync_route_lands_on_sync_group(cx: &mut TestAppContext) {
     );
     let heading = node_bounds(vcx, "Heading", t("settingsRedesign.devices.group.sync"));
     assert!(inside(heading, group), "the Sync group is the target");
+}
+
+// ---- states (README §9) ----
+
+/// While the device list (not yet known) is read, a loading card says "Loading devices…"; this device's row (drawn from
+/// the local identity, with its Sign out) stays. A read that failed shows "Could not load devices." with Try again,
+/// which reads the list again; no code is said.
+#[gpui::test]
+fn devices_load_shows_skeleton_then_could_not_load_with_try_again(cx: &mut TestAppContext) {
+    let mut state = ada(synced());
+    state.profile.devices.clear();
+    let (_host, vcx, _) = lone_user_host(cx, UserSection::Devices, state, None);
+    let test = Rc::new(TestProfile::default());
+    test.hold.set(true);
+    {
+        let test = test.clone();
+        vcx.update(move |window, cx| {
+            set_test_profile(window.window_handle().window_id(), test, cx)
+        });
+    }
+    redraw(vcx);
+    redraw(vcx);
+    assert_eq!(reads(&test), 1, "the list is read on opening");
+    let tree = tree_now(vcx);
+    assert!(
+        tree.find("Status", t("settingsRedesign.state.loading.devices"))
+            .is_some(),
+        "the loading card"
+    );
+    assert!(
+        tree.find("Button", t("workspace.signOut")).is_some(),
+        "this device and its Sign out stay"
+    );
+
+    // The read is refused.
+    let held: Vec<_> = test.held.borrow_mut().drain(..).collect();
+    for tx in held {
+        let _ = tx.send(Err(dilla_client::ClientError::Sync("E_NETWORK".into())));
+    }
+    redraw(vcx);
+    let tree = tree_now(vcx);
+    assert!(
+        tree.find("Status", t("settingsRedesign.state.loading.devices"))
+            .is_none(),
+        "loading is over"
+    );
+    assert!(
+        tree.find("Alert", t("settingsRedesign.state.couldNotLoad.devices"))
+            .is_some(),
+        "Could not load devices."
+    );
+    assert!(!says_a_code(vcx), "no E_ code is said");
+    assert_eq!(tree_now(vcx).lint(), Vec::new(), "the failed state");
+
+    // Try again reads the list again; this time it is read.
+    test.hold.set(false);
+    click_node(vcx, "Button", t("settingsRedesign.state.retry"));
+    redraw(vcx);
+    assert_eq!(reads(&test), 2, "Try again reads it again");
+    let tree = tree_now(vcx);
+    assert!(
+        tree.find("Alert", t("settingsRedesign.state.couldNotLoad.devices"))
+            .is_none(),
+        "a good read clears it"
+    );
+    assert!(
+        tree.find("Status", t("settingsRedesign.state.loading.devices"))
+            .is_none()
+    );
 }
 
 // ---- accessibility ----

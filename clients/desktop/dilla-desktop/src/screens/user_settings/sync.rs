@@ -87,15 +87,15 @@ pub fn tag_of(sync: &SyncState) -> (&'static str, TagTone) {
     }
 }
 
-/// The Sync row's hint (README §5, the status moves here): the status sentence ([`line_of`]), then what sync does: on,
-/// "Synced 2 minutes ago. Your settings … follow you to your other devices."; off, "Sync is off on this device. Your
-/// settings … stay on this device."
+/// The Sync row's hint (README §5, the status moves here): on, the status sentence ([`line_of`]) then what sync does
+/// ("Synced 2 minutes ago. Your settings … follow you to your other devices."); off, only "Your settings … stay on this
+/// device." (the prototype and states.html: the Off tag says it is off).
 pub fn hint_of(sync: &SyncState, now: u64) -> String {
-    let status = line_of(sync, now);
     let rest = match action_of(sync) {
-        SyncAction::TurnOn => t("settingsRedesign.sync.offHint"),
+        SyncAction::TurnOn => return t("settingsRedesign.sync.offHint").to_owned(),
         SyncAction::SyncNow { .. } => t("sync.intro"),
     };
+    let status = line_of(sync, now);
     // "Synced 2 minutes ago" has no stop of its own; "Syncing…" and the others end theirs.
     let stop = if status.ends_with(['.', '…']) {
         ""
