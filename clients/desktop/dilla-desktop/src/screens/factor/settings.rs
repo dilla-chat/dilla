@@ -814,6 +814,7 @@ impl SignInSection {
 
 impl Render for SignInSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let rows = self.rows(cx);
         let modal = self.modal(window, cx);
         let retry = cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx));

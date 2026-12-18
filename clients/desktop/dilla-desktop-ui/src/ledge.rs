@@ -1,0 +1,311 @@
+//! Ledges and occluders for the seasonal effects layer (seasonal effects plan, task A3).
+//!
+//! A component that has a top edge snow may settle on leaves a [`ledge`] child; a thing drawn over the rest of the
+//! window (a dialog, a popover, the full-screen tile) leaves an [`occluder`]. Both are zero-cost canvases: while no
+//! store is open for the window ([`open`]), their prepaint returns at once and nothing is stored.
+//!
+//! The cached-view trap (recon §3): a reused (cached) view does not prepaint again, so "not painted this frame, so
+//! gone" would drop every ledge on each frame. The store is owner-scoped instead, as the video layer's slots are: an
+//! entry belongs to the view that was current at its prepaint ([`gpui::Window::current_view`]), stays until that view
+//! draws again ([`begin`], which drops what the owner left and lets this draw leave it anew), or until the owner is
+//! released (dropped at the next [`visible`]) or the screen changes ([`clear`], [`forget`]).
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+use gpui::{
+    AnyWeakEntity, App, Bounds, Context, EntityId, Global, IntoElement, Pixels, Styled, Window,
+    WindowId, canvas, point, px, size,
+};
+
+/// The narrowest top edge that is a ledge (spec §5).
+pub const MIN_WIDTH: f32 = 20.0;
+
+/// How far either side of a ledge's top edge an occluder must reach to cover it.
+const EDGE_STRIP: f32 = 1.0;
+
+/// What a ledge is (spec §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgeKind {
+    VoicePanel,
+    Composer,
+    Embed,
+    CodeBlock,
+    Dialog,
+    Popover,
+    ServerIcon,
+    MessageAvatar,
+    MemberAvatar,
+    ReactionChip,
+}
+
+impl LedgeKind {
+    /// The tallest pile the kind holds, in px (spec §5; a popover has the dialog's row).
+    pub const fn max(self) -> f32 {
+        match self {
+            LedgeKind::VoicePanel => 8.0,
+            LedgeKind::Composer => 9.0,
+            LedgeKind::Embed => 7.0,
+            LedgeKind::CodeBlock => 6.0,
+            LedgeKind::Dialog => 8.0,
+            LedgeKind::Popover => 8.0,
+            LedgeKind::ServerIcon => 6.0,
+            LedgeKind::MessageAvatar => 5.0,
+            LedgeKind::MemberAvatar => 4.0,
+            LedgeKind::ReactionChip => 4.0,
+        }
+    }
+}
+
+/// The outline of a ledge's top edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LedgeShape {
+    Rounded(Pixels),
+    Circle,
+}
+
+/// One ledge, as painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LedgeRect {
+    /// Stable across frames while the same element draws in the same place in its owner's tree.
+    pub key: u64,
+    pub kind: LedgeKind,
+    pub shape: LedgeShape,
+    /// The component's box (its top edge is the ledge).
+    pub bounds: Bounds<Pixels>,
+    /// The content mask it was painted under (a scrolled-out ledge has its top outside it).
+    pub clip: Bounds<Pixels>,
+    /// The free room above the edge, at most `bounds.top - clip.top`.
+    pub room: Pixels,
+    /// 0 in the tree; the deferred priority of the dialog or popover that holds it.
+    pub layer: usize,
+}
+
+struct Occluder {
+    owner: EntityId,
+    layer: usize,
+    bounds: Bounds<Pixels>,
+}
+
+#[derive(Default)]
+struct Store {
+    owners: HashMap<EntityId, AnyWeakEntity>,
+    ledges: Vec<(EntityId, LedgeRect)>,
+    occluders: Vec<Occluder>,
+    viewport: Bounds<Pixels>,
+}
+
+#[derive(Default)]
+struct Registry(HashMap<WindowId, Store>);
+
+impl Global for Registry {}
+
+fn store(window: WindowId, cx: &mut App) -> Option<&mut Store> {
+    if !cx.has_global::<Registry>() {
+        return None;
+    }
+    cx.global_mut::<Registry>().0.get_mut(&window)
+}
+
+fn is_open(window: WindowId, cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|r| r.0.contains_key(&window))
+}
+
+/// `window` collects ledges from now on.
+pub fn open(window: WindowId, cx: &mut App) {
+    cx.default_global::<Registry>().0.entry(window).or_default();
+}
+
+/// `window` collects nothing, and what it held is gone.
+pub fn close(window: WindowId, cx: &mut App) {
+    if cx.has_global::<Registry>() {
+        cx.global_mut::<Registry>().0.remove(&window);
+    }
+}
+
+/// The view `cx` draws again: what its last draw left is gone (it leaves it anew). Call it at the top of the render of
+/// every view that draws a [`ledge`] or an [`occluder`], directly or through a component.
+pub fn begin<V: 'static>(window: &Window, cx: &mut Context<V>) {
+    let id = window.window_handle().window_id();
+    if !is_open(id, cx) {
+        return;
+    }
+    let owner = cx.entity_id();
+    let weak: AnyWeakEntity = cx.weak_entity().into();
+    if let Some(s) = store(id, cx) {
+        s.ledges.retain(|(o, _)| *o != owner);
+        s.occluders.retain(|o| o.owner != owner);
+        s.owners.insert(owner, weak);
+    }
+}
+
+/// The view `owner` draws nothing of this (its panel is not drawn now): its ledges and occluders are gone.
+pub fn forget(window: WindowId, owner: EntityId, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.ledges.retain(|(o, _)| *o != owner);
+        s.occluders.retain(|o| o.owner != owner);
+        s.owners.remove(&owner);
+    }
+}
+
+/// The window draws another screen: nothing is held.
+pub fn clear(window: WindowId, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.owners.clear();
+        s.ledges.clear();
+        s.occluders.clear();
+    }
+}
+
+/// How many ledges and occluders `window` holds (tests).
+pub fn held(window: WindowId, cx: &App) -> usize {
+    cx.try_global::<Registry>()
+        .and_then(|r| r.0.get(&window))
+        .map_or(0, |s| s.ledges.len() + s.occluders.len())
+}
+
+fn key_of(owner: EntityId, id: &impl Hash, kind: LedgeKind) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    owner.hash(&mut h);
+    id.hash(&mut h);
+    std::mem::discriminant(&kind).hash(&mut h);
+    h.finish()
+}
+
+/// Notes the element's box for the view drawing it. Returns at once while no store is open.
+fn register(
+    window: &mut Window,
+    cx: &mut App,
+    leave: impl FnOnce(&mut Store, EntityId, &mut Window),
+) {
+    let id = window.window_handle().window_id();
+    if !is_open(id, cx) {
+        return;
+    }
+    let owner = window.current_view();
+    let viewport = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: window.viewport_size(),
+    };
+    let Some(s) = store(id, cx) else { return };
+    if cfg!(debug_assertions) && !s.owners.contains_key(&owner) {
+        panic!(
+            "ledge::begin was not called by the view that draws this ledge (view {owner:?}); call it at the top of \
+             that view's render"
+        );
+    }
+    s.viewport = viewport;
+    leave(s, owner, window);
+}
+
+/// A ledge: `kind`'s top edge is this element's box. Add it as a child of the component; it is absolute and fills it.
+/// Zero-cost while no store is open: its prepaint returns at once. `room` is the free space above the edge.
+pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let clip = window.content_mask().bounds;
+            register(window, cx, |s, owner, window| {
+                // A clip that starts above the edge bounds the room. One that starts at the edge is most often the
+                // host's own overflow box (a card that clips its picture), which says nothing of the room above.
+                let above = bounds.origin.y - clip.origin.y;
+                let room = if above > px(0.0) {
+                    room.min(above)
+                } else {
+                    room
+                };
+                window.with_global_id("ledge".into(), |gid, _| {
+                    let mut key = key_of(owner, gid, kind);
+                    while s.ledges.iter().any(|(_, l)| l.key == key) {
+                        key = key.wrapping_add(1);
+                    }
+                    s.ledges.push((
+                        owner,
+                        LedgeRect {
+                            key,
+                            kind,
+                            shape,
+                            bounds,
+                            clip,
+                            room,
+                            layer,
+                        },
+                    ));
+                });
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Something drawn over the window at deferred priority `layer`: ledges of a lower layer under its box hold nothing.
+pub fn occluder(layer: usize) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            register(window, cx, |s, owner, _| {
+                s.occluders.push(Occluder {
+                    owner,
+                    layer,
+                    bounds,
+                });
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The ledges that may hold snow now: the top edge is inside its clip and the window, the box is at least
+/// [`MIN_WIDTH`] wide and no occluder of a higher layer covers the edge. Entries of owners that are gone are dropped
+/// first. Fills `out` (cleared first).
+pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
+    out.clear();
+    let Some(s) = store(window, cx) else { return };
+    let dead: Vec<EntityId> = s
+        .owners
+        .iter()
+        .filter(|(_, w)| !w.is_upgradable())
+        .map(|(id, _)| *id)
+        .collect();
+    for id in dead {
+        s.owners.remove(&id);
+        s.ledges.retain(|(o, _)| *o != id);
+        s.occluders.retain(|o| o.owner != id);
+    }
+    let viewport = s.viewport;
+    for (_, l) in &s.ledges {
+        if l.bounds.size.width < px(MIN_WIDTH) {
+            continue;
+        }
+        let top = l.bounds.origin.y;
+        let (left, right) = (l.bounds.origin.x, l.bounds.right());
+        if top < l.clip.origin.y
+            || top > l.clip.bottom()
+            || right <= l.clip.origin.x
+            || left >= l.clip.right()
+        {
+            continue;
+        }
+        if top < viewport.origin.y
+            || top > viewport.bottom()
+            || right <= viewport.origin.x
+            || left >= viewport.right()
+        {
+            continue;
+        }
+        let strip = Bounds {
+            origin: point(left, top - px(EDGE_STRIP)),
+            size: size(l.bounds.size.width, px(EDGE_STRIP * 2.0)),
+        };
+        if s.occluders
+            .iter()
+            .any(|o| o.layer > l.layer && o.bounds.intersects(&strip))
+        {
+            continue;
+        }
+        out.push(*l);
+    }
+}

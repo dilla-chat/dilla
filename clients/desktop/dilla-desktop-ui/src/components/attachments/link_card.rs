@@ -15,6 +15,7 @@ use super::OnClick;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::focus_ring;
 use crate::picture::rounded_picture;
 use crate::text::{line, line_height, wrap};
@@ -31,6 +32,8 @@ const GAP: f32 = 12.0;
 const LEADING: f32 = 1.35;
 /// The remove button's side.
 const DISMISS: f32 = 22.0;
+/// The free room above the card's top edge that its ledge reports (the gap above it in a message).
+const EMBED_ROOM: f32 = 8.0;
 
 /// What a right-click (or Shift+F10, or the Menu key) on the card asks for: where, and whether the keyboard asked.
 pub type OnMenu = std::rc::Rc<dyn Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static>;
@@ -162,7 +165,14 @@ pub fn link_card(card: LinkCard) -> (AnyElement, f32) {
                 .w(preview::RULE)
                 .bg(color::HAIRLINE_2),
         )
-        .child(column);
+        .child(column)
+        // Seasonal effects: the card's top edge is an embed ledge (a link card's corner is `--r-md`, 6).
+        .child(ledge::ledge(
+            LedgeKind::Embed,
+            LedgeShape::Rounded(radius::MD),
+            px(EMBED_ROOM),
+            0,
+        ));
     if let Some(image) = card.image {
         el = el.child(
             div()

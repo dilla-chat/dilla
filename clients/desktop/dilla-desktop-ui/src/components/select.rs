@@ -12,6 +12,7 @@ use gpui::{
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{OPACITY_MUTED, focus_ring, shadow_menu};
 use crate::roving::menu_next;
 use crate::text::line;
@@ -299,6 +300,14 @@ impl RenderOnce for Select {
                         .on_click(move |_, window, cx| pick(i, window, cx)),
                 );
             }
+            let list = list
+                .child(ledge::ledge(
+                    LedgeKind::Popover,
+                    LedgeShape::Rounded(radius::MENU),
+                    window.viewport_size().height,
+                    super::POPOVER_PRIORITY,
+                ))
+                .child(ledge::occluder(super::POPOVER_PRIORITY));
             wrap = wrap.child(
                 deferred(
                     div()

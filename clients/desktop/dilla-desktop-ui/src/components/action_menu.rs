@@ -19,6 +19,7 @@ use super::dialog::{MENU_CONTEXT, MenuNext, MenuPrevious};
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring, shadow_menu, shadow_status};
 use crate::roving::menu_next;
 pub use crate::roving::opens_context_menu;
@@ -569,6 +570,19 @@ impl RenderOnce for ActionMenu {
             ));
         }
 
+        // Seasonal effects: the popup's top edge is a ledge (its own corner), and it covers what is under it.
+        let edge = match self.look {
+            MenuLook::Context => radius::MENU,
+            MenuLook::Status => radius::LG,
+        };
+        let popup = popup
+            .child(ledge::ledge(
+                LedgeKind::Popover,
+                LedgeShape::Rounded(edge),
+                window.viewport_size().height,
+                self.priority,
+            ))
+            .child(ledge::occluder(self.priority));
         // ActionMenu.css:11: `d-modal` over `--duration-focus`; the status menu is `--duration-popover` (UserPanel.css:20).
         let run = match self.look {
             MenuLook::Context => motion::FOCUS,

@@ -50,6 +50,8 @@ const QUOTE_MARGIN: f32 = 2.0;
 const QUOTE_INDENT: f32 = 2.0 + 12.0;
 /// `.d-message-row__code`: 0.9em, a 1px frame and 0.25rem padding; `.d-mention`: 0.25rem padding.
 const CODE_SCALE: f32 = 0.9;
+/// The free room above a code card's top edge that its ledge reports.
+const CARD_LEDGE_ROOM: f32 = 8.0;
 const CODE_PAD: f32 = 1.0 + 4.0;
 const MENTION_PAD: f32 = 4.0;
 /// MessageRow.css `.d-link`: `text-underline-offset: 0.15em`.
@@ -1856,6 +1858,13 @@ fn code_card(
                 .bg(color::BG_3),
         )
         .children(kids)
+        // Seasonal effects: the card's top edge is a ledge (its clip is its own overflow box).
+        .child(dilla_desktop_ui::ledge::ledge(
+            dilla_desktop_ui::ledge::LedgeKind::CodeBlock,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::LG),
+            px(CARD_LEDGE_ROOM),
+            0,
+        ))
         .into_any_element();
     (card, height)
 }

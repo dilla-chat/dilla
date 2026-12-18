@@ -2248,6 +2248,8 @@ impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "test-hooks")]
         super::redraws::drew(self.window_id, super::redraws::Panel::Shell);
+        // Seasonal effects: a dialog or menu the shell draws leaves its ledges anew each draw.
+        dilla_desktop_ui::ledge::begin(window, cx);
         self.parts.drew_shell();
         // Every notify of the shell draws its cached parts again (a call's frame redraws the video layer alone).
         if self.parts_observed.is_none() {

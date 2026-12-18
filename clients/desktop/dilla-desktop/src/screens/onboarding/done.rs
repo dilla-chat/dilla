@@ -456,7 +456,8 @@ impl DoneView {
 }
 
 impl Render for DoneView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let step = tf(
             "onboarding.step",
             &[("n", &TOTAL.to_string()), ("total", &TOTAL.to_string())],

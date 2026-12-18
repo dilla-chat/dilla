@@ -721,6 +721,16 @@ pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
     let here = wid(window);
     let ctx = current(here, cx)?;
     let existing = per_window(here, cx).pane.clone();
+    // Seasonal effects: a pane that is not drawn now holds no ledge (its view stays, cached, until it is drawn again).
+    let thread_open = open_of(&ctx, cx).is_some();
+    if !thread_open && let Some(view) = &existing {
+        dilla_desktop_ui::ledge::forget(here, view.entity_id(), cx);
+    }
+    if (thread_open || !list_shown(&ctx, here, cx))
+        && let Some(list) = per_window(here, cx).list_view.clone()
+    {
+        dilla_desktop_ui::ledge::forget(here, list.entity_id(), cx);
+    }
     if open_of(&ctx, cx).is_none() {
         // A closed pane is unmounted in the web: its composer's picker starts empty the next time.
         if let Some(view) = existing {

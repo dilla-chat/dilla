@@ -477,7 +477,8 @@ impl KeyboardSection {
 }
 
 impl Render for KeyboardSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let me = cx.entity();
         let mut rows = rows(is_apple(), &self.keys(cx));
         // A key that no longer binds (it types text) is named in its row's hint, with Reset.

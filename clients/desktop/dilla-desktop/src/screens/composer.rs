@@ -50,6 +50,8 @@ use dilla_client::state::emoji::RecentEntry;
 
 /// Composer.css `.d-composer__input`: 20px lines, 5px above and below, at most 13.75rem (220px) high.
 const FIELD_LINE: f32 = 20.0;
+/// The free room above the box's top edge that its ledge reports (the area's gap above the box).
+const LEDGE_ROOM: f32 = 12.0;
 
 /// `field` (the box the textarea draws its text in, at the text's first line) with the typed text's line boxes recorded
 /// for the R13 mask in the automation build ([`crate::automation::typed_text_probe`]); unchanged elsewhere.
@@ -1365,6 +1367,8 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wid = window.window_handle().window_id();
+        // Seasonal effects: what this view's last draw left as ledges goes; the box below leaves its own anew.
+        dilla_desktop_ui::ledge::begin(window, cx);
         self.switch_channel(window, cx);
         self.reopen(window, cx);
         // ComposerArea.tsx: a reply started (the toolbar's Reply) puts the keyboard in the field.
@@ -1657,7 +1661,18 @@ impl Render for Composer {
             // What an area puts over the field (9): no gap, so an empty slot takes no height.
             .child(leading)
             .child(row)
-            .child(foot);
+            .child(foot)
+            // Seasonal effects: the box's top edge is a ledge (flat under a reply bar, which sits on top of it).
+            .child(dilla_desktop_ui::ledge::ledge(
+                dilla_desktop_ui::ledge::LedgeKind::Composer,
+                dilla_desktop_ui::ledge::LedgeShape::Rounded(if reply_bar.is_some() {
+                    gpui::Pixels::ZERO
+                } else {
+                    radius::LG
+                }),
+                gpui::px(LEDGE_ROOM),
+                0,
+            ));
         let width = f32::from(window.viewport_size().width);
         div()
             // The textarea propagates a plain Enter so its owner can send; swallowing it here stops GPUI from then also

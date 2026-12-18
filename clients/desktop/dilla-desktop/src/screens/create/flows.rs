@@ -1165,6 +1165,7 @@ fn body_text(text_: &str, width: f32) -> impl IntoElement {
 
 impl Render for CreateFlows {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let Some(dialog) = self.dialog else {
             return div().into_any_element();
         };

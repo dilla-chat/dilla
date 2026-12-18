@@ -12,6 +12,7 @@ use super::OnClick;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{LABEL_TRACKING, focus_ring};
 use crate::picture::{inner_radius, rounded_picture};
 use crate::text::{line, line_height};
@@ -63,6 +64,8 @@ fn exact_cover_box(cw: f32, ch: f32, iw: u32, ih: u32) -> Option<(f32, f32, f32,
 
 /// The tile's corner radius (`radius::LG`) in logical px, for the corner squares of [`exact_cover`].
 const CORNER: f32 = 8.0;
+/// The free room above an attachment's top edge that a ledge reports (the gap above it in a message).
+const EMBED_ROOM: f32 = 8.0;
 
 /// A thumbnail cover-cropped in a `cw` x `ch` box with exact (sub-texel) UVs and the box's rounded corners.
 /// `overflow_hidden` clips to a rectangle only (GPUI has no rounded content mask), so a whole picture in an oversized
@@ -204,6 +207,13 @@ pub fn image_tile(
             .focus_visible(|s| s.shadow(focus_ring()))
             .on_click(move |e, w, cx| on_open(e, w, cx));
     }
+    // Seasonal effects: the picture's top edge is an embed ledge (its clip is its own overflow box).
+    tile = tile.child(ledge::ledge(
+        LedgeKind::Embed,
+        LedgeShape::Rounded(radius::LG),
+        px(EMBED_ROOM),
+        0,
+    ));
     tile.into_any_element()
 }
 
@@ -303,6 +313,13 @@ pub fn file_card(
         let (opacity, offset) = crate::motion::rise_at(elapsed, motion::SLOW, crate::motion::EASE);
         card = card.relative().top(px(offset)).opacity(opacity);
     }
+    // Seasonal effects: the card's top edge is an embed ledge.
+    card = card.child(ledge::ledge(
+        LedgeKind::Embed,
+        LedgeShape::Rounded(radius::LG),
+        px(EMBED_ROOM),
+        0,
+    ));
     card.into_any_element()
 }
 

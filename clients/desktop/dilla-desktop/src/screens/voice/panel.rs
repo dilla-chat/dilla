@@ -716,8 +716,18 @@ pub(super) fn draw(
         .bg(color::SURFACE)
         .children(music)
         .child(section)
+        // Seasonal effects: the panel's top edge is a ledge, square as the panel is (no corner radius).
+        .child(dilla_desktop_ui::ledge::ledge(
+            dilla_desktop_ui::ledge::LedgeKind::VoicePanel,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(gpui::Pixels::ZERO),
+            px(LEDGE_ROOM),
+            0,
+        ))
         .into_any_element()
 }
+
+/// The free room above the panel's top edge that its ledge reports (the user panel's last row above it is not room).
+const LEDGE_ROOM: f32 = 12.0;
 
 /// The music section as its owner draws it (R6: its fill, hairline and row, which it draws at `frame.music_row`, the dock
 /// handing it that row), clipped to `frame.music` while it grows in (Motion, Now playing). At full height it is the

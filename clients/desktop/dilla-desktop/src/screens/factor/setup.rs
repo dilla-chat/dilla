@@ -1139,6 +1139,7 @@ fn push_part(body: &mut Vec<Part>, part: impl IntoElement + 'static) {
 
 impl Render for FactorSetupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let title = self.title();
         let (body, action, below) = self.body(
             Density::of(window, cx),

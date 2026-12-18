@@ -9,6 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, hsla, px, quad,
 };
 
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::Density;
 use crate::picture::rounded_picture;
 use crate::text::line;
@@ -400,6 +401,8 @@ pub struct Avatar {
     fill: Option<Hsla>,
     picture: Option<AvatarPicture>,
     animate: Animate,
+    /// Seasonal effects: the avatar's top edge is a ledge of this kind, with this much room above it.
+    ledge: Option<(LedgeKind, Pixels)>,
 }
 
 impl Avatar {
@@ -417,7 +420,14 @@ impl Avatar {
             fill: None,
             picture: None,
             animate: Animate::OnHover,
+            ledge: None,
         }
+    }
+
+    /// The avatar's top edge is a ledge snow settles on (seasonal effects); `room` is the free space above it.
+    pub fn ledge(mut self, kind: LedgeKind, room: Pixels) -> Self {
+        self.ledge = Some((kind, room));
+        self
     }
 
     pub fn initials(mut self, initials: impl Into<SharedString>) -> Self {
@@ -547,6 +557,13 @@ impl RenderOnce for Avatar {
                 )
                 .weight(font::WEIGHT_DISPLAY),
             );
+        }
+        if let Some((kind, room)) = self.ledge {
+            let shape = match self.shape {
+                AvatarShape::Circle => LedgeShape::Circle,
+                _ => LedgeShape::Rounded(corner.min(side / 2.0)),
+            };
+            root = root.child(ledge::ledge(kind, shape, room, 0));
         }
         if self.speaking {
             // The ring comes before the dot among the children, so the dot paints over it. It is painted as quads on the

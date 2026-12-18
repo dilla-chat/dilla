@@ -461,6 +461,7 @@ impl ManagerView {
 
 impl Render for ManagerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         // The manager window has no account and so no density: regular, whatever the last drawn window had.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
         let rem = window.rem_size();

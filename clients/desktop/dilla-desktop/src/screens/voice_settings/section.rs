@@ -512,7 +512,8 @@ fn notice_text(notice: AudioNotice) -> &'static str {
 }
 
 impl Render for VoiceSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let me: Entity<Self> = cx.entity();
         let v = self.local.values.clone();
         let devices = self.local.devices.clone();

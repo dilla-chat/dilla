@@ -22,6 +22,7 @@ use crate::picture::rounded_picture;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::focus_ring;
 use crate::roving::{Roving, focus_handles};
 use crate::text::{MONO_ADVANCE, line, line_height};
@@ -340,7 +341,14 @@ fn chip_view(
                 count,
             )
             .weight(font::WEIGHT_LABEL),
-        );
+        )
+        // Seasonal effects: the chip's top edge is a ledge; the room above it is the gap between lines.
+        .child(ledge::ledge(
+            LedgeKind::ReactionChip,
+            LedgeShape::Rounded(radius::ROW * s),
+            px(BAR_GAP),
+            0,
+        ));
     // The hidden copy that holds the chip's place while it pops is the picture alone: no id, focus, tab stop or press (a hidden
     // element is not painted, so it could be neither focused nor pressed). The chip itself, at rest or scaled, is the button.
     if !pop.live() {

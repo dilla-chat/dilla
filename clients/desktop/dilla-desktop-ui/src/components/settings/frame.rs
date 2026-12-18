@@ -24,6 +24,7 @@ use super::super::dialog::{
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge;
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring};
 use crate::text::{line, line_height, paragraph};
 use crate::tokens::{color, font, motion, radius, text};
@@ -295,6 +296,9 @@ pub fn group_heading(text_: impl Into<SharedString>) -> gpui::Div {
     ))
 }
 
+/// The frame's deferred priority.
+const FRAME_LAYER: usize = 8;
+
 impl RenderOnce for SettingsFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "frame"), cx, |_, cx| Memory {
@@ -477,6 +481,8 @@ impl RenderOnce for SettingsFrame {
             .justify_center()
             .bg(color::BG)
             .occlude()
+            // Seasonal effects: the settings cover the whole window, whatever was under them.
+            .child(ledge::occluder(FRAME_LAYER))
             .child(crate::motion::modal_in_unless(
                 div()
                     .id((self.id.clone(), "panel"))
@@ -511,7 +517,9 @@ impl RenderOnce for SettingsFrame {
                 handoff,
                 cx,
             ));
-        deferred(frame).with_priority(8).into_any_element()
+        deferred(frame)
+            .with_priority(FRAME_LAYER)
+            .into_any_element()
     }
 }
 

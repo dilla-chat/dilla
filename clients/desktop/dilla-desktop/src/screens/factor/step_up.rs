@@ -283,7 +283,8 @@ impl StepUpDialog {
 }
 
 impl Render for StepUpDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let (body, confirm) = match self.proof {
             Proof::Password => (
                 "factorSettings.stepUp.body",

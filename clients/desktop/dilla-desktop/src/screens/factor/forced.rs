@@ -155,7 +155,8 @@ impl ForcedFactorView {
 }
 
 impl Render for ForcedFactorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let this = cx.entity().downgrade();
         let close = this.clone();
         div()

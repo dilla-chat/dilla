@@ -993,6 +993,7 @@ impl SignInView {
 
 impl Render for SignInView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let instance = self.instance_name();
         let total: u8 = if self.shown == Shown::Login || self.factor_shown {
             4

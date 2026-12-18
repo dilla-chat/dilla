@@ -259,6 +259,7 @@ impl UserSettingsHost {
 
 impl Render for UserSettingsHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         // The last drawn frame keeps this host until the window draws again: release lets go of its client at once
         // (review M5).
         if let Some(client) = self.ctx.client.clone() {

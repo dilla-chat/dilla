@@ -308,6 +308,7 @@ pub fn open(
     let tone = ctx.state.emoji.tone;
     let grid = cx.new(|cx| EmojiPicker::new(GRID_ID, labels(), tone, build, finder, window, cx));
     grid.update(cx, |g, _| {
+        g.set_layer(super::GRID_PRIORITY);
         g.set_decorate(Rc::new(|part, handle, element| match (part, handle) {
             (Part::Search, Some(handle)) => {
                 crate::tracked_focus("emoji-grid-search", handle, element).into_any_element()

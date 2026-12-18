@@ -2194,6 +2194,7 @@ fn host_of(url: &str) -> String {
 
 impl Render for Body {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let section = self.section;
         if !self.requested.contains(&section) {
             self.requested.push(section);

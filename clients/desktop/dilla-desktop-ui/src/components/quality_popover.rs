@@ -15,6 +15,7 @@ use super::segmented::Segmented;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{css_shadow, focus_ring};
 use crate::text::{line, line_height};
 use crate::tokens::{color, font, radius, text};
@@ -227,8 +228,20 @@ pub fn quality_popover(
                 color::FG_3
             },
         ))
+        // Seasonal effects: the popover's top edge is a ledge, at the layer it is drawn in (the share dialog's popover
+        // priority), and it covers what is under it.
+        .child(ledge::ledge(
+            LedgeKind::Popover,
+            LedgeShape::Rounded(radius::XL),
+            px(LEDGE_ROOM),
+            super::POPOVER_PRIORITY,
+        ))
+        .child(ledge::occluder(super::POPOVER_PRIORITY))
         .into_any_element()
 }
+
+/// The free room above the popover's edge it reports: the popover is drawn above its button, in a dialog.
+const LEDGE_ROOM: f32 = 400.0;
 
 #[cfg(test)]
 mod tests {

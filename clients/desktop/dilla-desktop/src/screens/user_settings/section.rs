@@ -956,6 +956,7 @@ impl UserSettings {
 
 impl Render for UserSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         if std::mem::take(&mut self.sync_inputs) {
             let f = self.draft.borrow().fields.clone();
             self.display

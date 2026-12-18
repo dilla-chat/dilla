@@ -242,6 +242,8 @@ pub struct AppView {
     /// A notify of this view draws the cached shell and its own cached parts again (set up at the first draw, where this
     /// view's entity is alive).
     shell_observed: Option<Subscription>,
+    /// Whether the shell was the screen at the last draw: a change of screen clears the window's ledges.
+    ledge_shell: bool,
     /// What this view draws, as two cached views (smooth video fix round 3): the screen with its chrome, under the video
     /// layer, and the quit question, live region and toasts over it. A call's frame redraws neither: this view's own draw
     /// is the root's frame alone.
@@ -298,6 +300,7 @@ impl AppView {
             _subscriptions: Vec::new(),
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
+            ledge_shell: false,
             body: AppPart::new(cx.weak_entity(), false, cx),
             top: AppPart::new(cx.weak_entity(), true, cx),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -1862,6 +1865,13 @@ impl Render for AppView {
         }
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
+        // Seasonal effects: another screen holds none of the last one's ledges.
+        dilla_desktop_ui::ledge::begin(window, cx);
+        let on_shell = matches!(self.screen, Screen::Shell(_));
+        if on_shell != self.ledge_shell {
+            self.ledge_shell = on_shell;
+            dilla_desktop_ui::ledge::clear(crate::screens::voice::wid(window), cx);
+        }
         if self.shell_observed.is_none() {
             self.shell_observed = Some(cx.observe_self(|this, cx| {
                 if let Screen::Shell(shell) = &this.screen {
@@ -2134,6 +2144,7 @@ impl AppPart {
 impl Render for AppPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        dilla_desktop_ui::ledge::begin(window, cx);
         let top = self.top;
         match self.app.upgrade() {
             Some(app) => app.update(cx, |app, cx| {

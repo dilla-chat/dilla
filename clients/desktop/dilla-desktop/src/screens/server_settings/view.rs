@@ -491,6 +491,7 @@ pub fn simulate_emoji_pick(
 
 impl Render for ServerSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         if std::mem::take(&mut self.pending_announce) {
             dilla_desktop_ui::a11y::announce(t("workspace.permissionChanged"), window, cx);
         }

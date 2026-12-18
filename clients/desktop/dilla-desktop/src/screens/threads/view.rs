@@ -1545,6 +1545,7 @@ pub(super) fn at_thread(ctx: &crate::slots::SlotCx, open: OpenThread) -> crate::
 
 impl Render for PaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let Some(ctx) = current(self.window, cx) else {
             return div().into_any_element();
         };
@@ -2258,6 +2259,7 @@ pub(super) fn focus_place(
 
 impl Render for ListView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let Some(ctx) = current(self.window, cx) else {
             return div().into_any_element();
         };

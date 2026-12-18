@@ -4427,6 +4427,10 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                             exit_tile_fullscreen(wid(window), cx);
                         }
                     })
+                    // Seasonal effects: nothing under the full-screen tile holds snow.
+                    .child(dilla_desktop_ui::ledge::occluder(
+                        menu::layer::FULL_SCREEN_VIEW,
+                    ))
                     .child(view),
             ),
         )
