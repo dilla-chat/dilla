@@ -257,15 +257,8 @@ static REGISTRY: &[Entry] = &[
         &[
             anchor(
                 "voice-test",
-                "signalSettings.voice.testStart",
-                &[
-                    "microphone",
-                    "input",
-                    "test",
-                    "sensitivity",
-                    "threshold",
-                    "volume",
-                ],
+                "settingsRedesign.voice.micTest",
+                &["mic", "test", "check", "level", "sensitivity", "microphone"],
             ),
             anchor(
                 "voice-ptt-key",
@@ -401,8 +394,14 @@ static REGISTRY: &[Entry] = &[
             ),
             anchor(
                 "appearance-motion",
-                "workspace.motion",
-                &["animation", "accessibility"],
+                "settingsRedesign.appearance.animations",
+                &[
+                    "reduced",
+                    "motion",
+                    "animation",
+                    "animations",
+                    "accessibility",
+                ],
             ),
         ],
     ),
@@ -889,16 +888,28 @@ fn matches<'a>(
         for (anchor, label_key, keywords) in own {
             let label = t(label_key);
             let lower = label.to_lowercase();
-            let haystack = format!("{label} {words} {}", keywords.join(" ")).to_lowercase();
-            if !terms.iter().all(|term| at_word_start(&haystack, term)) {
+            // A row's own words (its label and keywords) find it; the breadcrumb's only complete a query, and the section
+            // entry stands for the rows a term reaches through the breadcrumb alone (Task 21 review).
+            let own = format!("{label} {}", keywords.join(" ")).to_lowercase();
+            let all = format!("{label} {words} {}", keywords.join(" ")).to_lowercase();
+            if !terms.iter().all(|term| at_word_start(&all, term)) {
+                continue;
+            }
+            let own_hits = terms
+                .iter()
+                .filter(|term| at_word_start(&own, term))
+                .count();
+            if anchor.is_some() && own_hits == 0 {
                 continue;
             }
             let rank = if lower == normalized {
                 0
             } else if lower.starts_with(normalized) {
                 1
-            } else {
+            } else if own_hits == terms.len() {
                 2
+            } else {
+                3
             };
             found.push((
                 rank,
@@ -916,7 +927,8 @@ fn matches<'a>(
 
 /// `searchSettings`: the sections and rows whose words (label, description, breadcrumb, keywords) hold every term of
 /// `query` at a word's start (never inside a word: "sto" is not in "custom"), best first: an exact label, then one that
-/// starts with the query, then the rest, each in registry order.
+/// starts with the query, then a row whose own words hold every term, then one whose breadcrumb completes the query,
+/// each in registry order. A row no term of whose own words matches is left to its section.
 pub fn search(server_scope: bool, query: &str, access: &Access) -> Vec<Found> {
     let Some((normalized, terms)) = terms_of(query) else {
         return Vec::new();
@@ -1135,5 +1147,66 @@ mod tests {
         assert!(search_both("e", Some(("Midgard", &everything()))).len() <= FRAME_CAP);
         // The server's name is shown, never searched.
         assert!(search_both("midgard", Some(("Midgard", &everything()))).is_empty());
+    }
+
+    /// Task 21 review: a row is found by its own label and keywords; its breadcrumb only completes a query. "voi" lists
+    /// Voice & audio first, never Release delay for its breadcrumb alone, and reaches the server's "Leave voice when
+    /// idle" with a server open.
+    #[test]
+    fn a_rows_own_words_find_it_and_the_section_stands_for_the_rest() {
+        let found = search_both("voi", Some(("Midgard", &everything())));
+        let labels: Vec<&str> = found.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(
+            found[0].label,
+            t("settingsRedesign.nav.voiceAudio"),
+            "{labels:?}"
+        );
+        assert!(found[0].anchor.is_none());
+        assert!(
+            !labels.contains(&t("signalSettings.voice.release")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.contains(&t("signalSettings.voice.overlayCornerLabel")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.contains(&t("serverSettings.music.idle")),
+            "{labels:?}"
+        );
+        // One own term and one breadcrumb term: still found.
+        let found = search_both("voice call", None);
+        assert!(
+            found.iter().any(|f| f.anchor == Some("voice-call-sounds")),
+            "{found:?}"
+        );
+    }
+
+    /// A row whose own words hold every term (rank 2) comes before one that needs its breadcrumb for some (rank 3):
+    /// for "input voice", Input mode (its keywords say "voice activity") before Input device (only "input" is its own).
+    #[test]
+    fn own_words_rank_before_breadcrumb_help() {
+        let found = search_both("input voice", None);
+        let at = |id: &str| found.iter().position(|f| f.anchor == Some(id));
+        let (mode, device) = (at("voice-mode"), at("voice-input"));
+        assert!(mode.is_some() && device.is_some(), "{found:?}");
+        assert!(mode < device, "{found:?}");
+        assert_eq!(rank_of(&found[mode.unwrap()], "input voice"), 2);
+        assert_eq!(rank_of(&found[device.unwrap()], "input voice"), 3);
+    }
+
+    /// The rank [`matches`] gave `f` for `query`, read back by matching again.
+    fn rank_of(f: &Found, query: &str) -> u8 {
+        let (normalized, terms) = terms_of(query).expect("a query");
+        matches(
+            available(false, &Access::default()),
+            &normalized,
+            &terms,
+            |e| crumb(e.section, None),
+        )
+        .into_iter()
+        .find(|(_, g)| g.label == f.label && g.anchor == f.anchor)
+        .map(|(r, _)| r)
+        .expect("found")
     }
 }

@@ -1654,7 +1654,6 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         t(busy),
         t("mod.cancel"),
     )
-    .tone(Tone::Danger)
     // README §7 rule 2: what one click undoes (Unban, Warn, a timeout) is the accent confirm; Kick and Ban are danger.
     .tone(match d.kind {
         ModKind::Unban | ModKind::Warn | ModKind::Timeout => Tone::Accent,
